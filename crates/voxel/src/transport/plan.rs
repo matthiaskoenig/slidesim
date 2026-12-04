@@ -13,9 +13,10 @@
 use contracts::{Coefficient, Condition, ContractError, FieldSpec, VoxelOptions, VoxelTerminals};
 use rayon::prelude::*;
 
+use super::levels::{Levels, limit};
 use crate::perfusion::PerfusionSolution;
 use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
-use crate::{Grid, PerfusionProblem, VoxelError};
+use crate::{PerfusionProblem, VoxelError};
 
 /// The index of no cell: a voxel that is no cell, a face without a second upwind cell.
 pub(crate) const NONE: u32 = u32::MAX;
@@ -131,8 +132,6 @@ pub(crate) struct BoundaryFace {
 /// the voxels, then the nodes of the graph in their order.
 #[derive(Debug, Clone)]
 pub struct TransportPlan {
-    /// The voxel grid.
-    pub(crate) grid: Grid,
     /// The cell of each voxel, [`NONE`] for a voxel that is no cell.
     pub(crate) voxel_cell: Vec<u32>,
     /// The number of tissue cells, the first cells.
@@ -160,12 +159,14 @@ pub struct TransportPlan {
     pub(crate) initial: f64,
     /// The largest stable step in s, `cfl * min_c S_c / rate_c`.
     pub(crate) limit: f64,
-    /// The cell that sets `limit`, [`NONE`] where no cell has a rate.
-    pub(crate) limiting: u32,
     /// The Courant number of the step.
     pub(crate) cfl: f64,
-    /// The step in s.
+    /// The most levels above level 0, `voxel.levels_max`.
+    pub(crate) cap: u32,
+    /// The base step in s.
     pub(crate) dt: f64,
+    /// The levels of the cells and faces for the base step.
+    pub(crate) levels: Levels,
 }
 
 /// The field's coefficients the transport takes.
@@ -272,7 +273,7 @@ fn bead_boundary(tag: u8) -> u32 {
 
 impl TransportPlan {
     /// The plan of the transport of `field` through `problem` with its steady perfusion `flow`
-    /// ([`crate::perfusion::solve`]) and the step `dt` in s.
+    /// ([`crate::perfusion::solve`]) and the base step `dt` in s.
     ///
     /// The faces carry the flows of `flow` as it defines them (a tissue face's from its
     /// conductance and the pressures, an edge's, a well link's, and a root's), and none where
@@ -283,18 +284,20 @@ impl TransportPlan {
     /// table of its tag and the field in `options.inflow`, else the field's `dirichlet`
     /// boundary on the tag, else 0.
     ///
-    /// The step is stable ([`TransportPlan::stable_dt`]) when `dt * (outflow_c + diffusive_c +
-    /// max(0, -continuity_c)) <= cfl * S_c` for every cell `c`, with the flows out of the cell,
-    /// the diffusive conductances of its faces, its net inflow, its storage `S_c` and the
-    /// Courant number `options.cfl` (at most 0.5: a MUSCL face takes up to twice its upwind
-    /// cell's value out of it).
+    /// A cell `c` is stable with the step `h` when `h * (outflow_c + diffusive_c + max(0,
+    /// -continuity_c)) <= cfl * S_c`, with the flows out of the cell, the diffusive conductances
+    /// of its faces, its net inflow, its storage `S_c` and the Courant number `options.cfl` (at
+    /// most 0.5: a MUSCL face takes up to twice its upwind cell's value out of it). Each cell
+    /// steps with `dt / 2^l` for its level `l` ([`TransportPlan::with_dt`]), at most
+    /// `options.levels_max`.
     ///
     /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take (a
     /// coefficient by map, a decay or a source, a flux boundary, a porosity outside `(0, 1]`), a
     /// `cfl` outside `(0, 0.5]`, an inflow table that is no table, a `flow` that is not the
     /// solution of `problem` (its arrays' lengths), a well voxel or a node without storage, and
-    /// a step that is not finite and positive or above the stable step (naming it and the cell
-    /// that sets it); [`VoxelError::Capacity`] for more cells or faces than a 32-bit index holds.
+    /// a step that is not finite and positive; [`VoxelError::Levels`] where cells need more
+    /// levels than `options.levels_max`; [`VoxelError::Capacity`] for more cells or faces than
+    /// a 32-bit index holds.
     pub fn new(
         problem: &PerfusionProblem,
         flow: &PerfusionSolution,
@@ -371,7 +374,6 @@ impl TransportPlan {
         }
         let (offsets, links) = links(cells as usize, &faces, &boundary_faces);
         let mut plan = TransportPlan {
-            grid: problem.grid,
             voxel_cell,
             tissue_cells,
             storage,
@@ -383,47 +385,66 @@ impl TransportPlan {
             continuity: Vec::new(),
             initial: field.initial,
             limit: f64::INFINITY,
-            limiting: NONE,
             cfl,
+            cap: options.levels_max,
             dt: f64::NAN,
+            levels: Levels::default(),
         };
         plan.continuity = plan.net_outflows();
-        (plan.limit, plan.limiting) = plan.stable();
+        plan.limit = plan.stable();
         plan.with_dt(dt)
     }
 
-    /// The plan with the step `dt` in s.
+    /// The plan with the base step `dt` in s and its [`Levels`]: each cell steps with `dt / 2^l`
+    /// for the least level `l` at which it is stable ([`TransportPlan::stable_dt`]), smoothed so
+    /// that neighbouring cells differ by at most one level. At or below the stable step every
+    /// cell is at level 0 and the transport is single rate.
     ///
-    /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive or above the
-    /// stable step ([`TransportPlan::stable_dt`]), naming it and the cell that sets it.
+    /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive;
+    /// [`VoxelError::Levels`] where cells need more levels than `voxel.levels_max`, naming
+    /// their number.
     pub fn with_dt(mut self, dt: f64) -> Result<TransportPlan, VoxelError> {
-        if !(dt.is_finite() && dt > 0.0) {
-            return Err(invalid(format!(
-                "the transport's step must be finite and > 0, got {dt} s"
-            )));
-        }
-        if dt > self.limit {
-            return Err(invalid(format!(
-                "the transport's step {dt:e} s is above its stable step {:e} s at the Courant \
-                 number {}, which {} sets",
-                self.limit,
-                self.cfl,
-                self.describe(self.limiting)
-            )));
-        }
+        self.levels = Levels::new(&self, dt, self.cfl, self.cap)?;
         self.dt = dt;
         Ok(self)
     }
 
-    /// The step in s.
+    /// The base step in s: the step of the cells and faces of level 0.
     pub fn dt(&self) -> f64 {
         self.dt
+    }
+
+    /// The levels of the cells and faces for the base step.
+    pub fn levels(&self) -> &Levels {
+        &self.levels
+    }
+
+    /// The base step at which the median tissue cell's own level is 0 (the step of its
+    /// stability limit `cfl S_c / rate_c`, the lower median where the count is even; the
+    /// smoothing of [`Levels::new`] may raise it beside a fast cell), over all
+    /// cells where there is no tissue cell; infinite where no cell has a rate. A run takes the
+    /// smaller of it and the time to its next output or split.
+    pub fn base_dt(&self) -> f64 {
+        let rates = self.rates();
+        let tissue = if self.tissue_cells > 0 {
+            self.tissue_cells
+        } else {
+            self.cells()
+        };
+        let mut limits: Vec<f64> = (rates[..tissue].iter().zip(&self.storage))
+            .map(|(&rate, &s)| limit(self.cfl, s, rate))
+            .collect();
+        if limits.is_empty() {
+            return f64::INFINITY;
+        }
+        let median = (limits.len() - 1) / 2;
+        *limits.select_nth_unstable_by(median, f64::total_cmp).1
     }
 
     /// The largest stable step in s, `cfl * min_c S_c / rate_c` over the cells `c` with the
     /// rate `rate_c = outflow_c + diffusive_c + max(0, -continuity_c)` (the flows out of the
     /// cell, the diffusive conductances of its faces and its net inflow) and the storage `S_c`;
-    /// infinite where no cell has a rate.
+    /// infinite where no cell has a rate. The step of the finest level is at most this.
     pub fn stable_dt(&self) -> f64 {
         self.limit
     }
@@ -529,41 +550,12 @@ impl TransportPlan {
             .collect()
     }
 
-    /// The stable step and the cell that sets it, the first of equals; infinite and [`NONE`]
-    /// where no cell has a rate.
-    fn stable(&self) -> (f64, u32) {
+    /// The stable step, `cfl * min_c S_c / rate_c`; infinite where no cell has a rate.
+    fn stable(&self) -> f64 {
         let rates = self.rates();
-        let limits: Vec<f64> = (rates.par_iter().zip(&self.storage))
-            .map(|(&rate, &s)| {
-                if rate > 0.0 {
-                    self.cfl * s / rate
-                } else {
-                    f64::INFINITY
-                }
-            })
-            .collect();
-        let mut best = (f64::INFINITY, NONE);
-        for (c, &limit) in limits.iter().enumerate() {
-            if limit < best.0 {
-                best = (limit, c as u32);
-            }
-        }
-        best
-    }
-
-    /// The cell `cell` in words: its voxel or its node.
-    fn describe(&self, cell: u32) -> String {
-        if cell == NONE {
-            return "no cell".into();
-        }
-        let c = cell as usize;
-        if c < self.tissue_cells {
-            let voxel = self.voxel_cell.iter().position(|&v| v == cell);
-            let [i, j, k] = self.grid.ijk(voxel.expect("a tissue cell has a voxel"));
-            format!("the tissue voxel [{i}, {j}, {k}]")
-        } else {
-            format!("the vessel node {}", c - self.tissue_cells)
-        }
+        (rates.par_iter().zip(&self.storage))
+            .map(|(&rate, &s)| limit(self.cfl, s, rate))
+            .reduce(|| f64::INFINITY, f64::min)
     }
 }
 
@@ -872,18 +864,18 @@ fn links(cells: usize, faces: &[Face], boundary_faces: &[BoundaryFace]) -> (Vec<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use contracts::{FieldSpec, VoxelOptions};
     use vessels::TreeId;
 
     use super::*;
-    use crate::{Edge, Fractions, Node, Root, VesselGraph, Well};
+    use crate::{Edge, Fractions, Grid, Node, Root, VesselGraph, Well};
 
     /// A line of 5 tissue voxels of 100 um along x and a tree of 5 nodes over them: a root on
     /// node 0, the chain 0-1-2, the bifurcation of node 2 into the terminal nodes 3 and 4, each
     /// with a well to one voxel; the flows `x` along the 4 tissue faces (positive towards +x) and
     /// `e` along the 4 edges (positive from `a` to `b`).
-    fn plan(x: f64, e: f64) -> TransportPlan {
+    pub(crate) fn plan(x: f64, e: f64) -> TransportPlan {
         let grid = Grid::new([[0.0; 3], [500.0, 100.0, 100.0]], 100.0).unwrap();
         let node = |voxel: u32| Node {
             tree: TreeId::A,
@@ -992,5 +984,19 @@ mod tests {
         // The root is a boundary face of node 0.
         let root = plan(1.0, 1.0).boundary_faces;
         assert_eq!((root.len(), root[0].cell, root[0].flow), (1, 5, 1.0));
+    }
+
+    #[test]
+    fn the_base_step_is_the_stable_step_of_the_median_tissue_cell() {
+        // The voxels (storage 5e5 um^3): 0 to 2 pass a flow of 1 um^3/s (limit 0.45 * 5e5 / 1),
+        // 3 and 4 take the wells' 1000 um^3/s besides (limit 0.45 * 5e5 / 1001). The median of
+        // the five limits is the third smallest, a voxel of the line, whose own level is 0. On
+        // so short a line the smoothing raises every voxel: the wells' nodes need level 19
+        // (limit 0.45 s), their voxels follow at 18 and the line falls by one per face.
+        let plan = plan(1.0, 1000.0);
+        let dt = plan.base_dt();
+        assert_eq!(dt, 0.45 * 5e5 / 1.0);
+        let levels = plan.with_dt(dt).unwrap().levels().clone();
+        assert_eq!(&levels.cell[..5], [15, 16, 17, 18, 18]);
     }
 }

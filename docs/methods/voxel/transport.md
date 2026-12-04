@@ -2,10 +2,10 @@
 
 !!! info "Being built"
 
-    The single-rate scheme runs on the CPU (`voxel::transport`, one global step, the largest
-    stable step of the fastest cell); the multirate face levels, the GPU kernels and the fields
-    over time in `result/3` are still to be built. The page describes the scheme as it is
-    designed; details may still change as it is built, and the page will follow.
+    The multirate scheme runs on the CPU (`voxel::transport`, the levels in
+    `voxel::transport::levels`); the GPU kernels and the fields over time in `result/3` are
+    still to be built. The page describes the scheme as it runs on the CPU; the GPU will run the
+    same scheme.
 
 One field is carried by the blood: a contrast agent such as gadoxetate, with a concentration per
 tissue voxel (in its sinusoidal blood) and per vessel node (in its lumen). The hepatocytes do
@@ -151,48 +151,109 @@ of [Osher and Sanders (1983)](#references). Each cell \(c\) takes the level
 \qquad \text{rate}_c = \sum_{f\ \text{out of}\ c} |Q_f| + \sum_{f \ni c} D_f + \max(0, -d_c),
 \]
 
-so that it is stable with the step \(\Delta t / 2^{\ell_c}\). The levels are smoothed (raised in
-a fixed sweep order) until neighbouring cells differ by at most one, and each face takes the
-level of the finer of its two cells, \(\ell_f = \max(\ell_a, \ell_b)\). The base step
-\(\Delta t\) is the largest step that keeps the median tissue cell at level 0, and at most the
-time to the next output or split step. The number of levels is capped (`levels_max`, 24 by
-default); a cell that would need more stops the run with an error naming the count.
+the least level at which it is stable with the step \(\Delta t / 2^{\ell_c}\) (computed by exact
+halvings of \(\Delta t\), so a cell whose limit equals the step is at level 0). The levels are
+then raised until neighbouring cells differ by at most one: from the highest level \(L\) down,
+every cell below \(L - 1\) beside a cell of level \(L\) rises to \(L - 1\). The result is the
+least such levels, whatever the order of the cells. Each face takes the level of the finer of
+its two cells, \(\ell_f = \max(\ell_a, \ell_b)\), and a boundary face its cell's; a cell of
+level \(\ell\) thus has faces of the levels \(\ell\) and \(\ell + 1\). The base step
+\(\Delta t\) is the stable step of the median tissue cell (its own level is 0; the smoothing
+may raise it where it lies near a fast cell), and at most the time to the next output or split
+step. The number of levels above 0 is capped (`levels_max`, 24 by default, at most 63); cells
+that would need more stop the run with an error naming their number. On set 10 at 1000 um the base step is 0.092 s in the trees mode and 0.26 s
+in the beads mode, levels 0 to 8 and 0 to 7, with half of the tissue at level 0 and a few cells
+(the fastest vessel nodes) at the finest level. On one CPU thread (release build) the multirate
+run is 34 times faster than the single-rate run at its stable step in the trees mode and 20
+times in the beads mode at 1000 um, 67 and 39 times at 500 um.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/multirate.svg"
 <figcaption>Face levels over one base step Δt. Cells take levels from their own stability limit
 (tissue voxels 0, vessel nodes 2 here), smoothed so that neighbours differ by at most one; a
 face takes the higher level of its two cells and is updated 2<sup>ℓ</sup> times with the step
-Δt/2<sup>ℓ</sup>. Each update moves the face's flux from one cell to the other.</figcaption>
+Δt/2<sup>ℓ</sup>. Each update moves the face's flux from one cell to the other: at once into a
+cell of the face's level, through the register of a cell of the level below.</figcaption>
 </figure>
 
-One base step runs over the \(2^{\ell_{\max}}\) substeps of the finest level; at substep \(\nu\),
-the faces of each level \(\ell\) with \(\nu\) a multiple of \(2^{\ell_{\max} - \ell}\) take one
-Heun update with the step \(\Delta t / 2^{\ell}\), the finest level first, in a fixed order:
+One base step runs over the \(2^{\ell_{\max}}\) substeps of the finest level. A level \(\ell\)
+steps by \(\Delta t / 2^{\ell}\) at the end of each of its intervals, after the steps of the
+finer levels within it, the finest level first:
 
 ```text
-for nu in 0 .. 2^l_max:
+for nu in 1 ..= 2^l_max:                     // the end of each finest substep
     for l in l_max down to 0:
-        if nu % 2^(l_max - l) == 0:
-            Heun update of every face of level l with dt / 2^l,
-            each face's flux added to one of its cells and taken from the other
+        if nu % 2^(l_max - l) == 0:          // an interval of level l ends here
+            Heun step of the cells of level l with dt / 2^l:
+                their faces of level l, their registers and their compensation;
+            the cells of level l - 1 beside them register the faces' flux integrals
 ```
 
-A tissue voxel at level 0 is thus updated by its slow faces once per base step and by a face to
-a fast neighbour several times. Because every update applies a face's flux to both of its
-cells, the amount is conserved exactly whatever the levels, the role the flux registers play in
-block-structured adaptive mesh refinement ([Berger and Colella 1989](#references)). Positivity
-holds because the faces of a cell at level \(\ell\) move at most its CFL share in the step
-\(\Delta t / 2^{\ell}\). MUSCL is used where both cells of a face and the upwind neighbour have
-the face's level; across a change of level the face is first-order upwind.
+The Heun step of level \(\ell\) over an interval of length \(h = \Delta t / 2^{\ell}\) that starts
+at \(t\) updates the cells of the level, with the faces of the level and the register \(R_c\)
+of each cell: the amount its faces of level \(\ell + 1\) moved into it over the interval, the
+time integral of their fluxes, which the finer level's steps applied to its own cells and
+recorded here (the flux registers of block-structured adaptive mesh refinement, [Berger and
+Colella 1989](#references)). With the fluxes \(F_f(u)\) of the faces of level \(\ell\) and
+the compensation of the cell's continuity residual (at the cell's own level only),
 
-!!! question "Open: the Heun stage of a cell with faces of several levels"
+\[
+\begin{aligned}
+u_c^{*} &= u_c + \frac{1}{S_c} \Big( h \Big( \sum_{f \ni c,\ \ell_f = \ell} \mp F_f(u) + d_c u_c \Big) + R_c \Big), \\
+u_c^{\text{new}} &= u_c + \frac{1}{S_c} \Big( h \Big( \sum_{f \ni c,\ \ell_f = \ell} \mp \tfrac12 \big( F_f(u) + F_f(u^{*}) \big) + d_c\, \tfrac12 (u_c + u_c^{*}) \Big) + R_c \Big),
+\end{aligned}
+\]
 
-    Heun's second stage evaluates the fluxes at the intermediate values \(u^*\) of the cells,
-    which are values per cell, while the updates above are per face. For a cell whose faces have
-    different levels, which \(u^*\) its faces of each level read (the cell's value after the
-    first stage of that level's update, or a stage per cell and level) is to be settled when the
-    multirate scheme is built, together with the proof that it keeps the positivity above.
+and the register is emptied. A cell of level \(\ell - 1\) beside a face of level \(\ell\)
+keeps its value through both stages (it changes only at the end of its own, longer interval)
+and adds \(h \sum \mp \tfrac12 (F_f(u) + F_f(u^*))\) of its faces of level \(\ell\) to its
+register. At the end of a base step every level has just stepped and every register is empty.
+With a single level (a base step at or below the stable step) there is no register and the
+scheme is the single-rate Heun step bit for bit.
+
+The scheme keeps the properties of the single-rate one:
+
+- **Conservation.** Every flux integral a face applies to one cell is applied to the other,
+  at once or through its register; the amount changes only through the boundary and by the
+  compensation's integral, summed at each cell's own level in a fixed order. The balance with
+  the continuity amount closes to rounding, as with a single level (the inflow and outflow of
+  a boundary face, which a fine level adds up over millions of steps, are compensated sums).
+- **Positivity.** In a step of level \(\ell\) the register of a cell holds what entered (\(\ge
+  0\)) less what its faces of level \(\ell + 1\) took out of it; those faces read the cell's
+  value at the start of its interval and take at most twice it (MUSCL), so they took at most
+  \(h (2\, \text{out} + D)_{\ell + 1} u_c\). The new value is the mean of \(u_c (1 - h (2\,
+  \text{out} + D)_{\ell + 1} / S_c)\) plus the register's inflow, and a forward Euler step from
+  \(u^*\) with the faces of level \(\ell\); every coefficient is non-negative when \(h\, (2\,
+  \text{rate}_c) \le S_c\), which the level gives with a Courant number of at most 0.5.
+- **Constants and the maximum principle.** For a constant field the fluxes of a cell's faces of
+  both levels and its compensation cancel (the register holds the fine faces' share), so the
+  field stays constant; the new value is a convex combination of the old values and the inflow
+  concentrations, so it does not overshoot them.
+
+A face reconstructs by MUSCL wherever it has a far cell, across a change of level too, from the
+values its cells and its far cell have at the step (a cell of another level at its last step);
+the limited face value lies between its two cells', so the bounds above hold. The coupling across
+levels is first order in time: a cell of level \(\ell\) steps with the integral of its fine
+faces' fluxes, and those read its value at the start of its interval. And each cell steps at up
+to its own Courant number, where a single-rate run at the step of the finest level takes a small
+fraction of it. Against that run, on the trees of set 10 at 1000 um with a bolus of 1 mM for
+20 s at the roots, the multirate run differs at fronts by a few percent of the concentration
+(at most 8 % at 5 s, 4.7 % at 30 s as the washout front passes, 0.06 % to 0.4 % summed over the
+cells) and by 0.12 % at 60 s, while it takes 654 base steps for the single-rate run's 166 477
+(65 s against 830 s on 8 threads). With the faces between levels first order the summed
+difference was twenty times larger.
+
+!!! note "Why each cell steps once, at the end of its interval"
+
+    A simpler multirate scheme updates every face of level \(\ell\) in its own Heun step at the
+    start of each of its intervals and applies its flux to both cells at once. A cell then takes
+    some of its faces at a time: a tissue voxel beside a well of a finer level takes the well's
+    inflow in two steps and its own outflow in one, each a forward Euler step whose inflow and
+    outflow do not balance. Its concentration overshoots the inflow concentration and does not
+    return: for a constant inflow it settles at \(1 + a^2 / (1 - a)\) of it, with \(a = h_{\ell +
+    1} Q / S_c\) (up to 6 % at the default Courant number), and a constant field does not stay
+    constant. On set 10 the trees mode reached 1.049 mM for an inflow of 1 mM. Stepping each
+    cell once, with all its faces' fluxes for the interval, removes both defects.
 
 ## Precision, balance and determinism
 

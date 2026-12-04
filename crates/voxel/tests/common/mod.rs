@@ -5,6 +5,8 @@
 
 use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph};
 
+pub mod transport;
+
 /// The viscosity of blood in Pa s, as the set 10 study.
 pub const MU: f64 = 0.0024;
 

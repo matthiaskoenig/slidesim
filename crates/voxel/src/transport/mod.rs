@@ -20,9 +20,19 @@
 //! through the boundary and by the compensation's integral, which the transport accounts for
 //! ([`BoundaryTotals::continuity`]).
 //!
-//! The step is one for all cells (single rate), the largest stable step of the fastest cell.
+//! The step is multirate ([`levels`]): each cell steps with `dt / 2^l` for the least level `l`
+//! at which it is stable, the base step `dt` set by the slow cells
+//! ([`TransportPlan::base_dt`]); each face steps at the finer level of its two cells, so a
+//! vessel node takes many short steps while the tissue around it takes one. The cells of each
+//! level take a Heun step at the end of each of the level's intervals, with the faces of the
+//! level, the register of their finer faces (the time integral of those faces' fluxes, which the
+//! finer cells applied at once) and their compensation: each face's flux reaches both its cells
+//! and the amount stays exact whatever the levels, a constant stays constant and no cell
+//! overshoots its inflow. At or below the stable step ([`TransportPlan::stable_dt`]) every cell
+//! is at level 0 and the scheme is single rate.
 
 mod cpu;
+pub mod levels;
 mod plan;
 
 use contracts::{ContractError, Precision};
@@ -69,7 +79,8 @@ enum Backend {
     },
 }
 
-/// A transport of a field over its [`TransportPlan`], advanced in steps of the plan's step.
+/// A transport of a field over its [`TransportPlan`], advanced in base steps of the plan's step,
+/// each over the plan's levels.
 ///
 /// On the CPU the concentrations are doubles and every result is the same bit for bit on any
 /// number of threads. The amounts and the boundary totals are sums in double in a fixed order.
@@ -129,9 +140,10 @@ impl Transport {
         })
     }
 
-    /// Advances the transport to the time `t_end` s, in steps of the plan's step and the rest
-    /// up to it: a rest of at most a step in one step, a rest of one to two steps in two equal
-    /// steps (no sliver of a step, and no step above the plan's).
+    /// Advances the transport to the time `t_end` s, in base steps of the plan's step and the
+    /// rest up to it: a rest of at most a step in one step, a rest of one to two steps in two
+    /// equal steps (no sliver of a step, and no step above the plan's). A shorter base step
+    /// keeps the plan's levels and shortens each level's step alike.
     ///
     /// Errors: [`VoxelError::Contract`] for a `t_end` that is not finite or before the time.
     pub fn advance(&mut self, t_end: f64) -> Result<(), VoxelError> {
@@ -183,12 +195,13 @@ impl Transport {
         self.time
     }
 
-    /// The number of steps taken since time 0.
+    /// The number of base steps taken since time 0.
     pub fn steps(&self) -> u64 {
         self.steps
     }
 
-    /// The longest step taken since time 0 in s, at most the plan's step; 0 before the first.
+    /// The longest base step taken since time 0 in s, at most the plan's step; 0 before the
+    /// first.
     pub fn longest_step(&self) -> f64 {
         self.longest
     }

@@ -1,124 +1,18 @@
-//! The single-rate transport on the CPU: conservative explicit finite volumes through the
+//! The transport on the CPU at a single level: conservative explicit finite volumes through the
 //! tissue's blood and the trees, Heun's method with MUSCL faces and the van Leer limiter.
 
-use std::collections::HashMap;
-use std::path::Path;
-
-use contracts::{
-    Condition, FieldSpec, Inflow, MeshSource, Perfusion, Precision, Scene, Study, VoxelOptions,
-    VoxelSpec,
-};
-use rayon::ThreadPoolBuilder;
-use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
+use contracts::{Condition, Inflow, Precision, VoxelOptions};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::transport::{InflowTable, Transport, TransportPlan};
-use voxel::{Device, Fractions, Grid, PerfusionProblem, Root, VesselGraph, VoxelError};
+use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
 
-use common::{MU, box_with_bead_faces, empty_graph};
+use common::transport::{ONE, balance, field, plan_at_stable_step, set_10_flow, tube};
+use common::{box_with_bead_faces, empty_graph};
 
 /// The bound on the 10-90 % rise of `a_front_stays_sharp_along_a_chain`, over `V / Q`.
 const RISE_BOUND: f64 = 0.25;
-
-/// One CPU thread.
-const ONE: Device = Device::Cpu { threads: 1 };
-
-/// `f` on a rayon pool of one thread.
-fn on_one_thread<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    let pool = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
-    pool.install(f)
-}
-
-/// The field of the gadoxetate studies (`diffusion` 300 um^2/s, porosity 0.15) with the
-/// `initial` concentration, advected or not, held at `inflow` mM on the inflow `tags`.
-fn field(initial: f64, advection: bool, tags: &[&str], inflow: f64) -> FieldSpec {
-    let boundaries: Vec<String> = (tags.iter())
-        .map(|tag| format!(r#"{{"tag": "{tag}", "dirichlet": {inflow}}}"#))
-        .collect();
-    let text = format!(
-        r#"{{"id": "ged", "diffusion": 300.0, "porosity": 0.15, "advection": {advection},
-            "initial": {initial}, "boundaries": [{}]}}"#,
-        boundaries.join(", ")
-    );
-    serde_json::from_str(&text).unwrap()
-}
-
-/// A point given in um, as the files state it: in mm.
-fn mm(p_um: [f64; 3]) -> [f64; 3] {
-    p_um.map(|x| x / 1000.0)
-}
-
-/// A single vessel of radius `r_um` along x from 100 to 4100 um through voxels of 100 um, 40
-/// pieces, in a box without tissue, held at `dp` Pa at its root and at 0 at its end (a second
-/// root on its last piece, much more conductive than the vessel): the tube of the perfusion
-/// tests, longer.
-fn tube(r_um: f64, dp: f64) -> PerfusionProblem {
-    let grid = Grid::new([[0.0; 3], [4200.0, 300.0, 300.0]], 100.0).unwrap();
-    let (a_um, b_um) = ([100.0, 150.0, 150.0], [4100.0, 150.0, 150.0]);
-    let raw = VesselTrees {
-        trees: vec![RawTree {
-            id: TreeId::A,
-            is_inflow: true,
-            root: Some(mm(a_um)),
-            segments: vec![RawSegment {
-                a: mm(a_um),
-                b: mm(b_um),
-                volume_l: 0.0,
-                radius_mm: Some(r_um / 1000.0),
-            }],
-        }],
-        terminals: vec![RawTerminal {
-            tree: TreeId::A,
-            row: 0,
-            at: mm(b_um),
-            pressure_pa: None,
-            flow_um3_per_s: None,
-            pressure_flow_um3_per_s: None,
-        }],
-        node_pressures_pa: HashMap::new(),
-    };
-    let mut graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
-    assert_eq!(graph.nodes.len(), 40, "pieces of the tube");
-    let end = graph.terminals[0].node;
-    let g_max = graph
-        .edges
-        .iter()
-        .map(|e| e.conductance)
-        .fold(0.0, f64::max);
-    graph.roots.push(Root {
-        tree: TreeId::A,
-        node: end,
-        pressure_pa: Some(0.0),
-        conductance: 1e12 * g_max,
-    });
-    let mut fractions = Fractions::new(&grid, &[], false);
-    fractions.tissue.fill(0.0);
-    PerfusionProblem {
-        grid,
-        face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
-        bead_pa: [f64::NAN; 4],
-        bead_tag: Vec::new(),
-        wells: Vec::new(),
-        graph,
-        root_pa: vec![dp, 0.0],
-        fractions,
-    }
-}
-
-/// The plan of `problem` and `flow` for `field` with `options` at its largest stable step.
-fn plan_at_stable_step(
-    problem: &PerfusionProblem,
-    flow: &PerfusionSolution,
-    field: &FieldSpec,
-    options: &VoxelOptions,
-) -> TransportPlan {
-    // Any step within the limit builds the plan; the limit is then known.
-    let plan = TransportPlan::new(problem, flow, field, options, f64::MIN_POSITIVE).unwrap();
-    let dt = plan.stable_dt();
-    assert!(dt.is_finite() && dt > 0.0, "stable step {dt}");
-    plan.with_dt(dt).unwrap()
-}
 
 /// The concentration at the outlet of the tube (its last node) after each step from a step of
 /// the inflow from 0 to 1 mM, until twice its transit time `V / Q`; and that transit time.
@@ -174,40 +68,6 @@ fn a_front_stays_sharp_along_a_chain() {
     let rise = (crossing(&curve, 0.9) - crossing(&curve, 0.1)) / transit;
     eprintln!("tube of 40 pieces: 10-90 % rise {rise:.4} of V/Q");
     assert!(rise < RISE_BOUND, "rise {rise} of V/Q");
-}
-
-/// The study, the scene's voxel grid at `voxel_um` and the vessel set of set 10 in a mode, with
-/// the study's field.
-fn set_10(mode: &str, voxel_um: f64) -> (VoxelSpec, Perfusion, FieldSpec, VesselTrees) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
-    let study = Study::load(dir.join(format!("vessels_10_ged_{mode}.study.json"))).unwrap();
-    let scene = Scene::load(&study.scene).unwrap();
-    let MeshSource::Voxels(mut spec) = scene.mesh else {
-        panic!("not a voxels scene");
-    };
-    spec.voxel_um = voxel_um;
-    let raw = VesselTrees::load(&spec.path).unwrap();
-    let field = study.fields[0].clone();
-    (spec, study.perfusion.unwrap(), field, raw)
-}
-
-/// Set 10 in a mode at 1000 um: the problem, its perfusion and the study's field.
-fn set_10_flow(mode: &str) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
-    let (spec, perfusion, field, raw) = set_10(mode, 1000.0);
-    let problem = on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap();
-    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
-    (problem, flow, field)
-}
-
-/// `amount(t) - amount(0) - inflow + outflow - continuity` over `amount(0) + inflow`, the
-/// balance of `transport` since its amount was `start`.
-fn balance(transport: &Transport, start: f64) -> f64 {
-    let amounts = transport.amounts();
-    let totals = transport.boundary();
-    let inflow: f64 = totals.inflow.iter().sum();
-    let outflow: f64 = totals.outflow.iter().sum();
-    let amount = amounts.blood + amounts.lumen;
-    (amount - start - inflow + outflow - totals.continuity) / (start + inflow)
 }
 
 #[test]
@@ -603,19 +463,6 @@ fn a_rest_of_one_to_two_steps_takes_two_equal_halves() {
         );
         assert!(split.state().iter().any(|&u| u > 0.0), "nothing entered");
     }
-}
-
-#[test]
-fn a_step_beyond_the_cfl_limit_is_an_error_naming_the_limit() {
-    let problem = tube(30.0, 1000.0);
-    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
-    let field = field(0.0, true, &["A_root"], 1.0);
-    let plan = plan_at_stable_step(&problem, &flow, &field, &VoxelOptions::default());
-    let limit = plan.stable_dt();
-    let error = plan.with_dt(2.0 * limit).unwrap_err();
-    let message = error.to_string();
-    assert!(message.contains(&format!("{limit:e}")), "{message}");
-    assert!(message.contains("node"), "{message}");
 }
 
 #[test]
