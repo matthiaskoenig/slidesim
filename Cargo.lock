@@ -2467,6 +2467,7 @@ version = "0.1.0"
 dependencies = [
  "contracts",
  "cudarc",
+ "log",
  "rayon",
  "serde_json",
  "sha2",

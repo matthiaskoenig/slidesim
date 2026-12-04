@@ -16,9 +16,12 @@
 //! writes each value from the same reads, so the solve is the same bit for bit on every run of
 //! the same build on the same device; the host's parts run as on the CPU.
 
+use std::time::Instant;
+
 use cudarc::driver::{CudaFunction, DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits};
 use rayon::prelude::*;
 
+use super::balance::{self, BeadFaces};
 use super::cpu::{self, MAX_ITERATIONS, Nodes, Pair, Rows, STAGNATION_FACTOR, STAGNATION_WINDOW};
 use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
@@ -329,6 +332,60 @@ impl Wells {
     }
 }
 
+/// The free voxels beside the beads' faces on the device, whose pressures the imbalance reads:
+/// gathered there and downloaded alone.
+struct Gathered {
+    /// The voxels' linear indices, those of [`BeadFaces::voxels`].
+    cells: Buffer<u32>,
+    /// A pressure per cell of `cells`.
+    values: Buffer<f64>,
+    /// The values of `values` on the host.
+    host: Vec<f64>,
+}
+
+impl Gathered {
+    /// The voxels `voxels` on `device`, `None` where there are none.
+    fn new(device: &CudaDevice, voxels: &[u32]) -> Result<Option<Gathered>, VoxelError> {
+        if voxels.is_empty() {
+            return Ok(None);
+        }
+        let mut cells = Buffer::zeros(device, voxels.len())?;
+        (device.stream().memcpy_htod(voxels, &mut cells.slice))
+            .map_err(|e| cuda_error("the bead faces' voxels", e))?;
+        Ok(Some(Gathered {
+            cells,
+            values: Buffer::zeros(device, voxels.len())?,
+            host: vec![0.0; voxels.len()],
+        }))
+    }
+
+    /// The values of `x` at the cells, on the host.
+    fn gather(
+        &mut self,
+        device: &CudaDevice,
+        k: &Kernels,
+        x: &Buffer<f64>,
+    ) -> Result<&[f64], VoxelError> {
+        let m = self.host.len() as u32;
+        let (cells, values) = (&self.cells.slice, &mut self.values.slice);
+        launch!(
+            device,
+            k.gather,
+            linear(m as usize, BLOCK),
+            &m,
+            cells,
+            &x.slice,
+            values
+        )?;
+        (device
+            .stream()
+            .memcpy_dtoh(&self.values.slice, &mut self.host))
+        .map_err(|e| cuda_error("the bead faces' pressures from the device", e))?;
+        device.synchronize()?;
+        Ok(&self.host)
+    }
+}
+
 /// The slots of the conjugate gradient's vectors.
 const X: usize = 0;
 /// The residual (swapped with `Z` where the true residual replaces the recurrence's).
@@ -380,6 +437,10 @@ struct Gpu<'a, R> {
     n: [Vec<f64>; 6],
     /// The wells.
     wells: Option<Wells>,
+    /// The faces of the beads, whose flows the imbalance sums.
+    faces: BeadFaces,
+    /// The free voxels of `faces` on the device.
+    gathered: Option<Gathered>,
     /// The dot product's partial sums.
     partial: Buffer<f64>,
     /// The dot product.
@@ -406,11 +467,18 @@ pub(crate) fn solve(
     rtol: f64,
 ) -> Result<PerfusionSolution, VoxelError> {
     let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
-    device.ensure_fits(perfusion_bytes(problem.grid.dims, wells, precision))?;
+    let faces = BeadFaces::new(problem);
+    let beads = faces.voxels.len();
+    device.ensure_fits(perfusion_bytes(problem.grid.dims, wells, beads, precision))?;
     check_launch_dims(problem.grid.dims)?;
+    let start = Instant::now();
     let solution = match precision {
-        Precision::Single => Gpu::<f32>::new(problem, device).and_then(|gpu| gpu.solve(rtol)),
-        Precision::Double => Gpu::<f64>::new(problem, device).and_then(|gpu| gpu.solve(rtol)),
+        Precision::Single => {
+            Gpu::<f32>::new(problem, device, faces).and_then(|gpu| gpu.solve(rtol))
+        }
+        Precision::Double => {
+            Gpu::<f64>::new(problem, device, faces).and_then(|gpu| gpu.solve(rtol))
+        }
     };
     // The buffers are freed into the driver's stream-ordered pool, which gives the memory back to
     // the device at the next synchronization: now, so the memory is free again once the solve
@@ -418,6 +486,10 @@ pub(crate) fn solve(
     let freed = device.synchronize();
     let solution = solution?;
     freed?;
+    log::debug!(
+        "perfusion on the GPU in {precision:?}: {:.3} s in all",
+        start.elapsed().as_secs_f64()
+    );
     Ok(solution)
 }
 
@@ -429,7 +501,12 @@ fn upload(device: &CudaDevice, values: &[f64], buffer: &mut Buffer<f64>) -> Resu
 
 impl<'a, R: Real> Gpu<'a, R> {
     /// The system of `problem` on `device`: the levels built, the vectors at 0.
-    fn new(problem: &'a PerfusionProblem, device: &'a CudaDevice) -> Result<Self, VoxelError> {
+    fn new(
+        problem: &'a PerfusionProblem,
+        device: &'a CudaDevice,
+        faces: BeadFaces,
+    ) -> Result<Self, VoxelError> {
+        let start = Instant::now();
         let tree = TreeSolver::new(&problem.graph, &problem.wells, &problem.root_pa)?;
         let mut tissue = Tissue::new(problem, cpu::well_diagonal(problem));
         let nodes = Nodes::new(problem);
@@ -446,6 +523,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             .map(|d| Coefficients::zeros(device, d.iter().product()))
             .collect::<Result<Vec<_>, _>>()?;
         let wells = Wells::new(problem, device)?;
+        let gathered = Gathered::new(device, &faces.voxels)?;
         let nodes_len = problem.graph.nodes.len();
         let mut gpu = Gpu {
             problem,
@@ -465,6 +543,8 @@ impl<'a, R: Real> Gpu<'a, R> {
             t,
             n: std::array::from_fn(|_| vec![0.0; nodes_len]),
             wells,
+            faces,
+            gathered,
             partial: Buffer::zeros(device, DOT_BLOCKS as usize)?,
             out: Buffer::zeros(device, 1)?,
             rhs_n: vec![0.0; nodes_len],
@@ -479,6 +559,10 @@ impl<'a, R: Real> Gpu<'a, R> {
         tissue.held = Vec::new();
         tissue.well = Vec::new();
         gpu.tissue = tissue;
+        log::debug!(
+            "perfusion on the GPU: the system built in {:.3} s",
+            start.elapsed().as_secs_f64()
+        );
         Ok(gpu)
     }
 
@@ -808,17 +892,25 @@ impl<'a, R: Real> Gpu<'a, R> {
         })
     }
 
-    /// The imbalance of the flows with the pressures of slot `X`, and those pressures on the
-    /// host.
-    fn imbalance(&mut self) -> Result<(f64, Pair), VoxelError> {
-        let x = self.x_on_host()?;
-        Ok((cpu::imbalance(self.problem, &self.tissue, &x), x))
+    /// The imbalance of the flows with the pressures of slot `X`: those of the bead faces'
+    /// voxels gathered on the device and downloaded alone.
+    fn imbalance(&mut self) -> Result<f64, VoxelError> {
+        let pressures = match &mut self.gathered {
+            Some(gathered) => gathered.gather(self.device, &self.k, &self.t[X])?,
+            None => &[],
+        };
+        Ok(balance::imbalance(
+            self.problem,
+            &self.faces,
+            &self.n[X],
+            pressures,
+        ))
     }
 
     /// The error of a conjugate gradient that `what` at a relative residual `residual`.
     fn failure(&mut self, what: String, residual: f64, rtol: f64) -> VoxelError {
         match self.imbalance() {
-            Ok((imbalance, _)) => VoxelError::Solver(format!(
+            Ok(imbalance) => VoxelError::Solver(format!(
                 "the perfusion's conjugate gradient on the GPU {what}: relative residual \
                  {residual:e}, imbalance {imbalance:e}, tolerance {rtol:e}"
             )),
@@ -829,17 +921,15 @@ impl<'a, R: Real> Gpu<'a, R> {
     /// The conjugate gradient of the CPU's solve ([`cpu::solve`]) on the device.
     ///
     /// As on the CPU, the imbalance is checked only where the true residual is within the
-    /// tolerance, and then on the host: each such check downloads the pressures of every voxel.
-    /// Where the imbalance is not yet within it, the recurrence's residual stays within it and
-    /// every later iteration checks again (a download and a pass over the voxels each), until
-    /// both hold; the iterations past the residual's convergence are few (the imbalance falls
-    /// with the residual).
+    /// tolerance, and then on the host from the pressures of the bead faces' voxels alone,
+    /// gathered on the device ([`Gathered`]). Where the imbalance is not yet within it, the
+    /// recurrence's residual stays within it and every later iteration checks again, until both
+    /// hold. The pressures of every voxel are downloaded once, for the solution.
     fn solve(mut self, rtol: f64) -> Result<PerfusionSolution, VoxelError> {
+        let start = Instant::now();
         let b_norm = self.dot(B, B)?.sqrt();
         let mut iterations = 0;
         let mut residual = 0.0;
-        // The pressures on the host where the solve stops on them.
-        let mut converged = None;
         if b_norm > 0.0 {
             let (mut r, mut z) = (R0, Z0);
             self.copy(B, r)?;
@@ -861,19 +951,27 @@ impl<'a, R: Real> Gpu<'a, R> {
                 self.add_scaled(alpha, P, X)?;
                 self.add_scaled(-alpha, Q, r)?;
                 let window_end = iterations % STAGNATION_WINDOW == 0;
-                if self.dot(r, r)?.sqrt() <= rtol * b_norm || window_end {
+                let recurrence = self.dot(r, r)?.sqrt();
+                if recurrence <= rtol * b_norm || window_end {
                     // The true residual into `z`, then it replaces the recurrence's.
                     self.apply(X, Q)?;
                     self.copy(B, z)?;
                     self.add_scaled(-1.0, Q, z)?;
                     std::mem::swap(&mut r, &mut z);
                     residual = self.dot(r, r)?.sqrt() / b_norm;
-                    if residual <= rtol {
-                        let (imbalance, x) = self.imbalance()?;
-                        if imbalance <= rtol {
-                            converged = Some(x);
-                            break;
-                        }
+                    let balance = if residual <= rtol {
+                        Some(self.imbalance()?)
+                    } else {
+                        None
+                    };
+                    log::debug!(
+                        "perfusion on the GPU, iteration {iterations}: recurrence residual {:e}, \
+                         true residual {residual:e}, imbalance {}",
+                        recurrence / b_norm,
+                        cpu::checked(balance)
+                    );
+                    if balance.is_some_and(|imbalance| imbalance <= rtol) {
+                        break;
                     }
                     if window_end {
                         if residual > STAGNATION_FACTOR * window_start {
@@ -886,6 +984,11 @@ impl<'a, R: Real> Gpu<'a, R> {
                         }
                         window_start = residual;
                     }
+                } else {
+                    log::debug!(
+                        "perfusion on the GPU, iteration {iterations}: recurrence residual {:e}",
+                        recurrence / b_norm
+                    );
                 }
                 if iterations == MAX_ITERATIONS {
                     let what = format!("did not converge in {MAX_ITERATIONS} iterations");
@@ -898,17 +1001,25 @@ impl<'a, R: Real> Gpu<'a, R> {
                 rz = rz_next;
             }
         }
-        let x = match converged {
-            Some(x) => x,
-            None => self.x_on_host()?,
-        };
-        Ok(cpu::solution(
+        let solved = Instant::now();
+        let x = self.x_on_host()?;
+        let downloaded = Instant::now();
+        let solution = cpu::solution(
             self.problem,
             &self.tissue,
+            &self.faces,
             x,
             iterations,
             residual,
-        ))
+        );
+        log::debug!(
+            "perfusion on the GPU: {iterations} iterations in {:.3} s, the pressures downloaded \
+             in {:.3} s, the solution on the host in {:.3} s",
+            (solved - start).as_secs_f64(),
+            (downloaded - solved).as_secs_f64(),
+            downloaded.elapsed().as_secs_f64()
+        );
+        Ok(solution)
     }
 }
 

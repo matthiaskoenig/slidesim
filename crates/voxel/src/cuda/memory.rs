@@ -15,14 +15,16 @@
 //!   side in `REAL`: 24 or 48 bytes per cell, the coarse levels together about 1/7 of the grid's
 //!   cells.
 //!
-//! So about 91.5 bytes per voxel in single and 103 in double; and the wells' voxels (an index and
-//! a value each) and the dot product's partial sums. The trees' nodes stay on the host.
+//! So about 91.5 bytes per voxel in single and 103 in double; and the wells' voxels and the free
+//! voxels beside the beads' faces (an index and a value each), and the dot product's partial
+//! sums. The trees' nodes stay on the host.
 
 use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
 
 use super::{CudaDevice, DOT_BLOCKS, cuda_error};
+use crate::perfusion::balance::BeadFaces;
 use crate::perfusion::multigrid::level_dims;
-use crate::{Precision, VoxelError};
+use crate::{PerfusionProblem, Precision, VoxelError};
 
 /// The granularity a buffer is counted in: 2 MiB, the GPU's large page, by which the driver
 /// rounds a large allocation. Counting each buffer so bounds what the driver takes from the free
@@ -36,11 +38,13 @@ pub const GRANULE: u64 = 2 << 20;
 pub const POOL_MINIMUM: u64 = 32 << 20;
 
 /// The bytes of each buffer of a perfusion solve of a grid of `dims` voxels whose wells reach
-/// at most `well_voxels` voxels (the sum of the wells' voxels, each voxel counted per well), in
-/// `precision`, in the order the solve allocates them; saturating at `u64::MAX`.
+/// at most `well_voxels` voxels (the sum of the wells' voxels, each voxel counted per well) and
+/// whose beads' faces have `bead_voxels` free voxels beside them, in `precision`, in the order
+/// the solve allocates them; saturating at `u64::MAX`.
 pub(crate) fn perfusion_buffers(
     dims: [usize; 3],
     well_voxels: usize,
+    bead_voxels: usize,
     precision: Precision,
 ) -> Vec<u64> {
     let real: u64 = match precision {
@@ -61,9 +65,12 @@ pub(crate) fn perfusion_buffers(
     for &level in &levels[1..] {
         buffers.extend([cells(level).saturating_mul(real); 4]);
     }
-    if well_voxels > 0 {
-        let m = well_voxels as u64;
-        buffers.extend([m.saturating_mul(4), m.saturating_mul(8)]);
+    // The wells' voxels and the bead faces' voxels: an index and a value each.
+    for m in [well_voxels, bead_voxels] {
+        if m > 0 {
+            let m = m as u64;
+            buffers.extend([m.saturating_mul(4), m.saturating_mul(8)]);
+        }
     }
     buffers.extend([8 * u64::from(DOT_BLOCKS), 8]);
     buffers
@@ -71,14 +78,27 @@ pub(crate) fn perfusion_buffers(
 
 /// The device memory in bytes a perfusion solve of a grid of `dims` voxels needs in
 /// `precision`, its wells reaching at most `well_voxels` voxels (the sum over the wells of
-/// their voxels): each of its buffers rounded up to the [`GRANULE`], at least the
-/// [`POOL_MINIMUM`], saturating at `u64::MAX`. From the dims and the count alone, so a grid too
-/// large for the device is refused before any array of it exists.
-pub fn perfusion_bytes(dims: [usize; 3], well_voxels: usize, precision: Precision) -> u64 {
-    (perfusion_buffers(dims, well_voxels, precision).into_iter())
+/// their voxels) and its beads' faces `bead_voxels` free voxels: each of its buffers rounded up
+/// to the [`GRANULE`], at least the [`POOL_MINIMUM`], saturating at `u64::MAX`. From the dims
+/// and the counts alone, so a grid too large for the device is refused before any array of it
+/// exists on the device.
+pub fn perfusion_bytes(
+    dims: [usize; 3],
+    well_voxels: usize,
+    bead_voxels: usize,
+    precision: Precision,
+) -> u64 {
+    (perfusion_buffers(dims, well_voxels, bead_voxels, precision).into_iter())
         .map(|bytes| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX))
         .fold(0u64, u64::saturating_add)
         .max(POOL_MINIMUM)
+}
+
+/// [`perfusion_bytes`] of the solve of `problem` in `precision`, its counts from the problem.
+pub fn perfusion_bytes_of(problem: &PerfusionProblem, precision: Precision) -> u64 {
+    let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
+    let beads = BeadFaces::new(problem).voxels.len();
+    perfusion_bytes(problem.grid.dims, wells, beads, precision)
 }
 
 /// A buffer on a device, counted in its [`CudaDevice::live_bytes`] while it lives.

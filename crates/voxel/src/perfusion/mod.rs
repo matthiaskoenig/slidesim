@@ -10,6 +10,7 @@
 //! a multigrid V-cycle on the tissue ([`multigrid::Multigrid`]) with the nodes held, and the tree
 //! solve again.
 
+pub(crate) mod balance;
 mod cpu;
 mod cuda;
 pub mod multigrid;

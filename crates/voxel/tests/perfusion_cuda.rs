@@ -11,7 +11,7 @@ use std::time::Instant;
 use contracts::{MeshSource, Scene, Study};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
-use voxel::cuda::memory::{GRANULE, perfusion_bytes};
+use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
 use voxel::{Device, Fractions, Grid, PerfusionProblem, Precision, VoxelError};
@@ -181,7 +181,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     let grid = Grid::new([[0.0; 3], [4000.0; 3]], 1.0).unwrap();
     let free = dev.free_memory().unwrap();
     for precision in [Precision::Single, Precision::Double] {
-        let needed = perfusion_bytes(grid.dims, 0, precision);
+        let needed = perfusion_bytes(grid.dims, 0, 0, precision);
         assert!(needed > free, "{needed} bytes fit in {free}");
         match dev.ensure_fits(needed) {
             Err(VoxelError::Memory { needed: n, free: f }) => {
@@ -209,7 +209,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     for precision in [Precision::Single, Precision::Double] {
         match perfusion::solve(&problem, &gpu, precision, RTOL) {
             Err(VoxelError::Memory { needed, free }) => {
-                assert_eq!(needed, perfusion_bytes(problem.grid.dims, 0, precision));
+                assert_eq!(needed, perfusion_bytes(problem.grid.dims, 0, 0, precision));
                 assert!(needed > free);
             }
             other => panic!("{precision:?}: {:?}", other.map(|s| s.iterations)),
@@ -238,10 +238,9 @@ fn the_device_memory_of_a_solve_stays_within_its_estimate() {
     let gpu = Device::Cuda(dev.clone());
     for mode in ["trees", "beads"] {
         let problem = set_10_problem(mode, 1000.0);
-        let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
         for precision in [Precision::Single, Precision::Double] {
             let what = format!("set 10 {mode}, {precision:?}");
-            let estimate = perfusion_bytes(problem.grid.dims, wells, precision);
+            let estimate = perfusion_bytes_of(&problem, precision);
             // The kernels and the context's lazy allocations in place first.
             solve(&format!("{what}, warm"), &problem, &gpu, precision);
             let mut taken = None;
@@ -294,7 +293,7 @@ fn single_precision_needs_less_device_memory_than_double() {
     ] {
         let voxels = dims.iter().product::<usize>() as f64;
         let [single, double] = [Precision::Single, Precision::Double]
-            .map(|precision| perfusion_bytes(dims, 0, precision) as f64 / voxels);
+            .map(|precision| perfusion_bytes(dims, 0, 0, precision) as f64 / voxels);
         eprintln!("{dims:?}: {single:.1} bytes per voxel in single, {double:.1} in double");
         assert!(single <= double, "{dims:?}");
         if voxels > 1e7 {
@@ -364,7 +363,6 @@ fn gpu_perfusion_timings_on_set_10() {
         ("beads", 200.0),
     ] {
         let problem = set_10_problem(mode, voxel_um);
-        let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
         let what = format!("set 10 {mode} at {voxel_um} um");
         let reference = solve(
             &format!("{what}, CPU {threads} threads"),
@@ -398,7 +396,7 @@ fn gpu_perfusion_timings_on_set_10() {
                  free memory {taken}, estimate {}, tissue pressures differ by {tissue:.3e}",
                 dev.peak_bytes(),
                 dev.peak_bytes() as f64 / problem.grid.len() as f64,
-                perfusion_bytes(problem.grid.dims, wells, precision),
+                perfusion_bytes_of(&problem, precision),
             );
         }
     }

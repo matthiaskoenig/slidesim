@@ -693,3 +693,160 @@ fn a_graph_with_a_cycle_is_an_error_naming_its_tree() {
     assert_eq!(*tree, TreeId::P, "{message}");
     assert!(message.contains("cycle"), "{message}");
 }
+
+/// Debug lines of the `voxel` crate to stderr: the solves' iterations.
+struct StderrLog;
+
+impl log::Log for StderrLog {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Debug && metadata.target().starts_with("voxel")
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("{}", record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// A Neumaier sum of `values` in their order.
+fn compensated(values: impl Iterator<Item = f64>) -> f64 {
+    let (mut sum, mut compensation) = (0.0f64, 0.0f64);
+    for v in values {
+        let t = sum + v;
+        compensation += if sum.abs() >= v.abs() {
+            (sum - t) + v
+        } else {
+            (v - t) + sum
+        };
+        sum = t;
+    }
+    sum + compensation
+}
+
+/// The imbalance's rounding floor on set 10 beads at `SLIDESIM_VOXEL_UM` (default 100) on
+/// `SLIDESIM_CPU_THREADS` threads (default 32), for the report: the solve's iterations at the
+/// debug level (the residual and, past the residual's convergence, the imbalance), then the
+/// converged solution's bead flows summed plainly and compensated, and the bound
+/// `eps sum |q| / inflow`; then solves to tighter tolerances, which show where the imbalance
+/// stops falling; and the GPU's solves in both precisions where a device opens. Run with
+/// `--ignored --nocapture`.
+#[test]
+#[ignore = "minutes and tens of GB at 100 um, for the report"]
+fn imbalance_floor_on_set_10_beads() {
+    log::set_logger(&StderrLog).unwrap();
+    log::set_max_level(log::LevelFilter::Debug);
+    let env = |name: &str, default: f64| {
+        (std::env::var(name).ok())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    };
+    let voxel_um = env("SLIDESIM_VOXEL_UM", 100.0);
+    let threads = env("SLIDESIM_CPU_THREADS", 32.0) as usize;
+    let (spec, perfusion, raw) = set_10("beads", voxel_um);
+    let pool = ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap();
+    let problem = pool
+        .install(|| PerfusionProblem::assemble(&spec, &perfusion, &raw))
+        .unwrap();
+    let cpu = Device::Cpu { threads };
+    for rtol in [1e-10, 1e-12] {
+        eprintln!(
+            "set 10 beads at {voxel_um} um, {} voxels, rtol {rtol:e}",
+            problem.grid.len()
+        );
+        let start = Instant::now();
+        let solution = match perfusion::solve(&problem, &cpu, Precision::Double, rtol) {
+            Ok(solution) => solution,
+            Err(e) => {
+                eprintln!("rtol {rtol:e}: {e}");
+                continue;
+            }
+        };
+        eprintln!(
+            "rtol {rtol:e}: {} iterations, residual {:e}, imbalance {:e}, {:.1} s",
+            solution.iterations,
+            solution.residual,
+            solution.imbalance,
+            start.elapsed().as_secs_f64()
+        );
+        // Every bead face's flow out of its bead (tags 1 and 2 in, 3 out of the domain), in the
+        // order of the faces.
+        let grid = &problem.grid;
+        let tags = &problem.bead_tag;
+        let stride = [1, grid.dims[0], grid.dims[0] * grid.dims[1]];
+        let mut flows: Vec<f64> = Vec::new();
+        // `|A| |x|` of each free voxel's row: the magnitude the rounding of `A x` scales with.
+        let mut rows = vec![0.0; grid.len()];
+        let p = &solution.tissue_pa;
+        for at in 0..grid.len() {
+            let ijk = grid.ijk(at);
+            for d in 0..3 {
+                let q = solution.face_flux[d][at];
+                let g = problem.face_g[d][at];
+                if ijk[d] + 1 == grid.dims[d] || g == 0.0 {
+                    continue;
+                }
+                let next = at + stride[d];
+                let size = g * (p[at].abs() + p[next].abs());
+                for side in [at, next] {
+                    if tags[side] == 0 && size.is_finite() {
+                        rows[side] += size;
+                    }
+                }
+                let (a, b) = (tags[at], tags[next]);
+                if a != b {
+                    if a != 0 {
+                        flows.push(q);
+                    }
+                    if b != 0 {
+                        flows.push(-q);
+                    }
+                }
+            }
+        }
+        let plain_net: f64 = flows.iter().sum();
+        let inflow = compensated(flows.iter().copied().filter(|&q| q > 0.0));
+        let magnitude: f64 = flows.iter().map(|q| q.abs()).sum();
+        let row_sum = compensated(rows.iter().copied());
+        let row_norm = compensated(rows.iter().map(|r| r * r)).sqrt();
+        eprintln!(
+            "rtol {rtol:e}: the rounding of A x over the inflow: eps sum_i (|A||x|)_i / inflow \
+             {:e}, eps |(|A||x|)|_2 / inflow {:e}",
+            f64::EPSILON * row_sum / inflow,
+            f64::EPSILON * row_norm / inflow
+        );
+        eprintln!(
+            "rtol {rtol:e}: {} bead face flows, inflow {inflow:e}, sum |q| / inflow {:.3}; \
+             imbalance plain {:e}, compensated {:e}; bound eps sum |q| / inflow {:e}, times \
+             the faces {:e}",
+            flows.len(),
+            magnitude / inflow,
+            plain_net.abs() / inflow,
+            compensated(flows.iter().copied()).abs() / inflow,
+            f64::EPSILON * magnitude / inflow,
+            f64::EPSILON * magnitude / inflow * flows.len() as f64,
+        );
+    }
+    // The GPU's iterations and the parts of its solve, where a device opens.
+    if let Some(dev) = voxel::testing::cuda_or_skip() {
+        let gpu = Device::Cuda(dev);
+        for precision in [Precision::Double, Precision::Single] {
+            let start = Instant::now();
+            let solution = pool
+                .install(|| perfusion::solve(&problem, &gpu, precision, 1e-10))
+                .unwrap();
+            eprintln!(
+                "GPU {precision:?}: {} iterations, residual {:e}, imbalance {:e}, {:.3} s",
+                solution.iterations,
+                solution.residual,
+                solution.imbalance,
+                start.elapsed().as_secs_f64()
+            );
+        }
+    }
+}

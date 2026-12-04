@@ -7,6 +7,7 @@
 
 use rayon::prelude::*;
 
+use super::balance::{self, BeadFaces, root_flows};
 use super::multigrid::Multigrid;
 use super::tree::TreeSolver;
 use super::{BLOCK, PerfusionSolution, Tissue, sum_blocks};
@@ -345,6 +346,8 @@ pub(crate) fn solve(
 ) -> Result<PerfusionSolution, VoxelError> {
     let mut system = System::new(problem);
     let tree = TreeSolver::new(&problem.graph, &problem.wells, &problem.root_pa)?;
+    let faces = BeadFaces::new(problem);
+    let imbalance = |x: &Pair| balance::imbalance(problem, &faces, &x.n, &faces.gather(&x.t));
     let multigrid = Multigrid::of(problem, &system.tissue);
     // Only the multigrid restricts the parts of the diagonal.
     system.tissue.held = Vec::new();
@@ -382,8 +385,8 @@ pub(crate) fn solve(
         let mut rz = r.dot(&z);
         // The true relative residual at the start of the current window.
         let mut window_start = 1.0;
-        let fail = |what: String, residual: f64, x: &Pair, system: &System| {
-            let imbalance = imbalance(problem, &system.tissue, x);
+        let fail = |what: String, residual: f64, x: &Pair| {
+            let imbalance = imbalance(x);
             VoxelError::Solver(format!(
                 "the perfusion's conjugate gradient {what}: relative residual {residual:e}, \
                  imbalance {imbalance:e}, tolerance {rtol:e}"
@@ -395,13 +398,14 @@ pub(crate) fn solve(
             let pq = p.dot(&q);
             if !(pq > 0.0 && pq.is_finite()) {
                 let what = format!("broke down at iteration {iterations} (p A p = {pq:e})");
-                return Err(fail(what, r.dot(&r).sqrt() / b_norm, &x, &system));
+                return Err(fail(what, r.dot(&r).sqrt() / b_norm, &x));
             }
             let alpha = rz / pq;
             x.add_scaled(alpha, &p);
             r.add_scaled(-alpha, &q);
             let window_end = iterations % STAGNATION_WINDOW == 0;
-            if r.dot(&r).sqrt() <= rtol * b_norm || window_end {
+            let recurrence = r.dot(&r).sqrt();
+            if recurrence <= rtol * b_norm || window_end {
                 // The true residual into `z` (rewritten by the preconditioner below), then it
                 // replaces the recurrence's.
                 system.apply(&x, &mut q, &mut sums);
@@ -410,7 +414,14 @@ pub(crate) fn solve(
                 z.add_scaled(-1.0, &q);
                 std::mem::swap(&mut r, &mut z);
                 residual = r.dot(&r).sqrt() / b_norm;
-                if residual <= rtol && imbalance(problem, &system.tissue, &x) <= rtol {
+                let balance = (residual <= rtol).then(|| imbalance(&x));
+                log::debug!(
+                    "perfusion on the CPU, iteration {iterations}: recurrence residual {:e}, true \
+                     residual {residual:e}, imbalance {}",
+                    recurrence / b_norm,
+                    checked(balance)
+                );
+                if balance.is_some_and(|imbalance| imbalance <= rtol) {
                     break;
                 }
                 if window_end {
@@ -420,14 +431,19 @@ pub(crate) fn solve(
                              {window_start:e} by less than a factor {STAGNATION_FACTOR} over \
                              {STAGNATION_WINDOW} iterations"
                         );
-                        return Err(fail(what, residual, &x, &system));
+                        return Err(fail(what, residual, &x));
                     }
                     window_start = residual;
                 }
+            } else {
+                log::debug!(
+                    "perfusion on the CPU, iteration {iterations}: recurrence residual {:e}",
+                    recurrence / b_norm
+                );
             }
             if iterations == MAX_ITERATIONS {
                 let what = format!("did not converge in {MAX_ITERATIONS} iterations");
-                return Err(fail(what, r.dot(&r).sqrt() / b_norm, &x, &system));
+                return Err(fail(what, r.dot(&r).sqrt() / b_norm, &x));
             }
             preconditioner.apply(&system, &r, &mut z);
             let rz_next = r.dot(&z);
@@ -435,7 +451,22 @@ pub(crate) fn solve(
             rz = rz_next;
         }
     }
-    Ok(solution(problem, &system.tissue, x, iterations, residual))
+    Ok(solution(
+        problem,
+        &system.tissue,
+        &faces,
+        x,
+        iterations,
+        residual,
+    ))
+}
+
+/// An imbalance for the log: its value, or that it was not checked.
+pub(crate) fn checked(imbalance: Option<f64>) -> String {
+    imbalance.map_or_else(
+        || "not checked".to_string(),
+        |imbalance| format!("{imbalance:e}"),
+    )
 }
 
 /// The pressure of voxel `i` with the free voxels at `x_t`: a bead voxel's its bead's, a voxel
@@ -448,95 +479,11 @@ fn pressure(problem: &PerfusionProblem, tissue: &Tissue, x_t: &[f64], i: usize) 
     }
 }
 
-/// The flow out of the beads of each tag into the voxels around them with the free voxels at
-/// `x_t` ([`PerfusionSolution::bead_flow`]): each layer's sums on the threads of the rayon pool,
-/// added in the layers' order. Empty without beads.
-fn bead_flows(problem: &PerfusionProblem, tissue: &Tissue, x_t: &[f64]) -> Vec<f64> {
-    if problem.bead_tag.is_empty() {
-        return Vec::new();
-    }
-    let grid = &problem.grid;
-    let [nx, ny, nz] = grid.dims;
-    let layer = nx * ny;
-    let stride = [1, nx, layer];
-    let tags = &problem.bead_tag;
-    let layers: Vec<[f64; 3]> = (0..nz)
-        .into_par_iter()
-        .map(|k| {
-            let mut sums = [0.0; 3];
-            for j in 0..ny {
-                for i in 0..nx {
-                    let at = i + nx * j + layer * k;
-                    let ijk = [i, j, k];
-                    for d in 0..3 {
-                        let g = problem.face_g[d][at];
-                        if ijk[d] + 1 == grid.dims[d] || g == 0.0 {
-                            continue;
-                        }
-                        let next = at + stride[d];
-                        let (a, b) = (tags[at], tags[next]);
-                        if a == b {
-                            continue;
-                        }
-                        let flux = g
-                            * (pressure(problem, tissue, x_t, at)
-                                - pressure(problem, tissue, x_t, next));
-                        if a != 0 {
-                            sums[a as usize - 1] += flux;
-                        }
-                        if b != 0 {
-                            sums[b as usize - 1] -= flux;
-                        }
-                    }
-                }
-            }
-            sums
-        })
-        .collect();
-    let mut total = vec![0.0; 3];
-    for sums in layers {
-        for (total, sum) in total.iter_mut().zip(sums) {
-            *total += sum;
-        }
-    }
-    total
-}
-
-/// The flow from each root's Dirichlet point into its node with the nodes at `x_n`.
-fn root_flows(problem: &PerfusionProblem, x_n: &[f64]) -> Vec<f64> {
-    (problem.graph.roots.iter().zip(&problem.root_pa))
-        .map(|(root, pa)| root.conductance * (pa - x_n[root.node as usize]))
-        .collect()
-}
-
-/// `|inflow - outflow| / inflow` of `flows` into the domain, 0 where nothing flows.
-fn imbalance_of(flows: impl Iterator<Item = f64>) -> f64 {
-    let (mut inflow, mut outflow) = (0.0, 0.0);
-    for q in flows {
-        if q > 0.0 {
-            inflow += q;
-        } else {
-            outflow -= q;
-        }
-    }
-    if inflow == 0.0 && outflow == 0.0 {
-        0.0
-    } else {
-        (inflow - outflow).abs() / inflow
-    }
-}
-
-/// The imbalance of the roots' and beads' flows with the pressures `x`.
-pub(crate) fn imbalance(problem: &PerfusionProblem, tissue: &Tissue, x: &Pair) -> f64 {
-    let roots = root_flows(problem, &x.n);
-    let beads = bead_flows(problem, tissue, &x.t);
-    imbalance_of(roots.into_iter().chain(beads))
-}
-
 /// The solution of the pressures `x`: the voxels' pressures and the flows from them.
 pub(crate) fn solution(
     problem: &PerfusionProblem,
     tissue: &Tissue,
+    faces: &BeadFaces,
     x: Pair,
     iterations: u32,
     residual: f64,
@@ -584,8 +531,8 @@ pub(crate) fn solution(
         terminal_flow[well.terminal as usize] += flows.iter().sum::<f64>();
     }
     let root_flow = root_flows(problem, &x.n);
-    let bead_flow = bead_flows(problem, tissue, &x.t);
-    let imbalance = imbalance_of(root_flow.iter().chain(&bead_flow).copied());
+    let bead_flow = faces.flows(&faces.gather(&x.t));
+    let imbalance = balance::imbalance_of(root_flow.iter().chain(&bead_flow).copied());
     PerfusionSolution {
         tissue_pa,
         node_pa: x.n,
