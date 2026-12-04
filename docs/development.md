@@ -204,13 +204,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The shell scripts and the Python of the scripts are kept clean of ShellCheck's and Ruff's
-findings, the workflows of CI of actionlint's (with ShellCheck on the scripts of their steps), and
-the tests of the Python scripts pass (the last two also in the job `check` of CI;
-`scripts/check.sh` runs them all, in both tiers):
+findings, the Python in Ruff's format, the workflows of CI clean of actionlint's (with ShellCheck
+on the scripts of their steps), and the tests of the Python scripts pass (the last two also in the
+job `check` of CI; `scripts/check.sh` runs them all, in both tiers):
 
 ```bash
 git ls-files '*.sh' | xargs uvx --from shellcheck-py==0.11.0.1 shellcheck -x
 git ls-files '*.py' | xargs uvx ruff check
+git ls-files '*.py' | xargs uvx ruff format --check
 uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 \
     actionlint .github/workflows/*.yml
 uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py

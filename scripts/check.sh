@@ -150,6 +150,7 @@ mapfile -t python_scripts < <(git ls-files '*.py')
 if [[ "$FAST" == 1 ]]; then
   step shellcheck uvx --from shellcheck-py==0.11.0.1 shellcheck -x "${shell_scripts[@]}"
   step ruff uvx ruff check "${python_scripts[@]}"
+  step "ruff format" uvx ruff format --check "${python_scripts[@]}"
   if [[ -d viewer/node_modules ]]; then
     step "lint of the viewer" npm run lint --prefix viewer
     step "type check of the viewer" npm run typecheck --prefix viewer
@@ -175,6 +176,7 @@ elif [[ "$CI_ONLY" == 0 ]]; then
 
   step shellcheck uvx --from shellcheck-py==0.11.0.1 shellcheck -x "${shell_scripts[@]}"
   step ruff uvx ruff check "${python_scripts[@]}"
+  step "ruff format" uvx ruff format --check "${python_scripts[@]}"
   # As the job docs of .github/workflows/docs.yml: --strict fails on any warning, such as a
   # link to a page outside the site (docs/superpowers is excluded from it).
   step "docs build" uvx --from zensical==0.1.3 zensical build --clean --strict
