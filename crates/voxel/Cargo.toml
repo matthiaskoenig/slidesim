@@ -12,3 +12,8 @@ contracts = { path = "../contracts" }
 # which would bring in PETSc: the voxel engine is free of it.
 vessels = { path = "../vessels", default-features = false }
 thiserror = "2"
+
+[dev-dependencies]
+# The synthetic vessel sets of `vessels::fixture` for the tests, still without the feature `mesh`:
+# a default-features dev-dependency would turn it on for the test builds.
+vessels = { path = "../vessels", default-features = false, features = ["fixture"] }

@@ -1,0 +1,489 @@
+//! The vascular trees as graphs of vessel pieces over the voxels.
+//!
+//! Every segment of the arterial, portal and venous trees is clipped against the voxels along its
+//! centerline ([`clip_segment`]); each piece inside one voxel becomes a node with its true length,
+//! radius and lumen volume, linked to the pieces before and after it along the segment, and the
+//! segments are linked to each other where they meet. The trees stay trees: a node per piece, not
+//! per voxel, so a vessel thinner than a voxel keeps its exact length and resistance, and the tree
+//! part of the pressure solve is a sweep from the leaves to the roots.
+
+use std::collections::{HashMap, VecDeque};
+use std::f64::consts::PI;
+
+use vessels::{RawSegment, RawTree, TreeId, VesselError, VesselTrees, radius_um};
+
+use crate::clip::{MIN_PIECE_OVER_VOXEL, Piece, clip_segment};
+use crate::{Grid, VoxelError};
+
+/// Micrometres per millimetre: the vessel sets state their positions in mm.
+const UM_PER_MM: f64 = 1000.0;
+
+/// The vessel trees of a set as one graph of pieces: the nodes of the arterial tree first, then
+/// those of the portal and of the venous tree. The biliary tree carries no flow and has no nodes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VesselGraph {
+    /// The vessel pieces, tree by tree, each tree's from its roots to its leaves.
+    pub nodes: Vec<Node>,
+    /// The links between pieces: along a segment, and from the last piece of a segment to the
+    /// first piece of each segment it branches into.
+    pub edges: Vec<Edge>,
+    /// Where each tree enters the box, the nodes whose pressure the circulation outside sets.
+    pub roots: Vec<Root>,
+    /// The terminals of the three trees, where they exchange with the tissue, in the order of
+    /// `T.arrow`.
+    pub terminals: Vec<GraphTerminal>,
+}
+
+/// One vessel piece: the part of a segment's centerline inside one voxel, or several such parts
+/// merged where one of them is a sliver shorter than [`MIN_PIECE_OVER_VOXEL`] voxels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Node {
+    /// The tree the piece belongs to.
+    pub tree: TreeId,
+    /// The voxel the piece lies in, by its linear index ([`Grid::index`]): for merged parts, the
+    /// voxel of the merged piece's midpoint.
+    pub voxel: u32,
+    /// The midpoint of the piece along the centerline, in um.
+    pub centre_um: [f64; 3],
+    /// The length of the piece along the centerline, in um.
+    pub length_um: f64,
+    /// The radius of its segment, in um.
+    pub radius_um: f64,
+    /// Its lumen volume `pi r^2 L`, in um^3.
+    pub volume_um3: f64,
+}
+
+/// A link between two consecutive pieces of a tree.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Edge {
+    /// The piece nearer the root, by its index in [`VesselGraph::nodes`].
+    pub a: u32,
+    /// The piece farther from the root.
+    pub b: u32,
+    /// The Poiseuille conductance between the two pieces' midpoints, in um^3/(s Pa): the half of
+    /// each piece in series, `1/G = 8 mu / pi (L_a / (2 r_a^4) + L_b / (2 r_b^4))`.
+    pub conductance: f64,
+}
+
+/// A node where a tree enters the box.
+///
+/// The pressure applies at the upstream end of the node's piece, half its length from the node's
+/// centre: the tree's root itself, or the point where a segment from a root outside the box
+/// crosses into it. The pressure solve adds the resistance of that half piece,
+/// `8 mu (L / 2) / (pi r^4)`, between the two.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Root {
+    /// The tree.
+    pub tree: TreeId,
+    /// The node, by its index in [`VesselGraph::nodes`].
+    pub node: u32,
+    /// The pressure at the upstream end of the node's piece, in Pa, where the vessel set states
+    /// one: at the tree's root the root node's pressure, and where a segment enters the box the
+    /// pressures of its two ends interpolated linearly to the crossing (the pressure along a
+    /// tube of one radius is linear). `None` for a tree whose graph states no pressures, such as
+    /// the venous tree, whose root pressure the study gives.
+    pub pressure_pa: Option<f64>,
+}
+
+/// A terminal of a tree, where its blood exchanges with the tissue.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GraphTerminal {
+    /// The tree.
+    pub tree: TreeId,
+    /// The last piece of the segment ending at the terminal, by its index in
+    /// [`VesselGraph::nodes`].
+    pub node: u32,
+    /// The terminal point in um, the end of that segment.
+    pub at_um: [f64; 3],
+    /// The radius of that segment in um.
+    pub radius_um: f64,
+    /// The pressure at the terminal in Pa, where the vessel set states one.
+    pub pressure_pa: Option<f64>,
+    /// The flow through the terminal in um^3/s, as `T.arrow` states it.
+    pub flow_um3_per_s: Option<f64>,
+}
+
+impl VesselGraph {
+    /// The graph of pieces of the arterial, portal and venous trees of `raw` over the voxels of
+    /// `grid`, with the blood viscosity `viscosity_pa_s` for the conductances. The biliary tree is
+    /// left out.
+    ///
+    /// Each tree's topology comes from the segment ends, which meet where their positions in mm
+    /// are equal to the bit, and is oriented from [`RawTree::root`]. A segment's radius is its
+    /// `radius_mm` where the file states one, else the radius of a cylinder of its volume and
+    /// length ([`radius_um`]). Each segment is clipped to the box: the parts outside it are
+    /// dropped. Where a segment enters the box from a part of its tree outside it (as the inlet
+    /// of each tree of set 10 does the box of the finite element study), the first piece inside
+    /// is a [`Root`]; where one leaves the box, its part inside ends there, and the segments
+    /// beyond link to nothing inside the box, with each first piece back in the box a root again.
+    /// A piece shorter than [`MIN_PIECE_OVER_VOXEL`] times
+    /// the voxel size merges into the longer of its neighbours along the segment, until every
+    /// piece is at least that long or the segment is one piece; the merged piece keeps the
+    /// summed length and lies in the voxel of its midpoint. Where segments meet, the last piece
+    /// of the segment towards the root links to the first piece of each segment it branches
+    /// into; at a root with several segments, the first piece of the first is the root node and
+    /// the others link to it. A terminal sits on the last piece of the segment ending at its
+    /// point.
+    ///
+    /// Errors: [`VoxelError::Topology`] naming the tree for a tree with segments and no root, a
+    /// root at no segment end, a cycle, or a segment not reached from the root;
+    /// [`VoxelError::Terminal`] naming the tree and the point for a terminal outside the box, at
+    /// no node of its tree, or on its root; [`VoxelError::Vessels`] for a radius that is not
+    /// finite and positive; [`VoxelError::Grid`] for a grid of more voxels than a `u32` indexes.
+    pub fn rasterize(
+        raw: &VesselTrees,
+        grid: &Grid,
+        viscosity_pa_s: f64,
+    ) -> Result<VesselGraph, VoxelError> {
+        if u32::try_from(grid.len().saturating_sub(1)).is_err() {
+            return Err(VoxelError::Grid(format!(
+                "{} voxels, more than the vessel graph indexes (2^32)",
+                grid.len()
+            )));
+        }
+        let mut builder = Builder {
+            raw,
+            grid,
+            viscosity_pa_s,
+            graph: VesselGraph {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                roots: Vec::new(),
+                terminals: Vec::new(),
+            },
+        };
+        let mut trees = HashMap::new();
+        for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
+            let topology = Topology::of(tree)?;
+            let last_pieces = builder.add_tree(tree, &topology)?;
+            trees.insert(tree.id, (topology, last_pieces));
+        }
+        for terminal in raw.terminals.iter().filter(|t| t.tree != TreeId::B) {
+            let at_um = terminal.at.map(|x| x * UM_PER_MM);
+            let error = |message: String| VoxelError::Terminal {
+                tree: terminal.tree,
+                at_um,
+                message,
+            };
+            if grid.voxel_of(at_um).is_none() {
+                let upper: [f64; 3] = std::array::from_fn(|axis| {
+                    grid.min_um[axis] + grid.dims[axis] as f64 * grid.voxel_um
+                });
+                return Err(error(format!(
+                    "outside the box of the grid, {:?} to {upper:?} um",
+                    grid.min_um
+                )));
+            }
+            let Some((topology, last_pieces)) = trees.get(&terminal.tree) else {
+                return Err(error("its tree is not in the vessel set".to_string()));
+            };
+            let Some(&vertex) = topology.vertex.get(&key(terminal.at)) else {
+                return Err(error("at no node of its tree".to_string()));
+            };
+            let Some(segment) = topology.parent[vertex] else {
+                return Err(error("on the root of its tree".to_string()));
+            };
+            let Some(node) = last_pieces[segment] else {
+                return Err(error("its segment has no piece in the box".to_string()));
+            };
+            builder.graph.terminals.push(GraphTerminal {
+                tree: terminal.tree,
+                node,
+                at_um,
+                radius_um: builder.graph.nodes[node as usize].radius_um,
+                pressure_pa: terminal.pressure_pa,
+                flow_um3_per_s: terminal.flow_um3_per_s,
+            });
+        }
+        Ok(builder.graph)
+    }
+}
+
+/// The key a node position is matched by: its bits, as `vessels` keys the node pressures.
+fn key(at_mm: [f64; 3]) -> [u64; 3] {
+    at_mm.map(f64::to_bits)
+}
+
+/// The topology of one tree: its nodes (the distinct segment ends), and its segments oriented
+/// from the root, in breadth-first order.
+struct Topology {
+    /// The index of each node, by its key.
+    vertex: HashMap<[u64; 3], usize>,
+    /// The position of each node in mm.
+    position: Vec<[f64; 3]>,
+    /// The segment ending at each node coming from the root; `None` at the root.
+    parent: Vec<Option<usize>>,
+    /// The segments in breadth-first order from the root, each as `(segment, from, to)` with
+    /// `from` the node nearer the root.
+    order: Vec<(usize, usize, usize)>,
+}
+
+impl Topology {
+    /// The topology of `tree`; an error naming the tree where it is no tree rooted at its root.
+    fn of(tree: &RawTree) -> Result<Topology, VoxelError> {
+        let error = |message: String| VoxelError::Topology {
+            tree: tree.id,
+            message,
+        };
+        let mut vertex = HashMap::new();
+        let mut position = Vec::new();
+        let mut incident: Vec<Vec<usize>> = Vec::new();
+        let mut ends = Vec::with_capacity(tree.segments.len());
+        for (s, segment) in tree.segments.iter().enumerate() {
+            let [a, b] = [segment.a, segment.b].map(|at| {
+                *vertex.entry(key(at)).or_insert_with(|| {
+                    position.push(at);
+                    incident.push(Vec::new());
+                    position.len() - 1
+                })
+            });
+            incident[a].push(s);
+            if b != a {
+                incident[b].push(s);
+            }
+            ends.push([a, b]);
+        }
+        let mut topology = Topology {
+            parent: vec![None; position.len()],
+            vertex,
+            position,
+            order: Vec::with_capacity(tree.segments.len()),
+        };
+        if tree.segments.is_empty() {
+            return Ok(topology);
+        }
+        let Some(root_mm) = tree.root else {
+            return Err(error("no root, so no direction of flow".to_string()));
+        };
+        let Some(&root) = topology.vertex.get(&key(root_mm)) else {
+            return Err(error(format!(
+                "the root at {:?} um is the end of none of its segments",
+                um(root_mm)
+            )));
+        };
+
+        let mut reached = vec![false; topology.position.len()];
+        let mut used = vec![false; tree.segments.len()];
+        let mut queue = VecDeque::from([root]);
+        reached[root] = true;
+        while let Some(from) = queue.pop_front() {
+            for &s in &incident[from] {
+                if std::mem::replace(&mut used[s], true) {
+                    continue;
+                }
+                let to = if ends[s][0] == from {
+                    ends[s][1]
+                } else {
+                    ends[s][0]
+                };
+                if reached[to] {
+                    return Err(error(format!(
+                        "a cycle closes at {:?} um, reached a second time by the segment from \
+                         {:?} um",
+                        um(topology.position[to]),
+                        um(topology.position[from])
+                    )));
+                }
+                reached[to] = true;
+                topology.parent[to] = Some(s);
+                topology.order.push((s, from, to));
+                queue.push_back(to);
+            }
+        }
+        if let Some(s) = used.iter().position(|&used| !used) {
+            let segment = &tree.segments[s];
+            return Err(error(format!(
+                "the segment from {:?} to {:?} um is not reached from the root at {:?} um",
+                um(segment.a),
+                um(segment.b),
+                um(root_mm)
+            )));
+        }
+        Ok(topology)
+    }
+}
+
+/// A position in mm in um, as the errors name it.
+fn um(at_mm: [f64; 3]) -> [f64; 3] {
+    at_mm.map(|x| x * UM_PER_MM)
+}
+
+/// The graph as it is built, tree by tree.
+struct Builder<'a> {
+    raw: &'a VesselTrees,
+    grid: &'a Grid,
+    viscosity_pa_s: f64,
+    graph: VesselGraph,
+}
+
+impl Builder<'_> {
+    /// Adds the nodes, edges and roots of one tree. Returns the last piece of each segment, by
+    /// the segment's index, where its part in the box reaches the segment's end away from the
+    /// root.
+    fn add_tree(
+        &mut self,
+        tree: &RawTree,
+        topology: &Topology,
+    ) -> Result<Vec<Option<u32>>, VoxelError> {
+        // The piece at each node of the tree the segments leaving it link to: the last piece of
+        // the segment arriving from the root, or the first piece of the first segment leaving a
+        // node that none arrives at inside the box.
+        let mut at_vertex: Vec<Option<u32>> = vec![None; topology.position.len()];
+        let mut last_pieces = vec![None; tree.segments.len()];
+        let floor_um = MIN_PIECE_OVER_VOXEL * self.grid.voxel_um;
+        for &(s, from, to) in &topology.order {
+            let segment = &tree.segments[s];
+            let (a_mm, b_mm) = (topology.position[from], topology.position[to]);
+            let (a_um, b_um) = (um(a_mm), um(b_mm));
+            let length_um = distance(a_um, b_um);
+            let radius_um = segment_radius_um(tree.id, segment, a_um, b_um)?;
+            let pieces = merge_slivers(&clip_segment(self.grid, a_um, b_um), length_um, floor_um);
+            let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
+                continue;
+            };
+
+            let start =
+                u32::try_from(self.graph.nodes.len()).map_err(|_| VoxelError::Topology {
+                    tree: tree.id,
+                    message: "more vessel pieces than the graph indexes (2^32)".to_string(),
+                })?;
+            for (k, piece) in pieces.iter().enumerate() {
+                let t_mid = 0.5 * (piece.t0 + piece.t1);
+                let piece_um = (piece.t1 - piece.t0) * length_um;
+                self.graph.nodes.push(Node {
+                    tree: tree.id,
+                    voxel: piece.voxel,
+                    centre_um: std::array::from_fn(|axis| {
+                        a_um[axis] + t_mid * (b_um[axis] - a_um[axis])
+                    }),
+                    length_um: piece_um,
+                    radius_um,
+                    volume_um3: PI * radius_um * radius_um * piece_um,
+                });
+                if k > 0 {
+                    let n = start + k as u32;
+                    self.link(n - 1, n);
+                }
+            }
+
+            // The first piece links to the piece at the node the segment leaves, or starts the
+            // tree in the box.
+            match (first.t0 == 0.0, at_vertex[from]) {
+                (true, Some(parent)) => self.link(parent, start),
+                (true, None) => {
+                    at_vertex[from] = Some(start);
+                    self.root(tree.id, start, a_mm, b_mm, 0.0);
+                }
+                (false, _) => self.root(tree.id, start, a_mm, b_mm, first.t0),
+            }
+            if last.t1 == 1.0 {
+                let end = start + (pieces.len() - 1) as u32;
+                at_vertex[to] = Some(end);
+                last_pieces[s] = Some(end);
+            }
+        }
+        Ok(last_pieces)
+    }
+
+    /// Adds the edge from node `a` to node `b`, the half of each piece in series.
+    fn link(&mut self, a: u32, b: u32) {
+        let half = |n: u32| {
+            let node = &self.graph.nodes[n as usize];
+            node.length_um / (2.0 * node.radius_um.powi(4))
+        };
+        let resistance = 8.0 * self.viscosity_pa_s / PI * (half(a) + half(b));
+        self.graph.edges.push(Edge {
+            a,
+            b,
+            conductance: 1.0 / resistance,
+        });
+    }
+
+    /// Adds node `node` as a root of `tree` whose piece starts at `t` along the segment from
+    /// `a_mm` to `b_mm`, with the pressure there.
+    fn root(&mut self, tree: TreeId, node: u32, a_mm: [f64; 3], b_mm: [f64; 3], t: f64) {
+        let pressure = |at: [f64; 3]| self.raw.node_pressures_pa.get(&(tree, key(at))).copied();
+        let pressure_pa = if t == 0.0 {
+            pressure(a_mm)
+        } else {
+            pressure(a_mm)
+                .zip(pressure(b_mm))
+                .map(|(p_a, p_b)| p_a + t * (p_b - p_a))
+        };
+        self.graph.roots.push(Root {
+            tree,
+            node,
+            pressure_pa,
+        });
+    }
+}
+
+/// The radius of a segment in um: its `radius_mm` where the file states one, else that of a
+/// cylinder of its volume and length. An error naming the segment where it is not finite and
+/// positive.
+fn segment_radius_um(
+    tree: TreeId,
+    segment: &RawSegment,
+    a_um: [f64; 3],
+    b_um: [f64; 3],
+) -> Result<f64, VoxelError> {
+    let radius = match segment.radius_mm {
+        Some(radius_mm) => radius_mm * UM_PER_MM,
+        None => radius_um(segment.volume_l, distance(a_um, b_um) / UM_PER_MM),
+    };
+    if !(radius.is_finite() && radius > 0.0) {
+        return Err(VoxelError::Vessels(VesselError::Geometry {
+            message: format!(
+                "tree {}: the segment from {a_um:?} to {b_um:?} um has the radius {radius} um",
+                tree.letter()
+            ),
+        }));
+    }
+    Ok(radius)
+}
+
+/// The pieces of one segment with the slivers merged: while a piece is shorter than `floor_um`
+/// and the segment has more than one, the shortest such piece (the first of equals) merges into
+/// the longer of its neighbours (the one before it of equals). A merged piece spans both, and
+/// lies in the voxel of the piece of the clip holding its midpoint.
+fn merge_slivers(pieces: &[Piece], length_um: f64, floor_um: f64) -> Vec<Piece> {
+    // Runs of consecutive pieces of the clip, `[start, end)`.
+    let mut runs: Vec<(usize, usize)> = (0..pieces.len()).map(|i| (i, i + 1)).collect();
+    let length = |(start, end): (usize, usize)| (pieces[end - 1].t1 - pieces[start].t0) * length_um;
+    while runs.len() > 1 {
+        let Some(i) = (0..runs.len())
+            .filter(|&i| length(runs[i]) < floor_um)
+            .min_by(|&i, &j| length(runs[i]).total_cmp(&length(runs[j])))
+        else {
+            break;
+        };
+        let j = if i == 0 {
+            1
+        } else if i + 1 == runs.len() || length(runs[i - 1]) >= length(runs[i + 1]) {
+            i - 1
+        } else {
+            i + 1
+        };
+        let (lo, hi) = (i.min(j), i.max(j));
+        runs[lo] = (runs[lo].0, runs[hi].1);
+        runs.remove(hi);
+    }
+    (runs.into_iter())
+        .map(|(start, end)| {
+            let (t0, t1) = (pieces[start].t0, pieces[end - 1].t1);
+            let t_mid = 0.5 * (t0 + t1);
+            let voxel = (pieces[start..end].iter())
+                .find(|piece| piece.t1 >= t_mid)
+                .map_or(pieces[end - 1].voxel, |piece| piece.voxel);
+            Piece { voxel, t0, t1 }
+        })
+        .collect()
+}
+
+/// The distance between two points.
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3)
+        .map(|axis| (b[axis] - a[axis]).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}

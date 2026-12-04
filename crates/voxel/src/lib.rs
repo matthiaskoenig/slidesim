@@ -7,8 +7,11 @@
 //!
 //! Units are those of the contracts: um, s, Pa, mM; flows um^3/s, amounts mM um^3.
 
+pub mod clip;
 mod error;
+mod graph;
 mod grid;
 
 pub use error::VoxelError;
+pub use graph::{Edge, GraphTerminal, Node, Root, VesselGraph};
 pub use grid::Grid;

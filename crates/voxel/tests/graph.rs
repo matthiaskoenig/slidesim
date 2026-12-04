@@ -1,0 +1,522 @@
+//! The vessel trees as graphs of voxel pieces: clipping the segments to the voxels, merging the
+//! slivers, the topology of each tree, the conductances and the terminals.
+
+use std::collections::HashMap;
+use std::f64::consts::PI;
+use std::path::{Path, PathBuf};
+
+use vessels::fixture::{FixtureSchema, write_fixture};
+use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
+use voxel::clip::{MIN_PIECE_OVER_VOXEL, clip_segment};
+use voxel::{Grid, VesselGraph, VoxelError};
+
+/// The viscosity of blood the study uses for the tissue and the vessels, in Pa s.
+const MU: f64 = 0.0024;
+
+/// An empty directory of its own for one test, under cargo's temporary directory of the tests.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voxel-graph-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A box of `n` voxels of 100 um along each axis, from the origin.
+fn cube(n: usize) -> Grid {
+    let edge = 100.0 * n as f64;
+    Grid::new([[0.0; 3], [edge; 3]], 100.0).unwrap()
+}
+
+/// A point given in um, as the files state it: in mm.
+fn mm(p_um: [f64; 3]) -> [f64; 3] {
+    p_um.map(|x| x / 1000.0)
+}
+
+/// A segment between two points given in um, of the radius `r_um`.
+fn segment(a_um: [f64; 3], b_um: [f64; 3], r_um: f64) -> RawSegment {
+    RawSegment {
+        a: mm(a_um),
+        b: mm(b_um),
+        volume_l: 0.0,
+        radius_mm: Some(r_um / 1000.0),
+    }
+}
+
+/// A vessel set of the arterial tree alone: the segments, rooted at `root_um`, with the
+/// terminals at the points `terminals_um`.
+fn arterial(
+    root_um: [f64; 3],
+    segments: Vec<RawSegment>,
+    terminals_um: &[[f64; 3]],
+) -> VesselTrees {
+    VesselTrees {
+        trees: vec![RawTree {
+            id: TreeId::A,
+            is_inflow: true,
+            root: Some(mm(root_um)),
+            segments,
+        }],
+        terminals: (terminals_um.iter())
+            .map(|&at| RawTerminal {
+                tree: TreeId::A,
+                at: mm(at),
+                pressure_pa: Some(1000.0),
+                flow_um3_per_s: Some(1e6),
+            })
+            .collect(),
+        node_pressures_pa: HashMap::new(),
+    }
+}
+
+/// The distance between two points.
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|i| (b[i] - a[i]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// The number of edges at each node.
+fn degrees(graph: &VesselGraph) -> Vec<usize> {
+    let mut degree = vec![0; graph.nodes.len()];
+    for edge in &graph.edges {
+        degree[edge.a as usize] += 1;
+        degree[edge.b as usize] += 1;
+    }
+    degree
+}
+
+/// The nodes reached from `start` along the edges.
+fn reachable(graph: &VesselGraph, start: u32) -> Vec<bool> {
+    let mut adjacent = vec![Vec::new(); graph.nodes.len()];
+    for edge in &graph.edges {
+        adjacent[edge.a as usize].push(edge.b as usize);
+        adjacent[edge.b as usize].push(edge.a as usize);
+    }
+    let mut seen = vec![false; graph.nodes.len()];
+    let mut stack = vec![start as usize];
+    seen[start as usize] = true;
+    while let Some(n) = stack.pop() {
+        for &m in &adjacent[n] {
+            if !seen[m] {
+                seen[m] = true;
+                stack.push(m);
+            }
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_diagonal_segment_keeps_its_true_length() {
+    // Through the corners of three voxels: every crossing is on all three axes at once.
+    let (a, b, r) = ([10.0; 3], [390.0; 3], 20.0);
+    let grid = cube(4);
+    let raw = arterial(a, vec![segment(a, b, r)], &[]);
+    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+
+    let length = distance(a, b);
+    let voxels: Vec<u32> = graph.nodes.iter().map(|n| n.voxel).collect();
+    let diagonal: Vec<u32> = (0..4).map(|k| grid.index([k; 3]) as u32).collect();
+    assert_eq!(voxels, diagonal, "one node per voxel of the diagonal");
+    let total: f64 = graph.nodes.iter().map(|n| n.length_um).sum();
+    assert!(
+        (total - length).abs() <= 1e-12 * length,
+        "{total} != {length}"
+    );
+    for node in &graph.nodes {
+        assert_eq!(node.radius_um, r);
+        let volume = PI * r * r * node.length_um;
+        assert!((node.volume_um3 - volume).abs() <= 1e-12 * volume);
+    }
+
+    // The resistance from the start to the end of the segment: the edges, each two half pieces,
+    // and the outer halves of the first and the last piece.
+    let resistance = |length: f64| 8.0 * MU * length / (PI * r.powi(4));
+    let first = graph.nodes.first().unwrap().length_um;
+    let last = graph.nodes.last().unwrap().length_um;
+    let series: f64 = graph.edges.iter().map(|e| 1.0 / e.conductance).sum::<f64>()
+        + resistance(first / 2.0)
+        + resistance(last / 2.0);
+    let poiseuille = resistance(length);
+    assert!(
+        (series - poiseuille).abs() <= 1e-12 * poiseuille,
+        "{series} != {poiseuille}"
+    );
+}
+
+#[test]
+fn clipping_steps_through_the_voxels_from_a_to_b() {
+    let grid = cube(4);
+    let length = 300.0;
+    let pieces = clip_segment(&grid, [350.0, 50.0, 50.0], [50.0, 50.0, 50.0]);
+    let voxels: Vec<u32> = pieces.iter().map(|p| p.voxel).collect();
+    assert_eq!(
+        voxels,
+        [3, 2, 1, 0],
+        "in order from a to b, against the axis"
+    );
+    let lengths: Vec<f64> = pieces.iter().map(|p| (p.t1 - p.t0) * length).collect();
+    for (got, want) in lengths.iter().zip([50.0, 100.0, 100.0, 50.0]) {
+        assert!((got - want).abs() < 1e-12, "{lengths:?}");
+    }
+    assert_eq!(pieces[0].t0, 0.0);
+    assert_eq!(pieces[3].t1, 1.0);
+    for pair in pieces.windows(2) {
+        assert_eq!(pair[0].t1, pair[1].t0, "the pieces are contiguous");
+    }
+}
+
+#[test]
+fn slivers_merge_into_their_neighbour() {
+    // In the plane z = 50: the segment passes 1 um above the corner of four voxels at
+    // (100, 100), crossing x = 100 at y = 101 and y = 100 about 1.1 um later. The piece in
+    // voxel (1, 1) between the two crossings is a sliver of about 1.5 um.
+    let grid = cube(2);
+    let (a, b) = ([50.0, 146.0, 50.0], [150.0, 56.0, 50.0]);
+    let length = distance(a, b);
+    let pieces = clip_segment(&grid, a, b);
+    assert_eq!(pieces.len(), 3);
+    let sliver = (pieces[1].t1 - pieces[1].t0) * length;
+    assert!(sliver < 2.0, "the middle piece is a sliver: {sliver}");
+
+    let floor = MIN_PIECE_OVER_VOXEL * grid.voxel_um;
+    let graph =
+        VesselGraph::rasterize(&arterial(a, vec![segment(a, b, 5.0)], &[]), &grid, MU).unwrap();
+    assert_eq!(graph.nodes.len(), 2, "the sliver is merged");
+    for node in &graph.nodes {
+        assert!(node.length_um >= floor, "{} < {floor}", node.length_um);
+        // Each node sits in the voxel of its midpoint along the segment.
+        let at = grid.voxel_of(node.centre_um).unwrap();
+        assert_eq!(node.voxel, grid.index(at) as u32);
+    }
+    // The sliver went to the longer of its neighbours, the first piece.
+    assert_eq!(graph.nodes[0].voxel, pieces[0].voxel);
+    let total: f64 = graph.nodes.iter().map(|n| n.length_um).sum();
+    assert!((total - length).abs() <= 1e-12 * length);
+    let volume: f64 = graph.nodes.iter().map(|n| n.volume_um3).sum();
+    let want = PI * 25.0 * length;
+    assert!((volume - want).abs() <= 1e-12 * want);
+
+    // A whole segment shorter than the floor stays one node, across a voxel face.
+    let (a, b) = ([95.0, 50.0, 50.0], [105.0, 50.0, 50.0]);
+    let graph =
+        VesselGraph::rasterize(&arterial(a, vec![segment(a, b, 5.0)], &[]), &grid, MU).unwrap();
+    assert_eq!(graph.nodes.len(), 1);
+    assert!((graph.nodes[0].length_um - 10.0).abs() < 1e-12);
+    assert!(graph.edges.is_empty());
+}
+
+#[test]
+fn each_tree_is_a_tree() {
+    let dir = scratch("each-tree");
+    let n = 3;
+    write_fixture(&dir, n, FixtureSchema::Regenerated).unwrap();
+    let raw = VesselTrees::load(&dir).unwrap();
+    // The fixture spreads the trees 100 mm apart along x, each within 40 mm of its hub.
+    let grid = Grid::new([[0.0; 3], [240_000.0, 30_000.0, 10_000.0]], 1000.0).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+
+    let trees = [TreeId::A, TreeId::P, TreeId::V];
+    assert_eq!(
+        graph.roots.len(),
+        trees.len(),
+        "one root per tree, the biliary has none"
+    );
+    for (root, tree) in graph.roots.iter().zip(trees) {
+        assert_eq!(root.tree, tree);
+        let nodes = graph.nodes.iter().filter(|n| n.tree == tree).count();
+        let edges = (graph.edges.iter())
+            .filter(|e| graph.nodes[e.a as usize].tree == tree)
+            .count();
+        assert_eq!(edges, nodes - 1, "tree {tree:?}");
+        let seen = reachable(&graph, root.node);
+        for (node, seen) in graph.nodes.iter().zip(&seen) {
+            assert_eq!(*seen, node.tree == tree, "tree {tree:?}");
+        }
+    }
+    // The fixture's inflow trees state their root pressure, the vein does not.
+    let mmhg = vessels::PA_PER_MMHG;
+    assert_eq!(graph.roots[0].pressure_pa, Some(80.0 * mmhg));
+    assert_eq!(graph.roots[1].pressure_pa, Some(10.0 * mmhg));
+    assert_eq!(graph.roots[2].pressure_pa, None);
+
+    // Every terminal of the three trees sits on a leaf, the last piece of its segment.
+    assert_eq!(graph.terminals.len(), trees.len() * n);
+    let degree = degrees(&graph);
+    for terminal in &graph.terminals {
+        let node = &graph.nodes[terminal.node as usize];
+        assert_eq!(node.tree, terminal.tree);
+        assert_eq!(degree[terminal.node as usize], 1);
+        assert_eq!(terminal.radius_um, node.radius_um);
+        assert!(terminal.flow_um3_per_s.is_some());
+        // The last piece ends at the terminal.
+        let to_end = distance(node.centre_um, terminal.at_um);
+        assert!((to_end - node.length_um / 2.0).abs() < 1e-6, "{to_end}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn bifurcations_link_parent_to_children() {
+    // A parent across three voxels along x, then two children up and down in y.
+    let grid = cube(6);
+    let (root, hub) = ([50.0, 250.0, 50.0], [350.0, 250.0, 50.0]);
+    let (up, down) = ([550.0, 550.0, 50.0], [550.0, 50.0, 50.0]);
+    let raw = arterial(
+        root,
+        vec![
+            segment(hub, up, 10.0),
+            segment(root, hub, 20.0),
+            segment(down, hub, 8.0),
+        ],
+        &[up, down],
+    );
+    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let degree = degrees(&graph);
+
+    // The parent's last piece ends at the hub: in voxel (3, 2, 0), of the parent's radius.
+    let last = (graph.nodes.iter())
+        .position(|n| n.radius_um == 20.0 && n.voxel == grid.index([3, 2, 0]) as u32)
+        .expect("the parent's last piece");
+    assert_eq!(degree[last], 3);
+    let children: Vec<f64> = (graph.edges.iter())
+        .filter(|e| e.a as usize == last || e.b as usize == last)
+        .map(|e| {
+            let other = if e.a as usize == last { e.b } else { e.a };
+            graph.nodes[other as usize].radius_um
+        })
+        .filter(|&r| r != 20.0)
+        .collect();
+    assert_eq!(children.len(), 2, "linked to the first piece of each child");
+
+    // Across the bifurcation the same series of two half pieces.
+    for edge in &graph.edges {
+        let (p, q) = (&graph.nodes[edge.a as usize], &graph.nodes[edge.b as usize]);
+        let resistance = 8.0 * MU / PI
+            * (p.length_um / (2.0 * p.radius_um.powi(4))
+                + q.length_um / (2.0 * q.radius_um.powi(4)));
+        assert!((edge.conductance * resistance - 1.0).abs() < 1e-12);
+    }
+    assert_eq!(graph.edges.len(), graph.nodes.len() - 1);
+    assert_eq!(graph.roots.len(), 1);
+    assert_eq!(
+        graph.nodes[graph.roots[0].node as usize].voxel,
+        grid.index([0, 2, 0]) as u32
+    );
+
+    // The child segment given from its far end is turned to run from the hub: its terminal
+    // sits on its last piece, at the far end.
+    for terminal in &graph.terminals {
+        let node = &graph.nodes[terminal.node as usize];
+        assert_eq!(degree[terminal.node as usize], 1);
+        assert_eq!(
+            Some(node.voxel as usize),
+            grid.voxel_of(terminal.at_um).map(|v| grid.index(v))
+        );
+    }
+}
+
+#[test]
+fn a_segment_leaving_the_box_is_clipped() {
+    let grid = Grid::new([[0.0; 3], [400.0, 100.0, 100.0]], 100.0).unwrap();
+
+    // Out through the upper face along x: the part beyond x = 400 is dropped.
+    let pieces = clip_segment(&grid, [50.0, 50.0, 50.0], [550.0, 50.0, 50.0]);
+    let voxels: Vec<u32> = pieces.iter().map(|p| p.voxel).collect();
+    assert_eq!(voxels, [0, 1, 2, 3]);
+    assert_eq!(pieces[0].t0, 0.0);
+    assert!((pieces[3].t1 - 0.7).abs() < 1e-12, "{}", pieces[3].t1);
+
+    // In through the lower face: the part before x = 0 is dropped.
+    let pieces = clip_segment(&grid, [-150.0, 50.0, 50.0], [250.0, 50.0, 50.0]);
+    let voxels: Vec<u32> = pieces.iter().map(|p| p.voxel).collect();
+    assert_eq!(voxels, [0, 1, 2]);
+    assert!((pieces[0].t0 - 0.375).abs() < 1e-12);
+    assert_eq!(pieces[2].t1, 1.0);
+
+    // Wholly outside, and along the upper face, which is outside too.
+    assert!(clip_segment(&grid, [50.0, 150.0, 50.0], [350.0, 250.0, 50.0]).is_empty());
+    assert!(clip_segment(&grid, [50.0, 100.0, 50.0], [350.0, 100.0, 50.0]).is_empty());
+
+    // A tree leaving the box keeps the length inside it.
+    let (a, b) = ([50.0, 50.0, 50.0], [550.0, 50.0, 50.0]);
+    let raw = arterial(a, vec![segment(a, b, 10.0)], &[]);
+    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let total: f64 = graph.nodes.iter().map(|n| n.length_um).sum();
+    assert!((total - 350.0).abs() < 1e-9, "{total}");
+    assert_eq!(graph.nodes.len(), 4);
+    assert_eq!(graph.edges.len(), 3);
+}
+
+#[test]
+fn a_terminal_outside_the_box_is_an_error_naming_it() {
+    let grid = Grid::new([[0.0; 3], [400.0, 100.0, 100.0]], 100.0).unwrap();
+    let (a, b) = ([50.0, 50.0, 50.0], [550.0, 50.0, 50.0]);
+    let raw = arterial(a, vec![segment(a, b, 10.0)], &[b]);
+    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    let VoxelError::Terminal { tree, at_um, .. } = &error else {
+        panic!("not a terminal error: {error:?}")
+    };
+    assert_eq!(*tree, TreeId::A);
+    assert!(distance(*at_um, b) < 1e-9, "{at_um:?}");
+    let message = error.to_string();
+    assert!(message.contains("tree A"), "{message}");
+    assert!(message.contains("550"), "{message}");
+    assert!(message.contains("box"), "{message}");
+}
+
+#[test]
+fn a_cycle_is_a_topology_error_naming_the_tree() {
+    let grid = cube(4);
+    let (p, q, r) = ([50.0; 3], [350.0, 50.0, 50.0], [350.0, 350.0, 50.0]);
+    let mut raw = arterial(
+        p,
+        vec![segment(p, q, 5.0), segment(q, r, 5.0), segment(r, p, 5.0)],
+        &[],
+    );
+    raw.trees[0].id = TreeId::P;
+    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            VoxelError::Topology {
+                tree: TreeId::P,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("tree P"), "{message}");
+    assert!(message.contains("cycle"), "{message}");
+}
+
+#[test]
+fn a_segment_not_reached_from_the_root_is_a_topology_error() {
+    let grid = cube(4);
+    let (p, q) = ([50.0; 3], [350.0, 50.0, 50.0]);
+    let (s, t) = ([50.0, 350.0, 50.0], [350.0, 350.0, 50.0]);
+    let raw = arterial(p, vec![segment(p, q, 5.0), segment(s, t, 5.0)], &[]);
+    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    assert!(matches!(
+        error,
+        VoxelError::Topology {
+            tree: TreeId::A,
+            ..
+        }
+    ));
+    assert!(
+        error.to_string().contains("not reached from the root"),
+        "{error}"
+    );
+
+    // Nor is a tree with segments and no root.
+    let mut raw = arterial(p, vec![segment(p, q, 5.0)], &[]);
+    raw.trees[0].root = None;
+    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    assert!(matches!(
+        error,
+        VoxelError::Topology {
+            tree: TreeId::A,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn the_radius_comes_from_the_volume_where_the_file_states_none() {
+    let grid = cube(4);
+    let (a, b) = ([50.0; 3], [350.0, 50.0, 50.0]);
+    let mut raw = arterial(a, vec![segment(a, b, 0.0)], &[]);
+    // A tube of radius 20 um and length 300 um: its volume in litres.
+    let (r, length) = (20.0, 300.0);
+    raw.trees[0].segments[0].radius_mm = None;
+    raw.trees[0].segments[0].volume_l = PI * r * r * length * 1e-9 / vessels::VOLUME_UNIT_MM3;
+    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    for node in &graph.nodes {
+        assert!((node.radius_um - r).abs() < 1e-9, "{}", node.radius_um);
+    }
+}
+
+/// Where the segment from `a` to `b` enters the box from `lower` to `upper`, as a share of the
+/// way from `a`: the slab test, for a segment that starts outside and ends inside.
+fn entry(a: [f64; 3], b: [f64; 3], lower: [f64; 3], upper: [f64; 3]) -> f64 {
+    (0..3)
+        .filter(|&axis| b[axis] != a[axis])
+        .map(|axis| {
+            let d = b[axis] - a[axis];
+            ((lower[axis] - a[axis]) / d).min((upper[axis] - a[axis]) / d)
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn set_10_rasterizes_to_three_trees_entering_the_fem_box() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/vessels/Rectangle_quad_10");
+    let raw = VesselTrees::load(&dir).unwrap();
+    let (lower, upper) = ([0.0; 3], [100_000.0, 100_000.0, 20_000.0]);
+    let grid = Grid::new([lower, upper], 1000.0).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+
+    assert_eq!(graph.edges.len(), graph.nodes.len() - 3);
+    let terminals = (raw.terminals.iter())
+        .filter(|t| t.tree != TreeId::B)
+        .count();
+    assert_eq!(graph.terminals.len(), terminals);
+    let degree = degrees(&graph);
+    assert!(graph.terminals.iter().all(|t| degree[t.node as usize] == 1));
+
+    // Each tree's root lies 5 mm outside a face of the box, so the tree enters the box through
+    // its inlet segment, cut where it crosses the face. That cut is the tree's one root, and
+    // its pressure is the inlet's end pressures interpolated to the crossing.
+    assert_eq!(graph.roots.len(), 3);
+    for (root, tree) in graph.roots.iter().zip(&raw.trees) {
+        assert_eq!(root.tree, tree.id);
+        let nodes = graph.nodes.iter().filter(|n| n.tree == tree.id).count();
+        let seen = reachable(&graph, root.node);
+        assert_eq!(seen.iter().filter(|&&s| s).count(), nodes, "{:?}", tree.id);
+
+        let root_mm = tree.root.unwrap();
+        assert_eq!(grid.voxel_of(root_mm.map(|x| 1000.0 * x)), None);
+        let inlets: Vec<_> = (tree.segments.iter())
+            .filter(|s| s.a == root_mm || s.b == root_mm)
+            .collect();
+        assert_eq!(inlets.len(), 1, "{:?}", tree.id);
+        let inner = if inlets[0].a == root_mm {
+            inlets[0].b
+        } else {
+            inlets[0].a
+        };
+        let t = entry(
+            root_mm,
+            inner,
+            lower.map(|x| x / 1000.0),
+            upper.map(|x| x / 1000.0),
+        );
+        assert!(t > 0.0 && t < 1.0);
+
+        let pressure = |at: [f64; 3]| raw.node_pressures_pa[&(tree.id, at.map(f64::to_bits))];
+        let (p_root, p_inner) = (pressure(root_mm), pressure(inner));
+        let want = p_root + t * (p_inner - p_root);
+        let got = root.pressure_pa.unwrap();
+        assert!(
+            (got - want).abs() <= 1e-9 * want.abs(),
+            "{:?}: {got} != {want}",
+            tree.id
+        );
+
+        // The length in the box: every segment but the part of the inlet outside it.
+        let total: f64 = (tree.segments.iter())
+            .map(|s| 1000.0 * distance(s.a, s.b))
+            .sum();
+        let want = total - t * 1000.0 * distance(root_mm, inner);
+        let got: f64 = (graph.nodes.iter())
+            .filter(|n| n.tree == tree.id)
+            .map(|n| n.length_um)
+            .sum();
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "{:?}: {got} != {want}",
+            tree.id
+        );
+    }
+}
