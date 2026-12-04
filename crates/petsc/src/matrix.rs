@@ -130,6 +130,7 @@ impl Matrix {
     /// A square AIJ matrix with `local_rows` rows (and columns) on this process, `global_rows`
     /// in all, and nonzeros at the (global) indices `coo_i[k]`, `coo_j[k]`
     /// (`MatSetPreallocationCOO`). Repeated entries are summed; negative indices are ignored.
+    /// PETSc options such as `-mat_type` select the backend before COO preallocation.
     /// The values come from [`Matrix::set_values_coo`].
     pub fn aij_coo(
         comm: &Comm,
@@ -169,6 +170,7 @@ impl Matrix {
         };
         chk!(unsafe { sys::MatSetSizes(raw, m, m, n, n) });
         chk!(unsafe { sys::MatSetType(raw, sys::MATAIJ.as_ptr().cast()) });
+        chk!(unsafe { sys::MatSetFromOptions(raw) });
         // SAFETY: `i` and `j` hold `i.len()` indices each; PETSc copies them.
         chk!(unsafe {
             sys::MatSetPreallocationCOO(
@@ -221,8 +223,12 @@ impl Matrix {
     /// build time and at run time). Collective.
     ///
     /// Errors: as [`Matrix::set_values_coo`]; the matrix is not AIJ (`PETSC_ERR_SUP`).
+    /// Accelerator AIJ implementations retain PETSc's native assembly.
     pub fn set_values_coo_on(&mut self, values: &[f64], parallel: &Parallel) -> Result<()> {
         self.check_coo_values(values, "set_values_coo_on")?;
+        if self.has_device_kernels()? {
+            return self.set_values_coo(values);
+        }
         // SAFETY: all fields of the structure are counts and pointers, for which zero is valid.
         let mut coo: sys::petsc_sys_coo = unsafe { std::mem::zeroed() };
         // SAFETY: a valid matrix; the arrays stay the matrix's.
@@ -336,7 +342,11 @@ impl Matrix {
     /// around them: PETSc is called on its owner only.
     ///
     /// Errors: the matrix is not AIJ (`PETSC_ERR_SUP`).
+    /// Accelerator AIJ implementations retain PETSc's native multiply.
     pub fn set_mult(&mut self, parallel: &Parallel) -> Result<()> {
+        if self.has_device_kernels()? {
+            return Ok(());
+        }
         let mult = threaded_mult as unsafe extern "C" fn(_, _, _) -> _;
         let mult_add = threaded_mult_add as unsafe extern "C" fn(_, _, _, _) -> _;
         for block in self.seq_blocks()? {
@@ -374,7 +384,11 @@ impl Matrix {
     /// solved (the residual of the finest level of `PCMG`, the work vectors of its smoother), and
     /// all vectors duplicated from them. The kernels are shared by every vector made, and freed
     /// with the last object which has them. A [`Matrix::duplicate`] creates PETSc's vectors again.
+    /// Accelerator AIJ implementations retain PETSc's native vector creation.
     pub fn set_vector_operations(&mut self, kernels: impl crate::VecKernels) -> Result<()> {
+        if self.has_device_kernels()? {
+            return Ok(());
+        }
         // SAFETY: a valid matrix.
         unsafe { crate::vector::compose_kernels(self.raw.cast(), kernels) }?;
         let create = create_vecs as unsafe extern "C" fn(_, _, _) -> _;
@@ -383,6 +397,24 @@ impl Matrix {
             sys::MatSetOperation(self.raw, sys::MATOP_CREATE_VECS, erase(create as *const ()))
         });
         Ok(())
+    }
+
+    /// Whether PETSc provides accelerator-aware assembly, multiply and vector creation.
+    /// Preserve these operations even when the matrix is temporarily bound to the CPU.
+    fn has_device_kernels(&self) -> Result<bool> {
+        let mut name = null();
+        chk!(unsafe { sys::MatGetType(self.raw, &mut name) });
+        // SAFETY: PETSc's type name stays valid while the matrix lives.
+        let name = unsafe { string_from(name) }.unwrap_or_default();
+        Ok(matches!(
+            name.as_str(),
+            "seqaijcusparse"
+                | "mpiaijcusparse"
+                | "seqaijhipsparse"
+                | "mpiaijhipsparse"
+                | "seqaijkokkos"
+                | "mpiaijkokkos"
+        ))
     }
 
     /// The `MATSEQAIJ` matrices of this AIJ matrix: itself, or the diagonal and the off-diagonal

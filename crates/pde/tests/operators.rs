@@ -286,6 +286,45 @@ fn essential_dofs_leave_global_vectors() {
     assert_eq!(left.global_vector().unwrap().size().unwrap(), 31 - 5);
     let all = Discretization::with_essential(&mesh, 0, &ceed, 1, &SIDES).unwrap();
     assert_eq!(all.global_vector().unwrap().size().unwrap(), 31 - 16);
+    let points = natural.quadrature_points().as_ptr();
+    assert_eq!(points, left.quadrature_points().as_ptr());
+    assert_eq!(points, all.quadrature_points().as_ptr());
+    let other_mesh = load(&p, "unit_square.msh", 0);
+    let unrelated = Discretization::new(&other_mesh, 0, &ceed, 1).unwrap();
+    assert_ne!(points, unrelated.quadrature_points().as_ptr());
+    let other_context = Ceed::new(DEFAULT_RESOURCE).unwrap();
+    let separate = Discretization::new(&mesh, 0, &other_context, 1).unwrap();
+    assert_ne!(points, separate.quadrature_points().as_ptr());
+}
+
+#[test]
+fn changed_mesh_coordinates_rebuild_geometry() {
+    let p = Petsc::init(&[]).unwrap();
+    let mesh = unit_cube(&p, 2, 0);
+    let ceed = ceed();
+    let original = Discretization::new(&mesh, 0, &ceed, 1).unwrap();
+    let left = Discretization::with_essential(&mesh, 0, &ceed, 1, &["left"]).unwrap();
+    assert_eq!(
+        original.quadrature_points().as_ptr(),
+        left.quadrature_points().as_ptr()
+    );
+    let dm = mesh.levels()[0].as_raw();
+    let mut coordinates = std::ptr::null_mut();
+    // SAFETY: the live DM lends its local coordinate vector for the stretch in z.
+    unsafe {
+        assert_eq!(petsc::sys::DMGetCoordinatesLocal(dm, &mut coordinates), 0);
+        assert_eq!(petsc::sys::VecStrideScale(coordinates, 2, 2.0), 0);
+        assert_eq!(petsc::sys::DMSetCoordinatesLocal(dm, coordinates), 0);
+    }
+    let stretched = Discretization::new(&mesh, 0, &ceed, 1).unwrap();
+    for (a, b) in original
+        .quadrature_points()
+        .iter()
+        .zip(stretched.quadrature_points())
+    {
+        assert_eq!(a[..2], b[..2]);
+        assert!((b[2] - 2.0 * a[2]).abs() < 1e-13);
+    }
 }
 
 #[test]

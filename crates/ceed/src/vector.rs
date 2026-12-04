@@ -3,7 +3,7 @@
 use std::ptr::{null, null_mut};
 use std::slice;
 
-use crate::{Ceed, Result, chk, sys, to_size};
+use crate::{Ceed, Error, Result, chk, sys, to_size};
 
 /// A libCEED vector (`CeedVector`). It always holds valid values (zeros when created), so its
 /// array can be read at any time.
@@ -17,22 +17,27 @@ pub struct CVector {
 impl CVector {
     /// A vector of `len` zeros.
     pub fn new(ceed: &Ceed, len: usize) -> Result<CVector> {
-        let mut raw: sys::CeedVector = null_mut();
-        chk!(ceed, unsafe {
-            sys::CeedVectorCreate(ceed.as_raw(), to_size(len, "vector length")?, &mut raw)
-        });
-        let mut v = CVector {
-            raw,
-            ceed: ceed.clone(),
-            len,
-        };
+        let mut v = Self::allocate(ceed, len)?;
         v.set_value(0.0)?;
         Ok(v)
     }
 
+    /// Allocates a handle; the caller initializes every entry before exposing the vector.
+    fn allocate(ceed: &Ceed, len: usize) -> Result<CVector> {
+        let mut raw: sys::CeedVector = null_mut();
+        chk!(ceed, unsafe {
+            sys::CeedVectorCreate(ceed.as_raw(), to_size(len, "vector length")?, &mut raw)
+        });
+        Ok(CVector {
+            raw,
+            ceed: ceed.clone(),
+            len,
+        })
+    }
+
     /// A vector holding a copy of `values`.
     pub fn from_slice(ceed: &Ceed, values: &[f64]) -> Result<CVector> {
-        let v = CVector::new(ceed, values.len())?;
+        let v = Self::allocate(ceed, values.len())?;
         // SAFETY: CEED_COPY_VALUES copies `values.len()` values (the vector length) and keeps no
         // pointer; the array is only read.
         chk!(ceed, unsafe {
@@ -44,6 +49,45 @@ impl CVector {
             )
         });
         Ok(v)
+    }
+
+    /// Overwrites the vector with `values` followed by repetitions of `padding`.
+    /// Does not copy the previous device values to the host before overwriting them.
+    pub fn set_from_slice_padded(&mut self, values: &[f64], padding: &[f64]) -> Result<()> {
+        if values.len() > self.len || (values.len() < self.len && padding.is_empty()) {
+            return Err(Error::new(
+                sys::CEED_ERROR_DIMENSION,
+                format!(
+                    "cannot fill vector of length {} with {} values and padding of length {}",
+                    self.len,
+                    values.len(),
+                    padding.len()
+                ),
+            ));
+        }
+        if self.len == 0 {
+            return Ok(());
+        }
+        let mut ptr = null_mut();
+        chk!(&self.ceed, unsafe {
+            sys::CeedVectorGetArrayWrite(self.raw, sys::CEED_MEM_HOST, &mut ptr)
+        });
+        let mut access = Access {
+            vec: self,
+            ptr,
+            write: true,
+            restored: false,
+        };
+        // SAFETY: libCEED lends `len` writable values exclusively. Use pointer writes so
+        // newly allocated, uninitialized host storage is never exposed as readable values.
+        unsafe {
+            std::ptr::copy_nonoverlapping(values.as_ptr(), ptr, values.len());
+            for i in values.len()..self.len {
+                ptr.add(i)
+                    .write(padding[(i - values.len()) % padding.len()]);
+            }
+        }
+        access.restore()
     }
 
     /// The length.

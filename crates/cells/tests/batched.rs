@@ -196,6 +196,12 @@ fn batched_matches_engine() {
     assert_eq!(batched.species(), ["S_ext", "P_ext"]);
     assert_eq!(batched.state_ids(), engine.state_ids());
     assert_eq!(batched.states(), engine.states());
+    let solver_bytes = batched.memory_bytes();
+    batched.checkpoint().unwrap();
+    // Per cell: states, two path parameters per species plus the reference time,
+    // four controls, two counts, and one balance weight.
+    let saved = batched.state_ids().len() + 2 * batched.species().len() + 1 + 4 + 2 + 1;
+    assert_eq!(batched.memory_bytes() - solver_bytes, n * saved * 8);
     let ids = batched.state_ids().to_vec();
     let Day {
         worst,

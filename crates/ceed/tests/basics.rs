@@ -302,6 +302,31 @@ fn vector_stays_usable_after_panic_in_closure() {
 }
 
 #[test]
+fn vector_overwrite_initializes_padding_and_rejects_bad_lengths() {
+    let ceed = ceed();
+    let mut vector = CVector::from_slice(&ceed, &[9.0; 7]).unwrap();
+    vector
+        .set_from_slice_padded(&[1.0, 2.0], &[3.0, 4.0])
+        .unwrap();
+    vector
+        .with_array(|values| assert_eq!(values, &[1.0, 2.0, 3.0, 4.0, 3.0, 4.0, 3.0]))
+        .unwrap();
+    assert!(vector.set_from_slice_padded(&[0.0; 8], &[]).is_err());
+    assert!(vector.set_from_slice_padded(&[], &[]).is_err());
+    vector
+        .with_array(|values| assert_eq!(values, &[1.0, 2.0, 3.0, 4.0, 3.0, 4.0, 3.0]))
+        .unwrap();
+    vector.set_from_slice_padded(&[5.0; 7], &[]).unwrap();
+    vector
+        .with_array(|values| assert_eq!(values, &[5.0; 7]))
+        .unwrap();
+    CVector::from_slice(&ceed, &[])
+        .unwrap()
+        .set_from_slice_padded(&[], &[])
+        .unwrap();
+}
+
+#[test]
 fn diagonal_matches_coo() {
     let ceed = ceed();
     let n = 4;

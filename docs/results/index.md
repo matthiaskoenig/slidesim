@@ -105,6 +105,9 @@ are not part of CI.
 - **[Cells on dosed slides (deferred)](m3-dosed-slides.md)**: the SPT cell model for 24 h on
   dosed slides, the simulated necrosis against the measured one; deferred to later, larger
   hardware, not part of milestone 3.
+- **[Native CPU and GPU performance](2026-12-performance.md)**: shared geometry and assembly
+  storage, smaller cell buffers, coarse-solver experiments, and paired CPU/CUDA benchmarks with full
+  field and cell result comparisons on `hu-gpu`.
 
 The [perfusion parameters](../parameters/m2-perfusion-mouse.md) of the mouse liver lobule, from
 the literature, are the parameters of these runs.

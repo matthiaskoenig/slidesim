@@ -1,5 +1,9 @@
 //! `slidesim run`: a study end to end, a loop over the library `simulation`.
 //!
+//! By default the run writes both VTU and Zarr. Each format can be disabled independently,
+//! preserving earlier files of that format. The simulation always advances through every
+//! output time and writes the summary.
+//!
 //! Starts the threads of the process ([`Threads::from_options`]: `--threads`, else
 //! `SLIDESIM_THREADS`, else the default), loads the inputs of the study ([`Inputs::load`]: the
 //! study, its scene and its cell model) and makes the [`Simulation`] (every check, the cell model
@@ -29,6 +33,17 @@ use contracts::Study;
 use petsc::Petsc;
 use simulation::{Inputs, ResultWriter, Simulation, THREADS_ENV, Threads};
 
+/// Snapshot formats omitted from this run. The summary is always written.
+#[derive(Debug, Default, clap::Args)]
+pub struct OutputOptions {
+    /// Skip VTU files, including pressure, velocity and cells.
+    #[arg(long)]
+    pub no_vtu: bool,
+    /// Skip the result.zarr store, including raster output.
+    #[arg(long)]
+    pub no_zarr: bool,
+}
+
 /// Runs the study of the file `study_path` and writes its results into the directory `out` (see
 /// the module documentation) on `threads` threads (`--threads`, if given), for a process started
 /// at `started`. With `pass_counters`, process 0 also writes the work of the solvers per pass of
@@ -41,6 +56,27 @@ pub fn run(
     threads: Option<usize>,
     started: Instant,
     pass_counters: Option<&Path>,
+) -> Result<()> {
+    run_with_outputs(
+        petsc,
+        study_path,
+        out,
+        threads,
+        started,
+        pass_counters,
+        &OutputOptions::default(),
+    )
+}
+
+/// Runs the study with the selected snapshot formats.
+pub fn run_with_outputs(
+    petsc: &Petsc,
+    study_path: &Path,
+    out: &Path,
+    threads: Option<usize>,
+    started: Instant,
+    pass_counters: Option<&Path>,
+    options: &OutputOptions,
 ) -> Result<()> {
     let comm = petsc.comm();
     let env = match std::env::var(THREADS_ENV) {
@@ -58,12 +94,14 @@ pub fn run(
         println!("{line}");
     })?;
     // Refuse what the result store cannot hold before anything is written or removed.
-    simulation.check_result_options()?;
-    // Process 0 writes every file, after it removed the outputs of an earlier run.
+    if !options.no_zarr {
+        simulation.check_result_options()?;
+    }
+    // Clean the selected series before writing the first snapshot.
     if comm.rank() == 0 {
         std::fs::create_dir_all(out)
             .with_context(|| format!("cannot create the output directory {}", out.display()))?;
-        remove_earlier_outputs(simulation.study(), out)?;
+        remove_earlier_outputs(simulation.study(), out, options)?;
     }
     comm.barrier()?;
     if comm.rank() == 0 {
@@ -71,13 +109,25 @@ pub fn run(
             println!("{note}");
         }
     }
-    simulation.write_flow(out)?;
-    let mut result = ResultWriter::create(out, &simulation, study_path)?;
-    while let Some(index) = simulation.next_output()? {
-        simulation.write_vtu(out, index)?;
-        result.write(&simulation, index)?;
+    if !options.no_vtu {
+        simulation.write_flow(out)?;
     }
-    result.finish(&simulation)?;
+    let mut result = if options.no_zarr {
+        None
+    } else {
+        Some(ResultWriter::create(out, &simulation, study_path)?)
+    };
+    while let Some(index) = simulation.next_output()? {
+        if !options.no_vtu {
+            simulation.write_vtu(out, index)?;
+        }
+        if let Some(result) = &mut result {
+            result.write(&simulation, index)?;
+        }
+    }
+    if let Some(result) = &mut result {
+        result.finish(&simulation)?;
+    }
     if comm.rank() == 0 {
         let path = out.join("summary.json");
         let text = serde_json::to_string_pretty(simulation.summary())? + "\n";
@@ -94,11 +144,11 @@ pub fn run(
     Ok(())
 }
 
-/// Removes the files `<field id>_<index>.vtu` of the fields of `study` and `cells_<index>.vtu`
-/// and the store `result.zarr` from the directory `out`:
-/// outputs of an earlier run, which a viewer would take for a part of the series of this run (for
-/// example the files of more output times). Other files stay.
-fn remove_earlier_outputs(study: &Study, out: &Path) -> Result<()> {
+/// Removes earlier snapshots of each enabled format, including extra output times.
+fn remove_earlier_outputs(study: &Study, out: &Path, options: &OutputOptions) -> Result<()> {
+    if options.no_vtu && options.no_zarr {
+        return Ok(());
+    }
     let entries =
         std::fs::read_dir(out).with_context(|| format!("cannot read {}", out.display()))?;
     for entry in entries {
@@ -107,11 +157,12 @@ fn remove_earlier_outputs(study: &Study, out: &Path) -> Result<()> {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if name == "pressure.vtu"
-            || name == simulation::RESULT_STORE
-            || name == "velocity.vtu"
-            || is_output(name, "cells")
-            || study.fields.iter().any(|field| is_output(name, &field.id))
+        if (!options.no_zarr && name == simulation::RESULT_STORE)
+            || (!options.no_vtu
+                && (name == "pressure.vtu"
+                    || name == "velocity.vtu"
+                    || is_output(name, "cells")
+                    || study.fields.iter().any(|field| is_output(name, &field.id))))
         {
             let path = entry.path();
             if path.is_dir() {

@@ -33,6 +33,37 @@ dependencies are in [Installation](installation.md).
 | `spike/petsc-wasm/`, `spike/mmg/RESULT.md` | the spikes of milestone 0 (PETSc and libCEED from Rust in `wasm32-wasip1`) and milestone 4 (Mmg through `DMAdaptMetric`, natively and in `wasm32-wasip1`: its result; the code is in the history) |
 | `docs/` | these pages; `docs/superpowers/` holds the design documents and plans of the milestones, which are not part of the site |
 
+## Native CUDA build
+
+On a Linux NVIDIA host with the CUDA toolkit, build the optimized native dependencies once.
+The CUDA build reuses their MPI, Mmg, PT-Scotch, BLAS and LAPACK installation. Set
+`CUDA_ARCH` to the GPU's compute capability without the decimal point. This example uses
+an Ada GPU (8.9) and the Debian toolkit with GCC 12 as the nvcc host compiler.
+
+```bash
+scripts/deps/build-native.sh opt
+CUDA_DIR=/usr CUDA_ARCH=89 CUDA_HOST_CXX=/usr/bin/g++-12 JOBS=8 scripts/deps/build-cuda.sh
+. deps/install/native-cuda/env.sh
+CARGO_TARGET_DIR=target/cuda cargo build --release -p slidesim
+CUDA_VISIBLE_DEVICES=0 target/cuda/release/slidesim run \
+  testdata/studies/lobules/spt_quick.study.json --out out-cuda -- \
+  -cells_ceed /gpu/cuda/gen
+```
+
+This selects the CUDA backend for batched cells and retains CPU transport. To test CUDA
+PETSc algebra as well, add `-mat_type aijcusparse -dm_vec_type cuda -dm_mat_type aijcusparse`.
+With an MPI installation that lacks CUDA support, also pass `-use_gpu_aware_mpi 0`;
+otherwise PETSc's device-pointer MPI probe can fail during initialization. The PDE limiter
+and coupling still use host arrays, so CUDA algebra needs end-to-end measurements.
+`-ceed /gpu/cuda/gen` separately selects CUDA for the libCEED PDE operators.
+
+`CUDA_PREFIX` selects the GPU installation, `CUDA_BUILD_DIR` its scratch directory, and
+`PETSC_CPU_DIR` the existing CPU installation. Keep that CPU installation available at its
+original path for the shared PT-Scotch libraries. With an existing CUDA-enabled libCEED, set
+`CUDA_CEED_DIR` to its prefix and run `scripts/deps/build-cuda.sh petsc`. To build libCEED
+alone, run `scripts/deps/build-cuda.sh ceed`. The latter installs into `CUDA_CEED_DIR`,
+which defaults to `CUDA_PREFIX`. The CPU and browser builds keep their own prefixes.
+
 ## Tests
 
 The checks come in two tiers:

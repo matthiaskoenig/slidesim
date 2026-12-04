@@ -47,6 +47,13 @@ impl Balance {
         }
     }
 
+    /// Bytes reserved by the rank-local weight and exchange-plan buffers.
+    pub(crate) fn memory_bytes(&self) -> usize {
+        self.weights.capacity() * size_of::<u64>()
+            + self.sent.capacity() * size_of::<Range<usize>>()
+            + self.received.capacity() * size_of::<usize>()
+    }
+
     /// The step attempts of each cell of this process in the step before, to set after a step.
     pub(crate) fn weights_mut(&mut self) -> &mut [u64] {
         &mut self.weights

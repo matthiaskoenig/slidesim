@@ -17,7 +17,7 @@
 //! prints it prefixed with its rank and exits with 1, without `MPI_Abort`.
 
 mod mesh_command;
-mod run;
+pub mod run;
 
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -42,7 +42,7 @@ struct Cli {
 enum Command {
     /// Run a study/1 and write its results.
     #[command(
-        override_usage = "slidesim run <STUDY> --out <DIR> [--threads <N>] [-- <PETSC OPTIONS>...]",
+        override_usage = "slidesim run <STUDY> --out <DIR> [--threads <N>] [--no-vtu] [--no-zarr] [-- <PETSC OPTIONS>...]",
         after_help = RUN_HELP
     )]
     Run(RunArgs),
@@ -131,7 +131,8 @@ Output files in DIR:
                           the range of each; written by process 0 as the output times are
                           reached (its attributes 'written' and 'complete' tell how far)
 Files <field id>_<index>.vtu, cells_<index>.vtu, pressure.vtu and velocity.vtu of an earlier run
-in DIR are removed first, result.zarr whole; other files stay.
+in DIR are removed first for enabled formats, result.zarr whole. Disabling a format preserves
+its existing files. With both formats disabled only summary.json is written.
 
 The cell model of a study with cells is compiled with $CC (or cc) at the start of the run, and
 cached in $SBMLSIM_C_CACHE (default: $XDG_CACHE_HOME/sbmlsim/c or ~/.cache/sbmlsim/c).
@@ -155,6 +156,8 @@ struct RunArgs {
     /// processes of its node when their masks overlap.
     #[arg(long, value_name = "N")]
     threads: Option<NonZeroUsize>,
+    #[command(flatten)]
+    outputs: run::OutputOptions,
     /// PETSc options, for example -oxygen_ksp_monitor.
     #[arg(last = true, value_name = "PETSC OPTIONS")]
     petsc_options: Vec<String>,
@@ -223,7 +226,15 @@ fn run_command(args: &RunArgs, started: Instant) -> ExitCode {
         petsc.abort_world_on_panic(1);
     }
     let threads = args.threads.map(NonZeroUsize::get);
-    match run::run(&petsc, &args.study, &args.out, threads, started, None) {
+    match run::run_with_outputs(
+        &petsc,
+        &args.study,
+        &args.out,
+        threads,
+        started,
+        None,
+        &args.outputs,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             let comm = petsc.comm();

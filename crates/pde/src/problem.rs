@@ -559,20 +559,15 @@ impl Problem {
             .map(|(l, level)| {
                 let coefficients = Coefficients::new(level, field, inputs.maps, false)?;
                 let data = Rc::new(coefficients.point_data(level, velocity(l, level)?)?);
-                let op = Transport::low_order(level, data, Terms::Jacobian)?;
+                let mut op = Transport::low_order(level, data, Terms::Jacobian)?;
+                op.share_assembly_buffer(&disc);
                 Ok(SharedOperator(Rc::new(RefCell::new(op))))
             })
             .chain(std::iter::once(Ok(SharedOperator(Rc::clone(&jacobian)))))
             .collect::<Result<Vec<_>>>()?;
-        // The steady terms and the mass term from the Jacobian, whose shift is still 0: there it
-        // is the steady terms.
-        let [mut steady, mut mass] = jacobian.borrow().assemble_terms()?;
-        // Every matrix of the problem which PETSc multiplies with, on the threads, and the
-        // vectors PETSc makes from them.
-        for matrix in [&mut steady, &mut mass] {
-            matrix.set_mult(parallel)?;
-            install_matrix_vec_ops(matrix, parallel)?;
-        }
+        let mut steady = jacobian.borrow().assemble_steady()?;
+        steady.set_mult(parallel)?;
+        install_matrix_vec_ops(&mut steady, parallel)?;
         // The global vectors of the transport, whose operations run on the threads (and those
         // of the vectors PETSc's solvers duplicate from the solution).
         let threaded = || -> Result<Vector> {
@@ -599,7 +594,6 @@ impl Problem {
         let equation = Equation {
             steady,
             lift,
-            mass,
             data: Rc::clone(&data),
             jacobian,
             afc: RefCell::new(afc),
@@ -2391,8 +2385,6 @@ struct Equation {
     /// The steady terms of the Dirichlet values: [`Transport::apply_local`] of the steady
     /// terms to the local vector of the Dirichlet values and zeros.
     lift: Vector,
-    /// `M_L` assembled.
-    mass: Matrix,
     /// The coefficients of the finest level.
     data: Rc<PointData>,
     /// The low-order Jacobian `shift M_L + S_L`, the finest level of the multigrid.
@@ -2639,7 +2631,7 @@ impl Equation {
         self.steady.mult(u, f)?;
         f.axpy(1.0, &self.lift)?;
         // The essential dofs are constant: u_t holds the others.
-        self.mass.mult(u_t, &mut self.work)?;
+        self.work.pointwise_mult(&self.lumped_mass, u_t)?;
         f.axpy(1.0, &self.work)?;
         self.afc.get_mut().assemble(u, u_t, &mut self.work)?;
         f.axpy(-1.0, &self.work)?;

@@ -93,6 +93,9 @@ fn vector_operations() {
     x.axpy(2.0, &y).unwrap();
     assert_eq!(values(&x), [2.0, 3.0, 3.0]);
     assert_eq!(values(&y), [0.5, 0.5, 0.5]);
+    let mut product = x.duplicate().unwrap();
+    product.pointwise_mult(&x, &y).unwrap();
+    assert_eq!(values(&product), [1.0, 1.5, 1.5]);
     x.zero().unwrap();
     assert_eq!(values(&x), [0.0; 3]);
 }
@@ -247,6 +250,19 @@ fn aij_coo_assembles_and_sums_repeated_entries() {
         .unwrap();
     a.mult(&x, &mut y).unwrap();
     assert_eq!(values(&y), [1.0, 2.0, 3.0]);
+}
+
+#[test]
+fn aij_coo_honors_matrix_type() {
+    let p = Petsc::init(&["-mat_type", "seqaijperm"]).unwrap();
+    let mut a = Matrix::aij_coo(&p.comm(), 1, 1, &[0], &[0]).unwrap();
+    a.set_values_coo(&[2.0]).unwrap();
+    let mut name = null();
+    assert_eq!(unsafe { sys::MatGetType(a.as_raw(), &mut name) }, 0);
+    assert_eq!(
+        unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes(),
+        b"seqaijperm"
+    );
 }
 
 #[test]

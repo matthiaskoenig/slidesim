@@ -250,6 +250,12 @@ macro_rules! write_ops {
             Ok(())
         }
 
+        /// Sets each entry to the product of the corresponding entries of `x` and `y`.
+        pub fn pointwise_mult(&mut self, x: &impl AsVec, y: &impl AsVec) -> Result<()> {
+            chk!(unsafe { sys::VecPointwiseMult(self.raw, x.as_raw(), y.as_raw()) });
+            Ok(())
+        }
+
         /// Copies the entries of `x`, a vector of the same layout (`VecCopy`).
         pub fn copy_from(&mut self, x: &impl AsVec) -> Result<()> {
             chk!(unsafe { sys::VecCopy(x.as_raw(), self.raw) });
@@ -439,7 +445,19 @@ impl Vector {
     /// and gives them back around them.
     ///
     /// Errors: the vector is not of the standard types `VECSEQ` or `VECMPI` (`PETSC_ERR_SUP`).
+    /// CUDA, HIP and Kokkos vectors retain PETSc's native operations.
     pub fn set_operations(&mut self, kernels: impl VecKernels) -> Result<()> {
+        let mut name = null();
+        chk!(unsafe { sys::VecGetType(self.raw, &mut name) });
+        // SAFETY: PETSc's type name stays valid while the vector lives.
+        let name = unsafe { string_from(name) }.unwrap_or_default();
+        if matches!(
+            name.as_str(),
+            "seqcuda" | "mpicuda" | "seqhip" | "mpihip" | "seqkokkos" | "mpikokkos"
+        ) {
+            // Keep device operations and the type of duplicated vectors intact.
+            return Ok(());
+        }
         // SAFETY: a valid vector.
         unsafe {
             let global = standard(self.raw)?;

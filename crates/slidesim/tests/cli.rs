@@ -695,6 +695,56 @@ fn outputs_of_an_earlier_run_are_removed() {
 }
 
 #[test]
+fn snapshot_formats_can_be_disabled_independently() {
+    let dir = scratch("snapshot_formats_can_be_disabled_independently");
+    let study = coarse_study(&dir, 0);
+    for (name, flags, vtu, zarr) in [
+        ("vtu", &["--no-zarr"][..], true, false),
+        ("zarr", &["--no-vtu"][..], false, true),
+        ("summary", &["--no-vtu", "--no-zarr"][..], false, false),
+    ] {
+        let out = dir.join(name);
+        let store = out.join("result.zarr");
+        std::fs::create_dir_all(&store).unwrap();
+        let old_zarr = store.join("old");
+        let old_vtu = out.join("oxygen_999.vtu");
+        std::fs::write(&old_zarr, "earlier").unwrap();
+        std::fs::write(&old_vtu, "earlier").unwrap();
+        let mut command = args(&study, &out, &[]);
+        command.extend(flags.iter().map(|s| s.to_string()));
+        assert_success(&slidesim(&command));
+        assert_eq!(out.join("oxygen_0.vtu").exists(), vtu);
+        assert_eq!(store.join("zarr.json").exists(), zarr);
+        assert_eq!(old_vtu.exists(), !vtu);
+        assert_eq!(old_zarr.exists(), !zarr);
+        assert_eq!(summary(&out, "oxygen")[0], OUTPUTS);
+    }
+}
+
+#[test]
+fn dm_vector_and_matrix_types_reach_the_solver() {
+    let dir = scratch("dm_vector_and_matrix_types_reach_the_solver");
+    let study = coarse_study(&dir, 1);
+    let default = dir.join("default");
+    let standard = dir.join("standard");
+    assert_success(&slidesim(&args(&study, &default, &[])));
+    assert_success(&slidesim(&args(
+        &study,
+        &standard,
+        &["-dm_vec_type", "standard", "-dm_mat_type", "aij"],
+    )));
+    assert_eq!(summary(&standard, "oxygen"), summary(&default, "oxygen"));
+    for (option, value) in [
+        ("-dm_vec_type", "invalid_vec_type"),
+        ("-dm_mat_type", "invalid_mat_type"),
+    ] {
+        let invalid = slidesim(&args(&study, &dir.join(value), &[option, value]));
+        assert!(!invalid.status.unwrap().success());
+        assert!(invalid.stderr.contains(value), "{}", invalid.stderr);
+    }
+}
+
+#[test]
 fn unknown_tag_fails_cleanly() {
     let dir = scratch("unknown_tag_fails_cleanly");
     let text = std::fs::read_to_string(study()).unwrap();

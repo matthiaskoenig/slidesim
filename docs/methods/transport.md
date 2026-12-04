@@ -345,8 +345,10 @@ dimension).
   iterate first), and so does the integral of the stage which ends the iterations: the limited
   fluxes are computed once per iterate.
 
-The solvers of a field take the PETSc options prefix `<field id>_`, so every choice above can be
-changed per field from the study or the command line ([Running a study](../usage.md#petsc-options)).
+The solvers of a field take the PETSc options prefix `<field id>_`, and accept overrides such as
+`-<field id>_mg_coarse_pc_type`. The global PETSc option `-mat_type` selects the backend for
+COO-assembled matrices. For example, `-mat_type aijcusparse` selects cuSPARSE with a CUDA-enabled
+PETSc build. See [Running a study](../usage.md#petsc-options).
 
 ## Mass balance
 
