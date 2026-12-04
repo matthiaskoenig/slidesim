@@ -334,27 +334,6 @@ fn cpu_hint(error: &voxel::VoxelError, device: Option<DeviceArg>) -> Option<&'st
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use voxel::VoxelError;
-
-    use super::{DeviceArg, cpu_hint};
-
-    #[test]
-    fn an_error_of_the_gpu_hints_at_the_cpu_unless_the_run_asked_for_it() {
-        let memory = VoxelError::Memory { needed: 2, free: 1 };
-        let kernels = VoxelError::Cuda("NVRTC cannot compile the kernels vector".into());
-        for error in [&memory, &kernels] {
-            for device in [None, Some(DeviceArg::Auto), Some(DeviceArg::Cuda)] {
-                let hint = cpu_hint(error, device).unwrap();
-                assert!(hint.contains("--device cpu"), "{hint}");
-            }
-            assert_eq!(cpu_hint(error, Some(DeviceArg::Cpu)), None);
-        }
-        assert_eq!(cpu_hint(&VoxelError::Solver("x".into()), None), None);
-    }
-}
-
 fn run_command(args: &RunArgs, started: Instant) -> ExitCode {
     if args.device.is_some() {
         // The study's own error first, before PETSc: a study that does not load may be meant
@@ -408,5 +387,26 @@ fn run_command(args: &RunArgs, started: Instant) -> ExitCode {
             eprintln!("error: {}", simulation::causes(&e));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use voxel::VoxelError;
+
+    use super::{DeviceArg, cpu_hint};
+
+    #[test]
+    fn an_error_of_the_gpu_hints_at_the_cpu_unless_the_run_asked_for_it() {
+        let memory = VoxelError::Memory { needed: 2, free: 1 };
+        let kernels = VoxelError::Cuda("NVRTC cannot compile the kernels vector".into());
+        for error in [&memory, &kernels] {
+            for device in [None, Some(DeviceArg::Auto), Some(DeviceArg::Cuda)] {
+                let hint = cpu_hint(error, device).unwrap();
+                assert!(hint.contains("--device cpu"), "{hint}");
+            }
+            assert_eq!(cpu_hint(error, Some(DeviceArg::Cpu)), None);
+        }
+        assert_eq!(cpu_hint(&VoxelError::Solver("x".into()), None), None);
     }
 }
