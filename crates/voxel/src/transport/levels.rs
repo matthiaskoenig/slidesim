@@ -428,5 +428,24 @@ mod tests {
             ),
             "{error}"
         );
+        // At 3.6 s the nodes need level 3 and the bifurcation 4 (the highest, the cap + 3); the
+        // voxels with a well need 0 for themselves and the smoothing raises them to 2, above the
+        // cap of 1. The cap is checked before the smoothing: the error names the 5 nodes that
+        // need more, not the 7 cells above the cap after it, and the highest raw level.
+        let smoothed = Levels::new(&plan, 3.6, 0.45, 24).unwrap();
+        assert_eq!(smoothed.cell, [0, 0, 1, 2, 2, 3, 3, 4, 3, 3]);
+        assert_eq!(smoothed.cell.iter().filter(|&&l| l > 1).count(), 7);
+        let error = Levels::new(&plan, 3.6, 0.45, 1).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                VoxelError::Levels {
+                    cells: 5,
+                    needed: 4,
+                    cap: 1
+                }
+            ),
+            "{error}"
+        );
     }
 }
