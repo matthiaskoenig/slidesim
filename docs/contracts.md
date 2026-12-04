@@ -782,8 +782,9 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
 - `version`: `voxel-summary/1`.
 - `device`: the device asked for (`requested`: `auto`, `cpu` or `cuda`, `slidesim run --device`),
   the one the run ran on (`used`: `cpu` or `cuda`; `auto` runs on CUDA device 0 where it opens,
-  else on the CPU) and the precision of its states there (`precision`: always `double` on the
-  CPU, the study's `voxel.precision` on CUDA).
+  and falls back to the CPU only where none opens, saying why on stderr: an error of the solve
+  on a device that opened fails the run) and the precision of its states there (`precision`:
+  always `double` on the CPU, the study's `voxel.precision` on CUDA).
 - `threads`: the threads of the run (`count`) and where their number came from (`source`: `cli`,
   `env` or `default`), as in [summary.json](#summaryjson). The numbers of the run do not depend
   on it, its timings do.

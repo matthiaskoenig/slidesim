@@ -39,9 +39,9 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// The run takes the study, its scene (`format: "voxels"`, checked against the study by
 /// [`check_voxels`]) and the vessel set, assembles the perfusion problem and solves it on
 /// `device` ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where it
-/// opens and else the CPU) with `threads` host threads (else [`THREADS_ENV`], else the CPUs the
-/// process may use), in the study's `voxel.precision` on CUDA and in double on the CPU, then
-/// writes the store:
+/// opens and else the CPU, with a line on stderr saying why) with `threads` host threads (else
+/// [`THREADS_ENV`], else the CPUs the process may use), in the study's `voxel.precision` on CUDA
+/// and in double on the CPU, then writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
@@ -68,11 +68,16 @@ pub fn run(
     let threads = run_threads(threads)?;
     let on = match device {
         DeviceChoice::Cuda => Device::Cuda(CudaDevice::open(0)?),
+        // Auto falls back to the CPU only where no CUDA device opens, saying why; an error of
+        // the solve on a device that opened is the run's.
         DeviceChoice::Auto => match CudaDevice::open(0) {
             Ok(gpu) => Device::Cuda(gpu),
-            Err(_) => Device::Cpu {
-                threads: threads.count,
-            },
+            Err(e) => {
+                eprintln!("slidesim: the voxel run is on the CPU, no CUDA device opens: {e}");
+                Device::Cpu {
+                    threads: threads.count,
+                }
+            }
         },
         DeviceChoice::Cpu => Device::Cpu {
             threads: threads.count,
