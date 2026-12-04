@@ -111,20 +111,24 @@ fn norm(v: &[f64]) -> f64 {
 #[should_panic(expected = "the right-hand side is a value per voxel")]
 fn a_vcycle_refuses_a_short_right_hand_side() {
     let problem = box_with_bead_faces([9, 5, 4], 100.0, 0.0, 1000.0);
-    let mut multigrid = Multigrid::new(&problem);
-    let mut x = vec![0.0; problem.grid.len()];
-    multigrid.vcycle(&vec![0.0; problem.grid.len() - 1], &mut x);
+    on_one_thread(|| {
+        let mut multigrid = Multigrid::new(&problem);
+        let mut x = vec![0.0; problem.grid.len()];
+        multigrid.vcycle(&vec![0.0; problem.grid.len() - 1], &mut x);
+    });
 }
 
 #[test]
 #[should_panic(expected = "the iterate is a value per voxel")]
 fn a_residual_refuses_a_short_iterate() {
     let problem = box_with_bead_faces([9, 5, 4], 100.0, 0.0, 1000.0);
-    let multigrid = Multigrid::new(&problem);
-    multigrid.residual(
-        &vec![0.0; problem.grid.len()],
-        &vec![0.0; problem.grid.len() - 1],
-    );
+    on_one_thread(|| {
+        let multigrid = Multigrid::new(&problem);
+        multigrid.residual(
+            &vec![0.0; problem.grid.len()],
+            &vec![0.0; problem.grid.len() - 1],
+        );
+    });
 }
 
 #[test]
