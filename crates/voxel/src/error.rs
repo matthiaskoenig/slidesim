@@ -10,6 +10,17 @@ pub enum VoxelError {
     /// The vessel set cannot be read.
     #[error("vessel set: {0}")]
     Vessels(#[from] vessels::VesselError),
+    /// A count past what the engine's 32-bit indices hold: the voxels of a grid that carries a
+    /// vessel graph, or the vessel pieces of the graph.
+    #[error("at least {count} {what}, more than the {limit} a 32-bit index holds")]
+    Capacity {
+        /// What is counted.
+        what: &'static str,
+        /// The count reached.
+        count: u64,
+        /// The most there may be.
+        limit: u64,
+    },
     /// A tree's graph is not a tree the engine can simulate; the message names the nodes or
     /// segments.
     #[error("tree {}: {message}", tree.letter())]

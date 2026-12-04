@@ -73,6 +73,18 @@ impl Grid {
         Some(ijk)
     }
 
+    /// The upper corner of the box in um, `min_um + dims voxel_um`.
+    pub(crate) fn upper_um(&self) -> [f64; 3] {
+        std::array::from_fn(|a| self.min_um[a] + self.dims[a] as f64 * self.voxel_um)
+    }
+
+    /// Whether the point `p_um` lies in the closed box, its upper faces included: where a vessel
+    /// segment end or a terminal counts as in the box.
+    pub(crate) fn in_closed_box(&self, p_um: [f64; 3]) -> bool {
+        let upper = self.upper_um();
+        (0..3).all(|a| self.min_um[a] <= p_um[a] && p_um[a] <= upper[a])
+    }
+
     /// The volume of a voxel in um^3.
     pub fn voxel_volume_um3(&self) -> f64 {
         self.voxel_um.powi(3)

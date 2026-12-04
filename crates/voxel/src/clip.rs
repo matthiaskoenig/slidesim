@@ -121,11 +121,7 @@ pub fn clip_segment(grid: &Grid, a_um: [f64; 3], b_um: [f64; 3]) -> Vec<Piece> {
 /// `None` when it has no length there. An end in the box or on its faces is the end of the span
 /// exactly, so that the segments meeting at a node there agree on it to the bit.
 fn span_in_box(grid: &Grid, a_um: [f64; 3], b_um: [f64; 3], d: [f64; 3]) -> Option<(f64, f64)> {
-    let lower = grid.min_um;
-    let upper: [f64; 3] =
-        std::array::from_fn(|axis| lower[axis] + grid.dims[axis] as f64 * grid.voxel_um);
-    let in_closed_box =
-        |p: [f64; 3]| (0..3).all(|axis| lower[axis] <= p[axis] && p[axis] <= upper[axis]);
+    let (lower, upper) = (grid.min_um, grid.upper_um());
     let (mut t_in, mut t_out) = (0.0f64, 1.0f64);
     for axis in 0..3 {
         let (lower, upper) = (lower[axis], upper[axis]);
@@ -143,10 +139,10 @@ fn span_in_box(grid: &Grid, a_um: [f64; 3], b_um: [f64; 3], d: [f64; 3]) -> Opti
         t_in = t_in.max(t_lower.min(t_upper));
         t_out = t_out.min(t_lower.max(t_upper));
     }
-    if in_closed_box(a_um) {
+    if grid.in_closed_box(a_um) {
         t_in = 0.0;
     }
-    if in_closed_box(b_um) {
+    if grid.in_closed_box(b_um) {
         t_out = 1.0;
     }
     (t_in < t_out).then_some((t_in, t_out))

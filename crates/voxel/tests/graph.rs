@@ -207,6 +207,141 @@ fn slivers_merge_into_their_neighbour() {
     assert_eq!(graph.nodes.len(), 1);
     assert!((graph.nodes[0].length_um - 10.0).abs() < 1e-12);
     assert!(graph.edges.is_empty());
+    // Its midpoint lies on the face x = 100, which belongs to the voxel above it.
+    assert_eq!(graph.nodes[0].voxel, grid.index([1, 0, 0]) as u32);
+}
+
+/// The graph of a single arterial segment from `a` to `b` on `grid`, rooted at `a`.
+fn single(grid: &Grid, a: [f64; 3], b: [f64; 3]) -> VesselGraph {
+    VesselGraph::rasterize(&arterial(a, vec![segment(a, b, 5.0)], &[]), grid, MU).unwrap()
+}
+
+#[test]
+fn consecutive_slivers_merge_in_a_chain() {
+    let grid = cube(2);
+    let floor = MIN_PIECE_OVER_VOXEL * grid.voxel_um;
+
+    // Near the corner (100, 100, 100) the centerline crosses y, x and z = 100 within 1.3 um:
+    // two slivers in a row between two long pieces.
+    let (a, b) = ([50.0, 50.3, 49.6], [150.0, 150.3, 149.6]);
+    let length = distance(a, b);
+    let pieces = clip_segment(&grid, a, b);
+    let lengths: Vec<f64> = pieces.iter().map(|p| (p.t1 - p.t0) * length).collect();
+    assert_eq!(pieces.len(), 4, "{lengths:?}");
+    assert!(lengths[1] < 1.0 && lengths[2] < 1.0, "{lengths:?}");
+    let graph = single(&grid, a, b);
+    assert_eq!(graph.nodes.len(), 2);
+    for node in &graph.nodes {
+        assert!(node.length_um >= floor);
+        let at = grid.voxel_of(node.centre_um).unwrap();
+        assert_eq!(node.voxel, grid.index(at) as u32);
+    }
+    let total: f64 = graph.nodes.iter().map(|n| n.length_um).sum();
+    assert!((total - length).abs() <= 1e-12 * length);
+
+    // Longer than the floor, but each of its three pieces shorter: one node of the whole.
+    let (a, b) = ([85.0, 85.0, 50.0], [115.0, 112.0, 50.0]);
+    let length = distance(a, b);
+    assert!(length > floor);
+    let pieces = clip_segment(&grid, a, b);
+    assert_eq!(pieces.len(), 3);
+    assert!(pieces.iter().all(|p| (p.t1 - p.t0) * length < floor));
+    let graph = single(&grid, a, b);
+    assert_eq!(graph.nodes.len(), 1);
+    assert!((graph.nodes[0].length_um - length).abs() <= 1e-12 * length);
+    let at = grid.voxel_of(graph.nodes[0].centre_um).unwrap();
+    assert_eq!(graph.nodes[0].voxel, grid.index(at) as u32);
+}
+
+#[test]
+fn a_segment_on_a_voxel_face_lies_in_the_voxels_above_it() {
+    let grid = Grid::new([[0.0; 3], [400.0, 200.0, 100.0]], 100.0).unwrap();
+    // On the interior face y = 100: the voxels of j = 1, as `Grid::voxel_of` places the face.
+    let graph = single(&grid, [50.0, 100.0, 50.0], [350.0, 100.0, 50.0]);
+    let voxels: Vec<[usize; 3]> = (graph.nodes.iter())
+        .map(|n| grid.ijk(n.voxel as usize))
+        .collect();
+    assert_eq!(voxels, [[0, 1, 0], [1, 1, 0], [2, 1, 0], [3, 1, 0]]);
+    // On the lower face of the box, y = 0, which belongs to it: the voxels of j = 0.
+    let graph = single(&grid, [50.0, 0.0, 50.0], [350.0, 0.0, 50.0]);
+    let voxels: Vec<[usize; 3]> = (graph.nodes.iter())
+        .map(|n| grid.ijk(n.voxel as usize))
+        .collect();
+    assert_eq!(voxels, [[0, 0, 0], [1, 0, 0], [2, 0, 0], [3, 0, 0]]);
+    let total: f64 = graph.nodes.iter().map(|n| n.length_um).sum();
+    assert!((total - 300.0).abs() < 1e-12);
+}
+
+#[test]
+fn segments_meeting_on_an_upper_face_link_and_a_terminal_there_is_in_the_box() {
+    let grid = Grid::new([[0.0; 3], [400.0, 100.0, 100.0]], 100.0).unwrap();
+    let (root, face, back) = ([50.0; 3], [400.0, 50.0, 50.0], [250.0, 90.0, 50.0]);
+    let raw = arterial(
+        root,
+        vec![segment(root, face, 10.0), segment(face, back, 5.0)],
+        &[back],
+    );
+    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    assert_eq!(graph.roots.len(), 1);
+    assert_eq!(graph.edges.len(), graph.nodes.len() - 1);
+    assert!(reachable(&graph, graph.roots[0].node).iter().all(|&s| s));
+
+    // A terminal on the face, at the end of the first segment, sits on its last piece, in the
+    // last voxel along x.
+    let raw = arterial(root, vec![segment(root, face, 10.0)], &[face]);
+    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let node = graph.terminals[0].node as usize;
+    assert_eq!(node, graph.nodes.len() - 1);
+    assert_eq!(graph.nodes[node].voxel, grid.index([3, 0, 0]) as u32);
+    // Just beyond the face it is outside.
+    let past = [400.5, 50.0, 50.0];
+    let raw = arterial(root, vec![segment(root, past, 10.0)], &[past]);
+    assert!(matches!(
+        VesselGraph::rasterize(&raw, &grid, MU),
+        Err(VoxelError::Terminal {
+            tree: TreeId::A,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_segment_of_length_zero_and_positions_not_finite_are_errors_naming_them() {
+    let grid = cube(4);
+    let (p, q) = ([50.0; 3], [350.0, 50.0, 50.0]);
+
+    let raw = arterial(p, vec![segment(p, q, 5.0), segment(q, q, 5.0)], &[]);
+    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    assert!(matches!(
+        error,
+        VoxelError::Topology {
+            tree: TreeId::A,
+            ..
+        }
+    ));
+    assert!(error.to_string().contains("segment 1"), "{error}");
+    assert!(error.to_string().contains("length zero"), "{error}");
+
+    let nan = [f64::NAN, 50.0, 50.0];
+    let raw = arterial(p, vec![segment(p, q, 5.0), segment(q, nan, 5.0)], &[]);
+    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    assert!(matches!(error, VoxelError::Vessels(_)), "{error:?}");
+    let message = error.to_string();
+    assert!(
+        message.contains("tree A") && message.contains("segment 1"),
+        "{message}"
+    );
+
+    let raw = arterial(p, vec![segment(p, q, 5.0)], &[[f64::INFINITY, 50.0, 50.0]]);
+    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    assert!(matches!(
+        error,
+        VoxelError::Terminal {
+            tree: TreeId::A,
+            ..
+        }
+    ));
+    assert!(error.to_string().contains("not finite"), "{error}");
 }
 
 #[test]
