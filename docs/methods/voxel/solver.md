@@ -23,19 +23,21 @@ unknown is an identity row with a zero right-hand side.
 **Two criteria.** A solution must satisfy two tolerances: the relative residual \(\|\mathbf{b} -
 A\mathbf{x}\| / \|\mathbf{b}\|\) at most 1e-10, and the imbalance of the flows into and out of the
 domain (over the roots and the beads) within its own tolerance. The residual of the recurrence
-drifts from the true residual over many iterations, so the true residual is computed again every
-50 iterations, and from the first iteration whose recurrence residual meets its tolerance on,
-every iteration replaces it by the true residual and computes the imbalance. The solve stops at
-the first iterate that meets both.
+drifts from the true residual over many iterations, so the true residual is computed again, and
+replaces the recurrence's, at the end of every window of 50 iterations and where the recurrence's
+residual meets its tolerance. From the first iteration whose true residual meets the tolerance on,
+every iteration computes the true residual and the imbalance, but the recurrence goes on and is
+replaced only at the end of a window: replacing it every iteration would destroy the conjugacy of
+the search directions. The solve stops at the first iterate that meets both.
 
 **The imbalance and its rounding floor.** Summed over the free voxels, the residuals of the
 interior faces cancel, so the imbalance times the inflow is the sum of the true residual,
 \(|\sum_i (\mathbf{b} - A\mathbf{x})_i|\): the residual's constant mode. The residual computed in
-double carries a rounding error of about \(\epsilon_{\text{mach}}\, (|A|\,|\mathbf{x}| + |\mathbf{b}|)_i\) per
-row, \(\epsilon_{\text{mach}}\) the unit roundoff of double precision, and no iteration reduces the constant mode below that noise.
-Set 10 in the beads mode, iterated past convergence, shows the floor: once the residual stops
-falling, the imbalance stays on a plateau of 0.155 times \(\epsilon_{\text{mach}} \mathcal{M} / Q_{\text{in}}\),
-with
+double carries a rounding error of about \(\epsilon_{\text{mach}}\, (|A|\,|\mathbf{x}| +
+|\mathbf{b}|)_i\) per row, \(\epsilon_{\text{mach}}\) the unit roundoff of double precision, and
+no iteration reduces the constant mode below that noise. Set 10 in the beads mode, iterated past
+convergence, shows the floor: once the residual stops falling, the imbalance stays on a plateau of
+0.155 times \(\epsilon_{\text{mach}} \mathcal{M} / Q_{\text{in}}\), with
 
 \[
 \mathcal{M} = \sum_i \left( |A|\, |\mathbf{x}| + |\mathbf{b}| \right)_i
@@ -50,7 +52,11 @@ that box. The imbalance is therefore held to
 \]
 
 which stays above the floor with a margin of about 6, and the summary reports it beside the
-imbalance reached. \(\mathcal{M}\) is computed only where the imbalance is checked; on the GPU its
+imbalance reached. A floor \(\epsilon_{\text{mach}} \mathcal{M} / Q_{\text{in}}\) above 1e-6 fails
+the solve with an error naming the cause: the inflow is tiny relative to the pressure magnitudes,
+as under a large pressure offset common to all boundaries, which the flows do not see but
+\(\mathcal{M}\) does. In a test box a common offset of 1e7 Pa still solves (tolerance 3.1e-8), one
+of 1e10 Pa fails. \(\mathcal{M}\) is computed only where the imbalance is checked; on the GPU its
 tissue part is a reduction on the device. In the trees mode the rows of the trees, with edge
 conductances of 1e11 to 1e12 um^3/(s Pa) at pressures of about 1e4 Pa, dominate \(\mathcal{M}\),
 and the bound is loose: on set 10 at 1000 um the tolerance is 1.7e-9 and the imbalance reached
@@ -64,16 +70,18 @@ rounding does not grow with the number of bead faces and the result does not dep
 threads.
 
 **Failures.** After the first iteration whose residual meets its tolerance, the solve takes at
-most 10 more iterations to meet the imbalance's. Past the residual's rounding floor further
-iterations no longer help, and replacing the recurrence's residual by the true one every iteration
-destroys the conjugacy of the search directions: on set 10 at 100 um the residual grows from 2e-14
-to 5e-9 within 30 such iterations. Without an iterate within both tolerances by then, the solve
-fails with an error naming the best iterate since that first iteration (the one of lowest
-imbalance) and its residual, imbalance and tolerance. Before the residual meets its tolerance, the
-solve fails when the true residual has fallen by less than a factor 0.9 over 50 iterations, after
-2000 iterations, or on a breakdown: a search direction \(\mathbf{d}\) with \(\mathbf{d}^T A
-\mathbf{d}\) not positive or not finite, which a symmetric positive definite matrix never gives in
-exact arithmetic.
+most 10 more iterations to meet the imbalance's; past the residual's rounding floor further
+iterations no longer lower the imbalance. On set 10 in the beads mode at 200 and 100 um no such
+iteration occurs: the first iterate within the residual's tolerance is also within the
+imbalance's. Held to an imbalance no iterate reaches, the solve shows the plateau of the true
+residual it keeps past convergence, 1.8e-14 at 200 um and 2.5e-14 at 100 um, while the
+recurrence's residual falls on. Without an iterate within both tolerances by then, the solve fails
+with an error naming the best iterate since that first iteration (the one of lowest imbalance) and
+its residual, imbalance and tolerance. Before the residual meets its tolerance, the solve fails
+when the true residual has fallen by less than a factor 0.9 over a window, after 2000 iterations,
+or on a breakdown: a search direction \(\mathbf{d}\) with \(\mathbf{d}^T A \mathbf{d}\) not
+positive or not finite, which a symmetric positive definite matrix never gives in exact
+arithmetic.
 
 ## The preconditioner
 
