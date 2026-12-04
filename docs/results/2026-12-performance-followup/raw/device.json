@@ -1,0 +1,1572 @@
+{
+  "host": "hu-gpu",
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "serial_cpu": 24,
+  "serial_gpu": 1,
+  "mpi_cpus": [
+    16,
+    17
+  ],
+  "mpi_gpus": [
+    3,
+    4
+  ],
+  "time_units": "seconds",
+  "transfer_units": "decimal MB; PETSc event counters per rank, include children",
+  "tolerances": {
+    "atol": 1e-09,
+    "rtol": 1e-05
+  },
+  "cases": {
+    "run-1": {
+      "reference": "run-1-native",
+      "candidate": "run-1-afc",
+      "baseline_metrics": {
+        "petsc_wall_s": 3.105,
+        "phases_s": {
+          "cells": 0.991192382,
+          "exchange": 0.014851201,
+          "output": 0.17045935099999998,
+          "pressure": 0.43821142,
+          "setup": 2.569875135,
+          "transport": 0.800939837
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 250,
+            "h2d_count": 255,
+            "h2d_MB": 6.31,
+            "d2h_count": 682,
+            "d2h_MB": 16.8
+          },
+          "TSJacobianEval": {
+            "calls": 172,
+            "h2d_count": 182,
+            "h2d_MB": 134.0,
+            "d2h_count": 626,
+            "d2h_MB": 15.1
+          },
+          "MatSetValuesCOO": {
+            "calls": 247,
+            "h2d_count": 199,
+            "h2d_MB": 146.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 78,
+            "h2d_count": 441,
+            "h2d_MB": 141.0,
+            "d2h_count": 1379,
+            "d2h_MB": 33.5
+          },
+          "KSPSolve": {
+            "calls": 174,
+            "h2d_count": 2,
+            "h2d_MB": 0.0495,
+            "d2h_count": 63,
+            "d2h_MB": 0.0506
+          },
+          "PCSetUp": {
+            "calls": 14,
+            "h2d_count": 6,
+            "h2d_MB": 0.0722,
+            "d2h_count": 11,
+            "d2h_MB": 1.81
+          },
+          "MatMult": {
+            "calls": 658,
+            "h2d_count": 3,
+            "h2d_MB": 0.0742,
+            "d2h_count": 3,
+            "d2h_MB": 0.0742
+          },
+          "MatSolve": {
+            "calls": 409,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 14,
+            "h2d_count": 6,
+            "h2d_MB": 0.0722,
+            "d2h_count": 11,
+            "d2h_MB": 1.81
+          }
+        },
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 120.0,
+              "residual": 6.52532243794468e-08,
+              "sum_abs_fluxes": 99.23704179335846,
+              "relative": 6.575490683743249e-10
+            }
+          ],
+          "S": [
+            {
+              "end_s": 120.0,
+              "residual": -1.5012528820079751e-05,
+              "sum_abs_fluxes": 58367.236067290694,
+              "relative": 2.572081501815854e-10
+            }
+          ]
+        }
+      },
+      "candidate_metrics": {
+        "petsc_wall_s": 6.518,
+        "phases_s": {
+          "cells": 0.9856636630000001,
+          "exchange": 0.012897529000000001,
+          "output": 0.187711805,
+          "pressure": 0.329360817,
+          "setup": 2.6729722760000003,
+          "transport": 4.4628270919999995
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 250,
+            "h2d_count": 6,
+            "h2d_MB": 0.148,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "TSJacobianEval": {
+            "calls": 172,
+            "h2d_count": 10,
+            "h2d_MB": 7.38,
+            "d2h_count": 3,
+            "d2h_MB": 0.0725
+          },
+          "MatSetValuesCOO": {
+            "calls": 247,
+            "h2d_count": 27,
+            "h2d_MB": 19.6,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 78,
+            "h2d_count": 20,
+            "h2d_MB": 7.57,
+            "d2h_count": 74,
+            "d2h_MB": 1.72
+          },
+          "KSPSolve": {
+            "calls": 174,
+            "h2d_count": 2,
+            "h2d_MB": 0.0495,
+            "d2h_count": 63,
+            "d2h_MB": 0.0506
+          },
+          "PCSetUp": {
+            "calls": 14,
+            "h2d_count": 6,
+            "h2d_MB": 0.0722,
+            "d2h_count": 11,
+            "d2h_MB": 1.81
+          },
+          "MatMult": {
+            "calls": 658,
+            "h2d_count": 3,
+            "h2d_MB": 0.0742,
+            "d2h_count": 3,
+            "d2h_MB": 0.0742
+          },
+          "MatSolve": {
+            "calls": 409,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 14,
+            "h2d_count": 6,
+            "h2d_MB": 0.0722,
+            "d2h_count": 11,
+            "d2h_MB": 1.81
+          }
+        },
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 120.0,
+              "residual": 6.525320417338776e-08,
+              "sum_abs_fluxes": 99.23704179335849,
+              "relative": 6.57548864760244e-10
+            }
+          ],
+          "S": [
+            {
+              "end_s": 120.0,
+              "residual": -1.5012527455837699e-05,
+              "sum_abs_fluxes": 58367.2360672907,
+              "relative": 2.572081268081631e-10
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "compared_arrays": 19,
+      "maximum_scaled_linf": 4.378724564657799e-14,
+      "balance_max_absolute_delta": {
+        "S.advection_defect": 1.940255363782247e-12,
+        "S.residual": 1.3642420526593924e-12,
+        "P.residual": 2.020605904817785e-14,
+        "P.advection_defect": 7.579122514774402e-15
+      }
+    },
+    "run-2": {
+      "reference": "run-2-native",
+      "candidate": "run-2-afc",
+      "baseline_metrics": {
+        "petsc_wall_s": 4.449,
+        "phases_s": {
+          "cells": 0.49611775699999994,
+          "exchange": 0.013125323,
+          "output": 0.15348078499999998,
+          "pressure": 0.488836848,
+          "setup": 1.963624588,
+          "transport": 2.5422714980000003
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 452,
+            "h2d_count": 1589,
+            "h2d_MB": 6.22,
+            "d2h_count": 2421,
+            "d2h_MB": 16.5
+          },
+          "TSJacobianEval": {
+            "calls": 373,
+            "h2d_count": 574,
+            "h2d_MB": 142.0,
+            "d2h_count": 1622,
+            "d2h_MB": 18.4
+          },
+          "MatSetValuesCOO": {
+            "calls": 465,
+            "h2d_count": 607,
+            "h2d_MB": 149.0,
+            "d2h_count": 200,
+            "d2h_MB": 1.17
+          },
+          "SNESSolve": {
+            "calls": 78,
+            "h2d_count": 16024,
+            "h2d_MB": 161.0,
+            "d2h_count": 21505,
+            "d2h_MB": 43.5
+          },
+          "KSPSolve": {
+            "calls": 375,
+            "h2d_count": 13452,
+            "h2d_MB": 11.7,
+            "d2h_count": 16999,
+            "d2h_MB": 8.07
+          },
+          "PCSetUp": {
+            "calls": 14,
+            "h2d_count": 287,
+            "h2d_MB": 1.72,
+            "d2h_count": 334,
+            "d2h_MB": 1.19
+          },
+          "MatMult": {
+            "calls": 12356,
+            "h2d_count": 12386,
+            "h2d_MB": 5.76,
+            "d2h_count": 12386,
+            "d2h_MB": 5.76
+          },
+          "MatSolve": {
+            "calls": 1699,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 14,
+            "h2d_count": 4,
+            "h2d_MB": 0.00366,
+            "d2h_count": 14,
+            "d2h_MB": 0.184
+          }
+        },
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 120.0,
+              "residual": 5.915268275202834e-13,
+              "sum_abs_fluxes": 99.2370417857481,
+              "relative": 5.960746278565866e-15
+            }
+          ],
+          "S": [
+            {
+              "end_s": 120.0,
+              "residual": 1.9547087504179217e-08,
+              "sum_abs_fluxes": 58367.23607737636,
+              "relative": 3.3489828914060636e-13
+            }
+          ]
+        }
+      },
+      "candidate_metrics": {
+        "petsc_wall_s": 8.104,
+        "phases_s": {
+          "cells": 0.489262865,
+          "exchange": 0.010280789,
+          "output": 0.146356468,
+          "pressure": 0.506578754,
+          "setup": 1.7185716439999998,
+          "transport": 6.247356352
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 452,
+            "h2d_count": 1139,
+            "h2d_MB": 0.55,
+            "d2h_count": 1133,
+            "d2h_MB": 0.475
+          },
+          "TSJacobianEval": {
+            "calls": 373,
+            "h2d_count": 510,
+            "h2d_MB": 4.94,
+            "d2h_count": 502,
+            "d2h_MB": 1.28
+          },
+          "MatSetValuesCOO": {
+            "calls": 465,
+            "h2d_count": 234,
+            "h2d_MB": 11.0,
+            "d2h_count": 200,
+            "d2h_MB": 1.17
+          },
+          "SNESSolve": {
+            "calls": 78,
+            "h2d_count": 15508,
+            "h2d_MB": 18.2,
+            "d2h_count": 19098,
+            "d2h_MB": 10.4
+          },
+          "KSPSolve": {
+            "calls": 375,
+            "h2d_count": 13452,
+            "h2d_MB": 11.7,
+            "d2h_count": 16999,
+            "d2h_MB": 8.07
+          },
+          "PCSetUp": {
+            "calls": 14,
+            "h2d_count": 287,
+            "h2d_MB": 1.72,
+            "d2h_count": 334,
+            "d2h_MB": 1.19
+          },
+          "MatMult": {
+            "calls": 12356,
+            "h2d_count": 12386,
+            "h2d_MB": 5.76,
+            "d2h_count": 12386,
+            "d2h_MB": 5.76
+          },
+          "MatSolve": {
+            "calls": 1699,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 14,
+            "h2d_count": 4,
+            "h2d_MB": 0.00366,
+            "d2h_count": 14,
+            "d2h_MB": 0.184
+          }
+        },
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 120.0,
+              "residual": 5.579980921766037e-13,
+              "sum_abs_fluxes": 99.23704178574809,
+              "relative": 5.622881155418928e-15
+            }
+          ],
+          "S": [
+            {
+              "end_s": 120.0,
+              "residual": 1.9538674678187817e-08,
+              "sum_abs_fluxes": 58367.23607737635,
+              "relative": 3.347541530369155e-13
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "compared_arrays": 19,
+      "maximum_scaled_linf": 4.6745843441580095e-14,
+      "balance_max_absolute_delta": {
+        "S.advection_defect": 2.9103830456733713e-12,
+        "S.residual": 8.412825991399586e-12,
+        "P.residual": 3.352873534367973e-14,
+        "P.advection_defect": 1.5158245029548804e-14
+      }
+    },
+    "refined-1": {
+      "reference": "refined-1-native",
+      "candidate": "refined-1-afc",
+      "baseline_metrics": {
+        "petsc_wall_s": 13.73,
+        "phases_s": {
+          "cells": 0.8514268389999999,
+          "exchange": 0.075704627,
+          "output": 1.001850026,
+          "pressure": 3.435879665,
+          "setup": 8.345162429,
+          "transport": 2.708560903
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 199,
+            "h2d_count": 204,
+            "h2d_MB": 78.0,
+            "d2h_count": 575,
+            "d2h_MB": 219.0
+          },
+          "TSJacobianEval": {
+            "calls": 147,
+            "h2d_count": 177,
+            "h2d_MB": 1880.0,
+            "d2h_count": 713,
+            "d2h_MB": 604.0
+          },
+          "MatSetValuesCOO": {
+            "calls": 377,
+            "h2d_count": 209,
+            "h2d_MB": 2100.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 42,
+            "h2d_count": 422,
+            "h2d_MB": 1970.0,
+            "d2h_count": 1487,
+            "d2h_MB": 831.0
+          },
+          "KSPSolve": {
+            "calls": 153,
+            "h2d_count": 65,
+            "h2d_MB": 20.7,
+            "d2h_count": 127,
+            "d2h_MB": 12.2
+          },
+          "PCSetUp": {
+            "calls": 16,
+            "h2d_count": 40,
+            "h2d_MB": 10.4,
+            "d2h_count": 124,
+            "d2h_MB": 7.28
+          },
+          "MatMult": {
+            "calls": 4019,
+            "h2d_count": 52,
+            "h2d_MB": 12.0,
+            "d2h_count": 52,
+            "d2h_MB": 12.0
+          },
+          "MatSolve": {
+            "calls": 425,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 13,
+            "h2d_count": 10,
+            "h2d_MB": 0.12,
+            "d2h_count": 13,
+            "d2h_MB": 2.13
+          }
+        },
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 60.0,
+              "residual": -3.538163295679908e-08,
+              "sum_abs_fluxes": 72.56476404276397,
+              "relative": 4.875869635012929e-10
+            }
+          ],
+          "S": [
+            {
+              "end_s": 60.0,
+              "residual": -9.407167453900911e-07,
+              "sum_abs_fluxes": 57241.49199261732,
+              "relative": 1.6434175851171375e-11
+            }
+          ]
+        }
+      },
+      "candidate_metrics": {
+        "petsc_wall_s": 15.03,
+        "phases_s": {
+          "cells": 0.838432947,
+          "exchange": 0.07574229499999999,
+          "output": 1.020984533,
+          "pressure": 2.994197772,
+          "setup": 7.349416479,
+          "transport": 5.036394821
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 199,
+            "h2d_count": 6,
+            "h2d_MB": 2.29,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "TSJacobianEval": {
+            "calls": 147,
+            "h2d_count": 30,
+            "h2d_MB": 154.0,
+            "d2h_count": 160,
+            "d2h_MB": 393.0
+          },
+          "MatSetValuesCOO": {
+            "calls": 377,
+            "h2d_count": 62,
+            "h2d_MB": 372.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 42,
+            "h2d_count": 77,
+            "h2d_MB": 170.0,
+            "d2h_count": 359,
+            "d2h_MB": 401.0
+          },
+          "KSPSolve": {
+            "calls": 153,
+            "h2d_count": 65,
+            "h2d_MB": 20.7,
+            "d2h_count": 127,
+            "d2h_MB": 12.2
+          },
+          "PCSetUp": {
+            "calls": 16,
+            "h2d_count": 40,
+            "h2d_MB": 10.4,
+            "d2h_count": 124,
+            "d2h_MB": 7.28
+          },
+          "MatMult": {
+            "calls": 4019,
+            "h2d_count": 52,
+            "h2d_MB": 12.0,
+            "d2h_count": 52,
+            "d2h_MB": 12.0
+          },
+          "MatSolve": {
+            "calls": 425,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 13,
+            "h2d_count": 10,
+            "h2d_MB": 0.12,
+            "d2h_count": 13,
+            "d2h_MB": 2.13
+          }
+        },
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 60.0,
+              "residual": -3.538169601746688e-08,
+              "sum_abs_fluxes": 72.5647640427639,
+              "relative": 4.875878325273093e-10
+            }
+          ],
+          "S": [
+            {
+              "end_s": 60.0,
+              "residual": -9.407212928636e-07,
+              "sum_abs_fluxes": 57241.4919926173,
+              "relative": 1.6434255294829303e-11
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "compared_arrays": 19,
+      "maximum_scaled_linf": 8.256973571079268e-14,
+      "balance_max_absolute_delta": {
+        "S.advection_defect": 1.746229827404022e-11,
+        "S.residual": 4.547473508864641e-12,
+        "P.residual": 6.306066779870889e-14,
+        "P.advection_defect": 1.5158245029548804e-14
+      }
+    },
+    "r3": {
+      "reference": "r3-native",
+      "candidate": "r3-afc",
+      "baseline_metrics": {
+        "petsc_wall_s": 30.26,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 2.708539823,
+          "pressure": 13.150799972,
+          "setup": 12.249250341,
+          "transport": 3.721242799
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 91,
+            "h2d_count": 92,
+            "h2d_MB": 140.0,
+            "d2h_count": 265,
+            "d2h_MB": 402.0
+          },
+          "TSJacobianEval": {
+            "calls": 59,
+            "h2d_count": 67,
+            "h2d_MB": 2890.0,
+            "d2h_count": 276,
+            "d2h_MB": 953.0
+          },
+          "MatSetValuesCOO": {
+            "calls": 291,
+            "h2d_count": 83,
+            "h2d_MB": 3100.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 21,
+            "h2d_count": 174,
+            "h2d_MB": 3050.0,
+            "d2h_count": 602,
+            "d2h_MB": 1360.0
+          },
+          "KSPSolve": {
+            "calls": 67,
+            "h2d_count": 81,
+            "h2d_MB": 70.3,
+            "d2h_count": 91,
+            "d2h_MB": 49.4
+          },
+          "PCSetUp": {
+            "calls": 6,
+            "h2d_count": 33,
+            "h2d_MB": 22.2,
+            "d2h_count": 47,
+            "d2h_MB": 3.45
+          },
+          "MatMult": {
+            "calls": 2643,
+            "h2d_count": 77,
+            "h2d_MB": 50.0,
+            "d2h_count": 77,
+            "d2h_MB": 50.0
+          },
+          "MatSolve": {
+            "calls": 216,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 6,
+            "h2d_count": 10,
+            "h2d_MB": 0.12,
+            "d2h_count": 6,
+            "d2h_MB": 0.979
+          }
+        },
+        "first_step_s": 0.5564804199999998,
+        "last_nine_steps_s": 0.9842592299999993,
+        "balance_residuals": {
+          "S": [
+            {
+              "end_s": 100.0,
+              "residual": -4.121626034248038e-06,
+              "sum_abs_fluxes": 57623.2085947626,
+              "relative": 7.152718730457254e-11
+            },
+            {
+              "end_s": 200.0,
+              "residual": -0.014935331321092826,
+              "sum_abs_fluxes": 59280.26765951696,
+              "relative": 2.519443975333516e-07
+            }
+          ]
+        }
+      },
+      "candidate_metrics": {
+        "petsc_wall_s": 29.89,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 2.931181938,
+          "pressure": 13.50777116,
+          "setup": 12.164047426,
+          "transport": 2.8747505959999997
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 91,
+            "h2d_count": 1,
+            "h2d_MB": 1.52,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "TSJacobianEval": {
+            "calls": 59,
+            "h2d_count": 8,
+            "h2d_MB": 125.0,
+            "d2h_count": 61,
+            "d2h_MB": 627.0
+          },
+          "MatSetValuesCOO": {
+            "calls": 291,
+            "h2d_count": 24,
+            "h2d_MB": 331.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 21,
+            "h2d_count": 24,
+            "h2d_MB": 146.0,
+            "d2h_count": 122,
+            "d2h_MB": 631.0
+          },
+          "KSPSolve": {
+            "calls": 67,
+            "h2d_count": 81,
+            "h2d_MB": 70.3,
+            "d2h_count": 91,
+            "d2h_MB": 49.4
+          },
+          "PCSetUp": {
+            "calls": 6,
+            "h2d_count": 33,
+            "h2d_MB": 22.2,
+            "d2h_count": 47,
+            "d2h_MB": 3.45
+          },
+          "MatMult": {
+            "calls": 2643,
+            "h2d_count": 77,
+            "h2d_MB": 50.0,
+            "d2h_count": 77,
+            "d2h_MB": 50.0
+          },
+          "MatSolve": {
+            "calls": 216,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 6,
+            "h2d_count": 10,
+            "h2d_MB": 0.12,
+            "d2h_count": 6,
+            "d2h_MB": 0.979
+          }
+        },
+        "first_step_s": 2.2339686400000005,
+        "last_nine_steps_s": 0.19370365000000334,
+        "balance_residuals": {
+          "S": [
+            {
+              "end_s": 100.0,
+              "residual": -4.12159351981245e-06,
+              "sum_abs_fluxes": 57623.208594762604,
+              "relative": 7.15266230451989e-11
+            },
+            {
+              "end_s": 200.0,
+              "residual": -0.01493533137107154,
+              "sum_abs_fluxes": 59280.267659516954,
+              "relative": 2.519443983764435e-07
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "compared_arrays": 3,
+      "maximum_scaled_linf": 8.648358216914771e-14,
+      "balance_max_absolute_delta": {
+        "S.advection_defect": 3.434251993894576e-11,
+        "S.residual": 4.9978713875797887e-11
+      }
+    },
+    "large-1": {
+      "reference": "large-1-native",
+      "candidate": "large-1-afc",
+      "baseline_metrics": {
+        "petsc_wall_s": 230.4,
+        "phases_s": {
+          "cells": 2.0595514529999996,
+          "exchange": 4.923294077000001,
+          "output": 11.433150775,
+          "pressure": 29.704610536,
+          "setup": 55.197206191999996,
+          "transport": 128.141490048
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 1077,
+            "h2d_count": 1105,
+            "h2d_MB": 3870.0,
+            "d2h_count": 2959,
+            "d2h_MB": 10300.0
+          },
+          "TSJacobianEval": {
+            "calls": 747,
+            "h2d_count": 769,
+            "h2d_MB": 81800.0,
+            "d2h_count": 3454,
+            "d2h_MB": 27400.0
+          },
+          "MatSetValuesCOO": {
+            "calls": 919,
+            "h2d_count": 831,
+            "h2d_MB": 87800.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 330,
+            "h2d_count": 1894,
+            "h2d_MB": 85800.0,
+            "d2h_count": 6834,
+            "d2h_MB": 37800.0
+          },
+          "KSPSolve": {
+            "calls": 751,
+            "h2d_count": 40,
+            "h2d_MB": 157.0,
+            "d2h_count": 423,
+            "d2h_MB": 89.3
+          },
+          "PCSetUp": {
+            "calls": 16,
+            "h2d_count": 12,
+            "h2d_MB": 62.5,
+            "d2h_count": 25,
+            "d2h_MB": 119.0
+          },
+          "MatMult": {
+            "calls": 10664,
+            "h2d_count": 27,
+            "h2d_MB": 86.7,
+            "d2h_count": 27,
+            "d2h_MB": 86.7
+          },
+          "MatSolve": {
+            "calls": 1919,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 13,
+            "h2d_count": 8,
+            "h2d_MB": 3.44,
+            "d2h_count": 13,
+            "d2h_MB": 77.5
+          }
+        },
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 300.0,
+              "residual": -1.8757357977960964e-07,
+              "sum_abs_fluxes": 4477.095151885666,
+              "relative": 4.18962683204549e-11
+            },
+            {
+              "end_s": 600.0,
+              "residual": -3.7280195397393356e-07,
+              "sum_abs_fluxes": 5247.773386542719,
+              "relative": 7.104002526670438e-11
+            }
+          ],
+          "S": [
+            {
+              "end_s": 300.0,
+              "residual": 0.0009936875103448983,
+              "sum_abs_fluxes": 2177581.4397200234,
+              "relative": 4.563262214765474e-10
+            },
+            {
+              "end_s": 600.0,
+              "residual": -0.000980965715768889,
+              "sum_abs_fluxes": 2194463.1478982107,
+              "relative": 4.4701854150908286e-10
+            }
+          ]
+        }
+      },
+      "candidate_metrics": {
+        "petsc_wall_s": 148.9,
+        "phases_s": {
+          "cells": 1.9354791790000003,
+          "exchange": 4.549946625999998,
+          "output": 11.298995084000001,
+          "pressure": 25.999466487,
+          "setup": 46.482377893,
+          "transport": 58.239531194
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 1077,
+            "h2d_count": 29,
+            "h2d_MB": 102.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "TSJacobianEval": {
+            "calls": 747,
+            "h2d_count": 22,
+            "h2d_MB": 1480.0,
+            "d2h_count": 785,
+            "d2h_MB": 18100.0
+          },
+          "MatSetValuesCOO": {
+            "calls": 919,
+            "h2d_count": 84,
+            "h2d_MB": 7520.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 330,
+            "h2d_count": 71,
+            "h2d_MB": 1680.0,
+            "d2h_count": 1206,
+            "d2h_MB": 18200.0
+          },
+          "KSPSolve": {
+            "calls": 751,
+            "h2d_count": 40,
+            "h2d_MB": 157.0,
+            "d2h_count": 423,
+            "d2h_MB": 89.3
+          },
+          "PCSetUp": {
+            "calls": 16,
+            "h2d_count": 12,
+            "h2d_MB": 62.5,
+            "d2h_count": 25,
+            "d2h_MB": 119.0
+          },
+          "MatMult": {
+            "calls": 10664,
+            "h2d_count": 27,
+            "h2d_MB": 86.7,
+            "d2h_count": 27,
+            "d2h_MB": 86.7
+          },
+          "MatSolve": {
+            "calls": 1919,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 13,
+            "h2d_count": 8,
+            "h2d_MB": 3.44,
+            "d2h_count": 13,
+            "d2h_MB": 77.5
+          }
+        },
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 300.0,
+              "residual": -1.875736188594601e-07,
+              "sum_abs_fluxes": 4477.095151885666,
+              "relative": 4.189627704929562e-11
+            },
+            {
+              "end_s": 600.0,
+              "residual": -3.728020904203433e-07,
+              "sum_abs_fluxes": 5247.773386542722,
+              "relative": 7.104005126752406e-11
+            }
+          ],
+          "S": [
+            {
+              "end_s": 300.0,
+              "residual": 0.0009936877177096903,
+              "sum_abs_fluxes": 2177581.439720022,
+              "relative": 4.5632631670365983e-10
+            },
+            {
+              "end_s": 600.0,
+              "residual": -0.000980964906830195,
+              "sum_abs_fluxes": 2194463.14789821,
+              "relative": 4.4701817288193395e-10
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "compared_arrays": 19,
+      "maximum_scaled_linf": 2.4995047131156276e-13,
+      "balance_max_absolute_delta": {
+        "S.advection_defect": 1.2417634328206383e-10,
+        "S.residual": 8.089386938081589e-10,
+        "P.residual": 1.3644640972643174e-13,
+        "P.advection_defect": 1.5522042910257974e-12
+      }
+    },
+    "large-ilu-1": {
+      "reference": "large-1-afc",
+      "candidate": "large-ilu-1-afc",
+      "baseline_metrics": {
+        "petsc_wall_s": 148.9,
+        "phases_s": {
+          "cells": 1.9354791790000003,
+          "exchange": 4.549946625999998,
+          "output": 11.298995084000001,
+          "pressure": 25.999466487,
+          "setup": 46.482377893,
+          "transport": 58.239531194
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 1077,
+            "h2d_count": 29,
+            "h2d_MB": 102.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "TSJacobianEval": {
+            "calls": 747,
+            "h2d_count": 22,
+            "h2d_MB": 1480.0,
+            "d2h_count": 785,
+            "d2h_MB": 18100.0
+          },
+          "MatSetValuesCOO": {
+            "calls": 919,
+            "h2d_count": 84,
+            "h2d_MB": 7520.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 330,
+            "h2d_count": 71,
+            "h2d_MB": 1680.0,
+            "d2h_count": 1206,
+            "d2h_MB": 18200.0
+          },
+          "KSPSolve": {
+            "calls": 751,
+            "h2d_count": 40,
+            "h2d_MB": 157.0,
+            "d2h_count": 423,
+            "d2h_MB": 89.3
+          },
+          "PCSetUp": {
+            "calls": 16,
+            "h2d_count": 12,
+            "h2d_MB": 62.5,
+            "d2h_count": 25,
+            "d2h_MB": 119.0
+          },
+          "MatMult": {
+            "calls": 10664,
+            "h2d_count": 27,
+            "h2d_MB": 86.7,
+            "d2h_count": 27,
+            "d2h_MB": 86.7
+          },
+          "MatSolve": {
+            "calls": 1919,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 13,
+            "h2d_count": 8,
+            "h2d_MB": 3.44,
+            "d2h_count": 13,
+            "d2h_MB": 77.5
+          }
+        },
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 300.0,
+              "residual": -1.875736188594601e-07,
+              "sum_abs_fluxes": 4477.095151885666,
+              "relative": 4.189627704929562e-11
+            },
+            {
+              "end_s": 600.0,
+              "residual": -3.728020904203433e-07,
+              "sum_abs_fluxes": 5247.773386542722,
+              "relative": 7.104005126752406e-11
+            }
+          ],
+          "S": [
+            {
+              "end_s": 300.0,
+              "residual": 0.0009936877177096903,
+              "sum_abs_fluxes": 2177581.439720022,
+              "relative": 4.5632631670365983e-10
+            },
+            {
+              "end_s": 600.0,
+              "residual": -0.000980964906830195,
+              "sum_abs_fluxes": 2194463.14789821,
+              "relative": 4.4701817288193395e-10
+            }
+          ]
+        }
+      },
+      "candidate_metrics": {
+        "petsc_wall_s": 122.0,
+        "phases_s": {
+          "cells": 1.9307715920000001,
+          "exchange": 4.497996266999999,
+          "output": 10.940474656,
+          "pressure": 25.695703865,
+          "setup": 46.106294245,
+          "transport": 32.54020171
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 1385,
+            "h2d_count": 29,
+            "h2d_MB": 102.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "TSJacobianEval": {
+            "calls": 1055,
+            "h2d_count": 22,
+            "h2d_MB": 1480.0,
+            "d2h_count": 1093,
+            "d2h_MB": 25500.0
+          },
+          "MatSetValuesCOO": {
+            "calls": 1227,
+            "h2d_count": 84,
+            "h2d_MB": 7520.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 330,
+            "h2d_count": 67,
+            "h2d_MB": 1680.0,
+            "d2h_count": 3905,
+            "d2h_MB": 25700.0
+          },
+          "KSPSolve": {
+            "calls": 1059,
+            "h2d_count": 40,
+            "h2d_MB": 157.0,
+            "d2h_count": 2814,
+            "d2h_MB": 89.3
+          },
+          "PCSetUp": {
+            "calls": 16,
+            "h2d_count": 8,
+            "h2d_MB": 60.8,
+            "d2h_count": 25,
+            "d2h_MB": 119.0
+          },
+          "MatMult": {
+            "calls": 26007,
+            "h2d_count": 27,
+            "h2d_MB": 86.7,
+            "d2h_count": 27,
+            "d2h_MB": 86.7
+          },
+          "MatSolve": {
+            "calls": 4926,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 13,
+            "h2d_count": 4,
+            "h2d_MB": 1.71,
+            "d2h_count": 13,
+            "d2h_MB": 77.5
+          }
+        },
+        "peak_rss_KiB": 15017348,
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 300.0,
+              "residual": -0.00012819539798769597,
+              "sum_abs_fluxes": 4477.095001682879,
+              "relative": 2.863361129024715e-08
+            },
+            {
+              "end_s": 600.0,
+              "residual": 6.832579748627943e-05,
+              "sum_abs_fluxes": 5247.773424408095,
+              "relative": 1.3019959506728514e-08
+            }
+          ],
+          "S": [
+            {
+              "end_s": 300.0,
+              "residual": -0.119109516224853,
+              "sum_abs_fluxes": 2177581.320169225,
+              "relative": 5.469807952595622e-08
+            },
+            {
+              "end_s": 600.0,
+              "residual": 0.015137961215145879,
+              "sum_abs_fluxes": 2194463.163781999,
+              "relative": 6.8982525954350915e-09
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "compared_arrays": 19,
+      "maximum_scaled_linf": 4.312334614553493e-06,
+      "balance_max_absolute_delta": {
+        "S.advection_defect": 1.986821492513021e-10,
+        "S.residual": 0.12010320394256269,
+        "P.residual": 0.0001280078243688365,
+        "P.advection_defect": 3.880510727564494e-12
+      }
+    },
+    "large-tight-ilu-1": {
+      "reference": "large-1-afc",
+      "candidate": "large-tight-ilu-1-afc",
+      "baseline_metrics": {
+        "petsc_wall_s": 148.9,
+        "phases_s": {
+          "cells": 1.9354791790000003,
+          "exchange": 4.549946625999998,
+          "output": 11.298995084000001,
+          "pressure": 25.999466487,
+          "setup": 46.482377893,
+          "transport": 58.239531194
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 1077,
+            "h2d_count": 29,
+            "h2d_MB": 102.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "TSJacobianEval": {
+            "calls": 747,
+            "h2d_count": 22,
+            "h2d_MB": 1480.0,
+            "d2h_count": 785,
+            "d2h_MB": 18100.0
+          },
+          "MatSetValuesCOO": {
+            "calls": 919,
+            "h2d_count": 84,
+            "h2d_MB": 7520.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 330,
+            "h2d_count": 71,
+            "h2d_MB": 1680.0,
+            "d2h_count": 1206,
+            "d2h_MB": 18200.0
+          },
+          "KSPSolve": {
+            "calls": 751,
+            "h2d_count": 40,
+            "h2d_MB": 157.0,
+            "d2h_count": 423,
+            "d2h_MB": 89.3
+          },
+          "PCSetUp": {
+            "calls": 16,
+            "h2d_count": 12,
+            "h2d_MB": 62.5,
+            "d2h_count": 25,
+            "d2h_MB": 119.0
+          },
+          "MatMult": {
+            "calls": 10664,
+            "h2d_count": 27,
+            "h2d_MB": 86.7,
+            "d2h_count": 27,
+            "d2h_MB": 86.7
+          },
+          "MatSolve": {
+            "calls": 1919,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 13,
+            "h2d_count": 8,
+            "h2d_MB": 3.44,
+            "d2h_count": 13,
+            "d2h_MB": 77.5
+          }
+        },
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 300.0,
+              "residual": -1.875736188594601e-07,
+              "sum_abs_fluxes": 4477.095151885666,
+              "relative": 4.189627704929562e-11
+            },
+            {
+              "end_s": 600.0,
+              "residual": -3.728020904203433e-07,
+              "sum_abs_fluxes": 5247.773386542722,
+              "relative": 7.104005126752406e-11
+            }
+          ],
+          "S": [
+            {
+              "end_s": 300.0,
+              "residual": 0.0009936877177096903,
+              "sum_abs_fluxes": 2177581.439720022,
+              "relative": 4.5632631670365983e-10
+            },
+            {
+              "end_s": 600.0,
+              "residual": -0.000980964906830195,
+              "sum_abs_fluxes": 2194463.14789821,
+              "relative": 4.4701817288193395e-10
+            }
+          ]
+        }
+      },
+      "candidate_metrics": {
+        "petsc_wall_s": 131.1,
+        "phases_s": {
+          "cells": 1.9210146399999999,
+          "exchange": 4.547407932,
+          "output": 11.629018010000001,
+          "pressure": 26.070101776,
+          "setup": 45.99397225,
+          "transport": 40.457780883
+        },
+        "events": {
+          "TSFunctionEval": {
+            "calls": 1978,
+            "h2d_count": 29,
+            "h2d_MB": 102.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "TSJacobianEval": {
+            "calls": 1648,
+            "h2d_count": 22,
+            "h2d_MB": 1480.0,
+            "d2h_count": 1686,
+            "d2h_MB": 39800.0
+          },
+          "MatSetValuesCOO": {
+            "calls": 1820,
+            "h2d_count": 84,
+            "h2d_MB": 7520.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "SNESSolve": {
+            "calls": 330,
+            "h2d_count": 67,
+            "h2d_MB": 1680.0,
+            "d2h_count": 8148,
+            "d2h_MB": 39900.0
+          },
+          "KSPSolve": {
+            "calls": 1652,
+            "h2d_count": 40,
+            "h2d_MB": 157.0,
+            "d2h_count": 6464,
+            "d2h_MB": 89.5
+          },
+          "PCSetUp": {
+            "calls": 16,
+            "h2d_count": 8,
+            "h2d_MB": 60.8,
+            "d2h_count": 25,
+            "d2h_MB": 119.0
+          },
+          "MatMult": {
+            "calls": 50780,
+            "h2d_count": 27,
+            "h2d_MB": 86.7,
+            "d2h_count": 27,
+            "d2h_MB": 86.7
+          },
+          "MatSolve": {
+            "calls": 9762,
+            "h2d_count": 0,
+            "h2d_MB": 0.0,
+            "d2h_count": 0,
+            "d2h_MB": 0.0
+          },
+          "MatLUFactorNum": {
+            "calls": 13,
+            "h2d_count": 4,
+            "h2d_MB": 1.71,
+            "d2h_count": 13,
+            "d2h_MB": 77.5
+          }
+        },
+        "peak_rss_KiB": 15028788,
+        "balance_residuals": {
+          "P": [
+            {
+              "end_s": 300.0,
+              "residual": -2.4560975475651503e-09,
+              "sum_abs_fluxes": 4477.095151854597,
+              "relative": 5.485917686041883e-13
+            },
+            {
+              "end_s": 600.0,
+              "residual": -8.77686427980251e-08,
+              "sum_abs_fluxes": 5247.773387456375,
+              "relative": 1.6724930045153312e-11
+            }
+          ],
+          "S": [
+            {
+              "end_s": 300.0,
+              "residual": 8.072311175055802e-08,
+              "sum_abs_fluxes": 2177581.438689244,
+              "relative": 3.7070077066393366e-14
+            },
+            {
+              "end_s": 600.0,
+              "residual": 1.367786023820372e-05,
+              "sum_abs_fluxes": 2194463.1491631735,
+              "relative": 6.232895842165121e-12
+            }
+          ]
+        }
+      },
+      "passed": true,
+      "compared_arrays": 19,
+      "maximum_scaled_linf": 1.8670443567042307e-06,
+      "balance_max_absolute_delta": {
+        "S.advection_defect": 2.545615037282308e-10,
+        "S.residual": 0.0009946427670683988,
+        "P.residual": 2.850334476223182e-07,
+        "P.advection_defect": 4.656612873077393e-12
+      }
+    }
+  },
+  "galerkin_operator": {
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "visible_device": 1,
+    "cpu": 24,
+    "cases": [
+      {
+        "dimension": 2,
+        "cells": 720896,
+        "dofs": 361473,
+        "ceed_resource": "/gpu/cuda/gen",
+        "terms": "Galerkin shifted mass, diffusion and advection",
+        "relative_l2": 1.9909765249890965e-16,
+        "assembly_s": 1.445055204,
+        "repetitions": 50,
+        "assembled": {
+          "first_s": 0.001948943,
+          "warm_seconds_per_apply": [
+            4.440086e-05,
+            4.4363479999999995e-05,
+            4.415728e-05,
+            4.440886e-05,
+            4.4202679999999995e-05
+          ],
+          "median_s": 4.4363479999999995e-05
+        },
+        "matrix_free": {
+          "first_s": 0.05480089,
+          "warm_seconds_per_apply": [
+            0.000481342,
+            0.00048121098,
+            0.00048147918,
+            0.0004808254,
+            0.0004807716
+          ],
+          "median_s": 0.00048121098
+        }
+      },
+      {
+        "dimension": 3,
+        "cells": 384000,
+        "dofs": 68921,
+        "ceed_resource": "/gpu/cuda/gen",
+        "terms": "Galerkin shifted mass, diffusion and advection",
+        "relative_l2": 3.630143948351041e-16,
+        "assembly_s": 1.343163508,
+        "repetitions": 50,
+        "assembled": {
+          "first_s": 0.001715863,
+          "warm_seconds_per_apply": [
+            2.176104e-05,
+            2.1440840000000003e-05,
+            2.021364e-05,
+            2.039044e-05,
+            1.961802e-05
+          ],
+          "median_s": 2.039044e-05
+        },
+        "matrix_free": {
+          "first_s": 0.043363313,
+          "warm_seconds_per_apply": [
+            0.00136790568,
+            0.00146319924,
+            0.00134461406,
+            0.00130876458,
+            0.00130775958
+          ],
+          "median_s": 0.00134461406
+        }
+      }
+    ]
+  }
+}

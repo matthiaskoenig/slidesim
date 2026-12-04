@@ -61,6 +61,7 @@ nav = [
     { "The 3D viewer and the browser slab" = "results/2026-12-lobule-3d-viewer.md" },
     { "The cost of the gadoxetate run" = "results/2026-12-vessels-ged-runtime.md" },
     { "Native CPU and GPU performance" = "results/2026-12-performance.md" },
+    { "Device transport, coarse solvers and quadrature" = "results/2026-12-performance-followup.md" },
     { "Cells on dosed slides (deferred)" = "results/m3-dosed-slides.md" },
   ] },
   { "Development" = "development.md" },

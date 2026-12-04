@@ -1,0 +1,99 @@
+{
+  "hostname": "gpu1",
+  "platform": "Linux-6.8.0-139-generic-x86_64-with-glibc2.39",
+  "cpu": "AMD EPYC 7763 64-Core Processor",
+  "cpu_topology": [
+    "44,44,0,0",
+    "132,4,0,0"
+  ],
+  "petsc": "3.26.1",
+  "hypre": "3.2.0",
+  "ranks": 1,
+  "threads": 1,
+  "repetitions": 1,
+  "reference_binary": "/data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim",
+  "sha256": {
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim": "ad6a91565f54603d5ad66ad28070019f576aa62668c0fbd95c962ddea49971a9",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/examples/compare_results": "1b11632e6d03d07266ee15481e68ab271a7188d745eab33323f7c378dca6787c",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json": "cf3dca9ca269647b38f66185d03b95d61c223ddb15f97128cc5019574ed95d67",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10_beads.scene.json": "17ba030551570acfb873fc6acfc3704312e53e92ca9246f7912af823397fc284",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism_tracer.study.json": "7cd69e0159cd8d7f169a3ed9b111ff0100e98af396f3b61f53d7e378e4de44d6",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism.scene.json": "075945ae2e1593cb652f043e1cd5802f659bf7724fdbaee9af3646d792dfd212",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/A.arrow": "ab94b35dd18e3c26205e4ab94f0d524038beb7d2ab863b2332116098b6f61599",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/B.arrow": "070fff2bb14fbe93cd70a10a25d21c4feaf3f054222c57fa46e9c551d0a9f867",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/P.arrow": "65253c3bbd9edac49ad5a915385c1fb69684375e6b7453d542060716a2df425f",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/T.arrow": "577c24d20fa2dedbee8adce78f040bb93615a5ee127e1774145de0fcdd05eea4",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/V.arrow": "6c0a666f2542ffae21501f225f3ba30bfd2fd639d43bc44f68a862c597cff8ff",
+    "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.scene.json": "6e2894bc18de008e6394a921eea6f386ce8c32d957c0cf15624879cac48e36ea",
+    "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json": "3e1f3dd7c3a1ff84a957547ef531162ccbc9c7cbebb7d8a3095119a71c497aea",
+    "/data/slidesim/performance-2026-12-04/coarse-hypre/hypre-v3.2.0.tar.gz": "5273205a310fb6aa3ae506ce216760fb67b30e02024874f3cdb8b811e4801de7",
+    "/data/slidesim/performance-2026-12-04/coarse-hypre/install/lib/libHYPRE.so": "4b16f256e6aed84ab275557e3528b1846c86ba75105be68beedce1bc4dc41685",
+    "/data/slidesim/performance-2026-12-04/coarse-hypre/install/lib/libpetsc.so": "35883812dbd1e6742454bd68a8dc6f768163f734a0ff6f20baa1032604e2dafc",
+    "/data/slidesim/src/slidesim/deps/install/native-opt/lib/libpetsc.so": "903156c44698405314b01a311739a9db44105ef4cafd2390366a9b679d9de36b"
+  },
+  "cases": {
+    "coarse": {
+      "input": "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json",
+      "cpu44": [
+        "lu44",
+        "ilu1",
+        "air"
+      ],
+      "cpu132": [
+        "lu",
+        "pressure_cholesky",
+        "pressure_gamg"
+      ],
+      "mesh": {
+        "vertices": 67048,
+        "tets": 363140,
+        "fixed": {
+          "tracer": 2745,
+          "pressure": 3948
+        },
+        "free": {
+          "tracer": 64303,
+          "pressure": 63100
+        },
+        "fixed_by_tag": {
+          "A_terminal": 1298,
+          "P_terminal": 1447,
+          "V_terminal": 1253
+        }
+      }
+    },
+    "prism_tracer": {
+      "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism_tracer.study.json",
+      "cpu44": [
+        "lu",
+        "ilu1",
+        "air"
+      ]
+    },
+    "vessels_10": {
+      "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json",
+      "cpu44": [
+        "lu",
+        "combined"
+      ],
+      "reference_LU": {
+        "censored": true,
+        "wall_limit_s": 900,
+        "exit_code": 124,
+        "peak_rss_kib_lower_bound": 16901136
+      },
+      "paired_accuracy": null,
+      "mesh": {
+        "vertices": 250353,
+        "tets": 1342162
+      }
+    }
+  },
+  "accuracy": {
+    "rtol": 1e-05,
+    "atol": 1e-09,
+    "criterion": "max absolute error per array <= atol + rtol * reference max abs"
+  },
+  "output_dir": "/data/slidesim/performance-2026-12-04/coarse-hypre",
+  "timing": "External wall clock and peak process RSS from GNU time; phases from simulation summary.json; includes mesh, pressure, transport, full VTU/Zarr output."
+}

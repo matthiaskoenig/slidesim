@@ -1,0 +1,83 @@
+{
+  "version": "study/1",
+  "scene": "vessels_10_ged.scene.json",
+  "fields": [
+    {
+      "id": "ged",
+      "diffusion": 300.0,
+      "decay": 0.0,
+      "source": 0.0,
+      "porosity": 0.15,
+      "advection": true,
+      "initial": 0.5,
+      "boundaries": [
+        {
+          "tag": "A_terminal",
+          "dirichlet": 0.5
+        },
+        {
+          "tag": "P_terminal",
+          "dirichlet": 0.5
+        }
+      ]
+    }
+  ],
+  "perfusion": {
+    "viscosity": 0.0024,
+    "k_across": 107.4,
+    "boundaries": [
+      {
+        "tag": "A_terminal",
+        "pressure": 939.7
+      },
+      {
+        "tag": "P_terminal",
+        "pressure": 1113.9
+      },
+      {
+        "tag": "V_terminal",
+        "pressure": 540.4
+      }
+    ]
+  },
+  "cells": {
+    "model": "../../models/gdeobdtpa_liver.xml",
+    "solver": "batched",
+    "time_unit_s": 60.0,
+    "species": [
+      {
+        "species": "ged_ext",
+        "field": "ged"
+      }
+    ],
+    "volumes": {
+      "blood": "Vext",
+      "cells": "Vli"
+    },
+    "parameters": [
+      {
+        "id": "f_metabolism",
+        "value": 1.0
+      }
+    ],
+    "split_step": 5.0,
+    "outputs": [
+      "SI"
+    ]
+  },
+  "solver": {
+    "linear_rtol": 0.0001
+  },
+  "time": {
+    "end": 5.0,
+    "dt": 0.5,
+    "adaptive": false,
+    "outputs": [
+      0.0,
+      5.0
+    ]
+  },
+  "mesh": {
+    "refinements": 0
+  }
+}

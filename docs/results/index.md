@@ -108,6 +108,9 @@ are not part of CI.
 - **[Native CPU and GPU performance](2026-12-performance.md)**: shared geometry and assembly
   storage, smaller cell buffers, coarse-solver experiments, and paired CPU/CUDA benchmarks with full
   field and cell result comparisons on `hu-gpu`.
+- **[Device transport, coarse solvers and quadrature](2026-12-performance-followup.md)**:
+  current 3D and vessel controls, device AFC, incomplete coarse factorizations, lower-quadrature
+  memory measurements, and the reusable model initializer.
 
 The [perfusion parameters](../parameters/m2-perfusion-mouse.md) of the mouse liver lobule, from
 the literature, are the parameters of these runs.

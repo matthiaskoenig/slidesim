@@ -1,0 +1,600 @@
+{
+  "hardware": "hu-gpu, RTX 4090 GPU 1, CPU 48",
+  "engine": {
+    "name": "sbmlsim-engine",
+    "version": "0.67.1",
+    "source": "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.67.1#93613aa431ee1ce75149608ef62671188cd45578"
+  },
+  "source": "e8f2527 plus optional quadrature selector, degree=4",
+  "study": "vessels_10_ged.study.json through first scheduled output at 5s",
+  "runs": {
+    "cpu": {
+      "petsc_wall_s": 236.3,
+      "peak_rss_KiB": 13374348,
+      "phases_s": {
+        "cells": 5.6342071879999995,
+        "exchange": 0.94940465,
+        "output": 9.591049774,
+        "pressure": 41.744831618,
+        "setup": 73.107248124,
+        "transport": 104.924552652
+      },
+      "field": {
+        "times": [
+          0.0,
+          5.0
+        ],
+        "l2_norm": [
+          7059227.06376384,
+          6004561.578053411
+        ],
+        "total_mass": [
+          14949806021330.701,
+          12688207677558.951
+        ],
+        "mass_balance": [
+          null,
+          {
+            "storage_rate": -452319668754.35,
+            "source": 0.0,
+            "advection_defect": -4.8828125e-05,
+            "exchange": -562615711853.3899,
+            "positivity": 0.0,
+            "boundary": {
+              "A_terminal": {
+                "advective": 432560274829.8148,
+                "diffusive": -126926939.56185257,
+                "resupply": 121234615.33083613
+              },
+              "P_terminal": {
+                "advective": 1234551852880.6426,
+                "diffusive": -261568413.85821062,
+                "resupply": 267689511.20302072
+              },
+              "V_terminal": {
+                "advective": -1556816513384.392,
+                "diffusive": 0.0,
+                "resupply": 0.0
+              },
+              "block": {
+                "advective": -0.0,
+                "diffusive": 0.0,
+                "resupply": 0.0
+              }
+            }
+          }
+        ],
+        "fallbacks": [
+          0,
+          0
+        ],
+        "recovered_steps": [
+          0,
+          2
+        ],
+        "shortened_attempts": [
+          0,
+          0
+        ],
+        "preconditioner_builds": {
+          "initial": 1,
+          "out_of_range": 2,
+          "repeated_shift": 3,
+          "sink": 0
+        }
+      },
+      "model": {
+        "count": 553482,
+        "steps": 9073388,
+        "rejected": 0,
+        "seconds": {
+          "mean": 5.478188212000001,
+          "max": 5.478188212000001
+        },
+        "attempts": {
+          "mean": 9073388.0,
+          "max": 9073388.0
+        },
+        "split_steps": 1,
+        "passes": {
+          "total": 3,
+          "max": 3
+        },
+        "halvings": 0,
+        "unconverged": 0,
+        "guarded": 0,
+        "clamped_drives": 0,
+        "exchanged": {
+          "ged": [
+            0.0,
+            -2813078559266.958
+          ]
+        },
+        "amounts": {
+          "ged": [
+            0.0,
+            2811018284761.3315
+          ]
+        }
+      },
+      "residual": -0.13934326171875,
+      "absolute_flux": 3787321772428.1934,
+      "relative_mass_balance": 3.6792031438462075e-14,
+      "extents": {
+        "cells/SI": [
+          [
+            0.17130598398158203,
+            0.17130598398158203,
+            0.18250465581737854,
+            0.19221761287459327
+          ]
+        ],
+        "cells/Vext": [
+          [
+            0.15,
+            0.15,
+            0.15,
+            0.15
+          ]
+        ],
+        "cells/Vli": [
+          [
+            0.85,
+            0.85,
+            0.85,
+            0.85
+          ]
+        ],
+        "cells/f_metabolism": [
+          [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        ],
+        "cells/ged": [
+          [
+            0.0,
+            0.0,
+            0.009324306917313984,
+            0.017550948091598295
+          ]
+        ],
+        "cells/ged_bi": [
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "cells/ged_ext": [
+          [
+            0.5,
+            0.5,
+            0.18562549366058384,
+            0.49999765051476364
+          ]
+        ],
+        "cells/ged_ext__exchange": [
+          [
+            0.0,
+            0.0,
+            -0.01492906067826556,
+            -0.007931561769727955
+          ]
+        ],
+        "cells/ged_lumen": [
+          [
+            0.0,
+            0.0,
+            5.9008900110691557e-05,
+            0.0001075480040701059
+          ]
+        ],
+        "cells/tsim": [
+          [
+            0.0,
+            0.0,
+            0.08333333333333319,
+            0.08333333333333331
+          ]
+        ],
+        "fields/ged": [
+          [
+            0.5,
+            0.5,
+            0.11818118831783027,
+            0.5
+          ]
+        ]
+      },
+      "wall_s": 237.5,
+      "petsc_options": [
+        "-use_gpu_aware_mpi",
+        "0",
+        "-perfusion_mg_coarse_pc_type",
+        "gamg",
+        "-ged_mg_coarse_pc_type",
+        "ilu",
+        "-ged_mg_coarse_pc_factor_levels",
+        "1",
+        "-ged_ksp_rtol",
+        "1e-9",
+        "-pde_quadrature_degree",
+        "4",
+        "-log_view",
+        ":/data/slidesim/performance-2026-12-04/vessel-ged-validation/cpu/petsc.log"
+      ],
+      "petsc_event_counts": {
+        "TSFunctionEval": 460,
+        "TSJacobianEval": 417,
+        "KSPSolve": 419,
+        "PCSetUp": 9,
+        "MatMult": 9496
+      }
+    },
+    "gpu": {
+      "petsc_wall_s": 138.4,
+      "peak_rss_KiB": 14082100,
+      "phases_s": {
+        "cells": 1.090289549,
+        "exchange": 0.740807897,
+        "output": 9.693098414,
+        "pressure": 35.708658982,
+        "setup": 73.228034572,
+        "transport": 17.339436373
+      },
+      "field": {
+        "times": [
+          0.0,
+          5.0
+        ],
+        "l2_norm": [
+          7059227.06376384,
+          6004561.578053415
+        ],
+        "total_mass": [
+          14949806021330.701,
+          12688207677558.951
+        ],
+        "mass_balance": [
+          null,
+          {
+            "storage_rate": -452319668754.35,
+            "source": 0.0,
+            "advection_defect": -0.000341796875,
+            "exchange": -562615711853.3899,
+            "positivity": 0.0,
+            "boundary": {
+              "A_terminal": {
+                "advective": 432560274829.8148,
+                "diffusive": -126926939.56178284,
+                "resupply": 121234615.3308361
+              },
+              "P_terminal": {
+                "advective": 1234551852880.6423,
+                "diffusive": -261568413.85818797,
+                "resupply": 267689511.20302072
+              },
+              "V_terminal": {
+                "advective": -1556816513384.392,
+                "diffusive": 0.0,
+                "resupply": 0.0
+              },
+              "block": {
+                "advective": -0.0,
+                "diffusive": 0.0,
+                "resupply": 0.0
+              }
+            }
+          }
+        ],
+        "fallbacks": [
+          0,
+          0
+        ],
+        "recovered_steps": [
+          0,
+          2
+        ],
+        "shortened_attempts": [
+          0,
+          0
+        ],
+        "preconditioner_builds": {
+          "initial": 1,
+          "out_of_range": 2,
+          "repeated_shift": 3,
+          "sink": 0
+        }
+      },
+      "model": {
+        "count": 553482,
+        "steps": 9073388,
+        "rejected": 0,
+        "seconds": {
+          "mean": 0.9887311679999999,
+          "max": 0.9887311679999999
+        },
+        "attempts": {
+          "mean": 9073388.0,
+          "max": 9073388.0
+        },
+        "split_steps": 1,
+        "passes": {
+          "total": 3,
+          "max": 3
+        },
+        "halvings": 0,
+        "unconverged": 0,
+        "guarded": 0,
+        "clamped_drives": 0,
+        "exchanged": {
+          "ged": [
+            0.0,
+            -2813078559266.9575
+          ]
+        },
+        "amounts": {
+          "ged": [
+            0.0,
+            2811018284761.332
+          ]
+        }
+      },
+      "residual": -0.1396484375,
+      "absolute_flux": 3787321772428.1934,
+      "relative_mass_balance": 3.6872609693912056e-14,
+      "extents": {
+        "cells/SI": [
+          [
+            0.17130598398158203,
+            0.17130598398158203,
+            0.18250465581737954,
+            0.19221761287459327
+          ]
+        ],
+        "cells/Vext": [
+          [
+            0.15,
+            0.15,
+            0.15,
+            0.15
+          ]
+        ],
+        "cells/Vli": [
+          [
+            0.85,
+            0.85,
+            0.85,
+            0.85
+          ]
+        ],
+        "cells/f_metabolism": [
+          [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        ],
+        "cells/ged": [
+          [
+            0.0,
+            0.0,
+            0.009324306917314805,
+            0.017550948091598295
+          ]
+        ],
+        "cells/ged_bi": [
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "cells/ged_ext": [
+          [
+            0.5,
+            0.5,
+            0.1856254936606068,
+            0.49999765051476364
+          ]
+        ],
+        "cells/ged_ext__exchange": [
+          [
+            0.0,
+            0.0,
+            -0.014929060678265561,
+            -0.007931561769728654
+          ]
+        ],
+        "cells/ged_lumen": [
+          [
+            0.0,
+            0.0,
+            5.9008900110696476e-05,
+            0.0001075480040701059
+          ]
+        ],
+        "cells/tsim": [
+          [
+            0.0,
+            0.0,
+            0.0833333333333332,
+            0.08333333333333331
+          ]
+        ],
+        "fields/ged": [
+          [
+            0.5,
+            0.5,
+            0.11818118831785335,
+            0.5
+          ]
+        ]
+      },
+      "wall_s": 139.63,
+      "petsc_options": [
+        "-use_gpu_aware_mpi",
+        "0",
+        "-perfusion_mg_coarse_pc_type",
+        "gamg",
+        "-ged_mg_coarse_pc_type",
+        "ilu",
+        "-ged_mg_coarse_pc_factor_levels",
+        "1",
+        "-ged_ksp_rtol",
+        "1e-9",
+        "-pde_quadrature_degree",
+        "4",
+        "-log_view",
+        ":/data/slidesim/performance-2026-12-04/vessel-ged-validation/gpu/petsc.log",
+        "-cells_ceed",
+        "/gpu/cuda/gen",
+        "-mat_type",
+        "aijcusparse",
+        "-dm_vec_type",
+        "cuda",
+        "-dm_mat_type",
+        "aijcusparse",
+        "-ged_afc_ceed",
+        "/gpu/cuda/ref"
+      ],
+      "petsc_event_counts": {
+        "TSFunctionEval": 460,
+        "TSJacobianEval": 417,
+        "KSPSolve": 419,
+        "PCSetUp": 9,
+        "MatMult": 9497
+      }
+    }
+  },
+  "primary": {
+    "passed": true,
+    "rtol": 1e-05,
+    "atol": 1e-09,
+    "arrays": {
+      "fields/ged": {
+        "count": 206264,
+        "reference_linf": 0.5,
+        "max_abs": 1.1552425682737066e-12,
+        "scaled_linf": 2.3104851365474133e-12,
+        "relative_l2": 2.4168273923381444e-14,
+        "tolerance": 5.001e-06,
+        "passed": true
+      },
+      "cells/tsim": {
+        "count": 1106964,
+        "reference_linf": 0.08333333333333331,
+        "max_abs": 9.71445146547012e-17,
+        "scaled_linf": 1.1657341758564146e-15,
+        "relative_l2": 2.0537593589547614e-16,
+        "tolerance": 8.343333333333332e-07,
+        "passed": true
+      },
+      "cells/ged": {
+        "count": 1106964,
+        "reference_linf": 0.017550948091598295,
+        "max_abs": 2.8171909249863347e-15,
+        "scaled_linf": 1.6051502803628795e-13,
+        "relative_l2": 4.550089535066869e-15,
+        "tolerance": 1.7650948091598297e-07,
+        "passed": true
+      },
+      "cells/ged_bi": {
+        "count": 1106964,
+        "reference_linf": 0.0,
+        "max_abs": 0.0,
+        "scaled_linf": 0.0,
+        "relative_l2": 0.0,
+        "tolerance": 1e-09,
+        "passed": true
+      },
+      "cells/ged_lumen": {
+        "count": 1106964,
+        "reference_linf": 0.0001075480040701059,
+        "max_abs": 2.747097254535147e-17,
+        "scaled_linf": 2.554298685770526e-13,
+        "relative_l2": 6.09427239924097e-15,
+        "tolerance": 2.0754800407010593e-09,
+        "passed": true
+      },
+      "cells/ged_ext__exchange": {
+        "count": 1106964,
+        "reference_linf": 0.01492906067826556,
+        "max_abs": 2.3956531203239706e-15,
+        "scaled_linf": 1.604691126891645e-13,
+        "relative_l2": 4.5495016618537205e-15,
+        "tolerance": 1.502906067826556e-07,
+        "passed": true
+      },
+      "cells/ged_ext": {
+        "count": 1106964,
+        "reference_linf": 0.5,
+        "max_abs": 4.438671652451376e-13,
+        "scaled_linf": 8.877343304902752e-13,
+        "relative_l2": 9.473965955424942e-15,
+        "tolerance": 5.001e-06,
+        "passed": true
+      },
+      "cells/SI": {
+        "count": 1106964,
+        "reference_linf": 0.19221761287459327,
+        "max_abs": 3.3029134982598407e-15,
+        "scaled_linf": 1.7183199025651877e-14,
+        "relative_l2": 3.757487904753652e-16,
+        "tolerance": 1.923176128745933e-06,
+        "passed": true
+      },
+      "cells/f_metabolism": {
+        "count": 1106964,
+        "reference_linf": 1.0,
+        "max_abs": 0.0,
+        "scaled_linf": 0.0,
+        "relative_l2": 0.0,
+        "tolerance": 1.0001000000000001e-05,
+        "passed": true
+      },
+      "cells/Vext": {
+        "count": 1106964,
+        "reference_linf": 0.15,
+        "max_abs": 0.0,
+        "scaled_linf": 0.0,
+        "relative_l2": 0.0,
+        "tolerance": 1.5010000000000001e-06,
+        "passed": true
+      },
+      "cells/Vli": {
+        "count": 1106964,
+        "reference_linf": 0.85,
+        "max_abs": 0.0,
+        "scaled_linf": 0.0,
+        "relative_l2": 0.0,
+        "tolerance": 8.501e-06,
+        "passed": true
+      },
+      "flow/pressure": {
+        "count": 103132,
+        "reference_linf": 1113.9,
+        "max_abs": 4.547473508864641e-13,
+        "scaled_linf": 4.082479135348452e-16,
+        "relative_l2": 4.422252846786427e-17,
+        "tolerance": 0.011139001,
+        "passed": true
+      },
+      "flow/velocity": {
+        "count": 1660446,
+        "reference_linf": 382112.5924050239,
+        "max_abs": 8.985807653516531e-10,
+        "scaled_linf": 2.351612543559396e-15,
+        "relative_l2": 5.0275421192739325e-15,
+        "tolerance": 3.82112592505024,
+        "passed": true
+      }
+    }
+  }
+}

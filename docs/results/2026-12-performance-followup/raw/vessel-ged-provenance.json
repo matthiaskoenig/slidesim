@@ -1,0 +1,91 @@
+{
+  "host": "hu-gpu",
+  "remote_directory": "/data/slidesim/performance-2026-12-04/vessel-ged-validation",
+  "hardware": "hu-gpu, RTX 4090 GPU 1, CPU 48",
+  "source": "e8f2527 plus optional quadrature selector, degree=4",
+  "engine": {
+    "name": "sbmlsim-engine",
+    "version": "0.67.1",
+    "source": "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.67.1#93613aa431ee1ce75149608ef62671188cd45578"
+  },
+  "original_study": "testdata/studies/vessels/vessels_10_ged.study.json",
+  "input_placement": "Place vessel-ged-input.json beside the original study to resolve the unchanged relative scene and model paths.",
+  "time_changes": {
+    "end": [
+      300.0,
+      5.0
+    ],
+    "outputs": [
+      [
+        0.0,
+        5.0,
+        15.0,
+        30.0,
+        60.0,
+        120.0,
+        300.0
+      ],
+      [
+        0.0,
+        5.0
+      ]
+    ]
+  },
+  "timeout_s": 900,
+  "threads": 1,
+  "sha256": {
+    "target/release/slidesim": "f26ad511bee752437674f0f3ac06efd9fa0c817baf17f852238b32a386a5d909",
+    "/data/slidesim/performance-2026-12-04/vessel-ged-validation/src/testdata/studies/vessels/ged-first-output.study.json": "ad810cd559fc8cabb29fbe6f2d9ed3e664b4af709871a9247b5cefa695ee0a50",
+    "src/testdata/studies/vessels/vessels_10_ged.scene.json": "b39dbe72add8c52b40f493a0517daa15df31a9d37a04d5102611328db274b248",
+    "src/testdata/models/gdeobdtpa_liver.xml": "86657022867c4a8899bec712cae7cdd6fbb82d000813e39c93d219284dd6c478",
+    "src/testdata/studies/vessels/Rectangle_quad_10/graphs/A.arrow": "ab94b35dd18e3c26205e4ab94f0d524038beb7d2ab863b2332116098b6f61599",
+    "src/testdata/studies/vessels/Rectangle_quad_10/graphs/B.arrow": "070fff2bb14fbe93cd70a10a25d21c4feaf3f054222c57fa46e9c551d0a9f867",
+    "src/testdata/studies/vessels/Rectangle_quad_10/graphs/P.arrow": "65253c3bbd9edac49ad5a915385c1fb69684375e6b7453d542060716a2df425f",
+    "src/testdata/studies/vessels/Rectangle_quad_10/graphs/T.arrow": "577c24d20fa2dedbee8adce78f040bb93615a5ee127e1774145de0fcdd05eea4",
+    "src/testdata/studies/vessels/Rectangle_quad_10/graphs/V.arrow": "6c0a666f2542ffae21501f225f3ba30bfd2fd639d43bc44f68a862c597cff8ff"
+  },
+  "options": {
+    "cpu": [
+      "-use_gpu_aware_mpi",
+      "0",
+      "-perfusion_mg_coarse_pc_type",
+      "gamg",
+      "-ged_mg_coarse_pc_type",
+      "ilu",
+      "-ged_mg_coarse_pc_factor_levels",
+      "1",
+      "-ged_ksp_rtol",
+      "1e-9",
+      "-pde_quadrature_degree",
+      "4",
+      "-log_view",
+      ":/data/slidesim/performance-2026-12-04/vessel-ged-validation/cpu/petsc.log"
+    ],
+    "gpu": [
+      "-use_gpu_aware_mpi",
+      "0",
+      "-perfusion_mg_coarse_pc_type",
+      "gamg",
+      "-ged_mg_coarse_pc_type",
+      "ilu",
+      "-ged_mg_coarse_pc_factor_levels",
+      "1",
+      "-ged_ksp_rtol",
+      "1e-9",
+      "-pde_quadrature_degree",
+      "4",
+      "-log_view",
+      ":/data/slidesim/performance-2026-12-04/vessel-ged-validation/gpu/petsc.log",
+      "-cells_ceed",
+      "/gpu/cuda/gen",
+      "-mat_type",
+      "aijcusparse",
+      "-dm_vec_type",
+      "cuda",
+      "-dm_mat_type",
+      "aijcusparse",
+      "-ged_afc_ceed",
+      "/gpu/cuda/ref"
+    ]
+  }
+}

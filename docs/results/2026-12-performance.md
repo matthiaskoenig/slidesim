@@ -12,8 +12,10 @@ default remains CPU execution, with explicit options for each GPU path.
 
 These measurements use two-dimensional tissue and coupled cell models. The implementation
 was subsequently ported onto `main` at `c569458`, preserving its existing 3D meshes, vessel
-transport and threaded CPU kernels. Native and browser dependencies now use sbmlsim-core
-v0.67.1. The published timings below describe the archived candidate; they do not establish
+transport and threaded CPU kernels. That integration used sbmlsim-core v0.67.1. The
+[follow-up report](2026-12-performance-followup.md) covers the final implementation, 3D vessel
+validation, device AFC, coarse solvers and quadrature. The published timings below describe
+the archived candidate; they do not establish
 performance of that integration or its existing 3D vessel systems. No new physics is added.
 
 ## Changes
