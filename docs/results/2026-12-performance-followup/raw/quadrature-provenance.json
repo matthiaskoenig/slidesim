@@ -1,0 +1,340 @@
+{
+  "hostname": "gpu1",
+  "cpu": "AMD EPYC 7763 64-Core Processor",
+  "timing": "Single run per configuration, GNU time %e seconds, %M maximum RSS in KiB.",
+  "mpi_ranks": 1,
+  "threads": 1,
+  "source_base": "e8f2527 plus opt-in P1 quadrature patch",
+  "binary_sha256": {
+    "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e",
+    "/data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim": "ad6a91565f54603d5ad66ad28070019f576aa62668c0fbd95c962ddea49971a9",
+    "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/examples/compare_results": "4b55de5a59ef34d3fd82bdf468d235d0e4bfc4a26bc2f0a5f4929c8c76b6fb30"
+  },
+  "cases": {
+    "channel": {
+      "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/study.json",
+      "sha256": {
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/study.json": "d458b17b1879b483442990a374763ccdabfa900f52436fc7142a0b9d86c5a3ff",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/scene.json": "705173df4d5d09d4c3c8298466c684dedf0f6064b7b3b2f6390ab8fc28eb19e2",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/models/first_order_uptake.xml": "d23e78868dc24f94c56181411bcdc3bb93e4d0814952784745f1cbcf1e356c9a",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/meshes/channel.msh": "9937d89e33fcb62a835e4196ec5f47e73cc1415b562e23926c8cb3fe949268cf",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/position.zarr/c/0/0": "50777d9785824c8c228c8ef6dd3883d4043befd9364398c3f37a1a1bdb4bb073",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/position.zarr/zarr.json": "bad27699e33205df9983c8e4c18822b579cba182d4787e865c6dd98473f1f3de"
+      },
+      "runs": {
+        "4": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/channel/4",
+          "command": [
+            "taskset",
+            "-c",
+            "46",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/channel/4",
+            "--",
+            "-pde_quadrature_degree",
+            "4"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        },
+        "2": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/channel/2",
+          "command": [
+            "taskset",
+            "-c",
+            "46",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/channel/2",
+            "--",
+            "-pde_quadrature_degree",
+            "2"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        }
+      }
+    },
+    "spt": {
+      "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules/spt_quick.study.json",
+      "sha256": {
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules/spt_quick.study.json": "391575525bcaeaa5564243282371db21c1c2bb8ba2072f2767410d1872fac938",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules/scene.json": "b2ddb782eaaf62abc8a74b5f11c474a5523ac14b6b4c16efa5b8933bc80472a8",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/models/spt_liver_cell.xml": "61ccccce1e5a77dafc04be4b172652ad598207f37779c9de2e73ca24acb2c140"
+      },
+      "runs": {
+        "4": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/spt/4",
+          "command": [
+            "taskset",
+            "-c",
+            "46",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules/spt_quick.study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/spt/4",
+            "--",
+            "-pde_quadrature_degree",
+            "4"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        },
+        "2": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/spt/2",
+          "command": [
+            "taskset",
+            "-c",
+            "46",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules/spt_quick.study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/spt/2",
+            "--",
+            "-pde_quadrature_degree",
+            "2"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        }
+      }
+    },
+    "small3d": {
+      "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.study.json",
+      "sha256": {
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.study.json": "80384d2885216da6dc8666c69a51764d37fb1bf6c3fd011db706265877df4cff",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.scene.json": "63f4e7c011024724a6fa8a04109295ed6f115ca688d5f87623fc08a97d75af1b"
+      },
+      "runs": {
+        "4": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/small3d/4",
+          "command": [
+            "taskset",
+            "-c",
+            "46",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/small3d/4",
+            "--",
+            "-pde_quadrature_degree",
+            "4"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        },
+        "2": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/small3d/2",
+          "command": [
+            "taskset",
+            "-c",
+            "46",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/small3d/2",
+            "--",
+            "-pde_quadrature_degree",
+            "2"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        }
+      }
+    },
+    "variable3d": {
+      "input": "/data/slidesim/performance-2026-12-04/quadrature-degree/variable3d.study.json",
+      "sha256": {
+        "/data/slidesim/performance-2026-12-04/quadrature-degree/variable3d.study.json": "d68983d5f5dd1a0ea20dc131367eeed42e6c6e6dac4704ed445e09cb5b9e1fed",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.scene.json": "63f4e7c011024724a6fa8a04109295ed6f115ca688d5f87623fc08a97d75af1b"
+      },
+      "runs": {
+        "4": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/variable3d/4",
+          "command": [
+            "taskset",
+            "-c",
+            "46",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/variable3d.study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/variable3d/4",
+            "--",
+            "-pde_quadrature_degree",
+            "4"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        },
+        "2": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/variable3d/2",
+          "command": [
+            "taskset",
+            "-c",
+            "46",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/variable3d.study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/variable3d/2",
+            "--",
+            "-pde_quadrature_degree",
+            "2"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        }
+      }
+    },
+    "vessels": {
+      "input": "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json",
+      "sha256": {
+        "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json": "3e1f3dd7c3a1ff84a957547ef531162ccbc9c7cbebb7d8a3095119a71c497aea",
+        "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.scene.json": "6e2894bc18de008e6394a921eea6f386ce8c32d957c0cf15624879cac48e36ea",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/A.arrow": "ab94b35dd18e3c26205e4ab94f0d524038beb7d2ab863b2332116098b6f61599",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/B.arrow": "070fff2bb14fbe93cd70a10a25d21c4feaf3f054222c57fa46e9c551d0a9f867",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/P.arrow": "65253c3bbd9edac49ad5a915385c1fb69684375e6b7453d542060716a2df425f",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/T.arrow": "577c24d20fa2dedbee8adce78f040bb93615a5ee127e1774145de0fcdd05eea4",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/V.arrow": "6c0a666f2542ffae21501f225f3ba30bfd2fd639d43bc44f68a862c597cff8ff"
+      },
+      "runs": {
+        "4": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels/4",
+          "command": [
+            "taskset",
+            "-c",
+            "46",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels/4",
+            "--",
+            "-pde_quadrature_degree",
+            "4",
+            "-perfusion_mg_coarse_pc_type",
+            "gamg",
+            "-tracer_mg_coarse_pc_type",
+            "ilu",
+            "-tracer_mg_coarse_pc_factor_levels",
+            "1"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        },
+        "2": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels/2",
+          "command": [
+            "taskset",
+            "-c",
+            "46",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels/2",
+            "--",
+            "-pde_quadrature_degree",
+            "2",
+            "-perfusion_mg_coarse_pc_type",
+            "gamg",
+            "-tracer_mg_coarse_pc_type",
+            "ilu",
+            "-tracer_mg_coarse_pc_factor_levels",
+            "1"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        }
+      }
+    },
+    "vessels_10": {
+      "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json",
+      "sha256": {
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json": "cf3dca9ca269647b38f66185d03b95d61c223ddb15f97128cc5019574ed95d67",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10_beads.scene.json": "17ba030551570acfb873fc6acfc3704312e53e92ca9246f7912af823397fc284",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/A.arrow": "ab94b35dd18e3c26205e4ab94f0d524038beb7d2ab863b2332116098b6f61599",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/B.arrow": "070fff2bb14fbe93cd70a10a25d21c4feaf3f054222c57fa46e9c551d0a9f867",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/P.arrow": "65253c3bbd9edac49ad5a915385c1fb69684375e6b7453d542060716a2df425f",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/T.arrow": "577c24d20fa2dedbee8adce78f040bb93615a5ee127e1774145de0fcdd05eea4",
+        "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/V.arrow": "6c0a666f2542ffae21501f225f3ba30bfd2fd639d43bc44f68a862c597cff8ff"
+      },
+      "runs": {
+        "4": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/coarse-hypre/runs/vessels_10/combined",
+          "command": [
+            "taskset",
+            "-c",
+            "44",
+            "/data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/coarse-hypre/runs/vessels_10/combined",
+            "--",
+            "-log_view",
+            ":/data/slidesim/performance-2026-12-04/coarse-hypre/runs/vessels_10/combined/log_view.txt",
+            "-tracer_ksp_converged_reason",
+            "-perfusion_mg_coarse_pc_type",
+            "gamg",
+            "-tracer_mg_coarse_pc_type",
+            "ilu",
+            "-tracer_mg_coarse_pc_factor_levels",
+            "1"
+          ],
+          "binary_sha256": "ad6a91565f54603d5ad66ad28070019f576aa62668c0fbd95c962ddea49971a9"
+        },
+        "2": {
+          "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels_10/2",
+          "command": [
+            "taskset",
+            "-c",
+            "44",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+            "run",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/../stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json",
+            "--out",
+            "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels_10/2",
+            "--",
+            "-log_view",
+            ":/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels_10/2/log_view.txt",
+            "-tracer_ksp_converged_reason",
+            "-perfusion_mg_coarse_pc_type",
+            "gamg",
+            "-tracer_mg_coarse_pc_type",
+            "ilu",
+            "-tracer_mg_coarse_pc_factor_levels",
+            "1",
+            "-pde_quadrature_degree",
+            "2"
+          ],
+          "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+        }
+      }
+    }
+  },
+  "initializer": {
+    "cpu": 42,
+    "cells_per_sample": 216000,
+    "samples": [
+      {
+        "source": "/data/slidesim/performance-2026-12-04/initializer-api/logs/run-1.log",
+        "fresh_steppers_s": 1.482,
+        "initializer_s": 0.076
+      },
+      {
+        "source": "/data/slidesim/performance-2026-12-04/initializer-api/logs/run-2.log",
+        "fresh_steppers_s": 1.514,
+        "initializer_s": 0.075
+      },
+      {
+        "source": "/data/slidesim/performance-2026-12-04/initializer-api/logs/run-3.log",
+        "fresh_steppers_s": 1.483,
+        "initializer_s": 0.079
+      }
+    ],
+    "model_sha256": "61ccccce1e5a77dafc04be4b172652ad598207f37779c9de2e73ca24acb2c140",
+    "model": "spt_liver_cell.xml",
+    "upstream_pr": "https://github.com/matthiaskoenig/sbmlsim-core/pull/310"
+  }
+}

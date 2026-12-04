@@ -247,6 +247,78 @@ fn assert_steep_front_non_negative(p: &Petsc, study: &str) {
     assert!(clamped <= rtol * mass, "{clamped:e} of {mass:e}");
 }
 
+/// Compare every local value through two limiter changes, including Dirichlet and halo values.
+#[test]
+fn convex_ceed_matches_native() {
+    let p = Petsc::init(&[]).unwrap();
+    let (study, mesh, maps) = common::study(&p, "lobule_toy/study.json");
+    let backend = ceed();
+    let flow = Flow::solve(
+        &mesh,
+        study.perfusion.as_ref().unwrap(),
+        &maps,
+        &backend,
+        "",
+    )
+    .unwrap();
+    let inputs = Inputs {
+        maps: &maps,
+        flow: Some(&flow),
+    };
+    let field = field(0.01, 0.0, 0.15, true, vec![dirichlet("portal_wall", 1.0)]);
+    let time = fixed(0.4, 0.1);
+    let build = |id: &str, options| {
+        let mut field = field.clone();
+        field.id = id.into();
+        Problem::new(
+            &mesh,
+            &field,
+            &time,
+            &backend,
+            &common::parallel(),
+            &options,
+            &inputs,
+        )
+        .unwrap()
+    };
+    let mut native = build("native", SolverOptions::default());
+    let mut reference = build(
+        "reference",
+        SolverOptions::with_petsc_options("-afc_ceed /cpu/self/ref/serial"),
+    );
+    for (i, limiter) in [
+        Limiter::Convex,
+        Limiter::Fct,
+        Limiter::Convex,
+        Limiter::Convex,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let t = (i + 1) as f64 * 0.1;
+        for problem in [&mut native, &mut reference] {
+            problem.set_limiter(limiter);
+            problem.step_to(t).unwrap();
+        }
+        let values = |problem: &Problem| {
+            problem
+                .local_solution()
+                .unwrap()
+                .with_array(<[f64]>::to_vec)
+                .unwrap()
+        };
+        let difference = values(&native)
+            .into_iter()
+            .zip(values(&reference))
+            .map(|(a, b)| (a - b).abs())
+            .fold(0., f64::max);
+        assert!(
+            p.comm().max_real(difference).unwrap() < 1e-10,
+            "step {i}, largest local difference {difference:e}"
+        );
+    }
+}
+
 /// The length of `v`: `hypot` of its components, which in 2D (`v[2]` zero) is that of the plane.
 fn norm(v: [f64; 3]) -> f64 {
     v[0].hypot(v[1]).hypot(v[2])
@@ -776,6 +848,7 @@ fn parallel_on_2_processes() {
             "discrete_maximum_principle",
             "discrete_maximum_principle_3d",
             "interval_balance_closes_with_the_limiter",
+            "convex_ceed_matches_native",
         ],
     );
 }

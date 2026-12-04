@@ -1,0 +1,4953 @@
+{
+  "device": {
+    "host": "hu-gpu",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "serial_cpu": 24,
+    "serial_gpu": 1,
+    "mpi_cpus": [
+      16,
+      17
+    ],
+    "mpi_gpus": [
+      3,
+      4
+    ],
+    "time_units": "seconds",
+    "transfer_units": "decimal MB; PETSc event counters per rank, include children",
+    "tolerances": {
+      "atol": 1e-09,
+      "rtol": 1e-05
+    },
+    "cases": {
+      "run-1": {
+        "reference": "run-1-native",
+        "candidate": "run-1-afc",
+        "baseline_metrics": {
+          "petsc_wall_s": 3.105,
+          "phases_s": {
+            "cells": 0.991192382,
+            "exchange": 0.014851201,
+            "output": 0.17045935099999998,
+            "pressure": 0.43821142,
+            "setup": 2.569875135,
+            "transport": 0.800939837
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 250,
+              "h2d_count": 255,
+              "h2d_MB": 6.31,
+              "d2h_count": 682,
+              "d2h_MB": 16.8
+            },
+            "TSJacobianEval": {
+              "calls": 172,
+              "h2d_count": 182,
+              "h2d_MB": 134.0,
+              "d2h_count": 626,
+              "d2h_MB": 15.1
+            },
+            "MatSetValuesCOO": {
+              "calls": 247,
+              "h2d_count": 199,
+              "h2d_MB": 146.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 78,
+              "h2d_count": 441,
+              "h2d_MB": 141.0,
+              "d2h_count": 1379,
+              "d2h_MB": 33.5
+            },
+            "KSPSolve": {
+              "calls": 174,
+              "h2d_count": 2,
+              "h2d_MB": 0.0495,
+              "d2h_count": 63,
+              "d2h_MB": 0.0506
+            },
+            "PCSetUp": {
+              "calls": 14,
+              "h2d_count": 6,
+              "h2d_MB": 0.0722,
+              "d2h_count": 11,
+              "d2h_MB": 1.81
+            },
+            "MatMult": {
+              "calls": 658,
+              "h2d_count": 3,
+              "h2d_MB": 0.0742,
+              "d2h_count": 3,
+              "d2h_MB": 0.0742
+            },
+            "MatSolve": {
+              "calls": 409,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 14,
+              "h2d_count": 6,
+              "h2d_MB": 0.0722,
+              "d2h_count": 11,
+              "d2h_MB": 1.81
+            }
+          },
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 120.0,
+                "residual": 6.52532243794468e-08,
+                "sum_abs_fluxes": 99.23704179335846,
+                "relative": 6.575490683743249e-10
+              }
+            ],
+            "S": [
+              {
+                "end_s": 120.0,
+                "residual": -1.5012528820079751e-05,
+                "sum_abs_fluxes": 58367.236067290694,
+                "relative": 2.572081501815854e-10
+              }
+            ]
+          }
+        },
+        "candidate_metrics": {
+          "petsc_wall_s": 6.518,
+          "phases_s": {
+            "cells": 0.9856636630000001,
+            "exchange": 0.012897529000000001,
+            "output": 0.187711805,
+            "pressure": 0.329360817,
+            "setup": 2.6729722760000003,
+            "transport": 4.4628270919999995
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 250,
+              "h2d_count": 6,
+              "h2d_MB": 0.148,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "TSJacobianEval": {
+              "calls": 172,
+              "h2d_count": 10,
+              "h2d_MB": 7.38,
+              "d2h_count": 3,
+              "d2h_MB": 0.0725
+            },
+            "MatSetValuesCOO": {
+              "calls": 247,
+              "h2d_count": 27,
+              "h2d_MB": 19.6,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 78,
+              "h2d_count": 20,
+              "h2d_MB": 7.57,
+              "d2h_count": 74,
+              "d2h_MB": 1.72
+            },
+            "KSPSolve": {
+              "calls": 174,
+              "h2d_count": 2,
+              "h2d_MB": 0.0495,
+              "d2h_count": 63,
+              "d2h_MB": 0.0506
+            },
+            "PCSetUp": {
+              "calls": 14,
+              "h2d_count": 6,
+              "h2d_MB": 0.0722,
+              "d2h_count": 11,
+              "d2h_MB": 1.81
+            },
+            "MatMult": {
+              "calls": 658,
+              "h2d_count": 3,
+              "h2d_MB": 0.0742,
+              "d2h_count": 3,
+              "d2h_MB": 0.0742
+            },
+            "MatSolve": {
+              "calls": 409,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 14,
+              "h2d_count": 6,
+              "h2d_MB": 0.0722,
+              "d2h_count": 11,
+              "d2h_MB": 1.81
+            }
+          },
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 120.0,
+                "residual": 6.525320417338776e-08,
+                "sum_abs_fluxes": 99.23704179335849,
+                "relative": 6.57548864760244e-10
+              }
+            ],
+            "S": [
+              {
+                "end_s": 120.0,
+                "residual": -1.5012527455837699e-05,
+                "sum_abs_fluxes": 58367.2360672907,
+                "relative": 2.572081268081631e-10
+              }
+            ]
+          }
+        },
+        "passed": true,
+        "compared_arrays": 19,
+        "maximum_scaled_linf": 4.378724564657799e-14,
+        "balance_max_absolute_delta": {
+          "S.advection_defect": 1.940255363782247e-12,
+          "S.residual": 1.3642420526593924e-12,
+          "P.residual": 2.020605904817785e-14,
+          "P.advection_defect": 7.579122514774402e-15
+        }
+      },
+      "run-2": {
+        "reference": "run-2-native",
+        "candidate": "run-2-afc",
+        "baseline_metrics": {
+          "petsc_wall_s": 4.449,
+          "phases_s": {
+            "cells": 0.49611775699999994,
+            "exchange": 0.013125323,
+            "output": 0.15348078499999998,
+            "pressure": 0.488836848,
+            "setup": 1.963624588,
+            "transport": 2.5422714980000003
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 452,
+              "h2d_count": 1589,
+              "h2d_MB": 6.22,
+              "d2h_count": 2421,
+              "d2h_MB": 16.5
+            },
+            "TSJacobianEval": {
+              "calls": 373,
+              "h2d_count": 574,
+              "h2d_MB": 142.0,
+              "d2h_count": 1622,
+              "d2h_MB": 18.4
+            },
+            "MatSetValuesCOO": {
+              "calls": 465,
+              "h2d_count": 607,
+              "h2d_MB": 149.0,
+              "d2h_count": 200,
+              "d2h_MB": 1.17
+            },
+            "SNESSolve": {
+              "calls": 78,
+              "h2d_count": 16024,
+              "h2d_MB": 161.0,
+              "d2h_count": 21505,
+              "d2h_MB": 43.5
+            },
+            "KSPSolve": {
+              "calls": 375,
+              "h2d_count": 13452,
+              "h2d_MB": 11.7,
+              "d2h_count": 16999,
+              "d2h_MB": 8.07
+            },
+            "PCSetUp": {
+              "calls": 14,
+              "h2d_count": 287,
+              "h2d_MB": 1.72,
+              "d2h_count": 334,
+              "d2h_MB": 1.19
+            },
+            "MatMult": {
+              "calls": 12356,
+              "h2d_count": 12386,
+              "h2d_MB": 5.76,
+              "d2h_count": 12386,
+              "d2h_MB": 5.76
+            },
+            "MatSolve": {
+              "calls": 1699,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 14,
+              "h2d_count": 4,
+              "h2d_MB": 0.00366,
+              "d2h_count": 14,
+              "d2h_MB": 0.184
+            }
+          },
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 120.0,
+                "residual": 5.915268275202834e-13,
+                "sum_abs_fluxes": 99.2370417857481,
+                "relative": 5.960746278565866e-15
+              }
+            ],
+            "S": [
+              {
+                "end_s": 120.0,
+                "residual": 1.9547087504179217e-08,
+                "sum_abs_fluxes": 58367.23607737636,
+                "relative": 3.3489828914060636e-13
+              }
+            ]
+          }
+        },
+        "candidate_metrics": {
+          "petsc_wall_s": 8.104,
+          "phases_s": {
+            "cells": 0.489262865,
+            "exchange": 0.010280789,
+            "output": 0.146356468,
+            "pressure": 0.506578754,
+            "setup": 1.7185716439999998,
+            "transport": 6.247356352
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 452,
+              "h2d_count": 1139,
+              "h2d_MB": 0.55,
+              "d2h_count": 1133,
+              "d2h_MB": 0.475
+            },
+            "TSJacobianEval": {
+              "calls": 373,
+              "h2d_count": 510,
+              "h2d_MB": 4.94,
+              "d2h_count": 502,
+              "d2h_MB": 1.28
+            },
+            "MatSetValuesCOO": {
+              "calls": 465,
+              "h2d_count": 234,
+              "h2d_MB": 11.0,
+              "d2h_count": 200,
+              "d2h_MB": 1.17
+            },
+            "SNESSolve": {
+              "calls": 78,
+              "h2d_count": 15508,
+              "h2d_MB": 18.2,
+              "d2h_count": 19098,
+              "d2h_MB": 10.4
+            },
+            "KSPSolve": {
+              "calls": 375,
+              "h2d_count": 13452,
+              "h2d_MB": 11.7,
+              "d2h_count": 16999,
+              "d2h_MB": 8.07
+            },
+            "PCSetUp": {
+              "calls": 14,
+              "h2d_count": 287,
+              "h2d_MB": 1.72,
+              "d2h_count": 334,
+              "d2h_MB": 1.19
+            },
+            "MatMult": {
+              "calls": 12356,
+              "h2d_count": 12386,
+              "h2d_MB": 5.76,
+              "d2h_count": 12386,
+              "d2h_MB": 5.76
+            },
+            "MatSolve": {
+              "calls": 1699,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 14,
+              "h2d_count": 4,
+              "h2d_MB": 0.00366,
+              "d2h_count": 14,
+              "d2h_MB": 0.184
+            }
+          },
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 120.0,
+                "residual": 5.579980921766037e-13,
+                "sum_abs_fluxes": 99.23704178574809,
+                "relative": 5.622881155418928e-15
+              }
+            ],
+            "S": [
+              {
+                "end_s": 120.0,
+                "residual": 1.9538674678187817e-08,
+                "sum_abs_fluxes": 58367.23607737635,
+                "relative": 3.347541530369155e-13
+              }
+            ]
+          }
+        },
+        "passed": true,
+        "compared_arrays": 19,
+        "maximum_scaled_linf": 4.6745843441580095e-14,
+        "balance_max_absolute_delta": {
+          "S.advection_defect": 2.9103830456733713e-12,
+          "S.residual": 8.412825991399586e-12,
+          "P.residual": 3.352873534367973e-14,
+          "P.advection_defect": 1.5158245029548804e-14
+        }
+      },
+      "refined-1": {
+        "reference": "refined-1-native",
+        "candidate": "refined-1-afc",
+        "baseline_metrics": {
+          "petsc_wall_s": 13.73,
+          "phases_s": {
+            "cells": 0.8514268389999999,
+            "exchange": 0.075704627,
+            "output": 1.001850026,
+            "pressure": 3.435879665,
+            "setup": 8.345162429,
+            "transport": 2.708560903
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 199,
+              "h2d_count": 204,
+              "h2d_MB": 78.0,
+              "d2h_count": 575,
+              "d2h_MB": 219.0
+            },
+            "TSJacobianEval": {
+              "calls": 147,
+              "h2d_count": 177,
+              "h2d_MB": 1880.0,
+              "d2h_count": 713,
+              "d2h_MB": 604.0
+            },
+            "MatSetValuesCOO": {
+              "calls": 377,
+              "h2d_count": 209,
+              "h2d_MB": 2100.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 42,
+              "h2d_count": 422,
+              "h2d_MB": 1970.0,
+              "d2h_count": 1487,
+              "d2h_MB": 831.0
+            },
+            "KSPSolve": {
+              "calls": 153,
+              "h2d_count": 65,
+              "h2d_MB": 20.7,
+              "d2h_count": 127,
+              "d2h_MB": 12.2
+            },
+            "PCSetUp": {
+              "calls": 16,
+              "h2d_count": 40,
+              "h2d_MB": 10.4,
+              "d2h_count": 124,
+              "d2h_MB": 7.28
+            },
+            "MatMult": {
+              "calls": 4019,
+              "h2d_count": 52,
+              "h2d_MB": 12.0,
+              "d2h_count": 52,
+              "d2h_MB": 12.0
+            },
+            "MatSolve": {
+              "calls": 425,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 13,
+              "h2d_count": 10,
+              "h2d_MB": 0.12,
+              "d2h_count": 13,
+              "d2h_MB": 2.13
+            }
+          },
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 60.0,
+                "residual": -3.538163295679908e-08,
+                "sum_abs_fluxes": 72.56476404276397,
+                "relative": 4.875869635012929e-10
+              }
+            ],
+            "S": [
+              {
+                "end_s": 60.0,
+                "residual": -9.407167453900911e-07,
+                "sum_abs_fluxes": 57241.49199261732,
+                "relative": 1.6434175851171375e-11
+              }
+            ]
+          }
+        },
+        "candidate_metrics": {
+          "petsc_wall_s": 15.03,
+          "phases_s": {
+            "cells": 0.838432947,
+            "exchange": 0.07574229499999999,
+            "output": 1.020984533,
+            "pressure": 2.994197772,
+            "setup": 7.349416479,
+            "transport": 5.036394821
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 199,
+              "h2d_count": 6,
+              "h2d_MB": 2.29,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "TSJacobianEval": {
+              "calls": 147,
+              "h2d_count": 30,
+              "h2d_MB": 154.0,
+              "d2h_count": 160,
+              "d2h_MB": 393.0
+            },
+            "MatSetValuesCOO": {
+              "calls": 377,
+              "h2d_count": 62,
+              "h2d_MB": 372.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 42,
+              "h2d_count": 77,
+              "h2d_MB": 170.0,
+              "d2h_count": 359,
+              "d2h_MB": 401.0
+            },
+            "KSPSolve": {
+              "calls": 153,
+              "h2d_count": 65,
+              "h2d_MB": 20.7,
+              "d2h_count": 127,
+              "d2h_MB": 12.2
+            },
+            "PCSetUp": {
+              "calls": 16,
+              "h2d_count": 40,
+              "h2d_MB": 10.4,
+              "d2h_count": 124,
+              "d2h_MB": 7.28
+            },
+            "MatMult": {
+              "calls": 4019,
+              "h2d_count": 52,
+              "h2d_MB": 12.0,
+              "d2h_count": 52,
+              "d2h_MB": 12.0
+            },
+            "MatSolve": {
+              "calls": 425,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 13,
+              "h2d_count": 10,
+              "h2d_MB": 0.12,
+              "d2h_count": 13,
+              "d2h_MB": 2.13
+            }
+          },
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 60.0,
+                "residual": -3.538169601746688e-08,
+                "sum_abs_fluxes": 72.5647640427639,
+                "relative": 4.875878325273093e-10
+              }
+            ],
+            "S": [
+              {
+                "end_s": 60.0,
+                "residual": -9.407212928636e-07,
+                "sum_abs_fluxes": 57241.4919926173,
+                "relative": 1.6434255294829303e-11
+              }
+            ]
+          }
+        },
+        "passed": true,
+        "compared_arrays": 19,
+        "maximum_scaled_linf": 8.256973571079268e-14,
+        "balance_max_absolute_delta": {
+          "S.advection_defect": 1.746229827404022e-11,
+          "S.residual": 4.547473508864641e-12,
+          "P.residual": 6.306066779870889e-14,
+          "P.advection_defect": 1.5158245029548804e-14
+        }
+      },
+      "r3": {
+        "reference": "r3-native",
+        "candidate": "r3-afc",
+        "baseline_metrics": {
+          "petsc_wall_s": 30.26,
+          "phases_s": {
+            "cells": 0.0,
+            "exchange": 0.0,
+            "output": 2.708539823,
+            "pressure": 13.150799972,
+            "setup": 12.249250341,
+            "transport": 3.721242799
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 91,
+              "h2d_count": 92,
+              "h2d_MB": 140.0,
+              "d2h_count": 265,
+              "d2h_MB": 402.0
+            },
+            "TSJacobianEval": {
+              "calls": 59,
+              "h2d_count": 67,
+              "h2d_MB": 2890.0,
+              "d2h_count": 276,
+              "d2h_MB": 953.0
+            },
+            "MatSetValuesCOO": {
+              "calls": 291,
+              "h2d_count": 83,
+              "h2d_MB": 3100.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 21,
+              "h2d_count": 174,
+              "h2d_MB": 3050.0,
+              "d2h_count": 602,
+              "d2h_MB": 1360.0
+            },
+            "KSPSolve": {
+              "calls": 67,
+              "h2d_count": 81,
+              "h2d_MB": 70.3,
+              "d2h_count": 91,
+              "d2h_MB": 49.4
+            },
+            "PCSetUp": {
+              "calls": 6,
+              "h2d_count": 33,
+              "h2d_MB": 22.2,
+              "d2h_count": 47,
+              "d2h_MB": 3.45
+            },
+            "MatMult": {
+              "calls": 2643,
+              "h2d_count": 77,
+              "h2d_MB": 50.0,
+              "d2h_count": 77,
+              "d2h_MB": 50.0
+            },
+            "MatSolve": {
+              "calls": 216,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 6,
+              "h2d_count": 10,
+              "h2d_MB": 0.12,
+              "d2h_count": 6,
+              "d2h_MB": 0.979
+            }
+          },
+          "first_step_s": 0.5564804199999998,
+          "last_nine_steps_s": 0.9842592299999993,
+          "balance_residuals": {
+            "S": [
+              {
+                "end_s": 100.0,
+                "residual": -4.121626034248038e-06,
+                "sum_abs_fluxes": 57623.2085947626,
+                "relative": 7.152718730457254e-11
+              },
+              {
+                "end_s": 200.0,
+                "residual": -0.014935331321092826,
+                "sum_abs_fluxes": 59280.26765951696,
+                "relative": 2.519443975333516e-07
+              }
+            ]
+          }
+        },
+        "candidate_metrics": {
+          "petsc_wall_s": 29.89,
+          "phases_s": {
+            "cells": 0.0,
+            "exchange": 0.0,
+            "output": 2.931181938,
+            "pressure": 13.50777116,
+            "setup": 12.164047426,
+            "transport": 2.8747505959999997
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 91,
+              "h2d_count": 1,
+              "h2d_MB": 1.52,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "TSJacobianEval": {
+              "calls": 59,
+              "h2d_count": 8,
+              "h2d_MB": 125.0,
+              "d2h_count": 61,
+              "d2h_MB": 627.0
+            },
+            "MatSetValuesCOO": {
+              "calls": 291,
+              "h2d_count": 24,
+              "h2d_MB": 331.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 21,
+              "h2d_count": 24,
+              "h2d_MB": 146.0,
+              "d2h_count": 122,
+              "d2h_MB": 631.0
+            },
+            "KSPSolve": {
+              "calls": 67,
+              "h2d_count": 81,
+              "h2d_MB": 70.3,
+              "d2h_count": 91,
+              "d2h_MB": 49.4
+            },
+            "PCSetUp": {
+              "calls": 6,
+              "h2d_count": 33,
+              "h2d_MB": 22.2,
+              "d2h_count": 47,
+              "d2h_MB": 3.45
+            },
+            "MatMult": {
+              "calls": 2643,
+              "h2d_count": 77,
+              "h2d_MB": 50.0,
+              "d2h_count": 77,
+              "d2h_MB": 50.0
+            },
+            "MatSolve": {
+              "calls": 216,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 6,
+              "h2d_count": 10,
+              "h2d_MB": 0.12,
+              "d2h_count": 6,
+              "d2h_MB": 0.979
+            }
+          },
+          "first_step_s": 2.2339686400000005,
+          "last_nine_steps_s": 0.19370365000000334,
+          "balance_residuals": {
+            "S": [
+              {
+                "end_s": 100.0,
+                "residual": -4.12159351981245e-06,
+                "sum_abs_fluxes": 57623.208594762604,
+                "relative": 7.15266230451989e-11
+              },
+              {
+                "end_s": 200.0,
+                "residual": -0.01493533137107154,
+                "sum_abs_fluxes": 59280.267659516954,
+                "relative": 2.519443983764435e-07
+              }
+            ]
+          }
+        },
+        "passed": true,
+        "compared_arrays": 3,
+        "maximum_scaled_linf": 8.648358216914771e-14,
+        "balance_max_absolute_delta": {
+          "S.advection_defect": 3.434251993894576e-11,
+          "S.residual": 4.9978713875797887e-11
+        }
+      },
+      "large-1": {
+        "reference": "large-1-native",
+        "candidate": "large-1-afc",
+        "baseline_metrics": {
+          "petsc_wall_s": 230.4,
+          "phases_s": {
+            "cells": 2.0595514529999996,
+            "exchange": 4.923294077000001,
+            "output": 11.433150775,
+            "pressure": 29.704610536,
+            "setup": 55.197206191999996,
+            "transport": 128.141490048
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 1077,
+              "h2d_count": 1105,
+              "h2d_MB": 3870.0,
+              "d2h_count": 2959,
+              "d2h_MB": 10300.0
+            },
+            "TSJacobianEval": {
+              "calls": 747,
+              "h2d_count": 769,
+              "h2d_MB": 81800.0,
+              "d2h_count": 3454,
+              "d2h_MB": 27400.0
+            },
+            "MatSetValuesCOO": {
+              "calls": 919,
+              "h2d_count": 831,
+              "h2d_MB": 87800.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 330,
+              "h2d_count": 1894,
+              "h2d_MB": 85800.0,
+              "d2h_count": 6834,
+              "d2h_MB": 37800.0
+            },
+            "KSPSolve": {
+              "calls": 751,
+              "h2d_count": 40,
+              "h2d_MB": 157.0,
+              "d2h_count": 423,
+              "d2h_MB": 89.3
+            },
+            "PCSetUp": {
+              "calls": 16,
+              "h2d_count": 12,
+              "h2d_MB": 62.5,
+              "d2h_count": 25,
+              "d2h_MB": 119.0
+            },
+            "MatMult": {
+              "calls": 10664,
+              "h2d_count": 27,
+              "h2d_MB": 86.7,
+              "d2h_count": 27,
+              "d2h_MB": 86.7
+            },
+            "MatSolve": {
+              "calls": 1919,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 13,
+              "h2d_count": 8,
+              "h2d_MB": 3.44,
+              "d2h_count": 13,
+              "d2h_MB": 77.5
+            }
+          },
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 300.0,
+                "residual": -1.8757357977960964e-07,
+                "sum_abs_fluxes": 4477.095151885666,
+                "relative": 4.18962683204549e-11
+              },
+              {
+                "end_s": 600.0,
+                "residual": -3.7280195397393356e-07,
+                "sum_abs_fluxes": 5247.773386542719,
+                "relative": 7.104002526670438e-11
+              }
+            ],
+            "S": [
+              {
+                "end_s": 300.0,
+                "residual": 0.0009936875103448983,
+                "sum_abs_fluxes": 2177581.4397200234,
+                "relative": 4.563262214765474e-10
+              },
+              {
+                "end_s": 600.0,
+                "residual": -0.000980965715768889,
+                "sum_abs_fluxes": 2194463.1478982107,
+                "relative": 4.4701854150908286e-10
+              }
+            ]
+          }
+        },
+        "candidate_metrics": {
+          "petsc_wall_s": 148.9,
+          "phases_s": {
+            "cells": 1.9354791790000003,
+            "exchange": 4.549946625999998,
+            "output": 11.298995084000001,
+            "pressure": 25.999466487,
+            "setup": 46.482377893,
+            "transport": 58.239531194
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 1077,
+              "h2d_count": 29,
+              "h2d_MB": 102.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "TSJacobianEval": {
+              "calls": 747,
+              "h2d_count": 22,
+              "h2d_MB": 1480.0,
+              "d2h_count": 785,
+              "d2h_MB": 18100.0
+            },
+            "MatSetValuesCOO": {
+              "calls": 919,
+              "h2d_count": 84,
+              "h2d_MB": 7520.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 330,
+              "h2d_count": 71,
+              "h2d_MB": 1680.0,
+              "d2h_count": 1206,
+              "d2h_MB": 18200.0
+            },
+            "KSPSolve": {
+              "calls": 751,
+              "h2d_count": 40,
+              "h2d_MB": 157.0,
+              "d2h_count": 423,
+              "d2h_MB": 89.3
+            },
+            "PCSetUp": {
+              "calls": 16,
+              "h2d_count": 12,
+              "h2d_MB": 62.5,
+              "d2h_count": 25,
+              "d2h_MB": 119.0
+            },
+            "MatMult": {
+              "calls": 10664,
+              "h2d_count": 27,
+              "h2d_MB": 86.7,
+              "d2h_count": 27,
+              "d2h_MB": 86.7
+            },
+            "MatSolve": {
+              "calls": 1919,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 13,
+              "h2d_count": 8,
+              "h2d_MB": 3.44,
+              "d2h_count": 13,
+              "d2h_MB": 77.5
+            }
+          },
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 300.0,
+                "residual": -1.875736188594601e-07,
+                "sum_abs_fluxes": 4477.095151885666,
+                "relative": 4.189627704929562e-11
+              },
+              {
+                "end_s": 600.0,
+                "residual": -3.728020904203433e-07,
+                "sum_abs_fluxes": 5247.773386542722,
+                "relative": 7.104005126752406e-11
+              }
+            ],
+            "S": [
+              {
+                "end_s": 300.0,
+                "residual": 0.0009936877177096903,
+                "sum_abs_fluxes": 2177581.439720022,
+                "relative": 4.5632631670365983e-10
+              },
+              {
+                "end_s": 600.0,
+                "residual": -0.000980964906830195,
+                "sum_abs_fluxes": 2194463.14789821,
+                "relative": 4.4701817288193395e-10
+              }
+            ]
+          }
+        },
+        "passed": true,
+        "compared_arrays": 19,
+        "maximum_scaled_linf": 2.4995047131156276e-13,
+        "balance_max_absolute_delta": {
+          "S.advection_defect": 1.2417634328206383e-10,
+          "S.residual": 8.089386938081589e-10,
+          "P.residual": 1.3644640972643174e-13,
+          "P.advection_defect": 1.5522042910257974e-12
+        }
+      },
+      "large-ilu-1": {
+        "reference": "large-1-afc",
+        "candidate": "large-ilu-1-afc",
+        "baseline_metrics": {
+          "petsc_wall_s": 148.9,
+          "phases_s": {
+            "cells": 1.9354791790000003,
+            "exchange": 4.549946625999998,
+            "output": 11.298995084000001,
+            "pressure": 25.999466487,
+            "setup": 46.482377893,
+            "transport": 58.239531194
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 1077,
+              "h2d_count": 29,
+              "h2d_MB": 102.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "TSJacobianEval": {
+              "calls": 747,
+              "h2d_count": 22,
+              "h2d_MB": 1480.0,
+              "d2h_count": 785,
+              "d2h_MB": 18100.0
+            },
+            "MatSetValuesCOO": {
+              "calls": 919,
+              "h2d_count": 84,
+              "h2d_MB": 7520.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 330,
+              "h2d_count": 71,
+              "h2d_MB": 1680.0,
+              "d2h_count": 1206,
+              "d2h_MB": 18200.0
+            },
+            "KSPSolve": {
+              "calls": 751,
+              "h2d_count": 40,
+              "h2d_MB": 157.0,
+              "d2h_count": 423,
+              "d2h_MB": 89.3
+            },
+            "PCSetUp": {
+              "calls": 16,
+              "h2d_count": 12,
+              "h2d_MB": 62.5,
+              "d2h_count": 25,
+              "d2h_MB": 119.0
+            },
+            "MatMult": {
+              "calls": 10664,
+              "h2d_count": 27,
+              "h2d_MB": 86.7,
+              "d2h_count": 27,
+              "d2h_MB": 86.7
+            },
+            "MatSolve": {
+              "calls": 1919,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 13,
+              "h2d_count": 8,
+              "h2d_MB": 3.44,
+              "d2h_count": 13,
+              "d2h_MB": 77.5
+            }
+          },
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 300.0,
+                "residual": -1.875736188594601e-07,
+                "sum_abs_fluxes": 4477.095151885666,
+                "relative": 4.189627704929562e-11
+              },
+              {
+                "end_s": 600.0,
+                "residual": -3.728020904203433e-07,
+                "sum_abs_fluxes": 5247.773386542722,
+                "relative": 7.104005126752406e-11
+              }
+            ],
+            "S": [
+              {
+                "end_s": 300.0,
+                "residual": 0.0009936877177096903,
+                "sum_abs_fluxes": 2177581.439720022,
+                "relative": 4.5632631670365983e-10
+              },
+              {
+                "end_s": 600.0,
+                "residual": -0.000980964906830195,
+                "sum_abs_fluxes": 2194463.14789821,
+                "relative": 4.4701817288193395e-10
+              }
+            ]
+          }
+        },
+        "candidate_metrics": {
+          "petsc_wall_s": 122.0,
+          "phases_s": {
+            "cells": 1.9307715920000001,
+            "exchange": 4.497996266999999,
+            "output": 10.940474656,
+            "pressure": 25.695703865,
+            "setup": 46.106294245,
+            "transport": 32.54020171
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 1385,
+              "h2d_count": 29,
+              "h2d_MB": 102.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "TSJacobianEval": {
+              "calls": 1055,
+              "h2d_count": 22,
+              "h2d_MB": 1480.0,
+              "d2h_count": 1093,
+              "d2h_MB": 25500.0
+            },
+            "MatSetValuesCOO": {
+              "calls": 1227,
+              "h2d_count": 84,
+              "h2d_MB": 7520.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 330,
+              "h2d_count": 67,
+              "h2d_MB": 1680.0,
+              "d2h_count": 3905,
+              "d2h_MB": 25700.0
+            },
+            "KSPSolve": {
+              "calls": 1059,
+              "h2d_count": 40,
+              "h2d_MB": 157.0,
+              "d2h_count": 2814,
+              "d2h_MB": 89.3
+            },
+            "PCSetUp": {
+              "calls": 16,
+              "h2d_count": 8,
+              "h2d_MB": 60.8,
+              "d2h_count": 25,
+              "d2h_MB": 119.0
+            },
+            "MatMult": {
+              "calls": 26007,
+              "h2d_count": 27,
+              "h2d_MB": 86.7,
+              "d2h_count": 27,
+              "d2h_MB": 86.7
+            },
+            "MatSolve": {
+              "calls": 4926,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 13,
+              "h2d_count": 4,
+              "h2d_MB": 1.71,
+              "d2h_count": 13,
+              "d2h_MB": 77.5
+            }
+          },
+          "peak_rss_KiB": 15017348,
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 300.0,
+                "residual": -0.00012819539798769597,
+                "sum_abs_fluxes": 4477.095001682879,
+                "relative": 2.863361129024715e-08
+              },
+              {
+                "end_s": 600.0,
+                "residual": 6.832579748627943e-05,
+                "sum_abs_fluxes": 5247.773424408095,
+                "relative": 1.3019959506728514e-08
+              }
+            ],
+            "S": [
+              {
+                "end_s": 300.0,
+                "residual": -0.119109516224853,
+                "sum_abs_fluxes": 2177581.320169225,
+                "relative": 5.469807952595622e-08
+              },
+              {
+                "end_s": 600.0,
+                "residual": 0.015137961215145879,
+                "sum_abs_fluxes": 2194463.163781999,
+                "relative": 6.8982525954350915e-09
+              }
+            ]
+          }
+        },
+        "passed": true,
+        "compared_arrays": 19,
+        "maximum_scaled_linf": 4.312334614553493e-06,
+        "balance_max_absolute_delta": {
+          "S.advection_defect": 1.986821492513021e-10,
+          "S.residual": 0.12010320394256269,
+          "P.residual": 0.0001280078243688365,
+          "P.advection_defect": 3.880510727564494e-12
+        }
+      },
+      "large-tight-ilu-1": {
+        "reference": "large-1-afc",
+        "candidate": "large-tight-ilu-1-afc",
+        "baseline_metrics": {
+          "petsc_wall_s": 148.9,
+          "phases_s": {
+            "cells": 1.9354791790000003,
+            "exchange": 4.549946625999998,
+            "output": 11.298995084000001,
+            "pressure": 25.999466487,
+            "setup": 46.482377893,
+            "transport": 58.239531194
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 1077,
+              "h2d_count": 29,
+              "h2d_MB": 102.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "TSJacobianEval": {
+              "calls": 747,
+              "h2d_count": 22,
+              "h2d_MB": 1480.0,
+              "d2h_count": 785,
+              "d2h_MB": 18100.0
+            },
+            "MatSetValuesCOO": {
+              "calls": 919,
+              "h2d_count": 84,
+              "h2d_MB": 7520.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 330,
+              "h2d_count": 71,
+              "h2d_MB": 1680.0,
+              "d2h_count": 1206,
+              "d2h_MB": 18200.0
+            },
+            "KSPSolve": {
+              "calls": 751,
+              "h2d_count": 40,
+              "h2d_MB": 157.0,
+              "d2h_count": 423,
+              "d2h_MB": 89.3
+            },
+            "PCSetUp": {
+              "calls": 16,
+              "h2d_count": 12,
+              "h2d_MB": 62.5,
+              "d2h_count": 25,
+              "d2h_MB": 119.0
+            },
+            "MatMult": {
+              "calls": 10664,
+              "h2d_count": 27,
+              "h2d_MB": 86.7,
+              "d2h_count": 27,
+              "d2h_MB": 86.7
+            },
+            "MatSolve": {
+              "calls": 1919,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 13,
+              "h2d_count": 8,
+              "h2d_MB": 3.44,
+              "d2h_count": 13,
+              "d2h_MB": 77.5
+            }
+          },
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 300.0,
+                "residual": -1.875736188594601e-07,
+                "sum_abs_fluxes": 4477.095151885666,
+                "relative": 4.189627704929562e-11
+              },
+              {
+                "end_s": 600.0,
+                "residual": -3.728020904203433e-07,
+                "sum_abs_fluxes": 5247.773386542722,
+                "relative": 7.104005126752406e-11
+              }
+            ],
+            "S": [
+              {
+                "end_s": 300.0,
+                "residual": 0.0009936877177096903,
+                "sum_abs_fluxes": 2177581.439720022,
+                "relative": 4.5632631670365983e-10
+              },
+              {
+                "end_s": 600.0,
+                "residual": -0.000980964906830195,
+                "sum_abs_fluxes": 2194463.14789821,
+                "relative": 4.4701817288193395e-10
+              }
+            ]
+          }
+        },
+        "candidate_metrics": {
+          "petsc_wall_s": 131.1,
+          "phases_s": {
+            "cells": 1.9210146399999999,
+            "exchange": 4.547407932,
+            "output": 11.629018010000001,
+            "pressure": 26.070101776,
+            "setup": 45.99397225,
+            "transport": 40.457780883
+          },
+          "events": {
+            "TSFunctionEval": {
+              "calls": 1978,
+              "h2d_count": 29,
+              "h2d_MB": 102.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "TSJacobianEval": {
+              "calls": 1648,
+              "h2d_count": 22,
+              "h2d_MB": 1480.0,
+              "d2h_count": 1686,
+              "d2h_MB": 39800.0
+            },
+            "MatSetValuesCOO": {
+              "calls": 1820,
+              "h2d_count": 84,
+              "h2d_MB": 7520.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "SNESSolve": {
+              "calls": 330,
+              "h2d_count": 67,
+              "h2d_MB": 1680.0,
+              "d2h_count": 8148,
+              "d2h_MB": 39900.0
+            },
+            "KSPSolve": {
+              "calls": 1652,
+              "h2d_count": 40,
+              "h2d_MB": 157.0,
+              "d2h_count": 6464,
+              "d2h_MB": 89.5
+            },
+            "PCSetUp": {
+              "calls": 16,
+              "h2d_count": 8,
+              "h2d_MB": 60.8,
+              "d2h_count": 25,
+              "d2h_MB": 119.0
+            },
+            "MatMult": {
+              "calls": 50780,
+              "h2d_count": 27,
+              "h2d_MB": 86.7,
+              "d2h_count": 27,
+              "d2h_MB": 86.7
+            },
+            "MatSolve": {
+              "calls": 9762,
+              "h2d_count": 0,
+              "h2d_MB": 0.0,
+              "d2h_count": 0,
+              "d2h_MB": 0.0
+            },
+            "MatLUFactorNum": {
+              "calls": 13,
+              "h2d_count": 4,
+              "h2d_MB": 1.71,
+              "d2h_count": 13,
+              "d2h_MB": 77.5
+            }
+          },
+          "peak_rss_KiB": 15028788,
+          "balance_residuals": {
+            "P": [
+              {
+                "end_s": 300.0,
+                "residual": -2.4560975475651503e-09,
+                "sum_abs_fluxes": 4477.095151854597,
+                "relative": 5.485917686041883e-13
+              },
+              {
+                "end_s": 600.0,
+                "residual": -8.77686427980251e-08,
+                "sum_abs_fluxes": 5247.773387456375,
+                "relative": 1.6724930045153312e-11
+              }
+            ],
+            "S": [
+              {
+                "end_s": 300.0,
+                "residual": 8.072311175055802e-08,
+                "sum_abs_fluxes": 2177581.438689244,
+                "relative": 3.7070077066393366e-14
+              },
+              {
+                "end_s": 600.0,
+                "residual": 1.367786023820372e-05,
+                "sum_abs_fluxes": 2194463.1491631735,
+                "relative": 6.232895842165121e-12
+              }
+            ]
+          }
+        },
+        "passed": true,
+        "compared_arrays": 19,
+        "maximum_scaled_linf": 1.8670443567042307e-06,
+        "balance_max_absolute_delta": {
+          "S.advection_defect": 2.545615037282308e-10,
+          "S.residual": 0.0009946427670683988,
+          "P.residual": 2.850334476223182e-07,
+          "P.advection_defect": 4.656612873077393e-12
+        }
+      }
+    },
+    "galerkin_operator": {
+      "gpu": "NVIDIA GeForce RTX 4090",
+      "visible_device": 1,
+      "cpu": 24,
+      "cases": [
+        {
+          "dimension": 2,
+          "cells": 720896,
+          "dofs": 361473,
+          "ceed_resource": "/gpu/cuda/gen",
+          "terms": "Galerkin shifted mass, diffusion and advection",
+          "relative_l2": 1.9909765249890965e-16,
+          "assembly_s": 1.445055204,
+          "repetitions": 50,
+          "assembled": {
+            "first_s": 0.001948943,
+            "warm_seconds_per_apply": [
+              4.440086e-05,
+              4.4363479999999995e-05,
+              4.415728e-05,
+              4.440886e-05,
+              4.4202679999999995e-05
+            ],
+            "median_s": 4.4363479999999995e-05
+          },
+          "matrix_free": {
+            "first_s": 0.05480089,
+            "warm_seconds_per_apply": [
+              0.000481342,
+              0.00048121098,
+              0.00048147918,
+              0.0004808254,
+              0.0004807716
+            ],
+            "median_s": 0.00048121098
+          }
+        },
+        {
+          "dimension": 3,
+          "cells": 384000,
+          "dofs": 68921,
+          "ceed_resource": "/gpu/cuda/gen",
+          "terms": "Galerkin shifted mass, diffusion and advection",
+          "relative_l2": 3.630143948351041e-16,
+          "assembly_s": 1.343163508,
+          "repetitions": 50,
+          "assembled": {
+            "first_s": 0.001715863,
+            "warm_seconds_per_apply": [
+              2.176104e-05,
+              2.1440840000000003e-05,
+              2.021364e-05,
+              2.039044e-05,
+              1.961802e-05
+            ],
+            "median_s": 2.039044e-05
+          },
+          "matrix_free": {
+            "first_s": 0.043363313,
+            "warm_seconds_per_apply": [
+              0.00136790568,
+              0.00146319924,
+              0.00134461406,
+              0.00130876458,
+              0.00130775958
+            ],
+            "median_s": 0.00134461406
+          }
+        }
+      ]
+    }
+  },
+  "coarse": {
+    "coarse": {
+      "air": {
+        "wall_s": 153.2,
+        "peak_rss_kib": 8102360,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 18.650741452,
+          "pressure": 76.108298014,
+          "setup": 44.747889257,
+          "transport": 12.773989838
+        },
+        "counters": {
+          "tracer": {
+            "fallbacks": [
+              0,
+              0,
+              0
+            ],
+            "recovered_steps": [
+              0,
+              0,
+              0
+            ],
+            "shortened_attempts": [
+              0,
+              0,
+              0
+            ],
+            "preconditioner_builds": {
+              "initial": 1,
+              "out_of_range": 0,
+              "repeated_shift": 1,
+              "sink": 0
+            }
+          }
+        },
+        "counters_match_LU": true,
+        "events": {
+          "MatSolve": {
+            "calls": 4,
+            "seconds": 0.26198,
+            "flops": 566000000.0
+          },
+          "MatLUFactorNum": {
+            "calls": 1,
+            "seconds": 56.886,
+            "flops": 125000000000.0
+          },
+          "KSPSolve": {
+            "calls": 127,
+            "seconds": 4.9169,
+            "flops": 568000000.0
+          },
+          "PCSetUp": {
+            "calls": 3,
+            "seconds": 58.431,
+            "flops": 125000000000.0
+          },
+          "PCApply": {
+            "calls": 619,
+            "seconds": 3.7303,
+            "flops": 566000000.0
+          },
+          "TSStep": {
+            "calls": 20,
+            "seconds": 12.673,
+            "flops": 19600000.0
+          }
+        },
+        "converged_field_solves": 125,
+        "field_iterations": 490,
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 201144,
+              "reference_linf": 1.0,
+              "max_abs": 1.0547118733938987e-15,
+              "scaled_linf": 1.0547118733938987e-15,
+              "relative_l2": 7.776744389528599e-17,
+              "tolerance": 1.0001000000000001e-05,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 67048,
+              "reference_linf": 3468.4,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 0.034684001000000006,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 1089420,
+              "reference_linf": 127.04704974956704,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 0.0012704714974956703,
+              "passed": true
+            }
+          }
+        },
+        "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/air -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/air/log_view.txt -tracer_ksp_converged_reason -tracer_mg_coarse_pc_type hypre -tracer_mg_coarse_pc_hypre_type boomeramg -tracer_mg_coarse_pc_hypre_boomeramg_restriction_type 1 -tracer_mg_coarse_pc_hypre_boomeramg_agg_nl 0 -tracer_mg_coarse_pc_hypre_boomeramg_grid_sweeps_down 1 -tracer_mg_coarse_pc_hypre_boomeramg_prerelax F -tracer_mg_coarse_pc_hypre_boomeramg_grid_sweeps_up 1 -tracer_mg_coarse_pc_hypre_boomeramg_postrelax F"
+      },
+      "ilu1": {
+        "wall_s": 152.39,
+        "peak_rss_kib": 8101788,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 18.589081504,
+          "pressure": 77.845957932,
+          "setup": 44.050081144,
+          "transport": 11.082022059
+        },
+        "counters": {
+          "tracer": {
+            "fallbacks": [
+              0,
+              0,
+              0
+            ],
+            "recovered_steps": [
+              0,
+              0,
+              0
+            ],
+            "shortened_attempts": [
+              0,
+              0,
+              0
+            ],
+            "preconditioner_builds": {
+              "initial": 1,
+              "out_of_range": 0,
+              "repeated_shift": 1,
+              "sink": 0
+            }
+          }
+        },
+        "counters_match_LU": true,
+        "events": {
+          "MatSolve": {
+            "calls": 619,
+            "seconds": 2.1401,
+            "flops": 3920000000.0
+          },
+          "MatLUFactorNum": {
+            "calls": 3,
+            "seconds": 56.681,
+            "flops": 126000000000.0
+          },
+          "KSPSolve": {
+            "calls": 127,
+            "seconds": 3.3348,
+            "flops": 3920000000.0
+          },
+          "PCSetUp": {
+            "calls": 3,
+            "seconds": 58.507,
+            "flops": 126000000000.0
+          },
+          "PCApply": {
+            "calls": 619,
+            "seconds": 2.1594,
+            "flops": 3920000000.0
+          },
+          "TSStep": {
+            "calls": 20,
+            "seconds": 10.982,
+            "flops": 3520000000.0
+          }
+        },
+        "converged_field_solves": 125,
+        "field_iterations": 490,
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 201144,
+              "reference_linf": 1.0,
+              "max_abs": 7.771561172376096e-16,
+              "scaled_linf": 7.771561172376096e-16,
+              "relative_l2": 6.525557211501766e-17,
+              "tolerance": 1.0001000000000001e-05,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 67048,
+              "reference_linf": 3468.4,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 0.034684001000000006,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 1089420,
+              "reference_linf": 127.04704974956704,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 0.0012704714974956703,
+              "passed": true
+            }
+          }
+        },
+        "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/ilu1 -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/ilu1/log_view.txt -tracer_ksp_converged_reason -tracer_mg_coarse_pc_type ilu -tracer_mg_coarse_pc_factor_levels 1"
+      },
+      "lu": {
+        "wall_s": 417.48,
+        "peak_rss_kib": 8931628,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 20.153377057,
+          "pressure": 123.343689495,
+          "setup": 97.59629630399999,
+          "transport": 175.486084135
+        },
+        "counters": {
+          "tracer": {
+            "fallbacks": [
+              0,
+              0,
+              0
+            ],
+            "recovered_steps": [
+              0,
+              0,
+              0
+            ],
+            "shortened_attempts": [
+              0,
+              0,
+              0
+            ],
+            "preconditioner_builds": {
+              "initial": 1,
+              "out_of_range": 0,
+              "repeated_shift": 1,
+              "sink": 0
+            }
+          }
+        },
+        "counters_match_LU": true,
+        "events": {
+          "MatSolve": {
+            "calls": 619,
+            "seconds": 43.016,
+            "flops": 90900000000.0
+          },
+          "MatLUFactorNum": {
+            "calls": 3,
+            "seconds": 212.42,
+            "flops": 386000000000.0
+          },
+          "KSPSolve": {
+            "calls": 127,
+            "seconds": 44.783,
+            "flops": 90900000000.0
+          },
+          "PCSetUp": {
+            "calls": 3,
+            "seconds": 215.75,
+            "flops": 386000000000.0
+          },
+          "PCApply": {
+            "calls": 619,
+            "seconds": 43.044,
+            "flops": 90900000000.0
+          },
+          "TSStep": {
+            "calls": 20,
+            "seconds": 175.36,
+            "flops": 351000000000.0
+          }
+        },
+        "converged_field_solves": 125,
+        "field_iterations": 490,
+        "comparison": null,
+        "command": "taskset -c 132 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/lu -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/lu/log_view.txt -tracer_ksp_converged_reason"
+      },
+      "lu44": {
+        "wall_s": 316.72,
+        "peak_rss_kib": 8929840,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 18.610409632,
+          "pressure": 75.328278763,
+          "setup": 43.709594065,
+          "transport": 178.1144057
+        },
+        "counters": {
+          "tracer": {
+            "fallbacks": [
+              0,
+              0,
+              0
+            ],
+            "recovered_steps": [
+              0,
+              0,
+              0
+            ],
+            "shortened_attempts": [
+              0,
+              0,
+              0
+            ],
+            "preconditioner_builds": {
+              "initial": 1,
+              "out_of_range": 0,
+              "repeated_shift": 1,
+              "sink": 0
+            }
+          }
+        },
+        "counters_match_LU": true,
+        "events": {
+          "MatSolve": {
+            "calls": 619,
+            "seconds": 43.028,
+            "flops": 90900000000.0
+          },
+          "MatLUFactorNum": {
+            "calls": 3,
+            "seconds": 180.99,
+            "flops": 386000000000.0
+          },
+          "KSPSolve": {
+            "calls": 127,
+            "seconds": 44.427,
+            "flops": 90900000000.0
+          },
+          "PCSetUp": {
+            "calls": 3,
+            "seconds": 184.01,
+            "flops": 386000000000.0
+          },
+          "PCApply": {
+            "calls": 619,
+            "seconds": 43.057,
+            "flops": 90900000000.0
+          },
+          "TSStep": {
+            "calls": 20,
+            "seconds": 178.0,
+            "flops": 351000000000.0
+          }
+        },
+        "converged_field_solves": 125,
+        "field_iterations": 490,
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 201144,
+              "reference_linf": 1.0,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 1.0001000000000001e-05,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 67048,
+              "reference_linf": 3468.4,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 0.034684001000000006,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 1089420,
+              "reference_linf": 127.04704974956704,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 0.0012704714974956703,
+              "passed": true
+            }
+          }
+        },
+        "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/lu44 -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/lu44/log_view.txt -tracer_ksp_converged_reason"
+      },
+      "pressure_cholesky": {
+        "wall_s": 306.91,
+        "peak_rss_kib": 8929428,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 17.281665367,
+          "pressure": 81.089114416,
+          "setup": 38.753208274,
+          "transport": 168.893775094
+        },
+        "counters": {
+          "tracer": {
+            "fallbacks": [
+              0,
+              0,
+              0
+            ],
+            "recovered_steps": [
+              0,
+              0,
+              0
+            ],
+            "shortened_attempts": [
+              0,
+              0,
+              0
+            ],
+            "preconditioner_builds": {
+              "initial": 1,
+              "out_of_range": 0,
+              "repeated_shift": 1,
+              "sink": 0
+            }
+          }
+        },
+        "counters_match_LU": true,
+        "events": {
+          "MatSolve": {
+            "calls": 619,
+            "seconds": 41.641,
+            "flops": 90900000000.0
+          },
+          "MatLUFactorNum": {
+            "calls": 2,
+            "seconds": 117.4,
+            "flops": 260000000000.0
+          },
+          "KSPSolve": {
+            "calls": 127,
+            "seconds": 42.983,
+            "flops": 90900000000.0
+          },
+          "PCSetUp": {
+            "calls": 3,
+            "seconds": 184.64,
+            "flops": 260000000000.0
+          },
+          "PCApply": {
+            "calls": 619,
+            "seconds": 41.667,
+            "flops": 90900000000.0
+          },
+          "TSStep": {
+            "calls": 20,
+            "seconds": 168.79,
+            "flops": 350000000000.0
+          }
+        },
+        "converged_field_solves": 125,
+        "field_iterations": 490,
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 201144,
+              "reference_linf": 1.0,
+              "max_abs": 2.220446049250313e-15,
+              "scaled_linf": 2.220446049250313e-15,
+              "relative_l2": 1.6490189669611216e-16,
+              "tolerance": 1.0001000000000001e-05,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 67048,
+              "reference_linf": 3468.4,
+              "max_abs": 9.094947017729282e-13,
+              "scaled_linf": 2.622231293313713e-16,
+              "relative_l2": 5.376649386528241e-17,
+              "tolerance": 0.034684001000000006,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 1089420,
+              "reference_linf": 127.04704974956704,
+              "max_abs": 1.7053025658242404e-12,
+              "scaled_linf": 1.3422606579103597e-14,
+              "relative_l2": 2.6238312408536075e-15,
+              "tolerance": 0.0012704714974956703,
+              "passed": true
+            }
+          }
+        },
+        "command": "taskset -c 132 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/pressure_cholesky -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/pressure_cholesky/log_view.txt -tracer_ksp_converged_reason -perfusion_mg_coarse_pc_type cholesky"
+      },
+      "pressure_gamg": {
+        "wall_s": 246.39,
+        "peak_rss_kib": 8929764,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 17.318147632,
+          "pressure": 21.960401863,
+          "setup": 37.504810769,
+          "transport": 168.786630307
+        },
+        "counters": {
+          "tracer": {
+            "fallbacks": [
+              0,
+              0,
+              0
+            ],
+            "recovered_steps": [
+              0,
+              0,
+              0
+            ],
+            "shortened_attempts": [
+              0,
+              0,
+              0
+            ],
+            "preconditioner_builds": {
+              "initial": 1,
+              "out_of_range": 0,
+              "repeated_shift": 1,
+              "sink": 0
+            }
+          }
+        },
+        "counters_match_LU": true,
+        "events": {
+          "MatSolve": {
+            "calls": 653,
+            "seconds": 41.405,
+            "flops": 90300000000.0
+          },
+          "MatLUFactorNum": {
+            "calls": 3,
+            "seconds": 117.34,
+            "flops": 260000000000.0
+          },
+          "KSPSolve": {
+            "calls": 127,
+            "seconds": 49.539,
+            "flops": 90700000000.0
+          },
+          "PCSetUp": {
+            "calls": 3,
+            "seconds": 119.15,
+            "flops": 260000000000.0
+          },
+          "PCApply": {
+            "calls": 653,
+            "seconds": 41.655,
+            "flops": 90700000000.0
+          },
+          "TSStep": {
+            "calls": 20,
+            "seconds": 168.68,
+            "flops": 351000000000.0
+          }
+        },
+        "converged_field_solves": 125,
+        "field_iterations": 490,
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 201144,
+              "reference_linf": 1.0,
+              "max_abs": 4.551914400963142e-15,
+              "scaled_linf": 4.551914400963142e-15,
+              "relative_l2": 1.8817047054053994e-16,
+              "tolerance": 1.0001000000000001e-05,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 67048,
+              "reference_linf": 3468.4,
+              "max_abs": 1.1368683772161603e-12,
+              "scaled_linf": 3.277789116642141e-16,
+              "relative_l2": 5.507799803333237e-17,
+              "tolerance": 0.034684001000000006,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 1089420,
+              "reference_linf": 127.04704974956704,
+              "max_abs": 3.446132268436486e-13,
+              "scaled_linf": 2.7124850795271853e-15,
+              "relative_l2": 1.5744235626904237e-15,
+              "tolerance": 0.0012704714974956703,
+              "passed": true
+            }
+          }
+        },
+        "command": "taskset -c 132 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/pressure_gamg -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/pressure_gamg/log_view.txt -tracer_ksp_converged_reason -perfusion_mg_coarse_pc_type gamg"
+      }
+    },
+    "prism_tracer": {
+      "air": {
+        "wall_s": 19.29,
+        "peak_rss_kib": 925928,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 1.8458254929999998,
+          "pressure": 1.53641509,
+          "setup": 13.233152908000001,
+          "transport": 2.519280791
+        },
+        "counters": {
+          "tracer": {
+            "fallbacks": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "recovered_steps": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "shortened_attempts": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "preconditioner_builds": {
+              "initial": 1,
+              "out_of_range": 0,
+              "repeated_shift": 1,
+              "sink": 0
+            }
+          }
+        },
+        "counters_match_LU": true,
+        "events": {
+          "MatSolve": {
+            "calls": 4,
+            "seconds": 0.0058654,
+            "flops": 13000000.0
+          },
+          "MatLUFactorNum": {
+            "calls": 1,
+            "seconds": 0.13717,
+            "flops": 363000000.0
+          },
+          "KSPSolve": {
+            "calls": 229,
+            "seconds": 1.0248,
+            "flops": 13200000.0
+          },
+          "PCSetUp": {
+            "calls": 3,
+            "seconds": 0.21812,
+            "flops": 363000000.0
+          },
+          "PCApply": {
+            "calls": 857,
+            "seconds": 0.89472,
+            "flops": 13000000.0
+          },
+          "TSStep": {
+            "calls": 120,
+            "seconds": 2.4656,
+            "flops": 6930000.0
+          }
+        },
+        "converged_field_solves": 227,
+        "field_iterations": 626,
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 40180,
+              "reference_linf": 1.000000000000039,
+              "max_abs": 3.2862601528904634e-13,
+              "scaled_linf": 3.286260152890335e-13,
+              "relative_l2": 4.6767266848669126e-14,
+              "tolerance": 1.0001000000000393e-05,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 8036,
+              "reference_linf": 390.0,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 0.003900001,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 112509,
+              "reference_linf": 90.71990450363398,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 0.0009072000450363399,
+              "passed": true
+            }
+          }
+        },
+        "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism_tracer.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/air -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/air/log_view.txt -tracer_ksp_converged_reason -tracer_mg_coarse_pc_type hypre -tracer_mg_coarse_pc_hypre_type boomeramg -tracer_mg_coarse_pc_hypre_boomeramg_restriction_type 1 -tracer_mg_coarse_pc_hypre_boomeramg_agg_nl 0 -tracer_mg_coarse_pc_hypre_boomeramg_grid_sweeps_down 1 -tracer_mg_coarse_pc_hypre_boomeramg_prerelax F -tracer_mg_coarse_pc_hypre_boomeramg_grid_sweeps_up 1 -tracer_mg_coarse_pc_hypre_boomeramg_postrelax F"
+      },
+      "ilu1": {
+        "wall_s": 18.67,
+        "peak_rss_kib": 913268,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 1.8076080810000001,
+          "pressure": 1.484044291,
+          "setup": 13.331834463,
+          "transport": 1.882601684
+        },
+        "counters": {
+          "tracer": {
+            "fallbacks": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "recovered_steps": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "shortened_attempts": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "preconditioner_builds": {
+              "initial": 1,
+              "out_of_range": 0,
+              "repeated_shift": 1,
+              "sink": 0
+            }
+          }
+        },
+        "counters_match_LU": true,
+        "events": {
+          "MatSolve": {
+            "calls": 856,
+            "seconds": 0.18167,
+            "flops": 442000000.0
+          },
+          "MatLUFactorNum": {
+            "calls": 3,
+            "seconds": 0.13994,
+            "flops": 374000000.0
+          },
+          "KSPSolve": {
+            "calls": 275,
+            "seconds": 0.30667,
+            "flops": 442000000.0
+          },
+          "PCSetUp": {
+            "calls": 3,
+            "seconds": 0.17681,
+            "flops": 374000000.0
+          },
+          "PCApply": {
+            "calls": 856,
+            "seconds": 0.18549,
+            "flops": 442000000.0
+          },
+          "TSStep": {
+            "calls": 120,
+            "seconds": 1.8292,
+            "flops": 448000000.0
+          }
+        },
+        "converged_field_solves": 273,
+        "field_iterations": 579,
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 40180,
+              "reference_linf": 1.000000000000039,
+              "max_abs": 2.255973186038318e-13,
+              "scaled_linf": 2.25597318603823e-13,
+              "relative_l2": 1.782186199964939e-14,
+              "tolerance": 1.0001000000000393e-05,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 8036,
+              "reference_linf": 390.0,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 0.003900001,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 112509,
+              "reference_linf": 90.71990450363398,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 0.0009072000450363399,
+              "passed": true
+            }
+          }
+        },
+        "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism_tracer.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/ilu1 -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/ilu1/log_view.txt -tracer_ksp_converged_reason -tracer_mg_coarse_pc_type ilu -tracer_mg_coarse_pc_factor_levels 1"
+      },
+      "lu": {
+        "wall_s": 19.58,
+        "peak_rss_kib": 925728,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 1.81423559,
+          "pressure": 1.509426264,
+          "setup": 13.328579024,
+          "transport": 2.763610179
+        },
+        "counters": {
+          "tracer": {
+            "fallbacks": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "recovered_steps": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "shortened_attempts": [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "preconditioner_builds": {
+              "initial": 1,
+              "out_of_range": 0,
+              "repeated_shift": 1,
+              "sink": 0
+            }
+          }
+        },
+        "counters_match_LU": true,
+        "events": {
+          "MatSolve": {
+            "calls": 570,
+            "seconds": 0.89396,
+            "flops": 2010000000.0
+          },
+          "MatLUFactorNum": {
+            "calls": 3,
+            "seconds": 0.42956,
+            "flops": 1190000000.0
+          },
+          "KSPSolve": {
+            "calls": 207,
+            "seconds": 1.0001,
+            "flops": 2010000000.0
+          },
+          "PCSetUp": {
+            "calls": 3,
+            "seconds": 0.48298,
+            "flops": 1190000000.0
+          },
+          "PCApply": {
+            "calls": 570,
+            "seconds": 0.8974,
+            "flops": 2010000000.0
+          },
+          "TSStep": {
+            "calls": 120,
+            "seconds": 2.7071,
+            "flops": 2840000000.0
+          }
+        },
+        "converged_field_solves": 205,
+        "field_iterations": 361,
+        "comparison": null,
+        "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism_tracer.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/lu -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/lu/log_view.txt -tracer_ksp_converged_reason"
+      }
+    },
+    "vessels_10": {
+      "combined": {
+        "wall_s": 438.28,
+        "peak_rss_kib": 29848092,
+        "phases_s": {
+          "cells": 0.0,
+          "exchange": 0.0,
+          "output": 76.744118934,
+          "pressure": 114.956823049,
+          "setup": 189.769105657,
+          "transport": 53.919670156
+        },
+        "counters": {
+          "tracer": {
+            "fallbacks": [
+              0,
+              0,
+              0
+            ],
+            "recovered_steps": [
+              0,
+              0,
+              0
+            ],
+            "shortened_attempts": [
+              0,
+              0,
+              0
+            ],
+            "preconditioner_builds": {
+              "initial": 1,
+              "out_of_range": 0,
+              "repeated_shift": 1,
+              "sink": 0
+            }
+          }
+        },
+        "counters_match_LU": null,
+        "events": {
+          "MatSolve": {
+            "calls": 855,
+            "seconds": 10.065,
+            "flops": 16500000000.0
+          },
+          "MatLUFactorNum": {
+            "calls": 3,
+            "seconds": 1.3853,
+            "flops": 572000000.0
+          },
+          "KSPSolve": {
+            "calls": 149,
+            "seconds": 62.242,
+            "flops": 19100000000.0
+          },
+          "PCSetUp": {
+            "calls": 3,
+            "seconds": 3.9569,
+            "flops": 759000000.0
+          },
+          "PCApply": {
+            "calls": 855,
+            "seconds": 11.796,
+            "flops": 19000000000.0
+          },
+          "TSStep": {
+            "calls": 20,
+            "seconds": 53.466,
+            "flops": 17100000000.0
+          }
+        },
+        "converged_field_solves": 147,
+        "field_iterations": 646,
+        "comparison": null,
+        "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/vessels_10/combined -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/vessels_10/combined/log_view.txt -tracer_ksp_converged_reason -perfusion_mg_coarse_pc_type gamg -tracer_mg_coarse_pc_type ilu -tracer_mg_coarse_pc_factor_levels 1"
+      }
+    }
+  },
+  "coarse_provenance": {
+    "hostname": "gpu1",
+    "platform": "Linux-6.8.0-139-generic-x86_64-with-glibc2.39",
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "cpu_topology": [
+      "44,44,0,0",
+      "132,4,0,0"
+    ],
+    "petsc": "3.26.1",
+    "hypre": "3.2.0",
+    "ranks": 1,
+    "threads": 1,
+    "repetitions": 1,
+    "reference_binary": "/data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim",
+    "sha256": {
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim": "ad6a91565f54603d5ad66ad28070019f576aa62668c0fbd95c962ddea49971a9",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/examples/compare_results": "1b11632e6d03d07266ee15481e68ab271a7188d745eab33323f7c378dca6787c",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json": "cf3dca9ca269647b38f66185d03b95d61c223ddb15f97128cc5019574ed95d67",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10_beads.scene.json": "17ba030551570acfb873fc6acfc3704312e53e92ca9246f7912af823397fc284",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism_tracer.study.json": "7cd69e0159cd8d7f169a3ed9b111ff0100e98af396f3b61f53d7e378e4de44d6",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism.scene.json": "075945ae2e1593cb652f043e1cd5802f659bf7724fdbaee9af3646d792dfd212",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/A.arrow": "ab94b35dd18e3c26205e4ab94f0d524038beb7d2ab863b2332116098b6f61599",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/B.arrow": "070fff2bb14fbe93cd70a10a25d21c4feaf3f054222c57fa46e9c551d0a9f867",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/P.arrow": "65253c3bbd9edac49ad5a915385c1fb69684375e6b7453d542060716a2df425f",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/T.arrow": "577c24d20fa2dedbee8adce78f040bb93615a5ee127e1774145de0fcdd05eea4",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/V.arrow": "6c0a666f2542ffae21501f225f3ba30bfd2fd639d43bc44f68a862c597cff8ff",
+      "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.scene.json": "6e2894bc18de008e6394a921eea6f386ce8c32d957c0cf15624879cac48e36ea",
+      "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json": "3e1f3dd7c3a1ff84a957547ef531162ccbc9c7cbebb7d8a3095119a71c497aea",
+      "/data/slidesim/performance-2026-12-04/coarse-hypre/hypre-v3.2.0.tar.gz": "5273205a310fb6aa3ae506ce216760fb67b30e02024874f3cdb8b811e4801de7",
+      "/data/slidesim/performance-2026-12-04/coarse-hypre/install/lib/libHYPRE.so": "4b16f256e6aed84ab275557e3528b1846c86ba75105be68beedce1bc4dc41685",
+      "/data/slidesim/performance-2026-12-04/coarse-hypre/install/lib/libpetsc.so": "35883812dbd1e6742454bd68a8dc6f768163f734a0ff6f20baa1032604e2dafc",
+      "/data/slidesim/src/slidesim/deps/install/native-opt/lib/libpetsc.so": "903156c44698405314b01a311739a9db44105ef4cafd2390366a9b679d9de36b"
+    },
+    "cases": {
+      "coarse": {
+        "input": "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json",
+        "cpu44": [
+          "lu44",
+          "ilu1",
+          "air"
+        ],
+        "cpu132": [
+          "lu",
+          "pressure_cholesky",
+          "pressure_gamg"
+        ],
+        "mesh": {
+          "vertices": 67048,
+          "tets": 363140,
+          "fixed": {
+            "tracer": 2745,
+            "pressure": 3948
+          },
+          "free": {
+            "tracer": 64303,
+            "pressure": 63100
+          },
+          "fixed_by_tag": {
+            "A_terminal": 1298,
+            "P_terminal": 1447,
+            "V_terminal": 1253
+          }
+        }
+      },
+      "prism_tracer": {
+        "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism_tracer.study.json",
+        "cpu44": [
+          "lu",
+          "ilu1",
+          "air"
+        ]
+      },
+      "vessels_10": {
+        "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json",
+        "cpu44": [
+          "lu",
+          "combined"
+        ],
+        "reference_LU": {
+          "censored": true,
+          "wall_limit_s": 900,
+          "exit_code": 124,
+          "peak_rss_kib_lower_bound": 16901136
+        },
+        "paired_accuracy": null,
+        "mesh": {
+          "vertices": 250353,
+          "tets": 1342162
+        }
+      }
+    },
+    "accuracy": {
+      "rtol": 1e-05,
+      "atol": 1e-09,
+      "criterion": "max absolute error per array <= atol + rtol * reference max abs"
+    },
+    "output_dir": "/data/slidesim/performance-2026-12-04/coarse-hypre",
+    "timing": "External wall clock and peak process RSS from GNU time; phases from simulation summary.json; includes mesh, pressure, transport, full VTU/Zarr output."
+  },
+  "quadrature": {
+    "cases": {
+      "channel": {
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/substrate": {
+              "count": 5427,
+              "reference_linf": 1.0,
+              "max_abs": 3.89223098196112e-11,
+              "scaled_linf": 3.89223098196112e-11,
+              "relative_l2": 3.0510473377409875e-12,
+              "tolerance": 1.0001000000000001e-05,
+              "passed": true
+            },
+            "cells/A": {
+              "count": 600,
+              "reference_linf": 9.536555999449496,
+              "max_abs": 4.228573047271311e-11,
+              "scaled_linf": 4.4340672329878925e-12,
+              "relative_l2": 1.0318525081106714e-12,
+              "tolerance": 9.536655999449497e-05,
+              "passed": true
+            },
+            "cells/A_ext__exchange": {
+              "count": 600,
+              "reference_linf": 1.192052272614621,
+              "max_abs": 2.026878664906917e-11,
+              "scaled_linf": 1.70032700030948e-11,
+              "relative_l2": 2.2636633344930187e-12,
+              "tolerance": 1.1921522726146212e-05,
+              "passed": true
+            },
+            "cells/A_ext": {
+              "count": 600,
+              "reference_linf": 1.0,
+              "max_abs": 2.988875813514369e-11,
+              "scaled_linf": 2.988875813514369e-11,
+              "relative_l2": 2.4881415550229036e-12,
+              "tolerance": 1.0001000000000001e-05,
+              "passed": true
+            },
+            "cells/k": {
+              "count": 600,
+              "reference_linf": 0.02,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 2.01e-07,
+              "passed": true
+            },
+            "cells/Vext": {
+              "count": 600,
+              "reference_linf": 0.5,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 5.001e-06,
+              "passed": true
+            },
+            "cells/Vli": {
+              "count": 600,
+              "reference_linf": 0.5,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 5.001e-06,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 1809,
+              "reference_linf": 10.0,
+              "max_abs": 1.7763568394002505e-15,
+              "scaled_linf": 1.7763568394002506e-16,
+              "relative_l2": 1.3434192053495202e-16,
+              "tolerance": 0.00010000100000000001,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 6400,
+              "reference_linf": 10.000000000000592,
+              "max_abs": 8.899547765395255e-13,
+              "scaled_linf": 8.899547765394729e-14,
+              "relative_l2": 1.5455754279144242e-14,
+              "tolerance": 0.00010000100000000593,
+              "passed": true
+            }
+          }
+        },
+        "matched_binary": true,
+        "runs": {
+          "4": {
+            "wall_s": 1.52,
+            "peak_rss_kib": 85636,
+            "fields": {
+              "substrate": {
+                "times": [
+                  0.0,
+                  240.0,
+                  480.0
+                ],
+                "total_mass": [
+                  20000.000000001164,
+                  12647.745448247511,
+                  12647.74544954595
+                ],
+                "balance": [
+                  {
+                    "time": 240.0,
+                    "residual": -4.8341775027438416e-11,
+                    "scale": 399.9999999999948,
+                    "relative": 1.208544375685976e-13
+                  },
+                  {
+                    "time": 480.0,
+                    "residual": 8.811040045723498e-11,
+                    "scale": 399.9999999999948,
+                    "relative": 2.202760011430903e-13
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "inlet": 399.9999999999949,
+                "outlet": -399.99999999999983
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-10
+            },
+            "phases_s": {
+              "cells": 0.006918047,
+              "exchange": 0.0010742179999999998,
+              "output": 0.1359465,
+              "pressure": 0.0893703,
+              "setup": 0.970532423,
+              "transport": 0.23897327399999999
+            }
+          },
+          "2": {
+            "wall_s": 1.4,
+            "peak_rss_kib": 75776,
+            "fields": {
+              "substrate": {
+                "times": [
+                  0.0,
+                  240.0,
+                  480.0
+                ],
+                "total_mass": [
+                  20000.000000001077,
+                  12647.74544823986,
+                  12647.745449546437
+                ],
+                "balance": [
+                  {
+                    "time": 240.0,
+                    "residual": -4.795452923644916e-11,
+                    "scale": 400.0000000000019,
+                    "relative": 1.1988632309112234e-13
+                  },
+                  {
+                    "time": 480.0,
+                    "residual": 8.606529563100659e-11,
+                    "scale": 400.0000000000019,
+                    "relative": 2.1516323907751546e-13
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "inlet": 400.00000000000193,
+                "outlet": -399.9999999999999
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-10
+            },
+            "phases_s": {
+              "cells": 0.006578951,
+              "exchange": 0.0007919400000000001,
+              "output": 0.155933571,
+              "pressure": 0.078772981,
+              "setup": 0.8454422380000001,
+              "transport": 0.236804019
+            }
+          }
+        },
+        "mesh": {
+          "vertices": 1809,
+          "cells": 3200,
+          "dimension": 2,
+          "total_p1_dofs_per_field": 1809,
+          "essential_dofs": {
+            "substrate": 9,
+            "pressure": 18
+          },
+          "free_p1_dofs": {
+            "substrate": 1800,
+            "pressure": 1791
+          }
+        }
+      },
+      "spt": {
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/S": {
+              "count": 9279,
+              "reference_linf": 5.000003185790878,
+              "max_abs": 9.681144774731365e-14,
+              "scaled_linf": 1.9362277212629505e-14,
+              "relative_l2": 1.6774897316240948e-15,
+              "tolerance": 5.0001031857908785e-05,
+              "passed": true
+            },
+            "fields/P": {
+              "count": 9279,
+              "reference_linf": 0.011954525854472467,
+              "max_abs": 3.8549892444894596e-15,
+              "scaled_linf": 3.2247111189668955e-13,
+              "relative_l2": 5.0603498401408446e-14,
+              "tolerance": 1.2054525854472467e-07,
+              "passed": true
+            },
+            "cells/tsim": {
+              "count": 17706,
+              "reference_linf": 60.000000000000036,
+              "max_abs": 7.815970093361102e-14,
+              "scaled_linf": 1.3026616822268497e-15,
+              "relative_l2": 3.9326667407631215e-16,
+              "tolerance": 0.0006000010000000004,
+              "passed": true
+            },
+            "cells/necrosis": {
+              "count": 17706,
+              "reference_linf": 0.0,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 1e-09,
+              "passed": true
+            },
+            "cells/S": {
+              "count": 17706,
+              "reference_linf": 4.990172709388964,
+              "max_abs": 4.884981308350689e-14,
+              "scaled_linf": 9.789202885021677e-15,
+              "relative_l2": 1.1312334052482459e-15,
+              "tolerance": 4.9902727093889645e-05,
+              "passed": true
+            },
+            "cells/P": {
+              "count": 17706,
+              "reference_linf": 0.016723231965174917,
+              "max_abs": 2.643501736954157e-15,
+              "scaled_linf": 1.5807361534296023e-13,
+              "relative_l2": 1.4803250752732858e-14,
+              "tolerance": 1.6823231965174917e-07,
+              "passed": true
+            },
+            "cells/T": {
+              "count": 17706,
+              "reference_linf": 2.5014283428075412,
+              "max_abs": 3.9968028886505635e-15,
+              "scaled_linf": 1.5978082682810937e-15,
+              "relative_l2": 5.672102883729084e-16,
+              "tolerance": 2.5015283428075413e-05,
+              "passed": true
+            },
+            "cells/S_ext__exchange": {
+              "count": 17706,
+              "reference_linf": 0.07689136909573199,
+              "max_abs": 3.917699498146021e-14,
+              "scaled_linf": 5.095109560695129e-13,
+              "relative_l2": 6.35052799584109e-14,
+              "tolerance": 7.6991369095732e-07,
+              "passed": true
+            },
+            "cells/P_ext__exchange": {
+              "count": 17706,
+              "reference_linf": 0.07686863269074191,
+              "max_abs": 2.267283583101687e-15,
+              "scaled_linf": 2.949556280288513e-14,
+              "relative_l2": 2.8397735397684123e-15,
+              "tolerance": 7.696863269074192e-07,
+              "passed": true
+            },
+            "cells/S_ext": {
+              "count": 17706,
+              "reference_linf": 5.000001061930293,
+              "max_abs": 7.194245199571014e-14,
+              "scaled_linf": 1.4388487343227912e-14,
+              "relative_l2": 1.368712917598152e-15,
+              "tolerance": 5.0001010619302934e-05,
+              "passed": true
+            },
+            "cells/P_ext": {
+              "count": 17706,
+              "reference_linf": 0.011945295002510174,
+              "max_abs": 2.9367648720843298e-15,
+              "scaled_linf": 2.458511800225277e-13,
+              "relative_l2": 3.5636068061679413e-14,
+              "tolerance": 1.2045295002510175e-07,
+              "passed": true
+            },
+            "cells/protein": {
+              "count": 17706,
+              "reference_linf": 0.9967258424581932,
+              "max_abs": 6.661338147750939e-16,
+              "scaled_linf": 6.683220063124172e-16,
+              "relative_l2": 1.6699195922664395e-16,
+              "tolerance": 9.968258424581934e-06,
+              "passed": true
+            },
+            "cells/pattern": {
+              "count": 17706,
+              "reference_linf": 7.0,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 7.000100000000001e-05,
+              "passed": true
+            },
+            "cells/position": {
+              "count": 17706,
+              "reference_linf": 0.9963620471757701,
+              "max_abs": 4.440892098500626e-16,
+              "scaled_linf": 4.457106842927749e-16,
+              "relative_l2": 1.6057885062578003e-16,
+              "tolerance": 9.964620471757703e-06,
+              "passed": true
+            },
+            "cells/protein_ext": {
+              "count": 17706,
+              "reference_linf": 0.9967258424581932,
+              "max_abs": 6.661338147750939e-16,
+              "scaled_linf": 6.683220063124172e-16,
+              "relative_l2": 1.6699195922664395e-16,
+              "tolerance": 9.968258424581934e-06,
+              "passed": true
+            },
+            "cells/Vext": {
+              "count": 17706,
+              "reference_linf": 0.15,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 1.5010000000000001e-06,
+              "passed": true
+            },
+            "cells/Vli": {
+              "count": 17706,
+              "reference_linf": 0.85,
+              "max_abs": 0.0,
+              "scaled_linf": 0.0,
+              "relative_l2": 0.0,
+              "tolerance": 8.501e-06,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 3093,
+              "reference_linf": 390.0,
+              "max_abs": 1.1368683772161603e-13,
+              "scaled_linf": 2.9150471210670777e-16,
+              "relative_l2": 7.265194418576426e-17,
+              "tolerance": 0.003900001,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 11804,
+              "reference_linf": 31.707905551021916,
+              "max_abs": 2.859934511434403e-13,
+              "scaled_linf": 9.019626057711119e-15,
+              "relative_l2": 3.165646133021768e-15,
+              "tolerance": 0.0003170800555102192,
+              "passed": true
+            }
+          }
+        },
+        "matched_binary": true,
+        "runs": {
+          "4": {
+            "wall_s": 7.31,
+            "peak_rss_kib": 162556,
+            "fields": {
+              "P": {
+                "times": [
+                  0.0,
+                  1800.0,
+                  3600.0
+                ],
+                "total_mass": [
+                  0.0,
+                  196.78255003514437,
+                  196.77671922000414
+                ],
+                "balance": [
+                  {
+                    "time": 1800.0,
+                    "residual": 5.1770427431097055e-08,
+                    "scale": 69.45065572180914,
+                    "relative": 7.454274821891987e-10
+                  },
+                  {
+                    "time": 3600.0,
+                    "residual": 1.2941169057817689e-08,
+                    "scale": 71.25069204750753,
+                    "relative": 1.8162867876692285e-10
+                  }
+                ]
+              },
+              "S": {
+                "times": [
+                  0.0,
+                  1800.0,
+                  3600.0
+                ],
+                "total_mass": [
+                  473.7369861786488,
+                  170139.21437744994,
+                  170134.9677311261
+                ],
+                "balance": [
+                  {
+                    "time": 1800.0,
+                    "residual": 1.0095278327071355e-05,
+                    "scale": 29713.38404436487,
+                    "relative": 3.397552534574372e-10
+                  },
+                  {
+                    "time": 3600.0,
+                    "residual": -3.4726096458754727e-07,
+                    "scale": 29713.38404436487,
+                    "relative": 1.1687021716175246e-11
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "central_wall": -5942.6768088729705,
+                "portal_wall": 5942.676808872972
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-06
+            },
+            "phases_s": {
+              "cells": 2.445759874000001,
+              "exchange": 0.063032399,
+              "output": 0.542681467,
+              "pressure": 0.0758704,
+              "setup": 1.901915868,
+              "transport": 2.194115755
+            }
+          },
+          "2": {
+            "wall_s": 6.5,
+            "peak_rss_kib": 131296,
+            "fields": {
+              "P": {
+                "times": [
+                  0.0,
+                  1800.0,
+                  3600.0
+                ],
+                "total_mass": [
+                  0.0,
+                  196.78255003514317,
+                  196.77671922000363
+                ],
+                "balance": [
+                  {
+                    "time": 1800.0,
+                    "residual": 5.177053351290706e-08,
+                    "scale": 69.45065572180911,
+                    "relative": 7.454290096306451e-10
+                  },
+                  {
+                    "time": 3600.0,
+                    "residual": 1.2941210024122338e-08,
+                    "scale": 71.25069204750753,
+                    "relative": 1.8162925372701757e-10
+                  }
+                ]
+              },
+              "S": {
+                "times": [
+                  0.0,
+                  1800.0,
+                  3600.0
+                ],
+                "total_mass": [
+                  473.7369861786485,
+                  170139.21437745076,
+                  170134.96773112565
+                ],
+                "balance": [
+                  {
+                    "time": 1800.0,
+                    "residual": 1.0095272457988358e-05,
+                    "scale": 29713.38404436487,
+                    "relative": 3.397550559342271e-10
+                  },
+                  {
+                    "time": 3600.0,
+                    "residual": -3.472579316343184e-07,
+                    "scale": 29713.38404436487,
+                    "relative": 1.16869196425365e-11
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "central_wall": -5942.6768088729705,
+                "portal_wall": 5942.676808872971
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-06
+            },
+            "phases_s": {
+              "cells": 2.483425523,
+              "exchange": 0.057149027999999984,
+              "output": 0.47084107500000005,
+              "pressure": 0.068057646,
+              "setup": 1.156256514,
+              "transport": 2.177180113
+            }
+          }
+        },
+        "mesh": {
+          "vertices": 3093,
+          "cells": 5902,
+          "dimension": 2,
+          "total_p1_dofs_per_field": 3093,
+          "essential_dofs": {
+            "S": 72,
+            "P": 72,
+            "pressure": 110
+          },
+          "free_p1_dofs": {
+            "S": 3021,
+            "P": 3021,
+            "pressure": 2983
+          }
+        }
+      },
+      "small3d": {
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 12489,
+              "reference_linf": 1.0,
+              "max_abs": 1.5543122344752192e-15,
+              "scaled_linf": 1.5543122344752192e-15,
+              "relative_l2": 4.003033912772363e-16,
+              "tolerance": 1.0001000000000001e-05,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 4163,
+              "reference_linf": 390.0,
+              "max_abs": 1.7053025658242404e-13,
+              "scaled_linf": 4.372570681600617e-16,
+              "relative_l2": 7.566111639071758e-17,
+              "tolerance": 0.003900001,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 55206,
+              "reference_linf": 89.12318625716486,
+              "max_abs": 1.1901590823981678e-12,
+              "scaled_linf": 1.3354090359426391e-14,
+              "relative_l2": 3.4861852233057205e-15,
+              "tolerance": 0.0008912328625716487,
+              "passed": true
+            }
+          }
+        },
+        "matched_binary": true,
+        "runs": {
+          "4": {
+            "wall_s": 9.89,
+            "peak_rss_kib": 498596,
+            "fields": {
+              "tracer": {
+                "times": [
+                  0.0,
+                  0.5,
+                  1.0
+                ],
+                "total_mass": [
+                  769.7611859558727,
+                  62391.569406402516,
+                  72312.61196372846
+                ],
+                "balance": [
+                  {
+                    "time": 0.5,
+                    "residual": -2.342858351767063e-09,
+                    "scale": 151546.4403476133,
+                    "relative": 1.54596726019633e-14
+                  },
+                  {
+                    "time": 1.0,
+                    "residual": 2.408341970294714e-09,
+                    "scale": 151546.4403476133,
+                    "relative": 1.5891775252328736e-14
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "central_wall": -151546.44034761345,
+                "portal_wall": 151546.44034761348
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-10
+            },
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 0.599699013,
+              "pressure": 0.643017442,
+              "setup": 7.872793707,
+              "transport": 0.6714212900000001
+            }
+          },
+          "2": {
+            "wall_s": 9.09,
+            "peak_rss_kib": 415976,
+            "fields": {
+              "tracer": {
+                "times": [
+                  0.0,
+                  0.5,
+                  1.0
+                ],
+                "total_mass": [
+                  769.7611859558629,
+                  62391.569406402865,
+                  72312.61196372689
+                ],
+                "balance": [
+                  {
+                    "time": 0.5,
+                    "residual": -1.673470251262188e-09,
+                    "scale": 151546.44034761333,
+                    "relative": 1.1042623287116641e-14
+                  },
+                  {
+                    "time": 1.0,
+                    "residual": -1.4733814168721437e-09,
+                    "scale": 151546.44034761333,
+                    "relative": 9.722309633222261e-15
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "central_wall": -151546.44034761345,
+                "portal_wall": 151546.44034761342
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-10
+            },
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 0.456577002,
+              "pressure": 0.423951251,
+              "setup": 7.45869255,
+              "transport": 0.6636823190000001
+            }
+          }
+        },
+        "mesh": {
+          "vertices": 4163,
+          "cells": 18402,
+          "dimension": 3,
+          "total_p1_dofs_per_field": 4163,
+          "essential_dofs": {
+            "tracer": 363,
+            "pressure": 505
+          },
+          "free_p1_dofs": {
+            "tracer": 3800,
+            "pressure": 3658
+          }
+        }
+      },
+      "variable3d": {
+        "comparison": {
+          "passed": false,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 12489,
+              "reference_linf": 1.0,
+              "max_abs": 0.00033166958472408137,
+              "scaled_linf": 0.00033166958472408137,
+              "relative_l2": 2.8803767184761735e-05,
+              "tolerance": 1.0001000000000001e-05,
+              "passed": false
+            },
+            "flow/pressure": {
+              "count": 4163,
+              "reference_linf": 390.0,
+              "max_abs": 1.7053025658242404e-13,
+              "scaled_linf": 4.372570681600617e-16,
+              "relative_l2": 7.566111639071758e-17,
+              "tolerance": 0.003900001,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 55206,
+              "reference_linf": 89.12318625716486,
+              "max_abs": 1.1901590823981678e-12,
+              "scaled_linf": 1.3354090359426391e-14,
+              "relative_l2": 3.4861852233057205e-15,
+              "tolerance": 0.0008912328625716487,
+              "passed": true
+            }
+          }
+        },
+        "matched_binary": true,
+        "runs": {
+          "4": {
+            "wall_s": 9.83,
+            "peak_rss_kib": 500824,
+            "fields": {
+              "tracer": {
+                "times": [
+                  0.0,
+                  0.5,
+                  1.0
+                ],
+                "total_mass": [
+                  516.6516037307279,
+                  66465.83532227878,
+                  82289.1690208113
+                ],
+                "balance": [
+                  {
+                    "time": 0.5,
+                    "residual": -2.578599378466606e-08,
+                    "scale": 151546.4403476133,
+                    "relative": 1.7015242143278863e-13
+                  },
+                  {
+                    "time": 1.0,
+                    "residual": -9.49512468650937e-10,
+                    "scale": 151546.4403476133,
+                    "relative": 6.2654884302987916e-15
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "central_wall": -151546.44034761345,
+                "portal_wall": 151546.44034761348
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-10
+            },
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 0.6157045500000001,
+              "pressure": 0.661864047,
+              "setup": 7.832879407,
+              "transport": 0.61934099
+            }
+          },
+          "2": {
+            "wall_s": 9.16,
+            "peak_rss_kib": 415980,
+            "fields": {
+              "tracer": {
+                "times": [
+                  0.0,
+                  0.5,
+                  1.0
+                ],
+                "total_mass": [
+                  516.6516037307277,
+                  66465.73259932159,
+                  82288.86576322887
+                ],
+                "balance": [
+                  {
+                    "time": 0.5,
+                    "residual": -2.4621840566396713e-08,
+                    "scale": 151546.44034761333,
+                    "relative": 1.624705965374031e-13
+                  },
+                  {
+                    "time": 1.0,
+                    "residual": -1.7280399333685637e-09,
+                    "scale": 151546.44034761333,
+                    "relative": 1.1402708829087836e-14
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "central_wall": -151546.44034761345,
+                "portal_wall": 151546.44034761342
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-10
+            },
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 0.46005348500000004,
+              "pressure": 0.424895612,
+              "setup": 7.56446397,
+              "transport": 0.6212909440000001
+            }
+          }
+        },
+        "mesh": {
+          "vertices": 4163,
+          "cells": 18402,
+          "dimension": 3,
+          "total_p1_dofs_per_field": 4163,
+          "essential_dofs": {
+            "tracer": 363,
+            "pressure": 505
+          },
+          "free_p1_dofs": {
+            "tracer": 3800,
+            "pressure": 3658
+          }
+        }
+      },
+      "vessels": {
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 201144,
+              "reference_linf": 1.0,
+              "max_abs": 2.831068712794149e-15,
+              "scaled_linf": 2.831068712794149e-15,
+              "relative_l2": 1.7974775237385892e-16,
+              "tolerance": 1.0001000000000001e-05,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 67048,
+              "reference_linf": 3468.4,
+              "max_abs": 1.3642420526593924e-12,
+              "scaled_linf": 3.9333469399705695e-16,
+              "relative_l2": 5.722262065100602e-17,
+              "tolerance": 0.034684001000000006,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 1089420,
+              "reference_linf": 127.04704974956704,
+              "max_abs": 8.526512829121202e-14,
+              "scaled_linf": 6.711303289551798e-16,
+              "relative_l2": 1.6000372462113586e-15,
+              "tolerance": 0.0012704714974956703,
+              "passed": true
+            }
+          }
+        },
+        "matched_binary": true,
+        "runs": {
+          "4": {
+            "wall_s": 87.13,
+            "peak_rss_kib": 8096384,
+            "fields": {
+              "tracer": {
+                "times": [
+                  0.0,
+                  5.0,
+                  10.0
+                ],
+                "total_mass": [
+                  194952599798.8185,
+                  214969189528.5962,
+                  235779392882.56873
+                ],
+                "balance": [
+                  {
+                    "time": 5.0,
+                    "residual": -0.0011105537414550781,
+                    "scale": 6417595620.0815525,
+                    "relative": 1.7304825782104445e-13
+                  },
+                  {
+                    "time": 10.0,
+                    "residual": 0.001590728759765625,
+                    "scale": 6417595620.0815525,
+                    "relative": 2.478698961318181e-13
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "A_terminal": 6417595620.081547,
+                "P_terminal": -1629445285.8937218,
+                "V_terminal": -4788150334.187826
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-10
+            },
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 16.387710562,
+              "pressure": 21.625077341,
+              "setup": 37.610782272,
+              "transport": 10.902761757
+            }
+          },
+          "2": {
+            "wall_s": 72.51,
+            "peak_rss_kib": 3095784,
+            "fields": {
+              "tracer": {
+                "times": [
+                  0.0,
+                  5.0,
+                  10.0
+                ],
+                "total_mass": [
+                  194952599798.81628,
+                  214969189528.6073,
+                  235779392882.56567
+                ],
+                "balance": [
+                  {
+                    "time": 5.0,
+                    "residual": 0.0015578269958496094,
+                    "scale": 6417595620.081551,
+                    "relative": 2.42743090726214e-13
+                  },
+                  {
+                    "time": 10.0,
+                    "residual": -0.0012412071228027344,
+                    "scale": 6417595620.081551,
+                    "relative": 1.934068763882262e-13
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "A_terminal": 6417595620.081549,
+                "P_terminal": -1629445285.8937218,
+                "V_terminal": -4788150334.187826
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-10
+            },
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 13.082370086,
+              "pressure": 14.105548393,
+              "setup": 34.118200828,
+              "transport": 10.921739813
+            }
+          }
+        },
+        "mesh": {
+          "vertices": 67048,
+          "cells": 363140,
+          "dimension": 3,
+          "total_p1_dofs_per_field": 67048,
+          "essential_dofs": {
+            "tracer": 2745,
+            "pressure": 3948
+          },
+          "free_p1_dofs": {
+            "tracer": 64303,
+            "pressure": 63100
+          }
+        }
+      },
+      "vessels_10": {
+        "comparison": {
+          "passed": true,
+          "rtol": 1e-05,
+          "atol": 1e-09,
+          "arrays": {
+            "fields/tracer": {
+              "count": 751059,
+              "reference_linf": 1.0115992517111703,
+              "max_abs": 2.097367443899674e-13,
+              "scaled_linf": 2.0733185007322545e-13,
+              "relative_l2": 4.2510749713885685e-15,
+              "tolerance": 1.0116992517111705e-05,
+              "passed": true
+            },
+            "flow/pressure": {
+              "count": 250353,
+              "reference_linf": 3468.4,
+              "max_abs": 1.3642420526593924e-12,
+              "scaled_linf": 3.9333469399705695e-16,
+              "relative_l2": 4.1664368906408503e-17,
+              "tolerance": 0.034684001000000006,
+              "passed": true
+            },
+            "flow/velocity": {
+              "count": 4026486,
+              "reference_linf": 248.13223369375703,
+              "max_abs": 8.292886377603281e-10,
+              "scaled_linf": 3.3421237757599444e-12,
+              "relative_l2": 7.694641338712332e-13,
+              "tolerance": 0.0024813233369375704,
+              "passed": true
+            }
+          }
+        },
+        "matched_binary": false,
+        "runs": {
+          "4": {
+            "wall_s": 438.28,
+            "peak_rss_kib": 29848092,
+            "fields": {
+              "tracer": {
+                "times": [
+                  0.0,
+                  5.0,
+                  10.0
+                ],
+                "total_mass": [
+                  23218420874.056522,
+                  31532073646.429695,
+                  40868238708.779724
+                ],
+                "balance": [
+                  {
+                    "time": 5.0,
+                    "residual": -0.0006322860717773438,
+                    "scale": 2482636766.366685,
+                    "relative": 2.546832788199976e-13
+                  },
+                  {
+                    "time": 10.0,
+                    "residual": -0.0002906322479248047,
+                    "scale": 2482636766.366685,
+                    "relative": 1.170659565918466e-13
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "A_terminal": 2482636766.366684,
+                "P_terminal": -755721701.368511,
+                "V_terminal": -1726915064.9981618
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-10
+            },
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 76.744118934,
+              "pressure": 114.956823049,
+              "setup": 189.769105657,
+              "transport": 53.919670156
+            }
+          },
+          "2": {
+            "wall_s": 365.11,
+            "peak_rss_kib": 11272092,
+            "fields": {
+              "tracer": {
+                "times": [
+                  0.0,
+                  5.0,
+                  10.0
+                ],
+                "total_mass": [
+                  23218420874.057426,
+                  31532073646.432137,
+                  40868238708.78434
+                ],
+                "balance": [
+                  {
+                    "time": 5.0,
+                    "residual": -0.000324249267578125,
+                    "scale": 2482636766.366684,
+                    "relative": 1.3060680965128089e-13
+                  },
+                  {
+                    "time": 10.0,
+                    "residual": 0.00014495849609375,
+                    "scale": 2482636766.366684,
+                    "relative": 5.838892666763146e-14
+                  }
+                ]
+              }
+            },
+            "perfusion": {
+              "tag_flows": {
+                "A_terminal": 2482636766.366683,
+                "P_terminal": -755721701.3685108,
+                "V_terminal": -1726915064.998162
+              },
+              "pressure_islands": {
+                "count": 0,
+                "area_um2": 0.0
+              }
+            },
+            "solver": {
+              "linear_rtol": 1e-10
+            },
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 60.442966993999995,
+              "pressure": 71.33100875,
+              "setup": 176.959089953,
+              "transport": 55.534023333
+            }
+          }
+        },
+        "mesh": {
+          "vertices": 250353,
+          "cells": 1342162,
+          "dimension": 3,
+          "total_p1_dofs_per_field": 250353,
+          "essential_dofs": {
+            "tracer": 2022,
+            "pressure": 2636
+          },
+          "free_p1_dofs": {
+            "tracer": 248331,
+            "pressure": 247717
+          }
+        }
+      }
+    },
+    "full_reference_note": "Full shipped vessel degree 4 used a preceding binary. Only the smaller vessel pair isolates the effect of degree 2.",
+    "accuracy": "Each array uses maximum absolute error <= 1e-9 + 1e-5 * reference L-infinity norm."
+  },
+  "quadrature_provenance": {
+    "hostname": "gpu1",
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "timing": "Single run per configuration, GNU time %e seconds, %M maximum RSS in KiB.",
+    "mpi_ranks": 1,
+    "threads": 1,
+    "source_base": "e8f2527 plus opt-in P1 quadrature patch",
+    "binary_sha256": {
+      "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e",
+      "/data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim": "ad6a91565f54603d5ad66ad28070019f576aa62668c0fbd95c962ddea49971a9",
+      "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/examples/compare_results": "4b55de5a59ef34d3fd82bdf468d235d0e4bfc4a26bc2f0a5f4929c8c76b6fb30"
+    },
+    "cases": {
+      "channel": {
+        "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/study.json",
+        "sha256": {
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/study.json": "d458b17b1879b483442990a374763ccdabfa900f52436fc7142a0b9d86c5a3ff",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/scene.json": "705173df4d5d09d4c3c8298466c684dedf0f6064b7b3b2f6390ab8fc28eb19e2",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/models/first_order_uptake.xml": "d23e78868dc24f94c56181411bcdc3bb93e4d0814952784745f1cbcf1e356c9a",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/meshes/channel.msh": "9937d89e33fcb62a835e4196ec5f47e73cc1415b562e23926c8cb3fe949268cf",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/position.zarr/c/0/0": "50777d9785824c8c228c8ef6dd3883d4043befd9364398c3f37a1a1bdb4bb073",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/position.zarr/zarr.json": "bad27699e33205df9983c8e4c18822b579cba182d4787e865c6dd98473f1f3de"
+        },
+        "runs": {
+          "4": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/channel/4",
+            "command": [
+              "taskset",
+              "-c",
+              "46",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/channel/4",
+              "--",
+              "-pde_quadrature_degree",
+              "4"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          },
+          "2": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/channel/2",
+            "command": [
+              "taskset",
+              "-c",
+              "46",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/channel/study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/channel/2",
+              "--",
+              "-pde_quadrature_degree",
+              "2"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          }
+        }
+      },
+      "spt": {
+        "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules/spt_quick.study.json",
+        "sha256": {
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules/spt_quick.study.json": "391575525bcaeaa5564243282371db21c1c2bb8ba2072f2767410d1872fac938",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules/scene.json": "b2ddb782eaaf62abc8a74b5f11c474a5523ac14b6b4c16efa5b8933bc80472a8",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/models/spt_liver_cell.xml": "61ccccce1e5a77dafc04be4b172652ad598207f37779c9de2e73ca24acb2c140"
+        },
+        "runs": {
+          "4": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/spt/4",
+            "command": [
+              "taskset",
+              "-c",
+              "46",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules/spt_quick.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/spt/4",
+              "--",
+              "-pde_quadrature_degree",
+              "4"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          },
+          "2": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/spt/2",
+            "command": [
+              "taskset",
+              "-c",
+              "46",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules/spt_quick.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/spt/2",
+              "--",
+              "-pde_quadrature_degree",
+              "2"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          }
+        }
+      },
+      "small3d": {
+        "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.study.json",
+        "sha256": {
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.study.json": "80384d2885216da6dc8666c69a51764d37fb1bf6c3fd011db706265877df4cff",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.scene.json": "63f4e7c011024724a6fa8a04109295ed6f115ca688d5f87623fc08a97d75af1b"
+        },
+        "runs": {
+          "4": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/small3d/4",
+            "command": [
+              "taskset",
+              "-c",
+              "46",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/small3d/4",
+              "--",
+              "-pde_quadrature_degree",
+              "4"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          },
+          "2": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/small3d/2",
+            "command": [
+              "taskset",
+              "-c",
+              "46",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/small3d/2",
+              "--",
+              "-pde_quadrature_degree",
+              "2"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          }
+        }
+      },
+      "variable3d": {
+        "input": "/data/slidesim/performance-2026-12-04/quadrature-degree/variable3d.study.json",
+        "sha256": {
+          "/data/slidesim/performance-2026-12-04/quadrature-degree/variable3d.study.json": "d68983d5f5dd1a0ea20dc131367eeed42e6c6e6dac4704ed445e09cb5b9e1fed",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/small.scene.json": "63f4e7c011024724a6fa8a04109295ed6f115ca688d5f87623fc08a97d75af1b"
+        },
+        "runs": {
+          "4": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/variable3d/4",
+            "command": [
+              "taskset",
+              "-c",
+              "46",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/variable3d.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/variable3d/4",
+              "--",
+              "-pde_quadrature_degree",
+              "4"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          },
+          "2": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/variable3d/2",
+            "command": [
+              "taskset",
+              "-c",
+              "46",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/variable3d.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/variable3d/2",
+              "--",
+              "-pde_quadrature_degree",
+              "2"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          }
+        }
+      },
+      "vessels": {
+        "input": "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json",
+        "sha256": {
+          "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json": "3e1f3dd7c3a1ff84a957547ef531162ccbc9c7cbebb7d8a3095119a71c497aea",
+          "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.scene.json": "6e2894bc18de008e6394a921eea6f386ce8c32d957c0cf15624879cac48e36ea",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/A.arrow": "ab94b35dd18e3c26205e4ab94f0d524038beb7d2ab863b2332116098b6f61599",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/B.arrow": "070fff2bb14fbe93cd70a10a25d21c4feaf3f054222c57fa46e9c551d0a9f867",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/P.arrow": "65253c3bbd9edac49ad5a915385c1fb69684375e6b7453d542060716a2df425f",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/T.arrow": "577c24d20fa2dedbee8adce78f040bb93615a5ee127e1774145de0fcdd05eea4",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/V.arrow": "6c0a666f2542ffae21501f225f3ba30bfd2fd639d43bc44f68a862c597cff8ff"
+        },
+        "runs": {
+          "4": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels/4",
+            "command": [
+              "taskset",
+              "-c",
+              "46",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels/4",
+              "--",
+              "-pde_quadrature_degree",
+              "4",
+              "-perfusion_mg_coarse_pc_type",
+              "gamg",
+              "-tracer_mg_coarse_pc_type",
+              "ilu",
+              "-tracer_mg_coarse_pc_factor_levels",
+              "1"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          },
+          "2": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels/2",
+            "command": [
+              "taskset",
+              "-c",
+              "46",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels/2",
+              "--",
+              "-pde_quadrature_degree",
+              "2",
+              "-perfusion_mg_coarse_pc_type",
+              "gamg",
+              "-tracer_mg_coarse_pc_type",
+              "ilu",
+              "-tracer_mg_coarse_pc_factor_levels",
+              "1"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          }
+        }
+      },
+      "vessels_10": {
+        "input": "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json",
+        "sha256": {
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json": "cf3dca9ca269647b38f66185d03b95d61c223ddb15f97128cc5019574ed95d67",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10_beads.scene.json": "17ba030551570acfb873fc6acfc3704312e53e92ca9246f7912af823397fc284",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/A.arrow": "ab94b35dd18e3c26205e4ab94f0d524038beb7d2ab863b2332116098b6f61599",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/B.arrow": "070fff2bb14fbe93cd70a10a25d21c4feaf3f054222c57fa46e9c551d0a9f867",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/P.arrow": "65253c3bbd9edac49ad5a915385c1fb69684375e6b7453d542060716a2df425f",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/T.arrow": "577c24d20fa2dedbee8adce78f040bb93615a5ee127e1774145de0fcdd05eea4",
+          "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/Rectangle_quad_10/graphs/V.arrow": "6c0a666f2542ffae21501f225f3ba30bfd2fd639d43bc44f68a862c597cff8ff"
+        },
+        "runs": {
+          "4": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/coarse-hypre/runs/vessels_10/combined",
+            "command": [
+              "taskset",
+              "-c",
+              "44",
+              "/data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/coarse-hypre/runs/vessels_10/combined",
+              "--",
+              "-log_view",
+              ":/data/slidesim/performance-2026-12-04/coarse-hypre/runs/vessels_10/combined/log_view.txt",
+              "-tracer_ksp_converged_reason",
+              "-perfusion_mg_coarse_pc_type",
+              "gamg",
+              "-tracer_mg_coarse_pc_type",
+              "ilu",
+              "-tracer_mg_coarse_pc_factor_levels",
+              "1"
+            ],
+            "binary_sha256": "ad6a91565f54603d5ad66ad28070019f576aa62668c0fbd95c962ddea49971a9"
+          },
+          "2": {
+            "artifact_dir": "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels_10/2",
+            "command": [
+              "taskset",
+              "-c",
+              "44",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/target/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/../stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels_10/2",
+              "--",
+              "-log_view",
+              ":/data/slidesim/performance-2026-12-04/quadrature-degree/runs/vessels_10/2/log_view.txt",
+              "-tracer_ksp_converged_reason",
+              "-perfusion_mg_coarse_pc_type",
+              "gamg",
+              "-tracer_mg_coarse_pc_type",
+              "ilu",
+              "-tracer_mg_coarse_pc_factor_levels",
+              "1",
+              "-pde_quadrature_degree",
+              "2"
+            ],
+            "binary_sha256": "6c75eb1e8b6f0650a8ff98821cd6c0666042cc3e4e8fef17341245f64353b62e"
+          }
+        }
+      }
+    },
+    "initializer": {
+      "cpu": 42,
+      "cells_per_sample": 216000,
+      "samples": [
+        {
+          "source": "/data/slidesim/performance-2026-12-04/initializer-api/logs/run-1.log",
+          "fresh_steppers_s": 1.482,
+          "initializer_s": 0.076
+        },
+        {
+          "source": "/data/slidesim/performance-2026-12-04/initializer-api/logs/run-2.log",
+          "fresh_steppers_s": 1.514,
+          "initializer_s": 0.075
+        },
+        {
+          "source": "/data/slidesim/performance-2026-12-04/initializer-api/logs/run-3.log",
+          "fresh_steppers_s": 1.483,
+          "initializer_s": 0.079
+        }
+      ],
+      "model_sha256": "61ccccce1e5a77dafc04be4b172652ad598207f37779c9de2e73ca24acb2c140",
+      "model": "spt_liver_cell.xml",
+      "upstream_pr": "https://github.com/matthiaskoenig/sbmlsim-core/pull/310"
+    }
+  },
+  "vessel_ged": {
+    "hardware": "hu-gpu, RTX 4090 GPU 1, CPU 48",
+    "engine": {
+      "name": "sbmlsim-engine",
+      "version": "0.67.1",
+      "source": "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.67.1#93613aa431ee1ce75149608ef62671188cd45578"
+    },
+    "source": "e8f2527 plus optional quadrature selector, degree=4",
+    "study": "vessels_10_ged.study.json through first scheduled output at 5s",
+    "runs": {
+      "cpu": {
+        "petsc_wall_s": 236.3,
+        "peak_rss_KiB": 13374348,
+        "phases_s": {
+          "cells": 5.6342071879999995,
+          "exchange": 0.94940465,
+          "output": 9.591049774,
+          "pressure": 41.744831618,
+          "setup": 73.107248124,
+          "transport": 104.924552652
+        },
+        "field": {
+          "times": [
+            0.0,
+            5.0
+          ],
+          "l2_norm": [
+            7059227.06376384,
+            6004561.578053411
+          ],
+          "total_mass": [
+            14949806021330.701,
+            12688207677558.951
+          ],
+          "mass_balance": [
+            null,
+            {
+              "storage_rate": -452319668754.35,
+              "source": 0.0,
+              "advection_defect": -4.8828125e-05,
+              "exchange": -562615711853.3899,
+              "positivity": 0.0,
+              "boundary": {
+                "A_terminal": {
+                  "advective": 432560274829.8148,
+                  "diffusive": -126926939.56185257,
+                  "resupply": 121234615.33083613
+                },
+                "P_terminal": {
+                  "advective": 1234551852880.6426,
+                  "diffusive": -261568413.85821062,
+                  "resupply": 267689511.20302072
+                },
+                "V_terminal": {
+                  "advective": -1556816513384.392,
+                  "diffusive": 0.0,
+                  "resupply": 0.0
+                },
+                "block": {
+                  "advective": -0.0,
+                  "diffusive": 0.0,
+                  "resupply": 0.0
+                }
+              }
+            }
+          ],
+          "fallbacks": [
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            2
+          ],
+          "shortened_attempts": [
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 2,
+            "repeated_shift": 3,
+            "sink": 0
+          }
+        },
+        "model": {
+          "count": 553482,
+          "steps": 9073388,
+          "rejected": 0,
+          "seconds": {
+            "mean": 5.478188212000001,
+            "max": 5.478188212000001
+          },
+          "attempts": {
+            "mean": 9073388.0,
+            "max": 9073388.0
+          },
+          "split_steps": 1,
+          "passes": {
+            "total": 3,
+            "max": 3
+          },
+          "halvings": 0,
+          "unconverged": 0,
+          "guarded": 0,
+          "clamped_drives": 0,
+          "exchanged": {
+            "ged": [
+              0.0,
+              -2813078559266.958
+            ]
+          },
+          "amounts": {
+            "ged": [
+              0.0,
+              2811018284761.3315
+            ]
+          }
+        },
+        "residual": -0.13934326171875,
+        "absolute_flux": 3787321772428.1934,
+        "relative_mass_balance": 3.6792031438462075e-14,
+        "extents": {
+          "cells/SI": [
+            [
+              0.17130598398158203,
+              0.17130598398158203,
+              0.18250465581737854,
+              0.19221761287459327
+            ]
+          ],
+          "cells/Vext": [
+            [
+              0.15,
+              0.15,
+              0.15,
+              0.15
+            ]
+          ],
+          "cells/Vli": [
+            [
+              0.85,
+              0.85,
+              0.85,
+              0.85
+            ]
+          ],
+          "cells/f_metabolism": [
+            [
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "cells/ged": [
+            [
+              0.0,
+              0.0,
+              0.009324306917313984,
+              0.017550948091598295
+            ]
+          ],
+          "cells/ged_bi": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "cells/ged_ext": [
+            [
+              0.5,
+              0.5,
+              0.18562549366058384,
+              0.49999765051476364
+            ]
+          ],
+          "cells/ged_ext__exchange": [
+            [
+              0.0,
+              0.0,
+              -0.01492906067826556,
+              -0.007931561769727955
+            ]
+          ],
+          "cells/ged_lumen": [
+            [
+              0.0,
+              0.0,
+              5.9008900110691557e-05,
+              0.0001075480040701059
+            ]
+          ],
+          "cells/tsim": [
+            [
+              0.0,
+              0.0,
+              0.08333333333333319,
+              0.08333333333333331
+            ]
+          ],
+          "fields/ged": [
+            [
+              0.5,
+              0.5,
+              0.11818118831783027,
+              0.5
+            ]
+          ]
+        },
+        "wall_s": 237.5,
+        "petsc_options": [
+          "-use_gpu_aware_mpi",
+          "0",
+          "-perfusion_mg_coarse_pc_type",
+          "gamg",
+          "-ged_mg_coarse_pc_type",
+          "ilu",
+          "-ged_mg_coarse_pc_factor_levels",
+          "1",
+          "-ged_ksp_rtol",
+          "1e-9",
+          "-pde_quadrature_degree",
+          "4",
+          "-log_view",
+          ":/data/slidesim/performance-2026-12-04/vessel-ged-validation/cpu/petsc.log"
+        ],
+        "petsc_event_counts": {
+          "TSFunctionEval": 460,
+          "TSJacobianEval": 417,
+          "KSPSolve": 419,
+          "PCSetUp": 9,
+          "MatMult": 9496
+        }
+      },
+      "gpu": {
+        "petsc_wall_s": 138.4,
+        "peak_rss_KiB": 14082100,
+        "phases_s": {
+          "cells": 1.090289549,
+          "exchange": 0.740807897,
+          "output": 9.693098414,
+          "pressure": 35.708658982,
+          "setup": 73.228034572,
+          "transport": 17.339436373
+        },
+        "field": {
+          "times": [
+            0.0,
+            5.0
+          ],
+          "l2_norm": [
+            7059227.06376384,
+            6004561.578053415
+          ],
+          "total_mass": [
+            14949806021330.701,
+            12688207677558.951
+          ],
+          "mass_balance": [
+            null,
+            {
+              "storage_rate": -452319668754.35,
+              "source": 0.0,
+              "advection_defect": -0.000341796875,
+              "exchange": -562615711853.3899,
+              "positivity": 0.0,
+              "boundary": {
+                "A_terminal": {
+                  "advective": 432560274829.8148,
+                  "diffusive": -126926939.56178284,
+                  "resupply": 121234615.3308361
+                },
+                "P_terminal": {
+                  "advective": 1234551852880.6423,
+                  "diffusive": -261568413.85818797,
+                  "resupply": 267689511.20302072
+                },
+                "V_terminal": {
+                  "advective": -1556816513384.392,
+                  "diffusive": 0.0,
+                  "resupply": 0.0
+                },
+                "block": {
+                  "advective": -0.0,
+                  "diffusive": 0.0,
+                  "resupply": 0.0
+                }
+              }
+            }
+          ],
+          "fallbacks": [
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            2
+          ],
+          "shortened_attempts": [
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 2,
+            "repeated_shift": 3,
+            "sink": 0
+          }
+        },
+        "model": {
+          "count": 553482,
+          "steps": 9073388,
+          "rejected": 0,
+          "seconds": {
+            "mean": 0.9887311679999999,
+            "max": 0.9887311679999999
+          },
+          "attempts": {
+            "mean": 9073388.0,
+            "max": 9073388.0
+          },
+          "split_steps": 1,
+          "passes": {
+            "total": 3,
+            "max": 3
+          },
+          "halvings": 0,
+          "unconverged": 0,
+          "guarded": 0,
+          "clamped_drives": 0,
+          "exchanged": {
+            "ged": [
+              0.0,
+              -2813078559266.9575
+            ]
+          },
+          "amounts": {
+            "ged": [
+              0.0,
+              2811018284761.332
+            ]
+          }
+        },
+        "residual": -0.1396484375,
+        "absolute_flux": 3787321772428.1934,
+        "relative_mass_balance": 3.6872609693912056e-14,
+        "extents": {
+          "cells/SI": [
+            [
+              0.17130598398158203,
+              0.17130598398158203,
+              0.18250465581737954,
+              0.19221761287459327
+            ]
+          ],
+          "cells/Vext": [
+            [
+              0.15,
+              0.15,
+              0.15,
+              0.15
+            ]
+          ],
+          "cells/Vli": [
+            [
+              0.85,
+              0.85,
+              0.85,
+              0.85
+            ]
+          ],
+          "cells/f_metabolism": [
+            [
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "cells/ged": [
+            [
+              0.0,
+              0.0,
+              0.009324306917314805,
+              0.017550948091598295
+            ]
+          ],
+          "cells/ged_bi": [
+            [
+              0.0,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          "cells/ged_ext": [
+            [
+              0.5,
+              0.5,
+              0.1856254936606068,
+              0.49999765051476364
+            ]
+          ],
+          "cells/ged_ext__exchange": [
+            [
+              0.0,
+              0.0,
+              -0.014929060678265561,
+              -0.007931561769728654
+            ]
+          ],
+          "cells/ged_lumen": [
+            [
+              0.0,
+              0.0,
+              5.9008900110696476e-05,
+              0.0001075480040701059
+            ]
+          ],
+          "cells/tsim": [
+            [
+              0.0,
+              0.0,
+              0.0833333333333332,
+              0.08333333333333331
+            ]
+          ],
+          "fields/ged": [
+            [
+              0.5,
+              0.5,
+              0.11818118831785335,
+              0.5
+            ]
+          ]
+        },
+        "wall_s": 139.63,
+        "petsc_options": [
+          "-use_gpu_aware_mpi",
+          "0",
+          "-perfusion_mg_coarse_pc_type",
+          "gamg",
+          "-ged_mg_coarse_pc_type",
+          "ilu",
+          "-ged_mg_coarse_pc_factor_levels",
+          "1",
+          "-ged_ksp_rtol",
+          "1e-9",
+          "-pde_quadrature_degree",
+          "4",
+          "-log_view",
+          ":/data/slidesim/performance-2026-12-04/vessel-ged-validation/gpu/petsc.log",
+          "-cells_ceed",
+          "/gpu/cuda/gen",
+          "-mat_type",
+          "aijcusparse",
+          "-dm_vec_type",
+          "cuda",
+          "-dm_mat_type",
+          "aijcusparse",
+          "-ged_afc_ceed",
+          "/gpu/cuda/ref"
+        ],
+        "petsc_event_counts": {
+          "TSFunctionEval": 460,
+          "TSJacobianEval": 417,
+          "KSPSolve": 419,
+          "PCSetUp": 9,
+          "MatMult": 9497
+        }
+      }
+    },
+    "primary": {
+      "passed": true,
+      "rtol": 1e-05,
+      "atol": 1e-09,
+      "arrays": {
+        "fields/ged": {
+          "count": 206264,
+          "reference_linf": 0.5,
+          "max_abs": 1.1552425682737066e-12,
+          "scaled_linf": 2.3104851365474133e-12,
+          "relative_l2": 2.4168273923381444e-14,
+          "tolerance": 5.001e-06,
+          "passed": true
+        },
+        "cells/tsim": {
+          "count": 1106964,
+          "reference_linf": 0.08333333333333331,
+          "max_abs": 9.71445146547012e-17,
+          "scaled_linf": 1.1657341758564146e-15,
+          "relative_l2": 2.0537593589547614e-16,
+          "tolerance": 8.343333333333332e-07,
+          "passed": true
+        },
+        "cells/ged": {
+          "count": 1106964,
+          "reference_linf": 0.017550948091598295,
+          "max_abs": 2.8171909249863347e-15,
+          "scaled_linf": 1.6051502803628795e-13,
+          "relative_l2": 4.550089535066869e-15,
+          "tolerance": 1.7650948091598297e-07,
+          "passed": true
+        },
+        "cells/ged_bi": {
+          "count": 1106964,
+          "reference_linf": 0.0,
+          "max_abs": 0.0,
+          "scaled_linf": 0.0,
+          "relative_l2": 0.0,
+          "tolerance": 1e-09,
+          "passed": true
+        },
+        "cells/ged_lumen": {
+          "count": 1106964,
+          "reference_linf": 0.0001075480040701059,
+          "max_abs": 2.747097254535147e-17,
+          "scaled_linf": 2.554298685770526e-13,
+          "relative_l2": 6.09427239924097e-15,
+          "tolerance": 2.0754800407010593e-09,
+          "passed": true
+        },
+        "cells/ged_ext__exchange": {
+          "count": 1106964,
+          "reference_linf": 0.01492906067826556,
+          "max_abs": 2.3956531203239706e-15,
+          "scaled_linf": 1.604691126891645e-13,
+          "relative_l2": 4.5495016618537205e-15,
+          "tolerance": 1.502906067826556e-07,
+          "passed": true
+        },
+        "cells/ged_ext": {
+          "count": 1106964,
+          "reference_linf": 0.5,
+          "max_abs": 4.438671652451376e-13,
+          "scaled_linf": 8.877343304902752e-13,
+          "relative_l2": 9.473965955424942e-15,
+          "tolerance": 5.001e-06,
+          "passed": true
+        },
+        "cells/SI": {
+          "count": 1106964,
+          "reference_linf": 0.19221761287459327,
+          "max_abs": 3.3029134982598407e-15,
+          "scaled_linf": 1.7183199025651877e-14,
+          "relative_l2": 3.757487904753652e-16,
+          "tolerance": 1.923176128745933e-06,
+          "passed": true
+        },
+        "cells/f_metabolism": {
+          "count": 1106964,
+          "reference_linf": 1.0,
+          "max_abs": 0.0,
+          "scaled_linf": 0.0,
+          "relative_l2": 0.0,
+          "tolerance": 1.0001000000000001e-05,
+          "passed": true
+        },
+        "cells/Vext": {
+          "count": 1106964,
+          "reference_linf": 0.15,
+          "max_abs": 0.0,
+          "scaled_linf": 0.0,
+          "relative_l2": 0.0,
+          "tolerance": 1.5010000000000001e-06,
+          "passed": true
+        },
+        "cells/Vli": {
+          "count": 1106964,
+          "reference_linf": 0.85,
+          "max_abs": 0.0,
+          "scaled_linf": 0.0,
+          "relative_l2": 0.0,
+          "tolerance": 8.501e-06,
+          "passed": true
+        },
+        "flow/pressure": {
+          "count": 103132,
+          "reference_linf": 1113.9,
+          "max_abs": 4.547473508864641e-13,
+          "scaled_linf": 4.082479135348452e-16,
+          "relative_l2": 4.422252846786427e-17,
+          "tolerance": 0.011139001,
+          "passed": true
+        },
+        "flow/velocity": {
+          "count": 1660446,
+          "reference_linf": 382112.5924050239,
+          "max_abs": 8.985807653516531e-10,
+          "scaled_linf": 2.351612543559396e-15,
+          "relative_l2": 5.0275421192739325e-15,
+          "tolerance": 3.82112592505024,
+          "passed": true
+        }
+      }
+    }
+  },
+  "vessel_ged_provenance": {
+    "host": "hu-gpu",
+    "remote_directory": "/data/slidesim/performance-2026-12-04/vessel-ged-validation",
+    "hardware": "hu-gpu, RTX 4090 GPU 1, CPU 48",
+    "source": "e8f2527 plus optional quadrature selector, degree=4",
+    "engine": {
+      "name": "sbmlsim-engine",
+      "version": "0.67.1",
+      "source": "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.67.1#93613aa431ee1ce75149608ef62671188cd45578"
+    },
+    "original_study": "testdata/studies/vessels/vessels_10_ged.study.json",
+    "input_placement": "Place vessel-ged-input.json beside the original study to resolve the unchanged relative scene and model paths.",
+    "time_changes": {
+      "end": [
+        300.0,
+        5.0
+      ],
+      "outputs": [
+        [
+          0.0,
+          5.0,
+          15.0,
+          30.0,
+          60.0,
+          120.0,
+          300.0
+        ],
+        [
+          0.0,
+          5.0
+        ]
+      ]
+    },
+    "timeout_s": 900,
+    "threads": 1,
+    "sha256": {
+      "target/release/slidesim": "f26ad511bee752437674f0f3ac06efd9fa0c817baf17f852238b32a386a5d909",
+      "/data/slidesim/performance-2026-12-04/vessel-ged-validation/src/testdata/studies/vessels/ged-first-output.study.json": "ad810cd559fc8cabb29fbe6f2d9ed3e664b4af709871a9247b5cefa695ee0a50",
+      "src/testdata/studies/vessels/vessels_10_ged.scene.json": "b39dbe72add8c52b40f493a0517daa15df31a9d37a04d5102611328db274b248",
+      "src/testdata/models/gdeobdtpa_liver.xml": "86657022867c4a8899bec712cae7cdd6fbb82d000813e39c93d219284dd6c478",
+      "src/testdata/studies/vessels/Rectangle_quad_10/graphs/A.arrow": "ab94b35dd18e3c26205e4ab94f0d524038beb7d2ab863b2332116098b6f61599",
+      "src/testdata/studies/vessels/Rectangle_quad_10/graphs/B.arrow": "070fff2bb14fbe93cd70a10a25d21c4feaf3f054222c57fa46e9c551d0a9f867",
+      "src/testdata/studies/vessels/Rectangle_quad_10/graphs/P.arrow": "65253c3bbd9edac49ad5a915385c1fb69684375e6b7453d542060716a2df425f",
+      "src/testdata/studies/vessels/Rectangle_quad_10/graphs/T.arrow": "577c24d20fa2dedbee8adce78f040bb93615a5ee127e1774145de0fcdd05eea4",
+      "src/testdata/studies/vessels/Rectangle_quad_10/graphs/V.arrow": "6c0a666f2542ffae21501f225f3ba30bfd2fd639d43bc44f68a862c597cff8ff"
+    },
+    "options": {
+      "cpu": [
+        "-use_gpu_aware_mpi",
+        "0",
+        "-perfusion_mg_coarse_pc_type",
+        "gamg",
+        "-ged_mg_coarse_pc_type",
+        "ilu",
+        "-ged_mg_coarse_pc_factor_levels",
+        "1",
+        "-ged_ksp_rtol",
+        "1e-9",
+        "-pde_quadrature_degree",
+        "4",
+        "-log_view",
+        ":/data/slidesim/performance-2026-12-04/vessel-ged-validation/cpu/petsc.log"
+      ],
+      "gpu": [
+        "-use_gpu_aware_mpi",
+        "0",
+        "-perfusion_mg_coarse_pc_type",
+        "gamg",
+        "-ged_mg_coarse_pc_type",
+        "ilu",
+        "-ged_mg_coarse_pc_factor_levels",
+        "1",
+        "-ged_ksp_rtol",
+        "1e-9",
+        "-pde_quadrature_degree",
+        "4",
+        "-log_view",
+        ":/data/slidesim/performance-2026-12-04/vessel-ged-validation/gpu/petsc.log",
+        "-cells_ceed",
+        "/gpu/cuda/gen",
+        "-mat_type",
+        "aijcusparse",
+        "-dm_vec_type",
+        "cuda",
+        "-dm_mat_type",
+        "aijcusparse",
+        "-ged_afc_ceed",
+        "/gpu/cuda/ref"
+      ]
+    }
+  },
+  "initializer": {
+    "cpu": 42,
+    "samples": [
+      {
+        "cells": 216000,
+        "stepper_s": 1.482,
+        "initializer_s": 0.076
+      },
+      {
+        "cells": 216000,
+        "stepper_s": 1.514,
+        "initializer_s": 0.075
+      },
+      {
+        "cells": 216000,
+        "stepper_s": 1.483,
+        "initializer_s": 0.079
+      }
+    ],
+    "stepper_median_s": 1.483,
+    "initializer_median_s": 0.076
+  },
+  "source_sha256": {
+    "coarse-provenance.json": "5357fa1b5f22d388a3ce1c7dc6a8feb90f3d8b2648bc1934f9116fccdb5501e1",
+    "coarse.json": "8d0fd1ccf49f60672aeb492888a1cfae5c7ff9da6dca87d2c8938e51a250f633",
+    "device.json": "4dffd1d99724058b7c3c1b88c09c20d533a048308939bf43a56b77411a38c35d",
+    "quadrature-provenance.json": "dd44854e6f1b7b1852eed8aab93729ca246ed94e3b1992ca70d37ecf8345cfc3",
+    "quadrature.json": "43ed706fa9272d0328667176efc92ae88273b0aa4785eb9ecd0622f97d071e49",
+    "run-1.log": "5920279cccab1f5a2abc161ce183a7f1c6470f96a5fc550d5ab956fa6469e07c",
+    "run-2.log": "a000a76d9027dbbdf8a4162cf2db089cf3c14499e89593096df3876936dc48e4",
+    "run-3.log": "cfee1588f9dcb7278c22854e679e511d5f9b4381a3caf23a0ae3a766d6fba1c4",
+    "vessel-ged-input.json": "ad810cd559fc8cabb29fbe6f2d9ed3e664b4af709871a9247b5cefa695ee0a50",
+    "vessel-ged-metrics.json": "376a42b9575d2a569fedf020d60e3bf7c3e3e9dec44c3ad6130a1f899fa0d3e8",
+    "vessel-ged-primary.json": "a28c12b0d3c07882528b0e03978a3b3470772c73b27bed930d7e5ff6676a1dcf",
+    "vessel-ged-provenance.json": "b954b5f4b3eac493ec465b153eed5295539835865dec8a657854cdf3a2c97209"
+  }
+}

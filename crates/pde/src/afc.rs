@@ -43,6 +43,8 @@
 //! edges is that of the edges, the order in which the loop over the edges added them before the
 //! threads: the sums are those of that loop, bit for bit.
 
+pub(crate) mod device;
+
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 

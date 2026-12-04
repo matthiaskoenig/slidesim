@@ -17,6 +17,14 @@ continuous normal component, so the advective form above equals the conservative
 
 ## Discretization
 
+The default simplex quadrature integrates polynomials through degree 4 with six points per
+triangle or fourteen per tetrahedron. To use degree 2 throughout the PDE solves, pass
+`-- -pde_quadrature_degree 2` to `slidesim run`. The smaller rule uses three points per
+triangle or four per tetrahedron. Both rules exactly integrate constant-coefficient P1 mass
+and diffusion and affine-velocity advection on affine elements. Map-dependent coefficients
+and products of variable coefficients can give different results. Compare the field and flow
+outputs for your study before using the smaller rule in production.
+
 P1 elements on triangles in 2D and on tetrahedra in 3D, by one code path: the dimension selects
 the QFunctions and the size of the data per quadrature point, nothing else. The Galerkin weak
 form is
@@ -345,8 +353,10 @@ dimension).
   iterate first), and so does the integral of the stage which ends the iterations: the limited
   fluxes are computed once per iterate.
 
-The solvers of a field take the PETSc options prefix `<field id>_`, so every choice above can be
-changed per field from the study or the command line ([Running a study](../usage.md#petsc-options)).
+The solvers of a field take the PETSc options prefix `<field id>_`, and accept overrides such as
+`-<field id>_mg_coarse_pc_type`. The global PETSc option `-mat_type` selects the backend for
+COO-assembled matrices. For example, `-mat_type aijcusparse` selects cuSPARSE with a CUDA-enabled
+PETSc build. See [Running a study](../usage.md#petsc-options).
 
 ## Mass balance
 

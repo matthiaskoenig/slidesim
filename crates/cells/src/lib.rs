@@ -300,11 +300,8 @@ pub(crate) fn failed_message(t0: f64, t1: f64, reached: f64) -> String {
 #[derive(Debug, Default)]
 pub(crate) struct Checkpoint {
     pub(crate) states: Vec<f64>,
-    /// Batched and kernel paths: every parameter of every cell (the parameters of the points,
-    /// `n_cells * n_parameters`), among them the paths of the driven species, which a restore
-    /// puts back. Engine path: only the parameters of the paths of the driven species of each
-    /// own stepper (`Drives::indices`, cell by cell in the order of the steppers); its other
-    /// parameters do not change between advances.
+    /// The kernel saves all parameters. The batched and engine paths save each owned cell's
+    /// driven path parameters in the order of `Drives::indices`, as the others are constant.
     pub(crate) parameters: Vec<f64>,
     pub(crate) control: Vec<f64>,
     pub(crate) counts: Vec<f64>,

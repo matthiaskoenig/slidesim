@@ -12,7 +12,8 @@ use rayon::prelude::*;
 use crate::error::callback;
 use crate::error::{check, ensure_alive};
 use crate::{
-    AsVec, AsVecMut, Comm, Error, Result, VecMut, VecRef, alive, chk, string_from, sys, to_int,
+    AsVec, AsVecMut, Comm, Error, MemoryType, Result, VecMut, VecRef, alive, chk, string_from, sys,
+    to_int,
 };
 
 /// The rows of a block of the multiply on threads ([`Matrix::set_mult`]): about 7,000 products
@@ -130,6 +131,7 @@ impl Matrix {
     /// A square AIJ matrix with `local_rows` rows (and columns) on this process, `global_rows`
     /// in all, and nonzeros at the (global) indices `coo_i[k]`, `coo_j[k]`
     /// (`MatSetPreallocationCOO`). Repeated entries are summed; negative indices are ignored.
+    /// PETSc options such as `-mat_type` select the backend before COO preallocation.
     /// The values come from [`Matrix::set_values_coo`].
     pub fn aij_coo(
         comm: &Comm,
@@ -169,6 +171,7 @@ impl Matrix {
         };
         chk!(unsafe { sys::MatSetSizes(raw, m, m, n, n) });
         chk!(unsafe { sys::MatSetType(raw, sys::MATAIJ.as_ptr().cast()) });
+        chk!(unsafe { sys::MatSetFromOptions(raw) });
         // SAFETY: `i` and `j` hold `i.len()` indices each; PETSc copies them.
         chk!(unsafe {
             sys::MatSetPreallocationCOO(
@@ -184,23 +187,67 @@ impl Matrix {
     /// Sets the values of the COO entries of [`Matrix::aij_coo`], in their order, replacing the
     /// previous values, and assembles the matrix.
     pub fn set_values_coo(&mut self, values: &[f64]) -> Result<()> {
-        self.check_coo_values(values, "set_values_coo")?;
+        self.check_coo_values(values.len(), "set_values_coo")?;
         // SAFETY: `values` holds one value per COO entry (checked above).
         chk!(unsafe { sys::MatSetValuesCOO(self.raw, values.as_ptr(), sys::INSERT_VALUES) });
         Ok(())
     }
 
+    /// Whether this matrix can assemble COO values directly from a CUDA device array.
+    pub fn supports_cuda_coo(&self) -> Result<bool> {
+        let mut name = null();
+        chk!(unsafe { sys::MatGetType(self.raw, &mut name) });
+        if name.is_null()
+            || !matches!(
+                unsafe { CStr::from_ptr(name) }.to_bytes(),
+                b"seqaijcusparse" | b"mpiaijcusparse"
+            )
+        {
+            return Ok(false);
+        }
+        let mut bound = false;
+        chk!(unsafe { sys::MatBoundToCPU(self.raw, &mut bound) });
+        Ok(!bound && self.coo_len.is_some())
+    }
+
+    /// Inserts borrowed host or CUDA COO values. CUDA assembly completes before the pointer
+    /// is returned to its owner. Collective, as [`Matrix::set_values_coo`].
+    ///
+    /// # Safety
+    /// `ptr` holds `len` initialized values in `memory` valid until return, on the same
+    /// device as the matrix for CUDA. All ranks must supply valid arrays and compatible matrices.
+    pub unsafe fn set_values_coo_raw(
+        &mut self,
+        ptr: *const f64,
+        len: usize,
+        memory: MemoryType,
+    ) -> Result<()> {
+        ensure_alive("MatSetValuesCOO")?;
+        self.check_coo_values(len, "set_values_coo_raw")?;
+        if memory == MemoryType::Cuda && !self.supports_cuda_coo()? {
+            return Err(Error::new(
+                sys::PETSC_ERR_SUP,
+                "device COO values require a GPU-bound cuSPARSE matrix",
+            ));
+        }
+        memory.fence(ptr, len)?;
+        let assembly = unsafe { sys::MatSetValuesCOO(self.raw, ptr, sys::INSERT_VALUES) };
+        let sync = memory.fence(ptr, len);
+        check(assembly, "MatSetValuesCOO")?;
+        sync
+    }
+
     /// Errors unless the matrix is from [`Matrix::aij_coo`] and `values` holds one value per COO
     /// entry; `caller` names the function in the error.
-    fn check_coo_values(&self, values: &[f64], caller: &str) -> Result<()> {
+    fn check_coo_values(&self, len: usize, caller: &str) -> Result<()> {
         match self.coo_len {
             None => Err(Error::new(
                 sys::PETSC_ERR_ARG_WRONGSTATE,
                 format!("{caller} needs a matrix from Matrix::aij_coo"),
             )),
-            Some(n) if n != values.len() => Err(Error::new(
+            Some(n) if n != len => Err(Error::new(
                 sys::PETSC_ERR_ARG_SIZ,
-                format!("COO values: {} given, {n} expected", values.len()),
+                format!("COO values: {len} given, {n} expected"),
             )),
             Some(_) => Ok(()),
         }
@@ -221,8 +268,12 @@ impl Matrix {
     /// build time and at run time). Collective.
     ///
     /// Errors: as [`Matrix::set_values_coo`]; the matrix is not AIJ (`PETSC_ERR_SUP`).
+    /// Accelerator AIJ implementations retain PETSc's native assembly.
     pub fn set_values_coo_on(&mut self, values: &[f64], parallel: &Parallel) -> Result<()> {
-        self.check_coo_values(values, "set_values_coo_on")?;
+        self.check_coo_values(values.len(), "set_values_coo_on")?;
+        if self.has_device_kernels()? {
+            return self.set_values_coo(values);
+        }
         // SAFETY: all fields of the structure are counts and pointers, for which zero is valid.
         let mut coo: sys::petsc_sys_coo = unsafe { std::mem::zeroed() };
         // SAFETY: a valid matrix; the arrays stay the matrix's.
@@ -336,7 +387,11 @@ impl Matrix {
     /// around them: PETSc is called on its owner only.
     ///
     /// Errors: the matrix is not AIJ (`PETSC_ERR_SUP`).
+    /// Accelerator AIJ implementations retain PETSc's native multiply.
     pub fn set_mult(&mut self, parallel: &Parallel) -> Result<()> {
+        if self.has_device_kernels()? {
+            return Ok(());
+        }
         let mult = threaded_mult as unsafe extern "C" fn(_, _, _) -> _;
         let mult_add = threaded_mult_add as unsafe extern "C" fn(_, _, _, _) -> _;
         for block in self.seq_blocks()? {
@@ -374,7 +429,11 @@ impl Matrix {
     /// solved (the residual of the finest level of `PCMG`, the work vectors of its smoother), and
     /// all vectors duplicated from them. The kernels are shared by every vector made, and freed
     /// with the last object which has them. A [`Matrix::duplicate`] creates PETSc's vectors again.
+    /// Accelerator AIJ implementations retain PETSc's native vector creation.
     pub fn set_vector_operations(&mut self, kernels: impl crate::VecKernels) -> Result<()> {
+        if self.has_device_kernels()? {
+            return Ok(());
+        }
         // SAFETY: a valid matrix.
         unsafe { crate::vector::compose_kernels(self.raw.cast(), kernels) }?;
         let create = create_vecs as unsafe extern "C" fn(_, _, _) -> _;
@@ -383,6 +442,24 @@ impl Matrix {
             sys::MatSetOperation(self.raw, sys::MATOP_CREATE_VECS, erase(create as *const ()))
         });
         Ok(())
+    }
+
+    /// Whether PETSc provides accelerator-aware assembly, multiply and vector creation.
+    /// Preserve these operations even when the matrix is temporarily bound to the CPU.
+    fn has_device_kernels(&self) -> Result<bool> {
+        let mut name = null();
+        chk!(unsafe { sys::MatGetType(self.raw, &mut name) });
+        // SAFETY: PETSc's type name stays valid while the matrix lives.
+        let name = unsafe { string_from(name) }.unwrap_or_default();
+        Ok(matches!(
+            name.as_str(),
+            "seqaijcusparse"
+                | "mpiaijcusparse"
+                | "seqaijhipsparse"
+                | "mpiaijhipsparse"
+                | "seqaijkokkos"
+                | "mpiaijkokkos"
+        ))
     }
 
     /// The `MATSEQAIJ` matrices of this AIJ matrix: itself, or the diagonal and the off-diagonal

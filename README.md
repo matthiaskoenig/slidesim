@@ -122,6 +122,23 @@ residuals of its linear solves) or `-oxygen_ksp_rtol 1e-8`:
 target/debug/slidesim run testdata/studies/tissue_oxygen/study.json --out out -- -oxygen_ts_monitor
 ```
 
+Use `--no-vtu` or `--no-zarr` before `--` to disable a result format. Both flags together
+write only `summary.json`, including the mass balances and solver statistics. Files belonging
+to a disabled format are preserved.
+
+Optional CUDA builds are described in [Development](docs/development.md#native-cuda-build).
+For batched cells, `-- -cells_ceed /gpu/cuda/gen` selects GPU integration while transport
+continues on the CPU. `-ceed` selects the libCEED backend for the PDE operators. CUDA PETSc
+algebra is selected separately with `-mat_type aijcusparse -dm_vec_type cuda
+-dm_mat_type aijcusparse`. These are explicit choices: the default remains CPU execution.
+Pass `-use_gpu_aware_mpi 0` with an MPI installation that lacks CUDA support.
+Benchmark the complete run, because limiter and coupling calculations still use host memory.
+
+Experimental device AFC is selected per field, for example `-S_afc_ceed /gpu/cuda/ref`, with
+CUDA PETSc vectors and matrices and one visible GPU per MPI rank. It accelerates the convex
+limiter and Newton matrix assembly; short runs can be slower because of kernel compilation.
+See [Development](docs/development.md#native-cuda-build) for setup and restrictions.
+
 Precedence of the options, lowest first: slidesim's defaults (`-ksp_rtol` of
 `solver.linear_rtol`, 1e-10 unless the study sets it, and solvers which do not converge are
 errors), `solver.petsc_options` of the study, the options after `--`.

@@ -197,6 +197,19 @@ impl Dm {
         Ok(())
     }
 
+    /// Selects the implementations of vectors and matrices created by this DM.
+    pub fn set_linear_algebra_from_options(&mut self) -> Result<()> {
+        if let Some(kind) = crate::options::get("-dm_vec_type")? {
+            let kind = c_string(&kind, "DM vector type")?;
+            chk!(unsafe { sys::DMSetVecType(self.raw, kind.as_ptr()) });
+        }
+        if let Some(kind) = crate::options::get("-dm_mat_type")? {
+            let kind = c_string(&kind, "DM matrix type")?;
+            chk!(unsafe { sys::DMSetMatType(self.raw, kind.as_ptr()) });
+        }
+        Ok(())
+    }
+
     /// `DMSetFromOptions`.
     pub fn set_from_options(&mut self) -> Result<()> {
         chk!(unsafe { sys::DMSetFromOptions(self.raw) });

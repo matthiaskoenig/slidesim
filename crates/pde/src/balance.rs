@@ -261,7 +261,7 @@ impl BoundaryEntries {
             .collect::<Result<Vec<_>>>()?;
         let mut marks = vec![0; num_others + 1];
         let mut facets = Vec::new();
-        for facet in disc.boundary_facets()? {
+        for facet in disc.boundary_facets() {
             let entry = match conditions
                 .iter()
                 .zip(&condition_points)

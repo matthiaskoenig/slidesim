@@ -300,7 +300,9 @@ impl<'p> Simulation<'p> {
         if let Some((_, quality)) = mesh.generated() {
             log(&quality_line(quality));
         }
-        let ceed = Ceed::new(ceed::DEFAULT_RESOURCE).context("cannot initialize libCEED")?;
+        let resource = petsc.option("-ceed")?;
+        let ceed = Ceed::new(resource.as_deref().unwrap_or(ceed::DEFAULT_RESOURCE))
+            .context("cannot initialize libCEED")?;
         let mut phases = Phases::new(comm, started);
         let started_at = SystemTime::now()
             .checked_sub(started.elapsed())
@@ -337,16 +339,24 @@ impl<'p> Simulation<'p> {
             })
             .collect::<Result<Vec<_>>>()?;
         let coupled = match (&study.cells, &model) {
-            (Some(spec), Some(model)) => Some(Coupled::new(
-                &study,
-                spec,
-                model,
-                &mesh,
-                &maps,
-                &problems,
-                &ceed,
-                &threads.parallel,
-            )?),
+            (Some(spec), Some(model)) => {
+                let cells_ceed = match petsc.option("-cells_ceed")? {
+                    Some(resource) => {
+                        Ceed::new(&resource).context("cannot initialize libCEED for the cells")?
+                    }
+                    None => ceed.clone(),
+                };
+                Some(Coupled::new(
+                    &study,
+                    spec,
+                    model,
+                    &mesh,
+                    &maps,
+                    &problems,
+                    &cells_ceed,
+                    &threads.parallel,
+                )?)
+            }
             _ => None,
         };
         let properties = gather_errors(

@@ -76,7 +76,8 @@ pub const CELL_BLOCK: usize = 256;
 /// blood, parameters and controls), whose states, controls and counts go back after the
 /// application.
 ///
-/// The points are advanced in blocks of [`CELL_BLOCK`] on the threads of the process
+/// A GPU backend advances the rank in one operator on the calling thread. CPU backends
+/// advance points in blocks of [`CELL_BLOCK`] on the threads of the process
 /// ([`Parallel`]), a thread taking the next block when it is done with one. Each thread has an
 /// operator of its own (its `Batch`, on a `Ceed` of its own, of the resource of the `Ceed` of
 /// the cells): made at its first block and kept for the run, and made again with room for an
@@ -101,10 +102,6 @@ pub struct BatchedCells {
     control: Vec<f64>,
     /// The accepted and rejected steps of every cell in the last advance.
     counts: Vec<f64>,
-    /// The points of the operator in an advance: the cells this process keeps, then those of
-    /// other processes it advances ([`Balance`]); their states, parameters and controls, then
-    /// their states, controls and counts after it.
-    points: Points,
     /// The drives of the linked species.
     drives: Drives,
     outputs: Outputs,
@@ -118,8 +115,7 @@ pub struct BatchedCells {
     comm: OwnedComm,
     /// The error of a failed advance, after which the cells are not advanced again.
     poison: Poison,
-    /// The operator of each thread of `parallel`, by its index: none before its first block.
-    batches: Vec<Mutex<Option<Batch>>>,
+    batches: Batches,
     /// The threads of the process.
     parallel: Parallel,
     /// The points of a block ([`CELL_BLOCK`]).
@@ -150,14 +146,23 @@ impl std::fmt::Debug for BatchedCells {
     }
 }
 
-/// The points of an advance on a process ([`BatchedCells::points`]).
-#[derive(Default)]
-struct Points {
-    states: Vec<f64>,
-    parameters: Vec<f64>,
-    control: Vec<f64>,
-    next: Vec<f64>,
-    counts: Vec<f64>,
+/// The owned cells kept on this rank and the interleaved records exchanged with other ranks.
+struct BatchCells<'a> {
+    kept: usize,
+    states: &'a [f64],
+    next: &'a mut [f64],
+    drives: &'a Drives,
+    parameters: &'a [f64],
+    control: &'a mut [f64],
+    counts: &'a mut [f64],
+    guests: &'a [f64],
+    results: &'a mut [f64],
+}
+
+/// CPU workers own independent operators. A device uses a single operator on the calling thread.
+enum Batches {
+    Cpu(Vec<Mutex<Option<Batch>>>),
+    Device(Box<Option<Batch>>),
 }
 
 /// The operator of a thread and its vectors, on a `Ceed` of its own, of room for `capacity`
@@ -273,86 +278,127 @@ impl Batch {
         })
     }
 
-    /// Applies the operator once, with `context` (whose attempts are [`MAX_ATTEMPTS`]), to the
-    /// points of `block` (at most `capacity`): every point steps until it is done or failed, or
-    /// has made `MAX_ATTEMPTS` step attempts, from its state, parameters and control. Afterwards
-    /// `block.control` holds the controls, `block.counts` the steps of this run and `block.next`
-    /// the states.
-    fn run(&mut self, context: &RosenbrockContext, block: &mut Block<'_>) -> Result<()> {
-        let n = block.control.len() / CONTROL;
+    /// Transfers each field directly between its operator vector and the owned or exchanged cells.
+    fn run(
+        &mut self,
+        context: &RosenbrockContext,
+        cells: &mut BatchCells<'_>,
+        ns: usize,
+        np: usize,
+    ) -> Result<(u64, u64)> {
+        let sent = ns + np + CONTROL;
+        let back = ns + CONTROL + COUNTS;
+        let n = cells.kept + cells.guests.len() / sent;
         debug_assert!(n <= self.capacity);
-        // The points beyond `n`: done at the end of the advance (no step to try, not failed),
-        // copied.
         let mut unused = [0.0; CONTROL];
         unused[CONTROL_T] = context.t1;
         unused[CONTROL_DONE] = 1.0;
-        /// Writes `values`, then `rest` over and over.
-        fn fill<'a>(values: &'a [f64], rest: &'a [f64]) -> impl FnOnce(&mut [f64]) + 'a {
-            move |a: &mut [f64]| {
-                a[..values.len()].copy_from_slice(values);
-                for (k, v) in a[values.len()..].iter_mut().enumerate() {
-                    *v = rest[k % rest.len()];
+        let fill =
+            |v: &mut CVector, owned: &[f64], width: usize, offset: usize, padding: &[f64]| {
+                let kept = cells.kept * width;
+                if cells.guests.is_empty() {
+                    return v.set_from_slice_padded(&owned[..kept], padding);
                 }
-            }
+                v.with_array_mut(|a| {
+                    a[..kept].copy_from_slice(&owned[..kept]);
+                    if width > 0 {
+                        for (dst, record) in a[kept..n * width]
+                            .chunks_exact_mut(width)
+                            .zip(cells.guests.chunks_exact(sent))
+                        {
+                            dst.copy_from_slice(&record[offset..offset + width]);
+                        }
+                    }
+                    for dst in a[n * width..].chunks_exact_mut(padding.len()) {
+                        dst.copy_from_slice(padding);
+                    }
+                })
+            };
+        fill(&mut self.state[0], cells.states, ns, 0, &[0.0])?;
+        if !cells.drives.species.is_empty() {
+            self.state[0].with_array_mut(|a| {
+                for y in a[..n * ns].chunks_exact_mut(ns) {
+                    cells.drives.reset(y);
+                }
+            })?;
         }
-        self.state[0].with_array_mut(fill(block.states, &[0.0]))?;
-        self.parameters
-            .with_array_mut(fill(block.parameters, &[0.0]))?;
-        self.control[0].with_array_mut(fill(block.control, &unused))?;
+        fill(&mut self.parameters, cells.parameters, np, ns, &[0.0])?;
+        fill(
+            &mut self.control[0],
+            cells.control,
+            CONTROL,
+            ns + np,
+            &unused,
+        )?;
         self.counts[0].set_value(0.0)?;
         self.qfunction.set_context(&words(context))?;
         self.operator.apply_passive()?;
-        /// Takes the first values of the vector into `out`, as many as it has.
-        fn take(out: &mut [f64]) -> impl FnOnce(&[f64]) + '_ {
-            move |a: &[f64]| out.copy_from_slice(&a[..out.len()])
-        }
-        self.control[1].with_array(take(block.control))?;
-        self.counts[1].with_array(take(block.counts))?;
-        self.state[1].with_array(take(block.next))?;
-        Ok(())
+        let mut store = |a: &[f64], owned: &mut [f64], width: usize, offset: usize| {
+            let kept = cells.kept * width;
+            owned[..kept].copy_from_slice(&a[..kept]);
+            if width > 0 {
+                for (src, record) in a[kept..n * width]
+                    .chunks_exact(width)
+                    .zip(cells.results.chunks_exact_mut(back))
+                {
+                    record[offset..offset + width].copy_from_slice(src);
+                }
+            }
+        };
+        self.state[1].with_array(|a| store(a, cells.next, ns, 0))?;
+        self.control[1].with_array(|a| store(a, cells.control, CONTROL, ns))?;
+        let steps = self.counts[1].with_array(|a| {
+            store(a, cells.counts, COUNTS, ns + CONTROL);
+            a[..n * COUNTS]
+                .as_chunks::<COUNTS>()
+                .0
+                .iter()
+                .fold((0, 0), |(steps, rejected), c| {
+                    (steps + c[0] as u64, rejected + c[1] as u64)
+                })
+        })?;
+        Ok(steps)
     }
 }
 
-/// The points of a block, of the points of an advance ([`Points`]): their states, parameters
-/// and controls, and where their controls, steps and states go.
-struct Block<'a> {
-    states: &'a [f64],
-    parameters: &'a [f64],
-    control: &'a mut [f64],
-    next: &'a mut [f64],
-    counts: &'a mut [f64],
-}
-
-/// The `m` points of `points` in blocks of `block` points (the last one the rest).
-fn blocks(points: &mut Points, m: usize, block: usize) -> Vec<Block<'_>> {
-    let ns = points.states.len() / m.max(1);
-    let np = points.parameters.len() / m.max(1);
-    let (mut states, mut parameters) = (&points.states[..], &points.parameters[..]);
-    let mut control = &mut points.control[..];
-    let mut next = &mut points.next[..];
-    let mut counts = &mut points.counts[..];
-    let mut blocks = Vec::with_capacity(m.div_ceil(block));
-    let mut start = 0;
-    while start < m {
-        let n = block.min(m - start);
-        let (s, rest) = states.split_at(n * ns);
-        states = rest;
-        let (p, rest) = parameters.split_at(n * np);
-        parameters = rest;
-        let (c, rest) = std::mem::take(&mut control).split_at_mut(n * CONTROL);
-        control = rest;
-        let (y, rest) = std::mem::take(&mut next).split_at_mut(n * ns);
-        next = rest;
-        let (k, rest) = std::mem::take(&mut counts).split_at_mut(n * COUNTS);
-        counts = rest;
-        blocks.push(Block {
-            states: s,
-            parameters: p,
-            control: c,
-            next: y,
-            counts: k,
+/// Splits owned field slices and interleaved MPI records at the same cell boundaries.
+fn blocks(mut cells: BatchCells<'_>, ns: usize, np: usize, block: usize) -> Vec<BatchCells<'_>> {
+    let sent = ns + np + CONTROL;
+    let back = ns + CONTROL + COUNTS;
+    let mut remaining = cells.kept + cells.guests.len() / sent;
+    let mut blocks = Vec::with_capacity(remaining.div_ceil(block));
+    while remaining > 0 {
+        let n = remaining.min(block);
+        let kept = cells.kept.min(n);
+        let guests = n - kept;
+        // A block crossing the ownership boundary contains both local and incoming cells.
+        let (states, rest) = cells.states.split_at(kept * ns);
+        cells.states = rest;
+        let (parameters, rest) = cells.parameters.split_at(kept * np);
+        cells.parameters = rest;
+        let (next, rest) = std::mem::take(&mut cells.next).split_at_mut(kept * ns);
+        cells.next = rest;
+        let (control, rest) = std::mem::take(&mut cells.control).split_at_mut(kept * CONTROL);
+        cells.control = rest;
+        let (counts, rest) = std::mem::take(&mut cells.counts).split_at_mut(kept * COUNTS);
+        cells.counts = rest;
+        let (input, rest) = cells.guests.split_at(guests * sent);
+        cells.guests = rest;
+        let (results, rest) = std::mem::take(&mut cells.results).split_at_mut(guests * back);
+        cells.results = rest;
+        blocks.push(BatchCells {
+            kept,
+            states,
+            parameters,
+            next,
+            control,
+            counts,
+            drives: cells.drives,
+            guests: input,
+            results,
         });
-        start += n;
+        remaining -= n;
+        cells.kept -= kept;
     }
     blocks
 }
@@ -424,11 +470,14 @@ impl BatchedCells {
             absolute_tolerance: Tolerance::Scalar(spec.atol),
             ..IntegratorSettings::default()
         };
+        let n = setup.parameters.len();
+        let mut states = Vec::with_capacity(n * qmodel.q.state_ids.len());
+        let mut parameters = Vec::with_capacity(n * qmodel.q.parameter_ids.len());
         let initialized = setup
             .parameters
             .iter()
             .enumerate()
-            .map(|(i, changes)| {
+            .try_for_each(|(i, changes)| {
                 let stepper = Stepper::new(
                     Box::new(model.model.clone()),
                     Arc::clone(description),
@@ -441,13 +490,11 @@ impl BatchedCells {
                     dim: setup.dim,
                     message: format!("the cell model does not initialize: {e}"),
                 })?;
-                Ok((stepper.state().to_vec(), stepper.parameters().to_vec()))
-            })
-            .collect::<Result<Vec<_>>>();
-        let initialized = agree(&comm.comm(), initialized)?;
-        let n = initialized.len();
-        let states: Vec<f64> = initialized.iter().flat_map(|c| c.0.clone()).collect();
-        let parameters: Vec<f64> = initialized.iter().flat_map(|c| c.1.clone()).collect();
+                states.extend_from_slice(stepper.state());
+                parameters.extend_from_slice(stepper.parameters());
+                Ok(())
+            });
+        agree(&comm.comm(), initialized)?;
         let context = RosenbrockContext {
             t1: 0.0,
             rtol: spec.rtol,
@@ -455,32 +502,42 @@ impl BatchedCells {
             h_min: H_MIN,
             attempts: f64::from(MAX_ATTEMPTS),
         };
-        let resource = ceed.resource();
-        let batches: Vec<Mutex<Option<Batch>>> =
-            (0..parallel.threads()).map(|_| Mutex::new(None)).collect();
-        // The operator of this thread, for the points of this process.
-        let made = resource.map_err(CellsError::from).and_then(|resource| {
-            if n > 0 {
-                let capacity = capacity(n, CELL_BLOCK);
-                parallel.run(|| {
-                    catch_panic(|| {
-                        let batch = Batch::new(&resource, qmodel, capacity, &context)?;
-                        *lock(&batches[thread_index()?]) = Some(batch);
-                        Ok::<_, CellsError>(())
-                    })?
-                })?;
-            }
-            Ok(resource)
-        });
-        let resource = agree(&comm.comm(), made)?;
+        let made = ceed
+            .resource()
+            .map_err(CellsError::from)
+            .and_then(|resource| {
+                let device = resource.starts_with("/gpu/");
+                let block = if device { usize::MAX } else { CELL_BLOCK };
+                let make = || {
+                    if n == 0 {
+                        Ok(None)
+                    } else {
+                        Batch::new(&resource, qmodel, n.min(block), &context).map(Some)
+                    }
+                };
+                let batches = if device {
+                    Batches::Device(Box::new(catch_panic(make)??))
+                } else {
+                    let workers: Vec<_> =
+                        (0..parallel.threads()).map(|_| Mutex::new(None)).collect();
+                    parallel.run(|| {
+                        catch_panic(|| {
+                            *lock(&workers[thread_index()?]) = make()?;
+                            Ok::<_, CellsError>(())
+                        })?
+                    })?;
+                    Batches::Cpu(workers)
+                };
+                Ok((resource, batches, block))
+            });
+        let (resource, batches, block) = agree(&comm.comm(), made)?;
         Ok(BatchedCells {
-            points: Points::default(),
             balance: Balance::new(comm.clone(), n, spec.balance),
             qmodel: Arc::clone(qmodel),
             resource,
             batches,
             parallel: parallel.clone(),
-            block: CELL_BLOCK,
+            block,
             panics: Vec::new(),
             n_parameters: qmodel.q.parameter_ids.len(),
             species: spec.species.iter().map(|l| l.species.clone()).collect(),
@@ -522,30 +579,37 @@ impl BatchedCells {
         self.panics = blocks.to_vec();
     }
 
-    /// An estimate of the memory of the cells of this process in bytes: the vectors of the
-    /// operators of its threads (two sets of the states, controls and counts, and the
-    /// parameters) and their copies on the host. The QFunction and its library, which the cells
-    /// share, are not counted.
+    /// Bytes reserved for rank-local cell data, balance records, and any checkpoint, plus
+    /// the logical size of operator vectors. Backend workspaces, transient MPI messages,
+    /// and model metadata are excluded.
     pub fn memory_bytes(&self) -> usize {
         let (ns, np) = (self.state_ids.len(), self.n_parameters);
-        let points = &self.points;
         let host = self.states.capacity()
             + self.next.capacity()
             + self.parameters.capacity()
             + self.control.capacity()
-            + self.counts.capacity()
-            + points.states.capacity()
-            + points.parameters.capacity()
-            + points.control.capacity()
-            + points.next.capacity()
-            + points.counts.capacity();
-        let capacity: usize = self
-            .batches
-            .iter()
-            .map(|b| lock(b).as_ref().map_or(0, |b| b.capacity))
-            .sum();
+            + self.counts.capacity();
+        let checkpoint = self.checkpoint.as_ref().map_or(0, |c| {
+            (c.states.capacity()
+                + c.parameters.capacity()
+                + c.control.capacity()
+                + c.counts.capacity())
+                * size_of::<f64>()
+                + c.weights.capacity() * size_of::<u64>()
+        });
+        let capacity: usize = match &self.batches {
+            Batches::Cpu(workers) => workers
+                .iter()
+                .map(|b| lock(b).as_ref().map_or(0, |b| b.capacity))
+                .sum(),
+            Batches::Device(batch) => batch.as_ref().as_ref().map_or(0, |b| b.capacity),
+        };
         let operators = capacity * (2 * (ns + CONTROL + COUNTS) + np);
         (host + operators) * size_of::<f64>()
+            + checkpoint
+            + self.balance.memory_bytes()
+            + self.elements.capacity() * size_of::<u64>()
+            + self.centroids.capacity() * size_of::<[f64; 3]>()
     }
 
     /// The advance of every cell of this process; a failure an error of the first element
@@ -580,41 +644,22 @@ impl BatchedCells {
                 control[CONTROL_DONE] = 0.0;
             }
         }
-        // The state of each cell into `next`, the accumulators set to 0, and the paths into the
-        // parameters.
-        self.next.copy_from_slice(&self.states);
         let mut values = Vec::new();
         for i in 0..n {
-            let y = &mut self.next[i * ns..(i + 1) * ns];
             let p = &mut self.parameters[i * np..(i + 1) * np];
             let cell = &path[i * nb..(i + 1) * nb];
             self.drives
                 .write(p, cell, m0, self.time_unit_s, &mut values);
-            self.drives.reset(y);
         }
         // The points: the cells kept, then those of other processes.
-        let (next, parameters, control) = (&self.next, &self.parameters, &self.control);
+        let (states, parameters, control) = (&self.states, &self.parameters, &self.control);
         let sent = ns + np + CONTROL;
         let guests = self.balance.scatter(sent, |i, out| {
-            out.extend_from_slice(&next[i * ns..(i + 1) * ns]);
+            out.extend_from_slice(&states[i * ns..(i + 1) * ns]);
             out.extend_from_slice(&parameters[i * np..(i + 1) * np]);
             out.extend_from_slice(&control[i * CONTROL..(i + 1) * CONTROL]);
         })?;
         let kept = self.balance.kept();
-        let points = &mut self.points;
-        points.states.clear();
-        points.states.extend_from_slice(&next[..kept * ns]);
-        points.parameters.clear();
-        points
-            .parameters
-            .extend_from_slice(&parameters[..kept * np]);
-        points.control.clear();
-        points.control.extend_from_slice(&control[..kept * CONTROL]);
-        for record in guests.chunks_exact(sent) {
-            points.states.extend_from_slice(&record[..ns]);
-            points.parameters.extend_from_slice(&record[ns..ns + np]);
-            points.control.extend_from_slice(&record[ns + np..]);
-        }
         let m = kept + self.balance.guests();
         let context = RosenbrockContext {
             t1: m1,
@@ -624,34 +669,63 @@ impl BatchedCells {
             attempts: f64::from(MAX_ATTEMPTS),
         };
         let start = Instant::now();
-        // The results of this advance only: those of a block which fails are not finite.
-        let points = &mut self.points;
-        points.next.clear();
-        points.next.resize(m * ns, f64::NAN);
-        points.counts.clear();
-        points.counts.resize(m * COUNTS, 0.0);
         // An error here is reported after the results went back, so that no process waits.
-        let ran = self.run_points(&context, m);
-        stats.seconds = start.elapsed().as_secs_f64();
-        let points = &mut self.points;
-        for c in points.counts.chunks(COUNTS) {
-            stats.steps += c[0] as u64;
-            stats.rejected += c[1] as u64;
-        }
-        // The results: of the cells kept, and of those of other processes, sent back.
-        self.next[..kept * ns].copy_from_slice(&points.next[..kept * ns]);
-        self.control[..kept * CONTROL].copy_from_slice(&points.control[..kept * CONTROL]);
-        self.counts[..kept * COUNTS].copy_from_slice(&points.counts[..kept * COUNTS]);
         let back = ns + CONTROL + COUNTS;
-        let results: Vec<f64> = (kept..m)
-            .flat_map(|j| {
-                points.next[j * ns..(j + 1) * ns]
-                    .iter()
-                    .chain(&points.control[j * CONTROL..(j + 1) * CONTROL])
-                    .chain(&points.counts[j * COUNTS..(j + 1) * COUNTS])
-                    .copied()
-            })
-            .collect();
+        let mut results = vec![0.0; (m - kept) * back];
+        let capacity = capacity(m, self.block);
+        let (qmodel, resource) = (&*self.qmodel, &*self.resource);
+        let panics = &self.panics;
+        let mut blocks = blocks(
+            BatchCells {
+                kept,
+                states: &self.states,
+                next: &mut self.next,
+                drives: &self.drives,
+                parameters: &self.parameters,
+                control: &mut self.control,
+                counts: &mut self.counts,
+                guests: &guests,
+                results: &mut results,
+            },
+            ns,
+            np,
+            self.block,
+        );
+        let run = |batch: &mut Option<Batch>, k: usize, block: &mut BatchCells<'_>| {
+            assert!(!panics.contains(&k), "a test panic in block {k}");
+            let n = block.kept + block.guests.len() / sent;
+            if batch.as_ref().is_none_or(|b| b.capacity < n) {
+                *batch = None;
+                *batch = Some(Batch::new(resource, qmodel, capacity, &context)?);
+            }
+            batch
+                .as_mut()
+                .expect("an operator")
+                .run(&context, block, ns, np)
+        };
+        let ran: Vec<Result<(u64, u64)>> = match &mut self.batches {
+            Batches::Cpu(workers) => self.parallel.run(|| {
+                blocks
+                    .par_iter_mut()
+                    .with_max_len(1)
+                    .enumerate()
+                    .map(|(k, block)| {
+                        catch_panic(|| run(&mut lock(&workers[thread_index()?]), k, block))?
+                    })
+                    .collect()
+            }),
+            Batches::Device(batch) => blocks
+                .iter_mut()
+                .enumerate()
+                .map(|(k, block)| catch_panic(|| run(batch, k, block))?)
+                .collect(),
+        };
+        let ran = ran
+            .into_iter()
+            .try_fold((0, 0), |(steps, rejected), result| {
+                result.map(|(s, r)| (steps + s, rejected + r))
+            });
+        stats.seconds = start.elapsed().as_secs_f64();
         let (next, control, counts) = (&mut self.next, &mut self.control, &mut self.counts);
         self.balance.gather(back, &results, |i, record| {
             next[i * ns..(i + 1) * ns].copy_from_slice(&record[..ns]);
@@ -661,7 +735,7 @@ impl BatchedCells {
         // A process whose operator failed sent back cells it did not advance, which their own
         // processes would report as not reaching t1: the failure of the operator is the error
         // of every process (advance_local is collective here: the gather was).
-        agree(&self.comm.comm(), ran)?;
+        (stats.steps, stats.rejected) = agree(&self.comm.comm(), ran)?;
         for (w, c) in self
             .balance
             .weights_mut()
@@ -712,44 +786,12 @@ impl BatchedCells {
         let agreed = agree(&self.comm.comm(), local);
         self.poison.keep(agreed)
     }
-
-    /// Advances the `m` points of [`BatchedCells::points`] in blocks of `block` on the threads,
-    /// each block on the operator of the thread which takes it, made first if the thread has
-    /// none or one without room for the block ([`capacity`]): the error of the first block which
-    /// failed, if any.
-    fn run_points(&mut self, context: &RosenbrockContext, m: usize) -> Result<()> {
-        let capacity = capacity(m, self.block);
-        let (batches, qmodel, resource) = (&self.batches, &*self.qmodel, &*self.resource);
-        let panics = &self.panics;
-        let mut blocks = blocks(&mut self.points, m, self.block);
-        let ran: Vec<Result<()>> = self.parallel.run(|| {
-            blocks
-                .par_iter_mut()
-                // One block per task: a thread which is done takes the next.
-                .with_max_len(1)
-                .enumerate()
-                .map(|(k, block)| {
-                    catch_panic(|| {
-                        assert!(!panics.contains(&k), "a test panic in block {k}");
-                        let mut batch = lock(&batches[thread_index()?]);
-                        let n = block.control.len() / CONTROL;
-                        if batch.as_ref().is_none_or(|b| b.capacity < n) {
-                            *batch = None;
-                            *batch = Some(Batch::new(resource, qmodel, capacity, context)?);
-                        }
-                        batch.as_mut().expect("an operator").run(context, block)
-                    })?
-                })
-                .collect()
-        });
-        ran.into_iter().collect()
-    }
 }
 
 /// The room of the operators for `m` points in blocks of `block`: an eighth more than `m`, so
 /// that a few more points in later advances fit, but no more than a block.
 fn capacity(m: usize, block: usize) -> usize {
-    (m + m / 8).clamp(1, block)
+    (m.saturating_add(m / 8)).clamp(1, block)
 }
 
 /// The index of this thread in the pool it runs in.
@@ -796,7 +838,15 @@ impl CellSolver for BatchedCells {
         self.poison.check()?;
         let checkpoint = self.checkpoint.get_or_insert_with(Checkpoint::default);
         checkpoint.states.clone_from(&self.states);
-        checkpoint.parameters.clone_from(&self.parameters);
+        // The drive paths are the only parameters updated during an advance.
+        let width = self.drives.indices().count();
+        checkpoint.parameters.clear();
+        checkpoint.parameters.reserve(self.elements.len() * width);
+        for p in self.parameters.chunks_exact(self.n_parameters.max(1)) {
+            checkpoint
+                .parameters
+                .extend(self.drives.indices().map(|k| p[k]));
+        }
         checkpoint.control.clone_from(&self.control);
         checkpoint.counts.clone_from(&self.counts);
         checkpoint.weights.clear();
@@ -811,7 +861,12 @@ impl CellSolver for BatchedCells {
         self.poison.check()?;
         let checkpoint = self.checkpoint.as_ref().ok_or_else(no_checkpoint)?;
         self.states.copy_from_slice(&checkpoint.states);
-        self.parameters.copy_from_slice(&checkpoint.parameters);
+        let mut values = checkpoint.parameters.iter();
+        for p in self.parameters.chunks_exact_mut(self.n_parameters.max(1)) {
+            for k in self.drives.indices() {
+                p[k] = *values.next().expect("a saved drive parameter");
+            }
+        }
         self.control.copy_from_slice(&checkpoint.control);
         self.counts.copy_from_slice(&checkpoint.counts);
         self.balance

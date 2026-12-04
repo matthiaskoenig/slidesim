@@ -1,18 +1,17 @@
 //! `slidesim run` with other limits of the driven coupling (`simulation::set_driven_limits`): for
 //! the benchmarks of the pass budget (`scripts/bench/split_step.sh`), never a setting of a study.
 //!
-//! Also for the measurements of the solver (`scripts/bench/transport.sh`): `--pass-counters
-//! <file>` writes the work of the solvers of the fields per pass of the driven coupling
-//! (`simulation::PassCounters`, `null` for a study without cells) as JSON to `<file>` at the end.
+//! `--pass-counters <file>` writes solver work per driven pass as JSON at the end.
 //!
-//! Usage: `driven_run [--max-passes N] [--safe-passes N] [--accept-tol X] [--pass-counters
-//! <file>] <study> --out <dir> [-- <petsc options>]`: the study run as `slidesim run` runs it
-//! (the same outputs), with the limits given (the constants of the library for those not given).
-//! `--max-passes` at least `--safe-passes` is the converged budget: passes until the fixed point,
-//! up to that many. Exit code 0 on success, else 1 with the error on stderr.
+//! Usage: `driven_run [--max-passes N] [--safe-passes N] [--accept-tol X]
+//! [--pass-counters <file>] <study> --out <dir> [--no-vtu] [--no-zarr]
+//! [-- <petsc options>]`: the same study run and outputs as `slidesim run`, with the limits
+//! given (the constants of the library for those not given). `--max-passes`
+//! at least `--safe-passes` is the converged budget: passes until the fixed point, up to that
+//! many. Exit code 0 on success, else 1 with the error on stderr.
 
 #[path = "../src/run.rs"]
-mod run;
+pub mod run;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,7 +22,14 @@ use simulation::{DrivenLimits, set_driven_limits};
 
 fn main() -> ExitCode {
     let started = Instant::now();
-    let (limits, study, out, counters, options) = match parse(std::env::args().skip(1).collect()) {
+    let Parsed {
+        limits,
+        study,
+        out,
+        counters,
+        outputs,
+        options,
+    } = match parse(std::env::args().skip(1).collect()) {
         Ok(parsed) => parsed,
         Err(e) => {
             eprintln!("error: {e}");
@@ -42,8 +48,15 @@ fn main() -> ExitCode {
     if petsc.comm().size() > 1 {
         petsc.abort_world_on_panic(1);
     }
-    // The threads of SLIDESIM_THREADS, else the default.
-    match run::run(&petsc, &study, &out, None, started, counters.as_deref()) {
+    match run::run_with_outputs(
+        &petsc,
+        &study,
+        &out,
+        None,
+        started,
+        counters.as_deref(),
+        &outputs,
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!(
@@ -59,15 +72,19 @@ fn main() -> ExitCode {
     }
 }
 
-/// The parsed arguments: the limits, the study, the output directory, the file of the pass
-/// counters and the PETSc options.
-type Parsed = (DrivenLimits, PathBuf, PathBuf, Option<PathBuf>, Vec<String>);
+struct Parsed {
+    limits: DrivenLimits,
+    study: PathBuf,
+    out: PathBuf,
+    counters: Option<PathBuf>,
+    outputs: run::OutputOptions,
+    options: Vec<String>,
+}
 
-/// The limits, the study, the output directory, the file of the pass counters and the PETSc
-/// options of the arguments.
 fn parse(args: Vec<String>) -> Result<Parsed, String> {
     let usage = "usage: driven_run [--max-passes N] [--safe-passes N] [--accept-tol X] \
-                 [--pass-counters <file>] <study> --out <dir> [-- <petsc options>]";
+                 <study> --out <dir> [--no-vtu] [--no-zarr] [-- <petsc options>]";
+    let mut outputs = run::OutputOptions::default();
     let mut limits = DrivenLimits::default();
     let (mut study, mut out, mut counters) = (None, None, None);
     let mut args = args.into_iter();
@@ -81,6 +98,8 @@ fn parse(args: Vec<String>) -> Result<Parsed, String> {
             "--max-passes" => limits.max_passes = number(&value()?)?,
             "--safe-passes" => limits.safe_passes = number(&value()?)?,
             "--accept-tol" => limits.accept_tol = number(&value()?)?,
+            "--no-vtu" => outputs.no_vtu = true,
+            "--no-zarr" => outputs.no_zarr = true,
             "--out" => out = Some(PathBuf::from(value()?)),
             "--pass-counters" => counters = Some(PathBuf::from(value()?)),
             "--" => {
@@ -94,7 +113,14 @@ fn parse(args: Vec<String>) -> Result<Parsed, String> {
         return Err(format!("limits must be positive: {limits:?}"));
     }
     match (study, out) {
-        (Some(study), Some(out)) => Ok((limits, study, out, counters, options)),
+        (Some(study), Some(out)) => Ok(Parsed {
+            limits,
+            study,
+            out,
+            counters,
+            outputs,
+            options,
+        }),
         _ => Err(usage.to_string()),
     }
 }

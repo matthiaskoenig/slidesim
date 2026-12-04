@@ -240,3 +240,45 @@ PetscErrorCode petsc_sys_log_set_values_coo_end(Mat A)
   PetscCall(PetscLogEventEnd(MAT_SetVCOO, A, 0, 0, 0));
   PetscFunctionReturn(PETSC_SUCCESS);
 }
+
+#if defined(PETSC_HAVE_CUDA)
+  #include <cuda_runtime_api.h>
+  #include <petscdevice_cuda.h>
+#endif
+
+PetscErrorCode petsc_sys_cuda_device_count(size_t *count)
+{
+  PetscFunctionBegin;
+#if defined(PETSC_HAVE_CUDA)
+  int devices;
+  PetscCallCUDA(cudaGetDeviceCount(&devices));
+  *count = (size_t)devices;
+#else
+  *count = 0;
+#endif
+  PetscFunctionReturn(PETSC_SUCCESS);
+}
+
+PetscErrorCode petsc_sys_cuda_fence(const void *array, size_t count)
+{
+  PetscFunctionBegin;
+#if defined(PETSC_HAVE_CUDA)
+  if (count) {
+    struct cudaPointerAttributes attributes;
+    int device;
+    PetscCallCUDA(cudaGetDevice(&device));
+    PetscCallCUDA(cudaPointerGetAttributes(&attributes, array));
+    PetscCheck((attributes.type == cudaMemoryTypeDevice || attributes.type == cudaMemoryTypeManaged)
+               && attributes.device == device, PETSC_COMM_SELF, PETSC_ERR_ARG_INCOMP,
+               "CUDA array does not belong to current device %d", device);
+  }
+  /* Pinned libCEED CUDA backends do not expose CeedSetStream. PETSc and CEED may use
+     independent streams; borrowed arrays must outlive work from both libraries. */
+  PetscCallCUDA(cudaDeviceSynchronize());
+#else
+  (void)array;
+  (void)count;
+  SETERRQ(PETSC_COMM_SELF, PETSC_ERR_SUP, "PETSc was built without CUDA");
+#endif
+  PetscFunctionReturn(PETSC_SUCCESS);
+}

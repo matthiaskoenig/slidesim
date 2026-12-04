@@ -1,0 +1,2329 @@
+{
+  "sources": [
+    {
+      "name": "bench-final",
+      "host": "gpu1",
+      "cpu": 8,
+      "requested": [
+        "pde_r2",
+        "quick",
+        "ring",
+        "stiff"
+      ],
+      "completed": [
+        "pde_r2",
+        "quick",
+        "ring",
+        "stiff"
+      ],
+      "without_medians": [],
+      "configuration": {
+        "host": "gpu1",
+        "kernel": "6.8.0-139-generic",
+        "cpu": 8,
+        "cases": [
+          "pde_r2",
+          "quick",
+          "ring",
+          "stiff"
+        ],
+        "repeats": 3,
+        "timeout_s": 300,
+        "argv": [
+          "scripts/bench/performance.py",
+          "--baseline",
+          "/data/slidesim/performance-2026-12-04/target/baseline/release/slidesim",
+          "--optimized",
+          "/data/slidesim/performance-2026-12-04/target/optimized/release/slidesim",
+          "--compare",
+          "/data/slidesim/performance-2026-12-04/target/optimized/release/examples/compare_results",
+          "--gpu-petsc",
+          "/data/slidesim/performance-2026-12-04/gpu-algebra",
+          "--out",
+          "/data/slidesim/performance-2026-12-04/bench-final",
+          "--mpi-tmp",
+          "/data/slidesim/perf-mpi-final-20261204",
+          "--cases",
+          "pde_r2,quick,ring,stiff",
+          "--repeats",
+          "3",
+          "--cpu",
+          "8",
+          "--gpu"
+        ],
+        "gpu_visible": "0",
+        "mpi_tmp": "/data/slidesim/perf-mpi-final-20261204",
+        "LD_LIBRARY_PATH": "/data/slidesim/performance-2026-12-04/deps/ceed-cuda/lib:/data/slidesim/src/slidesim/deps/install/native-opt/lib:/data/slidesim/performance-2026-12-04/deps/petsc-cuda/lib:/data/slidesim/performance-2026-12-04/deps/ceed-cuda/lib:/data/slidesim/src/slidesim/deps/install/native-opt/lib:/data/slidesim/performance-2026-12-04/deps/ceed-cuda/lib:/data/slidesim/src/slidesim/deps/install/native-opt/lib",
+        "gpu_devices": [
+          {
+            "uuid": "GPU-30ae48ba-6b66-a361-848d-1620600c84f5",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-9e31bc1a-086a-12af-71d0-c82dfe52de0e",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-74125c28-440b-e263-23ec-19daa7bdbfeb",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-d1cd9d9e-60ca-0c55-4437-d7fc251e7ebd",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-b18f96f2-1c05-9653-d755-fd3a8720aae5",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          }
+        ],
+        "variants": {
+          "baseline": [
+            "/data/slidesim/performance-2026-12-04/target/baseline/release/slidesim",
+            []
+          ],
+          "optimized": [
+            "/data/slidesim/performance-2026-12-04/target/optimized/release/slidesim",
+            []
+          ],
+          "gpu_cells": [
+            "/data/slidesim/performance-2026-12-04/target/optimized/release/slidesim",
+            [
+              "-cells_ceed",
+              "/gpu/cuda/gen"
+            ]
+          ],
+          "gpu_algebra": [
+            "/data/slidesim/performance-2026-12-04/gpu-algebra",
+            [
+              "-use_gpu_aware_mpi",
+              "0",
+              "-mat_type",
+              "aijcusparse",
+              "-dm_vec_type",
+              "cuda",
+              "-dm_mat_type",
+              "aijcusparse"
+            ]
+          ],
+          "gpu_combined": [
+            "/data/slidesim/performance-2026-12-04/gpu-algebra",
+            [
+              "-use_gpu_aware_mpi",
+              "0",
+              "-mat_type",
+              "aijcusparse",
+              "-dm_vec_type",
+              "cuda",
+              "-dm_mat_type",
+              "aijcusparse",
+              "-cells_ceed",
+              "/gpu/cuda/gen"
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "name": "bench-large-v1",
+      "host": "gpu1",
+      "cpu": 40,
+      "requested": [
+        "pde_r3",
+        "large"
+      ],
+      "completed": [
+        "pde_r3"
+      ],
+      "without_medians": [
+        "large"
+      ],
+      "configuration": {
+        "host": "gpu1",
+        "kernel": "6.8.0-139-generic",
+        "cpu": 40,
+        "cases": [
+          "pde_r3",
+          "large"
+        ],
+        "repeats": 2,
+        "timeout_s": 900,
+        "argv": [
+          "scripts/bench/performance.py",
+          "--baseline",
+          "/data/slidesim/performance-2026-12-04/target/baseline/release/slidesim",
+          "--optimized",
+          "/data/slidesim/performance-2026-12-04/target/optimized/release/slidesim",
+          "--compare",
+          "/data/slidesim/performance-2026-12-04/target/optimized/release/examples/compare_results",
+          "--out",
+          "/data/slidesim/performance-2026-12-04/bench-large-v1",
+          "--mpi-tmp",
+          "/data/slidesim/perf-mpi-large-20261204",
+          "--cases",
+          "pde_r3,large",
+          "--timeout",
+          "900",
+          "--repeats",
+          "2",
+          "--cpu",
+          "40",
+          "--gpu"
+        ],
+        "gpu_visible": "2",
+        "mpi_tmp": "/data/slidesim/perf-mpi-large-20261204",
+        "LD_LIBRARY_PATH": "/data/slidesim/performance-2026-12-04/deps/ceed-cuda/lib:/data/slidesim/src/slidesim/deps/install/native-opt/lib",
+        "gpu_devices": [
+          {
+            "uuid": "GPU-30ae48ba-6b66-a361-848d-1620600c84f5",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-9e31bc1a-086a-12af-71d0-c82dfe52de0e",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-74125c28-440b-e263-23ec-19daa7bdbfeb",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-d1cd9d9e-60ca-0c55-4437-d7fc251e7ebd",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-b18f96f2-1c05-9653-d755-fd3a8720aae5",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          }
+        ],
+        "variants": {
+          "baseline": [
+            "/data/slidesim/performance-2026-12-04/target/baseline/release/slidesim",
+            []
+          ],
+          "optimized": [
+            "/data/slidesim/performance-2026-12-04/target/optimized/release/slidesim",
+            []
+          ],
+          "gpu_cells": [
+            "/data/slidesim/performance-2026-12-04/target/optimized/release/slidesim",
+            [
+              "-cells_ceed",
+              "/gpu/cuda/gen"
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "name": "bench-large-lu",
+      "host": "gpu1",
+      "cpu": 40,
+      "requested": [
+        "large"
+      ],
+      "completed": [
+        "large"
+      ],
+      "without_medians": [],
+      "configuration": {
+        "host": "gpu1",
+        "kernel": "6.8.0-139-generic",
+        "cpu": 40,
+        "cases": [
+          "large"
+        ],
+        "repeats": 1,
+        "timeout_s": 900,
+        "argv": [
+          "scripts/bench/performance.py",
+          "--baseline",
+          "/data/slidesim/performance-2026-12-04/target/baseline/release/slidesim",
+          "--optimized",
+          "/data/slidesim/performance-2026-12-04/target/optimized/release/slidesim",
+          "--compare",
+          "/data/slidesim/performance-2026-12-04/target/optimized/release/examples/compare_results",
+          "--out",
+          "/data/slidesim/performance-2026-12-04/bench-large-v1",
+          "--mpi-tmp",
+          "/data/slidesim/perf-mpi-large-20261204",
+          "--cases",
+          "pde_r3,large",
+          "--timeout",
+          "900",
+          "--repeats",
+          "2",
+          "--cpu",
+          "40",
+          "--gpu"
+        ],
+        "gpu_visible": "2",
+        "mpi_tmp": "/data/slidesim/perf-mpi-large-20261204",
+        "LD_LIBRARY_PATH": "/data/slidesim/performance-2026-12-04/deps/ceed-cuda/lib:/data/slidesim/src/slidesim/deps/install/native-opt/lib",
+        "gpu_devices": [
+          {
+            "uuid": "GPU-30ae48ba-6b66-a361-848d-1620600c84f5",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-9e31bc1a-086a-12af-71d0-c82dfe52de0e",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-74125c28-440b-e263-23ec-19daa7bdbfeb",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-d1cd9d9e-60ca-0c55-4437-d7fc251e7ebd",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          },
+          {
+            "uuid": "GPU-b18f96f2-1c05-9653-d755-fd3a8720aae5",
+            "name": "NVIDIA GeForce RTX 4090",
+            "total_mib": "24564"
+          }
+        ],
+        "variants": {
+          "baseline": {
+            "source": "/data/slidesim/performance-2026-12-04/bench-large-v1/runs/large-baseline-1",
+            "command": [
+              "/usr/bin/time",
+              "-f",
+              "%e %M",
+              "-o",
+              "/data/slidesim/performance-2026-12-04/bench-large-v1/runs/large-baseline-1/resources.txt",
+              "/data/slidesim/performance-2026-12-04/target/baseline/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/bench-large-v1/runs/large.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/bench-large-v1/runs/large-baseline-1",
+              "--",
+              "-log_view",
+              ":/data/slidesim/performance-2026-12-04/bench-large-v1/runs/large-baseline-1/log_view.txt"
+            ]
+          },
+          "gpu_cells": {
+            "source": "/data/slidesim/performance-2026-12-04/results/large-gpu-cells-lu",
+            "command": [
+              "/usr/bin/time",
+              "-f",
+              "%e %M",
+              "-o",
+              "/data/slidesim/performance-2026-12-04/results/large-gpu-cells-lu/resources.txt",
+              "/data/slidesim/performance-2026-12-04/target/optimized/release/slidesim",
+              "run",
+              "/data/slidesim/performance-2026-12-04/bench-large-v1/runs/large.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/results/large-gpu-cells-lu",
+              "--",
+              "-log_view",
+              ":/data/slidesim/performance-2026-12-04/results/large-gpu-cells-lu/log_view.txt",
+              "-cells_ceed",
+              "/gpu/cuda/gen",
+              "-S_mg_coarse_pc_type",
+              "lu",
+              "-P_mg_coarse_pc_type",
+              "lu",
+              "-perfusion_mg_coarse_pc_type",
+              "lu"
+            ]
+          },
+          "gpu_combined": {
+            "source": "/data/slidesim/performance-2026-12-04/results/large-gpu-combined-lu",
+            "command": [
+              "/usr/bin/time",
+              "-f",
+              "%e %M",
+              "-o",
+              "/data/slidesim/performance-2026-12-04/results/large-gpu-combined-lu/resources.txt",
+              "/data/slidesim/performance-2026-12-04/gpu-algebra",
+              "run",
+              "/data/slidesim/performance-2026-12-04/bench-large-v1/runs/large.study.json",
+              "--out",
+              "/data/slidesim/performance-2026-12-04/results/large-gpu-combined-lu",
+              "--",
+              "-log_view",
+              ":/data/slidesim/performance-2026-12-04/results/large-gpu-combined-lu/log_view.txt",
+              "-use_gpu_aware_mpi",
+              "0",
+              "-mat_type",
+              "aijcusparse",
+              "-dm_vec_type",
+              "cuda",
+              "-dm_mat_type",
+              "aijcusparse",
+              "-cells_ceed",
+              "/gpu/cuda/gen",
+              "-S_mg_coarse_pc_type",
+              "lu",
+              "-P_mg_coarse_pc_type",
+              "lu",
+              "-perfusion_mg_coarse_pc_type",
+              "lu"
+            ]
+          }
+        },
+        "notes": [
+          "Single completed comparison per variant, pinned to CPU40. Baseline reused from bench-large-v1/runs/large-baseline-1.",
+          "Optimized binaries had an experimental 25000-equation serial GAMG cutoff, explicitly overridden to LU for S, P and perfusion. Final source restores serial LU by default.",
+          "Rejected GAMG CPU timeout and failed combined GPU comparison are excluded. The separate CPU8 LU control is unpaired."
+        ],
+        "binary_sha256_before_final_policy_rebuild": {
+          "target/baseline/release/slidesim": "98e61a2ef76baa73bbed44059853a5582d4f5c9fe8bd194d130e51f1b8483f75",
+          "target/optimized/release/slidesim": "fa016db3ebb8d33acfbcf7d340a619be4926d94377858b6431884ae91cb519a8",
+          "target/optimized-cuda/release/slidesim": "a9309cf9dc2599a8596f58223a0404845cdc8dc016cab1e49a9e12950836e98c"
+        }
+      }
+    }
+  ],
+  "cases": {
+    "pde_r2": {
+      "source": "bench-final",
+      "repetitions": 3,
+      "variants": {
+        "baseline": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 11.73,
+            "wall_samples_s": [
+              11.88,
+              11.68,
+              11.73
+            ],
+            "peak_rss_kib": 1816756,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 2.652036056,
+              "pressure": 2.5392830589999997,
+              "setup": 4.832735662999999,
+              "transport": 1.4562528270000001
+            },
+            "speedup_vs_baseline": 1.0,
+            "paired_speedups": [
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0,
+            "transport_speedup": 1.0,
+            "host_rss_ratio": 1.0
+          }
+        },
+        "optimized": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 11.53,
+            "wall_samples_s": [
+              11.61,
+              11.53,
+              11.39
+            ],
+            "peak_rss_kib": 1597528,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 2.6553636970000003,
+              "pressure": 2.485727314,
+              "setup": 4.764569899,
+              "transport": 1.402522335
+            },
+            "speedup_vs_baseline": 1.0173460537727668,
+            "paired_speedups": [
+              1.0232558139534884,
+              1.0130095403295751,
+              1.0298507462686568
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0173460537727668,
+            "transport_speedup": 1.0383099011396493,
+            "host_rss_ratio": 1.137229519607794
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 7.815970093361103e-15
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_algebra": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 11.58,
+            "wall_samples_s": [
+              11.68,
+              11.33,
+              11.58
+            ],
+            "peak_rss_kib": 1795416,
+            "peak_gpu_memory_mib": 606,
+            "runs_with_gpu_samples": 3,
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 2.687289204,
+              "pressure": 2.692136081,
+              "setup": 5.011599073,
+              "transport": 0.833267193
+            },
+            "speedup_vs_baseline": 1.0129533678756477,
+            "paired_speedups": [
+              1.017123287671233,
+              1.030891438658429,
+              1.0129533678756477
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0129533678756477,
+            "transport_speedup": 1.7476420999572464,
+            "host_rss_ratio": 1.0118858247893525
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 1.1191048088221578e-14
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        }
+      }
+    },
+    "quick": {
+      "source": "bench-final",
+      "repetitions": 3,
+      "variants": {
+        "baseline": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 7.42,
+            "wall_samples_s": [
+              7.44,
+              7.33,
+              7.42
+            ],
+            "peak_rss_kib": 264104,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 2.8094669000000003,
+              "exchange": 0.08180192100000001,
+              "output": 0.300665961,
+              "pressure": 0.084832315,
+              "setup": 1.6027700999999999,
+              "transport": 2.408141037999999
+            },
+            "speedup_vs_baseline": 1.0,
+            "paired_speedups": [
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0,
+            "transport_speedup": 1.0,
+            "host_rss_ratio": 1.0
+          }
+        },
+        "optimized": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 7.44,
+            "wall_samples_s": [
+              7.23,
+              7.44,
+              7.44
+            ],
+            "peak_rss_kib": 246264,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 2.8139394680000014,
+              "exchange": 0.083397948,
+              "output": 0.5159353369999999,
+              "pressure": 0.0825417,
+              "setup": 1.45078616,
+              "transport": 2.340732370000001
+            },
+            "speedup_vs_baseline": 0.9973118279569891,
+            "paired_speedups": [
+              1.0290456431535269,
+              0.9852150537634409,
+              0.9973118279569891
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 0.9973118279569891,
+            "transport_speedup": 1.0287981098838728,
+            "host_rss_ratio": 1.0724425819445798
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 1.811882808544489e-14
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 3.706168907303882e-13
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 1.1842378929334995e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 6.941461722847015e-15
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.1345076351689583e-13
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 1.2428587933106087e-15
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 3.68675708518523e-13
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 2.1305552491451303e-14
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 1.6342479411917837e-14
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 2.880311155771486e-13
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_cells": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 6.05,
+            "wall_samples_s": [
+              5.96,
+              6.14,
+              6.05
+            ],
+            "peak_rss_kib": 405420,
+            "peak_gpu_memory_mib": 444,
+            "runs_with_gpu_samples": 3,
+            "phases_s": {
+              "cells": 1.3103630840000007,
+              "exchange": 0.066201632,
+              "output": 0.487010427,
+              "pressure": 0.082468476,
+              "setup": 1.5325767479999999,
+              "transport": 2.3263354479999996
+            },
+            "speedup_vs_baseline": 1.2264462809917356,
+            "paired_speedups": [
+              1.2483221476510067,
+              1.1938110749185669,
+              1.2264462809917356
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.2264462809917356,
+            "transport_speedup": 1.0351650017070106,
+            "host_rss_ratio": 0.6514330817423906
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 1.7941192515979744e-14
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 4.226424862028998e-13
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 1.3026616822268495e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 6.7634755248252965e-15
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.078680289116465e-13
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 1.7755125618722981e-15
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 3.8329638533125267e-13
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 2.0199649872721308e-14
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 1.4743758599882397e-14
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 3.297927622860338e-13
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_algebra": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 10.45,
+            "wall_samples_s": [
+              10.41,
+              10.45,
+              10.63
+            ],
+            "peak_rss_kib": 462288,
+            "peak_gpu_memory_mib": 428,
+            "runs_with_gpu_samples": 3,
+            "phases_s": {
+              "cells": 2.8079573860000013,
+              "exchange": 0.12098800400000002,
+              "output": 0.48486143000000004,
+              "pressure": 0.269545364,
+              "setup": 1.434462085,
+              "transport": 5.1165924469999995
+            },
+            "speedup_vs_baseline": 0.7100478468899522,
+            "paired_speedups": [
+              0.7146974063400576,
+              0.7014354066985646,
+              0.6980244590780809
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 0.7100478468899522,
+            "transport_speedup": 0.4706532839862903,
+            "host_rss_ratio": 0.571297546118437
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 2.3625530738864415e-14
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 4.4983216944019003e-13
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 1.3026616822268495e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 8.899309901085916e-15
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.2148445477810826e-13
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 1.4204100494978385e-15
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 5.021345099803996e-13
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 2.2659718963365582e-14
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 1.6520115057699552e-14
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 3.857650560097832e-13
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_combined": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 9.04,
+            "wall_samples_s": [
+              9.04,
+              8.87,
+              9.15
+            ],
+            "peak_rss_kib": 522036,
+            "peak_gpu_memory_mib": 482,
+            "runs_with_gpu_samples": 3,
+            "phases_s": {
+              "cells": 1.3315459480000003,
+              "exchange": 0.10832384400000007,
+              "output": 0.49318553100000007,
+              "pressure": 0.289233813,
+              "setup": 1.5768870270000002,
+              "transport": 5.072595818
+            },
+            "speedup_vs_baseline": 0.8207964601769913,
+            "paired_speedups": [
+              0.8230088495575223,
+              0.8263810597519731,
+              0.8109289617486338
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 0.8207964601769913,
+            "transport_speedup": 0.47473544599290973,
+            "host_rss_ratio": 0.50591146970707
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 2.1849175044212956e-14
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 4.353886777275909e-13
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 1.3026616822268495e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 8.721323703064199e-15
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.369293721180663e-13
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 1.4204100494978385e-15
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 4.638454844384208e-13
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 2.5368051907194137e-14
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 1.4743758599882397e-14
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 2.91569026579412e-13
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        }
+      }
+    },
+    "ring": {
+      "source": "bench-final",
+      "repetitions": 3,
+      "variants": {
+        "baseline": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 41.29,
+            "wall_samples_s": [
+              41.05,
+              41.29,
+              41.3
+            ],
+            "peak_rss_kib": 1029224,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 17.992654311,
+              "exchange": 0.32352919199999997,
+              "output": 1.913920757,
+              "pressure": 0.709764397,
+              "setup": 5.75591764,
+              "transport": 14.219058131999995
+            },
+            "speedup_vs_baseline": 1.0,
+            "paired_speedups": [
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0,
+            "transport_speedup": 1.0,
+            "host_rss_ratio": 1.0
+          }
+        },
+        "optimized": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 40.6,
+            "wall_samples_s": [
+              40.6,
+              40.5,
+              40.62
+            ],
+            "peak_rss_kib": 907676,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 17.98102268,
+              "exchange": 0.317926746,
+              "output": 3.452979669,
+              "pressure": 0.681515197,
+              "setup": 4.141780082,
+              "transport": 13.807512712
+            },
+            "speedup_vs_baseline": 1.0169950738916256,
+            "paired_speedups": [
+              1.0110837438423643,
+              1.019506172839506,
+              1.0167405219103889
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0169950738916256,
+            "transport_speedup": 1.0298059055663462,
+            "host_rss_ratio": 1.1339112194219083
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 4.973799150320701e-15
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.4208129128515344e-13
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 3.907985046680544e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 2.491907487608471e-15
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.4520850167826864e-15
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 2.8918396052267416e-15
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 5.894558277396358e-14
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 5.234316298435736e-15
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 3.907991384353473e-15
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 9.150768344229043e-14
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_cells": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 24.5,
+            "wall_samples_s": [
+              24.57,
+              24.13,
+              24.5
+            ],
+            "peak_rss_kib": 1029836,
+            "peak_gpu_memory_mib": 462,
+            "runs_with_gpu_samples": 3,
+            "phases_s": {
+              "cells": 1.4989298860000002,
+              "exchange": 0.297835087,
+              "output": 3.5140118379999996,
+              "pressure": 0.683813011,
+              "setup": 4.287354425,
+              "transport": 13.862147791999998
+            },
+            "speedup_vs_baseline": 1.6853061224489796,
+            "paired_speedups": [
+              1.6707366707366706,
+              1.7111479486116867,
+              1.6857142857142855
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.6853061224489796,
+            "transport_speedup": 1.025747116922673,
+            "host_rss_ratio": 0.9994057306211863
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 6.0396132539608514e-15
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.3235764826563834e-13
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 3.0198066269804206e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 2.3139140956364374e-15
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.6595257334659274e-15
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 2.7603923504437077e-15
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 6.56620914087658e-14
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 4.33184797111923e-15
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 4.08562735636954e-15
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 9.818919683648941e-14
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_algebra": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 40.78,
+            "wall_samples_s": [
+              40.55,
+              40.78,
+              41.08
+            ],
+            "peak_rss_kib": 1146780,
+            "peak_gpu_memory_mib": 610,
+            "runs_with_gpu_samples": 3,
+            "phases_s": {
+              "cells": 17.958970254,
+              "exchange": 0.34949047800000005,
+              "output": 3.335541616,
+              "pressure": 0.905900264,
+              "setup": 4.266632795,
+              "transport": 13.660916397000001
+            },
+            "speedup_vs_baseline": 1.0125061304561058,
+            "paired_speedups": [
+              1.0123304562268804,
+              1.0125061304561058,
+              1.0053554040895814
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0125061304561058,
+            "transport_speedup": 1.0408568297162382,
+            "host_rss_ratio": 0.8974903643244563
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 5.684341886080802e-15
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.5746496531602805e-13
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 3.197442310920445e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 4.093848015356774e-15
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 2.0744071668324093e-15
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 3.54907587914191e-15
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 8.153747545466197e-14
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 4.873328967509134e-15
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 5.151443188465941e-15
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 1.0864721780132261e-13
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_combined": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 24.42,
+            "wall_samples_s": [
+              24.24,
+              24.46,
+              24.42
+            ],
+            "peak_rss_kib": 1172140,
+            "peak_gpu_memory_mib": 684,
+            "runs_with_gpu_samples": 3,
+            "phases_s": {
+              "cells": 1.4841562050000003,
+              "exchange": 0.31147994,
+              "output": 3.361215729,
+              "pressure": 0.909215973,
+              "setup": 4.223127378,
+              "transport": 13.717018892999999
+            },
+            "speedup_vs_baseline": 1.6908271908271906,
+            "paired_speedups": [
+              1.6934818481848184,
+              1.6880621422730988,
+              1.691236691236691
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.6908271908271906,
+            "transport_speedup": 1.0365997337261228,
+            "host_rss_ratio": 0.8780725851860699
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 6.572520305780927e-15
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.3700177627495898e-13
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 3.197442310920445e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 3.5598678394406736e-15
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 2.0744071668324093e-15
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 2.7603923504437077e-15
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 7.270738018653038e-14
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 4.873328967509134e-15
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 5.506715132498075e-15
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 1.0399920848361897e-13
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        }
+      }
+    },
+    "stiff": {
+      "source": "bench-final",
+      "repetitions": 3,
+      "variants": {
+        "baseline": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 8.46,
+            "wall_samples_s": [
+              8.48,
+              8.46,
+              7.59
+            ],
+            "peak_rss_kib": 266392,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 4.406739570999999,
+              "exchange": 0.050608587999999996,
+              "output": 0.32122811700000004,
+              "pressure": 0.08523786,
+              "setup": 1.670439038,
+              "transport": 1.766940032
+            },
+            "speedup_vs_baseline": 1.0,
+            "paired_speedups": [
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0,
+            "transport_speedup": 1.0,
+            "host_rss_ratio": 1.0
+          }
+        },
+        "optimized": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 8.39,
+            "wall_samples_s": [
+              8.39,
+              8.46,
+              7.52
+            ],
+            "peak_rss_kib": 248316,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 4.439203891000001,
+              "exchange": 0.050857904999999995,
+              "output": 0.541405958,
+              "pressure": 0.083726917,
+              "setup": 1.4280876409999999,
+              "transport": 1.725759021
+            },
+            "speedup_vs_baseline": 1.0083432657926104,
+            "paired_speedups": [
+              1.0107270560190702,
+              1.0,
+              1.009308510638298
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0083432657926104,
+            "transport_speedup": 1.023862550042553,
+            "host_rss_ratio": 1.0727943426923758
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 4.4030556978214005e-12
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.845026215106546e-10
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 7.105427357600973e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 2.8820455949927522e-11
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 2.226286042650897e-12
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 9.1307779002246e-11
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 1.2918604268813535e-10
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 6.277911524321187e-11
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 6.099454696336154e-11
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 4.0000660655684795e-12
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 1.672425544064502e-10
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/f_metabolism": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_cells": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 5.68,
+            "wall_samples_s": [
+              5.68,
+              5.66,
+              5.75
+            ],
+            "peak_rss_kib": 405424,
+            "peak_gpu_memory_mib": 444,
+            "runs_with_gpu_samples": 3,
+            "phases_s": {
+              "cells": 1.4700233200000001,
+              "exchange": 0.03808987400000001,
+              "output": 0.53001065,
+              "pressure": 0.083523596,
+              "setup": 1.6634921280000001,
+              "transport": 1.7088058080000004
+            },
+            "speedup_vs_baseline": 1.48943661971831,
+            "paired_speedups": [
+              1.4929577464788735,
+              1.4946996466431097,
+              1.32
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.48943661971831,
+            "transport_speedup": 1.0340203806236123,
+            "host_rss_ratio": 0.6570701290500809
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 2.2874147020957026e-12
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 9.565264707293356e-11
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 6.039613253960827e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 1.019076978924338e-10
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 4.023974644407697e-12
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.6236468590320444e-10
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 2.332845057751716e-10
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 2.561558926856277e-10
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 2.48856063844289e-10
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 2.070555558231912e-12
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 8.655937920610728e-11
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/f_metabolism": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_algebra": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 11.08,
+            "wall_samples_s": [
+              11.08,
+              11.21,
+              10.56
+            ],
+            "peak_rss_kib": 468008,
+            "peak_gpu_memory_mib": 428,
+            "runs_with_gpu_samples": 3,
+            "phases_s": {
+              "cells": 4.404510817000001,
+              "exchange": 0.07180863300000001,
+              "output": 0.538379545,
+              "pressure": 0.281416302,
+              "setup": 1.6537220049999999,
+              "transport": 3.847971909
+            },
+            "speedup_vs_baseline": 0.7635379061371842,
+            "paired_speedups": [
+              0.7653429602888087,
+              0.7546833184656557,
+              0.71875
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 0.7635379061371842,
+            "transport_speedup": 0.4591873521392695,
+            "host_rss_ratio": 0.5692039452317055
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 5.029221483709989e-12
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 2.1147215824659884e-10
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 6.394884621840876e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 1.0543124474404515e-10
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 4.392589802253077e-12
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 1.8616533617027964e-10
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 1.996512590833511e-10
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 2.650152145029368e-10
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 2.5746001670053664e-10
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 3.837704382296005e-12
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 1.6075835909761492e-10
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/f_metabolism": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_combined": {
+          "metrics": {
+            "repetitions": 3,
+            "wall_s": 7.95,
+            "wall_samples_s": [
+              7.95,
+              8.02,
+              7.34
+            ],
+            "peak_rss_kib": 522396,
+            "peak_gpu_memory_mib": 484,
+            "runs_with_gpu_samples": 3,
+            "phases_s": {
+              "cells": 1.4645461160000004,
+              "exchange": 0.06480780500000001,
+              "output": 0.525197204,
+              "pressure": 0.279160466,
+              "setup": 1.5571210960000001,
+              "transport": 3.8053933270000004
+            },
+            "speedup_vs_baseline": 1.0641509433962264,
+            "paired_speedups": [
+              1.0666666666666667,
+              1.0548628428927682,
+              1.034059945504087
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0641509433962264,
+            "transport_speedup": 0.46432520377413267,
+            "host_rss_ratio": 0.5099426488717371
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 3,
+                "max_scaled_linf": 9.921663490786158e-12
+              },
+              "fields/P": {
+                "passed": 3,
+                "max_scaled_linf": 4.1721650744847506e-10
+              },
+              "cells/tsim": {
+                "passed": 3,
+                "max_scaled_linf": 6.217248937900851e-15
+              },
+              "cells/necrosis": {
+                "passed": 3,
+                "max_scaled_linf": 1.2767442434626307e-09
+              },
+              "cells/S": {
+                "passed": 3,
+                "max_scaled_linf": 1.6012172565921243e-10
+              },
+              "cells/P": {
+                "passed": 3,
+                "max_scaled_linf": 2.4361760151082046e-09
+              },
+              "cells/T": {
+                "passed": 3,
+                "max_scaled_linf": 7.334512708313354e-09
+              },
+              "cells/S_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 3.797151562474557e-09
+              },
+              "cells/P_ext__exchange": {
+                "passed": 3,
+                "max_scaled_linf": 3.821669516296726e-09
+              },
+              "cells/S_ext": {
+                "passed": 3,
+                "max_scaled_linf": 7.572378374769213e-12
+              },
+              "cells/P_ext": {
+                "passed": 3,
+                "max_scaled_linf": 3.173042153196452e-10
+              },
+              "cells/protein": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/f_metabolism": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 3,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        }
+      }
+    },
+    "pde_r3": {
+      "source": "bench-large-v1",
+      "repetitions": 2,
+      "variants": {
+        "baseline": {
+          "metrics": {
+            "repetitions": 2,
+            "wall_s": 50.995000000000005,
+            "wall_samples_s": [
+              50.96,
+              51.03
+            ],
+            "peak_rss_kib": 6795902.0,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 11.088751384,
+              "pressure": 11.308597399,
+              "setup": 18.732240208500002,
+              "transport": 9.188246971
+            },
+            "speedup_vs_baseline": 1.0,
+            "paired_speedups": [
+              1.0,
+              1.0
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0,
+            "transport_speedup": 1.0,
+            "host_rss_ratio": 1.0
+          }
+        },
+        "optimized": {
+          "metrics": {
+            "repetitions": 2,
+            "wall_s": 46.805,
+            "wall_samples_s": [
+              46.54,
+              47.07
+            ],
+            "peak_rss_kib": 5870324.0,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 0.0,
+              "exchange": 0.0,
+              "output": 11.2137621085,
+              "pressure": 11.201245737499999,
+              "setup": 17.339177574,
+              "transport": 6.441696314
+            },
+            "speedup_vs_baseline": 1.0895203503899158,
+            "paired_speedups": [
+              1.094972067039106,
+              1.0841300191204588
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0895203503899158,
+            "transport_speedup": 1.4263707140354958,
+            "host_rss_ratio": 1.1576706839349924
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true,
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 2,
+                "max_scaled_linf": 1.616484723854228e-14
+              },
+              "fields/P": {
+                "passed": 2,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        }
+      }
+    },
+    "large": {
+      "source": "bench-large-lu",
+      "repetitions": 1,
+      "variants": {
+        "baseline": {
+          "metrics": {
+            "repetitions": 1,
+            "wall_s": 586.37,
+            "wall_samples_s": [
+              586.37
+            ],
+            "peak_rss_kib": 16854988,
+            "peak_gpu_memory_mib": null,
+            "runs_with_gpu_samples": 0,
+            "phases_s": {
+              "cells": 78.928507116,
+              "exchange": 9.02062528,
+              "output": 32.981748982999996,
+              "pressure": 27.418921706,
+              "setup": 63.010028645,
+              "transport": 373.490036878
+            },
+            "speedup_vs_baseline": 1.0,
+            "paired_speedups": [
+              1.0
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.0,
+            "transport_speedup": 1.0,
+            "host_rss_ratio": 1.0
+          }
+        },
+        "gpu_cells": {
+          "metrics": {
+            "repetitions": 1,
+            "wall_s": 411.03,
+            "wall_samples_s": [
+              411.03
+            ],
+            "peak_rss_kib": 14692744,
+            "peak_gpu_memory_mib": 542,
+            "runs_with_gpu_samples": 1,
+            "phases_s": {
+              "cells": 2.363550599,
+              "exchange": 5.876652383,
+              "output": 37.369539128999996,
+              "pressure": 28.116632442,
+              "setup": 70.875209852,
+              "transport": 265.11787743299993
+            },
+            "speedup_vs_baseline": 1.4265868671386517,
+            "paired_speedups": [
+              1.4265868671386517
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 1.4265868671386517,
+            "transport_speedup": 1.408769715925278,
+            "host_rss_ratio": 1.1471640695570549
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 1,
+                "max_scaled_linf": 9.059419880941277e-15
+              },
+              "fields/P": {
+                "passed": 1,
+                "max_scaled_linf": 2.389454868100564e-13
+              },
+              "cells/tsim": {
+                "passed": 1,
+                "max_scaled_linf": 3.0198066269804206e-15
+              },
+              "cells/necrosis": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/S": {
+                "passed": 1,
+                "max_scaled_linf": 3.3996800514272253e-15
+              },
+              "cells/P": {
+                "passed": 1,
+                "max_scaled_linf": 3.111910452956487e-15
+              },
+              "cells/T": {
+                "passed": 1,
+                "max_scaled_linf": 3.171738966244384e-15
+              },
+              "cells/S_ext__exchange": {
+                "passed": 1,
+                "max_scaled_linf": 2.2286617973827535e-14
+              },
+              "cells/P_ext__exchange": {
+                "passed": 1,
+                "max_scaled_linf": 4.99250336007353e-15
+              },
+              "cells/S_ext": {
+                "passed": 1,
+                "max_scaled_linf": 7.460790913642977e-15
+              },
+              "cells/P_ext": {
+                "passed": 1,
+                "max_scaled_linf": 1.6647726908780784e-13
+              },
+              "cells/protein": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        },
+        "gpu_combined": {
+          "metrics": {
+            "repetitions": 1,
+            "wall_s": 236.89,
+            "wall_samples_s": [
+              236.89
+            ],
+            "peak_rss_kib": 14463868,
+            "peak_gpu_memory_mib": 3410,
+            "runs_with_gpu_samples": 1,
+            "phases_s": {
+              "cells": 2.029339904,
+              "exchange": 4.7217159980000005,
+              "output": 37.614037188,
+              "pressure": 24.281336139,
+              "setup": 45.573999364,
+              "transport": 121.192408264
+            },
+            "speedup_vs_baseline": 2.475283887036177,
+            "paired_speedups": [
+              2.475283887036177
+            ]
+          },
+          "ratios": {
+            "wall_speedup": 2.475283887036177,
+            "transport_speedup": 3.081794002017077,
+            "host_rss_ratio": 1.1653167741851627
+          },
+          "comparison": {
+            "status": "passed",
+            "rep_passed": [
+              true
+            ],
+            "arrays": {
+              "fields/S": {
+                "passed": 1,
+                "max_scaled_linf": 1.0302869668521452e-14
+              },
+              "fields/P": {
+                "passed": 1,
+                "max_scaled_linf": 2.282096240147048e-13
+              },
+              "cells/tsim": {
+                "passed": 1,
+                "max_scaled_linf": 3.37507799486047e-15
+              },
+              "cells/necrosis": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/S": {
+                "passed": 1,
+                "max_scaled_linf": 6.083637986764508e-15
+              },
+              "cells/P": {
+                "passed": 1,
+                "max_scaled_linf": 3.319371149820253e-15
+              },
+              "cells/T": {
+                "passed": 1,
+                "max_scaled_linf": 3.436050546764749e-15
+              },
+              "cells/S_ext__exchange": {
+                "passed": 1,
+                "max_scaled_linf": 2.724876071446095e-14
+              },
+              "cells/P_ext__exchange": {
+                "passed": 1,
+                "max_scaled_linf": 5.643699450517904e-15
+              },
+              "cells/S_ext": {
+                "passed": 1,
+                "max_scaled_linf": 7.993704550331761e-15
+              },
+              "cells/P_ext": {
+                "passed": 1,
+                "max_scaled_linf": 1.3948095518167683e-13
+              },
+              "cells/protein": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/pattern": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/position": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/protein_ext": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vext": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              },
+              "cells/Vli": {
+                "passed": 1,
+                "max_scaled_linf": 0.0
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

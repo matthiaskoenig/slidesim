@@ -6,6 +6,7 @@ mod driven;
 #[doc(hidden)]
 pub use driven::{Limits, set_limits};
 
+use std::cell::RefCell;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -103,7 +104,9 @@ pub(crate) struct Coupled {
     /// Per cell: the volume of the cell compartment of the model.
     cell_volume: Vec<f64>,
     cells_compartment: String,
-    writer: CellWriter,
+    names: Vec<String>,
+    coarse: petsc::Dm,
+    writer: RefCell<Option<CellWriter>>,
     /// The number of cells of every process.
     count: usize,
     /// The communicator of the cells.
@@ -179,7 +182,6 @@ impl Coupled {
             .map(|v| v.id.clone())
             .chain(parameter_ids(spec))
             .collect();
-        let writer = CellWriter::new(&mesh.levels()[0], names)?;
         let comm = mesh.finest().comm();
         let count =
             usize::try_from(comm.sum_int(petsc::sys::PetscInt::try_from(setup.cells.len())?)?)?;
@@ -205,7 +207,9 @@ impl Coupled {
             scale,
             cell_volume,
             cells_compartment: spec.volumes.cells.clone(),
-            writer,
+            names,
+            coarse: mesh.levels()[0].clone(),
+            writer: RefCell::default(),
             count,
             comm: comm.duplicate()?,
         })
@@ -355,7 +359,7 @@ impl Coupled {
     /// then the parameters of the element ([`CellSetup`]: `cells.parameters` and the two
     /// volumes).
     pub(crate) fn names(&self) -> &[String] {
-        self.writer.names()
+        &self.names
     }
 
     /// The element ids of the local cells ([`CellSetup::elements`]), in the order of the rows of
@@ -398,7 +402,12 @@ impl Coupled {
     /// Writes the cells as the VTU file `path`: cell data of the coarse elements, one array per
     /// name of [`Coupled::names`], NaN where there is no cell. Collective.
     pub(crate) fn write(&self, path: &Path) -> Result<()> {
-        self.writer
+        let mut writer = self.writer.borrow_mut();
+        let writer = match &mut *writer {
+            Some(writer) => writer,
+            None => writer.insert(CellWriter::new(&self.coarse, self.names.clone())?),
+        };
+        writer
             .write(&self.setup.cells, &self.table(), path)
             .with_context(|| format!("cannot write {}", path.display()))
     }

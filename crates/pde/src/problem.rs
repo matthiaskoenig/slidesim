@@ -17,7 +17,7 @@ use petsc::{
     VecMut, VecRef, Vector, sys,
 };
 
-use crate::afc::{Correction, Edges, Limiter};
+use crate::afc::{Correction, Edges, Limiter, device::ConvexDevice};
 use crate::balance::{Balance, BoundaryEntries, Setup, State};
 use crate::exchange::Cells;
 use crate::integral::Integral;
@@ -559,20 +559,15 @@ impl Problem {
             .map(|(l, level)| {
                 let coefficients = Coefficients::new(level, field, inputs.maps, false)?;
                 let data = Rc::new(coefficients.point_data(level, velocity(l, level)?)?);
-                let op = Transport::low_order(level, data, Terms::Jacobian)?;
+                let mut op = Transport::low_order(level, data, Terms::Jacobian)?;
+                op.share_assembly_buffer(&disc);
                 Ok(SharedOperator(Rc::new(RefCell::new(op))))
             })
             .chain(std::iter::once(Ok(SharedOperator(Rc::clone(&jacobian)))))
             .collect::<Result<Vec<_>>>()?;
-        // The steady terms and the mass term from the Jacobian, whose shift is still 0: there it
-        // is the steady terms.
-        let [mut steady, mut mass] = jacobian.borrow().assemble_terms()?;
-        // Every matrix of the problem which PETSc multiplies with, on the threads, and the
-        // vectors PETSc makes from them.
-        for matrix in [&mut steady, &mut mass] {
-            matrix.set_mult(parallel)?;
-            install_matrix_vec_ops(matrix, parallel)?;
-        }
+        let mut steady = jacobian.borrow().assemble_steady()?;
+        steady.set_mult(parallel)?;
+        install_matrix_vec_ops(&mut steady, parallel)?;
         // The global vectors of the transport, whose operations run on the threads (and those
         // of the vectors PETSc's solvers duplicate from the solution).
         let threaded = || -> Result<Vector> {
@@ -587,11 +582,20 @@ impl Problem {
             .apply_local(&dirichlet_values, &mut lift)?;
         let free = disc.without_essential(mesh, finest)?;
         let edges = Arc::clone(jacobian.borrow().edges().expect("a low-order operator"));
-        let afc = Afc::new(&disc, &free, edges, dirichlet_values, parallel)?;
+        let mut afc = Afc::new(&disc, &free, edges, dirichlet_values, parallel)?;
         // The Jacobian of the Newton iterations, in the pattern of the low-order operator.
         let mut krylov = jacobian
             .borrow()
             .assemble_limited(afc.correction.linearization(), parallel)?;
+        if let Some(resource) = options.get("-afc_ceed")? {
+            afc.device = Some(ConvexDevice::new(
+                &resource,
+                &disc,
+                &afc.correction,
+                &jacobian.borrow(),
+                &krylov,
+            )?);
+        }
         krylov.set_mult(parallel)?;
         install_matrix_vec_ops(&mut krylov, parallel)?;
         let lumped_mass = lumped_mass(&disc, &fine.porosity)?;
@@ -599,7 +603,6 @@ impl Problem {
         let equation = Equation {
             steady,
             lift,
-            mass,
             data: Rc::clone(&data),
             jacobian,
             afc: RefCell::new(afc),
@@ -1727,12 +1730,9 @@ impl Problem {
     /// (`docs/methods/transport.md`). For tests.
     #[doc(hidden)]
     pub fn set_limiter(&mut self, limiter: Limiter) {
-        self.ts
-            .context_mut()
-            .afc
-            .borrow_mut()
-            .correction
-            .set_limiter(limiter);
+        let mut afc = self.ts.context_mut().afc.borrow_mut();
+        afc.correction.set_limiter(limiter);
+        afc.cached = None;
     }
 
     /// The relative tolerance of the solves of a step: [`SolverOptions::linear_rtol`] of
@@ -2391,8 +2391,6 @@ struct Equation {
     /// The steady terms of the Dirichlet values: [`Transport::apply_local`] of the steady
     /// terms to the local vector of the Dirichlet values and zeros.
     lift: Vector,
-    /// `M_L` assembled.
-    mass: Matrix,
     /// The coefficients of the finest level.
     data: Rc<PointData>,
     /// The low-order Jacobian `shift M_L + S_L`, the finest level of the multigrid.
@@ -2511,6 +2509,9 @@ struct Sink {
 #[derive(Debug)]
 struct Afc {
     correction: Correction,
+    device: Option<ConvexDevice>,
+    /// PETSc object identity and modification state of the two device flux inputs.
+    cached_inputs: Option<[(u64, i64); 2]>,
     /// The DM of the problem.
     dm: Dm,
     /// The local vector of the Dirichlet values and zeros.
@@ -2547,6 +2548,8 @@ impl Afc {
         }
         Ok(Afc {
             correction: Correction::new(edges, free, is_essential, Limiter::Convex, parallel)?,
+            device: None,
+            cached_inputs: None,
             dm: disc.dm().clone(),
             u: dirichlet.duplicate()?,
             u_t: disc.local_vector()?,
@@ -2562,6 +2565,9 @@ impl Afc {
     /// essential dofs) at the start of a step. Collective.
     fn start_step(&mut self, u: &impl AsVec, restart: bool) -> Result<()> {
         self.cached = None;
+        if let Some(device) = &mut self.device {
+            device.changed_bounds();
+        }
         self.u.set(0.0)?;
         self.u.axpy(1.0, &self.dirichlet)?;
         self.dm.global_to_local(u, &mut self.u)?;
@@ -2572,6 +2578,9 @@ impl Afc {
     /// end of a step ([`Correction::start_afresh`]). Collective.
     fn start_afresh(&mut self, u: &impl AsVec) -> Result<()> {
         self.cached = None;
+        if let Some(device) = &mut self.device {
+            device.changed_bounds();
+        }
         self.u.set(0.0)?;
         self.u.axpy(1.0, &self.dirichlet)?;
         self.dm.global_to_local(u, &mut self.u)?;
@@ -2595,8 +2604,18 @@ impl Afc {
     /// [`Correction::fluxes`]); those of the last call if it was at the same state. Collective.
     fn fluxes(&mut self, u: &impl AsVec, u_t: &impl AsVec, step_before: bool) -> Result<&Vector> {
         // Decided on every process alike: the scatters below are collective.
-        let here =
-            self.cached == Some(step_before) && same(u, &self.at_u)? && same(u_t, &self.at_u_t)?;
+        let use_device = self.device.is_some() && self.correction.limiter() == Limiter::Convex;
+        let inputs = if use_device {
+            Some([u.object_id_state()?, u_t.object_id_state()?])
+        } else {
+            None
+        };
+        let here = self.cached == Some(step_before)
+            && if use_device {
+                self.cached_inputs == inputs
+            } else {
+                same(u, &self.at_u)? && same(u_t, &self.at_u_t)?
+            };
         if self.everywhere(here)? {
             return Ok(&self.fluxes);
         }
@@ -2612,12 +2631,25 @@ impl Afc {
             fluxes,
             ..
         } = self;
-        fluxes.with_array_mut(|out| {
-            out.fill(0.0);
-            correction.fluxes(local, local_t, step_before, out)
-        })??;
+        if use_device {
+            self.device.as_mut().expect("selected above").fluxes(
+                correction,
+                local,
+                local_t,
+                step_before,
+                fluxes,
+            )?;
+        } else {
+            fluxes.with_array_mut(|out| {
+                out.fill(0.0);
+                correction.fluxes(local, local_t, step_before, out)
+            })??;
+            self.at_u_t.copy_from(u_t)?;
+        }
+        // post_stage also checks equal states held by different vectors to retain its exact
+        // BDF derivative. The device hot path only compares object identities and states.
         self.at_u.copy_from(u)?;
-        self.at_u_t.copy_from(u_t)?;
+        self.cached_inputs = inputs;
         self.cached = Some(step_before);
         Ok(&self.fluxes)
     }
@@ -2639,7 +2671,7 @@ impl Equation {
         self.steady.mult(u, f)?;
         f.axpy(1.0, &self.lift)?;
         // The essential dofs are constant: u_t holds the others.
-        self.mass.mult(u_t, &mut self.work)?;
+        self.work.pointwise_mult(&self.lumped_mass, u_t)?;
         f.axpy(1.0, &self.work)?;
         self.afc.get_mut().assemble(u, u_t, &mut self.work)?;
         f.axpy(-1.0, &self.work)?;
@@ -2680,11 +2712,17 @@ impl Equation {
         let afc = self.afc.get_mut();
         afc.fluxes(u, u_t, false)?;
         let krylov = self.krylov.as_mut().expect("set by Problem::new");
-        self.jacobian.borrow().reassemble_limited(
-            krylov,
-            afc.correction.linearization(),
-            &self.parallel,
-        )?;
+        if let Some(device) = &mut afc.device
+            && afc.correction.limiter() == Limiter::Convex
+        {
+            device.jacobian(&self.jacobian.borrow(), generation(&self.sink), krylov)?;
+        } else {
+            self.jacobian.borrow().reassemble_limited(
+                krylov,
+                afc.correction.linearization(),
+                &self.parallel,
+            )?;
+        }
         if self.multigrid.is_none() {
             // The preconditioner the options chose, of the Jacobian.
             return Ok(true);

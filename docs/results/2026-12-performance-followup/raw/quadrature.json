@@ -1,0 +1,1216 @@
+{
+  "cases": {
+    "channel": {
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/substrate": {
+            "count": 5427,
+            "reference_linf": 1.0,
+            "max_abs": 3.89223098196112e-11,
+            "scaled_linf": 3.89223098196112e-11,
+            "relative_l2": 3.0510473377409875e-12,
+            "tolerance": 1.0001000000000001e-05,
+            "passed": true
+          },
+          "cells/A": {
+            "count": 600,
+            "reference_linf": 9.536555999449496,
+            "max_abs": 4.228573047271311e-11,
+            "scaled_linf": 4.4340672329878925e-12,
+            "relative_l2": 1.0318525081106714e-12,
+            "tolerance": 9.536655999449497e-05,
+            "passed": true
+          },
+          "cells/A_ext__exchange": {
+            "count": 600,
+            "reference_linf": 1.192052272614621,
+            "max_abs": 2.026878664906917e-11,
+            "scaled_linf": 1.70032700030948e-11,
+            "relative_l2": 2.2636633344930187e-12,
+            "tolerance": 1.1921522726146212e-05,
+            "passed": true
+          },
+          "cells/A_ext": {
+            "count": 600,
+            "reference_linf": 1.0,
+            "max_abs": 2.988875813514369e-11,
+            "scaled_linf": 2.988875813514369e-11,
+            "relative_l2": 2.4881415550229036e-12,
+            "tolerance": 1.0001000000000001e-05,
+            "passed": true
+          },
+          "cells/k": {
+            "count": 600,
+            "reference_linf": 0.02,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 2.01e-07,
+            "passed": true
+          },
+          "cells/Vext": {
+            "count": 600,
+            "reference_linf": 0.5,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 5.001e-06,
+            "passed": true
+          },
+          "cells/Vli": {
+            "count": 600,
+            "reference_linf": 0.5,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 5.001e-06,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 1809,
+            "reference_linf": 10.0,
+            "max_abs": 1.7763568394002505e-15,
+            "scaled_linf": 1.7763568394002506e-16,
+            "relative_l2": 1.3434192053495202e-16,
+            "tolerance": 0.00010000100000000001,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 6400,
+            "reference_linf": 10.000000000000592,
+            "max_abs": 8.899547765395255e-13,
+            "scaled_linf": 8.899547765394729e-14,
+            "relative_l2": 1.5455754279144242e-14,
+            "tolerance": 0.00010000100000000593,
+            "passed": true
+          }
+        }
+      },
+      "matched_binary": true,
+      "runs": {
+        "4": {
+          "wall_s": 1.52,
+          "peak_rss_kib": 85636,
+          "fields": {
+            "substrate": {
+              "times": [
+                0.0,
+                240.0,
+                480.0
+              ],
+              "total_mass": [
+                20000.000000001164,
+                12647.745448247511,
+                12647.74544954595
+              ],
+              "balance": [
+                {
+                  "time": 240.0,
+                  "residual": -4.8341775027438416e-11,
+                  "scale": 399.9999999999948,
+                  "relative": 1.208544375685976e-13
+                },
+                {
+                  "time": 480.0,
+                  "residual": 8.811040045723498e-11,
+                  "scale": 399.9999999999948,
+                  "relative": 2.202760011430903e-13
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "inlet": 399.9999999999949,
+              "outlet": -399.99999999999983
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-10
+          },
+          "phases_s": {
+            "cells": 0.006918047,
+            "exchange": 0.0010742179999999998,
+            "output": 0.1359465,
+            "pressure": 0.0893703,
+            "setup": 0.970532423,
+            "transport": 0.23897327399999999
+          }
+        },
+        "2": {
+          "wall_s": 1.4,
+          "peak_rss_kib": 75776,
+          "fields": {
+            "substrate": {
+              "times": [
+                0.0,
+                240.0,
+                480.0
+              ],
+              "total_mass": [
+                20000.000000001077,
+                12647.74544823986,
+                12647.745449546437
+              ],
+              "balance": [
+                {
+                  "time": 240.0,
+                  "residual": -4.795452923644916e-11,
+                  "scale": 400.0000000000019,
+                  "relative": 1.1988632309112234e-13
+                },
+                {
+                  "time": 480.0,
+                  "residual": 8.606529563100659e-11,
+                  "scale": 400.0000000000019,
+                  "relative": 2.1516323907751546e-13
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "inlet": 400.00000000000193,
+              "outlet": -399.9999999999999
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-10
+          },
+          "phases_s": {
+            "cells": 0.006578951,
+            "exchange": 0.0007919400000000001,
+            "output": 0.155933571,
+            "pressure": 0.078772981,
+            "setup": 0.8454422380000001,
+            "transport": 0.236804019
+          }
+        }
+      },
+      "mesh": {
+        "vertices": 1809,
+        "cells": 3200,
+        "dimension": 2,
+        "total_p1_dofs_per_field": 1809,
+        "essential_dofs": {
+          "substrate": 9,
+          "pressure": 18
+        },
+        "free_p1_dofs": {
+          "substrate": 1800,
+          "pressure": 1791
+        }
+      }
+    },
+    "spt": {
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/S": {
+            "count": 9279,
+            "reference_linf": 5.000003185790878,
+            "max_abs": 9.681144774731365e-14,
+            "scaled_linf": 1.9362277212629505e-14,
+            "relative_l2": 1.6774897316240948e-15,
+            "tolerance": 5.0001031857908785e-05,
+            "passed": true
+          },
+          "fields/P": {
+            "count": 9279,
+            "reference_linf": 0.011954525854472467,
+            "max_abs": 3.8549892444894596e-15,
+            "scaled_linf": 3.2247111189668955e-13,
+            "relative_l2": 5.0603498401408446e-14,
+            "tolerance": 1.2054525854472467e-07,
+            "passed": true
+          },
+          "cells/tsim": {
+            "count": 17706,
+            "reference_linf": 60.000000000000036,
+            "max_abs": 7.815970093361102e-14,
+            "scaled_linf": 1.3026616822268497e-15,
+            "relative_l2": 3.9326667407631215e-16,
+            "tolerance": 0.0006000010000000004,
+            "passed": true
+          },
+          "cells/necrosis": {
+            "count": 17706,
+            "reference_linf": 0.0,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 1e-09,
+            "passed": true
+          },
+          "cells/S": {
+            "count": 17706,
+            "reference_linf": 4.990172709388964,
+            "max_abs": 4.884981308350689e-14,
+            "scaled_linf": 9.789202885021677e-15,
+            "relative_l2": 1.1312334052482459e-15,
+            "tolerance": 4.9902727093889645e-05,
+            "passed": true
+          },
+          "cells/P": {
+            "count": 17706,
+            "reference_linf": 0.016723231965174917,
+            "max_abs": 2.643501736954157e-15,
+            "scaled_linf": 1.5807361534296023e-13,
+            "relative_l2": 1.4803250752732858e-14,
+            "tolerance": 1.6823231965174917e-07,
+            "passed": true
+          },
+          "cells/T": {
+            "count": 17706,
+            "reference_linf": 2.5014283428075412,
+            "max_abs": 3.9968028886505635e-15,
+            "scaled_linf": 1.5978082682810937e-15,
+            "relative_l2": 5.672102883729084e-16,
+            "tolerance": 2.5015283428075413e-05,
+            "passed": true
+          },
+          "cells/S_ext__exchange": {
+            "count": 17706,
+            "reference_linf": 0.07689136909573199,
+            "max_abs": 3.917699498146021e-14,
+            "scaled_linf": 5.095109560695129e-13,
+            "relative_l2": 6.35052799584109e-14,
+            "tolerance": 7.6991369095732e-07,
+            "passed": true
+          },
+          "cells/P_ext__exchange": {
+            "count": 17706,
+            "reference_linf": 0.07686863269074191,
+            "max_abs": 2.267283583101687e-15,
+            "scaled_linf": 2.949556280288513e-14,
+            "relative_l2": 2.8397735397684123e-15,
+            "tolerance": 7.696863269074192e-07,
+            "passed": true
+          },
+          "cells/S_ext": {
+            "count": 17706,
+            "reference_linf": 5.000001061930293,
+            "max_abs": 7.194245199571014e-14,
+            "scaled_linf": 1.4388487343227912e-14,
+            "relative_l2": 1.368712917598152e-15,
+            "tolerance": 5.0001010619302934e-05,
+            "passed": true
+          },
+          "cells/P_ext": {
+            "count": 17706,
+            "reference_linf": 0.011945295002510174,
+            "max_abs": 2.9367648720843298e-15,
+            "scaled_linf": 2.458511800225277e-13,
+            "relative_l2": 3.5636068061679413e-14,
+            "tolerance": 1.2045295002510175e-07,
+            "passed": true
+          },
+          "cells/protein": {
+            "count": 17706,
+            "reference_linf": 0.9967258424581932,
+            "max_abs": 6.661338147750939e-16,
+            "scaled_linf": 6.683220063124172e-16,
+            "relative_l2": 1.6699195922664395e-16,
+            "tolerance": 9.968258424581934e-06,
+            "passed": true
+          },
+          "cells/pattern": {
+            "count": 17706,
+            "reference_linf": 7.0,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 7.000100000000001e-05,
+            "passed": true
+          },
+          "cells/position": {
+            "count": 17706,
+            "reference_linf": 0.9963620471757701,
+            "max_abs": 4.440892098500626e-16,
+            "scaled_linf": 4.457106842927749e-16,
+            "relative_l2": 1.6057885062578003e-16,
+            "tolerance": 9.964620471757703e-06,
+            "passed": true
+          },
+          "cells/protein_ext": {
+            "count": 17706,
+            "reference_linf": 0.9967258424581932,
+            "max_abs": 6.661338147750939e-16,
+            "scaled_linf": 6.683220063124172e-16,
+            "relative_l2": 1.6699195922664395e-16,
+            "tolerance": 9.968258424581934e-06,
+            "passed": true
+          },
+          "cells/Vext": {
+            "count": 17706,
+            "reference_linf": 0.15,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 1.5010000000000001e-06,
+            "passed": true
+          },
+          "cells/Vli": {
+            "count": 17706,
+            "reference_linf": 0.85,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 8.501e-06,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 3093,
+            "reference_linf": 390.0,
+            "max_abs": 1.1368683772161603e-13,
+            "scaled_linf": 2.9150471210670777e-16,
+            "relative_l2": 7.265194418576426e-17,
+            "tolerance": 0.003900001,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 11804,
+            "reference_linf": 31.707905551021916,
+            "max_abs": 2.859934511434403e-13,
+            "scaled_linf": 9.019626057711119e-15,
+            "relative_l2": 3.165646133021768e-15,
+            "tolerance": 0.0003170800555102192,
+            "passed": true
+          }
+        }
+      },
+      "matched_binary": true,
+      "runs": {
+        "4": {
+          "wall_s": 7.31,
+          "peak_rss_kib": 162556,
+          "fields": {
+            "P": {
+              "times": [
+                0.0,
+                1800.0,
+                3600.0
+              ],
+              "total_mass": [
+                0.0,
+                196.78255003514437,
+                196.77671922000414
+              ],
+              "balance": [
+                {
+                  "time": 1800.0,
+                  "residual": 5.1770427431097055e-08,
+                  "scale": 69.45065572180914,
+                  "relative": 7.454274821891987e-10
+                },
+                {
+                  "time": 3600.0,
+                  "residual": 1.2941169057817689e-08,
+                  "scale": 71.25069204750753,
+                  "relative": 1.8162867876692285e-10
+                }
+              ]
+            },
+            "S": {
+              "times": [
+                0.0,
+                1800.0,
+                3600.0
+              ],
+              "total_mass": [
+                473.7369861786488,
+                170139.21437744994,
+                170134.9677311261
+              ],
+              "balance": [
+                {
+                  "time": 1800.0,
+                  "residual": 1.0095278327071355e-05,
+                  "scale": 29713.38404436487,
+                  "relative": 3.397552534574372e-10
+                },
+                {
+                  "time": 3600.0,
+                  "residual": -3.4726096458754727e-07,
+                  "scale": 29713.38404436487,
+                  "relative": 1.1687021716175246e-11
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "central_wall": -5942.6768088729705,
+              "portal_wall": 5942.676808872972
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-06
+          },
+          "phases_s": {
+            "cells": 2.445759874000001,
+            "exchange": 0.063032399,
+            "output": 0.542681467,
+            "pressure": 0.0758704,
+            "setup": 1.901915868,
+            "transport": 2.194115755
+          }
+        },
+        "2": {
+          "wall_s": 6.5,
+          "peak_rss_kib": 131296,
+          "fields": {
+            "P": {
+              "times": [
+                0.0,
+                1800.0,
+                3600.0
+              ],
+              "total_mass": [
+                0.0,
+                196.78255003514317,
+                196.77671922000363
+              ],
+              "balance": [
+                {
+                  "time": 1800.0,
+                  "residual": 5.177053351290706e-08,
+                  "scale": 69.45065572180911,
+                  "relative": 7.454290096306451e-10
+                },
+                {
+                  "time": 3600.0,
+                  "residual": 1.2941210024122338e-08,
+                  "scale": 71.25069204750753,
+                  "relative": 1.8162925372701757e-10
+                }
+              ]
+            },
+            "S": {
+              "times": [
+                0.0,
+                1800.0,
+                3600.0
+              ],
+              "total_mass": [
+                473.7369861786485,
+                170139.21437745076,
+                170134.96773112565
+              ],
+              "balance": [
+                {
+                  "time": 1800.0,
+                  "residual": 1.0095272457988358e-05,
+                  "scale": 29713.38404436487,
+                  "relative": 3.397550559342271e-10
+                },
+                {
+                  "time": 3600.0,
+                  "residual": -3.472579316343184e-07,
+                  "scale": 29713.38404436487,
+                  "relative": 1.16869196425365e-11
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "central_wall": -5942.6768088729705,
+              "portal_wall": 5942.676808872971
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-06
+          },
+          "phases_s": {
+            "cells": 2.483425523,
+            "exchange": 0.057149027999999984,
+            "output": 0.47084107500000005,
+            "pressure": 0.068057646,
+            "setup": 1.156256514,
+            "transport": 2.177180113
+          }
+        }
+      },
+      "mesh": {
+        "vertices": 3093,
+        "cells": 5902,
+        "dimension": 2,
+        "total_p1_dofs_per_field": 3093,
+        "essential_dofs": {
+          "S": 72,
+          "P": 72,
+          "pressure": 110
+        },
+        "free_p1_dofs": {
+          "S": 3021,
+          "P": 3021,
+          "pressure": 2983
+        }
+      }
+    },
+    "small3d": {
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 12489,
+            "reference_linf": 1.0,
+            "max_abs": 1.5543122344752192e-15,
+            "scaled_linf": 1.5543122344752192e-15,
+            "relative_l2": 4.003033912772363e-16,
+            "tolerance": 1.0001000000000001e-05,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 4163,
+            "reference_linf": 390.0,
+            "max_abs": 1.7053025658242404e-13,
+            "scaled_linf": 4.372570681600617e-16,
+            "relative_l2": 7.566111639071758e-17,
+            "tolerance": 0.003900001,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 55206,
+            "reference_linf": 89.12318625716486,
+            "max_abs": 1.1901590823981678e-12,
+            "scaled_linf": 1.3354090359426391e-14,
+            "relative_l2": 3.4861852233057205e-15,
+            "tolerance": 0.0008912328625716487,
+            "passed": true
+          }
+        }
+      },
+      "matched_binary": true,
+      "runs": {
+        "4": {
+          "wall_s": 9.89,
+          "peak_rss_kib": 498596,
+          "fields": {
+            "tracer": {
+              "times": [
+                0.0,
+                0.5,
+                1.0
+              ],
+              "total_mass": [
+                769.7611859558727,
+                62391.569406402516,
+                72312.61196372846
+              ],
+              "balance": [
+                {
+                  "time": 0.5,
+                  "residual": -2.342858351767063e-09,
+                  "scale": 151546.4403476133,
+                  "relative": 1.54596726019633e-14
+                },
+                {
+                  "time": 1.0,
+                  "residual": 2.408341970294714e-09,
+                  "scale": 151546.4403476133,
+                  "relative": 1.5891775252328736e-14
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "central_wall": -151546.44034761345,
+              "portal_wall": 151546.44034761348
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-10
+          },
+          "phases_s": {
+            "cells": 0.0,
+            "exchange": 0.0,
+            "output": 0.599699013,
+            "pressure": 0.643017442,
+            "setup": 7.872793707,
+            "transport": 0.6714212900000001
+          }
+        },
+        "2": {
+          "wall_s": 9.09,
+          "peak_rss_kib": 415976,
+          "fields": {
+            "tracer": {
+              "times": [
+                0.0,
+                0.5,
+                1.0
+              ],
+              "total_mass": [
+                769.7611859558629,
+                62391.569406402865,
+                72312.61196372689
+              ],
+              "balance": [
+                {
+                  "time": 0.5,
+                  "residual": -1.673470251262188e-09,
+                  "scale": 151546.44034761333,
+                  "relative": 1.1042623287116641e-14
+                },
+                {
+                  "time": 1.0,
+                  "residual": -1.4733814168721437e-09,
+                  "scale": 151546.44034761333,
+                  "relative": 9.722309633222261e-15
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "central_wall": -151546.44034761345,
+              "portal_wall": 151546.44034761342
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-10
+          },
+          "phases_s": {
+            "cells": 0.0,
+            "exchange": 0.0,
+            "output": 0.456577002,
+            "pressure": 0.423951251,
+            "setup": 7.45869255,
+            "transport": 0.6636823190000001
+          }
+        }
+      },
+      "mesh": {
+        "vertices": 4163,
+        "cells": 18402,
+        "dimension": 3,
+        "total_p1_dofs_per_field": 4163,
+        "essential_dofs": {
+          "tracer": 363,
+          "pressure": 505
+        },
+        "free_p1_dofs": {
+          "tracer": 3800,
+          "pressure": 3658
+        }
+      }
+    },
+    "variable3d": {
+      "comparison": {
+        "passed": false,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 12489,
+            "reference_linf": 1.0,
+            "max_abs": 0.00033166958472408137,
+            "scaled_linf": 0.00033166958472408137,
+            "relative_l2": 2.8803767184761735e-05,
+            "tolerance": 1.0001000000000001e-05,
+            "passed": false
+          },
+          "flow/pressure": {
+            "count": 4163,
+            "reference_linf": 390.0,
+            "max_abs": 1.7053025658242404e-13,
+            "scaled_linf": 4.372570681600617e-16,
+            "relative_l2": 7.566111639071758e-17,
+            "tolerance": 0.003900001,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 55206,
+            "reference_linf": 89.12318625716486,
+            "max_abs": 1.1901590823981678e-12,
+            "scaled_linf": 1.3354090359426391e-14,
+            "relative_l2": 3.4861852233057205e-15,
+            "tolerance": 0.0008912328625716487,
+            "passed": true
+          }
+        }
+      },
+      "matched_binary": true,
+      "runs": {
+        "4": {
+          "wall_s": 9.83,
+          "peak_rss_kib": 500824,
+          "fields": {
+            "tracer": {
+              "times": [
+                0.0,
+                0.5,
+                1.0
+              ],
+              "total_mass": [
+                516.6516037307279,
+                66465.83532227878,
+                82289.1690208113
+              ],
+              "balance": [
+                {
+                  "time": 0.5,
+                  "residual": -2.578599378466606e-08,
+                  "scale": 151546.4403476133,
+                  "relative": 1.7015242143278863e-13
+                },
+                {
+                  "time": 1.0,
+                  "residual": -9.49512468650937e-10,
+                  "scale": 151546.4403476133,
+                  "relative": 6.2654884302987916e-15
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "central_wall": -151546.44034761345,
+              "portal_wall": 151546.44034761348
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-10
+          },
+          "phases_s": {
+            "cells": 0.0,
+            "exchange": 0.0,
+            "output": 0.6157045500000001,
+            "pressure": 0.661864047,
+            "setup": 7.832879407,
+            "transport": 0.61934099
+          }
+        },
+        "2": {
+          "wall_s": 9.16,
+          "peak_rss_kib": 415980,
+          "fields": {
+            "tracer": {
+              "times": [
+                0.0,
+                0.5,
+                1.0
+              ],
+              "total_mass": [
+                516.6516037307277,
+                66465.73259932159,
+                82288.86576322887
+              ],
+              "balance": [
+                {
+                  "time": 0.5,
+                  "residual": -2.4621840566396713e-08,
+                  "scale": 151546.44034761333,
+                  "relative": 1.624705965374031e-13
+                },
+                {
+                  "time": 1.0,
+                  "residual": -1.7280399333685637e-09,
+                  "scale": 151546.44034761333,
+                  "relative": 1.1402708829087836e-14
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "central_wall": -151546.44034761345,
+              "portal_wall": 151546.44034761342
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-10
+          },
+          "phases_s": {
+            "cells": 0.0,
+            "exchange": 0.0,
+            "output": 0.46005348500000004,
+            "pressure": 0.424895612,
+            "setup": 7.56446397,
+            "transport": 0.6212909440000001
+          }
+        }
+      },
+      "mesh": {
+        "vertices": 4163,
+        "cells": 18402,
+        "dimension": 3,
+        "total_p1_dofs_per_field": 4163,
+        "essential_dofs": {
+          "tracer": 363,
+          "pressure": 505
+        },
+        "free_p1_dofs": {
+          "tracer": 3800,
+          "pressure": 3658
+        }
+      }
+    },
+    "vessels": {
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 201144,
+            "reference_linf": 1.0,
+            "max_abs": 2.831068712794149e-15,
+            "scaled_linf": 2.831068712794149e-15,
+            "relative_l2": 1.7974775237385892e-16,
+            "tolerance": 1.0001000000000001e-05,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 67048,
+            "reference_linf": 3468.4,
+            "max_abs": 1.3642420526593924e-12,
+            "scaled_linf": 3.9333469399705695e-16,
+            "relative_l2": 5.722262065100602e-17,
+            "tolerance": 0.034684001000000006,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 1089420,
+            "reference_linf": 127.04704974956704,
+            "max_abs": 8.526512829121202e-14,
+            "scaled_linf": 6.711303289551798e-16,
+            "relative_l2": 1.6000372462113586e-15,
+            "tolerance": 0.0012704714974956703,
+            "passed": true
+          }
+        }
+      },
+      "matched_binary": true,
+      "runs": {
+        "4": {
+          "wall_s": 87.13,
+          "peak_rss_kib": 8096384,
+          "fields": {
+            "tracer": {
+              "times": [
+                0.0,
+                5.0,
+                10.0
+              ],
+              "total_mass": [
+                194952599798.8185,
+                214969189528.5962,
+                235779392882.56873
+              ],
+              "balance": [
+                {
+                  "time": 5.0,
+                  "residual": -0.0011105537414550781,
+                  "scale": 6417595620.0815525,
+                  "relative": 1.7304825782104445e-13
+                },
+                {
+                  "time": 10.0,
+                  "residual": 0.001590728759765625,
+                  "scale": 6417595620.0815525,
+                  "relative": 2.478698961318181e-13
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "A_terminal": 6417595620.081547,
+              "P_terminal": -1629445285.8937218,
+              "V_terminal": -4788150334.187826
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-10
+          },
+          "phases_s": {
+            "cells": 0.0,
+            "exchange": 0.0,
+            "output": 16.387710562,
+            "pressure": 21.625077341,
+            "setup": 37.610782272,
+            "transport": 10.902761757
+          }
+        },
+        "2": {
+          "wall_s": 72.51,
+          "peak_rss_kib": 3095784,
+          "fields": {
+            "tracer": {
+              "times": [
+                0.0,
+                5.0,
+                10.0
+              ],
+              "total_mass": [
+                194952599798.81628,
+                214969189528.6073,
+                235779392882.56567
+              ],
+              "balance": [
+                {
+                  "time": 5.0,
+                  "residual": 0.0015578269958496094,
+                  "scale": 6417595620.081551,
+                  "relative": 2.42743090726214e-13
+                },
+                {
+                  "time": 10.0,
+                  "residual": -0.0012412071228027344,
+                  "scale": 6417595620.081551,
+                  "relative": 1.934068763882262e-13
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "A_terminal": 6417595620.081549,
+              "P_terminal": -1629445285.8937218,
+              "V_terminal": -4788150334.187826
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-10
+          },
+          "phases_s": {
+            "cells": 0.0,
+            "exchange": 0.0,
+            "output": 13.082370086,
+            "pressure": 14.105548393,
+            "setup": 34.118200828,
+            "transport": 10.921739813
+          }
+        }
+      },
+      "mesh": {
+        "vertices": 67048,
+        "cells": 363140,
+        "dimension": 3,
+        "total_p1_dofs_per_field": 67048,
+        "essential_dofs": {
+          "tracer": 2745,
+          "pressure": 3948
+        },
+        "free_p1_dofs": {
+          "tracer": 64303,
+          "pressure": 63100
+        }
+      }
+    },
+    "vessels_10": {
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 751059,
+            "reference_linf": 1.0115992517111703,
+            "max_abs": 2.097367443899674e-13,
+            "scaled_linf": 2.0733185007322545e-13,
+            "relative_l2": 4.2510749713885685e-15,
+            "tolerance": 1.0116992517111705e-05,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 250353,
+            "reference_linf": 3468.4,
+            "max_abs": 1.3642420526593924e-12,
+            "scaled_linf": 3.9333469399705695e-16,
+            "relative_l2": 4.1664368906408503e-17,
+            "tolerance": 0.034684001000000006,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 4026486,
+            "reference_linf": 248.13223369375703,
+            "max_abs": 8.292886377603281e-10,
+            "scaled_linf": 3.3421237757599444e-12,
+            "relative_l2": 7.694641338712332e-13,
+            "tolerance": 0.0024813233369375704,
+            "passed": true
+          }
+        }
+      },
+      "matched_binary": false,
+      "runs": {
+        "4": {
+          "wall_s": 438.28,
+          "peak_rss_kib": 29848092,
+          "fields": {
+            "tracer": {
+              "times": [
+                0.0,
+                5.0,
+                10.0
+              ],
+              "total_mass": [
+                23218420874.056522,
+                31532073646.429695,
+                40868238708.779724
+              ],
+              "balance": [
+                {
+                  "time": 5.0,
+                  "residual": -0.0006322860717773438,
+                  "scale": 2482636766.366685,
+                  "relative": 2.546832788199976e-13
+                },
+                {
+                  "time": 10.0,
+                  "residual": -0.0002906322479248047,
+                  "scale": 2482636766.366685,
+                  "relative": 1.170659565918466e-13
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "A_terminal": 2482636766.366684,
+              "P_terminal": -755721701.368511,
+              "V_terminal": -1726915064.9981618
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-10
+          },
+          "phases_s": {
+            "cells": 0.0,
+            "exchange": 0.0,
+            "output": 76.744118934,
+            "pressure": 114.956823049,
+            "setup": 189.769105657,
+            "transport": 53.919670156
+          }
+        },
+        "2": {
+          "wall_s": 365.11,
+          "peak_rss_kib": 11272092,
+          "fields": {
+            "tracer": {
+              "times": [
+                0.0,
+                5.0,
+                10.0
+              ],
+              "total_mass": [
+                23218420874.057426,
+                31532073646.432137,
+                40868238708.78434
+              ],
+              "balance": [
+                {
+                  "time": 5.0,
+                  "residual": -0.000324249267578125,
+                  "scale": 2482636766.366684,
+                  "relative": 1.3060680965128089e-13
+                },
+                {
+                  "time": 10.0,
+                  "residual": 0.00014495849609375,
+                  "scale": 2482636766.366684,
+                  "relative": 5.838892666763146e-14
+                }
+              ]
+            }
+          },
+          "perfusion": {
+            "tag_flows": {
+              "A_terminal": 2482636766.366683,
+              "P_terminal": -755721701.3685108,
+              "V_terminal": -1726915064.998162
+            },
+            "pressure_islands": {
+              "count": 0,
+              "area_um2": 0.0
+            }
+          },
+          "solver": {
+            "linear_rtol": 1e-10
+          },
+          "phases_s": {
+            "cells": 0.0,
+            "exchange": 0.0,
+            "output": 60.442966993999995,
+            "pressure": 71.33100875,
+            "setup": 176.959089953,
+            "transport": 55.534023333
+          }
+        }
+      },
+      "mesh": {
+        "vertices": 250353,
+        "cells": 1342162,
+        "dimension": 3,
+        "total_p1_dofs_per_field": 250353,
+        "essential_dofs": {
+          "tracer": 2022,
+          "pressure": 2636
+        },
+        "free_p1_dofs": {
+          "tracer": 248331,
+          "pressure": 247717
+        }
+      }
+    }
+  },
+  "full_reference_note": "Full shipped vessel degree 4 used a preceding binary. Only the smaller vessel pair isolates the effect of degree 2.",
+  "accuracy": "Each array uses maximum absolute error <= 1e-9 + 1e-5 * reference L-infinity norm."
+}

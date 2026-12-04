@@ -15,9 +15,11 @@ use petsc::{
 
 /// A vector handed to another thread, which safe code cannot do (`Vector` is not `Send`): as a
 /// raw pointer which a caller declares sendable, the way a mistake in unsafe code would.
+#[cfg(debug_assertions)]
 struct Sendable(*const Vector);
 
 // SAFETY: not safe; the test shows that the wrappers refuse the call on the other thread.
+#[cfg(debug_assertions)]
 unsafe impl Send for Sendable {}
 
 #[cfg(debug_assertions)]

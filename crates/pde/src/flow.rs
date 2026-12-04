@@ -256,7 +256,8 @@ impl Flow {
             .iter()
             .zip(&data)
             .map(|(level, data)| {
-                let op = Transport::new(level, Rc::clone(data), Terms::Steady)?;
+                let mut op = Transport::new(level, Rc::clone(data), Terms::Steady)?;
+                op.share_assembly_buffer(&levels[finest]);
                 Ok(SharedOperator(Rc::new(RefCell::new(op))))
             })
             .collect::<Result<Vec<_>>>()?;

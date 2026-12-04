@@ -1,10 +1,10 @@
 //! The P1 discretization of a mesh level: `PetscFE`, section, and libCEED restrictions, bases
 //! and quadrature geometry.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashSet};
-use std::ops::Range;
-use std::rc::Rc;
+use std::ops::{Deref, Range};
+use std::rc::{Rc, Weak};
 
 use ceed::{Basis, CVector, Ceed, ElemRestriction, EvalMode, FieldVector, Operator, QFunction};
 use mesh::Mesh;
@@ -77,6 +77,47 @@ impl BoundaryFacet {
 #[derive(Debug)]
 pub(crate) struct Shared {
     pub(crate) dm: Dm,
+    geometry: Rc<Geometry>,
+    /// For each entry of a local vector, its global index (negative for essential dofs).
+    pub(crate) local_to_global: Rc<Vec<i64>>,
+    /// The sizes of global vectors: on this process, and in all.
+    pub(crate) global_sizes: (usize, usize),
+    /// The length of local vectors.
+    pub(crate) local_size: usize,
+    /// The essential tags and the local dofs they constrain, in the order given.
+    essential: Vec<(String, Vec<usize>)>,
+    /// The floating components pinned, see [`Discretization::pinned_hierarchy`].
+    floating: Floating,
+    /// The area tags of the mesh (its tags of the dimension of the mesh), sorted by name: the
+    /// same on every process.
+    pub(crate) area_tags: Vec<String>,
+    /// For each local cell, the index in `area_tags` of its area tag, if any.
+    cell_tags: Vec<Option<u32>>,
+    /// Events on the discretization, for tests of the reuse of operators.
+    pub(crate) counts: Counts,
+}
+
+impl Deref for Shared {
+    type Target = Geometry;
+
+    fn deref(&self) -> &Geometry {
+        &self.geometry
+    }
+}
+
+/// Boundary-independent data for one local P1 layout, affine mesh and libCEED context.
+#[derive(Debug)]
+pub(crate) struct Geometry {
+    // Keep the original DM alive while its identity is used in the cache.
+    source: Dm,
+    quadrature: petsc::Quadrature,
+    /// Owned exterior facets, independent of boundary labels and essential constraints.
+    boundary_facets: Vec<BoundaryFacet>,
+    /// Live global numberings of fields on this layout, including constrained entries.
+    numberings: RefCell<Vec<Weak<Vec<i64>>>>,
+    /// Numeric COO work buffer reused by operators on this geometry.
+    pub(crate) assembly: Rc<RefCell<Vec<f64>>>,
+    pub(crate) afc_workspaces: RefCell<Vec<Rc<crate::afc::device::Workspace>>>,
     pub(crate) ceed: Ceed,
     /// The dimension of the mesh, 2 or 3.
     pub(crate) dim: usize,
@@ -92,34 +133,301 @@ pub(crate) struct Shared {
     pub(crate) point_restriction: ElemRestriction,
     /// The point data of the transport operator (`kernels.data_size` components per point).
     pub(crate) p_data_restriction: ElemRestriction,
-    /// For each entry of a local vector, its global index (negative for essential dofs).
-    pub(crate) local_to_global: Vec<i64>,
-    /// The sizes of global vectors: on this process, and in all.
-    pub(crate) global_sizes: (usize, usize),
-    /// The length of local vectors.
-    pub(crate) local_size: usize,
     points: Vec<[f64; 3]>,
     /// The weights of the points: `w det J`, in the layout of [`Discretization`].
     weights: Vec<f64>,
     /// The coordinates of the node of each entry of a local vector.
     nodes: Vec<[f64; 3]>,
-    /// The essential tags and the local dofs they constrain, in the order given.
-    essential: Vec<(String, Vec<usize>)>,
-    /// The floating components pinned, see [`Discretization::pinned_hierarchy`].
-    floating: Floating,
-    /// The area tags of the mesh (its tags of the dimension of the mesh), sorted by name: the
-    /// same on every process.
-    pub(crate) area_tags: Vec<String>,
-    /// For each local cell, the index in `area_tags` of its area tag, if any.
-    cell_tags: Vec<Option<u32>>,
     /// The local dofs of the nodes of each local cell, [cell][node] (closure order, the order of
     /// the basis).
     cell_dofs: Vec<usize>,
     /// The values of the basis functions at the quadrature points of the reference cell,
     /// [point][node].
     basis_values: Vec<f64>,
-    /// Events on the discretization, for tests of the reuse of operators.
-    pub(crate) counts: Counts,
+}
+
+thread_local! {
+    static GEOMETRIES: RefCell<Vec<Weak<Geometry>>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Geometry {
+    fn for_layout(
+        source: &Dm,
+        dm: &Dm,
+        ceed: &Ceed,
+        fe: &Fe,
+        offsets: &LocalOffsets,
+        dim: usize,
+    ) -> Result<Rc<Self>> {
+        let x_offsets = dm.coordinate_dm()?.local_offsets(0)?;
+        let coordinates = dm.local_coordinates()?;
+        let quadrature = fe.quadrature()?;
+        let local_size = offsets.local_size;
+        let kernels = kernels(dim);
+        let num_cells = offsets.num_cells;
+        if x_offsets.num_cells != num_cells
+            || x_offsets.cell_size != offsets.cell_size
+            || x_offsets.num_comp != dim
+            || x_offsets.local_size != coordinates.len()
+        {
+            return Err(PdeError::Unsupported(format!(
+                "a cell restriction of {} cells for local vectors of length \
+                 {local_size}, and of {} cells with {} components for {} coordinates",
+                num_cells,
+                x_offsets.num_cells,
+                x_offsets.num_comp,
+                coordinates.len()
+            )));
+        }
+
+        // A DM reference can be mutated through another handle. Check the actual affine
+        // geometry and cell layout in addition to the source and backend identities.
+        let cached = GEOMETRIES.with_borrow_mut(|entries| {
+            entries.retain(|entry| entry.strong_count() > 0);
+            entries.iter().filter_map(Weak::upgrade).find(|geometry| {
+                geometry.source.as_raw() == source.as_raw()
+                    && geometry.ceed.as_raw() == ceed.as_raw()
+                    && geometry.quadrature == quadrature
+                    && geometry.dim == dim
+                    && geometry.nodes.len() == local_size
+                    && geometry.cell_dofs.len() == offsets.offsets.len()
+                    && geometry
+                        .cell_dofs
+                        .iter()
+                        .zip(offsets.offsets.iter().zip(&x_offsets.offsets))
+                        .all(|(&dof, (&offset, &x))| {
+                            let x = x as usize;
+                            dof == offset as usize
+                                && geometry.nodes[dof][..dim] == coordinates[x..x + dim]
+                        })
+            })
+        });
+        // Building geometry checks orientation collectively. Rebuild on every process
+        // if even one lacks a matching live entry.
+        if dm.comm().max_int(cached.is_none().into())? == 0 {
+            return Ok(cached.expect("all processes have matching geometry"));
+        }
+        // The node of an entry of a local vector: a vertex, where the coordinate restriction
+        // has the coordinates of the same node of the same cell.
+        let mut nodes = vec![[f64::NAN; 3]; local_size];
+        for (&dof, &x) in offsets.offsets.iter().zip(&x_offsets.offsets) {
+            let (dof, x) = (dof as usize, x as usize);
+            let mut node = [0.0; 3];
+            node[..dim].copy_from_slice(&coordinates[x..x + dim]);
+            nodes[dof] = node;
+        }
+
+        let tabulation = fe.tabulation()?;
+        let basis = basis_of(ceed, &quadrature, &tabulation, 1)?;
+        let basis_x = basis_of(ceed, &quadrature, &tabulation, dim)?;
+        let basis_values = tabulation.values;
+        let cell_dofs = offsets.offsets.iter().map(|&d| d as usize).collect();
+        let q = basis.num_quadrature_points();
+        let restriction = restriction_of(ceed, offsets, 1)?;
+        let restriction_x = restriction_of(ceed, &x_offsets, dim)?;
+        let x = CVector::from_slice(ceed, &coordinates)?;
+        let per_point = |num_comp: usize| {
+            ElemRestriction::strided_with(
+                ceed,
+                num_cells,
+                q,
+                num_comp,
+                num_cells * q * num_comp,
+                [1, q, q * num_comp],
+            )
+        };
+        let geometry_size = kernels.geometry_size;
+        let q_data_restriction = per_point(geometry_size)?;
+        let point_restriction = per_point(1)?;
+        let p_data_restriction = per_point(kernels.data_size)?;
+
+        // The geometry: w det(J) and J^-1 at every point.
+        // SAFETY: the fields match what SetupGeometry<dim>D reads and writes; no context.
+        let (geometry, geometry_source) = kernels.geometry;
+        let mut qf_geometry = unsafe { QFunction::interior(ceed, 1, geometry, geometry_source) }?;
+        qf_geometry.add_input("dx", dim * dim, EvalMode::Grad)?;
+        qf_geometry.add_input("weight", 1, EvalMode::Weight)?;
+        qf_geometry.add_output("q_data", geometry_size, EvalMode::None)?;
+        let mut op = Operator::new(ceed, &qf_geometry)?;
+        op.set_field(
+            "dx",
+            Some(&restriction_x),
+            Some(&basis_x),
+            FieldVector::Active,
+        )?;
+        op.set_field("weight", None, Some(&basis_x), FieldVector::None)?;
+        op.set_field(
+            "q_data",
+            Some(&q_data_restriction),
+            None,
+            FieldVector::Active,
+        )?;
+        let mut q_data = CVector::new(ceed, q_data_restriction.l_size())?;
+        op.apply(&x, &mut q_data)?;
+        check_orientation(
+            dm,
+            &q_data,
+            geometry_size,
+            &basis.quadrature_weights()?,
+            num_cells,
+        )?;
+        // w det(J) at [e][0][q].
+        let weights = q_data.with_array(|values| {
+            values
+                .chunks_exact(geometry_size * q)
+                .flat_map(|cell| cell[..q].iter().copied())
+                .collect()
+        })?;
+
+        // The coordinates of the points.
+        // SAFETY: the fields match what QuadraturePoints<dim>D reads and writes; no context.
+        let (points, points_source) = kernels.points;
+        let mut qf_points = unsafe { QFunction::interior(ceed, 1, points, points_source) }?;
+        qf_points.add_input("x", dim, EvalMode::Interp)?;
+        qf_points.add_output("x_q", dim, EvalMode::None)?;
+        let mut op = Operator::new(ceed, &qf_points)?;
+        op.set_field(
+            "x",
+            Some(&restriction_x),
+            Some(&basis_x),
+            FieldVector::Active,
+        )?;
+        let points_restriction = per_point(dim)?;
+        op.set_field("x_q", Some(&points_restriction), None, FieldVector::Active)?;
+        let mut x_q = vec![0.0; points_restriction.l_size()];
+        op.apply_slices(&coordinates, &mut x_q)?;
+        // Cell e holds x, y (and z) of its points: [e][c][q].
+        let points = x_q
+            .chunks_exact(dim * q)
+            .flat_map(|cell| {
+                (0..q).map(move |i| {
+                    let mut x = [0.0; 3];
+                    for (c, x) in x.iter_mut().enumerate().take(dim) {
+                        *x = cell[c * q + i];
+                    }
+                    x
+                })
+            })
+            .collect();
+
+        let mut geometry = Geometry {
+            boundary_facets: Vec::new(),
+            numberings: RefCell::default(),
+            source: source.clone(),
+            quadrature,
+            ceed: ceed.clone(),
+            dim,
+            kernels,
+            assembly: Rc::default(),
+            afc_workspaces: RefCell::default(),
+            restriction,
+            basis,
+            q_data,
+            q_data_restriction,
+            point_restriction,
+            p_data_restriction,
+            points,
+            weights,
+            nodes,
+            cell_dofs,
+            basis_values,
+        };
+        geometry.boundary_facets = geometry.collect_boundary_facets(dm)?;
+        let geometry = Rc::new(geometry);
+        GEOMETRIES.with_borrow_mut(|entries| entries.push(Rc::downgrade(&geometry)));
+        Ok(geometry)
+    }
+
+    fn numbering(&self, indices: Vec<i64>) -> Rc<Vec<i64>> {
+        let mut numberings = self.numberings.borrow_mut();
+        numberings.retain(|entry| entry.strong_count() > 0);
+        if let Some(shared) = numberings
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|live| live.as_slice() == indices)
+        {
+            return shared;
+        }
+        let shared = Rc::new(indices);
+        numberings.push(Rc::downgrade(&shared));
+        shared
+    }
+
+    fn collect_boundary_facets(&self, dm: &Dm) -> Result<Vec<BoundaryFacet>> {
+        let faces = dm.boundary_faces()?;
+        let mine = || -> Result<_> {
+            let cells = dm.height_stratum(0)?;
+            let ghosts = dm.ghost_points()?;
+            let vertices = dm.depth_stratum(0)?;
+            let mut facets = Vec::new();
+            for point in faces {
+                if ghosts.binary_search(&point).is_ok() {
+                    continue;
+                }
+                let support = dm.support(point)?;
+                let facet = match support.as_slice() {
+                    &[cell] if cells.contains(&cell) => {
+                        self.facet(dm, point, (cell - cells.start) as usize, &vertices)?
+                    }
+                    _ => None,
+                };
+                let Some(facet) = facet else {
+                    return Err(PdeError::Unsupported(format!(
+                        "boundary facet {point} with {} cells, or not of the vertices of its cell",
+                        support.len()
+                    )));
+                };
+                facets.push(facet);
+            }
+            Ok(facets)
+        };
+        agree(&dm.comm(), mine())
+    }
+
+    /// The facet `point` of the local cell `cell`, with its outward normal from the cell (the
+    /// [`Simplex::facet_normal`] of the vertex of the cell not on it); `None` unless its vertices
+    /// are `dim` vertices of the cell. `vertices` is the vertex stratum of the DM.
+    fn facet(
+        &self,
+        dm: &Dm,
+        point: petsc::Point,
+        cell: usize,
+        vertices: &Range<petsc::Point>,
+    ) -> Result<Option<BoundaryFacet>> {
+        let dim = self.dim;
+        let mut facet = [0; 3];
+        let mut count = 0;
+        for p in dm.closure(point)? {
+            if vertices.contains(&p) {
+                if count == dim {
+                    return Ok(None);
+                }
+                facet[count] = dm.local_dofs(p)?.start;
+                count += 1;
+            }
+        }
+        let nodes = dim + 1;
+        let Some(dofs) = self.cell_dofs.get(cell * nodes..(cell + 1) * nodes) else {
+            return Ok(None);
+        };
+        let on_facet = &facet[..count];
+        let mut opposite = dofs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| !on_facet.contains(d));
+        let (Some((opposite, _)), None, true) = (opposite.next(), opposite.next(), count == dim)
+        else {
+            return Ok(None);
+        };
+        let corners: Vec<[f64; 3]> = dofs.iter().map(|&d| self.nodes[d]).collect();
+        Ok(Some(BoundaryFacet {
+            point,
+            cell,
+            vertices: facet,
+            count,
+            normal: Simplex::new(&corners).facet_normal(opposite),
+        }))
+    }
 }
 
 /// The number of times an event happened on a [`Discretization`], for tests of the reuse of
@@ -143,9 +451,15 @@ impl Counts {
     }
 }
 
-/// The quadrature degree of degree `degree` elements: mass matrices are integrated exactly.
-fn quadrature_degree(degree: usize) -> usize {
-    2 * degree
+/// PETSc requests a simplex rule of exact degree twice the quadrature order.
+fn quadrature_order() -> Result<usize> {
+    match petsc::global_option("-pde_quadrature_degree")?.as_deref() {
+        Some("2") => Ok(1),
+        None | Some("4") => Ok(2),
+        Some(value) => Err(PdeError::Unsupported(format!(
+            "-pde_quadrature_degree expects 2 or 4, got {value:?}"
+        ))),
+    }
 }
 
 impl Discretization {
@@ -265,7 +579,6 @@ impl Discretization {
                 "meshes of dimension {dim} (dimensions 2 and 3 are supported)"
             )));
         }
-        let kernels = kernels(dim);
         // A process without cells has no cell type: the processes decide together.
         let other_cells = !source.height_stratum(0)?.is_empty() && !source.is_simplex()?;
         if source.comm().max_int(other_cells.into())? > 0 {
@@ -280,12 +593,13 @@ impl Discretization {
         let degree = degree as usize;
 
         let mut dm = source.clone_mesh()?;
+        dm.set_linear_algebra_from_options()?;
         if let Some(coarse) = coarse {
             dm.set_coarse_dm(coarse)?;
         }
         // The affine coordinate element, for the restriction of the coordinates.
         dm.set_coordinate_disc(None, false)?;
-        let fe = Fe::lagrange(dim, 1, true, degree, quadrature_degree(degree))?;
+        let fe = Fe::lagrange(dim, 1, true, degree, quadrature_order()?)?;
         dm.add_field(&fe)?;
         dm.create_ds()?;
         for tag in &tags {
@@ -313,154 +627,27 @@ impl Discretization {
 
         let offsets = dm.local_offsets(0)?;
         let (area_tags, cell_tags) = area_tags(mesh, &dm, dim)?;
-        let x_offsets = dm.coordinate_dm()?.local_offsets(0)?;
-        let coordinates = dm.local_coordinates()?;
-        let num_cells = offsets.num_cells;
-        if offsets.local_size != local_size
-            || cell_tags.len() != num_cells
-            || x_offsets.num_cells != num_cells
-            || x_offsets.num_comp != dim
-            || x_offsets.local_size != coordinates.len()
-        {
+        if offsets.local_size != local_size || cell_tags.len() != offsets.num_cells {
             return Err(PdeError::Unsupported(format!(
-                "a cell restriction of {} cells ({} cells in the mesh) for local vectors of length \
-                 {local_size}, and of {} cells with {} components for {} coordinates",
-                num_cells,
-                cell_tags.len(),
-                x_offsets.num_cells,
-                x_offsets.num_comp,
-                coordinates.len()
+                "a cell restriction of {} cells and {} local entries for {} cells and {local_size} local entries",
+                offsets.num_cells,
+                offsets.local_size,
+                cell_tags.len()
             )));
         }
-
-        // The node of an entry of a local vector: a vertex, where the coordinate restriction
-        // has the coordinates of the same node of the same cell.
-        let mut nodes = vec![[f64::NAN; 3]; local_size];
-        for (&dof, &x) in offsets.offsets.iter().zip(&x_offsets.offsets) {
-            let (dof, x) = (dof as usize, x as usize);
-            let mut node = [0.0; 3];
-            node[..dim].copy_from_slice(&coordinates[x..x + dim]);
-            nodes[dof] = node;
-        }
-
-        let basis = basis_of(ceed, &fe, 1)?;
-        let basis_x = basis_of(ceed, &fe, dim)?;
-        // P1: the gradients at the first quadrature point, [q][p][d].
-        let tabulation = fe.tabulation()?;
-        let basis_values = tabulation.values.clone();
-        let cell_dofs = offsets.offsets.iter().map(|&d| d as usize).collect();
-        let q = basis.num_quadrature_points();
-        let restriction = restriction_of(ceed, &offsets, 1)?;
-        let restriction_x = restriction_of(ceed, &x_offsets, dim)?;
-        let x = CVector::from_slice(ceed, &coordinates)?;
-        let per_point = |num_comp: usize| {
-            ElemRestriction::strided_with(
-                ceed,
-                num_cells,
-                q,
-                num_comp,
-                num_cells * q * num_comp,
-                [1, q, q * num_comp],
-            )
-        };
-        let geometry_size = kernels.geometry_size;
-        let q_data_restriction = per_point(geometry_size)?;
-        let point_restriction = per_point(1)?;
-        let p_data_restriction = per_point(kernels.data_size)?;
-
-        // The geometry: w det(J) and J^-1 at every point.
-        // SAFETY: the fields match what SetupGeometry<dim>D reads and writes; no context.
-        let (geometry, source) = kernels.geometry;
-        let mut qf_geometry = unsafe { QFunction::interior(ceed, 1, geometry, source) }?;
-        qf_geometry.add_input("dx", dim * dim, EvalMode::Grad)?;
-        qf_geometry.add_input("weight", 1, EvalMode::Weight)?;
-        qf_geometry.add_output("q_data", geometry_size, EvalMode::None)?;
-        let mut op = Operator::new(ceed, &qf_geometry)?;
-        op.set_field(
-            "dx",
-            Some(&restriction_x),
-            Some(&basis_x),
-            FieldVector::Active,
-        )?;
-        op.set_field("weight", None, Some(&basis_x), FieldVector::None)?;
-        op.set_field(
-            "q_data",
-            Some(&q_data_restriction),
-            None,
-            FieldVector::Active,
-        )?;
-        let mut q_data = CVector::new(ceed, q_data_restriction.l_size())?;
-        op.apply(&x, &mut q_data)?;
-        check_orientation(
-            &dm,
-            &q_data,
-            geometry_size,
-            &basis.quadrature_weights()?,
-            num_cells,
-        )?;
-        // w det(J) at [e][0][q].
-        let weights = q_data.with_array(|values| {
-            values
-                .chunks_exact(geometry_size * q)
-                .flat_map(|cell| cell[..q].iter().copied())
-                .collect()
-        })?;
-
-        // The coordinates of the points.
-        // SAFETY: the fields match what QuadraturePoints<dim>D reads and writes; no context.
-        let (points, source) = kernels.points;
-        let mut qf_points = unsafe { QFunction::interior(ceed, 1, points, source) }?;
-        qf_points.add_input("x", dim, EvalMode::Interp)?;
-        qf_points.add_output("x_q", dim, EvalMode::None)?;
-        let mut op = Operator::new(ceed, &qf_points)?;
-        op.set_field(
-            "x",
-            Some(&restriction_x),
-            Some(&basis_x),
-            FieldVector::Active,
-        )?;
-        let points_restriction = per_point(dim)?;
-        op.set_field("x_q", Some(&points_restriction), None, FieldVector::Active)?;
-        let mut x_q = vec![0.0; points_restriction.l_size()];
-        op.apply_slices(&coordinates, &mut x_q)?;
-        // Cell e holds x, y (and z) of its points: [e][c][q].
-        let points = x_q
-            .chunks_exact(dim * q)
-            .flat_map(|cell| {
-                (0..q).map(move |i| {
-                    let mut x = [0.0; 3];
-                    for (c, x) in x.iter_mut().enumerate().take(dim) {
-                        *x = cell[c * q + i];
-                    }
-                    x
-                })
-            })
-            .collect();
+        let geometry = Geometry::for_layout(source, &dm, ceed, &fe, &offsets, dim)?;
 
         Ok(Discretization {
             shared: Rc::new(Shared {
                 dm,
-                ceed: ceed.clone(),
-                dim,
-                kernels,
-                restriction,
-                basis,
-                q_data,
-                q_data_restriction,
-                point_restriction,
-                p_data_restriction,
-                local_to_global,
+                local_to_global: geometry.numbering(local_to_global),
+                geometry,
                 global_sizes,
                 local_size,
-                points,
-                weights,
-                nodes,
                 essential,
                 floating,
                 area_tags,
                 cell_tags,
-                cell_dofs,
-                basis_values,
                 counts: Counts::default(),
             }),
         })
@@ -609,12 +796,19 @@ impl Discretization {
                     if !facets.contains(&point) || ghosts.binary_search(&point).is_ok() {
                         continue;
                     }
-                    let facet = match dm.support(point)?.first() {
-                        Some(&cell) if cells.contains(&cell) => {
-                            self.facet(point, (cell - cells.start) as usize, &vertices)?
-                        }
-                        _ => None,
-                    };
+                    let exterior = &self.shared.geometry.boundary_facets;
+                    let facet =
+                        match exterior.binary_search_by_key(&point, |f| f.point) {
+                            Ok(i) => Some(exterior[i]),
+                            // A flux tag can also mark an internal interface.
+                            Err(_) => match dm.support(point)?.first() {
+                                Some(&cell) if cells.contains(&cell) => self
+                                    .shared
+                                    .geometry
+                                    .facet(dm, point, (cell - cells.start) as usize, &vertices)?,
+                                _ => None,
+                            },
+                        };
                     let Some(facet) = facet else {
                         return Err(PdeError::Unsupported(format!(
                             "facet {point} of tag '{tag}' without a cell of its vertices"
@@ -642,86 +836,9 @@ impl Discretization {
         Ok(load)
     }
 
-    /// The facets of the boundary of the domain on this process (each on one process), with
-    /// their cells and outward normals, for integrals over the boundary. Collective.
-    ///
-    /// Errors (on every process): [`PdeError::Unsupported`] for a facet which is not of one
-    /// local cell and as many vertices as the dimension.
-    pub(crate) fn boundary_facets(&self) -> Result<Vec<BoundaryFacet>> {
-        let dm = &self.shared.dm;
-        let faces = dm.boundary_faces()?;
-        let mine = || -> Result<_> {
-            let cells = dm.height_stratum(0)?;
-            let ghosts = dm.ghost_points()?;
-            let vertices = dm.depth_stratum(0)?;
-            let mut facets = Vec::new();
-            for point in faces {
-                if ghosts.binary_search(&point).is_ok() {
-                    continue;
-                }
-                let support = dm.support(point)?;
-                let facet = match support.as_slice() {
-                    &[cell] if cells.contains(&cell) => {
-                        self.facet(point, (cell - cells.start) as usize, &vertices)?
-                    }
-                    _ => None,
-                };
-                let Some(facet) = facet else {
-                    return Err(PdeError::Unsupported(format!(
-                        "boundary facet {point} with {} cells, or not of the vertices of its cell",
-                        support.len()
-                    )));
-                };
-                facets.push(facet);
-            }
-            Ok(facets)
-        };
-        agree(&dm.comm(), mine())
-    }
-
-    /// The facet `point` of the local cell `cell`, with its outward normal from the cell (the
-    /// [`Simplex::facet_normal`] of the vertex of the cell not on it); `None` unless its vertices
-    /// are `dim` vertices of the cell. `vertices` is the vertex stratum of the DM.
-    fn facet(
-        &self,
-        point: petsc::Point,
-        cell: usize,
-        vertices: &Range<petsc::Point>,
-    ) -> Result<Option<BoundaryFacet>> {
-        let dm = &self.shared.dm;
-        let dim = self.shared.dim;
-        let mut facet = [0; 3];
-        let mut count = 0;
-        for p in dm.closure(point)? {
-            if vertices.contains(&p) {
-                if count == dim {
-                    return Ok(None);
-                }
-                facet[count] = dm.local_dofs(p)?.start;
-                count += 1;
-            }
-        }
-        let nodes = dim + 1;
-        let Some(dofs) = self.shared.cell_dofs.get(cell * nodes..(cell + 1) * nodes) else {
-            return Ok(None);
-        };
-        let on_facet = &facet[..count];
-        let mut opposite = dofs
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| !on_facet.contains(d));
-        let (Some((opposite, _)), None, true) = (opposite.next(), opposite.next(), count == dim)
-        else {
-            return Ok(None);
-        };
-        let corners: Vec<[f64; 3]> = dofs.iter().map(|&d| self.shared.nodes[d]).collect();
-        Ok(Some(BoundaryFacet {
-            point,
-            cell,
-            vertices: facet,
-            count,
-            normal: Simplex::new(&corners).facet_normal(opposite),
-        }))
+    /// The owned exterior facets with their local vertices and outward normals.
+    pub(crate) fn boundary_facets(&self) -> impl Iterator<Item = BoundaryFacet> + '_ {
+        self.shared.geometry.boundary_facets.iter().copied()
     }
 
     /// The number of quadrature points of the local cells.
@@ -1026,9 +1143,12 @@ fn pin_floating_components(level: &Dm, dm: &mut Dm, tags: &[&str]) -> Result<Flo
 /// The libCEED H1 basis of the scalar element `fe` with `num_comp` components: the `PetscFE`
 /// tabulation on PETSc's reference cell, with its nodes in closure order (the order of
 /// `DMPlexGetLocalOffsets`).
-fn basis_of(ceed: &Ceed, fe: &Fe, num_comp: usize) -> Result<Basis> {
-    let quadrature = fe.quadrature()?;
-    let t = fe.tabulation()?;
+fn basis_of(
+    ceed: &Ceed,
+    quadrature: &petsc::Quadrature,
+    t: &petsc::Tabulation,
+    num_comp: usize,
+) -> Result<Basis> {
     let (q, p, dim) = (t.num_points, t.num_basis, t.dim);
     if t.num_comp != 1 || dim != quadrature.dim {
         return Err(PdeError::Unsupported(format!(
@@ -1157,10 +1277,10 @@ mod tests {
         let generated = (p.comm().rank() == 0).then_some(GeneratedMesh::Tetrahedra(cube));
         let mesh = Mesh::from_generated(&p, generated.as_ref(), 0).unwrap();
         let disc = Discretization::new(&mesh, 0, &Ceed::new(DEFAULT_RESOURCE).unwrap(), 1).unwrap();
-        let facets = disc.boundary_facets().unwrap();
+        let facets = disc.boundary_facets();
         let nodes = disc.node_coordinates();
         let (mut sum, mut area) = ([0.0; 3], 0.0);
-        for facet in &facets {
+        for facet in facets {
             assert_eq!(facet.vertices().len(), 3);
             let n = facet.normal;
             let measure = n[0].hypot(n[1]).hypot(n[2]);
@@ -1188,3 +1308,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod geometry_tests;

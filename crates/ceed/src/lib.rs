@@ -51,7 +51,7 @@ pub use error::{check as __check, reset as __reset};
 pub use operator::{FieldVector, Operator};
 pub use qfunction::{EvalMode, QFunction};
 pub use restriction::ElemRestriction;
-pub use vector::CVector;
+pub use vector::{CVector, MemType};
 
 /// The backend slidesim uses on every target: always the full resource, since a prefix such as
 /// `/cpu/self` resolves to different backends natively and in wasm.
@@ -182,9 +182,23 @@ impl Ceed {
         }
         // Also sets it on the delegates the backend created (and they pass messages to `raw`).
         unsafe { sys::CeedSetErrorHandler(raw, Some(sys::CeedErrorStore)) };
-        Ok(Ceed {
+        let ceed = Ceed {
             handle: Rc::new(Handle(raw)),
-        })
+        };
+        // NVRTC does not provide GCC's __builtin_nan/__builtin_huge_val used by
+        // generated model sources. Define the standard constants before their fallbacks.
+        if resource.starts_with("/gpu/cuda/") {
+            for define in [
+                "NAN=nan(\"\")",
+                "INFINITY=__longlong_as_double(0x7ff0000000000000LL)",
+            ] {
+                let define = c_string(define, "CUDA JIT definition")?;
+                chk!(&ceed, unsafe {
+                    sys::CeedAddJitDefine(raw, define.as_ptr())
+                });
+            }
+        }
+        Ok(ceed)
     }
 
     /// The resource of the backend (`CeedGetResource`).

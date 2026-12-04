@@ -219,6 +219,9 @@ mod qfunctions {
     }
 
     qfunctions!(
+        slidesim_pde_ConvexFlux,
+        slidesim_pde_ConvexJacobian,
+        slidesim_pde_AffineJacobian,
         slidesim_pde_SetupGeometry2D,
         slidesim_pde_SetupGeometry3D,
         slidesim_pde_QuadraturePoints2D,
@@ -243,6 +246,18 @@ mod qfunctions {
 
     /// A QFunction and its source.
     pub(crate) type Kernel = (QFunctionUser, &'static str);
+
+    pub(crate) const CONVEX_FLUX: Kernel =
+        (Some(slidesim_pde_ConvexFlux), source!("afc.h:ConvexFlux"));
+    pub(crate) const CONVEX_JACOBIAN: Kernel = (
+        Some(slidesim_pde_ConvexJacobian),
+        source!("afc.h:ConvexJacobian"),
+    );
+    pub(crate) const AFFINE_JACOBIAN: Kernel = (
+        Some(slidesim_pde_AffineJacobian),
+        source!("afc.h:AffineJacobian"),
+    );
+    pub(crate) const COPY: Kernel = (Some(slidesim_pde_Values), VALUES);
 
     /// The QFunctions of the operators of one dimension, and the sizes of their data per
     /// quadrature point: `geometry` sets up the quadrature data (`geometry_size` components,

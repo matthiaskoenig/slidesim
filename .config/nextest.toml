@@ -68,6 +68,7 @@ test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
 | (binary_id(test-support::mpiexec) & test(=ranks_keep_the_cpus_of_their_launcher)) \
 | (binary_id(pde::multigrid) & test(=threaded_step_keeps_petsc_on_owner)) \
 | (binary_id(pde) & test(=operators::tests::coo_values_bitwise_unchanged)) \
+| (binary_id(pde) & test(=discretization::geometry_tests::facet_geometry_on_multiple_ranks)) \
 | (binary_id(petsc::basics) & test(=caught_panic_on_a_pool_thread_does_not_end_the_run)) \
 | (binary_id(petsc::threads) & test(=threaded_mult_equals_petsc_across_threads)) \
 | (binary_id(slidesim::cli) & (test(=cells_parallel_matches_one_on_generated_lobule) \
@@ -273,6 +274,7 @@ filter = """
    | (binary_id(test-support::mpiexec) & test(=ranks_keep_the_cpus_of_their_launcher)) \
    | (binary_id(pde::multigrid) & test(=threaded_step_keeps_petsc_on_owner)) \
    | (binary_id(pde) & test(=operators::tests::coo_values_bitwise_unchanged)) \
+   | (binary_id(pde) & test(=discretization::geometry_tests::facet_geometry_on_multiple_ranks)) \
    | (binary_id(petsc::basics) & test(=caught_panic_on_a_pool_thread_does_not_end_the_run)) \
    | (binary_id(petsc::threads) & test(=threaded_mult_equals_petsc_across_threads)) \
    | (binary_id(slidesim::cli) & (test(=cells_parallel_matches_one_on_generated_lobule) \

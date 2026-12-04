@@ -1,0 +1,997 @@
+{
+  "coarse": {
+    "air": {
+      "wall_s": 153.2,
+      "peak_rss_kib": 8102360,
+      "phases_s": {
+        "cells": 0.0,
+        "exchange": 0.0,
+        "output": 18.650741452,
+        "pressure": 76.108298014,
+        "setup": 44.747889257,
+        "transport": 12.773989838
+      },
+      "counters": {
+        "tracer": {
+          "fallbacks": [
+            0,
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            0,
+            0
+          ],
+          "shortened_attempts": [
+            0,
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 0,
+            "repeated_shift": 1,
+            "sink": 0
+          }
+        }
+      },
+      "counters_match_LU": true,
+      "events": {
+        "MatSolve": {
+          "calls": 4,
+          "seconds": 0.26198,
+          "flops": 566000000.0
+        },
+        "MatLUFactorNum": {
+          "calls": 1,
+          "seconds": 56.886,
+          "flops": 125000000000.0
+        },
+        "KSPSolve": {
+          "calls": 127,
+          "seconds": 4.9169,
+          "flops": 568000000.0
+        },
+        "PCSetUp": {
+          "calls": 3,
+          "seconds": 58.431,
+          "flops": 125000000000.0
+        },
+        "PCApply": {
+          "calls": 619,
+          "seconds": 3.7303,
+          "flops": 566000000.0
+        },
+        "TSStep": {
+          "calls": 20,
+          "seconds": 12.673,
+          "flops": 19600000.0
+        }
+      },
+      "converged_field_solves": 125,
+      "field_iterations": 490,
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 201144,
+            "reference_linf": 1.0,
+            "max_abs": 1.0547118733938987e-15,
+            "scaled_linf": 1.0547118733938987e-15,
+            "relative_l2": 7.776744389528599e-17,
+            "tolerance": 1.0001000000000001e-05,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 67048,
+            "reference_linf": 3468.4,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 0.034684001000000006,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 1089420,
+            "reference_linf": 127.04704974956704,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 0.0012704714974956703,
+            "passed": true
+          }
+        }
+      },
+      "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/air -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/air/log_view.txt -tracer_ksp_converged_reason -tracer_mg_coarse_pc_type hypre -tracer_mg_coarse_pc_hypre_type boomeramg -tracer_mg_coarse_pc_hypre_boomeramg_restriction_type 1 -tracer_mg_coarse_pc_hypre_boomeramg_agg_nl 0 -tracer_mg_coarse_pc_hypre_boomeramg_grid_sweeps_down 1 -tracer_mg_coarse_pc_hypre_boomeramg_prerelax F -tracer_mg_coarse_pc_hypre_boomeramg_grid_sweeps_up 1 -tracer_mg_coarse_pc_hypre_boomeramg_postrelax F"
+    },
+    "ilu1": {
+      "wall_s": 152.39,
+      "peak_rss_kib": 8101788,
+      "phases_s": {
+        "cells": 0.0,
+        "exchange": 0.0,
+        "output": 18.589081504,
+        "pressure": 77.845957932,
+        "setup": 44.050081144,
+        "transport": 11.082022059
+      },
+      "counters": {
+        "tracer": {
+          "fallbacks": [
+            0,
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            0,
+            0
+          ],
+          "shortened_attempts": [
+            0,
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 0,
+            "repeated_shift": 1,
+            "sink": 0
+          }
+        }
+      },
+      "counters_match_LU": true,
+      "events": {
+        "MatSolve": {
+          "calls": 619,
+          "seconds": 2.1401,
+          "flops": 3920000000.0
+        },
+        "MatLUFactorNum": {
+          "calls": 3,
+          "seconds": 56.681,
+          "flops": 126000000000.0
+        },
+        "KSPSolve": {
+          "calls": 127,
+          "seconds": 3.3348,
+          "flops": 3920000000.0
+        },
+        "PCSetUp": {
+          "calls": 3,
+          "seconds": 58.507,
+          "flops": 126000000000.0
+        },
+        "PCApply": {
+          "calls": 619,
+          "seconds": 2.1594,
+          "flops": 3920000000.0
+        },
+        "TSStep": {
+          "calls": 20,
+          "seconds": 10.982,
+          "flops": 3520000000.0
+        }
+      },
+      "converged_field_solves": 125,
+      "field_iterations": 490,
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 201144,
+            "reference_linf": 1.0,
+            "max_abs": 7.771561172376096e-16,
+            "scaled_linf": 7.771561172376096e-16,
+            "relative_l2": 6.525557211501766e-17,
+            "tolerance": 1.0001000000000001e-05,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 67048,
+            "reference_linf": 3468.4,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 0.034684001000000006,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 1089420,
+            "reference_linf": 127.04704974956704,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 0.0012704714974956703,
+            "passed": true
+          }
+        }
+      },
+      "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/ilu1 -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/ilu1/log_view.txt -tracer_ksp_converged_reason -tracer_mg_coarse_pc_type ilu -tracer_mg_coarse_pc_factor_levels 1"
+    },
+    "lu": {
+      "wall_s": 417.48,
+      "peak_rss_kib": 8931628,
+      "phases_s": {
+        "cells": 0.0,
+        "exchange": 0.0,
+        "output": 20.153377057,
+        "pressure": 123.343689495,
+        "setup": 97.59629630399999,
+        "transport": 175.486084135
+      },
+      "counters": {
+        "tracer": {
+          "fallbacks": [
+            0,
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            0,
+            0
+          ],
+          "shortened_attempts": [
+            0,
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 0,
+            "repeated_shift": 1,
+            "sink": 0
+          }
+        }
+      },
+      "counters_match_LU": true,
+      "events": {
+        "MatSolve": {
+          "calls": 619,
+          "seconds": 43.016,
+          "flops": 90900000000.0
+        },
+        "MatLUFactorNum": {
+          "calls": 3,
+          "seconds": 212.42,
+          "flops": 386000000000.0
+        },
+        "KSPSolve": {
+          "calls": 127,
+          "seconds": 44.783,
+          "flops": 90900000000.0
+        },
+        "PCSetUp": {
+          "calls": 3,
+          "seconds": 215.75,
+          "flops": 386000000000.0
+        },
+        "PCApply": {
+          "calls": 619,
+          "seconds": 43.044,
+          "flops": 90900000000.0
+        },
+        "TSStep": {
+          "calls": 20,
+          "seconds": 175.36,
+          "flops": 351000000000.0
+        }
+      },
+      "converged_field_solves": 125,
+      "field_iterations": 490,
+      "comparison": null,
+      "command": "taskset -c 132 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/lu -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/lu/log_view.txt -tracer_ksp_converged_reason"
+    },
+    "lu44": {
+      "wall_s": 316.72,
+      "peak_rss_kib": 8929840,
+      "phases_s": {
+        "cells": 0.0,
+        "exchange": 0.0,
+        "output": 18.610409632,
+        "pressure": 75.328278763,
+        "setup": 43.709594065,
+        "transport": 178.1144057
+      },
+      "counters": {
+        "tracer": {
+          "fallbacks": [
+            0,
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            0,
+            0
+          ],
+          "shortened_attempts": [
+            0,
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 0,
+            "repeated_shift": 1,
+            "sink": 0
+          }
+        }
+      },
+      "counters_match_LU": true,
+      "events": {
+        "MatSolve": {
+          "calls": 619,
+          "seconds": 43.028,
+          "flops": 90900000000.0
+        },
+        "MatLUFactorNum": {
+          "calls": 3,
+          "seconds": 180.99,
+          "flops": 386000000000.0
+        },
+        "KSPSolve": {
+          "calls": 127,
+          "seconds": 44.427,
+          "flops": 90900000000.0
+        },
+        "PCSetUp": {
+          "calls": 3,
+          "seconds": 184.01,
+          "flops": 386000000000.0
+        },
+        "PCApply": {
+          "calls": 619,
+          "seconds": 43.057,
+          "flops": 90900000000.0
+        },
+        "TSStep": {
+          "calls": 20,
+          "seconds": 178.0,
+          "flops": 351000000000.0
+        }
+      },
+      "converged_field_solves": 125,
+      "field_iterations": 490,
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 201144,
+            "reference_linf": 1.0,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 1.0001000000000001e-05,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 67048,
+            "reference_linf": 3468.4,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 0.034684001000000006,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 1089420,
+            "reference_linf": 127.04704974956704,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 0.0012704714974956703,
+            "passed": true
+          }
+        }
+      },
+      "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/lu44 -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/lu44/log_view.txt -tracer_ksp_converged_reason"
+    },
+    "pressure_cholesky": {
+      "wall_s": 306.91,
+      "peak_rss_kib": 8929428,
+      "phases_s": {
+        "cells": 0.0,
+        "exchange": 0.0,
+        "output": 17.281665367,
+        "pressure": 81.089114416,
+        "setup": 38.753208274,
+        "transport": 168.893775094
+      },
+      "counters": {
+        "tracer": {
+          "fallbacks": [
+            0,
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            0,
+            0
+          ],
+          "shortened_attempts": [
+            0,
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 0,
+            "repeated_shift": 1,
+            "sink": 0
+          }
+        }
+      },
+      "counters_match_LU": true,
+      "events": {
+        "MatSolve": {
+          "calls": 619,
+          "seconds": 41.641,
+          "flops": 90900000000.0
+        },
+        "MatLUFactorNum": {
+          "calls": 2,
+          "seconds": 117.4,
+          "flops": 260000000000.0
+        },
+        "KSPSolve": {
+          "calls": 127,
+          "seconds": 42.983,
+          "flops": 90900000000.0
+        },
+        "PCSetUp": {
+          "calls": 3,
+          "seconds": 184.64,
+          "flops": 260000000000.0
+        },
+        "PCApply": {
+          "calls": 619,
+          "seconds": 41.667,
+          "flops": 90900000000.0
+        },
+        "TSStep": {
+          "calls": 20,
+          "seconds": 168.79,
+          "flops": 350000000000.0
+        }
+      },
+      "converged_field_solves": 125,
+      "field_iterations": 490,
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 201144,
+            "reference_linf": 1.0,
+            "max_abs": 2.220446049250313e-15,
+            "scaled_linf": 2.220446049250313e-15,
+            "relative_l2": 1.6490189669611216e-16,
+            "tolerance": 1.0001000000000001e-05,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 67048,
+            "reference_linf": 3468.4,
+            "max_abs": 9.094947017729282e-13,
+            "scaled_linf": 2.622231293313713e-16,
+            "relative_l2": 5.376649386528241e-17,
+            "tolerance": 0.034684001000000006,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 1089420,
+            "reference_linf": 127.04704974956704,
+            "max_abs": 1.7053025658242404e-12,
+            "scaled_linf": 1.3422606579103597e-14,
+            "relative_l2": 2.6238312408536075e-15,
+            "tolerance": 0.0012704714974956703,
+            "passed": true
+          }
+        }
+      },
+      "command": "taskset -c 132 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/pressure_cholesky -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/pressure_cholesky/log_view.txt -tracer_ksp_converged_reason -perfusion_mg_coarse_pc_type cholesky"
+    },
+    "pressure_gamg": {
+      "wall_s": 246.39,
+      "peak_rss_kib": 8929764,
+      "phases_s": {
+        "cells": 0.0,
+        "exchange": 0.0,
+        "output": 17.318147632,
+        "pressure": 21.960401863,
+        "setup": 37.504810769,
+        "transport": 168.786630307
+      },
+      "counters": {
+        "tracer": {
+          "fallbacks": [
+            0,
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            0,
+            0
+          ],
+          "shortened_attempts": [
+            0,
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 0,
+            "repeated_shift": 1,
+            "sink": 0
+          }
+        }
+      },
+      "counters_match_LU": true,
+      "events": {
+        "MatSolve": {
+          "calls": 653,
+          "seconds": 41.405,
+          "flops": 90300000000.0
+        },
+        "MatLUFactorNum": {
+          "calls": 3,
+          "seconds": 117.34,
+          "flops": 260000000000.0
+        },
+        "KSPSolve": {
+          "calls": 127,
+          "seconds": 49.539,
+          "flops": 90700000000.0
+        },
+        "PCSetUp": {
+          "calls": 3,
+          "seconds": 119.15,
+          "flops": 260000000000.0
+        },
+        "PCApply": {
+          "calls": 653,
+          "seconds": 41.655,
+          "flops": 90700000000.0
+        },
+        "TSStep": {
+          "calls": 20,
+          "seconds": 168.68,
+          "flops": 351000000000.0
+        }
+      },
+      "converged_field_solves": 125,
+      "field_iterations": 490,
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 201144,
+            "reference_linf": 1.0,
+            "max_abs": 4.551914400963142e-15,
+            "scaled_linf": 4.551914400963142e-15,
+            "relative_l2": 1.8817047054053994e-16,
+            "tolerance": 1.0001000000000001e-05,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 67048,
+            "reference_linf": 3468.4,
+            "max_abs": 1.1368683772161603e-12,
+            "scaled_linf": 3.277789116642141e-16,
+            "relative_l2": 5.507799803333237e-17,
+            "tolerance": 0.034684001000000006,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 1089420,
+            "reference_linf": 127.04704974956704,
+            "max_abs": 3.446132268436486e-13,
+            "scaled_linf": 2.7124850795271853e-15,
+            "relative_l2": 1.5744235626904237e-15,
+            "tolerance": 0.0012704714974956703,
+            "passed": true
+          }
+        }
+      },
+      "command": "taskset -c 132 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/coarse-hypre/inputs/coarse.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/pressure_gamg -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/coarse/pressure_gamg/log_view.txt -tracer_ksp_converged_reason -perfusion_mg_coarse_pc_type gamg"
+    }
+  },
+  "prism_tracer": {
+    "air": {
+      "wall_s": 19.29,
+      "peak_rss_kib": 925928,
+      "phases_s": {
+        "cells": 0.0,
+        "exchange": 0.0,
+        "output": 1.8458254929999998,
+        "pressure": 1.53641509,
+        "setup": 13.233152908000001,
+        "transport": 2.519280791
+      },
+      "counters": {
+        "tracer": {
+          "fallbacks": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "shortened_attempts": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 0,
+            "repeated_shift": 1,
+            "sink": 0
+          }
+        }
+      },
+      "counters_match_LU": true,
+      "events": {
+        "MatSolve": {
+          "calls": 4,
+          "seconds": 0.0058654,
+          "flops": 13000000.0
+        },
+        "MatLUFactorNum": {
+          "calls": 1,
+          "seconds": 0.13717,
+          "flops": 363000000.0
+        },
+        "KSPSolve": {
+          "calls": 229,
+          "seconds": 1.0248,
+          "flops": 13200000.0
+        },
+        "PCSetUp": {
+          "calls": 3,
+          "seconds": 0.21812,
+          "flops": 363000000.0
+        },
+        "PCApply": {
+          "calls": 857,
+          "seconds": 0.89472,
+          "flops": 13000000.0
+        },
+        "TSStep": {
+          "calls": 120,
+          "seconds": 2.4656,
+          "flops": 6930000.0
+        }
+      },
+      "converged_field_solves": 227,
+      "field_iterations": 626,
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 40180,
+            "reference_linf": 1.000000000000039,
+            "max_abs": 3.2862601528904634e-13,
+            "scaled_linf": 3.286260152890335e-13,
+            "relative_l2": 4.6767266848669126e-14,
+            "tolerance": 1.0001000000000393e-05,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 8036,
+            "reference_linf": 390.0,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 0.003900001,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 112509,
+            "reference_linf": 90.71990450363398,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 0.0009072000450363399,
+            "passed": true
+          }
+        }
+      },
+      "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism_tracer.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/air -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/air/log_view.txt -tracer_ksp_converged_reason -tracer_mg_coarse_pc_type hypre -tracer_mg_coarse_pc_hypre_type boomeramg -tracer_mg_coarse_pc_hypre_boomeramg_restriction_type 1 -tracer_mg_coarse_pc_hypre_boomeramg_agg_nl 0 -tracer_mg_coarse_pc_hypre_boomeramg_grid_sweeps_down 1 -tracer_mg_coarse_pc_hypre_boomeramg_prerelax F -tracer_mg_coarse_pc_hypre_boomeramg_grid_sweeps_up 1 -tracer_mg_coarse_pc_hypre_boomeramg_postrelax F"
+    },
+    "ilu1": {
+      "wall_s": 18.67,
+      "peak_rss_kib": 913268,
+      "phases_s": {
+        "cells": 0.0,
+        "exchange": 0.0,
+        "output": 1.8076080810000001,
+        "pressure": 1.484044291,
+        "setup": 13.331834463,
+        "transport": 1.882601684
+      },
+      "counters": {
+        "tracer": {
+          "fallbacks": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "shortened_attempts": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 0,
+            "repeated_shift": 1,
+            "sink": 0
+          }
+        }
+      },
+      "counters_match_LU": true,
+      "events": {
+        "MatSolve": {
+          "calls": 856,
+          "seconds": 0.18167,
+          "flops": 442000000.0
+        },
+        "MatLUFactorNum": {
+          "calls": 3,
+          "seconds": 0.13994,
+          "flops": 374000000.0
+        },
+        "KSPSolve": {
+          "calls": 275,
+          "seconds": 0.30667,
+          "flops": 442000000.0
+        },
+        "PCSetUp": {
+          "calls": 3,
+          "seconds": 0.17681,
+          "flops": 374000000.0
+        },
+        "PCApply": {
+          "calls": 856,
+          "seconds": 0.18549,
+          "flops": 442000000.0
+        },
+        "TSStep": {
+          "calls": 120,
+          "seconds": 1.8292,
+          "flops": 448000000.0
+        }
+      },
+      "converged_field_solves": 273,
+      "field_iterations": 579,
+      "comparison": {
+        "passed": true,
+        "rtol": 1e-05,
+        "atol": 1e-09,
+        "arrays": {
+          "fields/tracer": {
+            "count": 40180,
+            "reference_linf": 1.000000000000039,
+            "max_abs": 2.255973186038318e-13,
+            "scaled_linf": 2.25597318603823e-13,
+            "relative_l2": 1.782186199964939e-14,
+            "tolerance": 1.0001000000000393e-05,
+            "passed": true
+          },
+          "flow/pressure": {
+            "count": 8036,
+            "reference_linf": 390.0,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 0.003900001,
+            "passed": true
+          },
+          "flow/velocity": {
+            "count": 112509,
+            "reference_linf": 90.71990450363398,
+            "max_abs": 0.0,
+            "scaled_linf": 0.0,
+            "relative_l2": 0.0,
+            "tolerance": 0.0009072000450363399,
+            "passed": true
+          }
+        }
+      },
+      "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism_tracer.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/ilu1 -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/ilu1/log_view.txt -tracer_ksp_converged_reason -tracer_mg_coarse_pc_type ilu -tracer_mg_coarse_pc_factor_levels 1"
+    },
+    "lu": {
+      "wall_s": 19.58,
+      "peak_rss_kib": 925728,
+      "phases_s": {
+        "cells": 0.0,
+        "exchange": 0.0,
+        "output": 1.81423559,
+        "pressure": 1.509426264,
+        "setup": 13.328579024,
+        "transport": 2.763610179
+      },
+      "counters": {
+        "tracer": {
+          "fallbacks": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "shortened_attempts": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 0,
+            "repeated_shift": 1,
+            "sink": 0
+          }
+        }
+      },
+      "counters_match_LU": true,
+      "events": {
+        "MatSolve": {
+          "calls": 570,
+          "seconds": 0.89396,
+          "flops": 2010000000.0
+        },
+        "MatLUFactorNum": {
+          "calls": 3,
+          "seconds": 0.42956,
+          "flops": 1190000000.0
+        },
+        "KSPSolve": {
+          "calls": 207,
+          "seconds": 1.0001,
+          "flops": 2010000000.0
+        },
+        "PCSetUp": {
+          "calls": 3,
+          "seconds": 0.48298,
+          "flops": 1190000000.0
+        },
+        "PCApply": {
+          "calls": 570,
+          "seconds": 0.8974,
+          "flops": 2010000000.0
+        },
+        "TSStep": {
+          "calls": 120,
+          "seconds": 2.7071,
+          "flops": 2840000000.0
+        }
+      },
+      "converged_field_solves": 205,
+      "field_iterations": 361,
+      "comparison": null,
+      "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/lobules3d/prism_tracer.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/lu -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/prism_tracer/lu/log_view.txt -tracer_ksp_converged_reason"
+    }
+  },
+  "vessels_10": {
+    "combined": {
+      "wall_s": 438.28,
+      "peak_rss_kib": 29848092,
+      "phases_s": {
+        "cells": 0.0,
+        "exchange": 0.0,
+        "output": 76.744118934,
+        "pressure": 114.956823049,
+        "setup": 189.769105657,
+        "transport": 53.919670156
+      },
+      "counters": {
+        "tracer": {
+          "fallbacks": [
+            0,
+            0,
+            0
+          ],
+          "recovered_steps": [
+            0,
+            0,
+            0
+          ],
+          "shortened_attempts": [
+            0,
+            0,
+            0
+          ],
+          "preconditioner_builds": {
+            "initial": 1,
+            "out_of_range": 0,
+            "repeated_shift": 1,
+            "sink": 0
+          }
+        }
+      },
+      "counters_match_LU": null,
+      "events": {
+        "MatSolve": {
+          "calls": 855,
+          "seconds": 10.065,
+          "flops": 16500000000.0
+        },
+        "MatLUFactorNum": {
+          "calls": 3,
+          "seconds": 1.3853,
+          "flops": 572000000.0
+        },
+        "KSPSolve": {
+          "calls": 149,
+          "seconds": 62.242,
+          "flops": 19100000000.0
+        },
+        "PCSetUp": {
+          "calls": 3,
+          "seconds": 3.9569,
+          "flops": 759000000.0
+        },
+        "PCApply": {
+          "calls": 855,
+          "seconds": 11.796,
+          "flops": 19000000000.0
+        },
+        "TSStep": {
+          "calls": 20,
+          "seconds": 53.466,
+          "flops": 17100000000.0
+        }
+      },
+      "converged_field_solves": 147,
+      "field_iterations": 646,
+      "comparison": null,
+      "command": "taskset -c 44 /data/slidesim/performance-2026-12-04/stage2-current-main/target/optimized/release/slidesim run /data/slidesim/performance-2026-12-04/stage2-current-main/optimized/testdata/studies/vessels/vessels_10.study.json --out /data/slidesim/performance-2026-12-04/coarse-hypre/runs/vessels_10/combined -- -log_view :/data/slidesim/performance-2026-12-04/coarse-hypre/runs/vessels_10/combined/log_view.txt -tracer_ksp_converged_reason -perfusion_mg_coarse_pc_type gamg -tracer_mg_coarse_pc_type ilu -tracer_mg_coarse_pc_factor_levels 1"
+    }
+  }
+}

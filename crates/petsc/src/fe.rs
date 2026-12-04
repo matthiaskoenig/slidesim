@@ -54,14 +54,15 @@ unsafe fn copy(ptr: *const f64, n: usize) -> Vec<f64> {
 
 impl Fe {
     /// The Lagrange element of `degree` with `num_comp` components on the reference simplex
-    /// (`simplex`) or box of dimension `dim`, with a quadrature exact for polynomials of degree
-    /// `quadrature_degree` (`PetscFECreateLagrange` on `PETSC_COMM_SELF`: no communication).
+    /// (`simplex`) or box of dimension `dim`, with PETSc quadrature order `quadrature_order`
+    /// (exact degree `2 * quadrature_order` for triangles and tetrahedra).
+    /// `PetscFECreateLagrange` uses `PETSC_COMM_SELF`: no communication.
     pub fn lagrange(
         dim: usize,
         num_comp: usize,
         simplex: bool,
         degree: usize,
-        quadrature_degree: usize,
+        quadrature_order: usize,
     ) -> Result<Fe> {
         let mut raw = null_mut();
         chk!(unsafe {
@@ -71,7 +72,7 @@ impl Fe {
                 to_int(num_comp, "number of components")?,
                 simplex,
                 to_int(degree, "degree")?,
-                to_int(quadrature_degree, "quadrature degree")?,
+                to_int(quadrature_order, "quadrature order")?,
                 &mut raw,
             )
         });

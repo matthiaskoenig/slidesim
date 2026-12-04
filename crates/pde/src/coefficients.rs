@@ -353,7 +353,7 @@ impl PointData {
         let dim = disc.dimension() as f64;
         let mut entries = Vec::new();
         let mut missing = false;
-        for facet in disc.boundary_facets()? {
+        for facet in disc.boundary_facets() {
             if fixed.contains(&facet.point) {
                 continue;
             }

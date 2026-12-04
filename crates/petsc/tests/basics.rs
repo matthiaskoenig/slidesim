@@ -93,6 +93,9 @@ fn vector_operations() {
     x.axpy(2.0, &y).unwrap();
     assert_eq!(values(&x), [2.0, 3.0, 3.0]);
     assert_eq!(values(&y), [0.5, 0.5, 0.5]);
+    let mut product = x.duplicate().unwrap();
+    product.pointwise_mult(&x, &y).unwrap();
+    assert_eq!(values(&product), [1.0, 1.5, 1.5]);
     x.zero().unwrap();
     assert_eq!(values(&x), [0.0; 3]);
 }
@@ -247,6 +250,60 @@ fn aij_coo_assembles_and_sums_repeated_entries() {
         .unwrap();
     a.mult(&x, &mut y).unwrap();
     assert_eq!(values(&y), [1.0, 2.0, 3.0]);
+}
+
+#[test]
+fn aij_coo_honors_matrix_type() {
+    let p = Petsc::init(&["-mat_type", "seqaijperm"]).unwrap();
+    let mut a = Matrix::aij_coo(&p.comm(), 1, 1, &[0], &[0]).unwrap();
+    a.set_values_coo(&[2.0]).unwrap();
+    let mut name = null();
+    assert_eq!(unsafe { sys::MatGetType(a.as_raw(), &mut name) }, 0);
+    assert_eq!(
+        unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes(),
+        b"seqaijperm"
+    );
+}
+
+#[test]
+fn native_vector_and_coo_interop() {
+    use petsc::{AsVec, MemoryType};
+    let cuda = std::env::var_os("SLIDESIM_TEST_CUDA_INTEROP").is_some();
+    let options = if cuda {
+        &["-mat_type", "aijcusparse"][..]
+    } else {
+        &[]
+    };
+    let p = Petsc::init(options).unwrap();
+    let mut x = Vector::create_seq(&p, 2).unwrap();
+    if cuda {
+        // SAFETY: x is live; PETSc converts it to a sequential CUDA vector.
+        assert_eq!(
+            unsafe { sys::VecSetType(x.as_raw(), c"seqcuda".as_ptr()) },
+            0
+        );
+    }
+    let memory = if cuda {
+        MemoryType::Cuda
+    } else {
+        MemoryType::Host
+    };
+    let initial = x.object_id_state().unwrap();
+    x.set(2.0).unwrap();
+    let mut matrix = Matrix::aij_coo(&p.comm(), 2, 2, &[0, 1], &[0, 1]).unwrap();
+    assert_eq!(matrix.supports_cuda_coo().unwrap(), cuda);
+    x.with_raw_read(|ptr, len, space| {
+        assert_eq!(space, memory);
+        // SAFETY: x lends all entries, of the type reported by PETSc, through the call.
+        unsafe { matrix.set_values_coo_raw(ptr, len, space) }
+    })
+    .unwrap()
+    .unwrap();
+    let mut diagonal = x.duplicate().unwrap();
+    matrix.diagonal(&mut diagonal).unwrap();
+    assert_eq!(values(&diagonal), [2.0; 2]);
+    assert_ne!(initial.0, diagonal.object_id_state().unwrap().0);
+    assert!(x.object_id_state().unwrap().1 > initial.1);
 }
 
 #[test]
