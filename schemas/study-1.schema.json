@@ -606,7 +606,7 @@
       "type": "object"
     },
     "Precision": {
-      "description": "The floating point precision of the voxel engine on a GPU. The CPU reference always computes\nin double; sums of amounts and balances are double on both.",
+      "description": "The floating point precision of the voxel engine's states and kernels on a GPU\n(`voxel.precision`). The CPU reference always computes in double whatever is asked, and the\nGPU's single and double precision are checked against it; sums of amounts and balances are\ndouble on both.",
       "oneOf": [
         {
           "const": "single",

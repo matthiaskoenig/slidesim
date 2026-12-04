@@ -8,13 +8,13 @@
 use std::path::Path;
 use std::time::Instant;
 
-use contracts::{MeshSource, Scene, Study};
+use contracts::{MeshSource, Precision, Scene, Study};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
 use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
 use voxel::testing::cuda_or_skip;
-use voxel::{Device, Fractions, Grid, PerfusionProblem, Precision, VoxelError};
+use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
 

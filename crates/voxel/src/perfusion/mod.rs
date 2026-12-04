@@ -20,7 +20,9 @@ use std::ops::Range;
 
 use rayon::prelude::*;
 
-use crate::{Device, PerfusionProblem, Precision, VoxelError};
+use contracts::Precision;
+
+use crate::{Device, PerfusionProblem, VoxelError};
 
 /// The steady pressures and flows of a perfusion problem. Pressures in Pa, flows in um^3/s.
 #[derive(Debug, Clone, PartialEq)]

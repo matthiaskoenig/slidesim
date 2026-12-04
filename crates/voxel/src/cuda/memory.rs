@@ -19,12 +19,13 @@
 //! voxels beside the beads' faces (an index and a value each), and the dot product's partial
 //! sums. The trees' nodes stay on the host.
 
+use contracts::Precision;
 use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
 
 use super::{CudaDevice, DOT_BLOCKS, cuda_error};
 use crate::perfusion::balance::BeadFaces;
 use crate::perfusion::multigrid::level_dims;
-use crate::{PerfusionProblem, Precision, VoxelError};
+use crate::{PerfusionProblem, VoxelError};
 
 /// The granularity a buffer is counted in: 2 MiB, the GPU's large page, by which the driver
 /// rounds a large allocation. Counting each buffer so bounds what the driver takes from the free

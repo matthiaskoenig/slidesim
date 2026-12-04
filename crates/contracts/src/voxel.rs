@@ -272,9 +272,11 @@ impl VoxelSpec {
     }
 }
 
-/// The floating point precision of the voxel engine on a GPU. The CPU reference always computes
-/// in double; sums of amounts and balances are double on both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+/// The floating point precision of the voxel engine's states and kernels on a GPU
+/// (`voxel.precision`). The CPU reference always computes in double whatever is asked, and the
+/// GPU's single and double precision are checked against it; sums of amounts and balances are
+/// double on both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Precision {
     /// 32-bit states, the default.

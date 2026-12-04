@@ -18,6 +18,7 @@
 
 use std::time::Instant;
 
+use contracts::Precision;
 use cudarc::driver::{CudaFunction, DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits};
 use rayon::prelude::*;
 
@@ -33,7 +34,7 @@ use crate::cuda::{
     COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, check_launch_dims, cuda_error, grid3,
     linear,
 };
-use crate::{PerfusionProblem, Precision, VoxelError};
+use crate::{PerfusionProblem, VoxelError};
 
 /// The source of the conjugate gradient's double precision vectors and operator.
 const VECTOR: &str = include_str!("../../kernels/vector.cu");

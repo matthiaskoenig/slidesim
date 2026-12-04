@@ -1,6 +1,6 @@
 //! Where a solve of the engine runs, and in which precision.
 
-use contracts::ContractError;
+use contracts::{ContractError, Precision};
 use rayon::ThreadPoolBuilder;
 
 use crate::VoxelError;
@@ -20,20 +20,6 @@ pub enum Device {
     /// the reductions' last steps on the host, on the threads of the rayon pool the solve is
     /// called in.
     Cuda(CudaDevice),
-}
-
-/// The floating point precision of a device's fields and kernels.
-///
-/// Sums of amounts and balances are always in double. The CPU ([`Device::Cpu`]) runs in double
-/// whatever is asked: it is the reference the GPU's single and double precision are checked
-/// against.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Precision {
-    /// 32-bit floats, the GPU's default.
-    #[default]
-    Single,
-    /// 64-bit floats.
-    Double,
 }
 
 impl Device {

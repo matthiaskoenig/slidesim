@@ -16,12 +16,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use contracts::Precision;
 use cudarc::driver::{CudaContext, CudaFunction, CudaModule, CudaStream, LaunchConfig};
 use cudarc::nvrtc::{CompileOptions, Ptx};
 use sha2::{Digest, Sha256};
 
+use crate::VoxelError;
 use crate::perfusion::multigrid::COARSEST;
-use crate::{Precision, VoxelError};
 
 /// The source of the definitions every kernel source starts with.
 pub(crate) const COMMON: &str = include_str!("../../kernels/common.cuh");

@@ -8,10 +8,11 @@
 
 use std::sync::{Mutex, MutexGuard};
 
+use contracts::Precision;
 use rayon::ThreadPoolBuilder;
 use voxel::perfusion::{self, Tolerances};
 use voxel::testing::cuda_or_skip;
-use voxel::{Device, PerfusionProblem, Precision, VoxelError};
+use voxel::{Device, PerfusionProblem, VoxelError};
 
 mod common;
 

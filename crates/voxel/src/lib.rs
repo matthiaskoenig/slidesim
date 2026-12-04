@@ -21,7 +21,7 @@ pub mod store;
 pub mod testing;
 
 pub use cuda::CudaDevice;
-pub use device::{Device, Precision};
+pub use device::Device;
 pub use error::VoxelError;
 pub use fractions::Fractions;
 pub use graph::{Edge, GraphTerminal, Node, Root, VesselGraph};

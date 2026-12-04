@@ -6,15 +6,14 @@ use std::f64::consts::PI;
 use std::path::Path;
 use std::time::Instant;
 
-use contracts::{MeshSource, Perfusion, Scene, Study, VoxelSpec};
+use contracts::{MeshSource, Perfusion, Precision, Scene, Study, VoxelSpec};
 use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::perfusion::multigrid::{Multigrid, level_dims};
 use voxel::perfusion::tree::TreeSolver;
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
 use voxel::{
-    Device, Edge, Fractions, Grid, Node, PerfusionProblem, Precision, Root, VesselGraph,
-    VoxelError, Well,
+    Device, Edge, Fractions, Grid, Node, PerfusionProblem, Root, VesselGraph, VoxelError, Well,
 };
 
 mod common;

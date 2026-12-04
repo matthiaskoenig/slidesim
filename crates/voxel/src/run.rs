@@ -14,7 +14,7 @@ use vessels::{TreeId, VesselTrees};
 
 use crate::perfusion::{self, PerfusionSolution};
 use crate::store::{RESULT_STORE, Store, Total};
-use crate::{CudaDevice, Device, PerfusionProblem, Precision, VesselGraph, VoxelError};
+use crate::{CudaDevice, Device, PerfusionProblem, VesselGraph, VoxelError};
 
 pub use contracts::DeviceChoice;
 
@@ -96,13 +96,9 @@ pub fn run(
     let Some(perfusion) = &study.perfusion else {
         unreachable!("check_voxels refuses a study without perfusion");
     };
-    let asked = (study.voxel.as_ref())
+    let precision = (study.voxel.as_ref())
         .map(|v| v.precision)
         .unwrap_or_default();
-    let precision = match asked {
-        contracts::Precision::Single => Precision::Single,
-        contracts::Precision::Double => Precision::Double,
-    };
     let raw = VesselTrees::load(&spec.path)?;
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
@@ -166,10 +162,7 @@ pub fn run(
             device: contracts::DeviceSummary {
                 requested: device,
                 used,
-                precision: match on.precision_used(precision) {
-                    Precision::Single => contracts::Precision::Single,
-                    Precision::Double => contracts::Precision::Double,
-                },
+                precision: on.precision_used(precision),
             },
             threads,
             grid: meta.grid,
