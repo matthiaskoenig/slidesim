@@ -43,6 +43,7 @@ import { sliceTets } from '../src/slice/slice'
 import type { Mesh } from '../src/source/types'
 import { openZarrResult } from '../src/source/zarr'
 import { FIRST_FRAMES_TIMEOUT } from './first-load'
+import { REST_FRAME_TIMEOUT } from './rest-frame'
 import { LOBULE3D_RUN_ENV, LOBULE3D_TIMES } from './global-setup'
 
 const CANVAS = '.mesh-view canvas'
@@ -769,13 +770,14 @@ async function open3d(
   await settled(page)
 }
 
-/** Waits until every 3D panel shows the camera the panels share now. */
-async function settled(page: Page): Promise<string> {
+/** Waits until every 3D panel shows the camera the panels share now (within `timeout` ms). */
+async function settled(page: Page, timeout?: number): Promise<string> {
   const cam = (await page.locator('.view-panels').getAttribute('data-cam')) ?? ''
   expect(cam).not.toBe('')
   const panels = page.locator('.mesh-view3d')
+  const options = timeout === undefined ? {} : { timeout }
   for (let k = 0; k < (await panels.count()); k++) {
-    await expect(panels.nth(k)).toHaveAttribute('data-cam', cam)
+    await expect(panels.nth(k)).toHaveAttribute('data-cam', cam, options)
   }
   return cam
 }
@@ -2629,6 +2631,19 @@ test.describe('the volume mode', () => {
     })
   }
 
+  /**
+   * The frames at rest which ray marched their cloud so far, the bands of such marches before
+   * their last, and the coarse frames (renderer3d.ts `renderer3dStats`).
+   */
+  function bands(page: Page): Promise<{ marched: number; bands: number; coarse: number }> {
+    return page.evaluate(async () => {
+      const path = '/src/gpu3d/renderer3d.ts'
+      const module = (await import(path)) as typeof import('../src/gpu3d/renderer3d')
+      const { marched, bands, coarse } = module.renderer3dStats()
+      return { marched, bands, coarse }
+    })
+  }
+
   /** The grids of the volume made so far (shared-volume.ts `volumeStats`). */
   function made(page: Page): Promise<number> {
     return page.evaluate(async () => {
@@ -2713,7 +2728,7 @@ test.describe('the volume mode', () => {
     await expect.poll(async () => covered(await belowNotes(page))).toBe(0)
     // at 60 s it is 1 everywhere, the high end: the whole box
     await page.getByRole('slider', { name: 'Time' }).fill('1')
-    await drawn(page, ['field:S'], 1, '3d:off')
+    await drawn(page, ['field:S'], 1, '3d:off', REST_FRAME_TIMEOUT)
     await expect(page.locator('.stage-notice')).toHaveCount(0)
     expect(covered(await belowNotes(page))).toBeGreaterThan(0.2)
   })
@@ -2829,7 +2844,9 @@ test.describe('the volume mode', () => {
     for (const value of ['0.3', '0.05']) {
       const before = await shot3d(page)
       await opacitySlider(page).fill(value)
-      await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /opacity:0\.\d+ /)
+      await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /opacity:0\.\d+ /, {
+        timeout: REST_FRAME_TIMEOUT,
+      })
       await expect.poll(async () => differ(await shot3d(page), before)).toBe(true)
       const now = ink(await shot3d(page))
       expect(now, value).toBeLessThan(last)
@@ -2846,7 +2863,7 @@ test.describe('the volume mode', () => {
     const before = await coarse(page)
     const canvas = page.locator(CANVAS3D)
     for (let k = 0; k < 6; k++) await canvas.press('ArrowLeft')
-    await settled(page)
+    await settled(page, REST_FRAME_TIMEOUT)
     await expect(page.locator('.viewer')).toHaveAttribute('data-busy', 'false')
     expect(await coarse(page)).toBeGreaterThan(before)
     // at rest: the frame of full quality, as one drawn again without a move (the canvas's focus
@@ -2877,7 +2894,7 @@ test.describe('the volume mode', () => {
         slider.dispatchEvent(new Event('input', { bubbles: true }))
       }
     })
-    await drawn(page, ['field:S'], 0, scene3d('z:200'))
+    await drawn(page, ['field:S'], 0, scene3d('z:200'), REST_FRAME_TIMEOUT)
     const dragged = await coarse(page)
     expect(dragged).toBeGreaterThan(before)
     // the frame at rest: as one drawn again without a move
@@ -2889,8 +2906,33 @@ test.describe('the volume mode', () => {
     await expect.poll(async () => differ(await shot3d(page), rest)).toBe(false)
     // the side flipped: a move as well
     await flipButton(page).click()
-    await drawn(page, ['field:S'], 0, scene3d('z:200', 'above'))
+    await drawn(page, ['field:S'], 0, scene3d('z:200', 'above'), REST_FRAME_TIMEOUT)
     expect(await coarse(page)).toBeGreaterThan(dragged)
+  })
+
+  test('a move while the cloud at rest is marched waits for a band of it, not for all', async ({
+    page,
+  }) => {
+    await open3d(page, boxUrl, '&mode=volume&clip=off', '3d:off')
+    await volumeDrawn(page)
+    const canvas = page.locator(CANVAS3D)
+    const before = await bands(page)
+    await canvas.press('ArrowLeft')
+    // its march at rest under way: bands of it done, not the last (seconds on SwiftShader)
+    await expect
+      .poll(async () => {
+        const now = await bands(page)
+        return now.bands > before.bands && now.marched === before.marched
+      })
+      .toBe(true)
+    // a move meanwhile: its coarse frames after the band in work, the march left for the one at
+    // rest after it, which alone is drawn whole
+    const during = await bands(page)
+    await canvas.press('ArrowLeft')
+    await settled(page, REST_FRAME_TIMEOUT)
+    const after = await bands(page)
+    expect(after.coarse).toBeGreaterThan(during.coarse)
+    expect(after.marched).toBe(before.marched + 1)
   })
 
   test('the cloud of cell values is that of their average at the vertices', async ({ page }) => {
