@@ -183,6 +183,11 @@
           "format": "double",
           "type": "number"
         },
+        "imbalance_tolerance": {
+          "description": "The tolerance the imbalance was held to: `max(rtol, eps * S / inflow)`, `S` the sum over\nthe unknowns of `|A| |x| + |b|` (the magnitudes the residual is computed from, whose\nrounding the imbalance cannot fall below) and `eps` the double precision's machine\nepsilon.",
+          "format": "double",
+          "type": "number"
+        },
         "iterations": {
           "description": "The conjugate gradient's iterations.",
           "format": "uint32",
@@ -228,7 +233,8 @@
         "terminal_flows",
         "iterations",
         "residual",
-        "imbalance"
+        "imbalance",
+        "imbalance_tolerance"
       ],
       "type": "object"
     },

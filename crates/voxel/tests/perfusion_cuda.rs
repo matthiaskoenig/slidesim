@@ -12,7 +12,7 @@ use contracts::{MeshSource, Scene, Study};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
 use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
-use voxel::perfusion::{self, PerfusionSolution};
+use voxel::perfusion::{self, PerfusionSolution, Tolerances};
 use voxel::testing::cuda_or_skip;
 use voxel::{Device, Fractions, Grid, PerfusionProblem, Precision, VoxelError};
 
@@ -102,8 +102,21 @@ fn assert_matches(gpu: &PerfusionSolution, cpu: &PerfusionSolution, rel: f64, wh
     );
     assert!(nodes <= rel, "{what}: node pressures differ by {nodes:e}");
     assert!(gpu.residual <= RTOL, "{what}: residual {:e}", gpu.residual);
+    // The imbalance's tolerance: at least the stated one, the rounding floor where that is
+    // larger (in the trees mode the trees' stiff rows weigh in it), as the CPU's.
+    let tolerance = gpu.imbalance_tolerance;
     assert!(
-        gpu.imbalance < RTOL,
+        tolerance >= RTOL,
+        "{what}: imbalance tolerance {tolerance:e}"
+    );
+    let relative = (tolerance / cpu.imbalance_tolerance - 1.0).abs();
+    assert!(
+        relative < 1e-6,
+        "{what}: imbalance tolerance {tolerance:e}, the CPU's {:e}",
+        cpu.imbalance_tolerance
+    );
+    assert!(
+        gpu.imbalance <= tolerance,
         "{what}: imbalance {:e}",
         gpu.imbalance
     );
@@ -340,6 +353,37 @@ fn grids_of_odd_sides_solve_on_the_gpu_as_on_the_cpu() {
             let on_gpu = solve(&what, &problem, &gpu, precision);
             assert_matches(&on_gpu, &cpu, rel, &what);
         }
+    }
+}
+
+#[test]
+fn the_gpu_holds_the_imbalance_to_its_rounding_floor_as_the_cpu() {
+    // An imbalance tolerance far below the floor: the GPU's `S`, summed on the device, gives the
+    // CPU's tolerance to the rounding of the sums, and both precisions converge to it.
+    let Some(dev) = cuda_or_skip() else { return };
+    let gpu = Device::Cuda(dev);
+    let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
+    let tolerances = Tolerances {
+        residual: RTOL,
+        imbalance: 1e-30,
+        rounding: 1.0,
+    };
+    let on = |device: &Device, precision| {
+        on_one_thread(|| perfusion::solve_with(&problem, device, precision, &tolerances)).unwrap()
+    };
+    let cpu = on(&ONE, Precision::Double);
+    for precision in [Precision::Double, Precision::Single] {
+        let solution = on(&gpu, precision);
+        eprintln!(
+            "{precision:?}: {} iterations, imbalance {:e}, tolerance {:e} (CPU {:e})",
+            solution.iterations,
+            solution.imbalance,
+            solution.imbalance_tolerance,
+            cpu.imbalance_tolerance
+        );
+        assert!(solution.imbalance <= solution.imbalance_tolerance);
+        let relative = (solution.imbalance_tolerance / cpu.imbalance_tolerance - 1.0).abs();
+        assert!(relative < 1e-6, "{precision:?}: {relative:e}");
     }
 }
 

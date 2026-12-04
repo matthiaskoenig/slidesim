@@ -57,11 +57,60 @@ pub struct PerfusionSolution {
     /// `|inflow - outflow| / inflow` over the roots and the beads, the flows into the domain
     /// positive and those out of it negative; 0 where nothing flows.
     pub imbalance: f64,
+    /// The tolerance the imbalance was held to ([`Tolerances`]): `max(imbalance, rounding *
+    /// eps * S / inflow)` with `S = sum_i (|A| |x| + |b|)_i` over the unknowns at the solution,
+    /// `eps` the double precision's machine epsilon; the residual's tolerance where nothing
+    /// flows or the solve took no iteration.
+    pub imbalance_tolerance: f64,
 }
 
-/// The steady perfusion of `problem` on `device`, converged when both the relative residual of the
-/// pressure system and the imbalance of the flows ([`PerfusionSolution::imbalance`]) are at most
-/// `rtol` (1e-10 in the design).
+/// The tolerances of a perfusion solve ([`solve_with`]).
+///
+/// The imbalance cannot fall below the rounding of the residual `b - A x` it is the sum of: the
+/// residual of each unknown is computed from magnitudes of `(|A| |x| + |b|)_i`, and the
+/// conjugate gradient cannot resolve the sum of the residuals below `eps` times their sum `S`
+/// over the inflow (measured on set 10 beads: the imbalance stops at 0.155 of it at 3e6, 2.5e7
+/// and 2e8 voxels, a floor that grows as about `N^0.62`). The imbalance's tolerance is therefore
+/// `max(imbalance, rounding * eps * S / inflow)`, at least the stated one and above the
+/// floor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tolerances {
+    /// The relative residual `|b - A x| / |b|` at most.
+    pub residual: f64,
+    /// The imbalance at most, where the rounding floor is below it.
+    pub imbalance: f64,
+    /// The factor of the rounding floor `eps * S / inflow` in the imbalance's tolerance, `>= 0`
+    /// (1 by default; 0 holds the imbalance to `imbalance` alone).
+    pub rounding: f64,
+}
+
+impl Tolerances {
+    /// The tolerances of [`solve`]: `rtol` for the residual and the imbalance, the rounding
+    /// floor at a factor of 1.
+    pub fn new(rtol: f64) -> Tolerances {
+        Tolerances {
+            residual: rtol,
+            imbalance: rtol,
+            rounding: 1.0,
+        }
+    }
+
+    /// The imbalance's tolerance for the inflow `inflow` and the magnitudes `magnitude` (`S`):
+    /// `max(imbalance, rounding * eps * S / inflow)`, `imbalance` where nothing flows in.
+    pub(crate) fn imbalance_for(&self, inflow: f64, magnitude: f64) -> f64 {
+        if inflow > 0.0 {
+            self.imbalance
+                .max(self.rounding * f64::EPSILON * magnitude / inflow)
+        } else {
+            self.imbalance
+        }
+    }
+}
+
+/// The steady perfusion of `problem` on `device`, converged when the relative residual of the
+/// pressure system is at most `rtol` (1e-10 in the design) and the imbalance of the flows
+/// ([`PerfusionSolution::imbalance`]) at most `rtol` or its rounding floor, whichever is larger
+/// ([`Tolerances::new`]).
 ///
 /// The CPU ([`Device::Cpu`]) runs in double precision whatever `precision` asks (it is the
 /// reference), on a rayon pool of its threads, and its solution is the same bit for bit on any
@@ -78,15 +127,43 @@ pub fn solve(
     precision: Precision,
     rtol: f64,
 ) -> Result<PerfusionSolution, VoxelError> {
-    if !(rtol.is_finite() && rtol > 0.0) {
-        return Err(VoxelError::Contract(contracts::ContractError::Invalid(
-            format!("the perfusion's relative tolerance must be finite and > 0, got {rtol}"),
+    solve_with(problem, device, precision, &Tolerances::new(rtol))
+}
+
+/// [`solve`] to the tolerances `tolerances`.
+///
+/// Errors: those of [`solve`], [`VoxelError::Contract`] for a residual or imbalance tolerance
+/// that is not finite and positive and for a rounding factor that is not finite and `>= 0`.
+pub fn solve_with(
+    problem: &PerfusionProblem,
+    device: &Device,
+    precision: Precision,
+    tolerances: &Tolerances,
+) -> Result<PerfusionSolution, VoxelError> {
+    let invalid =
+        |message: String| VoxelError::Contract(contracts::ContractError::Invalid(message));
+    for (what, value) in [
+        ("relative tolerance", tolerances.residual),
+        ("imbalance tolerance", tolerances.imbalance),
+    ] {
+        if !(value.is_finite() && value > 0.0) {
+            return Err(invalid(format!(
+                "the perfusion's {what} must be finite and > 0, got {value}"
+            )));
+        }
+    }
+    let rounding = tolerances.rounding;
+    if !(rounding.is_finite() && rounding >= 0.0) {
+        return Err(invalid(format!(
+            "the factor of the perfusion's rounding floor must be finite and >= 0, got {rounding}"
         )));
     }
     match device {
         // The CPU reference is double precision whatever is asked.
-        Device::Cpu { .. } => device.run(|| cpu::solve(problem, rtol))?,
-        Device::Cuda(gpu) => cuda::solve(problem, gpu, device.precision_used(precision), rtol),
+        Device::Cpu { .. } => device.run(|| cpu::solve(problem, tolerances))?,
+        Device::Cuda(gpu) => {
+            cuda::solve(problem, gpu, device.precision_used(precision), tolerances)
+        }
     }
 }
 

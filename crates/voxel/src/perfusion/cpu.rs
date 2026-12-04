@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use super::balance::{self, BeadFaces, root_flows};
 use super::multigrid::Multigrid;
 use super::tree::TreeSolver;
-use super::{BLOCK, PerfusionSolution, Tissue, sum_blocks};
+use super::{BLOCK, PerfusionSolution, Tissue, Tolerances, sum_blocks};
 use crate::{PerfusionProblem, VoxelError};
 
 /// The most iterations of the conjugate gradient.
@@ -111,6 +111,22 @@ impl Nodes {
         Nodes { edges, diag, rhs }
     }
 
+    /// `sum_v (|A_nn| |x| + |b|)_v` over the nodes, the wells' couplings aside
+    /// ([`well_magnitude`]): the magnitudes the nodes' residuals are computed from, in blocks
+    /// ([`sum_blocks`]).
+    pub(crate) fn magnitude(&self, x: &[f64], b: &[f64]) -> f64 {
+        sum_blocks(x.len(), |range| {
+            range
+                .map(|v| {
+                    let off: f64 = (self.edges.row(v).iter())
+                        .map(|&(u, g)| g * x[u as usize].abs())
+                        .sum();
+                    self.diag[v] * x[v].abs() + off + b[v].abs()
+                })
+                .sum()
+        })
+    }
+
     /// `y = A_nn x` for the nodes' block `A_nn`, the nodes on the threads of the rayon pool.
     pub(crate) fn apply(&self, x: &[f64], y: &mut [f64]) {
         y.par_chunks_mut(BLOCK).enumerate().for_each(|(b, y)| {
@@ -165,6 +181,25 @@ impl Pair {
                 .for_each(|(a, b)| a.iter_mut().zip(b).for_each(|(a, b)| *a = b + beta * *a));
         }
     }
+}
+
+/// The magnitudes of the wells' couplings in the residual: `sum g (|x_n| + |x_t|)` over every
+/// voxel of every well, its conductance `g` once in the voxel's row (times the node's value) and
+/// once in the node's (times the voxel's), the wells and their voxels in their order; `x_t(w,
+/// k)` the value of voxel `k` of well `w`.
+pub(crate) fn well_magnitude(
+    problem: &PerfusionProblem,
+    x_n: &[f64],
+    x_t: impl Fn(usize, usize) -> f64,
+) -> f64 {
+    let mut sum = 0.0;
+    for (w, well) in problem.wells.iter().enumerate() {
+        let node = x_n[well.node as usize].abs();
+        for (k, &g) in well.g.iter().enumerate() {
+            sum += g * (node + x_t(w, k).abs());
+        }
+    }
+    sum
 }
 
 /// The dot product of `a` and `b` in blocks ([`sum_blocks`]), on the threads of the rayon pool.
@@ -226,6 +261,40 @@ impl<'a> System<'a> {
                 .map(|(&v, &g)| g * x_t[v as usize])
                 .sum();
         });
+    }
+
+    /// `S = sum_i (|A| |x| + |b|)_i` over the unknowns: the magnitudes the residual `b - A x` is
+    /// computed from, whose rounding bounds the imbalance ([`super::Tolerances`]). The voxels'
+    /// rows in blocks ([`sum_blocks`]), then the nodes' and the wells' couplings.
+    fn magnitude(&self, x: &Pair, b: &Pair) -> f64 {
+        let grid = &self.problem.grid;
+        let face_g = &self.problem.face_g;
+        let diag = &self.tissue.diag;
+        let stride = [1, grid.dims[0], grid.dims[0] * grid.dims[1]];
+        let tissue = sum_blocks(grid.len(), |range| {
+            let mut sum = 0.0;
+            for at in range {
+                let d = diag[at];
+                if d > 0.0 {
+                    let ijk = grid.ijk(at);
+                    sum += d * x.t[at].abs() + b.t[at].abs();
+                    for axis in 0..3 {
+                        if ijk[axis] > 0 {
+                            let below = at - stride[axis];
+                            sum += face_g[axis][below] * x.t[below].abs();
+                        }
+                        if ijk[axis] + 1 < grid.dims[axis] {
+                            sum += face_g[axis][at] * x.t[at + stride[axis]].abs();
+                        }
+                    }
+                }
+            }
+            sum
+        });
+        let wells = &self.problem.wells;
+        tissue
+            + self.nodes.magnitude(&x.n, &b.n)
+            + well_magnitude(self.problem, &x.n, |w, k| x.t[wells[w].voxels[k] as usize])
     }
 
     /// `A x` into `y`, with `sums` a work array of a value per well: a voxel that is no unknown
@@ -333,21 +402,22 @@ pub(crate) const STAGNATION_WINDOW: u32 = 50;
 pub(crate) const STAGNATION_FACTOR: f64 = 0.9;
 
 /// The steady perfusion of `problem` on the threads of the rayon pool it runs in, converged at
-/// a relative residual and an imbalance of at most `rtol` ([`super::solve`]).
+/// the residual and imbalance of `tolerances` ([`super::solve_with`]).
 ///
-/// The true residual `b - A x` is computed where the recurrence's falls to `rtol` and every
-/// [`STAGNATION_WINDOW`] iterations, and replaces the recurrence's; the imbalance only where the
-/// true residual is within `rtol`. The solve stops with [`VoxelError::Solver`] where the true
+/// The true residual `b - A x` is computed where the recurrence's falls to the residual's
+/// tolerance and every [`STAGNATION_WINDOW`] iterations, and replaces the recurrence's; the
+/// imbalance and its tolerance ([`super::Tolerances`]) only where the true residual is within
+/// its tolerance. The solve stops with [`VoxelError::Solver`] where the true
 /// residual has not fallen by [`STAGNATION_FACTOR`] over the last window, where the conjugate
 /// gradient breaks down, and after [`MAX_ITERATIONS`].
 pub(crate) fn solve(
     problem: &PerfusionProblem,
-    rtol: f64,
+    tolerances: &Tolerances,
 ) -> Result<PerfusionSolution, VoxelError> {
+    let rtol = tolerances.residual;
     let mut system = System::new(problem);
     let tree = TreeSolver::new(&problem.graph, &problem.wells, &problem.root_pa)?;
     let faces = BeadFaces::new(problem);
-    let imbalance = |x: &Pair| balance::imbalance(problem, &faces, &x.n, &faces.gather(&x.t));
     let multigrid = Multigrid::of(problem, &system.tissue);
     // Only the multigrid restricts the parts of the diagonal.
     system.tissue.held = Vec::new();
@@ -373,6 +443,14 @@ pub(crate) fn solve(
 
     let b = system.rhs();
     let b_norm = b.dot(&b).sqrt();
+    let system = system;
+    // The imbalance of `x` and its tolerance.
+    let check = |x: &Pair| {
+        let balance = balance::balance(problem, &faces, &x.n, &faces.gather(&x.t));
+        let tolerance = tolerances.imbalance_for(balance.inflow, system.magnitude(x, &b));
+        (balance.imbalance, tolerance)
+    };
+    let mut imbalance_tolerance = tolerances.imbalance;
     let mut x = Pair::zero(voxels, nodes);
     let mut iterations = 0;
     let mut residual = 0.0;
@@ -386,10 +464,10 @@ pub(crate) fn solve(
         // The true relative residual at the start of the current window.
         let mut window_start = 1.0;
         let fail = |what: String, residual: f64, x: &Pair| {
-            let imbalance = imbalance(x);
+            let (imbalance, tolerance) = check(x);
             VoxelError::Solver(format!(
                 "the perfusion's conjugate gradient {what}: relative residual {residual:e}, \
-                 imbalance {imbalance:e}, tolerance {rtol:e}"
+                 imbalance {imbalance:e}, tolerance {rtol:e}, imbalance tolerance {tolerance:e}"
             ))
         };
         loop {
@@ -414,15 +492,18 @@ pub(crate) fn solve(
                 z.add_scaled(-1.0, &q);
                 std::mem::swap(&mut r, &mut z);
                 residual = r.dot(&r).sqrt() / b_norm;
-                let balance = (residual <= rtol).then(|| imbalance(&x));
+                let balance = (residual <= rtol).then(|| check(&x));
                 log::debug!(
                     "perfusion on the CPU, iteration {iterations}: recurrence residual {:e}, true \
                      residual {residual:e}, imbalance {}",
                     recurrence / b_norm,
                     checked(balance)
                 );
-                if balance.is_some_and(|imbalance| imbalance <= rtol) {
-                    break;
+                if let Some((imbalance, tolerance)) = balance {
+                    imbalance_tolerance = tolerance;
+                    if imbalance <= tolerance {
+                        break;
+                    }
                 }
                 if window_end {
                     if residual > STAGNATION_FACTOR * window_start {
@@ -458,14 +539,15 @@ pub(crate) fn solve(
         x,
         iterations,
         residual,
+        imbalance_tolerance,
     ))
 }
 
-/// An imbalance for the log: its value, or that it was not checked.
-pub(crate) fn checked(imbalance: Option<f64>) -> String {
-    imbalance.map_or_else(
+/// An imbalance and its tolerance for the log, or that it was not checked.
+pub(crate) fn checked(balance: Option<(f64, f64)>) -> String {
+    balance.map_or_else(
         || "not checked".to_string(),
-        |imbalance| format!("{imbalance:e}"),
+        |(imbalance, tolerance)| format!("{imbalance:e} (tolerance {tolerance:e})"),
     )
 }
 
@@ -487,6 +569,7 @@ pub(crate) fn solution(
     x: Pair,
     iterations: u32,
     residual: f64,
+    imbalance_tolerance: f64,
 ) -> PerfusionSolution {
     let grid = &problem.grid;
     let [nx, ny, _] = grid.dims;
@@ -532,7 +615,7 @@ pub(crate) fn solution(
     }
     let root_flow = root_flows(problem, &x.n);
     let bead_flow = faces.flows(&faces.gather(&x.t));
-    let imbalance = balance::imbalance_of(root_flow.iter().chain(&bead_flow).copied());
+    let imbalance = balance::balance_of(root_flow.iter().chain(&bead_flow).copied()).imbalance;
     PerfusionSolution {
         tissue_pa,
         node_pa: x.n,
@@ -545,5 +628,6 @@ pub(crate) fn solution(
         iterations,
         residual,
         imbalance,
+        imbalance_tolerance,
     }
 }

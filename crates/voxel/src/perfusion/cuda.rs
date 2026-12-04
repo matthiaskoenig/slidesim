@@ -25,7 +25,7 @@ use super::balance::{self, BeadFaces};
 use super::cpu::{self, MAX_ITERATIONS, Nodes, Pair, Rows, STAGNATION_FACTOR, STAGNATION_WINDOW};
 use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
-use super::{PerfusionSolution, Tissue};
+use super::{PerfusionSolution, Tissue, Tolerances};
 use crate::cuda::memory::{Buffer, perfusion_bytes};
 use crate::cuda::{
     COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, check_launch_dims, cuda_error, grid3,
@@ -106,8 +106,12 @@ struct Kernels {
     xpby: CudaFunction,
     /// The dot product's first pass.
     dot_partial: CudaFunction,
-    /// The dot product's second pass.
+    /// The dot product's second pass, and the sum's.
     dot_final: CudaFunction,
+    /// The sum's first pass.
+    sum_partial: CudaFunction,
+    /// The magnitudes of the tissue's rows of the residual.
+    magnitude_rows: CudaFunction,
     /// The values at the wells' voxels.
     gather: CudaFunction,
     /// The wells' values taken from their voxels.
@@ -151,6 +155,8 @@ impl Kernels {
             xpby: vector.function("xpby")?,
             dot_partial: vector.function("dot_partial")?,
             dot_final: vector.function("dot_final")?,
+            sum_partial: vector.function("sum_partial")?,
+            magnitude_rows: vector.function("magnitude_rows")?,
             gather: vector.function("gather")?,
             scatter_sub: vector.function("scatter_sub")?,
             mask_faces: vector.function("mask_faces")?,
@@ -451,8 +457,8 @@ struct Gpu<'a, R> {
     first_n: Vec<f64>,
 }
 
-/// The steady perfusion of `problem` on `device` in `precision`, converged at a relative
-/// residual and an imbalance of at most `rtol` ([`super::solve`]).
+/// The steady perfusion of `problem` on `device` in `precision`, converged at the residual and
+/// imbalance of `tolerances` ([`super::solve_with`]).
 ///
 /// The device memory the solve needs ([`perfusion_bytes`]) is checked against the free memory
 /// before anything is read or allocated.
@@ -464,7 +470,7 @@ pub(crate) fn solve(
     problem: &PerfusionProblem,
     device: &CudaDevice,
     precision: Precision,
-    rtol: f64,
+    tolerances: &Tolerances,
 ) -> Result<PerfusionSolution, VoxelError> {
     let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
     let faces = BeadFaces::new(problem);
@@ -474,10 +480,10 @@ pub(crate) fn solve(
     let start = Instant::now();
     let solution = match precision {
         Precision::Single => {
-            Gpu::<f32>::new(problem, device, faces).and_then(|gpu| gpu.solve(rtol))
+            Gpu::<f32>::new(problem, device, faces).and_then(|gpu| gpu.solve(tolerances))
         }
         Precision::Double => {
-            Gpu::<f64>::new(problem, device, faces).and_then(|gpu| gpu.solve(rtol))
+            Gpu::<f64>::new(problem, device, faces).and_then(|gpu| gpu.solve(tolerances))
         }
     };
     // The buffers are freed into the driver's stream-ordered pool, which gives the memory back to
@@ -892,27 +898,118 @@ impl<'a, R: Real> Gpu<'a, R> {
         })
     }
 
-    /// The imbalance of the flows with the pressures of slot `X`: those of the bead faces'
-    /// voxels gathered on the device and downloaded alone.
-    fn imbalance(&mut self) -> Result<f64, VoxelError> {
+    /// The sum of the values of slot `a`, of the dot product's fixed shape.
+    fn sum(&mut self, a: usize) -> Result<f64, VoxelError> {
+        let device = self.device;
+        let n = self.t[a].slice.len() as u64;
+        let first = LaunchConfig {
+            grid_dim: (DOT_BLOCKS, 1, 1),
+            block_dim: (DOT_THREADS, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        launch!(
+            device,
+            self.k.sum_partial,
+            first,
+            &n,
+            &self.t[a].slice,
+            &mut self.partial.slice
+        )?;
+        let last = LaunchConfig {
+            grid_dim: (1, 1, 1),
+            block_dim: (DOT_BLOCKS, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        launch!(
+            device,
+            self.k.dot_final,
+            last,
+            &self.partial.slice,
+            &mut self.out.slice
+        )?;
+        let mut sum = [0.0];
+        (device.stream().memcpy_dtoh(&self.out.slice, &mut sum))
+            .map_err(|e| cuda_error("a sum from the device", e))?;
+        device.synchronize()?;
+        Ok(sum[0])
+    }
+
+    /// `S = sum_i (|A| |x| + |b|)_i` over the unknowns at the pressures of slot `X`
+    /// ([`super::Tolerances`]): the tissue's rows on the device into slot `Q` (which the next
+    /// operator application rewrites) and summed there, the nodes' rows and the wells'
+    /// couplings on the host, as on the CPU.
+    fn magnitude(&mut self) -> Result<f64, VoxelError> {
+        let device = self.device;
+        let dims = self.problem.grid.dims;
+        let [nx, ny, nz] = dims32(dims);
+        let op = &self.op;
+        let [tx, tb, tq] = self.t.get_disjoint_mut([X, B, Q]).expect("distinct slots");
+        launch!(
+            device,
+            self.k.magnitude_rows,
+            grid3(dims, false),
+            &nx,
+            &ny,
+            &nz,
+            &op.diag.slice,
+            &op.face[0].slice,
+            &op.face[1].slice,
+            &op.face[2].slice,
+            &tx.slice,
+            &tb.slice,
+            &mut tq.slice,
+        )?;
+        let tissue = self.sum(Q)?;
+        let nodes = self.nodes.magnitude(&self.n[X], &self.n[B]);
+        let wells = match &mut self.wells {
+            Some(wells) => {
+                let m = wells.count();
+                let (cells, values) = (&wells.cells.slice, &mut wells.values.slice);
+                let cfg = linear(m as usize, BLOCK);
+                launch!(
+                    device,
+                    self.k.gather,
+                    cfg,
+                    &m,
+                    cells,
+                    &self.t[X].slice,
+                    values
+                )?;
+                wells.download(device)?;
+                let (host, positions) = (&wells.host, &wells.positions);
+                cpu::well_magnitude(self.problem, &self.n[X], |w, k| {
+                    host[positions[w][k] as usize]
+                })
+            }
+            None => 0.0,
+        };
+        Ok(tissue + nodes + wells)
+    }
+
+    /// The imbalance of the flows with the pressures of slot `X` and its tolerance of
+    /// `tolerances`: the pressures of the bead faces' voxels gathered on the device and
+    /// downloaded alone, the magnitudes `S` summed on the device ([`Gpu::magnitude`]).
+    fn imbalance(&mut self, tolerances: &Tolerances) -> Result<(f64, f64), VoxelError> {
         let pressures = match &mut self.gathered {
             Some(gathered) => gathered.gather(self.device, &self.k, &self.t[X])?,
             None => &[],
         };
-        Ok(balance::imbalance(
-            self.problem,
-            &self.faces,
-            &self.n[X],
-            pressures,
+        let balance = balance::balance(self.problem, &self.faces, &self.n[X], pressures);
+        let magnitude = self.magnitude()?;
+        Ok((
+            balance.imbalance,
+            tolerances.imbalance_for(balance.inflow, magnitude),
         ))
     }
 
     /// The error of a conjugate gradient that `what` at a relative residual `residual`.
-    fn failure(&mut self, what: String, residual: f64, rtol: f64) -> VoxelError {
-        match self.imbalance() {
-            Ok(imbalance) => VoxelError::Solver(format!(
+    fn failure(&mut self, what: String, residual: f64, tolerances: &Tolerances) -> VoxelError {
+        match self.imbalance(tolerances) {
+            Ok((imbalance, tolerance)) => VoxelError::Solver(format!(
                 "the perfusion's conjugate gradient on the GPU {what}: relative residual \
-                 {residual:e}, imbalance {imbalance:e}, tolerance {rtol:e}"
+                 {residual:e}, imbalance {imbalance:e}, tolerance {:e}, imbalance tolerance \
+                 {tolerance:e}",
+                tolerances.residual
             )),
             Err(e) => e,
         }
@@ -925,7 +1022,9 @@ impl<'a, R: Real> Gpu<'a, R> {
     /// gathered on the device ([`Gathered`]). Where the imbalance is not yet within it, the
     /// recurrence's residual stays within it and every later iteration checks again, until both
     /// hold. The pressures of every voxel are downloaded once, for the solution.
-    fn solve(mut self, rtol: f64) -> Result<PerfusionSolution, VoxelError> {
+    fn solve(mut self, tolerances: &Tolerances) -> Result<PerfusionSolution, VoxelError> {
+        let rtol = tolerances.residual;
+        let mut imbalance_tolerance = tolerances.imbalance;
         let start = Instant::now();
         let b_norm = self.dot(B, B)?.sqrt();
         let mut iterations = 0;
@@ -945,7 +1044,7 @@ impl<'a, R: Real> Gpu<'a, R> {
                 if !(pq > 0.0 && pq.is_finite()) {
                     let what = format!("broke down at iteration {iterations} (p A p = {pq:e})");
                     let residual = self.dot(r, r)?.sqrt() / b_norm;
-                    return Err(self.failure(what, residual, rtol));
+                    return Err(self.failure(what, residual, tolerances));
                 }
                 let alpha = rz / pq;
                 self.add_scaled(alpha, P, X)?;
@@ -960,7 +1059,7 @@ impl<'a, R: Real> Gpu<'a, R> {
                     std::mem::swap(&mut r, &mut z);
                     residual = self.dot(r, r)?.sqrt() / b_norm;
                     let balance = if residual <= rtol {
-                        Some(self.imbalance()?)
+                        Some(self.imbalance(tolerances)?)
                     } else {
                         None
                     };
@@ -970,8 +1069,11 @@ impl<'a, R: Real> Gpu<'a, R> {
                         recurrence / b_norm,
                         cpu::checked(balance)
                     );
-                    if balance.is_some_and(|imbalance| imbalance <= rtol) {
-                        break;
+                    if let Some((imbalance, tolerance)) = balance {
+                        imbalance_tolerance = tolerance;
+                        if imbalance <= tolerance {
+                            break;
+                        }
                     }
                     if window_end {
                         if residual > STAGNATION_FACTOR * window_start {
@@ -980,7 +1082,7 @@ impl<'a, R: Real> Gpu<'a, R> {
                                  {window_start:e} by less than a factor {STAGNATION_FACTOR} \
                                  over {STAGNATION_WINDOW} iterations"
                             );
-                            return Err(self.failure(what, residual, rtol));
+                            return Err(self.failure(what, residual, tolerances));
                         }
                         window_start = residual;
                     }
@@ -993,7 +1095,7 @@ impl<'a, R: Real> Gpu<'a, R> {
                 if iterations == MAX_ITERATIONS {
                     let what = format!("did not converge in {MAX_ITERATIONS} iterations");
                     let residual = self.dot(r, r)?.sqrt() / b_norm;
-                    return Err(self.failure(what, residual, rtol));
+                    return Err(self.failure(what, residual, tolerances));
                 }
                 self.precondition(r, z)?;
                 let rz_next = self.dot(r, z)?;
@@ -1011,6 +1113,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             x,
             iterations,
             residual,
+            imbalance_tolerance,
         );
         log::debug!(
             "perfusion on the GPU: {iterations} iterations in {:.3} s, the pressures downloaded \

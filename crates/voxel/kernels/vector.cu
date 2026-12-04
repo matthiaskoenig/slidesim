@@ -38,6 +38,33 @@ extern "C" __global__ void apply(u32 nx, u32 ny, u32 nz, const double* diag, con
     y[at] = d * x[at] - off_diagonal<double, double>(i, j, k, at, nx, ny, nz, f0, f1, f2, x);
 }
 
+// `y = |A| |x| + |b|` for the tissue block `A` (the diagonal `diag`, the faces `f0`, `f1`,
+// `f2`, the latter closed between an unknown and another voxel): the magnitudes each row of the
+// residual `b - A x` is computed from; 0 where the voxel is no unknown. The wells' couplings are
+// left to the host.
+extern "C" __global__ void magnitude_rows(u32 nx, u32 ny, u32 nz, const double* diag,
+                                          const double* f0, const double* f1, const double* f2,
+                                          const double* x, const double* b, double* y) {
+    const u64 i = row_thread();
+    if (i >= nx) return;
+    const u64 j = blockIdx.y, k = blockIdx.z;
+    const u64 at = cell(i, j, k, nx, ny);
+    const double d = diag[at];
+    if (!(d > 0.0)) {
+        y[at] = 0.0;
+        return;
+    }
+    const u64 sy = nx, sz = (u64)nx * ny;
+    double sum = d * fabs(x[at]) + fabs(b[at]);
+    if (i > 0) sum += f0[at - 1] * fabs(x[at - 1]);
+    if (i + 1 < nx) sum += f0[at] * fabs(x[at + 1]);
+    if (j > 0) sum += f1[at - sy] * fabs(x[at - sy]);
+    if (j + 1 < ny) sum += f1[at] * fabs(x[at + sy]);
+    if (k > 0) sum += f2[at - sz] * fabs(x[at - sz]);
+    if (k + 1 < nz) sum += f2[at] * fabs(x[at + sz]);
+    y[at] = sum;
+}
+
 // `y += a x`.
 extern "C" __global__ void axpy(u64 n, double a, const double* x, double* y) {
     const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
@@ -58,6 +85,25 @@ extern "C" __global__ void __launch_bounds__(DOT_THREADS)
     for (u64 i = (u64)blockIdx.x * DOT_THREADS + threadIdx.x; i < n;
          i += (u64)DOT_BLOCKS * DOT_THREADS) {
         sum += a[i] * b[i];
+    }
+    s[threadIdx.x] = sum;
+    __syncthreads();
+    for (u32 w = DOT_THREADS / 2; w > 0; w /= 2) {
+        if (threadIdx.x < w) s[threadIdx.x] += s[threadIdx.x + w];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) partial[blockIdx.x] = s[0];
+}
+
+// The first pass of the sum of `a`, of the dot product's shape: a partial sum per block into
+// `partial` (DOT_BLOCKS values), added by `dot_final`.
+extern "C" __global__ void __launch_bounds__(DOT_THREADS)
+    sum_partial(u64 n, const double* a, double* partial) {
+    __shared__ double s[DOT_THREADS];
+    double sum = 0.0;
+    for (u64 i = (u64)blockIdx.x * DOT_THREADS + threadIdx.x; i < n;
+         i += (u64)DOT_BLOCKS * DOT_THREADS) {
+        sum += a[i];
     }
     s[threadIdx.x] = sum;
     __syncthreads();

@@ -11,7 +11,7 @@ use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::perfusion::multigrid::{Multigrid, level_dims};
 use voxel::perfusion::tree::TreeSolver;
-use voxel::perfusion::{self, PerfusionSolution};
+use voxel::perfusion::{self, PerfusionSolution, Tolerances};
 use voxel::{
     Device, Edge, Fractions, Grid, Node, PerfusionProblem, Precision, Root, VesselGraph,
     VoxelError, Well,
@@ -629,6 +629,42 @@ fn single_precision_on_the_cpu_is_double() {
     let double = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
     let single = perfusion::solve(&problem, &ONE, Precision::Single, 1e-12).unwrap();
     assert!(solution_bits(&double) == solution_bits(&single));
+}
+
+#[test]
+fn an_imbalance_tolerance_below_the_rounding_floor_rises_to_it() {
+    // A stated imbalance tolerance of 1e-30 is far below what the residual's rounding lets the
+    // imbalance reach: the solve holds the imbalance to `eps * S / inflow` instead and converges.
+    // With the floor's factor at 0 the same tolerance cannot be met.
+    let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
+    let tolerances = Tolerances {
+        residual: 1e-10,
+        imbalance: 1e-30,
+        rounding: 1.0,
+    };
+    let solution =
+        on_one_thread(|| perfusion::solve_with(&problem, &ONE, Precision::Double, &tolerances))
+            .unwrap();
+    eprintln!(
+        "{} iterations, residual {:e}, imbalance {:e}, imbalance tolerance {:e}",
+        solution.iterations, solution.residual, solution.imbalance, solution.imbalance_tolerance
+    );
+    assert!(solution.residual <= 1e-10, "{}", solution.residual);
+    assert!(
+        solution.imbalance_tolerance > 1e-20 && solution.imbalance_tolerance < 1e-10,
+        "the rounding floor of a small box: {:e}",
+        solution.imbalance_tolerance
+    );
+    assert!(
+        solution.imbalance <= solution.imbalance_tolerance,
+        "{:e} against {:e}",
+        solution.imbalance,
+        solution.imbalance_tolerance
+    );
+    // The default tolerances: the stated 1e-10 is above the floor and is the one used.
+    let solution =
+        on_one_thread(|| perfusion::solve(&problem, &ONE, Precision::Double, 1e-10)).unwrap();
+    assert_eq!(solution.imbalance_tolerance, 1e-10);
 }
 
 #[test]

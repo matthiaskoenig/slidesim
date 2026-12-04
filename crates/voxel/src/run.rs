@@ -281,6 +281,7 @@ fn perfusion_summary(
         iterations: solution.iterations,
         residual: solution.residual,
         imbalance: solution.imbalance,
+        imbalance_tolerance: solution.imbalance_tolerance,
     }
 }
 

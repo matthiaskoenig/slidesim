@@ -108,6 +108,11 @@ pub struct VoxelPerfusionSummary {
     pub residual: f64,
     /// `|inflow - outflow| / inflow` over the roots and the beads.
     pub imbalance: f64,
+    /// The tolerance the imbalance was held to: `max(rtol, eps * S / inflow)`, `S` the sum over
+    /// the unknowns of `|A| |x| + |b|` (the magnitudes the residual is computed from, whose
+    /// rounding the imbalance cannot fall below) and `eps` the double precision's machine
+    /// epsilon.
+    pub imbalance_tolerance: f64,
 }
 
 /// The pressure of a tag and the flow through it.

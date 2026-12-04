@@ -211,9 +211,19 @@ pub(crate) fn root_flows(problem: &PerfusionProblem, x_n: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// `|inflow - outflow| / inflow` of `flows` into the domain (those out of it negative), 0 where
-/// nothing flows: the net flow and the inflow as Neumaier sums in the order of `flows`.
-pub(crate) fn imbalance_of(flows: impl Iterator<Item = f64>) -> f64 {
+/// The balance of the flows across the domain's boundary.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Balance {
+    /// `|inflow - outflow| / inflow`, 0 where nothing flows.
+    pub(crate) imbalance: f64,
+    /// The flow into the domain, the sum of the positive flows.
+    pub(crate) inflow: f64,
+}
+
+/// The balance of `flows` into the domain (those out of it negative): `|inflow - outflow| /
+/// inflow`, 0 where nothing flows, with the net flow and the inflow as Neumaier sums in the
+/// order of `flows`.
+pub(crate) fn balance_of(flows: impl Iterator<Item = f64>) -> Balance {
     let (mut net, mut inflow, mut outflow) = (Neumaier::default(), Neumaier::default(), 0.0);
     for q in flows {
         net.add(q);
@@ -224,24 +234,25 @@ pub(crate) fn imbalance_of(flows: impl Iterator<Item = f64>) -> f64 {
         }
     }
     let inflow = inflow.value();
-    if inflow == 0.0 && outflow == 0.0 {
+    let imbalance = if inflow == 0.0 && outflow == 0.0 {
         0.0
     } else {
         net.value().abs() / inflow
-    }
+    };
+    Balance { imbalance, inflow }
 }
 
-/// The imbalance of the roots' flows with the nodes at `x_n` and the beads' with `pressures`,
+/// The balance of the roots' flows with the nodes at `x_n` and the beads' with `pressures`,
 /// those of the bead faces' voxels ([`BeadFaces::voxels`]).
-pub(crate) fn imbalance(
+pub(crate) fn balance(
     problem: &PerfusionProblem,
     faces: &BeadFaces,
     x_n: &[f64],
     pressures: &[f64],
-) -> f64 {
+) -> Balance {
     let roots = root_flows(problem, x_n);
     let beads = faces.flows(pressures);
-    imbalance_of(roots.into_iter().chain(beads))
+    balance_of(roots.into_iter().chain(beads))
 }
 
 #[cfg(test)]
@@ -287,7 +298,7 @@ mod tests {
             0.0,
             "the plain sums lose the imbalance"
         );
-        let imbalance = imbalance_of(flows());
+        let imbalance = balance_of(flows()).imbalance;
         let exact = 1e-10 / (1.0 + 1e-10);
         assert!((imbalance - exact).abs() <= 1e-6 * exact, "{imbalance:e}");
     }

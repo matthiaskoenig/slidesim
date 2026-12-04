@@ -305,8 +305,14 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
         Ok(summary) => {
             let p = &summary.perfusion;
             println!(
-                "perfusion: {} iterations, residual {:.3e}, imbalance {:.3e}; {:?} on {} threads",
-                p.iterations, p.residual, p.imbalance, summary.device.used, summary.threads.count
+                "perfusion: {} iterations, residual {:.3e}, imbalance {:.3e} (tolerance {:.3e}); \
+                 {:?} on {} threads",
+                p.iterations,
+                p.residual,
+                p.imbalance,
+                p.imbalance_tolerance,
+                summary.device.used,
+                summary.threads.count
             );
             ExitCode::SUCCESS
         }

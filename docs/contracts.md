@@ -794,8 +794,11 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   bead tag (beads) its pressure and the flow out of its beads into the tissue (`beads`, negative
   for the draining `V_terminal`), the flow from each terminal into the tissue in the order of
   `T.arrow` (`terminal_flows`, trees), and the solve: the conjugate gradient's `iterations`, the
-  relative `residual` and the flows' `imbalance`, `|inflow - outflow| / inflow`. Flows in um^3/s,
-  pressures in Pa.
+  relative `residual`, the flows' `imbalance`, `|inflow - outflow| / inflow`, and the
+  `imbalance_tolerance` it was held to, `max(rtol, eps * S / inflow)` with `S` the sum over the
+  unknowns of `|A| |x| + |b|`: the rounding of the residual, which grows with the grid, puts a
+  floor under the imbalance (about 0.15 of `eps * S / inflow`), and the tolerance stays above
+  it. Flows in um^3/s, pressures in Pa.
 - `phases`: the wall time in s of `setup` (the study, the scene, the vessel set, the perfusion
   problem and, with beads, the trees' graph of the store's vessels), `perfusion` (the solve),
   `output` (the store) and `total`; exactly these keys.
