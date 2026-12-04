@@ -1,0 +1,492 @@
+//! The single-rate transport on the CPU: conservative explicit finite volumes through the
+//! tissue's blood and the trees, Heun's method with MUSCL faces and the van Leer limiter.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use contracts::{
+    FieldSpec, Inflow, MeshSource, Perfusion, Precision, Scene, Study, VoxelOptions, VoxelSpec,
+};
+use rayon::ThreadPoolBuilder;
+use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
+use voxel::perfusion::{self, PerfusionSolution};
+use voxel::transport::{InflowTable, Transport, TransportPlan};
+use voxel::{Device, Fractions, Grid, PerfusionProblem, Root, VesselGraph, VoxelError};
+
+mod common;
+
+use common::{MU, box_with_bead_faces, empty_graph};
+
+/// One CPU thread.
+const ONE: Device = Device::Cpu { threads: 1 };
+
+/// `f` on a rayon pool of one thread.
+fn on_one_thread<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    let pool = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    pool.install(f)
+}
+
+/// The field of the gadoxetate studies (`diffusion` 300 um^2/s, porosity 0.15) with the
+/// `initial` concentration, advected or not, held at `inflow` mM on the inflow `tags`.
+fn field(initial: f64, advection: bool, tags: &[&str], inflow: f64) -> FieldSpec {
+    let boundaries: Vec<String> = (tags.iter())
+        .map(|tag| format!(r#"{{"tag": "{tag}", "dirichlet": {inflow}}}"#))
+        .collect();
+    let text = format!(
+        r#"{{"id": "ged", "diffusion": 300.0, "porosity": 0.15, "advection": {advection},
+            "initial": {initial}, "boundaries": [{}]}}"#,
+        boundaries.join(", ")
+    );
+    serde_json::from_str(&text).unwrap()
+}
+
+/// A point given in um, as the files state it: in mm.
+fn mm(p_um: [f64; 3]) -> [f64; 3] {
+    p_um.map(|x| x / 1000.0)
+}
+
+/// A single vessel of radius `r_um` along x from 100 to 4100 um through voxels of 100 um, 40
+/// pieces, in a box without tissue, held at `dp` Pa at its root and at 0 at its end (a second
+/// root on its last piece, much more conductive than the vessel): the tube of the perfusion
+/// tests, longer.
+fn tube(r_um: f64, dp: f64) -> PerfusionProblem {
+    let grid = Grid::new([[0.0; 3], [4200.0, 300.0, 300.0]], 100.0).unwrap();
+    let (a_um, b_um) = ([100.0, 150.0, 150.0], [4100.0, 150.0, 150.0]);
+    let raw = VesselTrees {
+        trees: vec![RawTree {
+            id: TreeId::A,
+            is_inflow: true,
+            root: Some(mm(a_um)),
+            segments: vec![RawSegment {
+                a: mm(a_um),
+                b: mm(b_um),
+                volume_l: 0.0,
+                radius_mm: Some(r_um / 1000.0),
+            }],
+        }],
+        terminals: vec![RawTerminal {
+            tree: TreeId::A,
+            row: 0,
+            at: mm(b_um),
+            pressure_pa: None,
+            flow_um3_per_s: None,
+            pressure_flow_um3_per_s: None,
+        }],
+        node_pressures_pa: HashMap::new(),
+    };
+    let mut graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    assert_eq!(graph.nodes.len(), 40, "pieces of the tube");
+    let end = graph.terminals[0].node;
+    let g_max = graph
+        .edges
+        .iter()
+        .map(|e| e.conductance)
+        .fold(0.0, f64::max);
+    graph.roots.push(Root {
+        tree: TreeId::A,
+        node: end,
+        pressure_pa: Some(0.0),
+        conductance: 1e12 * g_max,
+    });
+    let mut fractions = Fractions::new(&grid, &[], false);
+    fractions.tissue.fill(0.0);
+    PerfusionProblem {
+        grid,
+        face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
+        bead_pa: [f64::NAN; 4],
+        bead_tag: Vec::new(),
+        wells: Vec::new(),
+        graph,
+        root_pa: vec![dp, 0.0],
+        fractions,
+    }
+}
+
+/// The plan of `problem` and `flow` for `field` with `options` at its largest stable step.
+fn plan_at_stable_step(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    field: &FieldSpec,
+    options: &VoxelOptions,
+) -> TransportPlan {
+    // Any step within the limit builds the plan; the limit is then known.
+    let plan = TransportPlan::new(problem, flow, field, options, f64::MIN_POSITIVE).unwrap();
+    let dt = plan.stable_dt();
+    assert!(dt.is_finite() && dt > 0.0, "stable step {dt}");
+    plan.with_dt(dt).unwrap()
+}
+
+#[test]
+fn a_front_arrives_at_volume_over_flow() {
+    let problem = tube(30.0, 1000.0);
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let q = flow.root_flow[0];
+    let volume: f64 = problem.graph.nodes.iter().map(|n| n.volume_um3).sum();
+    let transit = volume / q;
+    let field = field(0.0, true, &["A_root"], 1.0);
+    let plan = plan_at_stable_step(&problem, &flow, &field, &VoxelOptions::default());
+    let dt = plan.dt();
+    let outlet = problem.graph.terminals[0].node as usize;
+    let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+    let (mut t0, mut c0) = (0.0, 0.0);
+    let arrival = loop {
+        assert!(transport.time() < 3.0 * transit, "no arrival by 3 V/Q");
+        transport.advance(transport.time() + dt).unwrap();
+        let (t1, c1) = (transport.time(), f64::from(transport.nodes()[outlet]));
+        if c1 >= 0.5 {
+            break t0 + (0.5 - c0) / (c1 - c0) * (t1 - t0);
+        }
+        (t0, c0) = (t1, c1);
+    };
+    let relative = (arrival - transit) / transit;
+    eprintln!(
+        "tube of 40 pieces: V/Q {transit:.6e} s, arrival {arrival:.6e} s ({:+.3} %), step \
+         {dt:.3e} s",
+        100.0 * relative
+    );
+    assert!(
+        relative.abs() < 0.02,
+        "arrival {arrival} against V/Q {transit}"
+    );
+}
+
+/// The study, the scene's voxel grid at `voxel_um` and the vessel set of set 10 in a mode, with
+/// the study's field.
+fn set_10(mode: &str, voxel_um: f64) -> (VoxelSpec, Perfusion, FieldSpec, VesselTrees) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
+    let study = Study::load(dir.join(format!("vessels_10_ged_{mode}.study.json"))).unwrap();
+    let scene = Scene::load(&study.scene).unwrap();
+    let MeshSource::Voxels(mut spec) = scene.mesh else {
+        panic!("not a voxels scene");
+    };
+    spec.voxel_um = voxel_um;
+    let raw = VesselTrees::load(&spec.path).unwrap();
+    let field = study.fields[0].clone();
+    (spec, study.perfusion.unwrap(), field, raw)
+}
+
+/// Set 10 in a mode at 1000 um: the problem, its perfusion and the study's field.
+fn set_10_flow(mode: &str) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
+    let (spec, perfusion, field, raw) = set_10(mode, 1000.0);
+    let problem = on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap();
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
+    (problem, flow, field)
+}
+
+/// `amount(t) - amount(0) - inflow + outflow` over `amount(0) + inflow`, the balance of
+/// `transport` since its amount was `start`.
+fn balance(transport: &Transport, start: f64) -> f64 {
+    let amounts = transport.amounts();
+    let totals = transport.boundary();
+    let inflow: f64 = totals.inflow.iter().sum();
+    let outflow: f64 = totals.outflow.iter().sum();
+    (amounts.blood + amounts.lumen - start - inflow + outflow) / (start + inflow)
+}
+
+#[test]
+fn mass_balance_closes_to_1e_12() {
+    // The trees of set 10, where the field enters at the arterial and portal roots, and a box
+    // between bead faces, where it also leaves through the venous bead within the 100 steps.
+    let (problem, flow, mut field) = set_10_flow("trees");
+    let beads = box_with_bead_faces([20, 6, 6], 100.0, 1.0, 0.0);
+    let beads_flow = perfusion::solve(&beads, &ONE, Precision::Double, 1e-12).unwrap();
+    field.initial = 0.0;
+    let cases = [
+        (
+            "set 10 trees at 1000 um",
+            &problem,
+            &flow,
+            ["A_root", "P_root"],
+        ),
+        (
+            "a box between bead faces",
+            &beads,
+            &beads_flow,
+            ["A_terminal", "P_terminal"],
+        ),
+    ];
+    for (what, problem, flow, tags) in cases {
+        let options = VoxelOptions {
+            inflow: tags
+                .map(|tag| Inflow {
+                    tag: tag.into(),
+                    field: field.id.clone(),
+                    points: vec![[0.0, 1.0]],
+                })
+                .into(),
+            ..VoxelOptions::default()
+        };
+        let plan = plan_at_stable_step(problem, flow, &field, &options);
+        let dt = plan.dt();
+        let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+        let start = transport.amounts();
+        assert_eq!(start.blood + start.lumen, 0.0);
+        transport.advance(100.0 * dt).unwrap();
+        let totals = transport.boundary();
+        let inflow: f64 = totals.inflow.iter().sum();
+        let outflow: f64 = totals.outflow.iter().sum();
+        assert!(inflow > 0.0, "{what}: nothing flowed in");
+        let residual = balance(&transport, 0.0);
+        eprintln!(
+            "{what}, 100 steps of {dt:.3e} s: inflow {inflow:.6e}, outflow {outflow:.6e} mM \
+             um^3, balance {residual:.3e}"
+        );
+        assert!(residual.abs() <= 1e-12, "{what}: balance {residual:e}");
+    }
+}
+
+#[test]
+fn concentrations_never_go_negative() {
+    // A pulse of 1 mM over 5 steps that drops to 0 within a hundredth of a step: through the
+    // trees, wells and tissue of set 10, and through the tissue between two bead faces (with
+    // diffusion against the flow at the arterial bead).
+    let (problem, flow, mut field) = set_10_flow("trees");
+    let beads = box_with_bead_faces([20, 6, 6], 100.0, 1.0, 0.0);
+    let beads_flow = perfusion::solve(&beads, &ONE, Precision::Double, 1e-12).unwrap();
+    field.initial = 0.0;
+    let cases = [
+        ("set 10 trees", &problem, &flow, ["A_root", "P_root"]),
+        (
+            "a box between bead faces",
+            &beads,
+            &beads_flow,
+            ["A_terminal", "P_terminal"],
+        ),
+    ];
+    for (what, problem, flow, tags) in cases {
+        let probe = plan_at_stable_step(problem, flow, &field, &VoxelOptions::default());
+        let dt = probe.dt();
+        let options = VoxelOptions {
+            inflow: tags
+                .map(|tag| Inflow {
+                    tag: tag.into(),
+                    field: field.id.clone(),
+                    points: vec![[0.0, 1.0], [5.0 * dt, 1.0], [5.01 * dt, 0.0]],
+                })
+                .into(),
+            ..VoxelOptions::default()
+        };
+        let plan = TransportPlan::new(problem, flow, &field, &options, dt).unwrap();
+        let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+        let (mut lowest, mut highest) = (f64::INFINITY, 0.0f64);
+        for step in 0..200 {
+            transport.advance(transport.time() + dt).unwrap();
+            let cells = transport.state();
+            let min = cells.iter().copied().fold(f64::INFINITY, f64::min);
+            let max = cells.iter().copied().fold(0.0, f64::max);
+            assert!(
+                min >= 0.0,
+                "{what}: a concentration of {min:e} after step {step}"
+            );
+            (lowest, highest) = (lowest.min(min), highest.max(max));
+        }
+        eprintln!("{what}: 200 steps of {dt:.3e} s, lowest {lowest:e}, highest {highest:.4} mM");
+        assert!(highest > 0.0, "{what}: the pulse entered nowhere");
+        assert!(highest <= 1.0 + 1e-12, "{what}: {highest} above the inflow");
+    }
+}
+
+/// The largest deviation from `c` mM of the cells of `transport`.
+fn deviation_from(transport: &Transport, c: f64) -> f64 {
+    (transport.state().iter())
+        .map(|u| (u - c).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_constant_field_stays_constant() {
+    // A constant field changes only by the divergence of the flows: a cell `c` by `dt u
+    // divergence_c / S_c` per step. Between two bead faces the flow is uniform and its
+    // divergence is that of the rounding of the pressures: the field stays within 1e-9. On set 10
+    // the perfusion's continuity holds per cell only to its residual, which the convergence
+    // measures over the whole system (`|b - A x| / |b|`, the roots' terms dominating `b`): the
+    // field then drifts by up to `t u max_c |divergence_c| / S_c` (1.3e-6 / s in a tissue voxel
+    // of the trees mode at rtol 1e-10), and the scheme adds nothing to that drift.
+    let beads = box_with_bead_faces([20, 6, 6], 100.0, 1.0, 0.0);
+    let beads_flow = perfusion::solve(&beads, &ONE, Precision::Double, 1e-12).unwrap();
+    let box_field = field(0.5, true, &["A_terminal", "P_terminal"], 0.5);
+    let (trees, trees_flow, trees_field) = set_10_flow("trees");
+    let (set_beads, set_beads_flow, set_beads_field) = set_10_flow("beads");
+    let cases = [
+        ("a box between bead faces", &beads, &beads_flow, &box_field),
+        ("set 10 trees at 1000 um", &trees, &trees_flow, &trees_field),
+        (
+            "set 10 beads at 1000 um",
+            &set_beads,
+            &set_beads_flow,
+            &set_beads_field,
+        ),
+    ];
+    for (n, (what, problem, flow, field)) in cases.into_iter().enumerate() {
+        assert_eq!(
+            field.initial, 0.5,
+            "{what}: the study's initial concentration"
+        );
+        let plan = plan_at_stable_step(problem, flow, field, &VoxelOptions::default());
+        let dt = plan.dt();
+        let divergence = (plan.divergence().iter().zip(plan.storage()))
+            .map(|(d, s)| (d / s).abs())
+            .fold(0.0, f64::max);
+        let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+        transport.advance(100.0 * dt).unwrap();
+        let drift = transport.time() * 0.5 * divergence;
+        let deviation = deviation_from(&transport, 0.5);
+        eprintln!(
+            "{what}, 100 steps of {dt:.3e} s: perfusion residual {:.3e}, imbalance {:.3e}, \
+             largest divergence / S {divergence:.3e} / s, drift bound {drift:.3e} mM, largest \
+             deviation {deviation:.3e} mM",
+            flow.residual, flow.imbalance
+        );
+        assert!(
+            deviation <= 1.01 * drift + 1e-14,
+            "{what}: deviation {deviation:e} beyond the drift {drift:e} of the divergence"
+        );
+        if n == 0 {
+            assert!(deviation < 1e-9, "{what}: deviation {deviation:e}");
+        }
+    }
+}
+
+#[test]
+fn diffusion_alone_spreads_a_spike_symmetrically() {
+    // A box of 41^3 voxels of 100 um without flow, every voxel tissue; a spike in the middle
+    // voxel. The second moment of the semi-discrete heat equation grows by exactly 2 D t per axis
+    // (and Heun's step keeps it), until the spike reaches the walls.
+    let n = 41;
+    let h = 100.0;
+    let grid = Grid::new([[0.0; 3], [n as f64 * h; 3]], h).unwrap();
+    let problem = PerfusionProblem {
+        grid,
+        face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
+        bead_pa: [f64::NAN; 4],
+        bead_tag: Vec::new(),
+        wells: Vec::new(),
+        graph: empty_graph(),
+        root_pa: Vec::new(),
+        fractions: Fractions::new(&grid, &[], false),
+    };
+    let flow = PerfusionSolution {
+        tissue_pa: vec![0.0; grid.len()],
+        node_pa: Vec::new(),
+        face_flux: std::array::from_fn(|_| vec![0.0; grid.len()]),
+        edge_flow: Vec::new(),
+        well_flow: Vec::new(),
+        bead_flow: Vec::new(),
+        root_flow: Vec::new(),
+        terminal_flow: Vec::new(),
+        iterations: 0,
+        residual: 0.0,
+        imbalance: 0.0,
+        imbalance_tolerance: 0.0,
+    };
+    let field = field(0.0, false, &[], 0.0);
+    let plan = plan_at_stable_step(&problem, &flow, &field, &VoxelOptions::default());
+    let dt = plan.dt();
+    // Every voxel is a cell, the cells in the order of the voxels.
+    assert_eq!(plan.cells(), grid.len());
+    let centre = grid.index([n / 2; 3]);
+    let mut spike = vec![0.0; plan.cells()];
+    spike[plan.cell_of_voxel(centre).unwrap()] = 1.0;
+    let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+    transport.set_state(&spike).unwrap();
+    let t = 150.0;
+    transport.advance(t).unwrap();
+    let u = transport.state();
+    let mass: f64 = u.iter().sum();
+    let mid = grid.centre_um([n / 2; 3]);
+    let moments: [f64; 3] = std::array::from_fn(|axis| {
+        let first: f64 = (0..grid.len())
+            .map(|v| u[v] * (grid.centre_um(grid.ijk(v))[axis] - mid[axis]))
+            .sum();
+        assert!(first.abs() < 1e-9 * h, "axis {axis}: first moment {first}");
+        (0..grid.len())
+            .map(|v| u[v] * (grid.centre_um(grid.ijk(v))[axis] - mid[axis]).powi(2))
+            .sum::<f64>()
+            / mass
+    });
+    let expected = 2.0 * 300.0 * t;
+    eprintln!(
+        "spike after {t} s in steps of {dt:.3e} s: second moments {moments:?} um^2, 2 D t \
+         {expected} um^2"
+    );
+    for (axis, m) in moments.iter().enumerate() {
+        assert!(
+            ((m - expected) / expected).abs() < 0.02,
+            "axis {axis}: {m} against {expected}"
+        );
+        assert!(
+            ((m - moments[0]) / expected).abs() < 1e-12,
+            "axis {axis}: {m} against axis 0's {}",
+            moments[0]
+        );
+    }
+}
+
+#[test]
+fn inflow_table_is_piecewise_linear_and_constant_after_the_end() {
+    let table = InflowTable::new(vec![[1.0, 0.0], [3.0, 2.0], [5.0, 1.0]]).unwrap();
+    for (t, c) in [
+        (0.0, 0.0),
+        (1.0, 0.0),
+        (2.0, 1.0),
+        (3.0, 2.0),
+        (4.0, 1.5),
+        (4.5, 1.25),
+        (5.0, 1.0),
+        (6.0, 1.0),
+        (1e6, 1.0),
+    ] {
+        assert_eq!(table.at(t), c, "at {t} s");
+    }
+    assert_eq!(InflowTable::constant(0.5).at(123.0), 0.5);
+    for points in [vec![], vec![[1.0, 0.0], [1.0, 1.0]], vec![[0.0, -1.0]]] {
+        let error = InflowTable::new(points.clone()).unwrap_err();
+        assert!(
+            matches!(error, VoxelError::Contract(_)),
+            "{points:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_step_beyond_the_cfl_limit_is_an_error_naming_the_limit() {
+    let problem = tube(30.0, 1000.0);
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let field = field(0.0, true, &["A_root"], 1.0);
+    let plan = plan_at_stable_step(&problem, &flow, &field, &VoxelOptions::default());
+    let limit = plan.stable_dt();
+    let error = plan.with_dt(2.0 * limit).unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains(&format!("{limit:e}")), "{message}");
+    assert!(message.contains("node"), "{message}");
+}
+
+#[test]
+fn transport_is_bitwise_alike_on_one_and_four_threads() {
+    let (problem, flow, mut field) = set_10_flow("trees");
+    field.initial = 0.0;
+    let probe = plan_at_stable_step(&problem, &flow, &field, &VoxelOptions::default());
+    let dt = probe.dt();
+    let run = |threads: usize| {
+        let plan = probe.clone();
+        let device = Device::Cpu { threads };
+        let mut transport = Transport::new(plan, &device, Precision::Double).unwrap();
+        transport.advance(50.0 * dt).unwrap();
+        let totals = transport.boundary();
+        let amounts = transport.amounts();
+        let mut bits: Vec<u64> = transport.state().iter().map(|u| u.to_bits()).collect();
+        bits.extend(
+            totals
+                .inflow
+                .iter()
+                .chain(&totals.outflow)
+                .map(|x| x.to_bits()),
+        );
+        bits.extend([amounts.blood.to_bits(), amounts.lumen.to_bits()]);
+        bits
+    };
+    assert!(
+        run(1) == run(4),
+        "the states differ on one and four threads"
+    );
+}

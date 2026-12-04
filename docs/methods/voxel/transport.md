@@ -1,11 +1,11 @@
 # Transport
 
-!!! info "Planned"
+!!! info "Being built"
 
-    The transport is the next part of the engine to be built: single-rate on the CPU, then
-    multirate face levels, the GPU kernels, and the fields over time in `result/3`. This page
-    describes the scheme as it is designed; details may still change as it is built, and the
-    page will follow.
+    The single-rate scheme runs on the CPU (`voxel::transport`, one global step, the largest
+    stable step of the fastest cell); the multirate face levels, the GPU kernels and the fields
+    over time in `result/3` are still to be built. The page describes the scheme as it is
+    designed; details may still change as it is built, and the page will follow.
 
 One field is carried by the blood: a contrast agent such as gadoxetate, with a concentration per
 tissue voxel (in its sinusoidal blood) and per vessel node (in its lumen). The hepatocytes do
@@ -166,9 +166,12 @@ default, while the inflow and outflow at the boundaries and the amounts are summ
 a fixed order. The targets the tests will hold: in double precision the balance
 \(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow}\) closes to 1e-12 of the
 total, in single precision to 1e-6 over the run; no concentration is ever negative; a constant
-field stays constant; a front along a single vessel arrives at its volume over its flow; and the
-same build on the same device gives the same bits (the GPU accumulates the fluxes of a cell by
-gathering its faces, without atomics).
+field stays constant up to the divergence of the flows, by which a cell \(c\) drifts by
+\(\Delta t\, u\, \sum_{f \ni c} \pm Q_f / S_c\) per step (the perfusion's continuity holds per cell
+only to its residual: on set 10 at 1000 um and rtol 1e-10, up to 1.3e-6 of the concentration per
+second in a tissue voxel of the trees mode); a front along a single vessel arrives at its volume
+over its flow; and the same build on the same device gives the same bits (the GPU accumulates the
+fluxes of a cell by gathering its faces, without atomics).
 
 ## References
 

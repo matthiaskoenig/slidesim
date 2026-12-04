@@ -1,0 +1,242 @@
+//! The transport of a field by the blood: conservative explicit finite volumes through the
+//! tissue's blood (a concentration per free voxel) and the trees' lumen (one per vessel node),
+//! with the steady flows of the perfusion.
+//!
+//! The semi-discrete scheme is in flux form, `S_c du_c/dt = sum_f +-F_f` over the faces of each
+//! cell `c` with its storage `S_c` ([`TransportPlan`]): each face's flux `F_f = Q_f u_f +
+//! D_f (u_up - u_down)` is taken from one cell and added to the other, so the amount changes
+//! only through the boundary. The upwind value `u_f` is reconstructed by MUSCL with the van Leer
+//! limiter along lines of tissue voxels and chains of nodes, and first-order upwind at
+//! bifurcations, wells, beads and roots. A step is Heun's method (SSP-RK2), a convex
+//! combination of forward Euler steps, so under the step limit of
+//! [`TransportPlan::stable_dt`] no concentration goes negative.
+//!
+//! The step is one for all cells (single rate), the largest stable step of the fastest cell.
+
+mod cpu;
+mod plan;
+
+use contracts::{ContractError, Precision};
+use rayon::ThreadPool;
+use rayon::prelude::*;
+
+use crate::{Device, VoxelError};
+
+pub use plan::{Boundary, InflowTable, TransportPlan};
+
+/// The amounts of the field in the two compartments the blood carries it in, in mM um^3.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Amounts {
+    /// In the sinusoidal blood of the tissue: `sum S_c u_c` over the tissue cells.
+    pub blood: f64,
+    /// In the lumen of the trees: `sum S_n u_n` over the vessel nodes.
+    pub lumen: f64,
+}
+
+/// The amounts of the field that crossed each boundary since time 0, in mM um^3, in the order of
+/// [`TransportPlan::boundaries`] (per bead tag, then per root).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundaryTotals {
+    /// The amount that entered through each boundary.
+    pub inflow: Vec<f64>,
+    /// The amount that left through each boundary.
+    pub outflow: Vec<f64>,
+}
+
+/// Where a transport runs and its state there.
+#[derive(Debug)]
+enum Backend {
+    /// The CPU, on a rayon pool of the device's threads.
+    Cpu {
+        /// The pool.
+        pool: ThreadPool,
+        /// The state.
+        state: cpu::Cpu,
+    },
+}
+
+/// A transport of a field over its [`TransportPlan`], advanced in steps of the plan's step.
+///
+/// On the CPU the concentrations are doubles and every result is the same bit for bit on any
+/// number of threads. The amounts and the boundary totals are sums in double in a fixed order.
+#[derive(Debug)]
+pub struct Transport {
+    /// The finite volumes and the step.
+    plan: TransportPlan,
+    /// The device's state.
+    backend: Backend,
+    /// The time in s.
+    time: f64,
+}
+
+impl Transport {
+    /// The transport of `plan` on `device` at time 0, every cell at the field's initial
+    /// concentration. The CPU ([`Device::Cpu`]) runs in double precision whatever `precision`
+    /// asks: it is the reference.
+    ///
+    /// Errors: [`VoxelError::Contract`] for a CPU of 0 threads; [`VoxelError::Solver`] where its
+    /// pool cannot be built; [`VoxelError::Cuda`] for a CUDA device, which the transport does not
+    /// run on yet.
+    pub fn new(
+        plan: TransportPlan,
+        device: &Device,
+        precision: Precision,
+    ) -> Result<Transport, VoxelError> {
+        let backend = match device {
+            Device::Cpu { threads } => {
+                let threads = *threads;
+                if threads == 0 {
+                    return Err(VoxelError::Contract(ContractError::Invalid(
+                        "a CPU device needs at least 1 thread, got 0 threads".into(),
+                    )));
+                }
+                let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
+                    .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
+                let state = cpu::Cpu::new(&plan);
+                Backend::Cpu { pool, state }
+            }
+            Device::Cuda(_) => {
+                return Err(VoxelError::Cuda(format!(
+                    "the transport does not run on a CUDA device yet (asked in {precision:?} \
+                     precision): run it on the CPU"
+                )));
+            }
+        };
+        Ok(Transport {
+            plan,
+            backend,
+            time: 0.0,
+        })
+    }
+
+    /// Advances the transport to the time `t_end` s, in steps of the plan's step and a last one
+    /// up to it (no sliver: a remainder within 1e-9 of a step joins the step before).
+    ///
+    /// Errors: [`VoxelError::Contract`] for a `t_end` that is not finite or before the time.
+    pub fn advance(&mut self, t_end: f64) -> Result<(), VoxelError> {
+        if !(t_end.is_finite() && t_end >= self.time) {
+            return Err(VoxelError::Contract(ContractError::Invalid(format!(
+                "the transport advances to a finite time not before its time {} s, got {t_end} s",
+                self.time
+            ))));
+        }
+        let dt = self.plan.dt;
+        let start = self.time;
+        let plan = &self.plan;
+        match &mut self.backend {
+            Backend::Cpu { pool, state } => pool.install(|| {
+                let mut k = 0u64;
+                loop {
+                    let t = start + k as f64 * dt;
+                    let remaining = t_end - t;
+                    if remaining <= 0.0 {
+                        break;
+                    }
+                    let last = remaining <= dt * (1.0 + 1e-9);
+                    state.step(plan, t, if last { remaining } else { dt });
+                    if last {
+                        break;
+                    }
+                    k += 1;
+                }
+            }),
+        }
+        self.time = t_end;
+        Ok(())
+    }
+
+    /// The time in s.
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+
+    /// The plan.
+    pub fn plan(&self) -> &TransportPlan {
+        &self.plan
+    }
+
+    /// The concentration of each voxel's blood in mM ([`crate::Grid::index`] order), NaN outside
+    /// the blood compartment (a bead voxel, a voxel without tissue).
+    pub fn tissue(&self) -> Vec<f32> {
+        let u = self.state();
+        let plan = &self.plan;
+        self.install(|| {
+            (plan.voxel_cell.par_iter())
+                .map(|&c| {
+                    if c == plan::NONE {
+                        f32::NAN
+                    } else {
+                        u[c as usize] as f32
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// The concentration of each node's lumen in mM, in the order of the graph's nodes.
+    pub fn nodes(&self) -> Vec<f32> {
+        let u = self.state();
+        u[self.plan.tissue_cells..]
+            .iter()
+            .map(|&u| u as f32)
+            .collect()
+    }
+
+    /// The concentration of each cell in mM, in double: the tissue cells, then the nodes
+    /// ([`TransportPlan::cells`]).
+    pub fn state(&self) -> Vec<f64> {
+        match &self.backend {
+            Backend::Cpu { state, .. } => state.u.clone(),
+        }
+    }
+
+    /// Sets the concentration of each cell to `values` in mM, in the order of
+    /// [`Transport::state`].
+    ///
+    /// Errors: [`VoxelError::Contract`] for a length other than the cells' and a value that is
+    /// not finite and `>= 0`.
+    pub fn set_state(&mut self, values: &[f64]) -> Result<(), VoxelError> {
+        let invalid = |message: String| VoxelError::Contract(ContractError::Invalid(message));
+        if values.len() != self.plan.cells() {
+            return Err(invalid(format!(
+                "a transport's state has a concentration per cell, {}, got {}",
+                self.plan.cells(),
+                values.len()
+            )));
+        }
+        if let Some((c, u)) =
+            (values.iter().enumerate()).find(|(_, u)| !(u.is_finite() && **u >= 0.0))
+        {
+            return Err(invalid(format!(
+                "a concentration must be finite and >= 0, got {u} at cell {c}"
+            )));
+        }
+        match &mut self.backend {
+            Backend::Cpu { state, .. } => state.u.copy_from_slice(values),
+        }
+        Ok(())
+    }
+
+    /// The amounts in the tissue's blood and in the lumen.
+    pub fn amounts(&self) -> Amounts {
+        let (blood, lumen) = match &self.backend {
+            Backend::Cpu { pool, state } => pool.install(|| state.amounts(&self.plan)),
+        };
+        Amounts { blood, lumen }
+    }
+
+    /// The amounts that entered and left through each boundary since time 0.
+    pub fn boundary(&self) -> BoundaryTotals {
+        let (inflow, outflow) = match &self.backend {
+            Backend::Cpu { state, .. } => state.totals(&self.plan),
+        };
+        BoundaryTotals { inflow, outflow }
+    }
+
+    /// `f` on the device's threads.
+    fn install<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
+        match &self.backend {
+            Backend::Cpu { pool, .. } => pool.install(f),
+        }
+    }
+}

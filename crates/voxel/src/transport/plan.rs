@@ -1,0 +1,835 @@
+//! The finite volumes of the transport: its cells, their storages, the faces between them with
+//! the perfusion's flows and the diffusive conductances, the boundary faces where blood enters
+//! and leaves, and the step.
+//!
+//! The cells are the free tissue voxels (no bead, some tissue), whose storage is their blood
+//! volume `phi * tissue * h^3`, and then the nodes of the graph, whose storage is their lumen
+//! `volume_um3`. The faces are the tissue faces between two free voxels, the edges of the graph
+//! and the well links from a terminal node to each voxel of its ball; the boundary faces are
+//! the bead links (a bead voxel to a free neighbour) and the roots of the trees. Bead voxels are
+//! no cells: an arterial or portal bead holds the inflow concentration of its tag, a venous bead
+//! absorbs what reaches it.
+
+use contracts::{Coefficient, Condition, ContractError, FieldSpec, VoxelOptions, VoxelTerminals};
+use rayon::prelude::*;
+
+use crate::perfusion::PerfusionSolution;
+use crate::{Grid, PerfusionProblem, VoxelError};
+
+/// The index of no cell: a voxel that is no cell, a face without a second upwind cell.
+pub(crate) const NONE: u32 = u32::MAX;
+
+/// A [`VoxelError::Contract`] error with `message`.
+fn invalid(message: String) -> VoxelError {
+    VoxelError::Contract(ContractError::Invalid(message))
+}
+
+/// The concentration of a field at an inflow tag over time: linear between its points, constant
+/// before the first and after the last (`VoxelOptions::inflow`'s tables, or a constant).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InflowTable {
+    /// `[time s, concentration mM]`, the times strictly increasing.
+    points: Vec<[f64; 2]>,
+}
+
+impl InflowTable {
+    /// The table of `points`, `[time s, concentration mM]` pairs.
+    ///
+    /// Errors: [`VoxelError::Contract`] for no points, a time or a concentration that is not
+    /// finite, a concentration below 0, and times that do not strictly increase.
+    pub fn new(points: Vec<[f64; 2]>) -> Result<InflowTable, VoxelError> {
+        if points.is_empty() {
+            return Err(invalid("an inflow table needs at least one point".into()));
+        }
+        for &[t, c] in &points {
+            if !(t.is_finite() && c.is_finite() && c >= 0.0) {
+                return Err(invalid(format!(
+                    "an inflow table's point [{t}, {c}] must have a finite time and a finite \
+                     concentration >= 0"
+                )));
+            }
+        }
+        if let Some(w) = points.windows(2).find(|w| w[0][0] >= w[1][0]) {
+            return Err(invalid(format!(
+                "an inflow table's times must strictly increase, got {} after {}",
+                w[1][0], w[0][0]
+            )));
+        }
+        Ok(InflowTable { points })
+    }
+
+    /// The constant concentration `c` mM at all times.
+    pub fn constant(c: f64) -> InflowTable {
+        InflowTable {
+            points: vec![[0.0, c]],
+        }
+    }
+
+    /// The concentration in mM at time `t` s.
+    pub fn at(&self, t: f64) -> f64 {
+        let points = &self.points;
+        let after = points.partition_point(|p| p[0] <= t);
+        match after {
+            0 => points[0][1],
+            n if n == points.len() => points[n - 1][1],
+            n => {
+                let ([t0, c0], [t1, c1]) = (points[n - 1], points[n]);
+                c0 + (c1 - c0) * (t - t0) / (t1 - t0)
+            }
+        }
+    }
+}
+
+/// Where blood crosses the domain's boundary: the beads of one tag, or one root of a tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Boundary {
+    /// The tag: `A_terminal`, `P_terminal` or `V_terminal` for the beads, `A_root`, `P_root` or
+    /// `V_root` for a root.
+    pub tag: String,
+    /// The concentration of the blood that enters here.
+    pub inflow: InflowTable,
+}
+
+/// A face between two cells of the transport, oriented with the flow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Face {
+    /// The cell the flow comes from (either cell where nothing flows).
+    pub(crate) up: u32,
+    /// The cell the flow goes to.
+    pub(crate) down: u32,
+    /// The cell upwind of `up` along the same line of voxels or chain of nodes, for the MUSCL
+    /// reconstruction; [`NONE`] where there is none (at a bifurcation, a well, a bead, a root or
+    /// the box's face, and where nothing flows): the face is first-order upwind there.
+    pub(crate) far: u32,
+    /// The volumetric flow from `up` to `down` in um^3/s, `>= 0`.
+    pub(crate) flow: f64,
+    /// The diffusive conductance in um^3/s, `d * phi * h * hmean(tissue)` on a tissue face, 0
+    /// on an edge and a well link.
+    pub(crate) diffusive: f64,
+}
+
+/// A face between a cell and the outside: a bead link or a root.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BoundaryFace {
+    /// The cell.
+    pub(crate) cell: u32,
+    /// The boundary, by its index in [`TransportPlan::boundaries`].
+    pub(crate) boundary: u32,
+    /// The volumetric flow into the cell in um^3/s, negative where blood leaves.
+    pub(crate) flow: f64,
+    /// The diffusive conductance to the outside's concentration in um^3/s: that of the tissue
+    /// face for an arterial or portal bead link, 0 for a venous bead link (an outflow) and a
+    /// root.
+    pub(crate) diffusive: f64,
+}
+
+/// The finite volumes of a transport ([`crate::transport::Transport`]) and its step, built once
+/// from a perfusion problem and its steady flows.
+///
+/// The cells are the free tissue voxels (no bead and a tissue fraction above 0), in the order of
+/// the voxels, then the nodes of the graph in their order.
+#[derive(Debug, Clone)]
+pub struct TransportPlan {
+    /// The voxel grid.
+    pub(crate) grid: Grid,
+    /// The cell of each voxel, [`NONE`] for a voxel that is no cell.
+    pub(crate) voxel_cell: Vec<u32>,
+    /// The number of tissue cells, the first cells.
+    pub(crate) tissue_cells: usize,
+    /// The storage of each cell in um^3: a voxel's blood volume, a node's lumen.
+    pub(crate) storage: Vec<f64>,
+    /// The faces between cells: the tissue faces, the edges, the well links.
+    pub(crate) faces: Vec<Face>,
+    /// The boundary faces: the bead links, then the roots.
+    pub(crate) boundary_faces: Vec<BoundaryFace>,
+    /// The boundaries: the beads of each tag where the problem has beads, then the roots.
+    pub(crate) boundaries: Vec<Boundary>,
+    /// The faces of each cell, in compressed rows over `links`: the cell `c`'s are
+    /// `links[offsets[c]..offsets[c + 1]]`.
+    pub(crate) offsets: Vec<usize>,
+    /// The faces of the cells, each an index into the faces and then the boundary faces
+    /// (`faces.len() + b` for the boundary face `b`), ascending within a cell.
+    pub(crate) links: Vec<u32>,
+    /// The concentration of every cell at time 0, in mM.
+    pub(crate) initial: f64,
+    /// The largest stable step in s, `cfl * min_c S_c / rate_c`.
+    pub(crate) limit: f64,
+    /// The cell that sets `limit`, [`NONE`] where no cell has a rate.
+    pub(crate) limiting: u32,
+    /// The Courant number of the step.
+    pub(crate) cfl: f64,
+    /// The step in s.
+    pub(crate) dt: f64,
+}
+
+/// The field's coefficients the transport takes.
+struct Coefficients {
+    /// The diffusion coefficient in um^2/s.
+    diffusion: f64,
+    /// The blood's share of the tissue.
+    porosity: f64,
+}
+
+impl Coefficients {
+    /// The coefficients of `field`. Errors for coefficients by map, a diffusion coefficient that
+    /// is not finite and `>= 0`, a porosity outside `(0, 1]`, a decay or a source, an initial
+    /// concentration that is not finite and `>= 0`, and a flux boundary.
+    fn of(field: &FieldSpec) -> Result<Coefficients, VoxelError> {
+        let id = &field.id;
+        let constant = |what: &str, c: &Coefficient| match c {
+            Coefficient::Constant(value) => Ok(*value),
+            Coefficient::Table(_) => Err(invalid(format!(
+                "field '{id}': {what}: the voxel engine takes a constant, not a table over a map"
+            ))),
+        };
+        let diffusion = constant("diffusion", &field.diffusion)?;
+        if !(diffusion.is_finite() && diffusion >= 0.0) {
+            return Err(invalid(format!(
+                "field '{id}': diffusion must be finite and >= 0, got {diffusion}"
+            )));
+        }
+        let porosity = constant("porosity", &field.porosity)?;
+        if !(porosity.is_finite() && porosity > 0.0 && porosity <= 1.0) {
+            return Err(invalid(format!(
+                "field '{id}': porosity, the blood's share of the tissue, must be in (0, 1], got \
+                 {porosity}"
+            )));
+        }
+        for (what, c) in [("decay", &field.decay), ("source", &field.source)] {
+            let value = constant(what, c)?;
+            if value != 0.0 {
+                return Err(invalid(format!(
+                    "field '{id}': {what} {value}: the voxel transport carries the field without \
+                     a {what}, its cells belong to the cell models"
+                )));
+            }
+        }
+        let initial = field.initial;
+        if !(initial.is_finite() && initial >= 0.0) {
+            return Err(invalid(format!(
+                "field '{id}': initial must be finite and >= 0, got {initial}"
+            )));
+        }
+        if let Some(b) =
+            (field.boundaries.iter()).find(|b| matches!(b.condition, Condition::Flux { .. }))
+        {
+            return Err(invalid(format!(
+                "field '{id}': boundary '{}': the voxel engine takes a concentration at an inflow \
+                 tag (dirichlet), not a flux",
+                b.tag
+            )));
+        }
+        Ok(Coefficients {
+            diffusion,
+            porosity,
+        })
+    }
+}
+
+/// The inflow concentration of `field` at `tag`: its table in `options`, else its constant
+/// `dirichlet` boundary on the tag, else 0 (blood that brings none of the field).
+fn inflow(field: &FieldSpec, options: &VoxelOptions, tag: &str) -> Result<InflowTable, VoxelError> {
+    if let Some(table) = (options.inflow.iter()).find(|i| i.tag == tag && i.field == field.id) {
+        return InflowTable::new(table.points.clone()).map_err(|e| {
+            invalid(format!(
+                "voxel.inflow (tag '{tag}', field '{}'): {e}",
+                field.id
+            ))
+        });
+    }
+    let dirichlet = field.boundaries.iter().find_map(|b| match b.condition {
+        Condition::Dirichlet { value } if b.tag == tag => Some(value),
+        _ => None,
+    });
+    match dirichlet {
+        Some(c) if c.is_finite() && c >= 0.0 => Ok(InflowTable::constant(c)),
+        Some(c) => Err(invalid(format!(
+            "field '{}': boundary '{tag}': the concentration must be finite and >= 0, got {c}",
+            field.id
+        ))),
+        None => Ok(InflowTable::constant(0.0)),
+    }
+}
+
+/// The harmonic mean of two tissue fractions above 0.
+fn harmonic_mean(a: f32, b: f32) -> f64 {
+    let (a, b) = (f64::from(a), f64::from(b));
+    2.0 * a * b / (a + b)
+}
+
+impl TransportPlan {
+    /// The plan of the transport of `field` through `problem` with its steady perfusion `flow`
+    /// ([`crate::perfusion::solve`]) and the step `dt` in s.
+    ///
+    /// The faces carry the flows of `flow` as it defines them (a tissue face's from its
+    /// conductance and the pressures, an edge's, a well link's, and a root's), and none where
+    /// the field is not advected. A tissue face (and an arterial or portal bead link) diffuses
+    /// with the conductance `d * phi * A / h * hmean(tissue)` for the field's diffusion
+    /// coefficient `d` and porosity `phi`, the face's area `A = h^2` and the voxel size `h`; the
+    /// edges and the wells do not diffuse. The inflow concentration of each boundary is the
+    /// table of its tag and the field in `options.inflow`, else the field's `dirichlet`
+    /// boundary on the tag, else 0.
+    ///
+    /// The step is stable ([`TransportPlan::stable_dt`]) when `dt * (outflow_c + diffusive_c)
+    /// <= cfl * S_c` for every cell `c`, with the flows out of the cell, the diffusive
+    /// conductances of its faces, its storage `S_c` and the Courant number `options.cfl`.
+    ///
+    /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take (a
+    /// coefficient by map, a decay or a source, a flux boundary, a porosity outside `(0, 1]`), a
+    /// `cfl` outside `(0, 1]`, an inflow table that is no table, a `flow` that is not the
+    /// solution of `problem` (its arrays' lengths), a well voxel or a node without storage, and
+    /// a step that is not finite and positive or above the stable step (naming it and the cell
+    /// that sets it); [`VoxelError::Capacity`] for more cells or faces than a 32-bit index holds.
+    pub fn new(
+        problem: &PerfusionProblem,
+        flow: &PerfusionSolution,
+        field: &FieldSpec,
+        options: &VoxelOptions,
+        dt: f64,
+    ) -> Result<TransportPlan, VoxelError> {
+        let coefficients = Coefficients::of(field)?;
+        let cfl = options.cfl;
+        if !(cfl.is_finite() && cfl > 0.0 && cfl <= 1.0) {
+            return Err(invalid(format!("voxel.cfl must be in (0, 1], got {cfl}")));
+        }
+        if field.advection {
+            check_flow(problem, flow)?;
+        }
+        let mut boundaries = Vec::new();
+        if !problem.bead_tag.is_empty() {
+            for tag in VoxelTerminals::Beads.tags() {
+                boundaries.push(Boundary {
+                    tag: tag.into(),
+                    inflow: inflow(field, options, tag)?,
+                });
+            }
+        }
+        let first_root = boundaries.len();
+        for root in &problem.graph.roots {
+            let tag = format!("{}_root", root.tree.letter());
+            let inflow = inflow(field, options, &tag)?;
+            boundaries.push(Boundary { tag, inflow });
+        }
+
+        let (voxel_cell, tissue_cells) = cells_of_voxels(problem);
+        let nodes = problem.graph.nodes.len();
+        let cells = tissue_cells as u64 + nodes as u64;
+        if cells >= u64::from(NONE) {
+            return Err(VoxelError::Capacity {
+                what: "transport cells",
+                count: cells,
+                limit: u64::from(NONE),
+            });
+        }
+        let node_cell = |n: u32| (tissue_cells as u32) + n;
+        let storage = storages(problem, &voxel_cell, tissue_cells, coefficients.porosity)?;
+
+        let (mut faces, mut boundary_faces) =
+            tissue_faces(problem, flow, field.advection, &voxel_cell, &coefficients);
+        faces.extend(edge_faces(problem, flow, field.advection, node_cell));
+        faces.extend(well_faces(
+            problem,
+            flow,
+            field.advection,
+            &voxel_cell,
+            node_cell,
+        )?);
+        for (r, root) in problem.graph.roots.iter().enumerate() {
+            boundary_faces.push(BoundaryFace {
+                cell: node_cell(root.node),
+                boundary: (first_root + r) as u32,
+                flow: if field.advection {
+                    flow.root_flow[r]
+                } else {
+                    0.0
+                },
+                diffusive: 0.0,
+            });
+        }
+        let all = faces.len() as u64 + boundary_faces.len() as u64;
+        if all >= u64::from(NONE) {
+            return Err(VoxelError::Capacity {
+                what: "transport faces",
+                count: all,
+                limit: u64::from(NONE),
+            });
+        }
+        let (offsets, links) = links(cells as usize, &faces, &boundary_faces);
+        let mut plan = TransportPlan {
+            grid: problem.grid,
+            voxel_cell,
+            tissue_cells,
+            storage,
+            faces,
+            boundary_faces,
+            boundaries,
+            offsets,
+            links,
+            initial: field.initial,
+            limit: f64::INFINITY,
+            limiting: NONE,
+            cfl,
+            dt: f64::NAN,
+        };
+        (plan.limit, plan.limiting) = plan.stable();
+        plan.with_dt(dt)
+    }
+
+    /// The plan with the step `dt` in s.
+    ///
+    /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive or above the
+    /// stable step ([`TransportPlan::stable_dt`]), naming it and the cell that sets it.
+    pub fn with_dt(mut self, dt: f64) -> Result<TransportPlan, VoxelError> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(invalid(format!(
+                "the transport's step must be finite and > 0, got {dt} s"
+            )));
+        }
+        if dt > self.limit {
+            return Err(invalid(format!(
+                "the transport's step {dt:e} s is above its stable step {:e} s at the Courant \
+                 number {}, which {} sets",
+                self.limit,
+                self.cfl,
+                self.describe(self.limiting)
+            )));
+        }
+        self.dt = dt;
+        Ok(self)
+    }
+
+    /// The step in s.
+    pub fn dt(&self) -> f64 {
+        self.dt
+    }
+
+    /// The largest stable step in s, `cfl * min_c S_c / rate_c` over the cells `c` with the
+    /// rate `rate_c = outflow_c + diffusive_c` (the flows out of the cell and the diffusive
+    /// conductances of its faces) and the storage `S_c`; infinite where no cell has a rate.
+    pub fn stable_dt(&self) -> f64 {
+        self.limit
+    }
+
+    /// The number of cells: the tissue cells, then the nodes.
+    pub fn cells(&self) -> usize {
+        self.storage.len()
+    }
+
+    /// The number of tissue cells, the first [`TransportPlan::cells`].
+    pub fn tissue_cells(&self) -> usize {
+        self.tissue_cells
+    }
+
+    /// The cell of voxel `voxel` (its linear index, [`crate::Grid::index`]), `None` for a voxel
+    /// outside the blood compartment: a bead voxel or a voxel without tissue.
+    pub fn cell_of_voxel(&self, voxel: usize) -> Option<usize> {
+        let cell = *self.voxel_cell.get(voxel)?;
+        (cell != NONE).then_some(cell as usize)
+    }
+
+    /// The storage of each cell in um^3: a tissue voxel's blood volume `phi * tissue * h^3`, a
+    /// node's lumen volume.
+    pub fn storage(&self) -> &[f64] {
+        &self.storage
+    }
+
+    /// The boundaries, in the order of [`crate::transport::BoundaryTotals`]: the beads of the
+    /// tags `A_terminal`, `P_terminal` and `V_terminal` where the problem has beads, then the
+    /// roots of the trees in their order.
+    pub fn boundaries(&self) -> &[Boundary] {
+        &self.boundaries
+    }
+
+    /// The divergence of the flows of each cell in um^3/s: the flows into it less the flows out
+    /// of it over its faces (the boundary faces among them), each a sum in the order of its
+    /// faces. 0 for the steady flows of a converged perfusion, to its residual and the rounding
+    /// of the flows; a constant field changes by `dt * u * divergence_c / S_c` per step.
+    pub fn divergence(&self) -> Vec<f64> {
+        let n_faces = self.faces.len();
+        (0..self.cells())
+            .into_par_iter()
+            .map(|c| {
+                let mut net = 0.0;
+                for &f in &self.links[self.offsets[c]..self.offsets[c + 1]] {
+                    let f = f as usize;
+                    net += if f < n_faces {
+                        let face = &self.faces[f];
+                        if face.down as usize == c {
+                            face.flow
+                        } else {
+                            -face.flow
+                        }
+                    } else {
+                        self.boundary_faces[f - n_faces].flow
+                    };
+                }
+                net
+            })
+            .collect()
+    }
+
+    /// The rate of each cell in um^3/s: the flows out of it and the diffusive conductances of
+    /// its faces, each cell's a sum over its faces in their order.
+    pub(crate) fn rates(&self) -> Vec<f64> {
+        let n_faces = self.faces.len();
+        (0..self.cells())
+            .into_par_iter()
+            .map(|c| {
+                let mut rate = 0.0;
+                for &f in &self.links[self.offsets[c]..self.offsets[c + 1]] {
+                    let f = f as usize;
+                    if f < n_faces {
+                        let face = &self.faces[f];
+                        if face.up as usize == c {
+                            rate += face.flow;
+                        }
+                        rate += face.diffusive;
+                    } else {
+                        let face = &self.boundary_faces[f - n_faces];
+                        rate += (-face.flow).max(0.0) + face.diffusive;
+                    }
+                }
+                rate
+            })
+            .collect()
+    }
+
+    /// The stable step and the cell that sets it, the first of equals; infinite and [`NONE`]
+    /// where no cell has a rate.
+    fn stable(&self) -> (f64, u32) {
+        let rates = self.rates();
+        let limits: Vec<f64> = (rates.par_iter().zip(&self.storage))
+            .map(|(&rate, &s)| {
+                if rate > 0.0 {
+                    self.cfl * s / rate
+                } else {
+                    f64::INFINITY
+                }
+            })
+            .collect();
+        let mut best = (f64::INFINITY, NONE);
+        for (c, &limit) in limits.iter().enumerate() {
+            if limit < best.0 {
+                best = (limit, c as u32);
+            }
+        }
+        best
+    }
+
+    /// The cell `cell` in words: its voxel or its node.
+    fn describe(&self, cell: u32) -> String {
+        if cell == NONE {
+            return "no cell".into();
+        }
+        let c = cell as usize;
+        if c < self.tissue_cells {
+            let voxel = self.voxel_cell.iter().position(|&v| v == cell);
+            let [i, j, k] = self.grid.ijk(voxel.expect("a tissue cell has a voxel"));
+            format!("the tissue voxel [{i}, {j}, {k}]")
+        } else {
+            format!("the vessel node {}", c - self.tissue_cells)
+        }
+    }
+}
+
+/// Checks that `flow` has the arrays of the solution of `problem`.
+fn check_flow(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Result<(), VoxelError> {
+    let n = problem.grid.len();
+    let wells = problem.wells.len() == flow.well_flow.len()
+        && (problem.wells.iter().zip(&flow.well_flow)).all(|(w, q)| w.voxels.len() == q.len());
+    let alike = flow.face_flux.iter().all(|q| q.len() == n)
+        && flow.edge_flow.len() == problem.graph.edges.len()
+        && flow.root_flow.len() == problem.graph.roots.len()
+        && wells;
+    if alike {
+        Ok(())
+    } else {
+        Err(invalid(
+            "the perfusion solution is not that of the transport's problem: the lengths of its \
+             face fluxes, edge, well or root flows differ from the problem's voxels, edges, \
+             wells or roots"
+                .into(),
+        ))
+    }
+}
+
+/// The cell of each voxel of `problem` ([`NONE`] for a bead voxel or a voxel without tissue)
+/// and the number of tissue cells, counted one layer of voxels at a time on the threads of the
+/// rayon pool.
+fn cells_of_voxels(problem: &PerfusionProblem) -> (Vec<u32>, usize) {
+    let grid = &problem.grid;
+    let layer = grid.dims[0] * grid.dims[1];
+    let tissue = &problem.fractions.tissue;
+    let free = |v: usize| tissue[v] > 0.0 && problem.bead_tag.get(v).is_none_or(|&t| t == 0);
+    let counts: Vec<usize> = (0..grid.dims[2])
+        .into_par_iter()
+        .map(|k| (k * layer..(k + 1) * layer).filter(|&v| free(v)).count())
+        .collect();
+    let mut starts = Vec::with_capacity(counts.len());
+    let mut total = 0;
+    for count in counts {
+        starts.push(total);
+        total += count;
+    }
+    let mut voxel_cell = vec![NONE; grid.len()];
+    if layer > 0 {
+        (voxel_cell.par_chunks_mut(layer).zip(starts))
+            .enumerate()
+            .for_each(|(k, (out, start))| {
+                let mut next = start as u32;
+                for (n, cell) in out.iter_mut().enumerate() {
+                    if free(n + layer * k) {
+                        *cell = next;
+                        next += 1;
+                    }
+                }
+            });
+    }
+    (voxel_cell, total)
+}
+
+/// The storage of each cell: `porosity * tissue * h^3` of each tissue cell, then each node's
+/// lumen volume. Errors for a node without a finite positive volume.
+fn storages(
+    problem: &PerfusionProblem,
+    voxel_cell: &[u32],
+    tissue_cells: usize,
+    porosity: f64,
+) -> Result<Vec<f64>, VoxelError> {
+    let volume = problem.grid.voxel_volume_um3();
+    let tissue = &problem.fractions.tissue;
+    let mut storage = vec![0.0; tissue_cells];
+    for (v, &cell) in voxel_cell.iter().enumerate() {
+        if cell != NONE {
+            storage[cell as usize] = porosity * f64::from(tissue[v]) * volume;
+        }
+    }
+    for (n, node) in problem.graph.nodes.iter().enumerate() {
+        let s = node.volume_um3;
+        if !(s.is_finite() && s > 0.0) {
+            return Err(invalid(format!(
+                "the vessel node {n} of tree {} has the lumen volume {s} um^3: a cell of the \
+                 transport needs a finite volume > 0",
+                node.tree.letter()
+            )));
+        }
+        storage.push(s);
+    }
+    Ok(storage)
+}
+
+/// The face from `a` to `b` with the flow `q` from `a` to `b`, oriented with it: `far_a` is the
+/// cell upwind of `a` (where the flow runs from `a`), `far_b` that beyond `b` (where it runs
+/// from `b`).
+fn oriented(a: u32, b: u32, q: f64, far_a: u32, far_b: u32, diffusive: f64) -> Face {
+    if q > 0.0 {
+        Face {
+            up: a,
+            down: b,
+            far: far_a,
+            flow: q,
+            diffusive,
+        }
+    } else if q < 0.0 {
+        Face {
+            up: b,
+            down: a,
+            far: far_b,
+            flow: -q,
+            diffusive,
+        }
+    } else {
+        Face {
+            up: a,
+            down: b,
+            far: NONE,
+            flow: 0.0,
+            diffusive,
+        }
+    }
+}
+
+/// The tissue faces between two cells and the bead links of `problem`, in the order of the
+/// voxel below each face and then of its axis, one layer of voxels at a time on the threads of
+/// the rayon pool.
+fn tissue_faces(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    advection: bool,
+    voxel_cell: &[u32],
+    coefficients: &Coefficients,
+) -> (Vec<Face>, Vec<BoundaryFace>) {
+    let grid = &problem.grid;
+    let [nx, ny, nz] = grid.dims;
+    let layer = nx * ny;
+    let stride = [1, nx, layer];
+    let tissue = &problem.fractions.tissue;
+    // `d phi A / h` with `A = h^2`.
+    let open = coefficients.diffusion * coefficients.porosity * grid.voxel_um;
+    let bead = |v: usize| problem.bead_tag.get(v).copied().unwrap_or(0);
+    let layers: Vec<(Vec<Face>, Vec<BoundaryFace>)> = (0..nz)
+        .into_par_iter()
+        .map(|k| {
+            let (mut faces, mut links) = (Vec::new(), Vec::new());
+            for v in k * layer..(k + 1) * layer {
+                let ijk = grid.ijk(v);
+                for d in 0..3 {
+                    if ijk[d] + 1 == grid.dims[d] {
+                        continue;
+                    }
+                    let w = v + stride[d];
+                    let q = if advection { flow.face_flux[d][v] } else { 0.0 };
+                    let (cv, cw) = (voxel_cell[v], voxel_cell[w]);
+                    if cv != NONE && cw != NONE {
+                        let far_v = if ijk[d] > 0 {
+                            voxel_cell[v - stride[d]]
+                        } else {
+                            NONE
+                        };
+                        let far_w = if ijk[d] + 2 < grid.dims[d] {
+                            voxel_cell[w + stride[d]]
+                        } else {
+                            NONE
+                        };
+                        let diffusive = open * harmonic_mean(tissue[v], tissue[w]);
+                        faces.push(oriented(cv, cw, q, far_v, far_w, diffusive));
+                        continue;
+                    }
+                    // A bead link: a bead voxel beside a cell, the flow into the cell.
+                    let (cell, tag, into) = match (cv, cw) {
+                        (NONE, NONE) => continue,
+                        (NONE, cw) => (cw, bead(v), q),
+                        (cv, _) => (cv, bead(w), -q),
+                    };
+                    if tag == 0 {
+                        // A cell beside a voxel without tissue: a closed face.
+                        continue;
+                    }
+                    let diffusive = if tag == 3 {
+                        0.0
+                    } else {
+                        open * harmonic_mean(tissue[v], tissue[w])
+                    };
+                    links.push(BoundaryFace {
+                        cell,
+                        boundary: u32::from(tag - 1),
+                        flow: into,
+                        diffusive,
+                    });
+                }
+            }
+            (faces, links)
+        })
+        .collect();
+    let mut faces = Vec::new();
+    let mut links = Vec::new();
+    for (f, l) in layers {
+        faces.extend(f);
+        links.extend(l);
+    }
+    (faces, links)
+}
+
+/// The faces of the edges of the graph, in their order. An edge's far cell is the node beyond
+/// its upwind node along a chain: where that node has exactly one other edge, no well and no
+/// root.
+fn edge_faces(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    advection: bool,
+    node_cell: impl Fn(u32) -> u32,
+) -> Vec<Face> {
+    let graph = &problem.graph;
+    let n = graph.nodes.len();
+    // The edges at each node, and whether a well or a root is there.
+    let mut at: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for (e, edge) in graph.edges.iter().enumerate() {
+        at[edge.a as usize].push(e as u32);
+        at[edge.b as usize].push(e as u32);
+    }
+    let mut ends = vec![false; n];
+    for well in &problem.wells {
+        ends[well.node as usize] = true;
+    }
+    for root in &graph.roots {
+        ends[root.node as usize] = true;
+    }
+    // The node beyond `node` from the edge `e`, along a chain.
+    let beyond = |node: u32, e: usize| -> u32 {
+        let edges = &at[node as usize];
+        if ends[node as usize] || edges.len() != 2 {
+            return NONE;
+        }
+        let other = if edges[0] as usize == e {
+            edges[1]
+        } else {
+            edges[0]
+        };
+        let other = graph.edges[other as usize];
+        node_cell(if other.a == node { other.b } else { other.a })
+    };
+    (graph.edges.iter().enumerate())
+        .map(|(e, edge)| {
+            let q = if advection { flow.edge_flow[e] } else { 0.0 };
+            let (far_a, far_b) = (beyond(edge.a, e), beyond(edge.b, e));
+            oriented(node_cell(edge.a), node_cell(edge.b), q, far_a, far_b, 0.0)
+        })
+        .collect()
+}
+
+/// The faces of the wells, from each terminal node to each voxel of its ball, in the order of
+/// the wells and their voxels. Errors for a well voxel that is no cell.
+fn well_faces(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    advection: bool,
+    voxel_cell: &[u32],
+    node_cell: impl Fn(u32) -> u32,
+) -> Result<Vec<Face>, VoxelError> {
+    let mut faces = Vec::new();
+    for (w, well) in problem.wells.iter().enumerate() {
+        for (k, &voxel) in well.voxels.iter().enumerate() {
+            let cell = voxel_cell[voxel as usize];
+            if cell == NONE {
+                return Err(invalid(format!(
+                    "the well of terminal {} reaches the voxel {voxel}, which has no tissue or \
+                     lies in a bead: no cell of the transport",
+                    well.terminal
+                )));
+            }
+            let q = if advection { flow.well_flow[w][k] } else { 0.0 };
+            faces.push(oriented(node_cell(well.node), cell, q, NONE, NONE, 0.0));
+        }
+    }
+    Ok(faces)
+}
+
+/// The faces of each of `cells` cells in compressed rows: the faces in their order, then the
+/// boundary faces (`faces.len() + b`).
+fn links(cells: usize, faces: &[Face], boundary_faces: &[BoundaryFace]) -> (Vec<usize>, Vec<u32>) {
+    let mut offsets = vec![0usize; cells + 1];
+    for face in faces {
+        offsets[face.up as usize + 1] += 1;
+        offsets[face.down as usize + 1] += 1;
+    }
+    for face in boundary_faces {
+        offsets[face.cell as usize + 1] += 1;
+    }
+    for c in 0..cells {
+        offsets[c + 1] += offsets[c];
+    }
+    let mut next = offsets.clone();
+    let mut links = vec![0u32; offsets[cells]];
+    let mut put = |cell: u32, f: usize| {
+        links[next[cell as usize]] = f as u32;
+        next[cell as usize] += 1;
+    };
+    for (f, face) in faces.iter().enumerate() {
+        put(face.up, f);
+        put(face.down, f);
+    }
+    for (b, face) in boundary_faces.iter().enumerate() {
+        put(face.cell, faces.len() + b);
+    }
+    (offsets, links)
+}
