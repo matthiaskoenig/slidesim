@@ -69,6 +69,17 @@ First use compiles device kernels. Small runs can be slower, so measure the comp
 Step bounds, coupling and some multigrid operations still access host memory. The native
 pointer interoperability synchronizes at library boundaries; each rank uses its assigned GPU.
 
+The CUDA build needs wasi-sdk like every other build (see [Installation](installation.md)):
+bindgen in `crates/ceed-sys` and `crates/petsc-sys` uses its clang, so set `WASI_SDK_PATH` when
+it is not in `~/opt/wasi-sdk`. The test `crates/pde/tests/device_interop.rs` runs its PETSc and
+libCEED array handoffs on the GPU with `SLIDESIM_TEST_CUDA_INTEROP=1`; with an MPI that is not
+GPU-aware, also set `PETSC_OPTIONS="-use_gpu_aware_mpi 0"`:
+
+```bash
+PETSC_OPTIONS="-use_gpu_aware_mpi 0" SLIDESIM_TEST_CUDA_INTEROP=1 CUDA_VISIBLE_DEVICES=0 \
+  CARGO_TARGET_DIR=target/cuda cargo test --release -p pde --test device_interop
+```
+
 `CUDA_PREFIX` selects the GPU installation, `CUDA_BUILD_DIR` its scratch directory, and
 `PETSC_CPU_DIR` the existing CPU installation. Keep that CPU installation available at its
 original path for the shared PT-Scotch libraries. With an existing CUDA-enabled libCEED, set
@@ -193,13 +204,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 The shell scripts and the Python of the scripts are kept clean of ShellCheck's and Ruff's
-findings, the workflows of CI of actionlint's (with ShellCheck on the scripts of their steps), and
-the tests of the Python scripts pass (the last two also in the job `check` of CI;
-`scripts/check.sh` runs them all, in both tiers):
+findings, the Python in Ruff's format, the workflows of CI clean of actionlint's (with ShellCheck
+on the scripts of their steps), and the tests of the Python scripts pass (the last two also in the
+job `check` of CI; `scripts/check.sh` runs them all, in both tiers):
 
 ```bash
 git ls-files '*.sh' | xargs uvx --from shellcheck-py==0.11.0.1 shellcheck -x
-git ls-files '*.py' | xargs uvx ruff check
+git ls-files '*.py' | xargs uvx --from ruff==0.17.6 ruff check
+git ls-files '*.py' | xargs uvx --from ruff==0.17.6 ruff format --check
 uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 \
     actionlint .github/workflows/*.yml
 uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py

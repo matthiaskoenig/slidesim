@@ -147,9 +147,12 @@ step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --qu
 
 mapfile -t shell_scripts < <(git ls-files '*.sh')
 mapfile -t python_scripts < <(git ls-files '*.py')
+# Ruff at one version for its lint and its format: a new release must not change either unseen
+ruff=(uvx --from ruff==0.17.6 ruff)
 if [[ "$FAST" == 1 ]]; then
   step shellcheck uvx --from shellcheck-py==0.11.0.1 shellcheck -x "${shell_scripts[@]}"
-  step ruff uvx ruff check "${python_scripts[@]}"
+  step ruff "${ruff[@]}" check "${python_scripts[@]}"
+  step "ruff format" "${ruff[@]}" format --check "${python_scripts[@]}"
   if [[ -d viewer/node_modules ]]; then
     step "lint of the viewer" npm run lint --prefix viewer
     step "type check of the viewer" npm run typecheck --prefix viewer
@@ -174,7 +177,8 @@ elif [[ "$CI_ONLY" == 0 ]]; then
   echo "==> heavy mesher sweeps in the background (output in $SWEEPS_LOG)"
 
   step shellcheck uvx --from shellcheck-py==0.11.0.1 shellcheck -x "${shell_scripts[@]}"
-  step ruff uvx ruff check "${python_scripts[@]}"
+  step ruff "${ruff[@]}" check "${python_scripts[@]}"
+  step "ruff format" "${ruff[@]}" format --check "${python_scripts[@]}"
   # As the job docs of .github/workflows/docs.yml: --strict fails on any warning, such as a
   # link to a page outside the site (docs/superpowers is excluded from it).
   step "docs build" uvx --from zensical==0.1.3 zensical build --clean --strict

@@ -60,8 +60,10 @@ def main() -> None:
         drop = max(b["pressure"] for b in perfusion["boundaries"]) - min(b["pressure"] for b in perfusion["boundaries"])
         a = run.areas
         speed = np.hypot(*run.velocity[run.cells].mean(axis=1).T) / phi
-        d = (cKDTree(run.points[run.nodes("portal_wall")]).query(run.centroids)[0]
-             + cKDTree(run.points[run.nodes("central_wall")]).query(run.centroids)[0])
+        d = (
+            cKDTree(run.points[run.nodes("portal_wall")]).query(run.centroids)[0]
+            + cKDTree(run.points[run.nodes("central_wall")]).query(run.centroids)[0]
+        )
         mids, low, median, high = [], [], [], []
         for d0, d1 in itertools.pairwise(DISTANCES):
             m = (d >= d0) & (d < d1)
@@ -79,8 +81,9 @@ def main() -> None:
         bounds.setdefault(round(scale, 9), []).append((label, color))
         h, edges = np.histogram(speed, bins=np.geomspace(0.3, 600, 70), weights=a)
         highest_bin = max(highest_bin, 100 * h.max() / a.sum())
-        axes[1].stairs(100 * h / a.sum(), edges, color=color, lw=1.4,
-                       label=f"{label}: mean {(speed * a).sum() / a.sum():.0f} um/s")
+        axes[1].stairs(
+            100 * h / a.sum(), edges, color=color, lw=1.4, label=f"{label}: mean {(speed * a).sum() / a.sum():.0f} um/s"
+        )
     x = np.geomspace(150, 2000, 50)
     handles = []
     for scale, runs in bounds.items():
@@ -95,8 +98,10 @@ def main() -> None:
     axes[0].set_ylim(0.7 * lowest, 500)
     axes[0].set_xlabel("distance to the nearest portal wall + to the nearest central wall (um)")
     axes[0].set_ylabel("interstitial velocity |u|/phi (um/s)")
-    axes[0].set_title("Median and 10-90 % band per distance class;\ndashed: 1D bound k_along/mu x pressure drop / "
-                      "distance / phi", fontsize=10)
+    axes[0].set_title(
+        "Median and 10-90 % band per distance class;\ndashed: 1D bound k_along/mu x pressure drop / distance / phi",
+        fontsize=10,
+    )
     medians = axes[0].get_legend_handles_labels()[0]
     # below both axes, centred on the figure
     fig.legend(handles=medians + handles, fontsize=8, loc="outside lower center", ncol=4, frameon=False)

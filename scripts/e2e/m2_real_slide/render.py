@@ -41,9 +41,11 @@ def walls(ax: plt.Axes, run: Run, lw: float = 1.6, others: bool = True) -> None:
 def legend(fig: plt.Figure, pressures: bool) -> None:
     """The legend of the walls below the axes, outside the field (the figure has a constrained layout)."""
     suffix = (" (390 Pa)", " (0 Pa)") if pressures else ("", "")
-    handles = [Line2D([], [], color=PORTAL, lw=2, label=f"portal wall{suffix[0]}"),
-               Line2D([], [], color=CENTRAL, lw=2, label=f"central wall{suffix[1]}"),
-               Line2D([], [], color=OTHER, lw=1.2, label="other edge (no flow)")]
+    handles = [
+        Line2D([], [], color=PORTAL, lw=2, label=f"portal wall{suffix[0]}"),
+        Line2D([], [], color=CENTRAL, lw=2, label=f"central wall{suffix[1]}"),
+        Line2D([], [], color=OTHER, lw=1.2, label="other edge (no flow)"),
+    ]
     fig.legend(handles=handles, loc="outside lower center", ncol=3, fontsize=9, frameon=False)
 
 
@@ -59,10 +61,10 @@ def frame(ax: plt.Axes, run: Run) -> None:
 
 def pressure(run: Run, triangulation: mtri.Triangulation, title: str, path: Path) -> None:
     fig, ax = plt.subplots(figsize=(7.0, 6.2), layout="constrained")
-    mappable = ax.tripcolor(triangulation, run.pressure, shading="gouraud", cmap="viridis", vmin=0, vmax=390,
-                            rasterized=True)
-    ax.tricontour(triangulation, run.pressure, levels=np.arange(39, 390, 39), colors="w", linewidths=0.5,
-                  alpha=0.7)
+    mappable = ax.tripcolor(
+        triangulation, run.pressure, shading="gouraud", cmap="viridis", vmin=0, vmax=390, rasterized=True
+    )
+    ax.tricontour(triangulation, run.pressure, levels=np.arange(39, 390, 39), colors="w", linewidths=0.5, alpha=0.7)
     walls(ax, run)
     frame(ax, run)
     fig.colorbar(mappable, ax=ax, label="pressure (Pa)", shrink=0.92, pad=0.03)
@@ -95,13 +97,29 @@ def velocity(run: Run, triangulation: mtri.Triangulation, he_path: Path, title: 
     gray = np.clip((gray - lo) / (hi - lo), 0, 1)
     fig, ax = plt.subplots(figsize=(8.0, 7.0), layout="constrained")
     ax.imshow(0.4 + 0.6 * gray, extent=extent, cmap="gray", vmin=0, vmax=1, interpolation="antialiased")
-    lines = ax.streamplot(gx, gy, u.filled(np.nan), w.filled(np.nan), color=speed.filled(np.nan), cmap="viridis",
-                          norm=Normalize(0, cap), density=1.6, linewidth=1.1, arrowsize=0.9,
-                          broken_streamlines=True)
+    lines = ax.streamplot(
+        gx,
+        gy,
+        u.filled(np.nan),
+        w.filled(np.nan),
+        color=speed.filled(np.nan),
+        cmap="viridis",
+        norm=Normalize(0, cap),
+        density=1.6,
+        linewidth=1.1,
+        arrowsize=0.9,
+        broken_streamlines=True,
+    )
     walls(ax, run, lw=2.0)
     frame(ax, run)
-    fig.colorbar(lines.lines, ax=ax, shrink=0.92, pad=0.03, extend="max",
-                 label=f"interstitial velocity |u|/phi (um/s), scale capped at {cap:.0f} um/s (98th percentile)")
+    fig.colorbar(
+        lines.lines,
+        ax=ax,
+        shrink=0.92,
+        pad=0.03,
+        extend="max",
+        label=f"interstitial velocity |u|/phi (um/s), scale capped at {cap:.0f} um/s (98th percentile)",
+    )
     ax.set_title(f"Flow over the H&E (gray){title}")
     legend(fig, pressures=False)
     fig.savefig(path, dpi=110)
@@ -115,8 +133,9 @@ def sucrose(run: Run, triangulation: mtri.Triangulation, field: str, title: str,
     for ax, t in zip(axes, TIMES, strict=True):
         index = int(np.argmin(np.abs(np.array(times) - t)))
         c = run.field(field, index)
-        mappable = ax.tripcolor(triangulation, np.clip(c, 0, 1), shading="gouraud", cmap="magma", vmin=0, vmax=1,
-                                rasterized=True)
+        mappable = ax.tripcolor(
+            triangulation, np.clip(c, 0, 1), shading="gouraud", cmap="magma", vmin=0, vmax=1, rasterized=True
+        )
         ax.tricontour(triangulation, c, levels=[0.5], colors="w", linewidths=0.8)
         walls(ax, run, lw=1.4)
         frame(ax, run)
@@ -124,12 +143,21 @@ def sucrose(run: Run, triangulation: mtri.Triangulation, field: str, title: str,
             ax.set_ylabel("")
         ax.set_title(f"t = {times[index]:g} s")
     fig.colorbar(mappable, ax=axes, label=f"{field} (mM)", shrink=0.8, pad=0.012)
-    handles = [Line2D([], [], color=PORTAL, lw=2, label="portal wall (1 mM)"),
-               Line2D([], [], color=CENTRAL, lw=2, label="central wall (free outflow)"),
-               Line2D([], [], color=OTHER, lw=1.2, label="other edge"),
-               Line2D([], [], color="w", lw=1.2, label="0.5 mM")]
-    fig.legend(handles=handles, loc="outside lower center", ncol=4, fontsize=9, frameon=True, facecolor="0.85",
-               edgecolor="none")
+    handles = [
+        Line2D([], [], color=PORTAL, lw=2, label="portal wall (1 mM)"),
+        Line2D([], [], color=CENTRAL, lw=2, label="central wall (free outflow)"),
+        Line2D([], [], color=OTHER, lw=1.2, label="other edge"),
+        Line2D([], [], color="w", lw=1.2, label="0.5 mM"),
+    ]
+    fig.legend(
+        handles=handles,
+        loc="outside lower center",
+        ncol=4,
+        fontsize=9,
+        frameon=True,
+        facecolor="0.85",
+        edgecolor="none",
+    )
     fig.suptitle(f"{field.capitalize()}{title}; 1 mM at the portal walls from t = 0")
     fig.savefig(path, dpi=100)
     plt.close(fig)

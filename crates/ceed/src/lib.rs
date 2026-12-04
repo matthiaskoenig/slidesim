@@ -182,23 +182,9 @@ impl Ceed {
         }
         // Also sets it on the delegates the backend created (and they pass messages to `raw`).
         unsafe { sys::CeedSetErrorHandler(raw, Some(sys::CeedErrorStore)) };
-        let ceed = Ceed {
+        Ok(Ceed {
             handle: Rc::new(Handle(raw)),
-        };
-        // NVRTC does not provide GCC's __builtin_nan/__builtin_huge_val used by
-        // generated model sources. Define the standard constants before their fallbacks.
-        if resource.starts_with("/gpu/cuda/") {
-            for define in [
-                "NAN=nan(\"\")",
-                "INFINITY=__longlong_as_double(0x7ff0000000000000LL)",
-            ] {
-                let define = c_string(define, "CUDA JIT definition")?;
-                chk!(&ceed, unsafe {
-                    sys::CeedAddJitDefine(raw, define.as_ptr())
-                });
-            }
-        }
-        Ok(ceed)
+        })
     }
 
     /// The resource of the backend (`CeedGetResource`).

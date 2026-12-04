@@ -70,8 +70,15 @@ def main() -> None:
     parser.add_argument("--lobules", type=Path, required=True, help="the _lobules.npz of zonation_layers.py")
     parser.add_argument("--lumen", type=Path, required=True, help="the lumen prediction (npz with 'lumen')")
     parser.add_argument("--field-um", type=float, default=1500.0, help="the window edge in um [1500]")
-    parser.add_argument("--centre", type=float, nargs=2, action="append", default=[], metavar=("ROW", "COL"),
-                        help="a window centre in H&E level 0 pixels to report (repeatable)")
+    parser.add_argument(
+        "--centre",
+        type=float,
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("ROW", "COL"),
+        help="a window centre in H&E level 0 pixels to report (repeatable)",
+    )
     parser.add_argument("--out", type=Path, required=True, help="the JSON file to write")
     args = parser.parse_args()
 
@@ -91,11 +98,17 @@ def main() -> None:
     size = args.field_um
 
     def counts(centre: np.ndarray) -> dict:
-        return {"lumen_class": {name: count(pieces[k], centre, size)
-                                for name, k in (("portal", 1), ("central", 2), ("other", 3))},
-                "lumen_mask": {name: count(centres[classes == k], centre, size)
-                               for name, k in (("portal", 1), ("central", 2), ("other", 3))},
-                "cyp2e1_peaks": count(peaks, centre, size), "cyp2e1_valleys": count(valleys, centre, size)}
+        return {
+            "lumen_class": {
+                name: count(pieces[k], centre, size) for name, k in (("portal", 1), ("central", 2), ("other", 3))
+            },
+            "lumen_mask": {
+                name: count(centres[classes == k], centre, size)
+                for name, k in (("portal", 1), ("central", 2), ("other", 3))
+            },
+            "cyp2e1_peaks": count(peaks, centre, size),
+            "cyp2e1_valleys": count(valleys, centre, size),
+        }
 
     tissue = np.isfinite(position).astype(float)
     n = round(size / um)
@@ -114,20 +127,34 @@ def main() -> None:
     best = []
     for _, _, centre, f in rows:
         if all(np.abs(centre - b["centre_um"]).max() > APART_UM for b in best):
-            best.append({"centre_um": centre, "centre_px": (centre / um0).round().astype(int).tolist(),
-                         "tissue": round(f, 3), **counts(centre)})
+            best.append(
+                {
+                    "centre_um": centre,
+                    "centre_px": (centre / um0).round().astype(int).tolist(),
+                    "tissue": round(f, 3),
+                    **counts(centre),
+                }
+            )
         if len(best) == BEST:
             break
     for b in best:
         b["centre_um"] = [round(float(x), 1) for x in b["centre_um"]]
     out = {
-        "windows": len(rows), "field_um": size, "level0_um_per_px": um0,
-        "slide": {"lumen_class": {name: len(pieces[k]) for name, k in (("portal", 1), ("central", 2), ("other", 3))},
-                  "lumen_mask": {name: int((classes == k).sum()) for name, k in (("portal", 1), ("central", 2),
-                                                                                  ("other", 3))},
-                  "lumen_mask_at_least_500um2": {name: int(((classes == k) & (areas >= LUMEN_MIN_UM2)).sum())
-                                                 for name, k in (("portal", 1), ("central", 2), ("other", 3))},
-                  "cyp2e1_peaks": len(peaks), "cyp2e1_valleys": len(valleys)},
+        "windows": len(rows),
+        "field_um": size,
+        "level0_um_per_px": um0,
+        "slide": {
+            "lumen_class": {name: len(pieces[k]) for name, k in (("portal", 1), ("central", 2), ("other", 3))},
+            "lumen_mask": {
+                name: int((classes == k).sum()) for name, k in (("portal", 1), ("central", 2), ("other", 3))
+            },
+            "lumen_mask_at_least_500um2": {
+                name: int(((classes == k) & (areas >= LUMEN_MIN_UM2)).sum())
+                for name, k in (("portal", 1), ("central", 2), ("other", 3))
+            },
+            "cyp2e1_peaks": len(peaks),
+            "cyp2e1_valleys": len(valleys),
+        },
         "best_by_lumen_class": best,
         "centres": [{"centre_px": [round(r), round(c)], **counts(np.array([r, c]) * um0)} for r, c in args.centre],
     }

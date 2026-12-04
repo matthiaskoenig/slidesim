@@ -27,17 +27,30 @@ def load(out: Path) -> dict:
     e = np.array(mesh["edges"])
     length = np.linalg.norm(v[e[:, 0]] - v[e[:, 1]], axis=1)
     tags = mesh["tags"]
-    edge_len = {tags[k]["name"]: float(length[np.array(mesh["edge_tags"]) == k].sum())
-                for k in range(len(tags)) if tags[k]["dim"] == 1}
-    return {"names": sorted(t["name"] for t in tags), "area": float(area.sum()), "edges": edge_len,
-            "triangles": len(t), "min_sicn": quality["min_sicn"], "min_angle": quality["min_angle_deg"],
-            "mean_sicn": quality["mean_sicn"]}
+    edge_len = {
+        tags[k]["name"]: float(length[np.array(mesh["edge_tags"]) == k].sum())
+        for k in range(len(tags))
+        if tags[k]["dim"] == 1
+    }
+    return {
+        "names": sorted(t["name"] for t in tags),
+        "area": float(area.sum()),
+        "edges": edge_len,
+        "triangles": len(t),
+        "min_sicn": quality["min_sicn"],
+        "min_angle": quality["min_angle_deg"],
+        "mean_sicn": quality["mean_sicn"],
+    }
 
 
 name, gmsh_out, rust_out, polygons, record, gmsh_minsicn = sys.argv[1:7]
 g, r = load(Path(gmsh_out)), load(Path(rust_out))
 collection = json.loads(Path(polygons).read_text())
-poly_area = sum(shape(f["geometry"]).area for f in collection["features"] if f["properties"]["kind"] == "area")
+poly_area = sum(
+    shape(f["geometry"]).area
+    for f in collection["features"]
+    if f["properties"]["kind"] == "area"
+)
 rec = json.loads(Path(record).read_text())["checks"]
 gmsh_minsicn = float(gmsh_minsicn)
 rows, ok = [], True
@@ -49,24 +62,54 @@ def check(what, gv, rv, diff, passed):
     rows.append((what, gv, rv, diff, "pass" if passed else "FAIL"))
 
 
-check("tag names", ", ".join(g["names"]), ", ".join(r["names"]), "", g["names"] == r["names"])
+check(
+    "tag names",
+    ", ".join(g["names"]),
+    ", ".join(r["names"]),
+    "",
+    g["names"] == r["names"],
+)
 d = r["area"] / g["area"] - 1
-check("tissue area (um2)", f"{g['area']:.1f}", f"{r['area']:.1f}", f"{100 * d:+.3f} %", abs(d) <= 0.005)
+check(
+    "tissue area (um2)",
+    f"{g['area']:.1f}",
+    f"{r['area']:.1f}",
+    f"{100 * d:+.3f} %",
+    abs(d) <= 0.005,
+)
 for tag in sorted(g["edges"]):
     gl, rl = g["edges"][tag], r["edges"].get(tag, 0.0)
     d = rl / gl - 1 if gl else float("inf")
-    check(f"{tag} length (um)", f"{gl:.1f}", f"{rl:.1f}", f"{100 * d:+.3f} %", abs(d) <= 0.01)
+    check(
+        f"{tag} length (um)",
+        f"{gl:.1f}",
+        f"{rl:.1f}",
+        f"{100 * d:+.3f} %",
+        abs(d) <= 0.01,
+    )
 d = r["triangles"] / g["triangles"] - 1
 check("triangles", g["triangles"], r["triangles"], f"{100 * d:+.1f} %", abs(d) <= 0.25)
-check("min SICN (Rust >= gmsh - 0.1)", f"{g['min_sicn']:.4f}", f"{r['min_sicn']:.4f}",
-      f"{r['min_sicn'] - g['min_sicn']:+.4f}", r["min_sicn"] >= g["min_sicn"] - 0.1)
-check("min SICN of the gmsh mesh = gmsh's", f"{gmsh_minsicn:.7f} (record {rec['quality_min']})",
-      f"{g['min_sicn']:.7f} (slidesim)", f"{g['min_sicn'] - gmsh_minsicn:+.1e}",
-      abs(g["min_sicn"] - gmsh_minsicn) <= 1e-6 and abs(rec["quality_min"] - gmsh_minsicn) <= 5e-4)
+check(
+    "min SICN (Rust >= gmsh - 0.1)",
+    f"{g['min_sicn']:.4f}",
+    f"{r['min_sicn']:.4f}",
+    f"{r['min_sicn'] - g['min_sicn']:+.4f}",
+    r["min_sicn"] >= g["min_sicn"] - 0.1,
+)
+check(
+    "min SICN of the gmsh mesh = gmsh's",
+    f"{gmsh_minsicn:.7f} (record {rec['quality_min']})",
+    f"{g['min_sicn']:.7f} (slidesim)",
+    f"{g['min_sicn'] - gmsh_minsicn:+.1e}",
+    abs(g["min_sicn"] - gmsh_minsicn) <= 1e-6
+    and abs(rec["quality_min"] - gmsh_minsicn) <= 5e-4,
+)
 print(f"### {name}\n")
-print(f"Polygon area {poly_area:.1f} um2 (Rust mesh {100 * (r['area'] / poly_area - 1):+.2e} %). "
-      f"Min angle gmsh {g['min_angle']:.2f} deg, Rust {r['min_angle']:.2f} deg; mean SICN gmsh "
-      f"{g['mean_sicn']:.3f}, Rust {r['mean_sicn']:.3f}.\n")
+print(
+    f"Polygon area {poly_area:.1f} um2 (Rust mesh {100 * (r['area'] / poly_area - 1):+.2e} %). "
+    f"Min angle gmsh {g['min_angle']:.2f} deg, Rust {r['min_angle']:.2f} deg; mean SICN gmsh "
+    f"{g['mean_sicn']:.3f}, Rust {r['mean_sicn']:.3f}.\n"
+)
 print("| Criterion | gmsh | Rust | Difference | |\n| --- | --- | --- | --- | --- |")
 for row in rows:
     print("| " + " | ".join(str(x) for x in row) + " |")
