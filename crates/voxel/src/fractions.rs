@@ -58,6 +58,13 @@ impl Fractions {
     /// the tissue, or with `carve_lumen` false (beads, which leave the trees' lumen to the
     /// tissue) none carved: lumen 0 and tissue 1 everywhere.
     ///
+    /// The fractions are sampled, 64 points per voxel: a vessel of a radius of a few voxels has
+    /// its volume within a few percent, depending on where its axis lies against the samples
+    /// (2.1 % at most and 0.37 % on average for a radius of 3 voxels, over the axis shifted
+    /// against them), and a vessel thinner than a voxel fills it by a coarser share. The vessel
+    /// graph ([`crate::VesselGraph`]) carries the exact volume of each vessel piece; the
+    /// fractions only carve the vessels' space out of the tissue.
+    ///
     /// Runs on the threads of the rayon pool it is called in ([`lumen_fraction`]).
     pub fn new(grid: &Grid, capsules: &[Capsule], carve_lumen: bool) -> Fractions {
         let lumen = if carve_lumen {
@@ -81,9 +88,10 @@ impl Fractions {
 ///
 /// The grid is computed one layer of voxels at a time (one `k`), the layers on the threads of
 /// the rayon pool it is called in (`ThreadPool::install`; the global pool outside one), each
-/// with the mask of its voxels: a `u64` per voxel of one layer per thread, never per voxel of
-/// the grid. The masks are joined by OR, so the result is the same bit for bit on any number of
-/// threads.
+/// with the mask of its voxels: a buffer of a `u64` per voxel of one layer for each part of the
+/// layers rayon splits off for a thread (`for_each_init`, a few per thread), reused over the
+/// layers of that part, never a `u64` per voxel of the grid. The masks are joined by OR, so the
+/// result is the same bit for bit on any number of threads.
 pub fn lumen_fraction(grid: &Grid, capsules: &[Capsule]) -> Vec<f32> {
     let [nx, ny, nz] = grid.dims;
     let layer = nx * ny;

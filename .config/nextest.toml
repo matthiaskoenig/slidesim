@@ -39,6 +39,12 @@ filter = """
 threads-required = 8
 priority = 90
 
+# 7 threads.
+[[profile.default.overrides]]
+filter = "binary_id(voxel::fractions) & test(=lumen_fraction_is_bitwise_alike_on_two_and_seven_threads)"
+threads-required = 7
+priority = 90
+
 # 4: 4 processes, 4 threads, or 2 processes of 2 threads.
 [[profile.default.overrides]]
 filter = """
@@ -75,8 +81,7 @@ test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
                               | test(=compile_once_on_cold_cache) \
                               | test(=toy_output_bytes_equal_across_threads))) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) \
-                                  | test(=runs_on_three_processes_are_reproducible))) \
-| (binary_id(voxel::fractions) & test(=lumen_fraction_is_bitwise_alike_on_one_and_three_threads))\
+                                  | test(=runs_on_three_processes_are_reproducible)))\
 """
 threads-required = 3
 
@@ -255,6 +260,7 @@ filter = """
 (binary_id(slidesim::cli) & test(=summary_records_threads)) \
 | ((binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
    | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo))) \
+| (binary_id(voxel::fractions) & test(=lumen_fraction_is_bitwise_alike_on_two_and_seven_threads)) \
 | ((binary_id(slidesim::driven) & (test(=runs_on_four_processes_are_reproducible) \
                                    | test(=transport_bitwise_across_threads))) \
    | (binary_id(cells::batched) & (test(=failing_cell_block_agrees_on_2_processes) \
@@ -282,9 +288,7 @@ filter = """
                                  | test(=compile_once_on_cold_cache) \
                                  | test(=toy_output_bytes_equal_across_threads))) \
    | (binary_id(slidesim::driven) & (test(=driven_parity) \
-                                     | test(=runs_on_three_processes_are_reproducible))) \
-   | (binary_id(voxel::fractions) \
-      & test(=lumen_fraction_is_bitwise_alike_on_one_and_three_threads))) \
+                                     | test(=runs_on_three_processes_are_reproducible)))) \
 | (test(=parallel_on_2_processes) \
    | (binary_id(pde::multigrid) & test(=two_processes_match_one)) \
    | (binary_id(petsc::basics) & (test(=abort_ends_every_process) \

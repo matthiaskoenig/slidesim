@@ -73,24 +73,54 @@ fn mixed() -> (Grid, Vec<Capsule>) {
     (grid, capsules)
 }
 
-#[test]
-fn a_cylinder_along_x_has_its_volume() {
-    // 30 x 10 x 10 voxels of 100 um; the capsule's axis from x = 500 to 2500 um at y = z = 500
-    // um, its radius 300 um, all of it inside the box.
+/// The relative error of the lumen volume against the volume of a capsule along x of radius
+/// 300 um and length 2000 um, on 30 x 10 x 10 voxels of 100 um, its axis at y = 500 + `dy` um,
+/// z = 500 + `dz` um, all of it inside the box.
+fn cylinder_volume_error(dy: f64, dz: f64) -> f64 {
     let grid = Grid::new([[0.0; 3], [3000.0, 1000.0, 1000.0]], 100.0).unwrap();
     let (r, length) = (300.0, 2000.0);
     let capsule = Capsule {
-        a: [500.0, 500.0, 500.0],
-        b: [500.0 + length, 500.0, 500.0],
+        a: [500.0, 500.0 + dy, 500.0 + dz],
+        b: [500.0 + length, 500.0 + dy, 500.0 + dz],
         r,
     };
     let exact = PI * r * r * length + 4.0 / 3.0 * PI * r.powi(3);
     let volume = lumen_volume_um3(&grid, &lumen(&grid, &[capsule]));
-    let error = (volume - exact).abs() / exact;
+    (volume - exact) / exact
+}
+
+#[test]
+fn a_cylinder_along_x_has_its_volume() {
+    // The capsule's axis on voxel faces, y = z = 500 um, where the samples lie symmetric about
+    // it: the 1 % holds for this alignment (0.88 % measured), a shifted axis is up to 3 % off
+    // (the next test).
+    let error = cylinder_volume_error(0.0, 0.0);
     assert!(
-        error < 0.01,
-        "lumen {volume} um^3, the capsule {exact} um^3: {error:e} off"
+        error.abs() < 0.01,
+        "the lumen is {error:e} off the capsule's volume"
     );
+}
+
+#[test]
+fn a_cylinder_has_its_volume_on_average_over_its_offsets_in_a_voxel() {
+    // The axis shifted along y and z by steps of 15.625 um, 5/32 of a voxel, over just more than
+    // one voxel: eight shifts against the samples, which repeat every 25 um, an eighth of their
+    // spacing apart. The samples meet the circle of the cross-section differently at each, each
+    // a few percent off at most (2.1 % measured), the mean within 1 % (0.37 %).
+    let offsets: Vec<f64> = (0..8).map(|m| m as f64 * 15.625).collect();
+    let mut errors = Vec::new();
+    for &dy in &offsets {
+        for &dz in &offsets {
+            let error = cylinder_volume_error(dy, dz);
+            assert!(
+                error.abs() < 0.03,
+                "axis shifted by [{dy}, {dz}] um: {error:e} off"
+            );
+            errors.push(error.abs());
+        }
+    }
+    let mean = errors.iter().sum::<f64>() / errors.len() as f64;
+    assert!(mean < 0.01, "mean error {mean:e}");
 }
 
 #[test]
@@ -162,9 +192,14 @@ fn capsules_outside_the_box_fill_nothing() {
 }
 
 #[test]
-fn lumen_fraction_is_bitwise_alike_on_one_and_three_threads() {
-    let (grid, capsules) = mixed();
-    let one = lumen(&grid, &capsules);
-    let three = on_threads(3, || lumen_fraction(&grid, &capsules));
-    assert_eq!(one, three);
+fn lumen_fraction_is_bitwise_alike_on_two_and_seven_threads() {
+    // The capsules of `mixed` on 30 layers of voxels of 20 um, more layers than either pool has
+    // threads, so that the layers are split differently on the two.
+    let (_, capsules) = mixed();
+    let grid = Grid::new([[-100.0, 0.0, 0.0], [500.0, 500.0, 600.0]], 20.0).unwrap();
+    assert_eq!(grid.dims[2], 30);
+    let two = on_threads(2, || lumen_fraction(&grid, &capsules));
+    let seven = on_threads(7, || lumen_fraction(&grid, &capsules));
+    assert!(two.iter().any(|&f| f > 0.0));
+    assert_eq!(two, seven);
 }
