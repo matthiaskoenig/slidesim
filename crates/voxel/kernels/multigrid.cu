@@ -102,7 +102,9 @@ __device__ __forceinline__ void prolong_t(u32 nx, u32 ny, u32 nz, u32 cx, u32 cy
     if (i >= nx) return;
     const u64 j = blockIdx.y, k = blockIdx.z;
     const u64 at = cell(i, j, k, nx, ny);
-    if (diag[at] > 0) x[at] += coarse_x[cell(i / 2, j / 2, k / 2, cx, cy)];
+    const REAL d = (REAL)diag[at];
+    if (!(d > 0)) return;
+    x[at] += coarse_x[cell(i / 2, j / 2, k / 2, cx, cy)];
 }
 
 extern "C" __global__ void prolong_fine(u32 nx, u32 ny, u32 nz, u32 cx, u32 cy,

@@ -132,6 +132,8 @@ impl Multigrid {
     /// One V-cycle on `A x = rhs` from the iterate `x`, both a value per voxel of the problem's
     /// grid in the order of [`crate::Grid::index`]: `A` the tissue block, `x` updated in place
     /// where the voxel is an unknown. Runs on the threads of the rayon pool it is called in.
+    ///
+    /// Panics if `rhs` or `x` is not a value per voxel.
     pub fn vcycle(&mut self, rhs: &[f64], x: &mut [f64]) {
         self.levels[0].load(rhs, x);
         Multigrid::cycle(&mut self.levels);
@@ -142,6 +144,8 @@ impl Multigrid {
 
     /// The residual `rhs - A x` of the tissue block `A`, 0 where the voxel is no unknown, a value
     /// per voxel of the problem's grid.
+    ///
+    /// Panics if `rhs` or `x` is not a value per voxel.
     pub fn residual(&self, rhs: &[f64], x: &[f64]) -> Vec<f64> {
         let mut level = self.levels[0].clone();
         level.load(rhs, x);
@@ -211,7 +215,15 @@ impl Level {
     }
 
     /// The right-hand side and the iterate from `rhs` and `x`, a value per cell.
+    ///
+    /// Panics if `rhs` or `x` is not a value per cell.
     fn load(&mut self, rhs: &[f64], x: &[f64]) {
+        assert_eq!(
+            rhs.len(),
+            self.x.len(),
+            "the right-hand side is a value per voxel"
+        );
+        assert_eq!(x.len(), self.x.len(), "the iterate is a value per voxel");
         (self.b.par_chunks_mut(BLOCK), self.x.par_chunks_mut(BLOCK))
             .into_par_iter()
             .zip((rhs.par_chunks(BLOCK), x.par_chunks(BLOCK)))

@@ -11,10 +11,14 @@ use std::time::Instant;
 use contracts::{MeshSource, Scene, Study};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
-use voxel::cuda::memory::perfusion_bytes;
+use voxel::cuda::memory::{GRANULE, perfusion_bytes};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
-use voxel::{Device, Fractions, Grid, PerfusionProblem, Precision, VesselGraph, VoxelError};
+use voxel::{Device, Fractions, Grid, PerfusionProblem, Precision, VoxelError};
+
+mod common;
+
+use common::{box_with_bead_faces, empty_graph};
 
 /// The tolerance of every solve, that of the design.
 const RTOL: f64 = 1e-10;
@@ -194,12 +198,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
         bead_pa: [f64::NAN, 1.0, f64::NAN, 0.0],
         bead_tag: Vec::new(),
         wells: Vec::new(),
-        graph: VesselGraph {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            roots: Vec::new(),
-            terminals: Vec::new(),
-        },
+        graph: empty_graph(),
         root_pa: Vec::new(),
         fractions: Fractions {
             lumen: Vec::new(),
@@ -218,12 +217,23 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     }
 }
 
+/// How far the device's free memory may move between before and after a solve, the solve's own
+/// memory given back, for the free memory to measure the solve alone: a granule.
+const BASELINE_TOLERANCE: u64 = GRANULE;
+
+/// How many solves may see the free memory move beyond [`BASELINE_TOLERANCE`] before the check
+/// of what the driver took is skipped.
+const ATTEMPTS: usize = 3;
+
 #[test]
 fn the_device_memory_of_a_solve_stays_within_its_estimate() {
     // The estimate counts each buffer rounded up to 2 MiB, the driver's large page: it bounds
     // both the bytes of the engine's buffers and what the driver takes from the free memory for
-    // them (its own rounding and allocations included). It reads the device's free memory, so it
-    // runs alone (.config/nextest.toml) on a GPU no other process uses.
+    // them (its own rounding and allocations included). The free memory is the device's, which
+    // other processes on a shared GPU move too: the test runs alone (.config/nextest.toml), and
+    // what the driver took counts only from a solve after which the free memory is back where it
+    // was, within the tolerance; after `ATTEMPTS` solves without, that check is skipped with its
+    // reason printed. The engine's own buffers are always checked.
     let Some(dev) = cuda_or_skip() else { return };
     let gpu = Device::Cuda(dev.clone());
     for mode in ["trees", "beads"] {
@@ -231,24 +241,43 @@ fn the_device_memory_of_a_solve_stays_within_its_estimate() {
         let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
         for precision in [Precision::Single, Precision::Double] {
             let what = format!("set 10 {mode}, {precision:?}");
+            let estimate = perfusion_bytes(problem.grid.dims, wells, precision);
             // The kernels and the context's lazy allocations in place first.
             solve(&format!("{what}, warm"), &problem, &gpu, precision);
-            let before = dev.free_memory().unwrap();
-            dev.reset_peak_bytes();
-            solve(&what, &problem, &gpu, precision);
-            let peak = dev.peak_bytes();
-            let taken = before.saturating_sub(dev.lowest_free_memory().unwrap());
-            let estimate = perfusion_bytes(problem.grid.dims, wells, precision);
-            eprintln!(
-                "{what}: buffers {peak} bytes, taken from the free memory {taken}, estimate \
-                 {estimate}"
-            );
-            assert!(peak > 0 && peak <= estimate, "{peak} against {estimate}");
-            assert!(
-                taken >= peak && taken <= estimate,
-                "{taken} against {estimate}"
-            );
-            assert_eq!(dev.live_bytes(), 0, "every buffer is freed after the solve");
+            let mut taken = None;
+            for attempt in 1..=ATTEMPTS {
+                let before = dev.free_memory().unwrap();
+                dev.reset_peak_bytes();
+                solve(&what, &problem, &gpu, precision);
+                let peak = dev.peak_bytes();
+                let lowest = dev.lowest_free_memory().unwrap();
+                let after = dev.free_memory().unwrap();
+                eprintln!(
+                    "{what}, attempt {attempt}: buffers {peak} bytes, free memory {before} before, \
+                     {lowest} at the lowest, {after} after; estimate {estimate}"
+                );
+                assert!(peak > 0 && peak <= estimate, "{peak} against {estimate}");
+                assert_eq!(dev.live_bytes(), 0, "every buffer is freed after the solve");
+                let moved = before.abs_diff(after);
+                if moved <= BASELINE_TOLERANCE {
+                    taken = Some((peak, before.saturating_sub(lowest)));
+                    break;
+                }
+                eprintln!(
+                    "{what}, attempt {attempt}: the free memory moved by {moved} bytes over the \
+                     solve, more than {BASELINE_TOLERANCE}: another process uses the GPU"
+                );
+            }
+            match taken {
+                Some((peak, taken)) => assert!(
+                    taken >= peak && taken <= estimate,
+                    "{what}: taken {taken} against the buffers {peak} and the estimate {estimate}"
+                ),
+                None => eprintln!(
+                    "SKIP {what}: what the driver took is not checked, the device's free memory \
+                     moved by more than {BASELINE_TOLERANCE} bytes over each of {ATTEMPTS} solves"
+                ),
+            }
         }
     }
 }
@@ -276,50 +305,6 @@ fn single_precision_needs_less_device_memory_than_double() {
     }
 }
 
-/// A box of `dims` voxels of `voxel_um` of tissue alone, held at the voxels of `x = 0` (tag 1,
-/// `p_low`) and of the last `x` (tag 3, `p_high`): a Darcy problem with two Dirichlet faces.
-fn box_with_bead_faces(
-    dims: [usize; 3],
-    voxel_um: f64,
-    p_low: f64,
-    p_high: f64,
-) -> PerfusionProblem {
-    let upper = std::array::from_fn(|a| dims[a] as f64 * voxel_um);
-    let grid = Grid::new([[0.0; 3], upper], voxel_um).unwrap();
-    // The conductivity of set 10's tissue, 107.4 um^2 over 0.0024 Pa s, times the voxel.
-    let g = 107.4 / 0.0024 * voxel_um;
-    let face_g = std::array::from_fn(|d| {
-        (0..grid.len())
-            .map(|i| if grid.ijk(i)[d] + 1 < dims[d] { g } else { 0.0 })
-            .collect()
-    });
-    let bead_tag = (0..grid.len())
-        .map(|i| match grid.ijk(i)[0] {
-            0 => 1,
-            x if x + 1 == dims[0] => 3,
-            _ => 0,
-        })
-        .collect();
-    PerfusionProblem {
-        grid,
-        face_g,
-        bead_pa: [f64::NAN, p_low, f64::NAN, p_high],
-        bead_tag,
-        wells: Vec::new(),
-        graph: VesselGraph {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            roots: Vec::new(),
-            terminals: Vec::new(),
-        },
-        root_pa: Vec::new(),
-        fractions: Fractions {
-            lumen: vec![0.0; grid.len()],
-            tissue: vec![1.0; grid.len()],
-        },
-    }
-}
-
 #[test]
 fn a_grid_of_one_level_solves_on_the_gpu_as_on_the_cpu() {
     // At most 8 voxels along each axis: the multigrid is its coarsest level alone, whose
@@ -332,6 +317,30 @@ fn a_grid_of_one_level_solves_on_the_gpu_as_on_the_cpu() {
         let what = format!("7x5x4 box, {precision:?}");
         let on_gpu = solve(&what, &problem, &gpu, precision);
         assert_matches(&on_gpu, &cpu, rel, &what);
+    }
+}
+
+#[test]
+fn grids_of_odd_sides_solve_on_the_gpu_as_on_the_cpu() {
+    // Several levels on a finest level of odd sides: 33x17x9 has the levels 17x9x5, 9x5x3 and
+    // 5x3x2, 65^3 those of 33, 17, 9 and 5 per side; the last cells of every level have single
+    // children, and the kernels of the finest level (`half_sweep_fine`, `residual_restrict_fine`,
+    // `coarsen_fine`, `prolong_fine`) run on odd sides.
+    let Some(dev) = cuda_or_skip() else { return };
+    let gpu = Device::Cuda(dev);
+    for dims in [[33, 17, 9], [65; 3]] {
+        let problem = box_with_bead_faces(dims, 100.0, 1000.0, 200.0);
+        let cpu = solve(
+            &format!("{dims:?} box, CPU"),
+            &problem,
+            &ONE,
+            Precision::Double,
+        );
+        for (precision, rel) in [(Precision::Double, 1e-10), (Precision::Single, 1e-8)] {
+            let what = format!("{dims:?} box, {precision:?}");
+            let on_gpu = solve(&what, &problem, &gpu, precision);
+            assert_matches(&on_gpu, &cpu, rel, &what);
+        }
     }
 }
 

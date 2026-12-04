@@ -50,12 +50,16 @@ pub(crate) fn perfusion_buffers(
     let levels = level_dims(dims);
     let cells = |d: [usize; 3]| (d.iter()).fold(1u64, |n, &a| n.saturating_mul(a as u64));
     let voxels = cells(levels[0]);
-    // The conjugate gradient's vectors and the operator's coefficients, in double.
+    // The conjugate gradient's six vectors, then the operator's diagonal and three faces, in
+    // double.
     let mut buffers = vec![voxels.saturating_mul(8); 10];
-    // The finest level's iterate and right-hand side.
-    buffers.extend([voxels.saturating_mul(real); 2]);
+    // Every level's iterate and right-hand side, the finest included.
+    for &level in &levels {
+        buffers.extend([cells(level).saturating_mul(real); 2]);
+    }
+    // Every coarse level's diagonal and three faces.
     for &level in &levels[1..] {
-        buffers.extend([cells(level).saturating_mul(real); 6]);
+        buffers.extend([cells(level).saturating_mul(real); 4]);
     }
     if well_voxels > 0 {
         let m = well_voxels as u64;

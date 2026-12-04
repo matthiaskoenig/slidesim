@@ -17,12 +17,9 @@ use voxel::{
     VoxelError, Well,
 };
 
-/// The viscosity of blood in Pa s, as the set 10 study.
-const MU: f64 = 0.0024;
+mod common;
 
-/// The tissue's hydraulic conductivity `K / mu` in um^2/(Pa s), the permeability 107.4 um^2 of
-/// the set 10 study.
-const SIGMA: f64 = 107.4 / MU;
+use common::{MU, SIGMA, box_with_bead_faces, empty_graph};
 
 /// The total flow of the finite element study of set 10, 0.20 L/min, in um^3/s.
 const FEM_TOTAL_FLOW: f64 = 3.33e12;
@@ -49,54 +46,9 @@ fn assert_close(actual: f64, expected: f64, rel: f64, what: &str) {
     );
 }
 
-/// A box of `dims` voxels of `voxel_um` of tissue alone, of the conductivity `SIGMA`, with the
-/// voxels of `x = 0` held at `p_low` (tag 1) and those of the last `x` at `p_high` (tag 3): a
-/// Darcy problem with two Dirichlet faces.
-fn box_with_bead_faces(
-    dims: [usize; 3],
-    voxel_um: f64,
-    p_low: f64,
-    p_high: f64,
-) -> PerfusionProblem {
-    let upper = std::array::from_fn(|a| dims[a] as f64 * voxel_um);
-    let grid = Grid::new([[0.0; 3], upper], voxel_um).unwrap();
-    let g = SIGMA * voxel_um;
-    let face_g = std::array::from_fn(|d| {
-        (0..grid.len())
-            .map(|i| if grid.ijk(i)[d] + 1 < dims[d] { g } else { 0.0 })
-            .collect()
-    });
-    let bead_tag = (0..grid.len())
-        .map(|i| match grid.ijk(i)[0] {
-            0 => 1,
-            x if x + 1 == dims[0] => 3,
-            _ => 0,
-        })
-        .collect();
-    PerfusionProblem {
-        grid,
-        face_g,
-        bead_pa: [f64::NAN, p_low, f64::NAN, p_high],
-        bead_tag,
-        wells: Vec::new(),
-        graph: empty_graph(),
-        root_pa: Vec::new(),
-        fractions: Fractions::new(&grid, &[], false),
-    }
-}
-
-fn empty_graph() -> VesselGraph {
-    VesselGraph {
-        nodes: Vec::new(),
-        edges: Vec::new(),
-        roots: Vec::new(),
-        terminals: Vec::new(),
-    }
-}
-
 #[test]
 fn darcy_box_with_two_bead_faces_is_linear() {
-    // 13 voxels along x, not a power of 2, so the multigrid pads the grid.
+    // 13 voxels along x, odd: the last coarse cells along x have single children.
     let dims = [13, 6, 5];
     let (p_low, p_high) = (900.0, 500.0);
     let problem = box_with_bead_faces(dims, 50.0, p_low, p_high);
@@ -154,6 +106,26 @@ fn noise(n: usize) -> Vec<f64> {
 
 fn norm(v: &[f64]) -> f64 {
     v.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+#[test]
+#[should_panic(expected = "the right-hand side is a value per voxel")]
+fn a_vcycle_refuses_a_short_right_hand_side() {
+    let problem = box_with_bead_faces([9, 5, 4], 100.0, 0.0, 1000.0);
+    let mut multigrid = Multigrid::new(&problem);
+    let mut x = vec![0.0; problem.grid.len()];
+    multigrid.vcycle(&vec![0.0; problem.grid.len() - 1], &mut x);
+}
+
+#[test]
+#[should_panic(expected = "the iterate is a value per voxel")]
+fn a_residual_refuses_a_short_iterate() {
+    let problem = box_with_bead_faces([9, 5, 4], 100.0, 0.0, 1000.0);
+    let multigrid = Multigrid::new(&problem);
+    multigrid.residual(
+        &vec![0.0; problem.grid.len()],
+        &vec![0.0; problem.grid.len() - 1],
+    );
 }
 
 #[test]
