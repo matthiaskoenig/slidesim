@@ -131,8 +131,9 @@ The work proceeds in stages: the engine (grid, trees, perfusion, transport, stor
 target of the cell models in sbmlsim-core, the coupling of the cell models with the observation
 operators, the 3D viewer, and last the 20 um windows of the liver with the validation against
 the finite elements and the performance work. Numbers quoted on these pages as "set 10
-measurements" come from runs of the engine on set 10, on a workstation (CPU) or on a machine
-with an RTX 4090 (GPU), as stated with each.
+measurements" come from runs of the release build of the engine on set 10, on a workstation
+(CPU, Intel Core i7-12700) or on a machine with an NVIDIA RTX 4090 and two AMD EPYC 7763 (GPU
+and its CPU comparison), with the threads stated with each.
 
 ## Units and notation
 

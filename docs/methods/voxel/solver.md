@@ -198,8 +198,9 @@ without any dependence on the order of the threads.
 **Convergence.** On a constant coefficient the V-cycle reduces the residual by a factor of about
 0.14 per cycle on 64^3 voxels, 0.17 on 65^3 (a last cell with a single child on every level)
 and 0.18 on a flat grid of 256 x 256 x 24 voxels, below the target of 0.2 the tests hold it to.
-As a preconditioner its effect shows in the iterations: the conjugate gradient needs 10 to 15
-iterations on set 10 from 1000 to 200 um, a number that grows only slowly with the voxel count
+As a preconditioner its effect shows in the iterations: the conjugate gradient needs 12 to 15
+iterations on set 10 in the beads mode from 1000 to 100 um (200,000 to 200 M voxels), a number
+that grows only slowly with the voxel count
 ([Perfusion](perfusion.md#the-pressure-system), [On the GPU](#on-the-gpu)).
 
 ## Determinism
@@ -227,7 +228,8 @@ when a device is opened, so no CUDA toolkit is needed to build slidesim. On the 
 - every reduction has a fixed shape (a first pass of 1024 blocks of 256 threads, then one
   block), so a run gives the same bits on the same build and device;
 - the memory a solve needs is computed from the grid before anything is allocated, about 92
-  bytes per voxel in single precision and 103 in double, and a problem too large for the device
+  bytes per voxel in single precision and 103 in double (the measured peaks below, less the CUDA
+  context of about 0.4 GiB, give 91 and 103 at 100 um), and a problem too large for the device
   stops with the memory needed and free.
 
 A single-precision preconditioner inside a double-precision Krylov iteration is a form of mixed
@@ -237,23 +239,37 @@ bounds the rate of convergence but not the accuracy, which the operator and the 
 computed in double set. The solve in single precision therefore reaches the same tolerance of
 1e-10.
 
-Set 10 measurements (one RTX 4090; the CPU on 32 threads of the same machine):
+Set 10 measurements on one machine: an NVIDIA RTX 4090 and two AMD EPYC 7763, the release build of
+the command line tool, the CPU on 32 threads; the solve is the perfusion phase of the run's
+summary, on the GPU including the setup, the uploads and the downloads; the device memory is the
+peak use, sampled every 50 ms, including the CUDA context of about 0.4 GiB. The grids hold 25 M
+voxels at 200 um, 200 M at 100 um and 200,000 at 1000 um, and the imbalance's tolerances are
+1.4e-10, 4.9e-10 and 1.7e-9:
 
-| Set 10, beads, 200 um (25 M voxels) | Iterations | Solve | Device memory |
-| --- | --- | --- | --- |
-| CPU, double | 14 | 6.16 s | - |
-| GPU, double | 14 | 0.80 s | 2.57 GB |
-| GPU, single | 15 | 0.72 s | 2.29 GB |
+| Case | Solver | Iterations | Residual | Imbalance | Solve | Memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| beads,&nbsp;200&nbsp;um | CPU | 14 | 3.9e-11 | 1.6e-11 | 6.00 s | - |
+| | GPU, double | 14 | 3.9e-11 | 7.8e-12 | 0.80 s | 2.8 GiB |
+| | GPU, single | 15 | 2.4e-11 | 1.9e-11 | 0.74 s | 2.5 GiB |
+| beads,&nbsp;100&nbsp;um | CPU | 15 | 3.3e-11 | 1.3e-10 | 46.95 s | - |
+| | GPU, double | 15 | 3.3e-11 | 2.5e-10 | 6.40 s | 19.6 GiB |
+| | GPU, single | 16 | 2.1e-11 | 7.9e-11 | 5.81 s | 17.4 GiB |
+| trees,&nbsp;1000&nbsp;um | CPU | 9 | 2.0e-13 | 7.9e-11 | 0.093 s | - |
+| | GPU, double | 9 | 2.0e-13 | 5.3e-11 | 0.037 s | - |
 
-At 100 um (200 M voxels) the GPU solves set 10 in the beads mode in 6.39 s in double (15
-iterations) and 5.85 s in single precision (16 iterations); from 200 to 100 um, 8 times the
-voxels, the solve in double takes 8.0 times as long, so it scales with the voxel count.
+On the beads grids the GPU solves 7.5 (200 um) and 7.3 times (100 um) faster than the 32 CPU
+threads in double precision and 8.1 times in single; the trees grid at 1000 um is too small to
+fill the GPU (2.5 times). From 200 to 100 um, 8 times the voxels, the solve in double takes 8.0
+times as long, so it scales with the voxel count, and both precisions fit 200 M voxels on the
+24 GiB of the card. The GPU in double takes the iterations of the CPU in every case; single takes
+one more on the beads grids.
 
-The GPU agrees with the CPU to 1.3e-13 of the largest pressure in double precision and to
-5.7e-11 in single, and gives the same bits on every run. Single precision is only about 1.1
-times faster than double end to end: the V-cycle is bound by memory bandwidth, and the
-conjugate gradient's vectors and operator, and the finest level's coefficients, stay in double
-in both.
+The GPU agrees with the CPU: the flows out of the beads differ by at most 4.7e-11 of the inflow
+in double precision and 1.3e-10 in single, those of the trees by 2.9e-11 at the roots and 2.3e-14
+at the terminals, and the pressures, stored in single precision, by at most one step of
+single precision. Single precision is only about 1.1 times faster than double end to end: the
+V-cycle is bound by memory bandwidth, and the conjugate gradient's vectors and operator, and the
+finest level's coefficients, stay in double in both.
 
 ## References
 
