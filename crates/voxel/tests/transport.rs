@@ -161,7 +161,9 @@ fn concentrations_never_go_negative() {
                     .into(),
                 ..at_cfl
             };
-            let plan = TransportPlan::new(problem, flow, &field, &options, dt).unwrap();
+            let plan = (TransportPlan::new(problem, flow, &field, &options))
+                .and_then(|plan| plan.with_dt(dt))
+                .unwrap();
             let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
             let (mut lowest, mut highest) = (f64::INFINITY, 0.0f64);
             for step in 0..200 {
@@ -434,6 +436,25 @@ fn inflow_table_is_piecewise_linear_and_constant_after_the_end() {
             "{points:?}: {error}"
         );
     }
+}
+
+#[test]
+fn a_plan_takes_its_step_before_a_transport_runs_it() {
+    // A plan knows its stable and base steps without a step of its own; a transport refuses it
+    // until with_dt gives it one.
+    let problem = tube(30.0, 1000.0);
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let field = field(0.0, true, &["A_root"], 1.0);
+    let plan = TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap();
+    assert!(plan.stable_dt().is_finite() && plan.base_dt().is_finite());
+    assert!(plan.dt().is_nan() && plan.levels().cell.is_empty());
+    let error = Transport::new(plan.clone(), &ONE, Precision::Double).unwrap_err();
+    assert!(matches!(error, VoxelError::Contract(_)), "{error}");
+    assert!(error.to_string().contains("with_dt"), "{error}");
+    let dt = plan.stable_dt();
+    let stepped = plan.with_dt(dt).unwrap();
+    assert_eq!((stepped.dt(), stepped.levels().max), (dt, 0));
+    assert!(Transport::new(stepped, &ONE, Precision::Double).is_ok());
 }
 
 #[test]

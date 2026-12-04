@@ -163,9 +163,9 @@ pub struct TransportPlan {
     pub(crate) cfl: f64,
     /// The most levels above level 0, `voxel.levels_max`.
     pub(crate) cap: u32,
-    /// The base step in s.
+    /// The base step in s, NaN until [`TransportPlan::with_dt`] sets it.
     pub(crate) dt: f64,
-    /// The levels of the cells and faces for the base step.
+    /// The levels of the cells and faces for the base step, empty until then.
     pub(crate) levels: Levels,
 }
 
@@ -273,7 +273,9 @@ fn bead_boundary(tag: u8) -> u32 {
 
 impl TransportPlan {
     /// The plan of the transport of `field` through `problem` with its steady perfusion `flow`
-    /// ([`crate::perfusion::solve`]) and the base step `dt` in s.
+    /// ([`crate::perfusion::solve`]), without a step yet: its stable and base steps
+    /// ([`TransportPlan::stable_dt`], [`TransportPlan::base_dt`]) are known, and
+    /// [`TransportPlan::with_dt`] sets the step a transport takes.
     ///
     /// The faces carry the flows of `flow` as it defines them (a tissue face's from its
     /// conductance and the pressures, an edge's, a well link's, and a root's), and none where
@@ -289,21 +291,18 @@ impl TransportPlan {
     /// of its faces, its net inflow, its storage `S_c` and the Courant number `options.cfl` (at
     /// most 0.5: a MUSCL face takes up to twice its upwind cell's value out of it). Each cell
     /// steps with `dt / 2^l` for its level `l` ([`TransportPlan::with_dt`]), at most
-    /// `options.levels_max`.
+    /// `options.levels_max` above level 0.
     ///
     /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take (a
     /// coefficient by map, a decay or a source, a flux boundary, a porosity outside `(0, 1]`), a
     /// `cfl` outside `(0, 0.5]`, an inflow table that is no table, a `flow` that is not the
-    /// solution of `problem` (its arrays' lengths), a well voxel or a node without storage, and
-    /// a step that is not finite and positive; [`VoxelError::Levels`] where cells need more
-    /// levels than `options.levels_max`; [`VoxelError::Capacity`] for more cells or faces than
-    /// a 32-bit index holds.
+    /// solution of `problem` (its arrays' lengths), a well voxel or a node without storage;
+    /// [`VoxelError::Capacity`] for more cells or faces than a 32-bit index holds.
     pub fn new(
         problem: &PerfusionProblem,
         flow: &PerfusionSolution,
         field: &FieldSpec,
         options: &VoxelOptions,
-        dt: f64,
     ) -> Result<TransportPlan, VoxelError> {
         let coefficients = Coefficients::of(field)?;
         let cfl = options.cfl;
@@ -392,7 +391,7 @@ impl TransportPlan {
         };
         plan.continuity = plan.net_outflows();
         plan.limit = plan.stable();
-        plan.with_dt(dt)
+        Ok(plan)
     }
 
     /// The plan with the base step `dt` in s and its [`Levels`]: each cell steps with `dt / 2^l`
@@ -409,12 +408,14 @@ impl TransportPlan {
         Ok(self)
     }
 
-    /// The base step in s: the step of the cells and faces of level 0.
+    /// The base step in s: the step of the cells and faces of level 0; NaN before
+    /// [`TransportPlan::with_dt`].
     pub fn dt(&self) -> f64 {
         self.dt
     }
 
-    /// The levels of the cells and faces for the base step.
+    /// The levels of the cells and faces for the base step; empty before
+    /// [`TransportPlan::with_dt`].
     pub fn levels(&self) -> &Levels {
         &self.levels
     }
@@ -940,7 +941,7 @@ pub(crate) mod tests {
             r#"{"id": "u", "diffusion": 0.0, "porosity": 0.5, "advection": true}"#,
         )
         .unwrap();
-        TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default(), 1e-30).unwrap()
+        TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap()
     }
 
     /// The `(up, down, far)` of each face of `plan`.

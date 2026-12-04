@@ -105,14 +105,20 @@ impl Transport {
     /// concentration. The CPU ([`Device::Cpu`]) runs in double precision whatever `precision`
     /// asks: it is the reference.
     ///
-    /// Errors: [`VoxelError::Contract`] for a CPU of 0 threads; [`VoxelError::Solver`] where its
-    /// pool cannot be built; [`VoxelError::Cuda`] for a CUDA device, which the transport does not
-    /// run on yet.
+    /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`])
+    /// and a CPU of 0 threads; [`VoxelError::Solver`] where its pool cannot be built;
+    /// [`VoxelError::Cuda`] for a CUDA device, which the transport does not run on yet.
     pub fn new(
         plan: TransportPlan,
         device: &Device,
         precision: Precision,
     ) -> Result<Transport, VoxelError> {
+        if plan.dt.is_nan() {
+            return Err(VoxelError::Contract(ContractError::Invalid(
+                "the transport's plan has no step yet: give it one with TransportPlan::with_dt"
+                    .into(),
+            )));
+        }
         let backend = match device {
             Device::Cpu { threads } => {
                 let threads = *threads;

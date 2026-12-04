@@ -308,7 +308,9 @@ fn a_cell_beyond_the_cap_is_an_error_naming_the_count() {
     let beyond: u64 = free.histogram()[3..].iter().sum();
     assert!(beyond > 0);
     for error in [
-        TransportPlan::new(&problem, &flow, &field, &capped, dt).unwrap_err(),
+        TransportPlan::new(&problem, &flow, &field, &capped)
+            .and_then(|plan| plan.with_dt(dt))
+            .unwrap_err(),
         probe.clone().with_dt(dt).unwrap_err(),
         Levels::new(&probe, dt, capped.cfl, 2).unwrap_err(),
     ] {
@@ -343,7 +345,9 @@ fn multirate_stays_positive_and_conservative() {
                 &[[0.0, 1.0], [2.0 * dt, 1.0], [2.01 * dt, 0.0]],
             )
         };
-        let plan = TransportPlan::new(&problem, &flow, &field, &options, dt).unwrap();
+        let plan = (TransportPlan::new(&problem, &flow, &field, &options))
+            .and_then(|plan| plan.with_dt(dt))
+            .unwrap();
         let max = plan.levels().max;
         assert!(max >= 2, "cfl {cfl}: {max} levels");
         let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();

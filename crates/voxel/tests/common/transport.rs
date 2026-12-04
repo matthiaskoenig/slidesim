@@ -108,8 +108,7 @@ pub fn plan_at_stable_step(
     field: &FieldSpec,
     options: &VoxelOptions,
 ) -> TransportPlan {
-    // Any step within the limit builds the plan; the limit is then known.
-    let plan = TransportPlan::new(problem, flow, field, options, f64::MIN_POSITIVE).unwrap();
+    let plan = TransportPlan::new(problem, flow, field, options).unwrap();
     let dt = plan.stable_dt();
     assert!(dt.is_finite() && dt > 0.0, "stable step {dt}");
     let plan = plan.with_dt(dt).unwrap();
@@ -126,7 +125,7 @@ pub fn plan_at_base_step(
     field: &FieldSpec,
     options: &VoxelOptions,
 ) -> TransportPlan {
-    let plan = TransportPlan::new(problem, flow, field, options, f64::MIN_POSITIVE).unwrap();
+    let plan = TransportPlan::new(problem, flow, field, options).unwrap();
     let dt = plan.base_dt();
     assert!(dt.is_finite() && dt > 0.0, "base step {dt}");
     plan.with_dt(dt).unwrap()
