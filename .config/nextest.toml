@@ -43,7 +43,8 @@ filter = """
 (binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
 | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo)) \
 | (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_eight_threads)) \
-| (binary_id(voxel::multirate) & test(=multirate_equals_single_rate_at_the_finest_step_over_60_s))\
+| (binary_id(voxel::multirate) & (test(=multirate_equals_single_rate_at_the_finest_step_over_60_s) \
+                                 | test(=multirate_converges_toward_single_rate_as_the_courant_number_falls)))\
 """
 threads-required = 8
 priority = 90
@@ -71,7 +72,8 @@ filter = """
 | (binary_id(voxel::perfusion) & test(=perfusion_is_bitwise_alike_on_one_and_four_threads)) \
 | (binary_id(voxel::transport) & test(=transport_is_bitwise_alike_on_one_and_four_threads)) \
 | (binary_id(voxel::multirate) & (test(=multirate_is_bitwise_alike_on_one_and_four_threads) \
-                                 | test(=multirate_equals_single_rate_at_the_finest_step)))\
+                                 | test(=multirate_equals_single_rate_at_the_finest_step) \
+                                 | test(=multirate_converges_at_second_order_in_time)))\
 """
 threads-required = 4
 
@@ -278,7 +280,8 @@ filter = """
 | ((binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
    | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo)) \
    | (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_eight_threads)) \
-   | (binary_id(voxel::multirate) & test(=multirate_equals_single_rate_at_the_finest_step_over_60_s))) \
+   | (binary_id(voxel::multirate) & (test(=multirate_equals_single_rate_at_the_finest_step_over_60_s) \
+                                    | test(=multirate_converges_toward_single_rate_as_the_courant_number_falls)))) \
 | (binary_id(voxel::fractions) & test(=lumen_fraction_is_bitwise_alike_on_two_and_seven_threads)) \
 | ((binary_id(slidesim::driven) & (test(=runs_on_four_processes_are_reproducible) \
                                    | test(=transport_bitwise_across_threads))) \
@@ -294,7 +297,8 @@ filter = """
    | (binary_id(voxel::perfusion) & test(=perfusion_is_bitwise_alike_on_one_and_four_threads)) \
    | (binary_id(voxel::transport) & test(=transport_is_bitwise_alike_on_one_and_four_threads)) \
    | (binary_id(voxel::multirate) & (test(=multirate_is_bitwise_alike_on_one_and_four_threads) \
-                                    | test(=multirate_equals_single_rate_at_the_finest_step)))) \
+                                    | test(=multirate_equals_single_rate_at_the_finest_step) \
+                                    | test(=multirate_converges_at_second_order_in_time)))) \
 | (test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
    | (binary_id(cells::batched) & (test(=balance_evens_the_work) \
                                   | test(=process_without_points_counts_nothing) \

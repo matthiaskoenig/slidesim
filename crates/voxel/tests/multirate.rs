@@ -124,19 +124,101 @@ fn multirate_against_single_rate(times: &[f64], threads: usize, bounds: (f64, f6
 
 #[test]
 fn multirate_equals_single_rate_at_the_finest_step() {
-    // The bolus front in the trees and the first tissue, measured: largest 9.9e-2, summed
-    // 6.2e-3. With the faces between levels first order (no MUSCL there) the summed difference
-    // was 1.3e-1, with each face updated alone at the start of its interval the field
-    // overshot the inflow.
-    multirate_against_single_rate(&[0.5], 4, (0.2, 1.5e-2));
+    // The bolus front in the trees and the first tissue, measured: largest 8.4e-3, summed
+    // 7.2e-4. With the coarser cells held at their value through their interval the largest
+    // difference was 9.9e-2 and the summed 6.2e-3; with the faces between levels first order (no
+    // MUSCL there) the summed one 1.3e-1; with each face updated alone at the start of its
+    // interval the field overshot the inflow.
+    multirate_against_single_rate(&[0.5], 4, (2e-2, 2e-3));
 }
 
 #[test]
 #[ignore = "tens of minutes of single-rate steps, for the report"]
 fn multirate_equals_single_rate_at_the_finest_step_over_60_s() {
-    // Measured: largest 5.7e-2 at 1 s, 8.0e-2 at 5 s (fronts), 1.1e-2 at 20 s, 4.7e-2 at 30 s
-    // (the washout front), 1.2e-3 at 60 s; summed at most 3.8e-3.
-    multirate_against_single_rate(&[1.0, 5.0, 10.0, 20.0, 30.0, 40.0, 60.0], 8, (0.1, 1e-2));
+    // Measured: largest 2.3e-2 at 1 s, 1.4e-2 at 5 s (fronts), 2.8e-3 at 20 s, 1.0e-2 at 30 s
+    // (the washout front), 2.3e-4 at 60 s; summed at most 2.3e-3.
+    multirate_against_single_rate(&[1.0, 5.0, 10.0, 20.0, 30.0, 40.0, 60.0], 8, (5e-2, 5e-3));
+}
+
+/// The trees of set 10 with the bolus of [`multirate_against_single_rate`]: the single-rate
+/// run at its stable step (Courant number 0.45) and a multirate run at its base step for each
+/// Courant number of `cfls`, on `threads` threads through the `times` in s; the largest and the
+/// summed differences of each multirate run against the single-rate one at each time, by time
+/// then Courant number.
+fn multirate_convergence(cfls: &[f64], times: &[f64], threads: usize) -> Vec<Vec<(f64, f64)>> {
+    let (problem, flow, mut field) = set_10_flow("trees");
+    field.initial = 0.0;
+    let bolus = |cfl: f64| VoxelOptions {
+        cfl,
+        ..inflow(
+            &["A_root", "P_root"],
+            &[[0.0, 1.0], [20.0, 1.0], [21.0, 0.0]],
+        )
+    };
+    let device = Device::Cpu { threads };
+    let reference = plan_at_stable_step(&problem, &flow, &field, &bolus(0.45));
+    let mut single = Transport::new(reference, &device, Precision::Double).unwrap();
+    let mut multi: Vec<Transport> = (cfls.iter())
+        .map(|&cfl| {
+            let plan = plan_at_base_step(&problem, &flow, &field, &bolus(cfl));
+            eprintln!(
+                "cfl {cfl}: base step {:.4e} s, levels {:?}",
+                plan.dt(),
+                plan.levels().histogram()
+            );
+            Transport::new(plan, &device, Precision::Double).unwrap()
+        })
+        .collect();
+    let mut table = Vec::new();
+    for &t in times {
+        single.advance(t).unwrap();
+        let reference = single.state();
+        let row: Vec<(f64, f64)> = (multi.iter_mut())
+            .map(|m| {
+                m.advance(t).unwrap();
+                differences(&m.state(), &reference)
+            })
+            .collect();
+        for (cfl, (largest, summed)) in cfls.iter().zip(&row) {
+            eprintln!("{t} s, cfl {cfl}: largest {largest:.3e}, summed {summed:.3e}");
+        }
+        table.push(row);
+    }
+    table
+}
+
+/// The observed orders `log2(e(cfl) / e(cfl / 2))` of the errors of a row of
+/// [`multirate_convergence`] whose Courant numbers halve.
+fn orders(row: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    (row.windows(2))
+        .map(|w| ((w[0].0 / w[1].0).log2(), (w[0].1 / w[1].1).log2()))
+        .collect()
+}
+
+#[test]
+fn multirate_converges_at_second_order_in_time() {
+    // The coupling of the levels is second order in time: halving the Courant number divides the
+    // difference to the single-rate run by about 4. Measured at 1 s: orders 2.33 (largest) and
+    // 2.15 (summed); 1.0 with the coarser cells held at their value through their interval.
+    let table = multirate_convergence(&[0.45, 0.225], &[1.0], 4);
+    let [(largest, summed)] = orders(&table[0])[..] else {
+        unreachable!()
+    };
+    eprintln!("1 s: orders {largest:.3} (largest), {summed:.3} (summed)");
+    assert!(
+        largest >= 1.8 && summed >= 1.8,
+        "orders {largest}, {summed}"
+    );
+}
+
+#[test]
+#[ignore = "tens of minutes of single-rate steps, for the report"]
+fn multirate_converges_toward_single_rate_as_the_courant_number_falls() {
+    let times = [1.0, 2.0, 5.0, 30.0];
+    let table = multirate_convergence(&[0.45, 0.225, 0.1125], &times, 8);
+    for (t, row) in times.iter().zip(&table) {
+        eprintln!("{t} s: orders (largest, summed) {:?}", orders(row));
+    }
 }
 
 /// The pairs of cells of `plan` that share a face, from `problem` alone: neighbouring tissue

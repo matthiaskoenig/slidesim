@@ -8,14 +8,11 @@
 //! transport steps the cells of each level with the faces of the level and the registers of
 //! their finer faces, at the end of each of the level's intervals.
 
-use contracts::ContractError;
+use contracts::{ContractError, LEVELS_MAX_LIMIT};
 use rayon::prelude::*;
 
 use super::plan::{BoundaryFace, Face, NONE, TransportPlan};
 use crate::VoxelError;
-
-/// The finest level a base step can be split into: its `2^63` substeps still count in a `u64`.
-pub const LEVELS_LIMIT: u32 = 63;
 
 /// The time step levels of the cells and faces of a [`TransportPlan`] for a base step: a cell or
 /// face of level `l` steps with `dt / 2^l`.
@@ -43,7 +40,7 @@ impl Levels {
     /// its two cells, each boundary face its cell's.
     ///
     /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive, a `cfl`
-    /// outside `(0, 0.5]` and a cap above [`LEVELS_LIMIT`]; [`VoxelError::Levels`] where cells
+    /// outside `(0, 0.5]` and a cap above [`LEVELS_MAX_LIMIT`]; [`VoxelError::Levels`] where cells
     /// end above the cap, with their number and the highest level.
     pub fn new(plan: &TransportPlan, dt: f64, cfl: f64, cap: u32) -> Result<Levels, VoxelError> {
         let invalid = |message: String| VoxelError::Contract(ContractError::Invalid(message));
@@ -55,9 +52,9 @@ impl Levels {
         if !(cfl.is_finite() && cfl > 0.0 && cfl <= 0.5) {
             return Err(invalid(format!("voxel.cfl must be in (0, 0.5], got {cfl}")));
         }
-        if cap > LEVELS_LIMIT {
+        if cap > LEVELS_MAX_LIMIT {
             return Err(invalid(format!(
-                "voxel.levels_max must be at most {LEVELS_LIMIT} (2^{LEVELS_LIMIT} substeps of \
+                "voxel.levels_max must be at most {LEVELS_MAX_LIMIT} (2^{LEVELS_MAX_LIMIT} substeps of \
                  a base step), got {cap}"
             )));
         }
@@ -71,7 +68,7 @@ impl Levels {
             let cells = cell.iter().filter(|&&l| l > cap).count();
             return Err(VoxelError::Levels { cells, needed, cap });
         }
-        // Within the cap, at most `LEVELS_LIMIT`: a level fits a byte.
+        // Within the cap, at most `LEVELS_MAX_LIMIT`: a level fits a byte.
         let cell: Vec<u8> = cell.into_iter().map(|l| l as u8).collect();
         let mut face: Vec<u8> = (plan.faces.par_iter())
             .map(|f| cell[f.up as usize].max(cell[f.down as usize]))
@@ -166,7 +163,7 @@ fn smooth(plan: &TransportPlan, cell: &mut Vec<u32>) {
 /// value; in the order of the plan's cells. Its faces and boundary faces keep the plan's order,
 /// their cells renumbered; a face reconstructs by MUSCL wherever the plan gives it a far cell,
 /// across a change of level too, from the values of the far cell and the upwind cell at the
-/// step (a cell of another level at its last step).
+/// stage's time (a cell of a coarser level read within its interval).
 #[derive(Debug, Clone)]
 pub(crate) struct Group {
     /// The plan's index of each of the group's cells, ascending.
@@ -194,12 +191,6 @@ pub(crate) struct Group {
 }
 
 impl Group {
-    /// Whether the group holds every cell of the plan, in its order (its numbering is the
-    /// plan's).
-    pub(crate) fn whole(&self, cells: usize) -> bool {
-        self.cells.len() == cells
-    }
-
     /// Whether the group has no cell: no cell of the level and no face of it.
     pub(crate) fn is_empty(&self) -> bool {
         self.cells.is_empty()

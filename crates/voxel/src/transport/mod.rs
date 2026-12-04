@@ -26,10 +26,12 @@
 //! vessel node takes many short steps while the tissue around it takes one. The cells of each
 //! level take a Heun step at the end of each of the level's intervals, with the faces of the
 //! level, the register of their finer faces (the time integral of those faces' fluxes, which the
-//! finer cells applied at once) and their compensation: each face's flux reaches both its cells
-//! and the amount stays exact whatever the levels, a constant stays constant and no cell
-//! overshoots its inflow. At or below the stable step ([`TransportPlan::stable_dt`]) every cell
-//! is at level 0 and the scheme is single rate.
+//! finer cells applied at once) and their compensation: each face's flux reaches both its cells,
+//! the amount stays exact whatever the levels and a constant stays constant. Within its interval
+//! the finer levels read a cell linearly in time between its value and a forward Euler
+//! prediction of its value at the interval's end, bounded so that its step stays non-negative:
+//! the coupling across levels is second order in time. At or below the stable step
+//! ([`TransportPlan::stable_dt`]) every cell is at level 0 and the scheme is single rate.
 
 mod cpu;
 pub mod levels;
