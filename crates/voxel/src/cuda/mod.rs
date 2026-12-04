@@ -119,7 +119,11 @@ impl CudaDevice {
         let ctx = CudaContext::new(ordinal)
             .map_err(|e| cuda_error(&format!("cannot open CUDA device {ordinal}"), e))?;
         // One stream runs everything in order: no events to order streams.
-        // SAFETY: no work is queued on the context yet.
+        // SAFETY: cudarc's contract is the synchronization between streams. Every slice of the
+        // engine is allocated, used and freed on one stream, the context's default stream
+        // (`stream` below, shared by every `CudaDevice` of the context), in the order of its
+        // work, so no slice is used on another stream, before its allocation has finished there
+        // or after its free.
         unsafe { ctx.disable_event_tracking() };
         let name = ctx.name().map_err(|e| cuda_error("the device's name", e))?;
         let capability = (ctx.compute_capability())
@@ -351,6 +355,8 @@ fn nvrtc_arch(capability: (i32, i32)) -> Result<String, VoxelError> {
         .result()
         .map_err(|e| cuda_error("NVRTC's architectures", e))?;
     let mut archs = vec![0; count.max(0) as usize];
+    // SAFETY: NVRTC writes `count` architectures, the length of `archs`, as it reported them
+    // above.
     unsafe { cudarc::nvrtc::sys::nvrtcGetSupportedArchs(archs.as_mut_ptr()) }
         .result()
         .map_err(|e| cuda_error("NVRTC's architectures", e))?;
@@ -375,10 +381,14 @@ fn cache_dir() -> Option<PathBuf> {
 }
 
 /// Writes `text` to `path` through a file of its own beside it, renamed into place, so that a
-/// reader never sees a part of it; any failure leaves `path` as it was.
+/// reader never sees a part of it; any failure (a write that fails part of the way, a rename that
+/// fails) leaves `path` as it was and removes the file of its own.
 fn write_atomically(path: &std::path::Path, text: &str) {
     let tmp = path.with_extension(format!("ptx.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_err() {
+    if std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .is_err()
+    {
         let _ = std::fs::remove_file(&tmp);
     }
 }
@@ -426,4 +436,29 @@ pub(crate) fn check_launch_dims(dims: [usize; 3]) -> Result<(), VoxelError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_atomically;
+
+    #[test]
+    fn a_failed_cache_write_leaves_no_file_behind() {
+        let dir = std::env::temp_dir().join(format!("voxel-ptx-cache-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kernels.ptx");
+        write_atomically(&path, "ptx");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "ptx");
+        // A directory in its place: the rename fails, and the file of its own goes.
+        let blocked = dir.join("blocked.ptx");
+        std::fs::create_dir_all(blocked.join("inside")).unwrap();
+        write_atomically(&blocked, "ptx");
+        assert!(blocked.is_dir());
+        let mut names: Vec<String> = (std::fs::read_dir(&dir).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["blocked.ptx", "kernels.ptx"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
