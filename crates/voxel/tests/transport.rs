@@ -173,14 +173,16 @@ fn set_10_flow(mode: &str) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
     (problem, flow, field)
 }
 
-/// `amount(t) - amount(0) - inflow + outflow` over `amount(0) + inflow`, the balance of
+/// `amount(t) - amount(0) - inflow + outflow - continuity` over `amount(0) + inflow`, the
+/// balance of
 /// `transport` since its amount was `start`.
 fn balance(transport: &Transport, start: f64) -> f64 {
     let amounts = transport.amounts();
     let totals = transport.boundary();
     let inflow: f64 = totals.inflow.iter().sum();
     let outflow: f64 = totals.outflow.iter().sum();
-    (amounts.blood + amounts.lumen - start - inflow + outflow) / (start + inflow)
+    let amount = amounts.blood + amounts.lumen;
+    (amount - start - inflow + outflow - totals.continuity) / (start + inflow)
 }
 
 #[test]
@@ -228,8 +230,9 @@ fn mass_balance_closes_to_1e_12() {
         assert!(inflow > 0.0, "{what}: nothing flowed in");
         let residual = balance(&transport, 0.0);
         eprintln!(
-            "{what}, 100 steps of {dt:.3e} s: inflow {inflow:.6e}, outflow {outflow:.6e} mM \
-             um^3, balance {residual:.3e}"
+            "{what}, 100 steps of {dt:.3e} s: inflow {inflow:.6e}, outflow {outflow:.6e}, \
+             continuity {:.6e} mM um^3, balance {residual:.3e}",
+            totals.continuity
         );
         assert!(residual.abs() <= 1e-12, "{what}: balance {residual:e}");
     }
@@ -295,13 +298,12 @@ fn deviation_from(transport: &Transport, c: f64) -> f64 {
 
 #[test]
 fn a_constant_field_stays_constant() {
-    // A constant field changes only by the divergence of the flows: a cell `c` by `dt u
-    // divergence_c / S_c` per step. Between two bead faces the flow is uniform and its
-    // divergence is that of the rounding of the pressures: the field stays within 1e-9. On set 10
-    // the perfusion's continuity holds per cell only to its residual, which the convergence
-    // measures over the whole system (`|b - A x| / |b|`, the roots' terms dominating `b`): the
-    // field then drifts by up to `t u max_c |divergence_c| / S_c` (1.3e-6 / s in a tissue voxel
-    // of the trees mode at rtol 1e-10), and the scheme adds nothing to that drift.
+    // Without its compensation a constant field would drift by the continuity residual of the
+    // flows, `dt u d_c / S_c` per step: the perfusion's continuity holds per cell only to its
+    // residual, which its convergence measures over the whole system (`|b - A x| / |b|`, the
+    // roots' terms dominating `b`), 1.3e-6 of a tissue voxel's blood volume per s in the trees
+    // mode of set 10 at rtol 1e-10 (a drift of 1.8e-8 over these 100 steps). Between two bead
+    // faces the flow is uniform and the residual that of the rounding alone.
     let beads = box_with_bead_faces([20, 6, 6], 100.0, 1.0, 0.0);
     let beads_flow = perfusion::solve(&beads, &ONE, Precision::Double, 1e-12).unwrap();
     let box_field = field(0.5, true, &["A_terminal", "P_terminal"], 0.5);
@@ -317,33 +319,28 @@ fn a_constant_field_stays_constant() {
             &set_beads_field,
         ),
     ];
-    for (n, (what, problem, flow, field)) in cases.into_iter().enumerate() {
+    for (what, problem, flow, field) in cases {
         assert_eq!(
             field.initial, 0.5,
             "{what}: the study's initial concentration"
         );
         let plan = plan_at_stable_step(problem, flow, field, &VoxelOptions::default());
         let dt = plan.dt();
-        let divergence = (plan.divergence().iter().zip(plan.storage()))
-            .map(|(d, s)| (d / s).abs())
-            .fold(0.0, f64::max);
+        let rate = plan.continuity_rate();
         let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+        let start = transport.amounts();
         transport.advance(100.0 * dt).unwrap();
-        let drift = transport.time() * 0.5 * divergence;
         let deviation = deviation_from(&transport, 0.5);
+        let continuity = transport.boundary().continuity;
         eprintln!(
             "{what}, 100 steps of {dt:.3e} s: perfusion residual {:.3e}, imbalance {:.3e}, \
-             largest divergence / S {divergence:.3e} / s, drift bound {drift:.3e} mM, largest \
-             deviation {deviation:.3e} mM",
-            flow.residual, flow.imbalance
+             largest continuity residual / S {rate:.3e} / s, compensated amount {:.3e} of the \
+             amount, largest deviation {deviation:.3e} mM",
+            flow.residual,
+            flow.imbalance,
+            continuity / (start.blood + start.lumen)
         );
-        assert!(
-            deviation <= 1.01 * drift + 1e-14,
-            "{what}: deviation {deviation:e} beyond the drift {drift:e} of the divergence"
-        );
-        if n == 0 {
-            assert!(deviation < 1e-9, "{what}: deviation {deviation:e}");
-        }
+        assert!(deviation < 1e-9, "{what}: deviation {deviation:e}");
     }
 }
 
@@ -482,7 +479,7 @@ fn transport_is_bitwise_alike_on_one_and_four_threads() {
                 .chain(&totals.outflow)
                 .map(|x| x.to_bits()),
         );
-        bits.extend([amounts.blood.to_bits(), amounts.lumen.to_bits()]);
+        bits.extend([amounts.blood, amounts.lumen, totals.continuity].map(f64::to_bits));
         bits
     };
     assert!(

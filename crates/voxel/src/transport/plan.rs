@@ -150,6 +150,11 @@ pub struct TransportPlan {
     /// The faces of the cells, each an index into the faces and then the boundary faces
     /// (`faces.len() + b` for the boundary face `b`), ascending within a cell.
     pub(crate) links: Vec<u32>,
+    /// The continuity residual of each cell in um^3/s: the flows out of it less the flows into
+    /// it over its faces (the boundary faces among them), each a sum in the order of its faces.
+    /// The scheme adds `u_c * continuity_c` to the cell's rate, so a constant field stays
+    /// constant whatever the perfusion's residual (R19).
+    pub(crate) continuity: Vec<f64>,
     /// The concentration of every cell at time 0, in mM.
     pub(crate) initial: f64,
     /// The largest stable step in s, `cfl * min_c S_c / rate_c`.
@@ -270,13 +275,15 @@ impl TransportPlan {
     /// table of its tag and the field in `options.inflow`, else the field's `dirichlet`
     /// boundary on the tag, else 0.
     ///
-    /// The step is stable ([`TransportPlan::stable_dt`]) when `dt * (outflow_c + diffusive_c)
-    /// <= cfl * S_c` for every cell `c`, with the flows out of the cell, the diffusive
-    /// conductances of its faces, its storage `S_c` and the Courant number `options.cfl`.
+    /// The step is stable ([`TransportPlan::stable_dt`]) when `dt * (outflow_c + diffusive_c +
+    /// max(0, -continuity_c)) <= cfl * S_c` for every cell `c`, with the flows out of the cell,
+    /// the diffusive conductances of its faces, its net inflow, its storage `S_c` and the
+    /// Courant number `options.cfl` (at most 0.5: a MUSCL face takes up to twice its upwind
+    /// cell's value out of it).
     ///
     /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take (a
     /// coefficient by map, a decay or a source, a flux boundary, a porosity outside `(0, 1]`), a
-    /// `cfl` outside `(0, 1]`, an inflow table that is no table, a `flow` that is not the
+    /// `cfl` outside `(0, 0.5]`, an inflow table that is no table, a `flow` that is not the
     /// solution of `problem` (its arrays' lengths), a well voxel or a node without storage, and
     /// a step that is not finite and positive or above the stable step (naming it and the cell
     /// that sets it); [`VoxelError::Capacity`] for more cells or faces than a 32-bit index holds.
@@ -289,8 +296,8 @@ impl TransportPlan {
     ) -> Result<TransportPlan, VoxelError> {
         let coefficients = Coefficients::of(field)?;
         let cfl = options.cfl;
-        if !(cfl.is_finite() && cfl > 0.0 && cfl <= 1.0) {
-            return Err(invalid(format!("voxel.cfl must be in (0, 1], got {cfl}")));
+        if !(cfl.is_finite() && cfl > 0.0 && cfl <= 0.5) {
+            return Err(invalid(format!("voxel.cfl must be in (0, 0.5], got {cfl}")));
         }
         if field.advection {
             check_flow(problem, flow)?;
@@ -365,12 +372,14 @@ impl TransportPlan {
             boundaries,
             offsets,
             links,
+            continuity: Vec::new(),
             initial: field.initial,
             limit: f64::INFINITY,
             limiting: NONE,
             cfl,
             dt: f64::NAN,
         };
+        plan.continuity = plan.net_outflows();
         (plan.limit, plan.limiting) = plan.stable();
         plan.with_dt(dt)
     }
@@ -404,8 +413,9 @@ impl TransportPlan {
     }
 
     /// The largest stable step in s, `cfl * min_c S_c / rate_c` over the cells `c` with the
-    /// rate `rate_c = outflow_c + diffusive_c` (the flows out of the cell and the diffusive
-    /// conductances of its faces) and the storage `S_c`; infinite where no cell has a rate.
+    /// rate `rate_c = outflow_c + diffusive_c + max(0, -continuity_c)` (the flows out of the
+    /// cell, the diffusive conductances of its faces and its net inflow) and the storage `S_c`;
+    /// infinite where no cell has a rate.
     pub fn stable_dt(&self) -> f64 {
         self.limit
     }
@@ -440,19 +450,35 @@ impl TransportPlan {
         &self.boundaries
     }
 
-    /// The divergence of the flows of each cell in um^3/s: the flows into it less the flows out
-    /// of it over its faces (the boundary faces among them), each a sum in the order of its
-    /// faces. 0 for the steady flows of a converged perfusion, to its residual and the rounding
-    /// of the flows; a constant field changes by `dt * u * divergence_c / S_c` per step.
-    pub fn divergence(&self) -> Vec<f64> {
+    /// The continuity residual of each cell in um^3/s: its net volumetric outflow, the flows
+    /// out of it less the flows into it over its faces and boundary faces. It would be 0 for
+    /// steady flows that conserve volume exactly; the perfusion's flows do so per cell only to
+    /// its residual and their rounding. The transport compensates it ([`crate::transport`]).
+    pub fn continuity(&self) -> &[f64] {
+        &self.continuity
+    }
+
+    /// The largest continuity residual of a cell relative to its storage, `max_c
+    /// |continuity_c| / S_c` in 1/s: the rate at which a constant field would drift without the
+    /// compensation, and the rate at which the compensation changes the amount at most.
+    pub fn continuity_rate(&self) -> f64 {
+        (self.continuity.iter().zip(&self.storage))
+            .map(|(d, s)| (d / s).abs())
+            .fold(0.0, f64::max)
+    }
+
+    /// The net volumetric outflow of each cell ([`TransportPlan::continuity`]), a sum over its
+    /// faces in the order of its row: the negative of the net inflow the update sums, bit for
+    /// bit, so that a constant field's fluxes and its compensation cancel.
+    fn net_outflows(&self) -> Vec<f64> {
         let n_faces = self.faces.len();
         (0..self.cells())
             .into_par_iter()
             .map(|c| {
-                let mut net = 0.0;
+                let mut inflow = 0.0;
                 for &f in &self.links[self.offsets[c]..self.offsets[c + 1]] {
                     let f = f as usize;
-                    net += if f < n_faces {
+                    inflow += if f < n_faces {
                         let face = &self.faces[f];
                         if face.down as usize == c {
                             face.flow
@@ -463,13 +489,14 @@ impl TransportPlan {
                         self.boundary_faces[f - n_faces].flow
                     };
                 }
-                net
+                -inflow
             })
             .collect()
     }
 
-    /// The rate of each cell in um^3/s: the flows out of it and the diffusive conductances of
-    /// its faces, each cell's a sum over its faces in their order.
+    /// The rate of each cell in um^3/s: the flows out of it, the diffusive conductances of its
+    /// faces and its net inflow where it has one (`max(0, -continuity_c)`, which the
+    /// compensation takes from the cell), each cell's a sum over its faces in their order.
     pub(crate) fn rates(&self) -> Vec<f64> {
         let n_faces = self.faces.len();
         (0..self.cells())
@@ -489,7 +516,7 @@ impl TransportPlan {
                         rate += (-face.flow).max(0.0) + face.diffusive;
                     }
                 }
-                rate
+                rate + (-self.continuity[c]).max(0.0)
             })
             .collect()
     }

@@ -11,6 +11,15 @@
 //! combination of forward Euler steps, so under the step limit of
 //! [`TransportPlan::stable_dt`] no concentration goes negative.
 //!
+//! The perfusion's flows conserve volume per cell only to its residual: a cell's net outflow,
+//! its continuity residual `d_c` ([`TransportPlan::continuity`]), is small but not 0, and in
+//! flux form a constant field would drift by `u d_c / S_c`. As finite volume codes do with an
+//! imperfectly continuous flux field (OpenFOAM's `- Sp(div(phi), T)`), the scheme compensates
+//! it: `S_c du_c/dt = sum_f +-F_f + u_c d_c`, the term evaluated with the same concentrations as
+//! the stage's fluxes. A constant field then stays constant to rounding, and the amount changes
+//! through the boundary and by the compensation's integral, which the transport accounts for
+//! ([`BoundaryTotals::continuity`]).
+//!
 //! The step is one for all cells (single rate), the largest stable step of the fastest cell.
 
 mod cpu;
@@ -34,13 +43,18 @@ pub struct Amounts {
 }
 
 /// The amounts of the field that crossed each boundary since time 0, in mM um^3, in the order of
-/// [`TransportPlan::boundaries`] (per bead tag, then per root).
+/// [`TransportPlan::boundaries`] (per bead tag, then per root), and the amount the compensation
+/// of the continuity residual added: the balance `amount(t) - amount(0) - inflow + outflow -
+/// continuity` closes to rounding.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BoundaryTotals {
     /// The amount that entered through each boundary.
     pub inflow: Vec<f64>,
     /// The amount that left through each boundary.
     pub outflow: Vec<f64>,
+    /// The amount the compensation `u_c d_c` added over all cells (negative where it removed),
+    /// at most `t max_c |d_c| / S_c` ([`TransportPlan::continuity_rate`]) of the amount.
+    pub continuity: f64,
 }
 
 /// Where a transport runs and its state there.
@@ -225,12 +239,29 @@ impl Transport {
         Amounts { blood, lumen }
     }
 
-    /// The amounts that entered and left through each boundary since time 0.
+    /// The amounts that entered and left through each boundary since time 0, and the amount
+    /// the compensation of the continuity residual added.
+    ///
+    /// Blood that enters at an arterial or portal root or bead carries the inflow concentration
+    /// of its tag; at a venous root or bead (backflow), 0 unless the study gives the tag one.
+    /// Blood that leaves carries the concentration of the cell it leaves. Arterial and portal
+    /// bead links also diffuse towards the inflow concentration (a Dirichlet boundary, as the
+    /// finite elements' beads); venous bead links do not (an outflow, the finite elements'
+    /// natural condition), and roots do not. Each boundary face's amount of a step, `h (F0 +
+    /// F1) / 2`, counts as inflow where it is positive and as outflow where it is negative: a
+    /// field diffusing back into an arterial bead leaves through it.
     pub fn boundary(&self) -> BoundaryTotals {
-        let (inflow, outflow) = match &self.backend {
-            Backend::Cpu { state, .. } => state.totals(&self.plan),
+        let (inflow, outflow, continuity) = match &self.backend {
+            Backend::Cpu { state, .. } => {
+                let (inflow, outflow) = state.totals(&self.plan);
+                (inflow, outflow, state.continuity())
+            }
         };
-        BoundaryTotals { inflow, outflow }
+        BoundaryTotals {
+            inflow,
+            outflow,
+            continuity,
+        }
     }
 
     /// `f` on the device's threads.

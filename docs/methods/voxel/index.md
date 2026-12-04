@@ -182,6 +182,7 @@ face of the transport, and \(\chi\) a compartment of a voxel.
 | \(\mathbf{w}\) | Darcy flux of the perfusion | um/s |
 | \(S_c\) | storage of a cell: blood volume \(\phi\,\theta\,h^3\) or lumen \(V_n\) | um^3 |
 | \(Q_f\), \(D_f\), \(F_f\) | flow, diffusive conductance and flux of a face \(f\) | um^3/s, um^3/s, mM um^3/s |
+| \(d_c\) | continuity residual of a cell: the net outflow of its faces' flows | um^3/s |
 | \(\psi\) | van Leer limiter | 1 |
 | \(\Delta t\) | base time step of the transport | s |
 | \(\ell\) | a level: of the time step (\(\Delta t / 2^\ell\)) or of a pyramid (voxels of \(2^\ell h\)) | 1 |

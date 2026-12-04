@@ -52,8 +52,10 @@ fn boundary_flux(face: &BoundaryFace, u: &[f64], outside: f64) -> f64 {
 pub(crate) struct Cpu {
     /// The concentration of each cell in mM.
     pub(crate) u: Vec<f64>,
-    /// The concentrations after the first stage, and the buffer of the second.
+    /// The concentrations after the first stage.
     stage: Vec<f64>,
+    /// The concentrations after the second stage, before they become `u`.
+    next: Vec<f64>,
     /// The fluxes of the first stage: the faces', then the boundary faces'.
     first: Vec<f64>,
     /// The fluxes of the second stage, then the mean of the two.
@@ -62,6 +64,8 @@ pub(crate) struct Cpu {
     inflow: Vec<f64>,
     /// The amount that left through each boundary face, in mM um^3.
     outflow: Vec<f64>,
+    /// The amount the compensation of the continuity residual added, in mM um^3.
+    continuity: Neumaier,
 }
 
 impl Cpu {
@@ -72,20 +76,24 @@ impl Cpu {
         Cpu {
             u: vec![plan.initial; plan.cells()],
             stage: vec![0.0; plan.cells()],
+            next: vec![0.0; plan.cells()],
             first: vec![0.0; fluxes],
             second: vec![0.0; fluxes],
             inflow: vec![0.0; boundary],
             outflow: vec![0.0; boundary],
+            continuity: Neumaier::default(),
         }
     }
 
-    /// One step of Heun's method from `t` by `h` s: the fluxes `F0` from the concentrations
-    /// and the inflow at `t`, the stage `u* = u + h sum(+-F0) / S`, the fluxes `F1` from `u*`
-    /// and the inflow at `t + h`, and `u + h sum(+-(F0 + F1) / 2) / S`; the boundary faces'
-    /// amounts `h (F0 + F1) / 2` added to their inflow or outflow.
+    /// One step of Heun's method from `t` by `h` s with the continuity residual `d` of each
+    /// cell compensated: the fluxes `F0` from the concentrations and the inflow at `t`, the
+    /// stage `u* = u + h (sum(+-F0) + d u) / S`, the fluxes `F1` from `u*` and the inflow at
+    /// `t + h`, and `u + h (sum(+-(F0 + F1) / 2) + d (u + u*) / 2) / S`; the boundary faces'
+    /// amounts `h (F0 + F1) / 2` added to their inflow or outflow, and the compensation's
+    /// `sum_c h d_c (u_c + u*_c) / 2` to the continuity amount.
     pub(crate) fn step(&mut self, plan: &TransportPlan, t: f64, h: f64) {
         fluxes(plan, &self.u, t, &mut self.first);
-        update(plan, &self.u, &self.first, h, &mut self.stage);
+        update(plan, &self.u, &self.first, h, &self.u, &mut self.stage);
         fluxes(plan, &self.stage, t + h, &mut self.second);
         (self
             .second
@@ -110,8 +118,10 @@ impl Cpu {
                     }
                 }
             });
-        update(plan, &self.u, &self.second, h, &mut self.stage);
-        std::mem::swap(&mut self.u, &mut self.stage);
+        self.continuity
+            .merge(compensation(plan, &self.u, &self.stage, h));
+        update(plan, &self.u, &self.second, h, &self.stage, &mut self.next);
+        std::mem::swap(&mut self.u, &mut self.next);
     }
 
     /// The amounts in mM um^3 of the tissue's blood and of the lumen.
@@ -134,6 +144,12 @@ impl Cpu {
         }
         let values = |sums: Vec<Neumaier>| sums.into_iter().map(Neumaier::value).collect();
         (values(inflow), values(outflow))
+    }
+
+    /// The amount in mM um^3 the compensation of the continuity residual added since time 0
+    /// (negative where it removed).
+    pub(crate) fn continuity(&self) -> f64 {
+        self.continuity.value()
     }
 }
 
@@ -160,10 +176,19 @@ fn fluxes(plan: &TransportPlan, u: &[f64], t: f64, out: &mut [f64]) {
     });
 }
 
-/// `base + h sum(+-flux) / S` of every cell of `plan` into `out`: each cell's fluxes summed
-/// over its faces in the order of its row, a face's flux added where the cell is its downwind
-/// cell (or its boundary face's cell) and taken where it is the upwind one.
-fn update(plan: &TransportPlan, base: &[f64], fluxes: &[f64], h: f64, out: &mut [f64]) {
+/// `base + h (sum(+-flux) + d (base + other) / 2) / S` of every cell of `plan` into `out`,
+/// with the cell's continuity residual `d`: each cell's fluxes summed over its faces in the
+/// order of its row, a face's flux added where the cell is its downwind cell (or its boundary
+/// face's cell) and taken where it is the upwind one. For a constant field the sum is `-u d`
+/// bit for bit ([`TransportPlan::continuity`]), and the cell stays constant.
+fn update(
+    plan: &TransportPlan,
+    base: &[f64],
+    fluxes: &[f64],
+    h: f64,
+    other: &[f64],
+    out: &mut [f64],
+) {
     let n_faces = plan.faces.len();
     out.par_chunks_mut(BLOCK).enumerate().for_each(|(b, out)| {
         for (n, o) in out.iter_mut().enumerate() {
@@ -178,9 +203,30 @@ fn update(plan: &TransportPlan, base: &[f64], fluxes: &[f64], h: f64, out: &mut 
                     -q
                 };
             }
-            *o = base[c] + h * net / plan.storage[c];
+            let compensated = plan.continuity[c] * (0.5 * (base[c] + other[c]));
+            *o = base[c] + h * (net + compensated) / plan.storage[c];
         }
     });
+}
+
+/// The amount `sum_c h d_c (u_c + v_c) / 2` the compensation adds in a step from `u` with the
+/// stage `v`, a compensated sum over blocks of [`BLOCK`] cells merged in their order.
+fn compensation(plan: &TransportPlan, u: &[f64], v: &[f64], h: f64) -> Neumaier {
+    let blocks: Vec<Neumaier> = (0..plan.cells().div_ceil(BLOCK))
+        .into_par_iter()
+        .map(|b| {
+            let mut sum = Neumaier::default();
+            for c in b * BLOCK..plan.cells().min((b + 1) * BLOCK) {
+                sum.add(h * (plan.continuity[c] * (0.5 * (u[c] + v[c]))));
+            }
+            sum
+        })
+        .collect();
+    let mut total = Neumaier::default();
+    for block in blocks {
+        total.merge(block);
+    }
+    total
 }
 
 /// `sum_c S_c u_c`, a compensated sum over blocks of [`BLOCK`] cells, the blocks' sums merged in

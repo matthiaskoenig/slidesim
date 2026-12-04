@@ -49,8 +49,39 @@ from the other, so the amount \(\sum_c S_c u_c\) changes only through the bounda
 balance, to rounding, by construction. Bead voxels are boundary cells: an A or P bead holds the
 inflow concentration, a V bead absorbs what reaches it. In the trees mode the blood enters at the
 A and P roots with the inflow concentration and leaves at the V root. The inflow is a table of
-time and concentration per root or bead tag, linear between its points and constant after the
-last (a constant infusion as in the finite element study, or a bolus).
+time and concentration per root or bead tag, linear between its points and constant before the
+first and after the last (a constant infusion as in the finite element study, or a bolus); a tag
+without a table takes the field's `dirichlet` value on it, else 0.
+
+**Boundaries.** A boundary face (a bead link or a root) is first-order upwind: blood that enters
+carries the inflow concentration of its tag, blood that leaves the concentration of its cell. A
+venous root or bead into which blood flows back carries 0, as no study gives a venous tag a
+concentration. The bead links of A and P beads also diffuse towards the inflow concentration,
+with the conductance \(D_f\) of a tissue face (a Dirichlet boundary, as the finite elements'
+beads); those of V beads do not (an outflow, the natural condition of the finite elements), nor
+do the roots. Each boundary face's amount of a step counts as inflow where it is positive and as
+outflow where it is negative, so a field that diffuses back into an arterial bead leaves through
+it.
+
+**Continuity compensation.** The flows \(Q_f\) of the perfusion conserve volume per cell only to
+its residual: the net outflow of a cell, its continuity residual
+\(d_c = \sum_{f \ni c} \pm Q_f\), is small but not 0. The perfusion's convergence measures the
+residual over the whole system, whose right-hand side the roots dominate, and on set 10 at
+1000 um and rtol 1e-10 a tissue voxel of the trees mode still has
+\(|d_c| / S_c = 1.3 \times 10^{-6}\) per second. In the flux form above a constant field would
+drift by \(u\, d_c / S_c\). As finite volume codes do with a flux field that is not exactly
+continuous (OpenFOAM's `- Sp(div(phi), T)`), the scheme compensates it:
+
+\[
+S_c\, \frac{d u_c}{dt} = -\sum_{f \ni c} \pm F_f + u_c\, d_c,
+\]
+
+the term evaluated with the same concentrations as the fluxes of each stage. A constant field
+then stays constant to rounding, and the amount changes through the boundary and by the
+integral of \(\sum_c u_c d_c\), which the transport sums in double as the continuity amount: the
+balance \(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
+\text{continuity}\) closes to rounding. The continuity amount is at most \(t \max_c |d_c| / S_c\)
+of the amount (5e-11 of the inflow over 100 steps on set 10 trees).
 
 **Upwind values.** The face value \(u_f^{\text{up}}\) is taken from the upwind cell \(U\). Along
 a line of tissue voxels or a chain of graph nodes it is reconstructed to second order by MUSCL
@@ -88,23 +119,27 @@ step has under the same step limit: here positivity and the TVD property.
 ## Time step and CFL condition
 
 A forward Euler step of the first-order upwind scheme keeps a cell non-negative when its new
-value is a convex combination of the old values, which holds when the cell's outflow and
-diffusive exchange over the step do not exceed its content:
+value is a convex combination of the old values, which holds when the cell's outflow, diffusive
+exchange and the net inflow the compensation takes from it over the step do not exceed its
+content:
 
 \[
-\Delta t \left( \sum_{f\ \text{out of}\ c} |Q_f| + \sum_{f \ni c} D_f \right) \le \text{cfl}\; S_c,
+\Delta t \left( \sum_{f\ \text{out of}\ c} |Q_f| + \sum_{f \ni c} D_f + \max(0, -d_c) \right)
+\le \text{cfl}\; S_c,
 \]
 
-with a safety factor `cfl` (`voxel.cfl`, 0.45 by default) that leaves room for the MUSCL
-reconstruction. The limit is the cell's storage over its throughput, and it spreads over orders of
-magnitude. Estimated from the steady perfusion of set 10 at 1000 um (the CPU run of this engine,
-with the diffusion coefficient of the study), the median tissue voxel allows a step of 0.26 s in
-the beads mode and 0.09 s in the trees mode with the arterial terminal conductance; the median
-vessel node allows about 6 ms, and the shortest pieces on the fastest vessels 0.4 ms. The trees
-mode's flows are still short of the design flows of the vessel set
-([Perfusion](perfusion.md#calibrating-the-terminal-conductance-on-set-10)), so these numbers show
-the spread rather than the final steps. A single global step would be set by the fastest node of
-the trees.
+with a safety factor `cfl` (`voxel.cfl`, 0.45 by default, at most 0.5). The limited MUSCL value
+of an outflow face is at most twice its upwind cell's value, so the cell's coefficient in the
+step is at least \(1 - \Delta t\, (2\, \text{out}_c + D_c + \max(0, -d_c)) / S_c\), which a
+Courant number up to 0.5 keeps non-negative. The limit is the cell's storage over its
+throughput, and it spreads over orders of magnitude. Estimated from the steady perfusion of
+set 10 at 1000 um (the CPU run of this engine, with the diffusion coefficient of the study), the
+median tissue voxel allows a step of 0.26 s in the beads mode and 0.09 s in the trees mode with
+the arterial terminal conductance; the median vessel node allows about 6 ms, and the shortest
+pieces on the fastest vessels 0.4 ms. The trees mode's flows are still short of the design
+flows of the vessel set ([Perfusion](perfusion.md#calibrating-the-terminal-conductance-on-set-10)),
+so these numbers show the spread rather than the final steps. A single global step would be set
+by the fastest node of the trees.
 
 ## Multirate face levels
 
@@ -113,7 +148,7 @@ of [Osher and Sanders (1983)](#references). Each cell \(c\) takes the level
 
 \[
 \ell_c = \max\left(0,\ \left\lceil \log_2 \frac{\Delta t\; \text{rate}_c}{\text{cfl}\; S_c} \right\rceil\right),
-\qquad \text{rate}_c = \sum_{f\ \text{out of}\ c} |Q_f| + \sum_{f \ni c} D_f,
+\qquad \text{rate}_c = \sum_{f\ \text{out of}\ c} |Q_f| + \sum_{f \ni c} D_f + \max(0, -d_c),
 \]
 
 so that it is stable with the step \(\Delta t / 2^{\ell_c}\). The levels are smoothed (raised in
@@ -165,13 +200,11 @@ On the CPU the transport runs in double precision; on the GPU the concentrations
 default, while the inflow and outflow at the boundaries and the amounts are summed in double in
 a fixed order. The targets the tests will hold: in double precision the balance
 \(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow}\) closes to 1e-12 of the
-total, in single precision to 1e-6 over the run; no concentration is ever negative; a constant
-field stays constant up to the divergence of the flows, by which a cell \(c\) drifts by
-\(\Delta t\, u\, \sum_{f \ni c} \pm Q_f / S_c\) per step (the perfusion's continuity holds per cell
-only to its residual: on set 10 at 1000 um and rtol 1e-10, up to 1.3e-6 of the concentration per
-second in a tissue voxel of the trees mode); a front along a single vessel arrives at its volume
-over its flow; and the same build on the same device gives the same bits (the GPU accumulates the
-fluxes of a cell by gathering its faces, without atomics).
+total, in single precision to 1e-6 over the run, with the continuity amount among the terms; no
+concentration is ever negative; a constant field stays constant (to 1e-9 over 100 steps on set
+10); a front along a single vessel arrives at its volume over its flow; and the same build on
+the same device gives the same bits (the GPU accumulates the fluxes of a cell by gathering its
+faces, without atomics).
 
 ## References
 
