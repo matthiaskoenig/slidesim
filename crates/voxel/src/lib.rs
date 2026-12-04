@@ -8,12 +8,15 @@
 //! Units are those of the contracts: um, s, Pa, mM; flows um^3/s, amounts mM um^3.
 
 pub mod clip;
+mod device;
 mod error;
 pub mod fractions;
 mod graph;
 mod grid;
+pub mod perfusion;
 pub mod problem;
 
+pub use device::{Device, Precision};
 pub use error::VoxelError;
 pub use fractions::Fractions;
 pub use graph::{Edge, GraphTerminal, Node, Root, VesselGraph};

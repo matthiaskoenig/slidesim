@@ -58,7 +58,8 @@ filter = """
                     | test(=afc::tests::afc_bitwise_across_threads))) \
 | (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
 | (binary_id(parallel) & test(=tests::threads_count_includes_the_owner)) \
-| (binary_id(slidesim::cli) & test(=output_bytes_equal_across_threads))\
+| (binary_id(slidesim::cli) & test(=output_bytes_equal_across_threads)) \
+| (binary_id(voxel::perfusion) & test(=perfusion_is_bitwise_alike_on_one_and_four_threads))\
 """
 threads-required = 4
 
@@ -272,7 +273,8 @@ filter = """
                        | test(=afc::tests::afc_bitwise_across_threads))) \
    | (binary_id(pde::multigrid) & test(=threaded_mat_mult_equals_petsc)) \
    | (binary_id(parallel) & test(=tests::threads_count_includes_the_owner)) \
-   | (binary_id(slidesim::cli) & test(=output_bytes_equal_across_threads))) \
+   | (binary_id(slidesim::cli) & test(=output_bytes_equal_across_threads)) \
+   | (binary_id(voxel::perfusion) & test(=perfusion_is_bitwise_alike_on_one_and_four_threads))) \
 | (test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
    | (binary_id(cells::batched) & (test(=balance_evens_the_work) \
                                   | test(=process_without_points_counts_nothing) \

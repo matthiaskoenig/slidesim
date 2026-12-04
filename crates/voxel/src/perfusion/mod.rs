@@ -1,0 +1,183 @@
+//! The steady perfusion solve: the pressure in the tissue's voxels (Darcy) and in the trees'
+//! nodes (Poiseuille), and the flows they drive.
+//!
+//! The unknowns are the pressures of the free tissue voxels and of every node of the graph. The
+//! voxels of the beads and the roots of the trees are Dirichlet points, eliminated into the
+//! right-hand side; a voxel without any conductance (no tissue, every face closed) is no unknown
+//! and has no pressure. The system is symmetric positive definite and solved by a preconditioned
+//! conjugate gradient in double precision whose preconditioner is a symmetric block Gauss-Seidel
+//! sweep over the two blocks: the exact tree solve ([`tree::TreeSolver`]) with the tissue held,
+//! a multigrid V-cycle on the tissue ([`multigrid::Multigrid`]) with the nodes held, and the tree
+//! solve again.
+
+mod cpu;
+pub mod multigrid;
+pub mod tree;
+
+use std::ops::Range;
+
+use rayon::prelude::*;
+
+use crate::{Device, PerfusionProblem, Precision, VoxelError};
+
+/// The steady pressures and flows of a perfusion problem. Pressures in Pa, flows in um^3/s.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PerfusionSolution {
+    /// The pressure of each voxel in the order of [`crate::Grid::index`]: a free voxel's from the
+    /// solve, a bead voxel's its bead's ([`PerfusionProblem::bead_pa`]), and NaN for a voxel
+    /// that is no unknown (without tissue, or with every face closed and no well).
+    pub tissue_pa: Vec<f64>,
+    /// The pressure of each node of [`PerfusionProblem::graph`].
+    pub node_pa: Vec<f64>,
+    /// The flow through the face between each voxel and its neighbour along `+x`, `+y` and `+z`
+    /// (`face_flux[d]` along axis `d`), positive towards `+d`: the face's conductance times the
+    /// pressure drop, 0 on a closed face.
+    pub face_flux: [Vec<f64>; 3],
+    /// The flow along each edge of the graph, positive from its node `a` (towards the root) to
+    /// its node `b`.
+    pub edge_flow: Vec<f64>,
+    /// The flow of each well, from its node into each voxel of [`crate::Well::voxels`] in their
+    /// order.
+    pub well_flow: Vec<Vec<f64>>,
+    /// The flow out of the beads of each tag 1, 2 and 3 (arterial, portal, venous) into the
+    /// voxels around them, at index `tag - 1`; empty in the trees mode, which has no beads.
+    pub bead_flow: Vec<f64>,
+    /// The flow from each root's Dirichlet point into its node, in the order of
+    /// [`crate::VesselGraph::roots`].
+    pub root_flow: Vec<f64>,
+    /// The flow from each terminal's node into the tissue, the sum of its well's flows, in the
+    /// order of [`crate::VesselGraph::terminals`].
+    pub terminal_flow: Vec<f64>,
+    /// The conjugate gradient's iterations.
+    pub iterations: u32,
+    /// The relative residual `|b - A x| / |b|` of the solution, recomputed from it.
+    pub residual: f64,
+    /// `|inflow - outflow| / inflow` over the roots and the beads, the flows into the domain
+    /// positive and those out of it negative; 0 where nothing flows.
+    pub imbalance: f64,
+}
+
+/// The steady perfusion of `problem` on `device`, converged when both the relative residual of the
+/// pressure system and the imbalance of the flows ([`PerfusionSolution::imbalance`]) are at most
+/// `rtol` (1e-10 in the design).
+///
+/// The CPU ([`Device::Cpu`]) runs in double precision whatever `precision` asks (it is the
+/// reference), on a rayon pool of its threads, and its solution is the same bit for bit on any
+/// number of them.
+///
+/// Errors: [`VoxelError::Contract`] for a CPU of 0 threads or an `rtol` that is not finite and
+/// positive; [`VoxelError::Topology`] for a graph that is no forest or a part of it that
+/// neither a root nor a well holds ([`tree::TreeSolver::new`]); [`VoxelError::Solver`] where the conjugate gradient does not
+/// converge within its iterations, naming the residual and the imbalance reached.
+pub fn solve(
+    problem: &PerfusionProblem,
+    device: &Device,
+    precision: Precision,
+    rtol: f64,
+) -> Result<PerfusionSolution, VoxelError> {
+    if !(rtol.is_finite() && rtol > 0.0) {
+        return Err(VoxelError::Contract(contracts::ContractError::Invalid(
+            format!("the perfusion's relative tolerance must be finite and > 0, got {rtol}"),
+        )));
+    }
+    match (device, precision) {
+        // The CPU reference is double precision whatever is asked.
+        (Device::Cpu { .. }, Precision::Single | Precision::Double) => {
+            device.run(|| cpu::solve(problem, rtol))?
+        }
+    }
+}
+
+/// The entries a deterministic sum adds up one after the other; the sums of the blocks are added
+/// in their order, so the result does not depend on the threads.
+pub(crate) const BLOCK: usize = 4096;
+
+/// The sum over `0..n` of `f` of each block of [`BLOCK`] indices, the blocks on the threads of
+/// the rayon pool and their sums added in their order.
+pub(crate) fn sum_blocks(n: usize, f: impl Fn(Range<usize>) -> f64 + Sync) -> f64 {
+    let sums: Vec<f64> = (0..n.div_ceil(BLOCK))
+        .into_par_iter()
+        .map(|b| f(b * BLOCK..n.min((b + 1) * BLOCK)))
+        .collect();
+    sums.iter().sum()
+}
+
+/// The coefficients of the tissue block of the pressure system, a value per voxel.
+#[derive(Debug, Clone)]
+pub(crate) struct Tissue {
+    /// The diagonal: the conductances of the voxel's six faces plus those of its wells; 0 for a
+    /// voxel that is no unknown (a bead voxel, or a voxel without any conductance).
+    pub diag: Vec<f64>,
+    /// The part of `diag` from the faces to bead voxels, whose far side is held.
+    pub held: Vec<f64>,
+    /// The part of `diag` from the wells: the sum of the conductances of the wells reaching the
+    /// voxel; empty where the problem has no wells.
+    pub well: Vec<f64>,
+    /// The flow the beads drive into the voxel with the free voxels at 0: each face to a bead
+    /// voxel's conductance times the bead's pressure.
+    pub rhs: Vec<f64>,
+}
+
+impl Tissue {
+    /// The tissue block of `problem`, with `well` the sum of the well conductances of each voxel
+    /// (empty for none), one layer of voxels at a time on the threads of the rayon pool.
+    pub(crate) fn new(problem: &PerfusionProblem, well: Vec<f64>) -> Tissue {
+        let grid = &problem.grid;
+        let [nx, ny, _] = grid.dims;
+        let layer = nx * ny;
+        let n = grid.len();
+        let mut diag = vec![0.0; n];
+        let mut held = vec![0.0; n];
+        let mut rhs = vec![0.0; n];
+        let bead = |i: usize| problem.bead_tag.get(i).copied().unwrap_or(0);
+        (
+            diag.par_chunks_mut(layer),
+            held.par_chunks_mut(layer),
+            rhs.par_chunks_mut(layer),
+        )
+            .into_par_iter()
+            .enumerate()
+            .for_each(|(k, (diag, held_out, rhs))| {
+                for n in 0..diag.len() {
+                    let i = n + layer * k;
+                    if bead(i) != 0 {
+                        continue;
+                    }
+                    let (mut all, mut held, mut driven) = (0.0, 0.0, 0.0);
+                    for (j, g) in neighbours(grid, &problem.face_g, i) {
+                        all += g;
+                        let tag = bead(j);
+                        if tag != 0 {
+                            held += g;
+                            driven += g * problem.bead_pa[tag as usize];
+                        }
+                    }
+                    diag[n] = all + well.get(i).copied().unwrap_or(0.0);
+                    held_out[n] = held;
+                    rhs[n] = driven;
+                }
+            });
+        Tissue {
+            diag,
+            held,
+            well,
+            rhs,
+        }
+    }
+}
+
+/// The six neighbours of voxel `i` of `grid` that it shares a face with, and the faces'
+/// conductances `face_g`, in the order `-x, +x, -y, +y, -z, +z`.
+pub(crate) fn neighbours<'a>(
+    grid: &'a crate::Grid,
+    face_g: &'a [Vec<f64>; 3],
+    i: usize,
+) -> impl Iterator<Item = (usize, f64)> + 'a {
+    let ijk = grid.ijk(i);
+    let stride = [1, grid.dims[0], grid.dims[0] * grid.dims[1]];
+    (0..3).flat_map(move |d| {
+        let below = (ijk[d] > 0).then(|| (i - stride[d], face_g[d][i - stride[d]]));
+        let above = (ijk[d] + 1 < grid.dims[d]).then(|| (i + stride[d], face_g[d][i]));
+        below.into_iter().chain(above)
+    })
+}

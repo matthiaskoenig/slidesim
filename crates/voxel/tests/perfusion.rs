@@ -1,0 +1,589 @@
+//! The steady perfusion solve on the CPU: Darcy flow in the tissue, Poiseuille flow in the trees,
+//! the preconditioned CG with its exact tree solve and its tissue multigrid.
+
+use std::collections::HashMap;
+use std::f64::consts::PI;
+use std::path::Path;
+use std::time::Instant;
+
+use contracts::{MeshSource, Perfusion, Scene, Study, VoxelSpec};
+use rayon::ThreadPoolBuilder;
+use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
+use voxel::perfusion::multigrid::Multigrid;
+use voxel::perfusion::tree::TreeSolver;
+use voxel::perfusion::{self, PerfusionSolution};
+use voxel::{
+    Device, Edge, Fractions, Grid, Node, PerfusionProblem, Precision, Root, VesselGraph,
+    VoxelError, Well,
+};
+
+/// The viscosity of blood in Pa s, as the set 10 study.
+const MU: f64 = 0.0024;
+
+/// The tissue's hydraulic conductivity `K / mu` in um^2/(Pa s), the permeability 107.4 um^2 of
+/// the set 10 study.
+const SIGMA: f64 = 107.4 / MU;
+
+/// The total flow of the finite element study of set 10, 0.20 L/min, in um^3/s.
+const FEM_TOTAL_FLOW: f64 = 3.33e12;
+
+/// One CPU thread.
+const ONE: Device = Device::Cpu { threads: 1 };
+
+/// `f` on a rayon pool of one thread: what the multigrid runs on outside a solve.
+fn on_one_thread<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    let pool = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    pool.install(f)
+}
+
+fn assert_close(actual: f64, expected: f64, rel: f64, what: &str) {
+    assert!(
+        (actual - expected).abs() <= rel * expected.abs(),
+        "{what}: {actual} against {expected}, relative {:e}",
+        ((actual - expected) / expected).abs()
+    );
+}
+
+/// A box of `dims` voxels of `voxel_um` of tissue alone, of the conductivity `SIGMA`, with the
+/// voxels of `x = 0` held at `p_low` (tag 1) and those of the last `x` at `p_high` (tag 3): a
+/// Darcy problem with two Dirichlet faces.
+fn box_with_bead_faces(
+    dims: [usize; 3],
+    voxel_um: f64,
+    p_low: f64,
+    p_high: f64,
+) -> PerfusionProblem {
+    let upper = std::array::from_fn(|a| dims[a] as f64 * voxel_um);
+    let grid = Grid::new([[0.0; 3], upper], voxel_um).unwrap();
+    let g = SIGMA * voxel_um;
+    let face_g = std::array::from_fn(|d| {
+        (0..grid.len())
+            .map(|i| if grid.ijk(i)[d] + 1 < dims[d] { g } else { 0.0 })
+            .collect()
+    });
+    let bead_tag = (0..grid.len())
+        .map(|i| match grid.ijk(i)[0] {
+            0 => 1,
+            x if x + 1 == dims[0] => 3,
+            _ => 0,
+        })
+        .collect();
+    PerfusionProblem {
+        grid,
+        face_g,
+        bead_pa: [f64::NAN, p_low, f64::NAN, p_high],
+        bead_tag,
+        wells: Vec::new(),
+        graph: empty_graph(),
+        root_pa: Vec::new(),
+        fractions: Fractions::new(&grid, &[], false),
+    }
+}
+
+fn empty_graph() -> VesselGraph {
+    VesselGraph {
+        nodes: Vec::new(),
+        edges: Vec::new(),
+        roots: Vec::new(),
+        terminals: Vec::new(),
+    }
+}
+
+#[test]
+fn darcy_box_with_two_bead_faces_is_linear() {
+    // 13 voxels along x, not a power of 2, so the multigrid pads the grid.
+    let dims = [13, 6, 5];
+    let (p_low, p_high) = (900.0, 500.0);
+    let problem = box_with_bead_faces(dims, 50.0, p_low, p_high);
+    let solution = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let grid = &problem.grid;
+    let step = (p_high - p_low) / (dims[0] - 1) as f64;
+    for (i, &p) in solution.tissue_pa.iter().enumerate() {
+        let expected = p_low + step * grid.ijk(i)[0] as f64;
+        assert!(
+            (p - expected).abs() <= 1e-10 * p_low,
+            "voxel {i}: {p} against {expected}"
+        );
+    }
+    // The flux of each face along x is the same, `g dp`, and none crosses y or z.
+    let q = SIGMA * 50.0 * -step;
+    for (i, &flux) in solution.face_flux[0].iter().enumerate() {
+        let expected = if grid.ijk(i)[0] + 1 < dims[0] { q } else { 0.0 };
+        assert!((flux - expected).abs() <= 1e-10 * q, "face {i}: {flux}");
+    }
+    for (d, flux) in solution.face_flux.iter().enumerate().skip(1) {
+        let largest = flux.iter().fold(0.0f64, |m, f| m.max(f.abs()));
+        assert!(largest <= 1e-10 * q, "axis {d}: {largest}");
+    }
+    let total = q * (dims[1] * dims[2]) as f64;
+    assert_eq!(solution.bead_flow.len(), 3);
+    assert_close(
+        solution.bead_flow[0],
+        total,
+        1e-10,
+        "the flow out of bead 1",
+    );
+    assert_close(
+        solution.bead_flow[2],
+        -total,
+        1e-10,
+        "the flow out of bead 3",
+    );
+    assert_eq!(solution.bead_flow[1], 0.0);
+    assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
+    assert!(solution.residual <= 1e-12, "{}", solution.residual);
+}
+
+/// A deterministic sequence of numbers in `[-1, 1)`.
+fn noise(n: usize) -> Vec<f64> {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    (0..n)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        })
+        .collect()
+}
+
+fn norm(v: &[f64]) -> f64 {
+    v.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+#[test]
+fn vcycle_contracts_by_at_least_five() {
+    // Constant coefficients on 64^3 voxels, held at two faces: from a random error, each of 20
+    // V-cycles shrinks the residual by a factor 5 or more, the last ones at the asymptotic rate.
+    let problem = box_with_bead_faces([64; 3], 100.0, 0.0, 0.0);
+    let factors = on_one_thread(|| {
+        let mut multigrid = Multigrid::new(&problem);
+        let rhs = vec![0.0; problem.grid.len()];
+        let mut x = noise(problem.grid.len());
+        for (x, &tag) in x.iter_mut().zip(&problem.bead_tag) {
+            if tag != 0 {
+                *x = 0.0;
+            }
+        }
+        let mut last = norm(&multigrid.residual(&rhs, &x));
+        let mut factors = Vec::new();
+        for _ in 0..20 {
+            multigrid.vcycle(&rhs, &mut x);
+            let now = norm(&multigrid.residual(&rhs, &x));
+            factors.push(now / last);
+            last = now;
+        }
+        factors
+    });
+    eprintln!("residual factors per V-cycle: {factors:.4?}");
+    for (cycle, factor) in factors.iter().enumerate() {
+        assert!(*factor < 0.2, "cycle {cycle}: {factor}");
+    }
+}
+
+/// A point given in um, as the files state it: in mm.
+fn mm(p_um: [f64; 3]) -> [f64; 3] {
+    p_um.map(|x| x / 1000.0)
+}
+
+/// The perfusion problem of a single vessel of radius `r_um` from `a_um` to `b_um` in a box of
+/// 2000 x 1000 x 1000 um of voxels of 100 um, without tissue (every face closed, no well), held
+/// at `dp` Pa at `a` and at 0 at `b`: its root at `a`, and a second root on the node at `b`
+/// through the half piece from the node's centre to `b`, alike to the conductance of a root
+/// inside the box (the half of its first piece). Both ends are Dirichlet points on the vessel's
+/// ends, so the pieces in series between them make up the whole length.
+fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem {
+    let grid = Grid::new([[0.0; 3], [2000.0, 1000.0, 1000.0]], 100.0).unwrap();
+    let raw = VesselTrees {
+        trees: vec![RawTree {
+            id: TreeId::A,
+            is_inflow: true,
+            root: Some(mm(a_um)),
+            segments: vec![RawSegment {
+                a: mm(a_um),
+                b: mm(b_um),
+                volume_l: 0.0,
+                radius_mm: Some(r_um / 1000.0),
+            }],
+        }],
+        terminals: vec![RawTerminal {
+            tree: TreeId::A,
+            at: mm(b_um),
+            pressure_pa: None,
+            flow_um3_per_s: None,
+        }],
+        node_pressures_pa: HashMap::new(),
+    };
+    let mut graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    assert!(graph.nodes.len() > 5, "{} pieces", graph.nodes.len());
+    let end = graph.terminals[0].node;
+    let piece = graph.nodes[end as usize];
+    graph.roots.push(Root {
+        tree: TreeId::A,
+        node: end,
+        pressure_pa: Some(0.0),
+        conductance: PI * piece.radius_um.powi(4) / (8.0 * MU * piece.length_um / 2.0),
+    });
+    PerfusionProblem {
+        grid,
+        face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
+        bead_pa: [f64::NAN; 4],
+        bead_tag: Vec::new(),
+        wells: Vec::new(),
+        graph,
+        root_pa: vec![dp, 0.0],
+        fractions: Fractions::new(&grid, &[], false),
+    }
+}
+
+#[test]
+fn a_tube_along_x_and_along_a_diagonal_has_its_poiseuille_flow() {
+    let (r, dp) = (30.0, 1000.0);
+    for (a, b) in [
+        ([150.0, 450.0, 520.0], [1850.0, 450.0, 520.0]),
+        ([130.0, 170.0, 110.0], [1730.0, 870.0, 910.0]),
+    ] {
+        let problem = tube(a, b, r, dp);
+        let solution = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+        let length: f64 = (0..3)
+            .map(|k| (b[k] / 1000.0 * 1000.0 - a[k] / 1000.0 * 1000.0).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let poiseuille = PI * r.powi(4) * dp / (8.0 * MU * length);
+        assert_close(solution.root_flow[0], poiseuille, 1e-6, "the inflow");
+        assert_close(solution.root_flow[1], -poiseuille, 1e-6, "the outflow");
+        for (e, &flow) in solution.edge_flow.iter().enumerate() {
+            assert_close(flow, poiseuille, 1e-6, &format!("edge {e}"));
+        }
+        assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
+        assert!(solution.tissue_pa.iter().all(|p| p.is_nan()));
+    }
+}
+
+/// The study, the scene's voxel grid at `voxel_um` and the vessel set of set 10 in a mode.
+fn set_10(mode: &str, voxel_um: f64) -> (VoxelSpec, Perfusion, VesselTrees) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
+    let study = Study::load(dir.join(format!("vessels_10_ged_{mode}.study.json"))).unwrap();
+    let scene = Scene::load(&study.scene).unwrap();
+    let MeshSource::Voxels(mut spec) = scene.mesh else {
+        panic!("not a voxels scene");
+    };
+    spec.voxel_um = voxel_um;
+    let raw = VesselTrees::load(&spec.path).unwrap();
+    (spec, study.perfusion.unwrap(), raw)
+}
+
+/// The problem of set 10 in a mode at `voxel_um`, assembled on one thread.
+fn set_10_problem(mode: &str, voxel_um: f64) -> PerfusionProblem {
+    let (spec, perfusion, raw) = set_10(mode, voxel_um);
+    on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap()
+}
+
+/// The resident set of the process at its peak, in MB, from `/proc/self/status` (Linux).
+fn peak_rss_mb() -> f64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    (status.lines())
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|kb| kb.trim().trim_end_matches("kB").trim().parse::<f64>().ok())
+        .map_or(f64::NAN, |kb| kb / 1024.0)
+}
+
+/// Solves `problem` on `device` and prints what the report of the solve states.
+fn solve_and_report(what: &str, problem: &PerfusionProblem, device: &Device) -> PerfusionSolution {
+    let start = Instant::now();
+    let solution = perfusion::solve(problem, device, Precision::Double, 1e-10).unwrap();
+    let inflow: f64 = (solution.root_flow.iter().chain(&solution.bead_flow))
+        .filter(|q| **q > 0.0)
+        .sum();
+    eprintln!(
+        "{what}: {} voxels, {} nodes, {} iterations, residual {:.3e}, imbalance {:.3e}, inflow \
+         {:.4e} um^3/s, {:.2} s, peak RSS {:.0} MB",
+        problem.grid.len(),
+        problem.graph.nodes.len(),
+        solution.iterations,
+        solution.residual,
+        solution.imbalance,
+        inflow,
+        start.elapsed().as_secs_f64(),
+        peak_rss_mb()
+    );
+    solution
+}
+
+#[test]
+#[ignore = "fails on set 10: T.arrow states the generator's design flows (an equal flow per \
+            terminal), not the flows of its stored node pressures (`pressure_flows_L_per_min`), \
+            and the voxel graph joins a bifurcation at the centre of the parent's last piece; \
+            see the Task 5 report"]
+fn tree_flow_shares_match_the_generator() {
+    // The trees of set 10 alone: the roots at their pressures in the vessel set, each terminal
+    // held at its pressure there through the half of its last piece (the terminal point is the
+    // end of that piece), the tissue off. Each terminal's share of its tree's flow is the share
+    // of `T.arrow`.
+    let (spec, _, raw) = set_10("trees", 1000.0);
+    let grid = Grid::new(spec.bounds_um, spec.voxel_um).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let root_pa: Vec<f64> = (graph.roots.iter())
+        .map(|root| root.pressure_pa.expect("set 10 states its root pressures"))
+        .collect();
+    let wells: Vec<Well> = (graph.terminals.iter().enumerate())
+        .map(|(t, terminal)| {
+            let piece = graph.nodes[terminal.node as usize];
+            Well {
+                terminal: t as u32,
+                node: terminal.node,
+                voxels: vec![0],
+                g: vec![PI * piece.radius_um.powi(4) / (8.0 * MU * piece.length_um / 2.0)],
+            }
+        })
+        .collect();
+    let terminal_pa: Vec<Vec<f64>> = (graph.terminals.iter())
+        .map(|terminal| {
+            vec![
+                terminal
+                    .pressure_pa
+                    .expect("set 10 states its terminal pressures"),
+            ]
+        })
+        .collect();
+    let solver = TreeSolver::new(&graph, &wells, &root_pa).unwrap();
+    let node_pa = solver.solve(&vec![0.0; graph.nodes.len()], &terminal_pa);
+    let flows: Vec<f64> = (wells.iter().zip(&terminal_pa))
+        .map(|(well, pa)| well.g[0] * (node_pa[well.node as usize] - pa[0]))
+        .collect();
+    let mut worst: f64 = 0.0;
+    for tree in [TreeId::A, TreeId::P, TreeId::V] {
+        let of_tree: Vec<usize> = (0..graph.terminals.len())
+            .filter(|&t| graph.terminals[t].tree == tree)
+            .collect();
+        let total: f64 = of_tree.iter().map(|&t| flows[t]).sum();
+        let generator: f64 = (of_tree.iter())
+            .map(|&t| graph.terminals[t].flow_um3_per_s.unwrap())
+            .sum();
+        for &t in &of_tree {
+            let share = flows[t] / total;
+            let expected = graph.terminals[t].flow_um3_per_s.unwrap() / generator;
+            let error = ((share - expected) / expected).abs();
+            eprintln!(
+                "tree {} terminal {t}: share {share:.9}, generator {expected:.9}, relative \
+                 error {error:.2e}",
+                tree.letter()
+            );
+            worst = worst.max(error);
+        }
+    }
+    assert!(
+        worst <= 1e-6,
+        "the largest relative error of a share: {worst:e}"
+    );
+}
+
+#[test]
+fn the_tree_solve_on_the_segments_of_set_10_has_the_generators_node_pressures() {
+    // The trees of set 10 as the generator's graph, a node per segment end and an edge per
+    // segment (not the voxel pieces): the root point and the terminal points held at their
+    // pressures in the vessel set, each through its segment, the other nodes solved. The
+    // generator's node pressures (`nodes_pressures_mmHg`) are the Poiseuille solution of its
+    // graph, so they are the tree solve's to round-off: the viscosity and a scale of all radii
+    // alike (the file's pressures belong to `radius_scaled_mm`, `radius_mm` times 0.5109) leave
+    // the pressures unchanged.
+    let (_, _, raw) = set_10("trees", 1000.0);
+    let key = |p: [f64; 3]| p.map(f64::to_bits);
+    for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
+        let pressure = |p: [f64; 3]| raw.node_pressures_pa[&(tree.id, key(p))];
+        let root = tree.root.unwrap();
+        let held: HashMap<[u64; 3], f64> = (raw.terminals.iter())
+            .filter(|t| t.tree == tree.id)
+            .map(|t| (key(t.at), t.pressure_pa.unwrap()))
+            .chain([(key(root), pressure(root))])
+            .collect();
+        let mut graph = empty_graph();
+        let mut index: HashMap<[u64; 3], u32> = HashMap::new();
+        let mut points = Vec::new();
+        let mut wells = Vec::new();
+        let mut held_pa = Vec::new();
+        let mut root_pa = Vec::new();
+        let mut node_of = |p: [f64; 3], graph: &mut VesselGraph| {
+            *index.entry(key(p)).or_insert_with(|| {
+                graph.nodes.push(Node {
+                    tree: tree.id,
+                    voxel: 0,
+                    centre_um: p.map(|x| x * 1000.0),
+                    length_um: 0.0,
+                    radius_um: 0.0,
+                    volume_um3: 0.0,
+                });
+                points.push(p);
+                graph.nodes.len() as u32 - 1
+            })
+        };
+        for segment in &tree.segments {
+            let length_um: f64 = (0..3)
+                .map(|k| ((segment.b[k] - segment.a[k]) * 1000.0).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let r_um = segment.radius_mm.unwrap() * 1000.0;
+            let g = PI * r_um.powi(4) / (8.0 * MU * length_um);
+            match (held.get(&key(segment.a)), held.get(&key(segment.b))) {
+                (None, None) => {
+                    let (a, b) = (
+                        node_of(segment.a, &mut graph),
+                        node_of(segment.b, &mut graph),
+                    );
+                    graph.edges.push(Edge {
+                        a,
+                        b,
+                        conductance: g,
+                    });
+                }
+                (Some(&pa), None) | (None, Some(&pa)) => {
+                    let free = if held.contains_key(&key(segment.a)) {
+                        segment.b
+                    } else {
+                        segment.a
+                    };
+                    let node = node_of(free, &mut graph);
+                    let is_root = key(segment.a) == key(root) || key(segment.b) == key(root);
+                    if is_root {
+                        graph.roots.push(Root {
+                            tree: tree.id,
+                            node,
+                            pressure_pa: Some(pa),
+                            conductance: g,
+                        });
+                        root_pa.push(pa);
+                    } else {
+                        wells.push(Well {
+                            terminal: wells.len() as u32,
+                            node,
+                            voxels: vec![0],
+                            g: vec![g],
+                        });
+                        held_pa.push(vec![pa]);
+                    }
+                }
+                (Some(_), Some(_)) => panic!("a segment between two held points"),
+            }
+        }
+        let solver = TreeSolver::new(&graph, &wells, &root_pa).unwrap();
+        let node_pa = solver.solve(&vec![0.0; graph.nodes.len()], &held_pa);
+        let scale = pressure(root);
+        for (p, &pa) in points.iter().zip(&node_pa) {
+            let expected = pressure(*p);
+            assert!(
+                (pa - expected).abs() <= 1e-9 * scale,
+                "tree {} at {p:?} mm: {pa} Pa against the generator's {expected} Pa",
+                tree.id.letter()
+            );
+        }
+    }
+}
+
+#[test]
+fn inflow_equals_outflow() {
+    let problem = set_10_problem("trees", 1000.0);
+    let solution = solve_and_report("set 10 trees at 1000 um", &problem, &ONE);
+    assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
+    assert!(solution.residual <= 1e-10, "{}", solution.residual);
+    // The terminals' flows are their wells' flows.
+    for (well, flows) in problem.wells.iter().zip(&solution.well_flow) {
+        let sum: f64 = flows.iter().sum();
+        assert_close(
+            solution.terminal_flow[well.terminal as usize],
+            sum,
+            1e-12,
+            "a terminal's flow",
+        );
+    }
+    let roots: f64 = solution.root_flow.iter().sum();
+    let terminals: f64 = solution.terminal_flow.iter().sum();
+    let inflow: f64 = solution.root_flow.iter().filter(|q| **q > 0.0).sum();
+    assert!(
+        (roots - terminals).abs() <= 1e-9 * inflow,
+        "{roots} against {terminals}"
+    );
+}
+
+#[test]
+fn beads_mode_set_10_flows_like_the_fem_in_total() {
+    let problem = set_10_problem("beads", 400.0);
+    let solution = solve_and_report("set 10 beads at 400 um", &problem, &ONE);
+    assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
+    let inflow = solution.bead_flow[0] + solution.bead_flow[1];
+    eprintln!(
+        "set 10 beads at 400 um: total flow {inflow:.4e} um^3/s, {:+.2} % against the finite \
+         elements' {FEM_TOTAL_FLOW:.3e}",
+        (inflow / FEM_TOTAL_FLOW - 1.0) * 100.0
+    );
+    assert_close(inflow, FEM_TOTAL_FLOW, 0.1, "the total flow");
+}
+
+#[test]
+fn set_10_beads_at_1000_um_solves() {
+    let problem = set_10_problem("beads", 1000.0);
+    let solution = solve_and_report("set 10 beads at 1000 um", &problem, &ONE);
+    assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
+}
+
+/// The bits of each value, NaN included.
+fn bits(values: &[f64]) -> Vec<u64> {
+    values.iter().map(|x| x.to_bits()).collect()
+}
+
+/// Every value of a solution as bits, in a fixed order.
+fn solution_bits(solution: &PerfusionSolution) -> Vec<u64> {
+    let mut all = bits(&solution.tissue_pa);
+    all.extend(bits(&solution.node_pa));
+    for flux in &solution.face_flux {
+        all.extend(bits(flux));
+    }
+    all.extend(bits(&solution.edge_flow));
+    for flows in &solution.well_flow {
+        all.extend(bits(flows));
+    }
+    all.extend(bits(&solution.bead_flow));
+    all.extend(bits(&solution.root_flow));
+    all.extend(bits(&solution.terminal_flow));
+    all.extend(bits(&[solution.residual, solution.imbalance]));
+    all.push(u64::from(solution.iterations));
+    all
+}
+
+#[test]
+fn perfusion_is_bitwise_alike_on_one_and_four_threads() {
+    for mode in ["beads", "trees"] {
+        let problem = set_10_problem(mode, 1000.0);
+        let one = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
+        let four = perfusion::solve(
+            &problem,
+            &Device::Cpu { threads: 4 },
+            Precision::Double,
+            1e-10,
+        )
+        .unwrap();
+        assert!(solution_bits(&one) == solution_bits(&four), "{mode}");
+    }
+}
+
+#[test]
+fn a_cpu_of_no_threads_is_refused() {
+    let problem = box_with_bead_faces([4, 3, 3], 50.0, 1.0, 0.0);
+    let error = perfusion::solve(
+        &problem,
+        &Device::Cpu { threads: 0 },
+        Precision::Double,
+        1e-10,
+    )
+    .unwrap_err();
+    assert!(matches!(error, VoxelError::Contract(_)), "{error}");
+    assert!(error.to_string().contains("threads"), "{error}");
+}
+
+#[test]
+fn single_precision_on_the_cpu_is_double() {
+    // The CPU reference runs in double whatever the precision asked for.
+    let problem = box_with_bead_faces([7, 4, 3], 50.0, 900.0, 500.0);
+    let double = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let single = perfusion::solve(&problem, &ONE, Precision::Single, 1e-12).unwrap();
+    assert!(solution_bits(&double) == solution_bits(&single));
+}
