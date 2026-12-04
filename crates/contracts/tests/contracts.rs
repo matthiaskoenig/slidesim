@@ -2062,6 +2062,7 @@ fn voxel_options_are_checked_at_load() {
         (serde_json::json!({"cfl": 1.5}), "voxel.cfl"),
         (serde_json::json!({"cfl": 0.6}), "voxel.cfl"),
         (serde_json::json!({"levels_max": 0}), "voxel.levels_max"),
+        (serde_json::json!({"levels_max": 64}), "voxel.levels_max"),
         (serde_json::json!({"curve_dt": 0}), "voxel.curve_dt"),
         (
             serde_json::json!({"full_resolution_times": [0, 7]}),

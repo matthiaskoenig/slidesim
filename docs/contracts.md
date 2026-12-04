@@ -410,7 +410,7 @@ The options of the engine, `voxel`, all optional:
 | Key | Meaning |
 | --- | --- |
 | `precision` | the precision of the states and kernels on a GPU, `single` (default) or `double`; the CPU, the reference, always computes in double, and the sums of amounts and balances are double on both |
-| `levels_max` | the most time step levels of the multirate transport (a level halves the step), >= 1, default 24; read and checked, but not used in this version, which has no transport yet |
+| `levels_max` | the most time step levels of the multirate transport above level 0 (a level halves the step), in [1, 63], default 24; a cell that needs more stops the run |
 | `cfl` | the Courant number of the transport's steps, in (0, 0.5], default 0.45; above 0.5 the MUSCL faces, which take up to twice their upwind cell's value out of it, may turn a concentration negative |
 | `inflow` | the inflow concentration of a field at an inflow tag over time, `[{"tag", "field", "points"}]`: at most one table per tag and field, the field one of the study's, `points` `[time s, concentration mM]` pairs, at least one, the times finite, >= 0 and strictly increasing, the concentrations finite and >= 0; piecewise linear between the points, constant before the first and after the last. Without a table the field's constant `dirichlet` boundary on the tag gives it |
 | `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |

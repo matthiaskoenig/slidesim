@@ -304,6 +304,10 @@ pub struct Inflow {
     pub points: Vec<[f64; 2]>,
 }
 
+/// The highest `voxel.levels_max`: a base step of the multirate transport splits into `2^63`
+/// substeps at most, which a 64-bit counter still holds.
+pub const LEVELS_MAX_LIMIT: u32 = 63;
+
 fn default_levels_max() -> u32 {
     24
 }
@@ -328,10 +332,10 @@ pub struct VoxelOptions {
     /// The precision of the states on a GPU, `single` (default) or `double`.
     #[serde(default)]
     pub precision: Precision,
-    /// The most time step levels of the multirate transport (a level halves the step), at least
-    /// 1, default 24. Read and checked, not used until the engine has a transport.
+    /// The most time step levels of the multirate transport above level 0 (a level halves the
+    /// step), in [1, 63], default 24. A cell that needs more stops the run.
     #[serde(default = "default_levels_max")]
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = 63))]
     pub levels_max: u32,
     /// The Courant number of the transport's steps, in (0, 0.5], default 0.45: above 0.5 the
     /// MUSCL faces (which take up to twice their upwind cell's value out of it) may turn a
@@ -375,8 +379,12 @@ impl VoxelOptions {
         fields: &[FieldSpec],
         time: &TimeSpec,
     ) -> Result<(), ContractError> {
-        if self.levels_max < 1 {
-            return Err(invalid("voxel.levels_max must be >= 1, got 0".into()));
+        if !(1..=LEVELS_MAX_LIMIT).contains(&self.levels_max) {
+            return Err(invalid(format!(
+                "voxel.levels_max must be in [1, {LEVELS_MAX_LIMIT}] (a base step splits into at \
+                 most 2^{LEVELS_MAX_LIMIT} substeps), got {}",
+                self.levels_max
+            )));
         }
         if !(self.cfl.is_finite() && self.cfl > 0.0 && self.cfl <= 0.5) {
             return Err(invalid(format!(

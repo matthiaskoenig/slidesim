@@ -904,8 +904,9 @@
         },
         "levels_max": {
           "default": 24,
-          "description": "The most time step levels of the multirate transport (a level halves the step), at least\n1, default 24. Read and checked, not used until the engine has a transport.",
+          "description": "The most time step levels of the multirate transport above level 0 (a level halves the\nstep), in [1, 63], default 24. A cell that needs more stops the run.",
           "format": "uint32",
+          "maximum": 63,
           "minimum": 1,
           "type": "integer"
         },
