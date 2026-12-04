@@ -64,9 +64,8 @@ fn differences(a: &[f64], b: &[f64]) -> (f64, f64) {
 fn multirate_against_single_rate(times: &[f64], threads: usize, bounds: (f64, f64)) {
     // The two differ by the time error of the multirate run: each cell steps at up to its own
     // Courant number (the single-rate run at a small fraction of it but for its fastest cells),
-    // and the levels couple to first order in time (a coarse cell steps with the integral of its
-    // fine faces' fluxes, and those read its value at the start of its step). At fronts this is
-    // a few percent of the concentration; where the field varies slowly far less.
+    // second order in time across the levels too. At fronts this is about 2 % of the
+    // concentration at the default Courant number; where the field varies slowly far less.
     let (problem, flow, mut field) = set_10_flow("trees");
     field.initial = 0.0;
     let options = inflow(
@@ -328,49 +327,97 @@ fn a_cell_beyond_the_cap_is_an_error_naming_the_count() {
 #[test]
 fn multirate_stays_positive_and_conservative() {
     // A pulse of 1 mM over 2 base steps that drops to 0 within a hundredth of a base step,
-    // through the trees, wells and tissue of set 10, at the default Courant number and at its
-    // bound 0.5.
+    // through the trees, wells and tissue of set 10 and through its tissue between the beads, at
+    // the default Courant number and at its bound 0.5.
+    for (mode, tags) in [
+        ("trees", ["A_root", "P_root"]),
+        ("beads", ["A_terminal", "P_terminal"]),
+    ] {
+        let (problem, flow, mut field) = set_10_flow(mode);
+        field.initial = 0.0;
+        for cfl in [0.45, 0.5] {
+            let at_cfl = VoxelOptions {
+                cfl,
+                ..VoxelOptions::default()
+            };
+            let dt = plan_at_base_step(&problem, &flow, &field, &at_cfl).dt();
+            let options = VoxelOptions {
+                cfl,
+                ..inflow(&tags, &[[0.0, 1.0], [2.0 * dt, 1.0], [2.01 * dt, 0.0]])
+            };
+            let plan = (TransportPlan::new(&problem, &flow, &field, &options))
+                .and_then(|plan| plan.with_dt(dt))
+                .unwrap();
+            let max = plan.levels().max;
+            assert!(max >= 2, "{mode}, cfl {cfl}: {max} levels");
+            let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+            let (mut lowest, mut highest) = (f64::INFINITY, 0.0f64);
+            for step in 0..40 {
+                transport.advance(transport.time() + dt).unwrap();
+                let (min, max) = range(&transport);
+                assert!(
+                    min >= 0.0,
+                    "{mode}, cfl {cfl}: a concentration of {min:e} after base step {step}"
+                );
+                (lowest, highest) = (lowest.min(min), highest.max(max));
+            }
+            let residual = balance(&transport, 0.0);
+            eprintln!(
+                "set 10 {mode}, cfl {cfl}: 40 base steps of {dt:.4e} s over {} levels, lowest \
+                 {lowest:e}, highest {highest:.4} mM, balance {residual:.3e}",
+                max + 1
+            );
+            assert!(highest > 0.0, "{mode}: the pulse entered nowhere");
+            assert!(highest <= 1.0 + 1e-12, "{mode}: {highest} above the inflow");
+            assert!(
+                residual.abs() <= 1e-12,
+                "{mode}, cfl {cfl}: balance {residual:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_rough_field_stays_within_its_range_over_the_levels() {
+    // Every cell of set 10 trees at an independent value in [0, 1] (a fixed hash of its index)
+    // and no inflow: every cell's neighbours differ, so the reads of coarser cells within their
+    // intervals and the registers act everywhere at once. 20 base steps over at least 3 levels
+    // keep every concentration within [0, 1], as the single-rate step's maximum principle would.
     let (problem, flow, mut field) = set_10_flow("trees");
     field.initial = 0.0;
-    for cfl in [0.45, 0.5] {
-        let at_cfl = VoxelOptions {
-            cfl,
-            ..VoxelOptions::default()
-        };
-        let dt = plan_at_base_step(&problem, &flow, &field, &at_cfl).dt();
-        let options = VoxelOptions {
-            cfl,
-            ..inflow(
-                &["A_root", "P_root"],
-                &[[0.0, 1.0], [2.0 * dt, 1.0], [2.01 * dt, 0.0]],
-            )
-        };
-        let plan = (TransportPlan::new(&problem, &flow, &field, &options))
-            .and_then(|plan| plan.with_dt(dt))
-            .unwrap();
-        let max = plan.levels().max;
-        assert!(max >= 2, "cfl {cfl}: {max} levels");
-        let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
-        let (mut lowest, mut highest) = (f64::INFINITY, 0.0f64);
-        for step in 0..40 {
-            transport.advance(transport.time() + dt).unwrap();
-            let (min, max) = range(&transport);
-            assert!(
-                min >= 0.0,
-                "cfl {cfl}: a concentration of {min:e} after base step {step}"
-            );
-            (lowest, highest) = (lowest.min(min), highest.max(max));
-        }
-        let residual = balance(&transport, 0.0);
-        eprintln!(
-            "set 10 trees, cfl {cfl}: 40 base steps of {dt:.4e} s over {} levels, lowest \
-             {lowest:e}, highest {highest:.4} mM, balance {residual:.3e}",
-            max + 1
+    let plan = plan_at_base_step(&problem, &flow, &field, &VoxelOptions::default());
+    let (dt, max) = (plan.dt(), plan.levels().max);
+    assert!(max >= 2, "{max} levels");
+    let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+    let rough: Vec<f64> = (0..transport.state().len() as u64)
+        .map(|c| {
+            // splitmix64 of the cell's index, its top 53 bits as a fraction in [0, 1).
+            let mut z = c.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (z ^ (z >> 31)) as f64 / 2f64.powi(64)
+        })
+        .collect();
+    transport.set_state(&rough).unwrap();
+    let (mut lowest, mut highest) = range(&transport);
+    assert!(
+        lowest < 1e-4 && highest > 1.0 - 1e-4,
+        "{lowest} to {highest}"
+    );
+    for step in 0..20 {
+        transport.advance(transport.time() + dt).unwrap();
+        let (min, max) = range(&transport);
+        assert!(
+            (0.0..=1.0).contains(&min) && (0.0..=1.0).contains(&max),
+            "{min:e} to {max} after base step {step}"
         );
-        assert!(highest > 0.0, "the pulse entered nowhere");
-        assert!(highest <= 1.0 + 1e-12, "{highest} above the inflow");
-        assert!(residual.abs() <= 1e-12, "cfl {cfl}: balance {residual:e}");
+        (lowest, highest) = (lowest.min(min), highest.max(max));
     }
+    eprintln!(
+        "set 10 trees, a rough field over {} levels: 20 base steps of {dt:.4e} s within \
+         [{lowest:e}, {highest}]",
+        max + 1
+    );
 }
 
 #[test]
