@@ -55,6 +55,7 @@ TREES = [
 ]
 TISSUE, EDGES, OUTLINE = "#e3cdb2", "#8a7866", "#9aa5b1"
 SIZE = (1600, 1100)
+BAR_TITLE_GAP = 14  # pixels between a colour bar's title and its top end
 
 
 # --------------------------------------------------------------------------------------- reading
@@ -172,6 +173,10 @@ class Scene:
             p.reset_camera(bounds=tuple(self.block))
             zoom = 1.15
         p.camera.zoom(zoom)
+        # VTK centres the end labels of a vertical bar on its ends, so the top one reaches up into
+        # the title above it: keep the title clear of it
+        for scalar_bar in p.scalar_bars.values():
+            scalar_bar.SetVerticalTitleSeparation(BAR_TITLE_GAP)
         path = self.figures / f"{self.name}-{figure}.png"
         p.screenshot(path)
         p.close()
