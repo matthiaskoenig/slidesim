@@ -10,7 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::PI;
 
-use vessels::{RawSegment, RawTree, TreeId, VesselError, VesselTrees, radius_um};
+use vessels::{Capsule, RawSegment, RawTree, TreeId, VesselError, VesselTrees, radius_um};
 
 use crate::clip::{MIN_PIECE_OVER_VOXEL, Piece, clip_segment};
 use crate::{Grid, VoxelError};
@@ -497,6 +497,24 @@ impl Builder<'_> {
             conductance: 1.0 / resistance,
         });
     }
+}
+
+/// The lumen of the arterial, portal and venous trees of `raw` as capsules in um, a capsule per
+/// segment of the radius the graph gives it ([`VesselGraph::rasterize`]), in the order of the
+/// trees and of their segments. The biliary tree is left out, as the graph leaves it out.
+///
+/// Errors: [`VoxelError::Vessels`] naming the tree and the segment for a radius that is not
+/// finite and positive.
+pub(crate) fn lumen_capsules(raw: &VesselTrees) -> Result<Vec<Capsule>, VoxelError> {
+    let mut capsules = Vec::new();
+    for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
+        for (s, segment) in tree.segments.iter().enumerate() {
+            let (a, b) = (um(segment.a), um(segment.b));
+            let r = segment_radius_um(tree.id, s, segment, a, b)?;
+            capsules.push(Capsule { a, b, r });
+        }
+    }
+    Ok(capsules)
 }
 
 /// The radius of a segment in um: its `radius_mm` where the file states one, else that of a

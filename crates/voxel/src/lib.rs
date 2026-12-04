@@ -12,8 +12,10 @@ mod error;
 pub mod fractions;
 mod graph;
 mod grid;
+pub mod problem;
 
 pub use error::VoxelError;
 pub use fractions::Fractions;
 pub use graph::{Edge, GraphTerminal, Node, Root, VesselGraph};
 pub use grid::Grid;
+pub use problem::{PerfusionProblem, Well};

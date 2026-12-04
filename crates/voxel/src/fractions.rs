@@ -24,7 +24,7 @@ use crate::Grid;
 pub const SAMPLES_PER_AXIS: usize = 4;
 
 /// The samples of a voxel, each one bit of a `u64` mask.
-const SAMPLES: usize = SAMPLES_PER_AXIS * SAMPLES_PER_AXIS * SAMPLES_PER_AXIS;
+pub(crate) const SAMPLES: usize = SAMPLES_PER_AXIS * SAMPLES_PER_AXIS * SAMPLES_PER_AXIS;
 const _: () = assert!(
     SAMPLES <= 64,
     "the samples of a voxel are the bits of a u64"
@@ -136,7 +136,7 @@ pub fn lumen_fraction(grid: &Grid, capsules: &[Capsule]) -> Vec<f32> {
 
 /// The voxels along x, y and z that the box of `capsule` meets, or `None` for a capsule wholly
 /// outside the box of the grid or whose box is not a box of numbers.
-fn voxel_ranges(grid: &Grid, capsule: &Capsule) -> Option<[RangeInclusive<usize>; 3]> {
+pub(crate) fn voxel_ranges(grid: &Grid, capsule: &Capsule) -> Option<[RangeInclusive<usize>; 3]> {
     let [lo, hi] = capsule.bounds();
     let mut ranges = [0..=0, 0..=0, 0..=0];
     for axis in 0..3 {
@@ -155,7 +155,7 @@ fn voxel_ranges(grid: &Grid, capsule: &Capsule) -> Option<[RangeInclusive<usize>
 
 /// The mask of the samples of voxel `ijk` inside `capsule`: bit `a + n (b + n c)` for sample
 /// `(a, b, c)`, `n` = [`SAMPLES_PER_AXIS`].
-fn samples_inside(grid: &Grid, capsule: &Capsule, ijk: [usize; 3]) -> u64 {
+pub(crate) fn samples_inside(grid: &Grid, capsule: &Capsule, ijk: [usize; 3]) -> u64 {
     let h = grid.voxel_um;
     let reach = REACH_OVER_VOXEL * h;
     let margin = MARGIN_OVER_VOXEL * h;
