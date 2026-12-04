@@ -18,6 +18,7 @@ import { serve, type Served } from '../scripts/serve'
 import { arrowScale, referenceSpeed } from '../src/flow/reference-speed'
 import { parseOrbit, project, type Vec3 } from '../src/gpu3d/orbit'
 import { box3 } from '../src/slice/plane'
+import { REST_FRAME_TIMEOUT } from './rest-frame'
 
 const L = BOX3D_SIDE
 const N_CUBES = 8
@@ -450,25 +451,32 @@ test.describe('the flow arrows', () => {
     const shown = async () => [await view.getAttribute('data-arrows'), await legend.textContent()]
     const canvas = page.locator(CANVAS3D)
     await canvas.focus()
+    // the camera the panels are to show: moved by each key; the panel's picture at rest of it
+    const panels = page.locator('.view-panels')
+    const press = async (key: string) => {
+      const was = await panels.getAttribute('data-cam')
+      await page.keyboard.press(key)
+      await expect(panels).not.toHaveAttribute('data-cam', was ?? '')
+    }
+    const atRest = async () => {
+      const cam = await panels.getAttribute('data-cam')
+      await expect(view).toHaveAttribute('data-cam', cam ?? '', { timeout: REST_FRAME_TIMEOUT })
+      await arrowsDrawn(page, 'some')
+    }
     // a step nearer: where the arrows' level, by the box's shadow along the view, changed by a turn
-    const near = await view.getAttribute('data-cam')
-    await page.keyboard.press('+')
-    await expect(view).not.toHaveAttribute('data-cam', near ?? '')
-    await arrowsDrawn(page, 'some')
+    await press('+')
+    await atRest()
     const first = await shown()
     // turns about the target, from above to oblique and to the side: the same arrows
     for (const key of ['ArrowUp', 'ArrowUp', 'ArrowLeft', 'ArrowUp', 'ArrowLeft']) {
-      for (let k = 0; k < 6; k++) {
-        const was = await view.getAttribute('data-cam')
-        await page.keyboard.press(key)
-        await expect(view).not.toHaveAttribute('data-cam', was ?? '')
-      }
-      await arrowsDrawn(page, 'some')
+      for (let k = 0; k < 6; k++) await press(key)
+      await atRest()
       expect(await shown()).toEqual(first)
     }
     // a zoom in: more
-    for (let k = 0; k < 4; k++) await page.keyboard.press('+')
-    await expect(view).not.toHaveAttribute('data-arrows', first[0] ?? '')
+    for (let k = 0; k < 4; k++) await press('+')
+    await atRest()
+    expect(await view.getAttribute('data-arrows')).not.toBe(first[0])
   })
 
   test('found again when the clip moves, not when the view turns or zooms', async ({ page }) => {

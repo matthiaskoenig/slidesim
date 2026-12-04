@@ -21,6 +21,7 @@ import { box3, type Axis, type SlicePlane } from '../src/slice/plane'
 import { planeAxes, sliceTets } from '../src/slice/slice'
 import { openZarrResult } from '../src/source/zarr'
 import { LOBULE3D_RUN_ENV } from './global-setup'
+import { REST_FRAME_TIMEOUT } from './rest-frame'
 
 /** The page background of the harness (render3d.html), which no colormap entry has. */
 const BACKGROUND = [240, 128, 0] as const
@@ -1593,6 +1594,9 @@ test.describe('the 3D renderer: the volume', () => {
   })
 
   test('the opacity scales the cloud', async ({ page }) => {
+    // five marches of the whole cloud at rest: the first frame of the volume, and one at each of
+    // the four opacities (about 9.5 s each on SwiftShader on 2 CPUs)
+    test.setTimeout(5 * REST_FRAME_TIMEOUT)
     await open(page)
     await values(page, 'nodal', uniform(750))
     await clip(page, { axis: 2, position: L / 2 }, OFF)
