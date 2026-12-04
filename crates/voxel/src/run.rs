@@ -5,9 +5,10 @@ use std::path::Path;
 use std::time::Instant;
 
 use contracts::{
-    ContractError, GridMeta, MeshSource, RESULT_3_CONTRACT, Result3Meta, Scene, Study, TagFlow,
-    ThreadsSource, ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelPerfusionSummary,
-    VoxelPhases, VoxelSummary, VoxelTerminals, check_voxels,
+    ContractError, GridMeta, MeshOptions, MeshSource, RESULT_3_CONTRACT, Result3Meta, Scene,
+    SolverOptions, Study, TagFlow, ThreadsSource, ThreadsSummary, VOXEL_SUMMARY_VERSION,
+    VoxelDevice, VoxelOptions, VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTerminals,
+    check_voxels,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
@@ -82,6 +83,14 @@ pub fn run(
     let precision = (study.voxel.as_ref())
         .map(|v| v.precision)
         .unwrap_or_default();
+    let not_run = parts_not_run(&study);
+    if !not_run.is_empty() {
+        eprintln!(
+            "slidesim: this version of the voxel engine runs the steady perfusion alone, not the \
+             study's {}",
+            not_run.join(", ")
+        );
+    }
     let on = match device {
         DeviceChoice::Cuda => Device::Cuda(CudaDevice::open(0)?),
         // Auto falls back to the CPU only where no CUDA device opens, saying why; an error of
@@ -188,6 +197,51 @@ pub fn run(
             .map_err(|e| VoxelError::Store(format!("cannot write {}: {e}", path.display())))?;
         Ok(summary)
     })
+}
+
+/// The parts of `study` this version of the engine does not run, as the study names them: its
+/// fields (their transport over the time), `cells`, `result.raster`, the finite elements'
+/// `solver` and `mesh` options where the study sets them, and every option of `voxel` but
+/// `precision` the study sets to other than its default. The run prints them in one line on
+/// stderr; a study has at least one field, so the line is there until the engine transports
+/// fields.
+pub fn parts_not_run(study: &Study) -> Vec<String> {
+    let ids: Vec<&str> = study.fields.iter().map(|f| f.id.as_str()).collect();
+    let mut parts = vec![format!(
+        "fields [{}] (their transport to time.end {} s)",
+        ids.join(", "),
+        study.time.end
+    )];
+    if study.cells.is_some() {
+        parts.push("cells".into());
+    }
+    if (study.result.as_ref()).is_some_and(|r| r.raster.is_some()) {
+        parts.push("result.raster".into());
+    }
+    if study.solver != SolverOptions::default() {
+        parts.push("solver".into());
+    }
+    if study.mesh != MeshOptions::default() {
+        parts.push("mesh.refinements".into());
+    }
+    if let Some(voxel) = &study.voxel {
+        let default = VoxelOptions::default();
+        for (name, set) in [
+            ("levels_max", voxel.levels_max != default.levels_max),
+            ("cfl", voxel.cfl != default.cfl),
+            ("inflow", voxel.inflow != default.inflow),
+            (
+                "full_resolution_times",
+                voxel.full_resolution_times != default.full_resolution_times,
+            ),
+            ("curve_dt", voxel.curve_dt != default.curve_dt),
+        ] {
+            if set {
+                parts.push(format!("voxel.{name}"));
+            }
+        }
+    }
+    parts
 }
 
 /// The threads of the run: `cli` (`--threads`), else [`THREADS_ENV`], else the CPUs the process
@@ -304,4 +358,53 @@ fn prepare_out(out: &Path) -> Result<(), VoxelError> {
         std::fs::remove_file(&summary).map_err(|e| failed("remove the earlier", &summary, e))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use contracts::{Inflow, Study, VoxelOptions};
+
+    use super::parts_not_run;
+
+    /// The trees study of set 10, as loaded.
+    fn study() -> Study {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
+        Study::load(dir.join("vessels_10_ged_trees.study.json")).unwrap()
+    }
+
+    #[test]
+    fn the_parts_not_run_are_those_the_study_names() {
+        let mut study = study();
+        let end = study.time.end;
+        assert_eq!(
+            parts_not_run(&study),
+            [format!(
+                "fields [ged] (their transport to time.end {end} s)"
+            )]
+        );
+        // The precision is run, and options at their defaults name nothing.
+        study.voxel = Some(VoxelOptions {
+            precision: contracts::Precision::Double,
+            ..VoxelOptions::default()
+        });
+        assert_eq!(parts_not_run(&study).len(), 1);
+        study.voxel = Some(VoxelOptions {
+            cfl: 0.3,
+            inflow: vec![Inflow {
+                tag: "A_root".into(),
+                field: "ged".into(),
+                points: vec![[0.0, 1.0]],
+            }],
+            ..VoxelOptions::default()
+        });
+        study.mesh.refinements = 1;
+        study.solver.linear_rtol = 1e-8;
+        let parts = parts_not_run(&study);
+        assert_eq!(
+            parts[1..],
+            ["solver", "mesh.refinements", "voxel.cfl", "voxel.inflow"]
+        );
+    }
 }

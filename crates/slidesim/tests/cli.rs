@@ -2294,6 +2294,16 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     let run = slidesim_with_env(&run_args, &[("PETSC_OPTIONS", &no_petsc)]);
     assert_success(&run);
     println!("voxel run of set 10 at 1000 um: {:?}", started.elapsed());
+    // The engine says which parts of the study it does not run yet, in one line.
+    let not_run: Vec<&str> = (run.stderr.lines())
+        .filter(|line| line.contains("runs the steady perfusion alone"))
+        .collect();
+    assert_eq!(not_run.len(), 1, "{}", run.stderr);
+    assert!(
+        not_run[0].contains("fields [ged] (their transport to time.end 300 s)"),
+        "{}",
+        run.stderr
+    );
     // The same options stop a run of the finite elements, in PETSc's initialization.
     let fem = slidesim_with_env(
         &args(&lobule_study(), &dir.join("fem"), &[]),
