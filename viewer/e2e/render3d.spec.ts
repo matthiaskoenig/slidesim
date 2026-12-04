@@ -1594,8 +1594,8 @@ test.describe('the 3D renderer: the volume', () => {
   })
 
   test('the opacity scales the cloud', async ({ page }) => {
-    // the first frame of the volume and four of each opacity at rest, the whole cloud marched
-    // again for each (about 9.5 s each on SwiftShader on 2 CPUs)
+    // five marches of the whole cloud at rest: the first frame of the volume, and one at each of
+    // the four opacities (about 9.5 s each on SwiftShader on 2 CPUs)
     test.setTimeout(5 * REST_FRAME_TIMEOUT)
     await open(page)
     await values(page, 'nodal', uniform(750))

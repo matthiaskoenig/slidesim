@@ -13,9 +13,11 @@
 //
 // The march at rest goes in bands of rows of its target, each in a frame of its own submitted
 // once the band before it is done, as many rows as take about `BAND_MS` by the times of the
-// rows' last bands (`bandEnd`): so that a move during it waits for one band only, not for the
-// whole march, which takes seconds on a slow device (SwiftShader). A move abandons the bands left;
-// the march at rest after it starts again. A fast device marches the whole target in one band.
+// rows' last bands, scaled by how the band before took against its own (`nextBand`): so that a
+// move during it waits for one band only, not for the whole march, which takes seconds on a slow
+// device (SwiftShader). A march starts with a small band and at most doubles the rows of a band,
+// as the rows' times may be of another view. A move abandons the bands left; the march at rest
+// after it starts again. A device whose last march took less than `BAND_MS` marches in one band.
 //
 // The march is the frame's work: all else of a frame of the volume mode (the surface and the cut
 // face in the depth buffer, the lines, the tubes) is a small part of it. The cloud at rest is
@@ -74,10 +76,12 @@ export interface Versioned {
  */
 export const BAND_MS = 500
 /**
- * The share of the rows of the first band of a march with rows never timed; each band after it
- * of such rows at most twice as many as the band before (`bandEnd`).
+ * The share of the rows of the first band of a march (`nextBand`): the times of the rows, if any,
+ * are of an earlier view, which may have shown its mesh in other rows.
  */
 const FIRST_BAND = 1 / 32
+/** How much longer or shorter than expected a band may say the rows after it take, at most. */
+const MAX_RATIO = 100
 
 /** What a part of the cloud at rest was marched from: all the march reads. */
 interface MarchedFrom {
@@ -100,15 +104,41 @@ interface RestTarget {
 }
 
 /** The parts of the rays: before the solids, beyond them. */
-type Part = 0 | 1
+export type Part = 0 | 1
 
-/** A band of the march at rest: what it marches, its parts, its rows, of the target's `height`. */
-interface Band {
-  from: MarchedFrom
-  parts: readonly Part[]
+/**
+ * A band of the march at rest: its rows, the time they are expected to take, ms, and the scale of
+ * the rows' last times in it (`bandEnd`).
+ */
+export interface BandPlan {
   start: number
   end: number
+  estimate: number
+  scale: number
+}
+
+/**
+ * The last band of the march at rest under way, as `nextBand` takes it: whether the march now is
+ * of the same cloud (`same`: the same uniforms, texels, colormap and solids), its parts, the
+ * height of its target, and how long it took (`ms`; undefined: not timed).
+ */
+export interface LastBand extends BandPlan {
+  same: boolean
+  parts: readonly Part[]
   height: number
+  ms: number | undefined
+}
+
+/**
+ * A band of the march at rest as `VolumeDrawPass` keeps it: what it marches, the time of the
+ * bands of its march so far (`marchMs`, this one's once it is done), and when the device had done
+ * the work submitted before it (`idle`, ms): its time is from then, not that of the work ahead of
+ * it (a coarse frame, another panel's).
+ */
+interface Band extends LastBand {
+  from: MarchedFrom
+  marchMs: number
+  idle: Promise<number>
 }
 
 /**
@@ -118,28 +148,64 @@ interface Band {
 export type Marched = 'kept' | 'band' | 'marched'
 
 /**
- * The end of the band of the march at rest from row `start` of a target of `rowMs.length` rows:
- * as many rows as take `budget` ms by `rowMs`, the time each row took in its last band (NaN: never
- * timed, taken as the row before it, nothing without one), at least one; at most `cap` rows when
- * one of them was never timed, as the time of such rows is a guess (the cheap rows above the
- * picture of the mesh say little of those through it).
+ * The next band of a march at rest of `parts` on a target of `rowMs.length` rows: after `last`
+ * when that is of the same march (the same cloud, parts and height, not yet whole), else from the
+ * top. As many rows as take about `budget` ms by `rowMs` (`bandEnd`), their times scaled by how
+ * much longer than expected the bands before took, as they may be of an earlier view; at most
+ * twice as many as `last` had. The first band of a march takes at most `FIRST_BAND` of the rows,
+ * but for a device on which the last march took less than `budget` in all (`lastMarchMs`): one
+ * band then.
  */
-export function bandEnd(rowMs: Float64Array, start: number, budget: number, cap: number): number {
+export function nextBand(
+  rowMs: Float64Array,
+  parts: readonly Part[],
+  last: LastBand | undefined,
+  lastMarchMs: number | undefined,
+  budget: number,
+): BandPlan {
   const height = rowMs.length
-  let last = start > 0 ? (rowMs[start - 1] ?? NaN) : NaN
-  let untimed = false
+  const goesOn =
+    last !== undefined &&
+    last.same &&
+    last.height === height &&
+    last.end < height &&
+    last.parts.length === parts.length &&
+    last.parts.every((part, k) => part === parts[k])
+  if (!goesOn) {
+    const fast = lastMarchMs !== undefined && lastMarchMs < budget
+    return bandEnd(rowMs, 0, budget, fast ? height : Math.ceil(height * FIRST_BAND))
+  }
+  const ratio = last.ms !== undefined && last.estimate > 0 ? last.ms / last.estimate : 1
+  const scale = last.scale * Math.min(Math.max(ratio, 1 / MAX_RATIO), MAX_RATIO)
+  return bandEnd(rowMs, last.end, budget, 2 * (last.end - last.start), scale)
+}
+
+/**
+ * The band of the march at rest from row `start` of a target of `rowMs.length` rows: as many rows
+ * as take `budget` ms, at least one and at most `cap`, each row as long as it took in its last
+ * band times `scale`, or, never timed (NaN), as the row before it (nothing without one).
+ */
+export function bandEnd(
+  rowMs: Float64Array,
+  start: number,
+  budget: number,
+  cap: number,
+  scale = 1,
+): BandPlan {
+  const height = rowMs.length
+  // the row before is of this march: as it took
+  let guess = start > 0 ? (rowMs[start - 1] ?? NaN) : NaN
   let end = start
-  let sum = 0
-  while (end < height) {
+  let estimate = 0
+  while (end < height && end - start < Math.max(cap, 1)) {
     const ms = rowMs[end] ?? NaN
-    if (Number.isNaN(ms)) untimed = true
-    else last = ms
-    if (untimed && end - start >= Math.max(cap, 1)) break
-    if (!Number.isNaN(last)) sum += last
-    if (sum > budget && end > start) break
+    const row = Number.isNaN(ms) ? (Number.isNaN(guess) ? 0 : guess) : ms * scale
+    guess = row
+    if (estimate + row > budget && end > start) break
+    estimate += row
     end++
   }
-  return end
+  return { start, end, estimate, scale }
 }
 
 /** The band of rows `start` to `end` of `rowMs` took `ms`: the same time for each of its rows. */
@@ -265,8 +331,10 @@ export class VolumeDrawPass {
   private underway: Band | undefined
   /** The band `march` encoded, until it is submitted (`submitted`). */
   private encoded: Band | undefined
-  /** The time each row of the targets at rest took in its last band, ms (`bandEnd`). */
+  /** The time each row of the targets at rest took in its last band, ms (`nextBand`). */
   private rowMs = new Float64Array(0)
+  /** The time of the last march at rest made whole, its bands' together, ms (`nextBand`). */
+  private lastMarchMs: number | undefined
   /** The uniforms of the last `prepare`. */
   private prepared: ArrayBuffer | undefined
   /** The tables written to the colormap (`setColormap`). */
@@ -451,16 +519,10 @@ export class VolumeDrawPass {
     this.encoded = undefined
     if (parts.length === 0) return 'kept'
     const on = this.underway
-    const goesOn =
-      on !== undefined &&
-      sameMarch(on.from, from) &&
-      on.parts.length === parts.length &&
-      on.parts.every((part, k) => part === parts[k])
-    const start = goesOn ? on.end : 0
     if (this.rowMs.length !== height) this.rowMs = new Float64Array(height).fill(NaN)
-    // rows never timed: a few at first, twice as many in each band after
-    const cap = goesOn ? 2 * (on.end - on.start) : Math.ceil(height * FIRST_BAND)
-    const end = bandEnd(this.rowMs, start, BAND_MS, cap)
+    const last = on && { ...on, same: sameMarch(on.from, from) }
+    const plan = nextBand(this.rowMs, parts, last, this.lastMarchMs, BAND_MS)
+    const { start, end } = plan
     for (const part of parts) {
       const rest = this.restTarget(part, width, height)
       const pass = encoder.beginRenderPass({
@@ -483,7 +545,11 @@ export class VolumeDrawPass {
       // what it holds is known once the march is submitted
       rest.from = undefined
     }
-    this.encoded = { from, parts, start, end, height }
+    // done once the work submitted before it is (in the order of submission)
+    const now = () => performance.now()
+    const idle = this.device.queue.onSubmittedWorkDone().then(now, now)
+    const marchMs = start > 0 && on ? on.marchMs : 0
+    this.encoded = { ...plan, from, parts, height, same: true, ms: undefined, marchMs, idle }
     return end === height ? 'marched' : 'band'
   }
 
@@ -505,11 +571,16 @@ export class VolumeDrawPass {
     } else {
       this.underway = band
     }
-    const started = performance.now()
+    const submitted = performance.now()
     const rowMs = this.rowMs
-    return this.device.queue.onSubmittedWorkDone().then(
-      () => {
-        if (this.rowMs === rowMs) timeBand(rowMs, band.start, band.end, performance.now() - started)
+    const done = this.device.queue.onSubmittedWorkDone()
+    return Promise.all([band.idle, done]).then(
+      ([idle]) => {
+        const ms = performance.now() - Math.max(submitted, idle)
+        band.ms = ms
+        band.marchMs += ms
+        if (band.end === band.height) this.lastMarchMs = band.marchMs
+        if (this.rowMs === rowMs) timeBand(rowMs, band.start, band.end, ms)
       },
       () => undefined,
     )

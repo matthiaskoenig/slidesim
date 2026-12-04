@@ -2844,9 +2844,12 @@ test.describe('the volume mode', () => {
     for (const value of ['0.3', '0.05']) {
       const before = await shot3d(page)
       await opacitySlider(page).fill(value)
-      await expect(page.locator('.mesh-view3d')).toHaveAttribute('data-look', /opacity:0\.\d+ /, {
-        timeout: REST_FRAME_TIMEOUT,
-      })
+      // the value set, not the one before it: the picture at rest of this opacity
+      await expect(page.locator('.mesh-view3d')).toHaveAttribute(
+        'data-look',
+        new RegExp(` opacity:${value.replace('.', '\\.')} `),
+        { timeout: REST_FRAME_TIMEOUT },
+      )
       await expect.poll(async () => differ(await shot3d(page), before)).toBe(true)
       const now = ink(await shot3d(page))
       expect(now, value).toBeLessThan(last)
@@ -2918,13 +2921,17 @@ test.describe('the volume mode', () => {
     const canvas = page.locator(CANVAS3D)
     const before = await bands(page)
     await canvas.press('ArrowLeft')
-    // its march at rest under way: bands of it done, not the last (seconds on SwiftShader)
+    // its march at rest under way: bands of it done, not the last (seconds on SwiftShader); or,
+    // on a device fast enough, done whole in one band
+    let under = false
     await expect
       .poll(async () => {
         const now = await bands(page)
-        return now.bands > before.bands && now.marched === before.marched
+        under = now.bands > before.bands && now.marched === before.marched
+        return under || now.marched > before.marched
       })
       .toBe(true)
+    test.skip(!under, 'the march at rest takes one band on this device: none to move during')
     // a move meanwhile: its coarse frames after the band in work, the march left for the one at
     // rest after it, which alone is drawn whole
     const during = await bands(page)

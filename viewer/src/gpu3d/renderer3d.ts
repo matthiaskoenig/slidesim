@@ -1471,9 +1471,15 @@ class WebGPURenderer3d implements Renderer3d {
         const { width, height } = frame
         const marched = volumeShown.draw.march(encoder, field, depth, width, height, beyond)
         if (marched === 'band') {
-          // a band of the cloud at rest, the canvas left as it is: the next once it is done
+          // a band of the cloud at rest, the canvas left as it is, and the picks waiting (a pick
+          // of the cloud marches its own ray): the next band once it is done
+          const jobs = interim ? [] : this.loop.take(PICKS_PER_FRAME, false)
+          gpu.pass.prepare(frame.surface)
+          const picks = this.encodePicks(gpu, encoder, frame, jobs, solids)
           gpu.device.queue.submit([encoder.finish()])
           stats.bands++
+          stats.picks += picks?.count ?? 0
+          void this.loop.submitted(gpu.device, jobs, picks?.read())
           this.banding = gpu.device
           void volumeShown.draw.submitted().then(() => {
             if (this.banding === gpu.device) this.banding = undefined
