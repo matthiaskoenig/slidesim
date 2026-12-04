@@ -2417,6 +2417,55 @@ fn voxel_runs_refuse_what_they_cannot_do() {
     assert!(run.stderr.contains("--device"), "{}", run.stderr);
 }
 
+/// A voxel study with a mistake of its own reports it, as the voxel engine loads it, whatever
+/// `--device` asks for and before PETSc: not a refusal of `--device` that blames the finite
+/// elements, not CUDA's missing device, not PETSc's options. A study that does not load at all
+/// reports its own error with `--device` too.
+#[test]
+fn an_invalid_voxel_study_reports_its_own_error_before_petsc() {
+    let dir = scratch("an_invalid_voxel_study_reports_its_own_error_before_petsc");
+    let study = voxel_beads_study(&dir, 4000.0);
+    let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
+    value["voxel"] = serde_json::json!({"cfl": 2});
+    std::fs::write(&study, value.to_string()).unwrap();
+    let out = dir.join("out");
+    let no_petsc = PathBuf::from(format!(
+        "-options_file {}",
+        dir.join("no-such-petsc-options").display()
+    ));
+    let no_cuda = PathBuf::from("-1");
+    for device in [None, Some("cpu"), Some("cuda"), Some("auto")] {
+        let mut run_args = args(&study, &out, &[]);
+        if let Some(device) = device {
+            run_args.extend(["--device".to_string(), device.to_string()]);
+        }
+        let run = slidesim_with_env(
+            &run_args,
+            &[
+                ("PETSC_OPTIONS", &no_petsc),
+                ("CUDA_VISIBLE_DEVICES", &no_cuda),
+            ],
+        );
+        let stderr = &run.stderr;
+        assert_eq!(run.status.unwrap().code(), Some(1), "{device:?}: {stderr}");
+        assert!(
+            stderr.contains("voxel.cfl must be in"),
+            "{device:?}: {stderr}"
+        );
+        for other in ["--device", "finite elements", "PETSc", "CUDA"] {
+            assert!(!stderr.contains(other), "{device:?}: {other}: {stderr}");
+        }
+    }
+    assert!(!out.exists(), "a refused run writes nothing");
+
+    let mut absent = args(&dir.join("absent.study.json"), &out, &[]);
+    absent.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim_with_env(&absent, &[("PETSC_OPTIONS", &no_petsc)]);
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("absent.study.json"), "{}", run.stderr);
+    assert!(!run.stderr.contains("--device"), "{}", run.stderr);
+}
+
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after
 /// a beads run leaves no `bead_tag`, and a run that fails leaves neither behind.
 #[test]

@@ -4,7 +4,7 @@
 //! elements).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -530,6 +530,25 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         inflow_only(&format!("voxel.inflow[{n}]"), &inflow.tag)?;
     }
     Ok(())
+}
+
+/// Whether the study file `study_path` names a scene of `mesh.format` `voxels`: the engine that
+/// runs it, the voxel engine or else the finite elements.
+///
+/// It reads the raw JSON of the study and of its scene and validates neither, so a voxel study
+/// with any mistake still goes to the voxel engine, whose loading reports it; the study's
+/// `scene` resolves against the study's directory as [`Study::load`] resolves it. A study or
+/// scene that cannot be read, is no JSON or names no scene is no voxel study: the finite
+/// elements' loading reports what is wrong with it.
+pub fn names_voxel_scene(study_path: &Path) -> bool {
+    let Ok(study) = crate::read_json(study_path) else {
+        return false;
+    };
+    let Some(scene) = study.get("scene").and_then(|s| s.as_str()) else {
+        return false;
+    };
+    let scene = crate::resolve(&crate::base_dir(study_path), Path::new(scene));
+    crate::read_json(&scene).is_ok_and(|scene| scene["mesh"]["format"] == "voxels")
 }
 
 /// Checks a study against its scene for the finite elements: they run no voxel grid, and the

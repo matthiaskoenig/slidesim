@@ -43,6 +43,7 @@ pub use summary::{
 };
 pub use voxel::{
     Inflow, Precision, VoxelOptions, VoxelSpec, VoxelTerminals, check_fem, check_voxels, grid_dims,
+    names_voxel_scene,
 };
 pub use voxel_summary::{
     DeviceChoice, DeviceSummary, TagFlow, VOXEL_SUMMARY_VERSION, VoxelDevice,

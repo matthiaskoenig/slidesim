@@ -36,8 +36,9 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// store and the summary of an earlier run there removed once the study, its scene and the
 /// vessel set are read and checked (a run that fails before leaves them in place).
 ///
-/// The run takes the study, its scene (`format: "voxels"`, checked against the study by
-/// [`check_voxels`]) and the vessel set, assembles the perfusion problem and solves it on
+/// The run takes the study and its scene (`format: "voxels"`, checked against the study by
+/// [`check_voxels`]) first, before it opens a device, so their errors are the run's whatever
+/// `device` asks for; then the vessel set. It assembles the perfusion problem and solves it on
 /// `device` ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where it
 /// opens and else the CPU, with a line on stderr saying why) with `threads` host threads (else
 /// [`THREADS_ENV`], else the CPUs the process may use), in the study's `voxel.precision` on CUDA
@@ -66,6 +67,19 @@ pub fn run(
 ) -> Result<VoxelSummary, VoxelError> {
     let started = Instant::now();
     let threads = run_threads(threads)?;
+    // The study first: its own error comes before any of the device.
+    let study = Study::load(study_path)?;
+    let scene = Scene::load(&study.scene)?;
+    check_voxels(&study, &scene)?;
+    let MeshSource::Voxels(spec) = &scene.mesh else {
+        unreachable!("check_voxels refuses a scene of another format");
+    };
+    let Some(perfusion) = &study.perfusion else {
+        unreachable!("check_voxels refuses a study without perfusion");
+    };
+    let precision = (study.voxel.as_ref())
+        .map(|v| v.precision)
+        .unwrap_or_default();
     let on = match device {
         DeviceChoice::Cuda => Device::Cuda(CudaDevice::open(0)?),
         // Auto falls back to the CPU only where no CUDA device opens, saying why; an error of
@@ -87,18 +101,6 @@ pub fn run(
         Device::Cpu { .. } => VoxelDevice::Cpu,
         Device::Cuda(_) => VoxelDevice::Cuda,
     };
-    let study = Study::load(study_path)?;
-    let scene = Scene::load(&study.scene)?;
-    check_voxels(&study, &scene)?;
-    let MeshSource::Voxels(spec) = &scene.mesh else {
-        unreachable!("check_voxels refuses a scene of another format");
-    };
-    let Some(perfusion) = &study.perfusion else {
-        unreachable!("check_voxels refuses a study without perfusion");
-    };
-    let precision = (study.voxel.as_ref())
-        .map(|v| v.precision)
-        .unwrap_or_default();
     let raw = VesselTrees::load(&spec.path)?;
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())

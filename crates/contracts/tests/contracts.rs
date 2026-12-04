@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use contracts::{
     AxialSpec, Coefficient, Condition, ContractError, Inflow, MeshSource, Polygons, Precision,
     ResultMeta, Scene, Study, Table, TerminalKind, VesselSize, VesselSpec, VoxelOptions, VoxelSpec,
-    VoxelTerminals, check_fem, check_maps, check_voxels, grid_dims,
+    VoxelTerminals, check_fem, check_maps, check_voxels, grid_dims, names_voxel_scene,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -2249,4 +2249,41 @@ fn a_perfusion_tag_of_the_other_terminal_mode_is_refused() {
         error.contains("'V_root'") && error.contains("\"beads\""),
         "{error}"
     );
+}
+
+#[test]
+fn a_study_names_a_voxel_scene_by_the_raw_json_alone() {
+    let dir = std::env::temp_dir().join(format!(
+        "contracts-names-voxel-scene-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(dir.join("scenes")).unwrap();
+    let write = |name: &str, value: serde_json::Value| {
+        std::fs::write(dir.join(name), value.to_string()).unwrap();
+        dir.join(name)
+    };
+    // The scene resolves against the study's directory; neither file is valid beyond that.
+    write(
+        "scenes/grid.scene.json",
+        serde_json::json!({"mesh": {"format": "voxels"}}),
+    );
+    write(
+        "scenes/mesh.scene.json",
+        serde_json::json!({"mesh": {"format": "gmsh"}}),
+    );
+    let invalid = serde_json::json!({"voxel": {"cfl": 2}, "fields": []});
+    let mut voxel = invalid.clone();
+    voxel["scene"] = "scenes/grid.scene.json".into();
+    assert!(names_voxel_scene(&write("voxel.study.json", voxel)));
+    let mut fem = invalid.clone();
+    fem["scene"] = "scenes/mesh.scene.json".into();
+    assert!(!names_voxel_scene(&write("fem.study.json", fem)));
+    let mut missing = invalid.clone();
+    missing["scene"] = "scenes/none.scene.json".into();
+    assert!(!names_voxel_scene(&write("missing.study.json", missing)));
+    assert!(!names_voxel_scene(&write("no-scene.study.json", invalid)));
+    std::fs::write(dir.join("broken.study.json"), "{").unwrap();
+    assert!(!names_voxel_scene(&dir.join("broken.study.json")));
+    assert!(!names_voxel_scene(&dir.join("absent.study.json")));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

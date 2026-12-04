@@ -5,10 +5,12 @@
 //! `n` threads per process. `slidesim mesh <scene.json> --out <dir>` writes the mesh of a
 //! `scene/1` and its quality ([`mesh_command`]), on one process.
 //!
-//! A study whose scene is a voxel grid (`mesh.format` `voxels`) runs on the voxel engine instead
+//! A study whose scene is a voxel grid (`mesh.format` `voxels`, read from the raw JSON of the
+//! study and its scene, `contracts::names_voxel_scene`) runs on the voxel engine instead
 //! (`voxel::run::run`, `--device auto|cpu|cuda`), before and without PETSc, on one process: it
-//! writes `result/3` and the summary `voxel-summary/1`. It takes no PETSc options, `--no-vtu` or
-//! `--no-zarr`, and a study of the finite elements takes no `--device`.
+//! writes `result/3` and the summary `voxel-summary/1`; its loading reports a mistake of the
+//! study. It takes no PETSc options, `--no-vtu` or `--no-zarr`, and a study of the finite
+//! elements takes no `--device` (a study that does not load reports its own error first).
 //!
 //! Exit code 0 on success. Otherwise 1, with the error (and its causes) on stderr. On several
 //! processes an error ends every process (`MPI_Abort`, exit code 1), since the others may wait
@@ -219,7 +221,7 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
-        Command::Run(args) if is_voxel_study(&args.study) => voxel_command(&args),
+        Command::Run(args) if contracts::names_voxel_scene(&args.study) => voxel_command(&args),
         Command::Run(args) => run_command(&args, started),
         Command::Mesh(args) => mesh(&args),
     }
@@ -251,20 +253,6 @@ fn mesh(args: &MeshArgs) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// Whether the study of the file `path` is one of the voxel engine: it loads, and its scene's
-/// `mesh.format` is `voxels`. Anything else goes to the finite elements, whose loading reports
-/// what is wrong with a study; the voxel run checks its scene itself.
-fn is_voxel_study(path: &std::path::Path) -> bool {
-    let Ok(study) = Study::load(path) else {
-        return false;
-    };
-    let Ok(text) = std::fs::read_to_string(&study.scene) else {
-        return false;
-    };
-    serde_json::from_str::<serde_json::Value>(&text)
-        .is_ok_and(|scene| scene["mesh"]["format"] == "voxels")
 }
 
 /// The processes of the run under `mpiexec` (MPICH's `PMI_SIZE`, Open MPI's
@@ -326,10 +314,16 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
 
 fn run_command(args: &RunArgs, started: Instant) -> ExitCode {
     if args.device.is_some() {
-        eprintln!(
-            "error: --device picks the device of the voxel engine, and this study's scene is run \
-             by the finite elements"
-        );
+        // The study's own error first, before PETSc: a study that does not load may be meant
+        // for either engine.
+        if let Err(e) = Study::load(&args.study) {
+            eprintln!("error: {}", simulation::causes(&anyhow::Error::from(e)));
+        } else {
+            eprintln!(
+                "error: --device picks the device of the voxel engine, and this study's scene is \
+                 run by the finite elements"
+            );
+        }
         return ExitCode::FAILURE;
     }
     let options: Vec<&str> = args.petsc_options.iter().map(String::as_str).collect();
