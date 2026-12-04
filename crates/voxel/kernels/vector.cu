@@ -128,7 +128,7 @@ extern "C" __global__ void __launch_bounds__(DOT_BLOCKS)
     if (threadIdx.x == 0) out[0] = s[0];
 }
 
-// `out[m] = x[cells[m]]` for the `m` voxels of the wells.
+// `out[m] = x[cells[m]]` for the `m` voxels of the wells or of the bead faces.
 extern "C" __global__ void gather(u32 m, const u32* cells, const double* x, double* out) {
     const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < m) out[i] = x[cells[i]];

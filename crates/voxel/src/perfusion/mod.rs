@@ -57,10 +57,12 @@ pub struct PerfusionSolution {
     /// `|inflow - outflow| / inflow` over the roots and the beads, the flows into the domain
     /// positive and those out of it negative; 0 where nothing flows.
     pub imbalance: f64,
-    /// The tolerance the imbalance was held to ([`Tolerances`]): `max(imbalance, rounding *
-    /// eps * S / inflow)` with `S = sum_i (|A| |x| + |b|)_i` over the unknowns at the solution,
-    /// `eps` the double precision's machine epsilon; the residual's tolerance where nothing
-    /// flows or the solve took no iteration.
+    /// The tolerance the imbalance was held to ([`Tolerances`]): `max(imbalance,
+    /// rounding * eps * S / inflow)` with `S = sum_i (|A| |x| + |b|)_i` over the unknowns at the
+    /// solution and `eps` the double precision's machine epsilon. [`solve`] states `rtol` for
+    /// `imbalance` and 1 for `rounding` ([`Tolerances::new`]), [`solve_with`] the fields of its
+    /// [`Tolerances`]. It is the stated `imbalance` where nothing flows in or the solve took no
+    /// iteration.
     pub imbalance_tolerance: f64,
 }
 
