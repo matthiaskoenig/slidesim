@@ -384,10 +384,14 @@ fn a_constant_field_stays_constant() {
                 flow.imbalance,
                 continuity / (start.blood + start.lumen)
             );
-            assert!(
-                deviation < 1e-9,
-                "{what} at {c} mM: deviation {deviation:e}"
-            );
+            if c == 0.5 {
+                assert_eq!(deviation, 0.0, "{what} at {c} mM");
+            } else {
+                assert!(
+                    deviation < 1e-9,
+                    "{what} at {c} mM: deviation {deviation:e}"
+                );
+            }
         }
     }
 }
@@ -569,6 +573,35 @@ fn inflow_table_is_piecewise_linear_and_constant_after_the_end() {
             matches!(error, VoxelError::Contract(_)),
             "{points:?}: {error}"
         );
+    }
+}
+
+#[test]
+fn a_rest_of_one_to_two_steps_takes_two_equal_halves() {
+    // The tube at its stable step: a rest of 1.2 or 1.5 steps is two steps of half the rest,
+    // none above the plan's step, the same bits as two calls of half the rest each.
+    let problem = tube(30.0, 1000.0);
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let field = field(0.0, true, &["A_root"], 1.0);
+    let plan = plan_at_stable_step(&problem, &flow, &field, &VoxelOptions::default());
+    let dt = plan.dt();
+    for rest in [1.2 * dt, 1.5 * dt] {
+        let mut split = Transport::new(plan.clone(), &ONE, Precision::Double).unwrap();
+        split.advance(rest).unwrap();
+        assert_eq!(split.steps(), 2, "a rest of {} steps", rest / dt);
+        assert_eq!(split.longest_step(), 0.5 * rest);
+        assert!(split.longest_step() <= dt);
+        let mut halves = Transport::new(plan.clone(), &ONE, Precision::Double).unwrap();
+        halves.advance(0.5 * rest).unwrap();
+        halves.advance(rest).unwrap();
+        assert_eq!(halves.steps(), 2);
+        let bits = |t: &Transport| t.state().iter().map(|u| u.to_bits()).collect::<Vec<_>>();
+        assert!(
+            bits(&split) == bits(&halves),
+            "a rest of {} steps",
+            rest / dt
+        );
+        assert!(split.state().iter().any(|&u| u > 0.0), "nothing entered");
     }
 }
 

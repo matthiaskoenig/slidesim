@@ -81,6 +81,10 @@ pub struct Transport {
     backend: Backend,
     /// The time in s.
     time: f64,
+    /// The steps taken since time 0.
+    steps: u64,
+    /// The longest step taken since time 0, in s (0 before the first).
+    longest: f64,
 }
 
 impl Transport {
@@ -120,6 +124,8 @@ impl Transport {
             plan,
             backend,
             time: 0.0,
+            steps: 0,
+            longest: 0.0,
         })
     }
 
@@ -140,6 +146,11 @@ impl Transport {
         let plan = &self.plan;
         match &mut self.backend {
             Backend::Cpu { pool, state } => pool.install(|| {
+                let mut step = |t: f64, h: f64| {
+                    state.step(plan, t, h);
+                    self.steps += 1;
+                    self.longest = self.longest.max(h);
+                };
                 let mut k = 0u64;
                 loop {
                     let t = start + k as f64 * dt;
@@ -148,17 +159,17 @@ impl Transport {
                         break;
                     }
                     if rest <= dt {
-                        state.step(plan, t, rest);
+                        step(t, rest);
                         break;
                     }
                     if rest < 2.0 * dt {
                         // Halves below `dt`: `rest / 2` is exact.
                         let half = 0.5 * rest;
-                        state.step(plan, t, half);
-                        state.step(plan, t + half, half);
+                        step(t, half);
+                        step(t + half, half);
                         break;
                     }
-                    state.step(plan, t, dt);
+                    step(t, dt);
                     k += 1;
                 }
             }),
@@ -170,6 +181,16 @@ impl Transport {
     /// The time in s.
     pub fn time(&self) -> f64 {
         self.time
+    }
+
+    /// The number of steps taken since time 0.
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// The longest step taken since time 0 in s, at most the plan's step; 0 before the first.
+    pub fn longest_step(&self) -> f64 {
+        self.longest
     }
 
     /// The plan.
