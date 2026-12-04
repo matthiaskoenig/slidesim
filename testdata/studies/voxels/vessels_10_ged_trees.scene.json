@@ -1,0 +1,13 @@
+{
+  "version": "scene/1",
+  "dimension": 3,
+  "units": {"length": "um"},
+  "mesh": {
+    "format": "voxels",
+    "path": "../vessels/Rectangle_quad_10",
+    "bounds_um": [[0, 0, 0], [100000, 100000, 20000]],
+    "voxel_um": 400.0,
+    "terminals": "trees",
+    "terminal_ball_um": 1200.0
+  }
+}

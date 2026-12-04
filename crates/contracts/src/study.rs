@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ContractError, Scene, base_dir, check_version, read_json, resolve};
+use crate::{ContractError, Scene, VoxelOptions, base_dir, check_version, read_json, resolve};
 
 pub const STUDY_VERSION: &str = "study/1";
 
@@ -36,6 +36,10 @@ pub struct Study {
     /// What the result store holds besides the mesh values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<ResultOptions>,
+    /// The options of the voxel engine, for a scene of `format: "voxels"` only (the finite
+    /// elements refuse them, see [`crate::check_fem`]). Absent: their defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voxel: Option<VoxelOptions>,
 }
 
 /// Options of the result store `result/2`.
@@ -705,7 +709,11 @@ impl Study {
         if let Some(r) = self.result.as_ref().and_then(|r| r.raster.as_ref()) {
             r.validate()?;
         }
-        self.time.validate()
+        self.time.validate()?;
+        if let Some(v) = &self.voxel {
+            v.validate(&self.fields, &self.time)?;
+        }
+        Ok(())
     }
 }
 

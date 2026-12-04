@@ -1,0 +1,14 @@
+//! The voxel engine of slidesim: perfusion, transport and cell models on a regular grid of cubic
+//! voxels, with a CPU reference in double precision and a CUDA path.
+//!
+//! It runs a scene of `format: "voxels"` (`contracts::VoxelSpec`): a liver vessel set over a box
+//! of voxels, each voxel tissue (sinusoidal blood and hepatocytes) less the share of it the
+//! vessels' lumen fills, and the vascular trees as graphs of vessel pieces clipped to the voxels.
+//!
+//! Units are those of the contracts: um, s, Pa, mM; flows um^3/s, amounts mM um^3.
+
+mod error;
+mod grid;
+
+pub use error::VoxelError;
+pub use grid::Grid;

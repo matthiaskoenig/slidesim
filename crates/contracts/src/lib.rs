@@ -1,5 +1,6 @@
 //! Versioned JSON input contracts of slidesim: `scene/1`, `polygons/1` and `study/1`, and the
-//! output contracts `result/2` and `summary.json`.
+//! output contracts `result/2` and `summary.json`. A scene of `format: "voxels"` and the `voxel`
+//! options of a study are run by the voxel engine, every other scene by the finite elements.
 //!
 //! Units are fixed: length um, time s, concentration mM; diffusion um^2/s,
 //! decay 1/s, source mM/s, flux mM*um/s, pressure Pa, permeability um^2, viscosity Pa*s,
@@ -13,6 +14,7 @@ mod run;
 mod scene;
 mod study;
 mod summary;
+mod voxel;
 
 pub use error::ContractError;
 pub use polygons::{AreaPolygon, EdgeChain, POLYGONS_VERSION, Polygons, schema_polygons};
@@ -34,6 +36,9 @@ pub use summary::{
     Attempts, BalanceSummary, BuildsSummary, CellsSummary, FieldSummary, ImbalanceSummary,
     InflowSummary, IslandsSummary, PartitionSummary, Passes, PerfusionSummary, Seconds,
     SolverSummary, Summary, ThreadsSource, ThreadsSummary, schema_summary,
+};
+pub use voxel::{
+    Inflow, Precision, VoxelOptions, VoxelSpec, VoxelTerminals, check_fem, check_voxels, grid_dims,
 };
 
 use std::path::{Path, PathBuf};

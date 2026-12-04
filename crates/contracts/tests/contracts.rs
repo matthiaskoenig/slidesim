@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use contracts::{
-    AxialSpec, Coefficient, Condition, ContractError, MeshSource, Polygons, ResultMeta, Scene,
-    Study, Table, TerminalKind, VesselSize, VesselSpec, check_maps,
+    AxialSpec, Coefficient, Condition, ContractError, Inflow, MeshSource, Polygons, Precision,
+    ResultMeta, Scene, Study, Table, TerminalKind, VesselSize, VesselSpec, VoxelOptions, VoxelSpec,
+    VoxelTerminals, check_fem, check_maps, check_voxels,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -487,7 +488,7 @@ fn example_studies_are_valid() {
         // lobule source has none.
         if let Some(path) = scene.mesh.path() {
             let there = match &scene.mesh {
-                MeshSource::Vessels(_) => path.join("graphs").is_dir(),
+                MeshSource::Vessels(_) | MeshSource::Voxels(_) => path.join("graphs").is_dir(),
                 _ => path.is_file(),
             };
             assert!(there, "{}", path.display());
@@ -1804,4 +1805,291 @@ fn a_scene_that_does_not_say_still_carves_beads() {
     )
     .unwrap();
     assert_eq!(spec.terminals, TerminalKind::Beads);
+}
+
+/// The directory of the voxel studies.
+fn voxels_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels")
+}
+
+/// The voxel study `name` of `testdata/studies/voxels` and its scene, both as loaded.
+fn voxel_study(name: &str) -> (Study, Scene) {
+    let study = Study::load(voxels_dir().join(name)).unwrap();
+    let scene = Scene::load(&study.scene).unwrap();
+    (study, scene)
+}
+
+/// The scene file of the voxel study `name` as JSON, to vary one field at a time.
+fn voxel_scene_value(name: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(voxels_dir().join(name)).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn voxel_spec_of(scene: &Scene) -> &VoxelSpec {
+    let MeshSource::Voxels(spec) = &scene.mesh else {
+        panic!("not a voxels scene: {:?}", scene.mesh)
+    };
+    spec
+}
+
+#[test]
+fn voxel_studies_in_testdata_load() {
+    let (beads, beads_scene) = voxel_study("vessels_10_ged_beads.study.json");
+    let spec = voxel_spec_of(&beads_scene);
+    assert_eq!(spec.terminals, VoxelTerminals::Beads);
+    assert_eq!(spec.bounds_um, [[0.0; 3], [100000.0, 100000.0, 20000.0]]);
+    assert_eq!(spec.voxel_um, 400.0);
+    assert_eq!(spec.bead_um, Some(1200.0));
+    assert_eq!(spec.terminal_ball_um, None);
+    assert!(!spec.carve_lumen, "beads leave the lumen uncarved");
+    assert!(spec.path.is_absolute());
+    assert!(
+        spec.path.join("graphs/A.arrow").is_file(),
+        "{:?}",
+        spec.path
+    );
+    assert_eq!(beads_scene.mesh.path(), Some(spec.path.as_path()));
+    check_voxels(&beads, &beads_scene).unwrap();
+
+    // The beads study is the finite element gadoxetate study without its cells.
+    let fem = Study::load(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/studies/vessels/vessels_10_ged.study.json"),
+    )
+    .unwrap();
+    assert_eq!(beads.fields, fem.fields);
+    assert_eq!(beads.perfusion, fem.perfusion);
+    assert_eq!(beads.time, fem.time);
+    assert!(beads.cells.is_none());
+
+    let (trees, trees_scene) = voxel_study("vessels_10_ged_trees.study.json");
+    let spec = voxel_spec_of(&trees_scene);
+    assert_eq!(spec.terminals, VoxelTerminals::Trees);
+    assert_eq!(spec.terminal_ball_um, Some(1200.0));
+    assert_eq!(spec.bead_um, None);
+    assert!(
+        spec.carve_lumen,
+        "trees mode carves the lumen unless told not to"
+    );
+    check_voxels(&trees, &trees_scene).unwrap();
+    let pressures: Vec<(&str, f64)> = (trees.perfusion.as_ref().unwrap().boundaries.iter())
+        .map(|b| (b.tag.as_str(), b.pressure))
+        .collect();
+    assert_eq!(pressures, [("V_root", 540.4)]);
+
+    // The schemas take what `load` takes.
+    for (schema, file) in [
+        (contracts::schema_study(), "vessels_10_ged_beads.study.json"),
+        (contracts::schema_scene(), "vessels_10_ged_beads.scene.json"),
+        (contracts::schema_study(), "vessels_10_ged_trees.study.json"),
+        (contracts::schema_scene(), "vessels_10_ged_trees.scene.json"),
+    ] {
+        let doc = voxel_scene_value(file);
+        assert!(
+            jsonschema::validator_for(&schema).unwrap().is_valid(&doc),
+            "schema refuses {file}"
+        );
+    }
+}
+
+#[test]
+fn a_voxels_scene_round_trips_and_leaves_the_default_carving_out() {
+    let (_, scene) = voxel_study("vessels_10_ged_trees.study.json");
+    let text = serde_json::to_string(&scene.mesh).unwrap();
+    assert!(text.contains(r#""format":"voxels""#), "{text}");
+    assert!(!text.contains("carve_lumen"), "{text}");
+    let back: MeshSource = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, scene.mesh);
+
+    let mut value = voxel_scene_value("vessels_10_ged_trees.scene.json");
+    value["mesh"]["carve_lumen"] = false.into();
+    let scene = Scene::from_value(value, &voxels_dir().join("x.scene.json")).unwrap();
+    assert!(!voxel_spec_of(&scene).carve_lumen);
+    let text = serde_json::to_string(&scene.mesh).unwrap();
+    assert!(text.contains(r#""carve_lumen":false"#), "{text}");
+}
+
+#[test]
+fn beads_mode_refuses_carving_the_lumen() {
+    let mut value = voxel_scene_value("vessels_10_ged_beads.scene.json");
+    value["mesh"]["carve_lumen"] = true.into();
+    let error = Scene::from_value(value, &voxels_dir().join("x.scene.json"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("carve_lumen"), "{error}");
+    assert!(error.contains("beads"), "{error}");
+}
+
+#[test]
+fn each_terminal_mode_takes_only_its_own_radius() {
+    let origin = voxels_dir().join("x.scene.json");
+    let mut value = voxel_scene_value("vessels_10_ged_beads.scene.json");
+    value["mesh"]["terminal_ball_um"] = 1200.0.into();
+    let error = Scene::from_value(value, &origin).unwrap_err().to_string();
+    assert!(error.contains("terminal_ball_um"), "{error}");
+
+    let mut value = voxel_scene_value("vessels_10_ged_trees.scene.json");
+    value["mesh"]["bead_um"] = 1200.0.into();
+    let error = Scene::from_value(value, &origin).unwrap_err().to_string();
+    assert!(error.contains("bead_um"), "{error}");
+
+    let mut value = voxel_scene_value("vessels_10_ged_trees.scene.json");
+    value["mesh"]
+        .as_object_mut()
+        .unwrap()
+        .remove("terminal_ball_um");
+    let error = Scene::from_value(value, &origin).unwrap_err().to_string();
+    assert!(error.contains("terminal_ball_um"), "{error}");
+}
+
+#[test]
+fn voxel_bounds_not_a_multiple_of_the_voxel_size_are_refused_at_load() {
+    let mut value = voxel_scene_value("vessels_10_ged_beads.scene.json");
+    value["mesh"]["voxel_um"] = 300.0.into();
+    let error = Scene::from_value(value, &voxels_dir().join("x.scene.json"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("100000"), "{error}");
+    assert!(error.contains("300"), "{error}");
+}
+
+#[test]
+fn a_voxels_scene_of_dimension_2_is_refused() {
+    let mut value = voxel_scene_value("vessels_10_ged_beads.scene.json");
+    value["dimension"] = 2.into();
+    let error = Scene::from_value(value, &voxels_dir().join("x.scene.json"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("voxels"), "{error}");
+    assert!(error.contains('2'), "{error}");
+}
+
+#[test]
+fn trees_mode_needs_a_v_root_pressure() {
+    let (mut study, scene) = voxel_study("vessels_10_ged_trees.study.json");
+    let perfusion = study.perfusion.as_mut().unwrap();
+    perfusion.boundaries.retain(|b| b.tag != "V_root");
+    perfusion.boundaries.push(contracts::PressureBoundary {
+        tag: "A_root".into(),
+        pressure: 939.7,
+    });
+    let error = check_voxels(&study, &scene).unwrap_err().to_string();
+    assert!(error.contains("V_root"), "{error}");
+}
+
+#[test]
+fn beads_mode_needs_the_pressure_of_every_bead_tag() {
+    let (mut study, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    let perfusion = study.perfusion.as_mut().unwrap();
+    perfusion.boundaries.retain(|b| b.tag != "P_terminal");
+    let error = check_voxels(&study, &scene).unwrap_err().to_string();
+    assert!(error.contains("P_terminal"), "{error}");
+}
+
+#[test]
+fn a_voxel_study_names_only_the_tags_of_its_terminal_mode() {
+    // The bead tags mean nothing to a trees scene, and the other way round.
+    let (beads, _) = voxel_study("vessels_10_ged_beads.study.json");
+    let (_, trees_scene) = voxel_study("vessels_10_ged_trees.study.json");
+    let error = check_voxels(&beads, &trees_scene).unwrap_err().to_string();
+    assert!(error.contains("A_terminal"), "{error}");
+    assert!(error.contains("V_root"), "{error}");
+}
+
+#[test]
+fn an_inflow_table_names_a_field_and_an_inflow_tag() {
+    let (mut study, scene) = voxel_study("vessels_10_ged_trees.study.json");
+    let options = study.voxel.get_or_insert_with(VoxelOptions::default);
+    options.inflow = vec![Inflow {
+        tag: "A_root".into(),
+        field: "ged".into(),
+        points: vec![[0.0, 0.0], [10.0, 1.0]],
+    }];
+    check_voxels(&study, &scene).unwrap();
+
+    // The draining tree takes no inflow.
+    study.voxel.as_mut().unwrap().inflow[0].tag = "V_root".into();
+    let error = check_voxels(&study, &scene).unwrap_err().to_string();
+    assert!(error.contains("V_root"), "{error}");
+
+    let mut value = serde_json::to_value(&study).unwrap();
+    value["voxel"]["inflow"][0]["tag"] = "A_root".into();
+    value["voxel"]["inflow"][0]["field"] = "bilirubin".into();
+    let error = Study::from_value(value, &voxels_dir().join("x.study.json"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("bilirubin"), "{error}");
+}
+
+#[test]
+fn inflow_times_must_increase_strictly() {
+    let (study, _) = voxel_study("vessels_10_ged_trees.study.json");
+    let mut value = serde_json::to_value(&study).unwrap();
+    value["voxel"] = serde_json::json!({
+        "inflow": [{"tag": "A_root", "field": "ged", "points": [[0, 0], [5, 1], [5, 0]]}]
+    });
+    let error = Study::from_value(value, &voxels_dir().join("x.study.json"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("voxel.inflow"), "{error}");
+    assert!(error.contains("increasing"), "{error}");
+}
+
+#[test]
+fn voxel_options_take_their_defaults() {
+    let options: VoxelOptions = serde_json::from_str("{}").unwrap();
+    assert_eq!(options.precision, Precision::Single);
+    assert_eq!(options.levels_max, 24);
+    assert_eq!(options.cfl, 0.45);
+    assert_eq!(options.curve_dt, 1.0);
+    assert!(options.inflow.is_empty());
+    assert_eq!(options.full_resolution_times, None);
+    assert_eq!(options, VoxelOptions::default());
+    let options: VoxelOptions = serde_json::from_str(r#"{"precision": "double"}"#).unwrap();
+    assert_eq!(options.precision, Precision::Double);
+}
+
+#[test]
+fn voxel_options_are_checked_at_load() {
+    let (study, _) = voxel_study("vessels_10_ged_beads.study.json");
+    for (options, named) in [
+        (serde_json::json!({"cfl": 0}), "voxel.cfl"),
+        (serde_json::json!({"cfl": 1.5}), "voxel.cfl"),
+        (serde_json::json!({"levels_max": 0}), "voxel.levels_max"),
+        (serde_json::json!({"curve_dt": 0}), "voxel.curve_dt"),
+        (
+            serde_json::json!({"full_resolution_times": [0, 7]}),
+            "voxel.full_resolution_times",
+        ),
+    ] {
+        let mut value = serde_json::to_value(&study).unwrap();
+        value["voxel"] = options.clone();
+        let error = Study::from_value(value, &voxels_dir().join("x.study.json"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(named), "{options}: {error}");
+    }
+}
+
+#[test]
+fn fem_run_refuses_a_voxel_scene_and_voxel_options() {
+    // Voxel options on a scene the finite elements run.
+    let mut study = Study::load(data("study-minimal.json")).unwrap();
+    let scene = Scene::load(data("scene-lobules.json")).unwrap();
+    assert!(matches!(scene.mesh, MeshSource::Lobules(_)));
+    check_fem(&study, &scene).unwrap();
+    study.voxel = Some(VoxelOptions::default());
+    let error = check_fem(&study, &scene).unwrap_err().to_string();
+    assert!(error.contains("voxel"), "{error}");
+    // The voxel engine refuses them as well: they name no voxel grid there either.
+    let error = check_voxels(&study, &scene).unwrap_err().to_string();
+    assert!(error.contains("voxel"), "{error}");
+
+    // A voxel scene, with or without the options.
+    let (mut study, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    let error = check_fem(&study, &scene).unwrap_err().to_string();
+    assert!(error.contains("voxel"), "{error}");
+    study.voxel = Some(VoxelOptions::default());
+    let error = check_fem(&study, &scene).unwrap_err().to_string();
+    assert!(error.contains("voxel"), "{error}");
 }
