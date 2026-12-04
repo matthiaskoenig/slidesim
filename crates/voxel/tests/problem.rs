@@ -6,8 +6,8 @@ use std::f64::consts::PI;
 use std::path::Path;
 
 use contracts::{
-    Coefficient, MeshSource, Perfusion, PressureBoundary, Scene, Study, Table, VoxelSpec,
-    VoxelTerminals,
+    Coefficient, Direction, MeshSource, Perfusion, PressureBoundary, Scene, Study, Table,
+    VoxelSpec, VoxelTerminals,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
@@ -366,19 +366,16 @@ fn bead_voxels_fill_the_bead_volume() {
         (volume / sphere - 1.0).abs() < 0.05,
         "{volume} against {sphere}"
     );
+    assert_eq!(problem.bead_tag.len(), problem.grid.len());
+    assert_eq!(
+        bits(&problem.bead_pa),
+        bits(&[f64::NAN, 939.7, 1113.9, 540.4])
+    );
     for i in 0..problem.grid.len() {
         let centre = problem.grid.centre_um(problem.grid.ijk(i));
         let d2: f64 = (0..3).map(|a| (centre[a] - terminal[a]).powi(2)).sum();
-        if d2.sqrt() <= bead_um {
-            assert_eq!(
-                (problem.bead_tag[i], problem.fixed_pa[i]),
-                (1, 939.7),
-                "voxel {i}"
-            );
-        } else {
-            assert_eq!(problem.bead_tag[i], 0, "voxel {i}");
-            assert!(problem.fixed_pa[i].is_nan(), "voxel {i}");
-        }
+        let expected = if d2.sqrt() <= bead_um { 1 } else { 0 };
+        assert_eq!(problem.bead_tag[i], expected, "voxel {i}");
     }
     // Beads do not simulate the trees, nor carve their lumen.
     assert!(problem.graph.nodes.is_empty() && problem.graph.terminals.is_empty());
@@ -435,7 +432,7 @@ fn a_voxel_in_beads_of_two_trees_takes_the_nearer_bead() {
     for i in 0..grid.len() {
         let c = grid.centre_um(grid.ijk(i));
         let (da, dv) = (distance(c, a), distance(c, v));
-        let expected = match (da <= 250.0, dv <= 250.0) {
+        let (expected, pa) = match (da <= 250.0, dv <= 250.0) {
             (true, true) => {
                 both += 1;
                 if da <= dv { (1, 939.7) } else { (3, 540.4) }
@@ -444,10 +441,11 @@ fn a_voxel_in_beads_of_two_trees_takes_the_nearer_bead() {
             (false, true) => (3, 540.4),
             (false, false) => (0, f64::NAN),
         };
-        assert_eq!(problem.bead_tag[i], expected.0, "voxel {i}");
+        let tag = problem.bead_tag[i];
+        assert_eq!(tag, expected, "voxel {i}");
         assert_eq!(
-            problem.fixed_pa[i].to_bits(),
-            expected.1.to_bits(),
+            problem.bead_pa[usize::from(tag)].to_bits(),
+            f64::to_bits(pa),
             "voxel {i}"
         );
     }
@@ -559,13 +557,112 @@ fn root_pressures_take_the_study_override_else_the_vessel_set() {
 
 #[test]
 fn a_permeability_by_map_or_direction_is_refused() {
-    let (spec, mut perfusion, raw) = thick_vessel(600.0);
-    perfusion.k_across = Coefficient::Table(Table {
-        map: "zonation".into(),
-        points: vec![[0.0, 1.0], [1.0, 2.0]],
-    });
-    let error = assemble(&spec, &perfusion, &raw).unwrap_err().to_string();
-    assert!(error.contains("k_across"), "{error}");
+    let (spec, good, raw) = thick_vessel(600.0);
+    let refused = |change: &dyn Fn(&mut Perfusion), what: &str| {
+        let mut perfusion = good.clone();
+        change(&mut perfusion);
+        let error = assemble(&spec, &perfusion, &raw).unwrap_err();
+        assert!(matches!(error, VoxelError::Contract(_)), "{what}: {error}");
+        let message = error.to_string();
+        assert!(message.contains(what), "{what}: {message}");
+    };
+    refused(
+        &|p| {
+            p.k_across = Coefficient::Table(Table {
+                map: "zonation".into(),
+                points: vec![[0.0, 1.0], [1.0, 2.0]],
+            })
+        },
+        "perfusion.k_across",
+    );
+    refused(
+        &|p| {
+            p.k_along = Some(Coefficient::Constant(2.0 * K));
+            p.direction = Some(Direction {
+                map: "zonation".into(),
+                g0: 1e-3,
+            });
+        },
+        "perfusion.direction",
+    );
+    refused(
+        &|p| p.k_along = Some(Coefficient::Constant(2.0 * K)),
+        "perfusion.k_along",
+    );
+}
+
+#[test]
+fn a_permeability_or_viscosity_not_finite_and_positive_is_refused() {
+    let (spec, good, raw) = thick_vessel(600.0);
+    for (k, mu) in [
+        (0.0, MU),
+        (-K, MU),
+        (f64::NAN, MU),
+        (K, 0.0),
+        (K, f64::INFINITY),
+    ] {
+        let mut perfusion = good.clone();
+        perfusion.k_across = Coefficient::Constant(k);
+        perfusion.viscosity = mu;
+        let error = assemble(&spec, &perfusion, &raw).unwrap_err();
+        assert!(
+            matches!(error, VoxelError::Contract(_)),
+            "{k} {mu}: {error}"
+        );
+        let what = if k == K { "viscosity" } else { "k_across" };
+        assert!(error.to_string().contains(what), "{k} {mu}: {error}");
+    }
+}
+
+#[test]
+fn a_missing_bead_pressure_is_an_error_naming_the_tag() {
+    let terminal = [1000.0, 1000.0, 1000.0];
+    let raw = vessel_set(
+        vec![tree(
+            TreeId::A,
+            [200.0, 1000.0, 1000.0],
+            vec![segment([200.0, 1000.0, 1000.0], terminal, 20.0)],
+        )],
+        &[(TreeId::A, terminal)],
+    );
+    let spec = spec([0.0; 3], [2000.0; 3], VoxelTerminals::Beads, 300.0);
+    for missing in ["A_terminal", "P_terminal", "V_terminal"] {
+        let mut perfusion = bead_pressures();
+        perfusion.boundaries.retain(|b| b.tag != missing);
+        let error = assemble(&spec, &perfusion, &raw).unwrap_err();
+        assert!(
+            matches!(error, VoxelError::Contract(_)),
+            "{missing}: {error}"
+        );
+        assert!(error.to_string().contains(missing), "{missing}: {error}");
+    }
+}
+
+#[test]
+fn a_terminal_ball_smaller_than_a_voxel_is_refused() {
+    // 50 um is twice the vessel's 20 um and more, but half a voxel.
+    let terminal = [1000.0, 1000.0, 1000.0];
+    let raw = vessel_set(
+        vec![tree(
+            TreeId::A,
+            [200.0, 1000.0, 1000.0],
+            vec![segment([200.0, 1000.0, 1000.0], terminal, 20.0)],
+        )],
+        &[(TreeId::A, terminal)],
+    );
+    let spec = spec([0.0; 3], [2000.0; 3], VoxelTerminals::Trees, 50.0);
+    let perfusion = perfusion(&[("A_root", 1000.0), ("V_root", 500.0)]);
+    let error = assemble(&spec, &perfusion, &raw).unwrap_err();
+    assert!(matches!(error, VoxelError::Contract(_)), "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains("terminal_ball_um 50 um") && message.contains("voxel_um 100 um"),
+        "{message}"
+    );
+    // A ball of one voxel is enough.
+    let mut spec = spec;
+    spec.terminal_ball_um = Some(100.0);
+    assert_eq!(assemble(&spec, &perfusion, &raw).unwrap().wells.len(), 1);
 }
 
 /// The study, the scene's voxel grid at `voxel_um` and the vessel set of set 10 in a mode, as
@@ -585,17 +682,15 @@ fn set_10(mode: &str, voxel_um: f64) -> (VoxelSpec, Perfusion, VesselTrees) {
 #[test]
 fn set_10_assembles_in_both_modes() {
     let (spec, perfusion, raw) = set_10("beads", 1000.0);
+    let bead_um = spec.bead_um.unwrap();
     let beads = assemble(&spec, &perfusion, &raw).unwrap();
     let terminals = raw.terminals.iter().filter(|t| t.tree != TreeId::B).count();
-    for (tag, pressure) in [(1, 939.7), (2, 1113.9), (3, 540.4)] {
-        let voxels: Vec<usize> = (0..beads.grid.len())
-            .filter(|&i| beads.bead_tag[i] == tag)
-            .collect();
-        assert!(!voxels.is_empty(), "tag {tag}");
-        assert!(
-            voxels.iter().all(|&i| beads.fixed_pa[i] == pressure),
-            "tag {tag}"
-        );
+    assert_eq!(
+        bits(&beads.bead_pa),
+        bits(&[f64::NAN, 939.7, 1113.9, 540.4])
+    );
+    for tag in 1..=3 {
+        assert!(beads.bead_tag.contains(&tag), "tag {tag}");
     }
 
     let (spec, perfusion, raw) = set_10("trees", 1000.0);
@@ -603,8 +698,8 @@ fn set_10_assembles_in_both_modes() {
     let trees = assemble(&spec, &perfusion, &raw).unwrap();
     assert_eq!(trees.wells.len(), terminals);
     assert_eq!(trees.graph.terminals.len(), terminals);
-    assert!(trees.fixed_pa.iter().all(|p| p.is_nan()));
-    assert!(trees.bead_tag.iter().all(|&t| t == 0));
+    assert!(trees.bead_pa.iter().all(|p| p.is_nan()));
+    assert!(trees.bead_tag.is_empty());
     assert_eq!(trees.root_pa.len(), 3);
     for (root, &pa) in trees.graph.roots.iter().zip(&trees.root_pa) {
         match root.tree {
@@ -625,7 +720,7 @@ fn set_10_assembles_in_both_modes() {
         let centre = grid.centre_um(grid.ijk(i));
         let mut expected = (0u8, f64::INFINITY);
         for terminal in &trees.graph.terminals {
-            let r = terminal.radius_um.max(1200.0);
+            let r = terminal.radius_um.max(bead_um);
             let d2: f64 = (0..3)
                 .map(|a| (centre[a] - terminal.at_um[a]).powi(2))
                 .sum();
@@ -664,7 +759,7 @@ fn the_trees_testdata_scene_assembles() {
     }
 }
 
-/// The bits of each value, to compare arrays that hold NaN (`fixed_pa`).
+/// The bits of each value, to compare arrays that hold NaN (`bead_pa`).
 fn bits(values: &[f64]) -> Vec<u64> {
     values.iter().map(|x| x.to_bits()).collect()
 }
@@ -678,7 +773,7 @@ fn assemble_is_bitwise_alike_on_one_and_three_threads() {
         for d in 0..3 {
             assert_eq!(bits(&one.face_g[d]), bits(&three.face_g[d]), "{mode}");
         }
-        assert_eq!(bits(&one.fixed_pa), bits(&three.fixed_pa), "{mode}");
+        assert_eq!(bits(&one.bead_pa), bits(&three.bead_pa), "{mode}");
         assert_eq!(one.bead_tag, three.bead_tag, "{mode}");
         // Wells and root pressures hold no NaN, so equal values are equal bits.
         assert_eq!(one.wells, three.wells, "{mode}");

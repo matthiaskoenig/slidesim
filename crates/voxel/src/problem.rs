@@ -62,16 +62,18 @@ pub struct PerfusionProblem {
     /// of the box, which carry no flux, and where either voxel holds no tissue: a wholly lumen
     /// voxel closes its faces, as carving the lumen does in the finite elements.
     pub face_g: [Vec<f64>; 3],
-    /// The pressure in Pa each voxel is held at, NaN for a free voxel: in the beads mode, the
-    /// pressure of the tag of its bead (`A_terminal`, `P_terminal`, `V_terminal`); in the trees
-    /// mode every voxel is free.
-    pub fixed_pa: Vec<f64>,
+    /// The pressure in Pa of the beads of each tag of [`PerfusionProblem::bead_tag`], indexed by
+    /// the tag: NaN at 0 (no bead, a free voxel), then the study's pressures of `A_terminal`,
+    /// `P_terminal` and `V_terminal`. A bead voxel `i` is held at `bead_pa[bead_tag[i]]`. All NaN
+    /// in the trees mode, which has no beads.
+    pub bead_pa: [f64; 4],
     /// The bead each voxel lies in, by the tree of its terminal: 0 none, 1 arterial, 2 portal, 3
     /// venous. A voxel lies in a bead when its centre lies within the bead's radius of the
     /// terminal point, the radius `bead_um` raised to the terminal's vessel radius as the finite
     /// elements' beads; a voxel in the beads of several terminals takes the one whose surface is
     /// farthest from its centre (the terminal nearest it, the beads of one radius), the first of
-    /// equals in the order of the terminals. Always 0 in the trees mode.
+    /// equals in the order of the terminals. A value per voxel in the beads mode; empty in the
+    /// trees mode, where empty means no beads: every voxel is free.
     pub bead_tag: Vec<u8>,
     /// The well of each terminal of the trees, in the order of [`VesselGraph::terminals`]; none
     /// in the beads mode.
@@ -102,13 +104,15 @@ impl PerfusionProblem {
     ///
     /// Errors: those of [`VoxelSpec::validate`], [`Grid::new`] and [`VesselGraph::rasterize`] (in
     /// the beads mode, those of the trees' topology and of the terminals);
-    /// [`VoxelError::Contract`] for a permeability by map or a flow direction, a pressure of the
-    /// beads mode's tags that the study does not give, and a root whose pressure neither the study
-    /// (its tree's root tag) nor the vessel set gives, naming the tree and the tag;
-    /// [`VoxelError::Terminal`] naming the terminal for a bead that holds no voxel centre (its
-    /// pressure would hold no voxel), a terminal ball below twice the terminal's vessel radius
-    /// ([`well_conductance`]), and a ball that reaches no tissue (every voxel in it wholly lumen),
-    /// whose well would couple to nothing.
+    /// [`VoxelError::Contract`] for a permeability by map, a flow direction or `k_along`, a
+    /// permeability or viscosity that is not finite and positive, a pressure of the beads mode's
+    /// tags that the study does not give, a terminal ball smaller than a voxel (a well spreads over
+    /// a ball of voxels), and a root whose pressure neither the study (its tree's root tag) nor the
+    /// vessel set gives, naming the tree and the tag; [`VoxelError::Terminal`] naming the terminal
+    /// for a bead that holds no voxel centre (its pressure would hold no voxel), a terminal ball
+    /// below twice the terminal's vessel radius ([`well_conductance`]), a ball that holds no
+    /// sample point of the voxels, and a ball that reaches no tissue (every voxel in it wholly
+    /// lumen), whose well would couple to nothing.
     pub fn assemble(
         spec: &VoxelSpec,
         perfusion: &Perfusion,
@@ -140,15 +144,22 @@ impl PerfusionProblem {
         let fractions = Fractions::new(&grid, &capsules, spec.carve_lumen);
         let face_g = faces(&grid, &fractions.tissue, sigma);
 
-        let n = grid.len();
         let problem = match spec.terminals {
             VoxelTerminals::Beads => {
-                let pressures = (spec.terminals.tags()).map(|tag| tag_pressure(perfusion, tag));
-                let (fixed_pa, bead_tag) = beads(&grid, &points, spec.bead_um, pressures)?;
+                let mut bead_pa = [f64::NAN; 4];
+                for (pa, tag) in bead_pa[1..].iter_mut().zip(spec.terminals.tags()) {
+                    *pa = tag_pressure(perfusion, tag).ok_or_else(|| {
+                        invalid(format!(
+                            "perfusion.boundaries: mesh.terminals \"beads\" needs the pressure \
+                             of '{tag}'"
+                        ))
+                    })?;
+                }
+                let bead_tag = beads(&grid, &points, spec.bead_um)?;
                 PerfusionProblem {
                     grid,
                     face_g,
-                    fixed_pa,
+                    bead_pa,
                     bead_tag,
                     wells: Vec::new(),
                     graph,
@@ -159,13 +170,21 @@ impl PerfusionProblem {
             VoxelTerminals::Trees => {
                 let ball_um = (spec.terminal_ball_um)
                     .expect("a trees scene has a terminal ball, VoxelSpec::validate checks");
+                if ball_um < grid.voxel_um {
+                    return Err(invalid(format!(
+                        "mesh.terminal_ball_um {ball_um} um is smaller than mesh.voxel_um {} um: \
+                         a terminal's well spreads over a ball of voxels, so the ball spans at \
+                         least a voxel",
+                        grid.voxel_um
+                    )));
+                }
                 let wells = wells(&grid, &graph, &fractions.tissue, sigma, ball_um)?;
                 let root_pa = root_pressures(&graph, perfusion)?;
                 PerfusionProblem {
                     grid,
                     face_g,
-                    fixed_pa: vec![f64::NAN; n],
-                    bead_tag: vec![0; n],
+                    bead_pa: [f64::NAN; 4],
+                    bead_tag: Vec::new(),
                     wells,
                     graph,
                     root_pa,
@@ -217,21 +236,46 @@ pub fn well_conductance(sigma: f64, r_w: f64, ball_r: f64) -> Result<f64, VoxelE
     Ok(4.0 * PI * sigma / (1.0 / r_w - 6.0 / (5.0 * ball_r)))
 }
 
-/// The tissue's conductivity `k_across / viscosity` in um^2/(s Pa); an error for a permeability
-/// by map or a flow direction, which the voxel engine does not take.
+/// A [`VoxelError::Contract`] error with `message`.
+fn invalid(message: String) -> VoxelError {
+    VoxelError::Contract(ContractError::Invalid(message))
+}
+
+/// The tissue's conductivity `k_across / viscosity` in um^2/(s Pa). An error for a permeability
+/// by map, a flow direction or a `k_along`, which the voxel engine does not take (its tissue is
+/// isotropic), and for a permeability or a viscosity that is not finite and positive: `assemble`
+/// takes the perfusion as it is, not only as `Study::load` checks it.
 fn conductivity(perfusion: &Perfusion) -> Result<f64, VoxelError> {
-    let invalid = |message: &str| VoxelError::Contract(ContractError::Invalid(message.into()));
     let Coefficient::Constant(k) = perfusion.k_across else {
         return Err(invalid(
             "perfusion.k_across: the voxel engine takes a constant permeability, not a table \
-             over a map",
+             over a map"
+                .into(),
         ));
     };
     if perfusion.direction.is_some() {
         return Err(invalid(
             "perfusion.direction: the voxel engine takes an isotropic permeability, k_across, \
-             and no flow direction",
+             and no flow direction"
+                .into(),
         ));
+    }
+    if perfusion.k_along.is_some() {
+        return Err(invalid(
+            "perfusion.k_along: the voxel engine takes an isotropic permeability, k_across, and \
+             no permeability along a flow direction"
+                .into(),
+        ));
+    }
+    for (what, value) in [
+        ("perfusion.k_across", k),
+        ("perfusion.viscosity", perfusion.viscosity),
+    ] {
+        if !(value.is_finite() && value > 0.0) {
+            return Err(invalid(format!(
+                "{what} must be finite and > 0, got {value}"
+            )));
+        }
     }
     Ok(k / perfusion.viscosity)
 }
@@ -287,27 +331,18 @@ fn bead_code(tree: TreeId) -> u8 {
     }
 }
 
-/// The pressures and tags of the beads of `terminals` ([`PerfusionProblem::fixed_pa`],
-/// [`PerfusionProblem::bead_tag`]), with the pressures of the tags of the arterial, portal and
-/// venous beads.
+/// The tag of the bead of each voxel of `grid` ([`PerfusionProblem::bead_tag`]) with the beads
+/// of `terminals`.
 fn beads(
     grid: &Grid,
     terminals: &[TerminalPoint],
     bead_um: Option<f64>,
-    pressures: [Option<f64>; 3],
-) -> Result<(Vec<f64>, Vec<u8>), VoxelError> {
-    let mut fixed_pa = vec![f64::NAN; grid.len()];
+) -> Result<Vec<u8>, VoxelError> {
     let mut bead_tag = vec![0u8; grid.len()];
     // The signed distance from each bead voxel's centre to the surface of its bead.
     let mut depth: HashMap<usize, f64> = HashMap::new();
     for terminal in terminals {
         let code = bead_code(terminal.tree);
-        let tag = VoxelTerminals::Beads.tags()[usize::from(code) - 1];
-        let Some(pressure) = pressures[usize::from(code) - 1] else {
-            return Err(VoxelError::Contract(ContractError::Invalid(format!(
-                "perfusion.boundaries: mesh.terminals \"beads\" needs the pressure of '{tag}'"
-            ))));
-        };
         let r = bead_um.unwrap_or(0.0).max(terminal.radius_um);
         let bead = Capsule {
             a: terminal.at_um,
@@ -327,7 +362,6 @@ fn beads(
                         centres += 1;
                         if depth.get(&index).is_none_or(|&other| d < other) {
                             depth.insert(index, d);
-                            fixed_pa[index] = pressure;
                             bead_tag[index] = code;
                         }
                     }
@@ -346,7 +380,7 @@ fn beads(
             });
         }
     }
-    Ok((fixed_pa, bead_tag))
+    Ok(bead_tag)
 }
 
 /// The well of each terminal of `graph` ([`Well`]), a terminal per task on the threads of the
@@ -387,6 +421,7 @@ fn well(
     };
     let mut voxels = Vec::new();
     let mut weights = Vec::new();
+    let mut samples = 0;
     // The terminal lies in the closed box, so its ball meets the grid.
     if let Some([along_x, along_y, along_z]) = voxel_ranges(grid, &ball) {
         for k in along_z {
@@ -394,6 +429,7 @@ fn well(
                 for i in along_x.clone() {
                     let index = grid.index([i, j, k]);
                     let inside = samples_inside(grid, &ball, [i, j, k]).count_ones();
+                    samples += inside;
                     let w = f64::from(inside) / SAMPLES as f64 * f64::from(tissue[index]);
                     if w > 0.0 {
                         voxels.push(index as u32);
@@ -402,6 +438,13 @@ fn well(
                 }
             }
         }
+    }
+    if samples == 0 {
+        return Err(error(format!(
+            "its ball of {ball_um} um holds no sample point of the {h} um voxels: make \
+             terminal_ball_um at least {h} um, the voxel size",
+            h = grid.voxel_um
+        )));
     }
     let sum: f64 = weights.iter().sum();
     if sum == 0.0 {
@@ -428,11 +471,44 @@ fn root_pressures(graph: &VesselGraph, perfusion: &Perfusion) -> Result<Vec<f64>
                 .or(root.pressure_pa)
                 .filter(|p| p.is_finite())
                 .ok_or_else(|| {
-                    VoxelError::Contract(ContractError::Invalid(format!(
+                    invalid(format!(
                         "tree {letter}: no pressure at its root, which the vessel set states \
                          none of (or none finite): give it as '{tag}' in perfusion.boundaries"
-                    )))
+                    ))
                 })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ball_holding_no_sample_is_an_error_naming_the_terminal() {
+        // A ball of 10 um at a corner of voxels of 100 um, whose nearest samples lie 12.5 um
+        // away along each axis: `assemble` refuses a ball below the voxel size before, so the
+        // well is asked for directly.
+        let grid = Grid::new([[0.0; 3], [400.0; 3]], 100.0).unwrap();
+        let terminal = GraphTerminal {
+            tree: TreeId::P,
+            node: 0,
+            at_um: [200.0; 3],
+            radius_um: 4.0,
+            pressure_pa: None,
+            flow_um3_per_s: None,
+        };
+        let tissue = vec![1.0; grid.len()];
+        let error = well(&grid, 0, &terminal, &tissue, 1.0, 10.0).unwrap_err();
+        let VoxelError::Terminal { tree, at_um, .. } = &error else {
+            panic!("{error}");
+        };
+        assert_eq!((*tree, *at_um), (TreeId::P, [200.0; 3]));
+        let message = error.to_string();
+        assert!(message.contains("no sample"), "{message}");
+        assert!(
+            message.contains("10 um") && message.contains("100 um"),
+            "{message}"
+        );
+    }
 }
