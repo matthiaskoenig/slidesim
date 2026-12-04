@@ -568,13 +568,8 @@ fn a_permeability_by_map_or_direction_is_refused() {
     assert!(error.contains("k_across"), "{error}");
 }
 
-/// The terminal ball of set 10 in the trees mode, in um. The terminal vessels of set 10 have radii
-/// of 1167 (A), 1656 (P) and 1830 um (V), and a ball is at least twice its terminal's lumen
-/// radius ([`well_conductance`]): the 1200 um of the trees scene is too small for any of them.
-const SET_10_BALL_UM: f64 = 4000.0;
-
-/// The study, the scene's voxel grid at `voxel_um` and the vessel set of set 10 in a mode; in the
-/// trees mode with terminal balls of [`SET_10_BALL_UM`].
+/// The study, the scene's voxel grid at `voxel_um` and the vessel set of set 10 in a mode, as
+/// the testdata ship them but for the voxel size.
 fn set_10(mode: &str, voxel_um: f64) -> (VoxelSpec, Perfusion, VesselTrees) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
     let study = Study::load(dir.join(format!("vessels_10_ged_{mode}.study.json"))).unwrap();
@@ -583,9 +578,6 @@ fn set_10(mode: &str, voxel_um: f64) -> (VoxelSpec, Perfusion, VesselTrees) {
         panic!("not a voxels scene");
     };
     spec.voxel_um = voxel_um;
-    if spec.terminals == VoxelTerminals::Trees {
-        spec.terminal_ball_um = Some(SET_10_BALL_UM);
-    }
     let raw = VesselTrees::load(&spec.path).unwrap();
     (spec, study.perfusion.unwrap(), raw)
 }
@@ -607,6 +599,7 @@ fn set_10_assembles_in_both_modes() {
     }
 
     let (spec, perfusion, raw) = set_10("trees", 1000.0);
+    let ball_um = spec.terminal_ball_um.unwrap();
     let trees = assemble(&spec, &perfusion, &raw).unwrap();
     assert_eq!(trees.wells.len(), terminals);
     assert_eq!(trees.graph.terminals.len(), terminals);
@@ -621,8 +614,53 @@ fn set_10_assembles_in_both_modes() {
     }
     for well in &trees.wells {
         let terminal = &trees.graph.terminals[well.terminal as usize];
-        let g = well_conductance(SIGMA, terminal.radius_um, SET_10_BALL_UM).unwrap();
+        let g = well_conductance(SIGMA, terminal.radius_um, ball_um).unwrap();
         assert_close(well.g.iter().sum(), g, 1e-12, "a well of set 10");
+    }
+
+    // The beads lie at the graph's terminals with the graph's vessel radii: each voxel takes the
+    // deepest bead holding its centre, the first of equals.
+    let grid = &beads.grid;
+    for (i, &tag) in beads.bead_tag.iter().enumerate() {
+        let centre = grid.centre_um(grid.ijk(i));
+        let mut expected = (0u8, f64::INFINITY);
+        for terminal in &trees.graph.terminals {
+            let r = terminal.radius_um.max(1200.0);
+            let d2: f64 = (0..3)
+                .map(|a| (centre[a] - terminal.at_um[a]).powi(2))
+                .sum();
+            let depth = d2.sqrt() - r;
+            if depth <= 0.0 && depth < expected.1 {
+                let tag = match terminal.tree {
+                    TreeId::A => 1,
+                    TreeId::P => 2,
+                    _ => 3,
+                };
+                expected = (tag, depth);
+            }
+        }
+        assert_eq!(tag, expected.0, "voxel {i}");
+    }
+}
+
+#[test]
+fn the_trees_testdata_scene_assembles() {
+    // The testdata studies and scenes as shipped, at 1000 um: the rules of the problem (a
+    // terminal ball at least twice its vessel's radius, a voxel centre in each bead) hold for
+    // them.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
+    for mode in ["trees", "beads"] {
+        let study = Study::load(dir.join(format!("vessels_10_ged_{mode}.study.json"))).unwrap();
+        let scene = Scene::load(&study.scene).unwrap();
+        contracts::check_voxels(&study, &scene).unwrap();
+        let MeshSource::Voxels(mut spec) = scene.mesh else {
+            panic!("not a voxels scene");
+        };
+        spec.voxel_um = 1000.0;
+        let raw = VesselTrees::load(&spec.path).unwrap();
+        if let Err(error) = assemble(&spec, study.perfusion.as_ref().unwrap(), &raw) {
+            panic!("{mode}: {error}");
+        }
     }
 }
 

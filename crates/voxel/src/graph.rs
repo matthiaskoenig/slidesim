@@ -10,7 +10,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::PI;
 
-use vessels::{Capsule, RawSegment, RawTree, TreeId, VesselError, VesselTrees, radius_um};
+use vessels::{
+    Capsule, RawSegment, RawTerminal, RawTree, TreeId, VesselError, VesselTrees, radius_um,
+};
 
 use crate::clip::{MIN_PIECE_OVER_VOXEL, Piece, clip_segment};
 use crate::{Grid, VoxelError};
@@ -183,33 +185,14 @@ impl VesselGraph {
             trees.insert(tree.id, (topology, last_pieces));
         }
         for terminal in raw.terminals.iter().filter(|t| t.tree != TreeId::B) {
-            let at_um = terminal.at.map(|x| x * UM_PER_MM);
-            let error = |message: String| VoxelError::Terminal {
-                tree: terminal.tree,
-                at_um,
-                message,
-            };
-            if !at_um.iter().all(|x| x.is_finite()) {
-                return Err(error("its position is not finite".to_string()));
-            }
-            if !grid.in_closed_box(at_um) {
-                return Err(error(format!(
-                    "outside the box of the grid, {:?} to {:?} um",
-                    grid.min_um,
-                    grid.upper_um()
-                )));
-            }
-            let Some((topology, last_pieces)) = trees.get(&terminal.tree) else {
-                return Err(error("its tree is not in the vessel set".to_string()));
-            };
-            let Some(&vertex) = topology.vertex.get(&key(terminal.at)) else {
-                return Err(error("at no node of its tree".to_string()));
-            };
-            let Some(segment) = topology.parent[vertex] else {
-                return Err(error("on the root of its tree".to_string()));
-            };
-            let Some(node) = last_pieces[segment] else {
-                return Err(error("its segment has no piece in the box".to_string()));
+            let topology = trees.get(&terminal.tree).map(|(topology, _)| topology);
+            let (at_um, segment) = place_terminal(terminal, grid, topology)?;
+            let Some(node) = trees[&terminal.tree].1[segment] else {
+                return Err(VoxelError::Terminal {
+                    tree: terminal.tree,
+                    at_um,
+                    message: "its segment has no piece in the box".to_string(),
+                });
             };
             builder.graph.terminals.push(GraphTerminal {
                 tree: terminal.tree,
@@ -222,6 +205,88 @@ impl VesselGraph {
         }
         Ok(builder.graph)
     }
+}
+
+/// A terminal of the arterial, portal or venous tree with the radius of its vessel, where it
+/// exchanges with the tissue; what the beads need of it, without the graph of the trees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TerminalPoint {
+    /// The tree.
+    pub tree: TreeId,
+    /// The terminal point in um.
+    pub at_um: [f64; 3],
+    /// The radius in um of the segment ending at the terminal, as [`GraphTerminal::radius_um`].
+    pub radius_um: f64,
+}
+
+/// The terminals of the arterial, portal and venous trees of `raw`, in the order of `T.arrow`,
+/// each with the radius of the segment it ends: the terminals [`VesselGraph::rasterize`] places,
+/// with the same checks of the trees' topology and of the terminals and the same radius, but no
+/// vessel pieces.
+///
+/// Errors: those of [`VesselGraph::rasterize`] for the topology of a tree and for a terminal,
+/// but for a terminal whose segment has no piece in the box; [`VoxelError::Vessels`] for the
+/// radius of a segment ending at a terminal that is not finite and positive.
+pub(crate) fn terminal_points(
+    raw: &VesselTrees,
+    grid: &Grid,
+) -> Result<Vec<TerminalPoint>, VoxelError> {
+    let mut trees = HashMap::new();
+    for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
+        trees.insert(tree.id, (tree, Topology::of(tree)?));
+    }
+    (raw.terminals.iter())
+        .filter(|t| t.tree != TreeId::B)
+        .map(|terminal| {
+            let found = trees.get(&terminal.tree);
+            let (at_um, s) = place_terminal(terminal, grid, found.map(|(_, t)| t))?;
+            let tree = found.expect("a placed terminal has a tree").0;
+            let segment = &tree.segments[s];
+            let radius_um = segment_radius_um(tree.id, s, segment, um(segment.a), um(segment.b))?;
+            Ok(TerminalPoint {
+                tree: tree.id,
+                at_um,
+                radius_um,
+            })
+        })
+        .collect()
+}
+
+/// The point in um of `terminal` and the segment of its tree that ends there, coming from the
+/// root, with `topology` the topology of its tree where the set has the tree. An error naming the
+/// terminal for a position that is not finite, outside the box of `grid`, of a tree not in the
+/// set, at no node of its tree or on its root.
+fn place_terminal(
+    terminal: &RawTerminal,
+    grid: &Grid,
+    topology: Option<&Topology>,
+) -> Result<([f64; 3], usize), VoxelError> {
+    let at_um = um(terminal.at);
+    let error = |message: String| VoxelError::Terminal {
+        tree: terminal.tree,
+        at_um,
+        message,
+    };
+    if !at_um.iter().all(|x| x.is_finite()) {
+        return Err(error("its position is not finite".to_string()));
+    }
+    if !grid.in_closed_box(at_um) {
+        return Err(error(format!(
+            "outside the box of the grid, {:?} to {:?} um",
+            grid.min_um,
+            grid.upper_um()
+        )));
+    }
+    let Some(topology) = topology else {
+        return Err(error("its tree is not in the vessel set".to_string()));
+    };
+    let Some(&vertex) = topology.vertex.get(&key(terminal.at)) else {
+        return Err(error("at no node of its tree".to_string()));
+    };
+    let Some(segment) = topology.parent[vertex] else {
+        return Err(error("on the root of its tree".to_string()));
+    };
+    Ok((at_um, segment))
 }
 
 /// The key a node position is matched by: its bits, as `vessels` keys the node pressures.

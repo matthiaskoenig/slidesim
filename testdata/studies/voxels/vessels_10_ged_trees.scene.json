@@ -8,6 +8,6 @@
     "bounds_um": [[0, 0, 0], [100000, 100000, 20000]],
     "voxel_um": 400.0,
     "terminals": "trees",
-    "terminal_ball_um": 1200.0
+    "terminal_ball_um": 4000.0
   }
 }

@@ -18,7 +18,7 @@ use rayon::prelude::*;
 use vessels::{Capsule, TreeId, VesselTrees};
 
 use crate::fractions::{SAMPLES, samples_inside, voxel_ranges};
-use crate::graph::lumen_capsules;
+use crate::graph::{TerminalPoint, lumen_capsules, terminal_points};
 use crate::{Fractions, GraphTerminal, Grid, VesselGraph, VoxelError};
 
 /// The coupling of one terminal node of a tree to the tissue voxels of the ball around its
@@ -93,13 +93,15 @@ impl PerfusionProblem {
     /// `perfusion`: its conductivity (`k_across / viscosity`, a constant: the voxel engine takes
     /// no permeability by map and no flow direction) and the pressures of its tags.
     ///
-    /// The graph of the trees is rasterized in both modes ([`VesselGraph::rasterize`]), which
-    /// checks the trees and places each terminal on its vessel; the beads mode keeps only the
-    /// terminals' points and radii for its beads. The voxels' fractions, the faces and the wells
+    /// The trees mode rasterizes the graph of the trees ([`VesselGraph::rasterize`]); the beads
+    /// mode places only the terminals on the trees, for the points and the vessel radii of its
+    /// beads, with the same checks of the trees and of the terminals and the same radius as the
+    /// graph's terminals ([`GraphTerminal`]). The voxels' fractions, the faces and the wells
     /// run on the threads of the rayon pool `assemble` is called in (`ThreadPool::install`; the
     /// global pool outside one), and the problem is the same bit for bit on any number of them.
     ///
-    /// Errors: those of [`VoxelSpec::validate`], [`Grid::new`] and [`VesselGraph::rasterize`];
+    /// Errors: those of [`VoxelSpec::validate`], [`Grid::new`] and [`VesselGraph::rasterize`] (in
+    /// the beads mode, those of the trees' topology and of the terminals);
     /// [`VoxelError::Contract`] for a permeability by map or a flow direction, a pressure of the
     /// beads mode's tags that the study does not give, and a root whose pressure neither the study
     /// (its tree's root tag) nor the vessel set gives, naming the tree and the tag;
@@ -115,7 +117,21 @@ impl PerfusionProblem {
         spec.validate()?;
         let grid = Grid::new(spec.bounds_um, spec.voxel_um)?;
         let sigma = conductivity(perfusion)?;
-        let graph = VesselGraph::rasterize(raw, &grid, perfusion.viscosity)?;
+        let (graph, points) = match spec.terminals {
+            VoxelTerminals::Beads => {
+                let empty = VesselGraph {
+                    nodes: Vec::new(),
+                    edges: Vec::new(),
+                    roots: Vec::new(),
+                    terminals: Vec::new(),
+                };
+                (empty, terminal_points(raw, &grid)?)
+            }
+            VoxelTerminals::Trees => (
+                VesselGraph::rasterize(raw, &grid, perfusion.viscosity)?,
+                Vec::new(),
+            ),
+        };
         let capsules = if spec.carve_lumen {
             lumen_capsules(raw)?
         } else {
@@ -128,19 +144,14 @@ impl PerfusionProblem {
         let problem = match spec.terminals {
             VoxelTerminals::Beads => {
                 let pressures = (spec.terminals.tags()).map(|tag| tag_pressure(perfusion, tag));
-                let (fixed_pa, bead_tag) = beads(&grid, &graph.terminals, spec.bead_um, pressures)?;
+                let (fixed_pa, bead_tag) = beads(&grid, &points, spec.bead_um, pressures)?;
                 PerfusionProblem {
                     grid,
                     face_g,
                     fixed_pa,
                     bead_tag,
                     wells: Vec::new(),
-                    graph: VesselGraph {
-                        nodes: Vec::new(),
-                        edges: Vec::new(),
-                        roots: Vec::new(),
-                        terminals: Vec::new(),
-                    },
+                    graph,
                     root_pa: Vec::new(),
                     fractions,
                 }
@@ -281,7 +292,7 @@ fn bead_code(tree: TreeId) -> u8 {
 /// venous beads.
 fn beads(
     grid: &Grid,
-    terminals: &[GraphTerminal],
+    terminals: &[TerminalPoint],
     bead_um: Option<f64>,
     pressures: [Option<f64>; 3],
 ) -> Result<(Vec<f64>, Vec<u8>), VoxelError> {

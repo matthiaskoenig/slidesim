@@ -1865,7 +1865,7 @@ fn voxel_studies_in_testdata_load() {
     let (trees, trees_scene) = voxel_study("vessels_10_ged_trees.study.json");
     let spec = voxel_spec_of(&trees_scene);
     assert_eq!(spec.terminals, VoxelTerminals::Trees);
-    assert_eq!(spec.terminal_ball_um, Some(1200.0));
+    assert_eq!(spec.terminal_ball_um, Some(4000.0));
     assert_eq!(spec.bead_um, None);
     assert!(
         spec.carve_lumen,
