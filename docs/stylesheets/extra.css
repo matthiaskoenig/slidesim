@@ -41,3 +41,25 @@
   flex-wrap: wrap;
   gap: .6rem;
 }
+
+/* The figures of the voxel methods (`docs/methods/voxel/*.svg`), inlined into their pages by
+   pymdownx.snippets. Each file styles itself with the variables below and falls back to the
+   light colours where they are not set, so it reads on its own as well; on the page they follow
+   the theme. Each figure sits in a `<figure class="vx-figure">` with its caption. */
+.md-typeset figure.vx-figure { display: block; margin: 1.4em auto; max-width: 46rem; }
+.md-typeset figure.vx-figure > svg { width: 100%; height: auto; }
+.md-typeset figure.vx-figure figcaption { max-width: none; margin: .5em 0 0; font-size: .7rem;
+  color: var(--md-default-fg-color--light); text-align: left; font-style: normal; }
+.vx-fig {
+  --vx-ink: var(--md-default-fg-color, #1f1f1f);
+  --vx-soft: var(--md-default-fg-color--light, #5f5f5c);
+  --vx-line: var(--md-default-fg-color--lighter, #b8b8b4);
+  --vx-bg: var(--md-default-bg-color, #ffffff);
+  --vx-font: var(--md-text-font-family, system-ui);
+  --vx-accent: #3f51b5;
+  --vx-a: #c62828; --vx-p: #7b1fa2; --vx-v: #1565c0; --vx-tissue: #2e7d32; --vx-warm: #e65100;
+}
+[data-md-color-scheme="slate"] .vx-fig {
+  --vx-accent: #8c9eff;
+  --vx-a: #ef5350; --vx-p: #ce93d8; --vx-v: #64b5f6; --vx-tissue: #81c784; --vx-warm: #ffb74d;
+}

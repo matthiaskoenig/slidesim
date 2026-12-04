@@ -41,6 +41,16 @@ nav = [
     { "Perfusion" = "methods/perfusion.md" },
     { "Cell models" = "methods/cells.md" },
     { "Regimes" = "methods/regimes.md" },
+    { "Voxel simulator" = [
+      { "Overview" = "methods/voxel/index.md" },
+      { "Grid and geometry" = "methods/voxel/geometry.md" },
+      { "Perfusion" = "methods/voxel/perfusion.md" },
+      { "Linear solver" = "methods/voxel/solver.md" },
+      { "Transport" = "methods/voxel/transport.md" },
+      { "Cell models on the GPU" = "methods/voxel/cells.md" },
+      { "Observation: MRI and CT" = "methods/voxel/observation.md" },
+      { "Result store" = "methods/voxel/store.md" },
+    ] },
     { "Perfusion parameters" = "parameters/m2-perfusion-mouse.md" },
   ] },
   { "Results" = [
@@ -124,5 +134,11 @@ pymdownx.highlight.anchor_linenums = true
 pymdownx.highlight.line_spans = "__span"
 pymdownx.highlight.pygments_lang_class = true
 pymdownx.inlinehilite = {}
-pymdownx.superfences = {}
+# the workflow diagrams of the methods pages, drawn by Mermaid in the browser
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+# the figures of the voxel methods (`docs/methods/voxel/*.svg`), inlined into their pages so that
+# they take the colours of the theme (`docs/stylesheets/extra.css`); a missing file fails the build
+pymdownx.snippets = { base_path = ["docs"], check_paths = true }
 pymdownx.tabbed.alternate_style = true

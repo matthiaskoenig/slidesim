@@ -1,0 +1,124 @@
+<svg class="vx-fig" viewBox="0 0 790 440" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Left: a terminal vessel ends inside a ball of radius R over the voxel grid; each voxel couples to the terminal's node with a weight from its overlap with the ball times its tissue fraction, so voxels in the vessel's lumen weigh less. The lumen radius r_w, the ball radius R and the radius r_e = 5R/6 are marked. Right: the pressure of a source spread uniformly over the ball: a parabola inside, Q over 4 pi sigma r outside. Its mean over the ball equals the exterior point-source solution at r_e. The node pressure is that solution at r_w, and the drop from it to the ball mean is the flow over the well conductance G.">
+  <style>
+    .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
+    .vx-fig text.s { font-size: 12px; fill: var(--vx-soft, #5f5f5c); }
+    .vx-fig text.m { font-family: "Times New Roman", Times, serif; font-style: italic; font-size: 15px; }
+    .vx-fig text.b { font-weight: 600; }
+    .vx-fig text.l { text-anchor: start; }
+    .vx-fig text.r { text-anchor: end; }
+    .vx-fig text.h { paint-order: stroke; stroke: var(--vx-bg, #fff); stroke-width: 4px; stroke-linejoin: round; }
+    .vx-fig .grid { stroke: var(--vx-line, #b8b8b4); stroke-width: 1; fill: none; }
+    .vx-fig .ink { stroke: var(--vx-ink, #1f1f1f); stroke-width: 1.5; fill: none; }
+    .vx-fig .soft { stroke: var(--vx-soft, #5f5f5c); stroke-width: 1.2; fill: none; }
+    .vx-fig .thin { stroke-width: 1; }
+    .vx-fig .dash { stroke-dasharray: 5 4; }
+    .vx-fig .dot { stroke-dasharray: 2 3; }
+    .vx-fig .f-ink { fill: var(--vx-ink, #1f1f1f); stroke: none; }
+    .vx-fig .f-bg { fill: var(--vx-bg, #fff); }
+    .vx-fig .f-soft { fill: var(--vx-soft, #5f5f5c); stroke: none; }
+    .vx-fig .ring { fill: var(--vx-bg, #fff); stroke: var(--vx-accent, #3f51b5); stroke-width: 2; }
+    .vx-fig .acc { stroke: var(--vx-accent, #3f51b5); stroke-width: 2; fill: none; }
+    .vx-fig .f-acc { fill: var(--vx-accent, #3f51b5); }
+    .vx-fig .t-acc { fill: color-mix(in srgb, var(--vx-accent, #3f51b5) 14%, transparent); }
+    .vx-fig .va { stroke: var(--vx-a, #c62828); fill: none; }
+    .vx-fig .vv { stroke: var(--vx-v, #1565c0); fill: none; }
+    .vx-fig .vw { stroke: var(--vx-warm, #e65100); fill: none; }
+    .vx-fig .f-a { fill: var(--vx-a, #c62828); }
+    .vx-fig .f-v { fill: var(--vx-v, #1565c0); }
+    .vx-fig .f-w { fill: var(--vx-warm, #e65100); }
+    .vx-fig .band-a { stroke: color-mix(in srgb, var(--vx-a, #c62828) 28%, transparent); stroke-linecap: round; fill: none; }
+    .vx-fig .t-ball { fill: color-mix(in srgb, var(--vx-accent, #3f51b5) 34%, transparent); stroke: none; }
+    .vx-fig .t-a { fill: color-mix(in srgb, var(--vx-a, #c62828) 22%, transparent); }
+    .vx-fig .t-v { fill: color-mix(in srgb, var(--vx-v, #1565c0) 18%, transparent); }
+    .vx-fig .t-w { fill: color-mix(in srgb, var(--vx-warm, #e65100) 20%, transparent); }
+    .vx-fig .t-tis { fill: color-mix(in srgb, var(--vx-tissue, #2e7d32) 16%, transparent); }
+    .vx-fig .tis { stroke: var(--vx-tissue, #2e7d32); fill: none; }
+    .vx-fig text.c-a { fill: var(--vx-a, #c62828); }
+    .vx-fig text.c-v { fill: var(--vx-v, #1565c0); }
+    .vx-fig text.c-w { fill: var(--vx-warm, #e65100); }
+    .vx-fig text.c-acc { fill: var(--vx-accent, #3f51b5); }
+    .vx-fig text.c-tis { fill: var(--vx-tissue, #2e7d32); }
+  </style>
+    <rect class="t-ball" x="50" y="155" width="40" height="40" style="opacity:0.38"/>
+    <rect class="t-ball" x="50" y="195" width="40" height="40" style="opacity:0.75"/>
+    <rect class="t-ball" x="50" y="235" width="40" height="40" style="opacity:0.58"/>
+    <rect class="t-ball" x="50" y="275" width="40" height="40" style="opacity:0.12"/>
+    <rect class="t-ball" x="90" y="75" width="40" height="40" style="opacity:0.03"/>
+    <rect class="t-ball" x="90" y="155" width="40" height="40" style="opacity:0.08"/>
+    <rect class="t-ball" x="90" y="195" width="40" height="40" style="opacity:0.84"/>
+    <rect class="t-ball" x="90" y="235" width="40" height="40" style="opacity:1.00"/>
+    <rect class="t-ball" x="90" y="275" width="40" height="40" style="opacity:0.91"/>
+    <rect class="t-ball" x="90" y="315" width="40" height="40" style="opacity:0.12"/>
+    <rect class="t-ball" x="130" y="75" width="40" height="40" style="opacity:0.58"/>
+    <rect class="t-ball" x="130" y="115" width="40" height="40" style="opacity:0.36"/>
+    <rect class="t-ball" x="130" y="195" width="40" height="40" style="opacity:0.16"/>
+    <rect class="t-ball" x="130" y="235" width="40" height="40" style="opacity:0.92"/>
+    <rect class="t-ball" x="130" y="275" width="40" height="40" style="opacity:1.00"/>
+    <rect class="t-ball" x="130" y="315" width="40" height="40" style="opacity:0.58"/>
+    <rect class="t-ball" x="170" y="75" width="40" height="40" style="opacity:0.75"/>
+    <rect class="t-ball" x="170" y="115" width="40" height="40" style="opacity:0.98"/>
+    <rect class="t-ball" x="170" y="155" width="40" height="40" style="opacity:0.23"/>
+    <rect class="t-ball" x="170" y="235" width="40" height="40" style="opacity:0.56"/>
+    <rect class="t-ball" x="170" y="275" width="40" height="40" style="opacity:1.00"/>
+    <rect class="t-ball" x="170" y="315" width="40" height="40" style="opacity:0.75"/>
+    <rect class="t-ball" x="210" y="75" width="40" height="40" style="opacity:0.58"/>
+    <rect class="t-ball" x="210" y="115" width="40" height="40" style="opacity:1.00"/>
+    <rect class="t-ball" x="210" y="155" width="40" height="40" style="opacity:0.94"/>
+    <rect class="t-ball" x="210" y="195" width="40" height="40" style="opacity:0.56"/>
+    <rect class="t-ball" x="210" y="235" width="40" height="40" style="opacity:0.94"/>
+    <rect class="t-ball" x="210" y="275" width="40" height="40" style="opacity:1.00"/>
+    <rect class="t-ball" x="210" y="315" width="40" height="40" style="opacity:0.58"/>
+    <rect class="t-ball" x="250" y="75" width="40" height="40" style="opacity:0.12"/>
+    <rect class="t-ball" x="250" y="115" width="40" height="40" style="opacity:0.91"/>
+    <rect class="t-ball" x="250" y="155" width="40" height="40" style="opacity:1.00"/>
+    <rect class="t-ball" x="250" y="195" width="40" height="40" style="opacity:1.00"/>
+    <rect class="t-ball" x="250" y="235" width="40" height="40" style="opacity:1.00"/>
+    <rect class="t-ball" x="250" y="275" width="40" height="40" style="opacity:0.91"/>
+    <rect class="t-ball" x="250" y="315" width="40" height="40" style="opacity:0.12"/>
+    <rect class="t-ball" x="290" y="115" width="40" height="40" style="opacity:0.12"/>
+    <rect class="t-ball" x="290" y="155" width="40" height="40" style="opacity:0.58"/>
+    <rect class="t-ball" x="290" y="195" width="40" height="40" style="opacity:0.75"/>
+    <rect class="t-ball" x="290" y="235" width="40" height="40" style="opacity:0.58"/>
+    <rect class="t-ball" x="290" y="275" width="40" height="40" style="opacity:0.12"/>
+    <path class="grid" d="M10 35V395M50 35V395M90 35V395M130 35V395M170 35V395M210 35V395M250 35V395M290 35V395M330 35V395M370 35V395M10 35H370M10 75H370M10 115H370M10 155H370M10 195H370M10 235H370M10 275H370M10 315H370M10 355H370M10 395H370"/>
+    <clipPath id="vx-well-grid"><rect x="10" y="35" width="360" height="360"/></clipPath>
+    <g clip-path="url(#vx-well-grid)">
+      <path class="band-a" style="stroke-width:78" d="M-20 34.2L190 215"/>
+      <path class="va" style="stroke-width:1.2" d="M-20 34.2L190 215"/>
+    </g>
+    <circle class="acc dash" cx="190" cy="215" r="130"/>
+    <circle class="vw dot" style="stroke-width:2" cx="190" cy="215" r="108.3"/>
+    <circle class="va" style="stroke-width:1.5" cx="190" cy="215" r="39"/>
+    <path class="ink thin" d="M190 215H320M190 215V323.3M190 215L162.4 242.6"/>
+    <circle class="f-ink" cx="190" cy="215" r="3.5"/>
+    <text class="m h" x="292" y="208">R</text>
+    <text class="m h l" x="196" y="300">r<tspan dy="4" font-size="11">e</tspan></text>
+    <text class="m h r" x="160" y="262">r<tspan dy="4" font-size="11">w</tspan></text>
+    <text class="s l" x="10" y="26">vessel (lumen radius r<tspan dy="3" font-size="9">w</tspan><tspan dy="-3">)</tspan></text>
+    <text class="s c-acc h" x="190" y="418">ball of radius R around the terminal point</text>
+    <text class="s h" x="190" y="434">shade: overlap with the ball &#215; tissue fraction</text>
+    <path class="soft" d="M440 330H760M440 330V40"/>
+    <path class="soft thin" d="M485 330V336M565 330V336M590 330V336M740 330V336"/>
+    <text class="m" x="485" y="352">r<tspan dy="4" font-size="11">w</tspan></text>
+    <text class="m" x="565" y="352">r<tspan dy="4" font-size="11">e</tspan></text>
+    <text class="m" x="592" y="352">R</text>
+    <text class="m" x="740" y="352">2R</text>
+    <text class="m" x="768" y="335">r</text>
+    <text class="m" x="440" y="30">p</text>
+    <path class="grid dash" d="M590 40V330"/>
+    <path class="soft dot" d="M485 63.3V330M565 234V330"/>
+    <path class="va dash" style="stroke-width:1.5" d="M485 63.3L492.5 101.4L500 130L507.5 152.2L515 170L530 196.7L545 215.7L565 234L575 241.1L590 250"/>
+    <path class="ink" style="stroke-width:2" d="M440 210Q515 210 590 250L627.5 266L665 276.7L702.5 284.3L740 290"/>
+    <path class="vw" style="stroke-width:2" d="M440 234H590"/>
+    <path class="soft dot" d="M485 63.3H660M590 234H660"/>
+    <path class="ink thin" d="M652 68V229M648 74L652 66L656 74M648 223L652 231L656 223"/>
+    <text class="s l" x="662" y="146">drop Q/G =</text>
+    <text class="s l" x="662" y="162">Q/(4&#960;&#963;) (1/r<tspan dy="3" font-size="9">w</tspan><tspan dy="-3"> &#8722; 1/r</tspan><tspan dy="3" font-size="9">e</tspan><tspan dy="-3">)</tspan></text>
+    <circle class="ring" cx="485" cy="63.3" r="5"/>
+    <circle class="f-w" cx="565" cy="234" r="4"/>
+    <text class="s l h" x="495" y="58">node: exterior solution at r<tspan dy="3" font-size="9">w</tspan></text>
+    <text class="s l c-w h" x="446" y="252">mean over the ball</text>
+    <text class="s l h" x="612" y="300">outside: Q/(4&#960;&#963;r)</text>
+    <text class="s h" x="512" y="290">inside the ball:</text>
+    <text class="s h" x="512" y="305">Q(3R&#178; &#8722; r&#178;)/(8&#960;&#963;R&#179;)</text>
+</svg>
