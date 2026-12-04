@@ -46,7 +46,7 @@ pub use voxel::{
 };
 pub use voxel_summary::{
     DeviceChoice, DeviceSummary, TagFlow, VOXEL_SUMMARY_VERSION, VoxelDevice,
-    VoxelPerfusionSummary, VoxelSummary, schema_voxel_summary,
+    VoxelPerfusionSummary, VoxelPhases, VoxelSummary, schema_voxel_summary,
 };
 
 use std::path::{Path, PathBuf};

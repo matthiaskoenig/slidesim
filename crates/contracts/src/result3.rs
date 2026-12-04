@@ -28,6 +28,7 @@ pub struct GridMeta {
     pub voxel_um: f64,
     /// The number of voxels along x, y and z, each at least 1. The arrays of the store run z, y,
     /// x: level 0 of an image is `[dims[2], dims[1], dims[0]]`.
+    #[schemars(inner(range(min = 1)))]
     pub dims: [usize; 3],
 }
 

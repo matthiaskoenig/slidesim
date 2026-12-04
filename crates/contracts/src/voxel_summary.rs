@@ -5,8 +5,6 @@
 //! residual and imbalance) and the wall time of each phase. Units: flows um^3/s, pressures Pa,
 //! times s.
 
-use std::collections::BTreeMap;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -53,10 +51,23 @@ pub struct VoxelSummary {
     pub grid: GridMeta,
     /// The steady perfusion.
     pub perfusion: VoxelPerfusionSummary,
-    /// The wall time in s of each phase: `setup` (the study, the scene, the vessel set and the
-    /// perfusion problem), `perfusion` (the solve), `output` (the store and this summary's
-    /// numbers) and `total` (the whole run).
-    pub phases: BTreeMap<String, f64>,
+    /// The wall time of each phase.
+    pub phases: VoxelPhases,
+}
+
+/// The wall time in s of each phase of a voxel run.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelPhases {
+    /// The study, the scene, the vessel set, the perfusion problem, and in the beads mode the
+    /// trees' graph of the store's vessels; the output directory prepared.
+    pub setup: f64,
+    /// The steady perfusion solve.
+    pub perfusion: f64,
+    /// The store.
+    pub output: f64,
+    /// The whole run, up to the summary.
+    pub total: f64,
 }
 
 /// The device of a voxel run.

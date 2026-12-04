@@ -311,7 +311,8 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("error: {e}");
+            // The error and its causes, as the finite elements print theirs.
+            eprintln!("error: {}", simulation::causes(&anyhow::Error::from(e)));
             ExitCode::FAILURE
         }
     }

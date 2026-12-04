@@ -52,7 +52,7 @@
           "description": "The number of voxels along x, y and z, each at least 1. The arrays of the store run z, y,\nx: level 0 of an image is `[dims[2], dims[1], dims[0]]`.",
           "items": {
             "format": "uint",
-            "minimum": 0,
+            "minimum": 1,
             "type": "integer"
           },
           "maxItems": 3,
@@ -232,6 +232,39 @@
       ],
       "type": "object"
     },
+    "VoxelPhases": {
+      "additionalProperties": false,
+      "description": "The wall time in s of each phase of a voxel run.",
+      "properties": {
+        "output": {
+          "description": "The store.",
+          "format": "double",
+          "type": "number"
+        },
+        "perfusion": {
+          "description": "The steady perfusion solve.",
+          "format": "double",
+          "type": "number"
+        },
+        "setup": {
+          "description": "The study, the scene, the vessel set, the perfusion problem, and in the beads mode the\ntrees' graph of the store's vessels; the output directory prepared.",
+          "format": "double",
+          "type": "number"
+        },
+        "total": {
+          "description": "The whole run, up to the summary.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "setup",
+        "perfusion",
+        "output",
+        "total"
+      ],
+      "type": "object"
+    },
     "VoxelTerminals": {
       "description": "How the terminals of the vessel trees meet the tissue of a voxel grid.",
       "oneOf": [
@@ -265,12 +298,8 @@
       "description": "The steady perfusion."
     },
     "phases": {
-      "additionalProperties": {
-        "format": "double",
-        "type": "number"
-      },
-      "description": "The wall time in s of each phase: `setup` (the study, the scene, the vessel set and the\nperfusion problem), `perfusion` (the solve), `output` (the store and this summary's\nnumbers) and `total` (the whole run).",
-      "type": "object"
+      "$ref": "#/$defs/VoxelPhases",
+      "description": "The wall time of each phase."
     },
     "threads": {
       "$ref": "#/$defs/ThreadsSummary",

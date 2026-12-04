@@ -2250,23 +2250,30 @@ fn result_carries_the_slide() {
     assert!(data.meta.slide.is_none());
 }
 
-/// The beads study of vessel set 10 (`testdata/studies/voxels`) at `voxel_um`, written into `dir`
-/// with its scene: the scene's vessel set by its absolute path.
-fn voxel_beads_study(dir: &Path, voxel_um: f64) -> PathBuf {
+/// The study of vessel set 10 (`testdata/studies/voxels`) in the terminal mode `mode` (`beads`
+/// or `trees`) at `voxel_um`, written into `dir` with its scene as `<mode>_<voxel_um>.study.json`
+/// and `.scene.json`: the scene's vessel set by its absolute path.
+fn voxel_study(dir: &Path, mode: &str, voxel_um: f64) -> PathBuf {
     let voxels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
     let read = |name: &str| -> Value {
         serde_json::from_str(&std::fs::read_to_string(voxels.join(name)).unwrap()).unwrap()
     };
-    let mut scene = read("vessels_10_ged_beads.scene.json");
+    let mut scene = read(&format!("vessels_10_ged_{mode}.scene.json"));
     let set = voxels.join(scene["mesh"]["path"].as_str().unwrap());
     scene["mesh"]["path"] = Value::from(set.canonicalize().unwrap().display().to_string());
     scene["mesh"]["voxel_um"] = Value::from(voxel_um);
-    let mut study = read("vessels_10_ged_beads.study.json");
-    study["scene"] = Value::from("scene.json");
-    std::fs::write(dir.join("scene.json"), scene.to_string()).unwrap();
-    let path = dir.join("study.json");
+    let mut study = read(&format!("vessels_10_ged_{mode}.study.json"));
+    let name = format!("{mode}_{voxel_um}");
+    study["scene"] = Value::from(format!("{name}.scene.json"));
+    std::fs::write(dir.join(format!("{name}.scene.json")), scene.to_string()).unwrap();
+    let path = dir.join(format!("{name}.study.json"));
     std::fs::write(&path, study.to_string()).unwrap();
     path
+}
+
+/// The beads study of vessel set 10 at `voxel_um` ([`voxel_study`]).
+fn voxel_beads_study(dir: &Path, voxel_um: f64) -> PathBuf {
+    voxel_study(dir, "beads", voxel_um)
 }
 
 /// A voxel study runs on the voxel engine, before and without PETSc: PETSc's options name a file
@@ -2327,8 +2334,9 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
         "{}",
         parsed.perfusion.imbalance
     );
-    for phase in ["setup", "perfusion", "output"] {
-        assert!(parsed.phases.contains_key(phase), "{:?}", parsed.phases);
+    let phases = parsed.phases;
+    for phase in [phases.setup, phases.perfusion, phases.output] {
+        assert!(phase > 0.0 && phase <= phases.total, "{phases:?}");
     }
 
     let store = out.join("result.zarr");
@@ -2375,9 +2383,78 @@ fn voxel_runs_refuse_what_they_cannot_do() {
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("PETSc options"), "{}", run.stderr);
 
+    for flag in ["--no-vtu", "--no-zarr"] {
+        let mut no_format = args(&study, &out, &[]);
+        no_format.push(flag.to_string());
+        let run = slidesim(&no_format);
+        assert_eq!(
+            run.status.unwrap().code(),
+            Some(1),
+            "{flag}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.contains(flag), "{flag}: {}", run.stderr);
+    }
+
+    // Under mpiexec (as MPICH and Open MPI tell a process): one process only.
+    for name in ["PMI_SIZE", "OMPI_COMM_WORLD_SIZE"] {
+        let run = slidesim_with_env(&args(&study, &out, &[]), &[(name, Path::new("2"))]);
+        assert_eq!(
+            run.status.unwrap().code(),
+            Some(1),
+            "{name}: {}",
+            run.stderr
+        );
+        assert!(run.stderr.contains("one process"), "{name}: {}", run.stderr);
+    }
+    assert!(!out.exists(), "a refused run writes nothing");
+
     let mut fem = args(&lobule_study(), &out, &[]);
     fem.extend(["--device".to_string(), "cpu".to_string()]);
     let run = slidesim(&fem);
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("--device"), "{}", run.stderr);
+}
+
+/// A run into the directory of an earlier one replaces its store and summary: a trees run after
+/// a beads run leaves no `bead_tag`, and a run that fails leaves neither behind.
+#[test]
+fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
+    let dir = scratch("a_voxel_run_replaces_the_outputs_of_an_earlier_one");
+    let out = dir.join("out");
+    let store = out.join("result.zarr");
+    assert_success(&slidesim(&args(
+        &voxel_study(&dir, "beads", 1000.0),
+        &out,
+        &[],
+    )));
+    assert!(store.join("properties/bead_tag/zarr.json").is_file());
+
+    assert_success(&slidesim(&args(
+        &voxel_study(&dir, "trees", 1000.0),
+        &out,
+        &[],
+    )));
+    assert!(!store.join("properties/bead_tag").exists());
+    assert!(store.join("properties/pressure/0/zarr.json").is_file());
+    let summary = summary_json(&out);
+    assert_eq!(summary["perfusion"]["terminals"], "trees");
+    assert!(
+        summary["perfusion"]["nodes"].as_u64().unwrap() > 0,
+        "{summary}"
+    );
+    let root: Value =
+        serde_json::from_str(&std::fs::read_to_string(store.join("zarr.json")).unwrap()).unwrap();
+    assert_eq!(
+        root["attributes"]["slidesim"]["properties"],
+        serde_json::json!(["pressure", "lumen_fraction", "tissue_fraction"])
+    );
+
+    // At 4000 um a bead of 1200 um holds no voxel centre: the run fails after it has removed the
+    // earlier outputs, and names the terminal.
+    let run = slidesim(&args(&voxel_study(&dir, "beads", 4000.0), &out, &[]));
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("terminal of tree"), "{}", run.stderr);
+    assert!(!out.join("summary.json").exists());
+    assert!(!store.exists());
 }

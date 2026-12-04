@@ -7,13 +7,13 @@ use std::time::Instant;
 use contracts::{
     ContractError, GridMeta, MeshSource, RESULT_3_CONTRACT, Result3Meta, Scene, Study, TagFlow,
     ThreadsSource, ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelPerfusionSummary,
-    VoxelSummary, VoxelTerminals, check_voxels,
+    VoxelPhases, VoxelSummary, VoxelTerminals, check_voxels,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
 use crate::perfusion::{self, PerfusionSolution};
-use crate::store::{Store, Total};
+use crate::store::{RESULT_STORE, Store, Total};
 use crate::{Device, PerfusionProblem, Precision, VesselGraph, VoxelError};
 
 pub use contracts::DeviceChoice;
@@ -32,7 +32,8 @@ const PERFUSION_RTOL: f64 = 1e-10;
 const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", "bead_tag"];
 
 /// Runs the voxel study of the file `study_path` and writes `<out>/result.zarr` (`result/3`) and
-/// `<out>/summary.json` (`voxel-summary/1`, also returned), `out` created if missing.
+/// `<out>/summary.json` (`voxel-summary/1`, also returned), `out` created if missing and the
+/// store and the summary of an earlier run there removed once the study and its scene are read.
 ///
 /// The run takes the study, its scene (`format: "voxels"`, checked against the study by
 /// [`check_voxels`]) and the vessel set, assembles the perfusion problem and solves it on
@@ -79,20 +80,27 @@ pub fn run(
     let Some(perfusion) = &study.perfusion else {
         unreachable!("check_voxels refuses a study without perfusion");
     };
-    let precision = match study
-        .voxel
-        .as_ref()
+    let asked = (study.voxel.as_ref())
         .map(|v| v.precision)
-        .unwrap_or_default()
-    {
+        .unwrap_or_default();
+    let precision = match asked {
         contracts::Precision::Single => Precision::Single,
         contracts::Precision::Double => Precision::Double,
     };
     let raw = VesselTrees::load(&spec.path)?;
+    prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
         .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
     pool.install(|| {
         let problem = PerfusionProblem::assemble(spec, perfusion, &raw)?;
+        let grid = problem.grid;
+        let beads = spec.terminals == VoxelTerminals::Beads;
+        // The pieces of the trees, which the beads do not simulate, for a viewer's tubes.
+        let bead_graph = if beads {
+            Some(VesselGraph::rasterize(&raw, &grid, perfusion.viscosity)?)
+        } else {
+            None
+        };
         let setup = started.elapsed().as_secs_f64();
 
         let solving = Instant::now();
@@ -103,10 +111,6 @@ pub fn run(
         let solve = solving.elapsed().as_secs_f64();
 
         let writing = Instant::now();
-        std::fs::create_dir_all(out)
-            .map_err(|e| VoxelError::Store(format!("cannot create {}: {e}", out.display())))?;
-        let grid = problem.grid;
-        let beads = spec.terminals == VoxelTerminals::Beads;
         let properties: Vec<String> = (PROPERTIES[..if beads { 4 } else { 3 }].iter())
             .map(|p| p.to_string())
             .collect();
@@ -131,12 +135,9 @@ pub fn run(
             let tag: Vec<f32> = problem.bead_tag.iter().map(|&t| f32::from(t)).collect();
             store.write_property("bead_tag", &tag, None)?;
         }
-        if beads {
-            // The pieces of the trees, which the beads do not simulate, for a viewer's tubes.
-            let graph = VesselGraph::rasterize(&raw, &grid, perfusion.viscosity)?;
-            store.write_vessels(&graph, &vec![f64::NAN; graph.nodes.len()])?;
-        } else {
-            store.write_vessels(&problem.graph, &node_flows(&problem.graph, &solution))?;
+        match &bead_graph {
+            Some(graph) => store.write_vessels(graph, &vec![f64::NAN; graph.nodes.len()])?,
+            None => store.write_vessels(&problem.graph, &node_flows(&problem.graph, &solution))?,
         }
         store.write_totals(&[Total {
             name: "time".into(),
@@ -152,20 +153,17 @@ pub fn run(
             device: contracts::DeviceSummary {
                 requested: device,
                 used,
-                precision: contracts::Precision::Double,
+                precision: precision_used(used, asked),
             },
             threads,
             grid: meta.grid,
             perfusion: perfusion_summary(spec.terminals, &problem, &solution),
-            phases: [
-                ("setup", setup),
-                ("perfusion", solve),
-                ("output", output),
-                ("total", started.elapsed().as_secs_f64()),
-            ]
-            .into_iter()
-            .map(|(phase, s)| (phase.to_string(), s))
-            .collect(),
+            phases: VoxelPhases {
+                setup,
+                perfusion: solve,
+                output,
+                total: started.elapsed().as_secs_f64(),
+            },
         };
         let path = out.join(SUMMARY_FILE);
         let text = serde_json::to_string_pretty(&summary).expect("a summary is JSON") + "\n";
@@ -239,7 +237,8 @@ fn perfusion_summary(
     let tree_tag = |tree: TreeId| match tree {
         TreeId::A => tags[0],
         TreeId::P => tags[1],
-        TreeId::V | TreeId::B => tags[2],
+        TreeId::V => tags[2],
+        TreeId::B => unreachable!("the biliary tree carries no flow and has no root in the graph"),
     };
     let roots = (problem.graph.roots.iter())
         .zip(&problem.root_pa)
@@ -267,4 +266,33 @@ fn perfusion_summary(
         residual: solution.residual,
         imbalance: solution.imbalance,
     }
+}
+
+/// The precision of the states on the device `used`: double on the CPU, the reference, whatever
+/// the study asks; the study's `asked` on a GPU.
+fn precision_used(used: VoxelDevice, asked: contracts::Precision) -> contracts::Precision {
+    match used {
+        VoxelDevice::Cpu => contracts::Precision::Double,
+        VoxelDevice::Cuda => asked,
+    }
+}
+
+/// Makes the output directory `out` if missing and removes the outputs of an earlier run in it,
+/// the store and the summary, so a run that fails leaves none of them behind.
+fn prepare_out(out: &Path) -> Result<(), VoxelError> {
+    let failed = |what: &str, path: &Path, e: std::io::Error| {
+        VoxelError::Store(format!("cannot {what} {}: {e}", path.display()))
+    };
+    std::fs::create_dir_all(out).map_err(|e| failed("create", out, e))?;
+    let store = out.join(RESULT_STORE);
+    if store.is_dir() {
+        std::fs::remove_dir_all(&store).map_err(|e| failed("remove the earlier", &store, e))?;
+    } else if store.exists() {
+        std::fs::remove_file(&store).map_err(|e| failed("remove the earlier", &store, e))?;
+    }
+    let summary = out.join(SUMMARY_FILE);
+    if summary.exists() {
+        std::fs::remove_file(&summary).map_err(|e| failed("remove the earlier", &summary, e))?;
+    }
+    Ok(())
 }

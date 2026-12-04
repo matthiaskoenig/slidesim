@@ -30,11 +30,12 @@ filter = "binary_id(slidesim::cli) & test(=summary_records_threads)"
 threads-required = "num-test-threads"
 priority = 100
 
-# 8: 2 processes of 4 threads.
+# 8: 2 processes of 4 threads, or 8 threads.
 [[profile.default.overrides]]
 filter = """
 (binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
-| (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo))\
+| (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo)) \
+| (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_eight_threads))\
 """
 threads-required = 8
 priority = 90
@@ -83,8 +84,7 @@ test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
                               | test(=toy_output_bytes_equal_across_threads))) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) \
                                   | test(=runs_on_three_processes_are_reproducible))) \
-| (binary_id(voxel::problem) & test(=assemble_is_bitwise_alike_on_one_and_three_threads)) \
-| (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_three_threads))\
+| (binary_id(voxel::problem) & test(=assemble_is_bitwise_alike_on_one_and_three_threads))\
 """
 threads-required = 3
 
@@ -262,7 +262,8 @@ fail-fast = false
 filter = """
 (binary_id(slidesim::cli) & test(=summary_records_threads)) \
 | ((binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
-   | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo))) \
+   | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo)) \
+   | (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_eight_threads))) \
 | (binary_id(voxel::fractions) & test(=lumen_fraction_is_bitwise_alike_on_two_and_seven_threads)) \
 | ((binary_id(slidesim::driven) & (test(=runs_on_four_processes_are_reproducible) \
                                    | test(=transport_bitwise_across_threads))) \
@@ -293,8 +294,7 @@ filter = """
                                  | test(=toy_output_bytes_equal_across_threads))) \
    | (binary_id(slidesim::driven) & (test(=driven_parity) \
                                      | test(=runs_on_three_processes_are_reproducible))) \
-   | (binary_id(voxel::problem) & test(=assemble_is_bitwise_alike_on_one_and_three_threads)) \
-   | (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_three_threads))) \
+   | (binary_id(voxel::problem) & test(=assemble_is_bitwise_alike_on_one_and_three_threads))) \
 | (test(=parallel_on_2_processes) \
    | (binary_id(pde::multigrid) & test(=two_processes_match_one)) \
    | (binary_id(petsc::basics) & (test(=abort_ends_every_process) \

@@ -6,14 +6,16 @@
 //! - `fields/<name>` (axes `t, z, y, x`) and `properties/<name>` (`z, y, x`) are multiscale image
 //!   groups (attribute `ome`, version 0.5): level `k` is the array `<k>` of float32, fill NaN,
 //!   whose voxels are `voxel_um * 2^k` wide (the `scale` of the level) and centred `voxel_um *
-//!   2^k / 2` past the grid's corner (its `translation`); the time axis has scale 1 and
-//!   translation 0, its indices those of the output times. The levels halve each axis until
-//!   one fits a chunk ([`multiscale::level_dims`]); a coarse voxel is the weighted mean of its
-//!   block ([`multiscale`]). Each array is in chunks of 64^3 voxels (one time each), in shards
-//!   of 4 x 4 x 4 chunks, zstd level 3 within; a chunk of NaN alone is not stored. The arrays'
-//!   dimension names are their axes. Each level's attribute `range` is `[min, max]` of its
-//!   finite values (`null` without one); a field's is a list of those per output time, `null`
-//!   for a time not written.
+//!   2^k / 2` past the grid's corner (its `translation`); the time axis is in seconds where the
+//!   output times are uniform (scale the step, translation the first time), else the index of
+//!   the output time (scale 1, translation 0). The levels halve each axis until one fits a
+//!   chunk ([`multiscale::level_dims`]); a coarse voxel is the weighted mean of its block
+//!   ([`multiscale`]). Each array is in chunks of 64^3 voxels (one time each), in shards of up to
+//!   4 chunks per space axis, the whole chunks the level needs where fewer
+//!   ([`multiscale::shard_dims`]), the chunks of a shard in C order, zstd level 3 within; a
+//!   chunk of NaN alone is not stored. The arrays' dimension names are their axes. Each level's
+//!   attribute `range` is `[min, max]` of its finite values (`null` without one); a field's is
+//!   a list of those per output time, `null` for a time not written.
 //! - `vessels/{start, end, radius, tree, flow}`: per vessel piece of the trees' graph its end
 //!   points (um, `[n, 3]`), its radius (um), its tree (u8, an index into the attribute `trees`
 //!   of the group `vessels`, the letters of the trees in the order of their first piece) and
@@ -34,15 +36,16 @@ use std::sync::Arc;
 use contracts::{GridMeta, Result3Meta};
 use serde_json::{Map, Value, json};
 use vessels::TreeId;
-use zarrs::array::codec::ZstdCodec;
+use zarrs::array::codec::{ShardingCodecOptions, SubchunkWriteOrder, ZstdCodec};
 use zarrs::array::{
-    Array, ArrayBuilder, ArrayMetadataOptions, ArraySubset, CodecOptions, data_type,
+    Array, ArrayBuilder, ArrayMetadataOptions, ArraySubset, CodecOptions, CodecSpecificOptions,
+    data_type,
 };
 use zarrs::filesystem::FilesystemStore;
 use zarrs::group::GroupBuilder;
 
 use crate::{Grid, VesselGraph, VoxelError};
-use multiscale::{CHUNK, SHARD};
+use multiscale::CHUNK;
 
 /// The name of the store in the output directory.
 pub const RESULT_STORE: &str = "result.zarr";
@@ -430,8 +433,9 @@ impl Store {
                 let mut scale = Vec::new();
                 let mut translation = Vec::new();
                 if time {
-                    scale.push(1.0);
-                    translation.push(0.0);
+                    let (step, first) = time_axis(&self.meta.times);
+                    scale.push(step);
+                    translation.push(first);
                 }
                 for (_, a) in space {
                     scale.push(s);
@@ -458,11 +462,17 @@ impl Store {
         self.group(path, attributes)?;
 
         let times = self.meta.times.len() as u64;
+        // The chunks of a shard in C order: by default zarrs places them in the order their
+        // encoding ends, which depends on the threads.
+        let subchunks_in_order = CodecSpecificOptions::default().with_option(
+            ShardingCodecOptions::default().with_subchunk_write_order(SubchunkWriteOrder::C),
+        );
         let levels = (dims.iter().enumerate())
             .map(|(k, &[nx, ny, nz])| {
                 let level = format!("{path}/{k}");
                 let mut shape = vec![nz as u64, ny as u64, nx as u64];
-                let mut shard = vec![SHARD as u64; 3];
+                let [sx, sy, sz] = multiscale::shard_dims([nx, ny, nz]);
+                let mut shard = vec![sz as u64, sy as u64, sx as u64];
                 let mut chunk = vec![CHUNK as u64; 3];
                 let mut names = vec!["z", "y", "x"];
                 if time {
@@ -475,6 +485,7 @@ impl Store {
                     .subchunk_shape(chunk)
                     .bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(ZSTD_LEVEL, false))])
                     .dimension_names(Some(names))
+                    .codec_specific_options(subchunks_in_order.clone())
                     .build(self.storage.clone(), &level)
                     .map_err(|e| error(&level, e))?;
                 store_metadata(&array).map_err(|e| error(&level, e))?;
@@ -553,6 +564,23 @@ fn codec_options() -> CodecOptions {
 fn store_metadata(array: &Array<FilesystemStore>) -> Result<(), zarrs::storage::StorageError> {
     let options = ArrayMetadataOptions::default().with_include_zarrs_metadata(false);
     array.store_metadata_opt(&options)
+}
+
+/// The scale and the translation of the time axis of a field of the output times `times`: the
+/// step and the first time where the times are uniform (equal steps to a relative 1e-9, the
+/// rounding of their decimal digits), so the axis is in seconds; else 1 and 0, so the axis is
+/// the index of the output time (whose time is the attribute `times` of the root). One output
+/// time is index 0 at its time; none, scale 1 and translation 0.
+fn time_axis(times: &[f64]) -> (f64, f64) {
+    match times {
+        [] => (1.0, 0.0),
+        [t0] => (1.0, *t0),
+        [t0, .., last] => {
+            let step = (last - t0) / (times.len() - 1) as f64;
+            let uniform = (times.windows(2)).all(|w| ((w[1] - w[0]) - step).abs() <= 1e-9 * step);
+            if uniform { (step, *t0) } else { (1.0, 0.0) }
+        }
+    }
 }
 
 /// A range as JSON: `[min, max]`, or `null` for none.

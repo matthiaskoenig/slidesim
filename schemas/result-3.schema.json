@@ -8,7 +8,7 @@
           "description": "The number of voxels along x, y and z, each at least 1. The arrays of the store run z, y,\nx: level 0 of an image is `[dims[2], dims[1], dims[0]]`.",
           "items": {
             "format": "uint",
-            "minimum": 0,
+            "minimum": 1,
             "type": "integer"
           },
           "maxItems": 3,

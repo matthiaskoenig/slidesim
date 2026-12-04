@@ -18,7 +18,8 @@ use rayon::prelude::*;
 /// The edge of a chunk of a level, in voxels.
 pub const CHUNK: usize = 64;
 
-/// The edge of a shard of a level, in voxels: [`SHARD`] / [`CHUNK`] = 4 chunks per axis.
+/// The most voxels along an axis of a shard of a level: [`SHARD`] / [`CHUNK`] = 4 chunks
+/// ([`shard_dims`]).
 pub const SHARD: usize = 256;
 
 /// The voxels along x, y and z of each level of an image of `dims` voxels: level 0 is `dims`,
@@ -31,6 +32,13 @@ pub fn level_dims(dims: [usize; 3]) -> Vec<[usize; 3]> {
         levels.push(d);
     }
     levels
+}
+
+/// The voxels along x, y and z of a shard of a level of `dims` voxels: [`SHARD`] (4 chunks) per
+/// axis, or the whole chunks the level needs where fewer, so a shard never reaches far past its
+/// level.
+pub fn shard_dims(dims: [usize; 3]) -> [usize; 3] {
+    dims.map(|n| SHARD.min(n.div_ceil(CHUNK) * CHUNK))
 }
 
 /// A coarse level: its values and their weights, a value per voxel in the order of

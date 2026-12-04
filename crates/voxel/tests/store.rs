@@ -252,7 +252,8 @@ fn ome_metadata_has_scale_and_translation_per_level() {
                 let mut scale = vec![s, s, s];
                 let mut translation = vec![1000.0 + s / 2.0, 20.0 + s / 2.0, -50.0 + s / 2.0];
                 if with_time {
-                    scale.insert(0, 1.0);
+                    // The output times 0 and 2.5 s are uniform: the axis is in seconds.
+                    scale.insert(0, 2.5);
                     translation.insert(0, 0.0);
                 }
                 json!({
@@ -302,28 +303,59 @@ fn ome_metadata_has_scale_and_translation_per_level() {
     assert_eq!(field_0["attributes"]["range"], json!([null, [0.0, max]]));
 }
 
+/// The time axis of a field of the output times `times`: its scale and translation at level 0.
+fn time_axis(name: &str, times: &[f64]) -> (f64, f64) {
+    let out = scratch(name);
+    let grid = grid([2, 2, 2]);
+    on_threads(1, || {
+        let store = Store::create(&out, &grid, &meta(&grid, times, &["c"], &[])).unwrap();
+        store.finish().unwrap();
+    });
+    let ome = &zarr_json(&out, "fields/c")["attributes"]["ome"];
+    let transforms = &ome["multiscales"][0]["datasets"][0]["coordinateTransformations"];
+    let scale = transforms[0]["scale"][0].as_f64().unwrap();
+    let translation = transforms[1]["translation"][0].as_f64().unwrap();
+    (scale, translation)
+}
+
 #[test]
-fn shards_hold_four_chunks_per_axis() {
+fn time_axis_is_the_output_times_where_uniform_else_their_index() {
+    // Uniform output times: the step and the first time, in seconds.
+    assert_eq!(time_axis("time-uniform", &[5.0, 7.5, 10.0]), (2.5, 5.0));
+    // Uniform within the rounding of their decimal digits.
+    assert_eq!(time_axis("time-decimal", &[0.0, 0.1, 0.2, 0.3]).1, 0.0);
+    let (scale, _) = time_axis("time-decimal", &[0.0, 0.1, 0.2, 0.3]);
+    assert!((scale - 0.1).abs() < 1e-12, "{scale}");
+    // One output time: index 0 at that time.
+    assert_eq!(time_axis("time-one", &[7.0]), (1.0, 7.0));
+    // Not uniform: the axis is the index of the output time.
+    assert_eq!(time_axis("time-index", &[0.0, 1.0, 3.0]), (1.0, 0.0));
+    assert_eq!(time_axis("time-none", &[]), (1.0, 0.0));
+}
+
+#[test]
+fn shards_hold_up_to_four_chunks_per_axis_clamped_to_the_level() {
+    // 300 x 70 x 10 voxels: level 0 needs shards of 256 along x (two of them), 128 along y and
+    // 64 along z; level 3 (38 x 9 x 2) a shard of one chunk.
     let out = scratch("shards");
-    let grid = grid([70, 20, 10]);
-    let values = per_voxel(&grid, |[i, _, _]| i as f32);
+    let grid = grid([300, 70, 10]);
+    let values = per_voxel(&grid, |[i, j, _]| (i + j) as f32);
     on_threads(1, || {
         let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"])).unwrap();
         store.write_property("p", &values, None).unwrap();
         store.write_field("c", 0, &values, None).unwrap();
         store.finish().unwrap();
     });
+    assert_eq!(multiscale::level_dims(grid.dims).len(), 4);
     for (path, shard, chunk) in [
-        (
-            "properties/p/0",
-            json!([256, 256, 256]),
-            json!([64, 64, 64]),
-        ),
+        ("properties/p/0", json!([64, 128, 256]), json!([64, 64, 64])),
+        ("properties/p/3", json!([64, 64, 64]), json!([64, 64, 64])),
         (
             "fields/c/0",
-            json!([1, 256, 256, 256]),
+            json!([1, 64, 128, 256]),
             json!([1, 64, 64, 64]),
         ),
+        ("fields/c/3", json!([1, 64, 64, 64]), json!([1, 64, 64, 64])),
     ] {
         let array = zarr_json(&out, path);
         assert_eq!(array["data_type"], "float32", "{path}");
@@ -343,18 +375,24 @@ fn shards_hold_four_chunks_per_axis() {
         assert_eq!(inner, ["bytes", "zstd"], "{path}");
         assert_eq!(sharding["codecs"][1]["configuration"]["level"], 3, "{path}");
     }
+    // The rule: up to 4 chunks per space axis, no more than the level needs.
+    assert_eq!(multiscale::shard_dims([300, 70, 10]), [256, 128, 64]);
+    assert_eq!(multiscale::shard_dims([1, 64, 65]), [64, 64, 128]);
+    assert_eq!(multiscale::shard_dims([1000, 257, 256]), [256, 256, 256]);
     // The values read back through the shards.
     let (_, read_back) = read::<f32>(&out, "/properties/p/0");
     assert_eq!(read_back, values);
 }
 
 #[test]
-fn a_store_is_the_same_bit_for_bit_on_one_and_three_threads() {
-    let grid = grid([150, 70, 9]);
+fn a_store_is_the_same_bit_for_bit_on_one_and_eight_threads() {
+    // Full shards of 4 x 4 x 1 chunks, none of them empty, at levels 0 and 1, so the order the
+    // chunks of a shard are encoded in shows in its bytes.
+    let grid = grid([256, 256, 64]);
     let values = per_voxel(&grid, |[i, j, k]| ((i * 13 + j * 7 + k) % 17) as f32 / 3.0);
     let weights = per_voxel(&grid, |[i, j, _]| ((i + j) % 3) as f32);
-    let write = |threads: usize| {
-        let out = scratch(&format!("threads-{threads}"));
+    let write = |threads: usize, run: usize| {
+        let out = scratch(&format!("threads-{threads}-{run}"));
         on_threads(threads, || {
             let mut store =
                 Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"])).unwrap();
@@ -364,14 +402,15 @@ fn a_store_is_the_same_bit_for_bit_on_one_and_three_threads() {
         });
         files(&out.join(RESULT_STORE))
     };
-    let one = write(1);
-    let three = write(3);
-    assert_eq!(
-        one.keys().collect::<Vec<_>>(),
-        three.keys().collect::<Vec<_>>()
-    );
-    for (path, bytes) in &one {
-        assert!(three[path] == *bytes, "{path} differs");
+    let one = write(1, 0);
+    for other in [write(8, 0), write(8, 1)] {
+        assert_eq!(
+            one.keys().collect::<Vec<_>>(),
+            other.keys().collect::<Vec<_>>()
+        );
+        for (path, bytes) in &one {
+            assert!(other[path] == *bytes, "{path} differs");
+        }
     }
 }
 
@@ -517,6 +556,15 @@ fn a_store_refuses_what_its_attributes_do_not_name() {
         assert!(e.to_string().contains("12 voxels"), "{e}");
         let e = (store.write_property("p", &values, Some(&values[1..]))).unwrap_err();
         assert!(e.to_string().contains("weight"), "{e}");
+        // Weights that are negative or not finite.
+        for bad in [-1.0, f32::NAN, f32::INFINITY] {
+            let mut weights = values.clone();
+            weights[5] = bad;
+            let e = (store.write_property("p", &values, Some(&weights))).unwrap_err();
+            let e = e.to_string();
+            assert!(e.contains(&format!("weight {bad}")), "{bad}: {e}");
+            assert!(e.contains("[2, 1, 0]"), "{bad}: {e}");
+        }
         let e = store.write_field("c", 1, &values, None).unwrap_err();
         assert!(e.to_string().contains("time index 1"), "{e}");
         let e = store.write_field("d", 0, &values, None).unwrap_err();

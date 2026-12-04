@@ -6,9 +6,9 @@ and `study/1` (`schemas/scene-1.schema.json`, `schemas/polygons-1.schema.json` a
 `schemas/study-1.schema.json`), and writes `result/2` (`schemas/result-2.schema.json`) and
 `summary.json` (`schemas/summary.schema.json`) of a run of the finite elements, and `result/3`
 (`schemas/result-3.schema.json`) and `voxel-summary/1` (`schemas/voxel-summary-1.schema.json`)
-of a run of the voxel engine (a scene of `mesh.format` `voxels`). slideviz writes `scene/1` and `polygons/1`
-against a copy of the schema, which its tests validate the files against. Unknown keys are
-errors in all of them.
+of a run of the voxel engine (a scene of `mesh.format` `voxels`). slideviz writes `scene/1` and
+`polygons/1` against a copy of the schema, which its tests validate the files against. Unknown
+keys are errors in all of them.
 
 Units throughout: length um, time s, concentration mM, pressure Pa, permeability um^2,
 viscosity Pa*s, velocity um/s; porosity is dimensionless. What is integrated over the mesh takes
@@ -725,9 +725,9 @@ length um, time s, pressure Pa, flow um^3/s.
 | Node | dtype | shape | chunks | Meaning |
 | --- | --- | --- | --- | --- |
 | `fields/<name>` (a group) | | | | a multiscale image over time, axes `t, z, y, x` |
-| `fields/<name>/<k>` | f32 | `[T, nz_k, ny_k, nx_k]` | `[1, 64, 64, 64]` in shards of `[1, 256, 256, 256]` | level `k` of the field at each output time; NaN until written |
+| `fields/<name>/<k>` | f32 | `[T, nz_k, ny_k, nx_k]` | `[1, 64, 64, 64]` in shards of `[1, s_z, s_y, s_x]` | level `k` of the field at each output time; NaN until written |
 | `properties/<name>` (a group) | | | | a multiscale image fixed over the run, axes `z, y, x` |
-| `properties/<name>/<k>` | f32 | `[nz_k, ny_k, nx_k]` | `[64, 64, 64]` in shards of `[256, 256, 256]` | level `k` of the property |
+| `properties/<name>/<k>` | f32 | `[nz_k, ny_k, nx_k]` | `[64, 64, 64]` in shards of `[s_z, s_y, s_x]` | level `k` of the property |
 | `vessels/start` | f64 | `[n, 3]` | `2^20` rows | the end of each vessel piece towards its tree's root in um |
 | `vessels/end` | f64 | `[n, 3]` | `2^20` rows | the other end of each piece in um |
 | `vessels/radius` | f64 | `[n]` | `2^20` rows | the radius of each piece in um |
@@ -746,11 +746,16 @@ fixed order, so a store is the same byte for byte on any number of threads. Each
 the attribute `ome`, `{"version": "0.5", "multiscales": [{"name", "axes", "datasets"}]}`: the
 axes `t` (`time`, `second`; fields only), `z`, `y` and `x` (`space`, `micrometer`), and per level
 the dataset of path `"<k>"` with the `scale` `voxel_um * 2^k` on each space axis and the
-`translation` `min_um + voxel_um * 2^k / 2` (z, y, x: the centre of its first voxel); the time
-axis has scale 1 and translation 0. The arrays' `dimension_names` are their axes; they hold
-float32 with the fill value NaN, the codec `sharding_indexed` (4 x 4 x 4 chunks per shard, the
-index at the end with `crc32c`), each chunk `bytes` (little endian) and `zstd` level 3; a chunk
-of NaN alone is not stored. Each level has the attribute `range`: of a property `[min, max]` of
+`translation` `min_um + voxel_um * 2^k / 2` (z, y, x: the centre of its first voxel). The time
+axis is in seconds where the output times are uniform (equal steps to a relative 1e-9): its
+scale is the step and its translation the first time; one output time has scale 1 and its time
+as translation; otherwise the axis is the index of the output time (scale 1, translation 0), and
+the times are those of the root attributes. The arrays' `dimension_names` are their axes; they
+hold float32 with the fill value NaN, the codec `sharding_indexed` (the index at the end with
+`crc32c`, the chunks of a shard in C order), each chunk `bytes` (little endian) and `zstd` level
+3; a chunk of NaN alone is not stored. A shard holds up to 4 chunks per space axis, no more than
+the level needs: `s_a = min(256, ceil(n_a / 64) * 64)` voxels along the axis `a` of `n_a` voxels
+of the level, so a small level is not padded to 256^3. Each level has the attribute `range`: of a property `[min, max]` of
 its finite values (`null` without one), of a field a list of those per output time, `null` for a
 time not written.
 
@@ -789,5 +794,8 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   `T.arrow` (`terminal_flows`, trees), and the solve: the conjugate gradient's `iterations`, the
   relative `residual` and the flows' `imbalance`, `|inflow - outflow| / inflow`. Flows in um^3/s,
   pressures in Pa.
-- `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the
-  perfusion problem), `perfusion` (the solve), `output` (the store) and `total`.
+- `phases`: the wall time in s of `setup` (the study, the scene, the vessel set, the perfusion
+  problem and, with beads, the trees' graph of the store's vessels), `perfusion` (the solve),
+  `output` (the store) and `total`; exactly these keys.
+- A run removes the store and the summary of an earlier run in its directory once it has read
+  the study, so a run that fails leaves neither behind.
