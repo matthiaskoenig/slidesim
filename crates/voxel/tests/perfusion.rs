@@ -27,6 +27,11 @@ const SIGMA: f64 = 107.4 / MU;
 /// The total flow of the finite element study of set 10, 0.20 L/min, in um^3/s.
 const FEM_TOTAL_FLOW: f64 = 3.33e12;
 
+/// How much more conductive than the vessels the link is by which a test holds a node at a
+/// pressure: the node's pressure then differs from the held one by about 1e-12 of the drop
+/// along the vessels.
+const HELD: f64 = 1e12;
+
 /// One CPU thread.
 const ONE: Device = Device::Cpu { threads: 1 };
 
@@ -188,10 +193,10 @@ fn mm(p_um: [f64; 3]) -> [f64; 3] {
 
 /// The perfusion problem of a single vessel of radius `r_um` from `a_um` to `b_um` in a box of
 /// 2000 x 1000 x 1000 um of voxels of 100 um, without tissue (every face closed, no well), held
-/// at `dp` Pa at `a` and at 0 at `b`: its root at `a`, and a second root on the node at `b`
-/// through the half piece from the node's centre to `b`, alike to the conductance of a root
-/// inside the box (the half of its first piece). Both ends are Dirichlet points on the vessel's
-/// ends, so the pieces in series between them make up the whole length.
+/// at `dp` Pa at `a` and at 0 at `b`: its root at `a`, and a second root on the node at `b`, the
+/// vessel's last piece, whose pressure point is `b` itself, through a conductance [`HELD`] times
+/// the vessel's: a Dirichlet point at `b`. The pieces between the two ends make up the whole
+/// length.
 fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem {
     let grid = Grid::new([[0.0; 3], [2000.0, 1000.0, 1000.0]], 100.0).unwrap();
     let raw = VesselTrees {
@@ -211,18 +216,23 @@ fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem 
             at: mm(b_um),
             pressure_pa: None,
             flow_um3_per_s: None,
+            pressure_flow_um3_per_s: None,
         }],
         node_pressures_pa: HashMap::new(),
     };
     let mut graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
     assert!(graph.nodes.len() > 5, "{} pieces", graph.nodes.len());
     let end = graph.terminals[0].node;
-    let piece = graph.nodes[end as usize];
     graph.roots.push(Root {
         tree: TreeId::A,
         node: end,
         pressure_pa: Some(0.0),
-        conductance: PI * piece.radius_um.powi(4) / (8.0 * MU * piece.length_um / 2.0),
+        conductance: HELD
+            * graph
+                .edges
+                .iter()
+                .map(|e| e.conductance)
+                .fold(0.0, f64::max),
     });
     PerfusionProblem {
         grid,
@@ -311,30 +321,32 @@ fn solve_and_report(what: &str, problem: &PerfusionProblem, device: &Device) -> 
 }
 
 #[test]
-#[ignore = "fails on set 10: T.arrow states the generator's design flows (an equal flow per \
-            terminal), not the flows of its stored node pressures (`pressure_flows_L_per_min`), \
-            and the voxel graph joins a bifurcation at the centre of the parent's last piece; \
-            see the Task 5 report"]
 fn tree_flow_shares_match_the_generator() {
-    // The trees of set 10 alone: the roots at their pressures in the vessel set, each terminal
-    // held at its pressure there through the half of its last piece (the terminal point is the
-    // end of that piece), the tissue off. Each terminal's share of its tree's flow is the share
-    // of `T.arrow`.
+    // The voxel graph of set 10's trees alone at 1000 um: the roots at their pressures in the
+    // vessel set, each terminal node (whose pressure point is the terminal point) held at its
+    // pressure there, the tissue off. Each terminal's share of its tree's flow is the share in
+    // the generator's own pressure solution, the tree files' `pressure_flows_L_per_min`: the
+    // flows the stored node pressures drive, which conserve mass at every node. `T.arrow`'s
+    // flows are the generator's design flows (an equal flow per terminal of a tree), which the
+    // stored pressures do not drive: no Poiseuille network held at those pressures has them.
     let (spec, _, raw) = set_10("trees", 1000.0);
     let grid = Grid::new(spec.bounds_um, spec.voxel_um).unwrap();
     let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
     let root_pa: Vec<f64> = (graph.roots.iter())
         .map(|root| root.pressure_pa.expect("set 10 states its root pressures"))
         .collect();
+    let held = HELD
+        * graph
+            .edges
+            .iter()
+            .map(|e| e.conductance)
+            .fold(0.0, f64::max);
     let wells: Vec<Well> = (graph.terminals.iter().enumerate())
-        .map(|(t, terminal)| {
-            let piece = graph.nodes[terminal.node as usize];
-            Well {
-                terminal: t as u32,
-                node: terminal.node,
-                voxels: vec![0],
-                g: vec![PI * piece.radius_um.powi(4) / (8.0 * MU * piece.length_um / 2.0)],
-            }
+        .map(|(t, terminal)| Well {
+            terminal: t as u32,
+            node: terminal.node,
+            voxels: vec![0],
+            g: vec![held],
         })
         .collect();
     let terminal_pa: Vec<Vec<f64>> = (graph.terminals.iter())
@@ -348,30 +360,46 @@ fn tree_flow_shares_match_the_generator() {
         .collect();
     let solver = TreeSolver::new(&graph, &wells, &root_pa).unwrap();
     let node_pa = solver.solve(&vec![0.0; graph.nodes.len()], &terminal_pa);
-    let flows: Vec<f64> = (wells.iter().zip(&terminal_pa))
-        .map(|(well, pa)| well.g[0] * (node_pa[well.node as usize] - pa[0]))
+    // The flow into each terminal node along its one edge: the difference of the held link
+    // would lose the digits.
+    let flows: Vec<f64> = (graph.terminals.iter())
+        .map(|terminal| {
+            let t = terminal.node;
+            let edge = (graph.edges.iter())
+                .find(|e| e.b == t)
+                .expect("a terminal's edge");
+            edge.conductance * (node_pa[edge.a as usize] - node_pa[t as usize])
+        })
         .collect();
+    // The graph's terminals are those of `T.arrow` but the biliary, in their order.
+    let generator: Vec<f64> = (raw.terminals.iter())
+        .filter(|t| t.tree != TreeId::B)
+        .map(|t| {
+            t.pressure_flow_um3_per_s
+                .expect("set 10 states the pressure flows")
+        })
+        .collect();
+    assert_eq!(generator.len(), flows.len());
     let mut worst: f64 = 0.0;
     for tree in [TreeId::A, TreeId::P, TreeId::V] {
         let of_tree: Vec<usize> = (0..graph.terminals.len())
             .filter(|&t| graph.terminals[t].tree == tree)
             .collect();
         let total: f64 = of_tree.iter().map(|&t| flows[t]).sum();
-        let generator: f64 = (of_tree.iter())
-            .map(|&t| graph.terminals[t].flow_um3_per_s.unwrap())
-            .sum();
+        let generator_total: f64 = of_tree.iter().map(|&t| generator[t]).sum();
         for &t in &of_tree {
             let share = flows[t] / total;
-            let expected = graph.terminals[t].flow_um3_per_s.unwrap() / generator;
+            let expected = generator[t] / generator_total;
             let error = ((share - expected) / expected).abs();
             eprintln!(
-                "tree {} terminal {t}: share {share:.9}, generator {expected:.9}, relative \
+                "tree {} terminal {t}: share {share:.12}, generator {expected:.12}, relative \
                  error {error:.2e}",
                 tree.letter()
             );
             worst = worst.max(error);
         }
     }
+    eprintln!("the largest relative error of a share: {worst:.2e}");
     assert!(
         worst <= 1e-6,
         "the largest relative error of a share: {worst:e}"

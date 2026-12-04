@@ -62,6 +62,7 @@ fn arterial(
                 at: mm(at),
                 pressure_pa: Some(1000.0),
                 flow_um3_per_s: Some(1e6),
+                pressure_flow_um3_per_s: None,
             })
             .collect(),
         node_pressures_pa: HashMap::new(),
@@ -132,14 +133,13 @@ fn a_diagonal_segment_keeps_its_true_length() {
         assert!((node.volume_um3 - volume).abs() <= 1e-12 * volume);
     }
 
-    // The resistance from the start to the end of the segment: the edges, each two half pieces,
-    // and the outer halves of the first and the last piece.
+    // The resistance from the start to the end of the segment: the outer half of the first
+    // piece, then the edges, the last of them reaching the segment's end, the pressure point of
+    // its last piece.
     let resistance = |length: f64| 8.0 * MU * length / (PI * r.powi(4));
     let first = graph.nodes.first().unwrap().length_um;
-    let last = graph.nodes.last().unwrap().length_um;
-    let series: f64 = graph.edges.iter().map(|e| 1.0 / e.conductance).sum::<f64>()
-        + resistance(first / 2.0)
-        + resistance(last / 2.0);
+    let series: f64 =
+        graph.edges.iter().map(|e| 1.0 / e.conductance).sum::<f64>() + resistance(first / 2.0);
     let poiseuille = resistance(length);
     assert!(
         (series - poiseuille).abs() <= 1e-12 * poiseuille,
@@ -433,12 +433,29 @@ fn bifurcations_link_parent_to_children() {
         .collect();
     assert_eq!(children.len(), 2, "linked to the first piece of each child");
 
-    // Across the bifurcation the same series of two half pieces.
+    // Each edge runs between pressure points: a piece's midpoint, or the segment's far end for
+    // its last piece. Along a segment the half after the midpoint and the piece before the next
+    // pressure point; across the bifurcation only the child's piece up to its pressure point.
+    // The three segments have three radii, so a piece is the last of its segment where no edge
+    // leads on to a piece of its radius.
+    let is_last = |n: u32| {
+        let radius = graph.nodes[n as usize].radius_um;
+        !(graph.edges.iter()).any(|e| e.a == n && graph.nodes[e.b as usize].radius_um == radius)
+    };
     for edge in &graph.edges {
         let (p, q) = (&graph.nodes[edge.a as usize], &graph.nodes[edge.b as usize]);
-        let resistance = 8.0 * MU / PI
-            * (p.length_um / (2.0 * p.radius_um.powi(4))
-                + q.length_um / (2.0 * q.radius_um.powi(4)));
+        let after = if is_last(edge.a) {
+            0.0
+        } else {
+            p.length_um / 2.0
+        };
+        let before = if is_last(edge.b) {
+            q.length_um
+        } else {
+            q.length_um / 2.0
+        };
+        let resistance =
+            8.0 * MU / PI * (after / p.radius_um.powi(4) + before / q.radius_um.powi(4));
         assert!((edge.conductance * resistance - 1.0).abs() < 1e-12);
     }
     assert_eq!(graph.edges.len(), graph.nodes.len() - 1);
@@ -457,6 +474,94 @@ fn bifurcations_link_parent_to_children() {
             Some(node.voxel as usize),
             grid.voxel_of(terminal.at_um).map(|v| grid.index(v))
         );
+    }
+}
+
+#[test]
+fn a_y_bifurcation_splits_its_flow_as_the_exact_poiseuille_network() {
+    // A parent of radius 20 um from the root to a hub, two children of radii 12 and 8 um from
+    // the hub to their terminals, all off the voxel grid's axes. With the root and the two
+    // terminals held, the flow into each child is that of the three tubes joined at the hub,
+    // at any voxel size: the last piece of the parent has its pressure point at the hub.
+    let (root, hub) = ([30.0, 70.0, 40.0], [430.0, 310.0, 180.0]);
+    let (up, down) = ([760.0, 720.0, 260.0], [720.0, 90.0, 330.0]);
+    let (r_parent, r_up, r_down) = (20.0, 12.0, 8.0);
+    let (p_root, p_up, p_down) = (2000.0, 300.0, 700.0);
+    let g = |a: [f64; 3], b: [f64; 3], r: f64| poiseuille(distance(a, b), r);
+    let (g0, g1, g2) = (
+        g(root, hub, r_parent),
+        g(hub, up, r_up),
+        g(hub, down, r_down),
+    );
+    let p_hub = (g0 * p_root + g1 * p_up + g2 * p_down) / (g0 + g1 + g2);
+    let exact = [g1 * (p_hub - p_up), g2 * (p_hub - p_down)];
+    let raw = arterial(
+        root,
+        vec![
+            segment(root, hub, r_parent),
+            segment(hub, up, r_up),
+            segment(hub, down, r_down),
+        ],
+        &[up, down],
+    );
+    for voxel_um in [100.0, 40.0] {
+        let grid = Grid::new([[0.0; 3], [800.0, 800.0, 400.0]], voxel_um).unwrap();
+        let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+        // The tree solved directly: the root through its conductance, each terminal node at
+        // its terminal's pressure (its pressure point is the terminal point).
+        let n = graph.nodes.len();
+        let held: Vec<Option<f64>> = (0..n as u32)
+            .map(|v| {
+                (graph.terminals.iter().zip([p_up, p_down]))
+                    .find(|(t, _)| t.node == v)
+                    .map(|(_, p)| p)
+            })
+            .collect();
+        let free: Vec<usize> = (0..n).filter(|&v| held[v].is_none()).collect();
+        let row: HashMap<usize, usize> = free.iter().enumerate().map(|(k, &v)| (v, k)).collect();
+        let m = free.len();
+        let mut a = vec![vec![0.0; m]; m];
+        let mut b = vec![0.0; m];
+        let root_node = graph.roots[0].node as usize;
+        a[row[&root_node]][row[&root_node]] += graph.roots[0].conductance;
+        b[row[&root_node]] += graph.roots[0].conductance * p_root;
+        for e in &graph.edges {
+            for (x, y) in [(e.a as usize, e.b as usize), (e.b as usize, e.a as usize)] {
+                if let Some(&rx) = row.get(&x) {
+                    a[rx][rx] += e.conductance;
+                    match row.get(&y) {
+                        Some(&ry) => a[rx][ry] -= e.conductance,
+                        None => b[rx] += e.conductance * held[y].unwrap(),
+                    }
+                }
+            }
+        }
+        for c in 0..m {
+            for r in c + 1..m {
+                let f = a[r][c] / a[c][c];
+                for k in c..m {
+                    a[r][k] -= f * a[c][k];
+                }
+                b[r] -= f * b[c];
+            }
+        }
+        let mut x = vec![0.0; m];
+        for c in (0..m).rev() {
+            let s: f64 = (c + 1..m).map(|k| a[c][k] * x[k]).sum();
+            x[c] = (b[c] - s) / a[c][c];
+        }
+        let p = |v: usize| held[v].unwrap_or_else(|| x[row[&v]]);
+        for (terminal, want) in graph.terminals.iter().zip(exact) {
+            let t = terminal.node as usize;
+            let flow: f64 = (graph.edges.iter())
+                .filter(|e| e.b as usize == t)
+                .map(|e| e.conductance * (p(e.a as usize) - p(t)))
+                .sum();
+            assert!(
+                (flow - want).abs() <= 1e-9 * want.abs(),
+                "{voxel_um} um: {flow} against {want}"
+            );
+        }
     }
 }
 

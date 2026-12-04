@@ -67,8 +67,9 @@ pub struct PerfusionSolution {
 ///
 /// Errors: [`VoxelError::Contract`] for a CPU of 0 threads or an `rtol` that is not finite and
 /// positive; [`VoxelError::Topology`] for a graph that is no forest or a part of it that
-/// neither a root nor a well holds ([`tree::TreeSolver::new`]); [`VoxelError::Solver`] where the conjugate gradient does not
-/// converge within its iterations, naming the residual and the imbalance reached.
+/// neither a root nor a well holds ([`tree::TreeSolver::new`]); [`VoxelError::Solver`] where
+/// the conjugate gradient does not converge within its iterations, naming the residual and the
+/// imbalance reached.
 pub fn solve(
     problem: &PerfusionProblem,
     device: &Device,

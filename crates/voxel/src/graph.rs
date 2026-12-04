@@ -41,6 +41,13 @@ pub struct VesselGraph {
 
 /// One vessel piece: the part of a segment's centerline inside one voxel, or several such parts
 /// merged where one of them is a sliver shorter than [`MIN_PIECE_OVER_VOXEL`] voxels.
+///
+/// The pressure of a piece is that of its pressure point: its midpoint, but for the last piece
+/// of a segment, whose pressure point is the segment's end away from the root (the bifurcation
+/// where its children leave, or its terminal point). The edges and the roots' conductances run
+/// between pressure points ([`Edge::conductance`], [`Root::conductance`]), so the resistance of
+/// every path from a root to a terminal is the true Poiseuille sum of its segments, and a
+/// bifurcation joins its branches at the true junction, at any voxel size.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Node {
     /// The tree the piece belongs to.
@@ -65,8 +72,13 @@ pub struct Edge {
     pub a: u32,
     /// The piece farther from the root.
     pub b: u32,
-    /// The Poiseuille conductance between the two pieces' midpoints, in um^3/(s Pa): the half of
-    /// each piece in series, `1/G = 8 mu / pi (L_a / (2 r_a^4) + L_b / (2 r_b^4))`.
+    /// The Poiseuille conductance between the two pieces' pressure points ([`Node`]), in
+    /// um^3/(s Pa): `1/G = 8 mu / pi (D_a / r_a^4 + U_b / r_b^4)` with `D_a` the length of piece
+    /// `a` beyond its pressure point (`L_a / 2`, 0 for the last piece of a segment) and `U_b`
+    /// that of piece `b` before its pressure point (`L_b / 2`, `L_b` for the last piece of a
+    /// segment). Along a segment that is the two half pieces, or the half before the last piece
+    /// and the whole last piece; from a parent's last piece to a child's first piece only the
+    /// child's half piece, or its whole length where the child is a single piece.
     pub conductance: f64,
 }
 
@@ -86,11 +98,12 @@ pub struct Root {
     /// The pressure at the root point in Pa, the root node's pressure where the tree's graph
     /// states one; `None` where it states none, and the study gives it.
     pub pressure_pa: Option<f64>,
-    /// The Poiseuille conductance from the root point to the centre of `node`, in um^3/(s Pa):
-    /// the vessels in series along the way, `1/G = 8 mu / pi (sum L_i / r_i^4 + L / (2 r^4))`,
-    /// the sum over the parts outside the box (whole segments with their true lengths and
-    /// radii, and the part of the entering segment before the box) and the last term the half
-    /// of the node's piece. For a root inside the box only the half piece.
+    /// The Poiseuille conductance from the root point to the pressure point of `node` ([`Node`]),
+    /// in um^3/(s Pa): the vessels in series along the way, `1/G = 8 mu / pi (sum L_i / r_i^4 +
+    /// U / r^4)`, the sum over the parts outside the box (whole segments with their true lengths
+    /// and radii, and the part of the entering segment before the box) and the last term the
+    /// node's piece up to its pressure point: its half, or the whole piece where it is also the
+    /// last piece of its segment. For a root inside the box only that last term.
     pub conductance: f64,
 }
 
@@ -142,8 +155,11 @@ impl VesselGraph {
     /// of each segment it branches into. At a root inside the box with several segments (the hub of
     /// the test fixture; the roots of the real sets are leaves), the first piece of the first
     /// segment is the root node and the others link to it: an approximation of the resistance,
-    /// adding the half of the root piece to the paths of the others, which keeps the tree one tree.
-    /// A terminal sits on the last piece of the segment ending at its point.
+    /// adding the root piece beyond its pressure point to the paths of the others (its half, or
+    /// nothing where it is a single piece), which keeps the tree one tree. Elsewhere the pressure
+    /// point of a segment's last piece is the segment's far end ([`Node`]), so the path
+    /// resistances are exact. A terminal sits on the last piece of the segment ending at its
+    /// point, whose pressure is the terminal point's.
     ///
     /// Errors: [`VoxelError::Topology`] naming the tree for a tree with segments and no root, a
     /// root at no segment end, a segment of length zero (its two ends equal), a cycle, a segment
@@ -177,6 +193,8 @@ impl VesselGraph {
                 roots: Vec::new(),
                 terminals: Vec::new(),
             },
+            before: Vec::new(),
+            after: Vec::new(),
         };
         let mut trees = HashMap::new();
         for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
@@ -418,6 +436,11 @@ struct Builder<'a> {
     grid: &'a Grid,
     viscosity_pa_s: f64,
     graph: VesselGraph,
+    /// Each node's `L / r^4` (um^-3) of the part of its piece before its pressure point
+    /// ([`Node`]), towards the root.
+    before: Vec<f64>,
+    /// Each node's `L / r^4` (um^-3) of the part of its piece after its pressure point.
+    after: Vec<f64>,
 }
 
 impl Builder<'_> {
@@ -489,6 +512,11 @@ impl Builder<'_> {
                     radius_um,
                     volume_um3: PI * radius_um * radius_um * piece_um,
                 });
+                // The pressure point: the midpoint, or the segment's far end for its last piece.
+                let whole = piece_um / radius_um.powi(4);
+                let is_last = k + 1 == pieces.len();
+                self.before.push(if is_last { whole } else { whole / 2.0 });
+                self.after.push(if is_last { 0.0 } else { whole / 2.0 });
                 if k > 0 {
                     let n = start + k as u32;
                     self.link(n - 1, n);
@@ -530,8 +558,9 @@ impl Builder<'_> {
                     if starts_at_node {
                         at_vertex[from] = Some(start);
                     }
-                    let first_um = self.graph.nodes[start as usize].length_um;
-                    let path = sum + (first.t0 * length_um + first_um / 2.0) / radius_um.powi(4);
+                    let path = sum
+                        + first.t0 * length_um / radius_um.powi(4)
+                        + self.before[start as usize];
                     self.graph.roots.push(Root {
                         tree: tree.id,
                         node: start,
@@ -549,13 +578,11 @@ impl Builder<'_> {
         Ok(last_pieces)
     }
 
-    /// Adds the edge from node `a` to node `b`, the half of each piece in series.
+    /// Adds the edge from node `a` to node `b`, between their pressure points: the part of `a`
+    /// after its pressure point and the part of `b` before its own in series ([`Edge`]).
     fn link(&mut self, a: u32, b: u32) {
-        let half = |n: u32| {
-            let node = &self.graph.nodes[n as usize];
-            node.length_um / (2.0 * node.radius_um.powi(4))
-        };
-        let resistance = 8.0 * self.viscosity_pa_s / PI * (half(a) + half(b));
+        let path = self.after[a as usize] + self.before[b as usize];
+        let resistance = 8.0 * self.viscosity_pa_s / PI * path;
         self.graph.edges.push(Edge {
             a,
             b,

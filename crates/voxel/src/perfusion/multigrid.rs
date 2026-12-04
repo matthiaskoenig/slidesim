@@ -156,8 +156,8 @@ impl Multigrid {
     }
 
     /// One V-cycle on `A x = rhs` from the iterate `x`, both a value per voxel of the problem's
-    /// grid in the order of [`crate::Grid::index`]: `A` the tissue block, `x` updated in place where the
-    /// voxel is an unknown. Runs on the threads of the rayon pool it is called in.
+    /// grid in the order of [`crate::Grid::index`]: `A` the tissue block, `x` updated in place
+    /// where the voxel is an unknown. Runs on the threads of the rayon pool it is called in.
     pub fn vcycle(&mut self, rhs: &[f64], x: &mut [f64]) {
         let dims = self.dims;
         let finest = &mut self.levels[0];
