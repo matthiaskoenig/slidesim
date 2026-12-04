@@ -548,12 +548,21 @@ pub(crate) fn solve(
         // The true relative residual at the start of the current window.
         let mut window_start = 1.0;
         let mut convergence = Convergence::default();
-        let fail = |what: String, residual: f64, x: &Pair| match check(x) {
-            Ok((imbalance, tolerance)) => VoxelError::Solver(format!(
-                "the perfusion's conjugate gradient {what}: relative residual {residual:e}, \
+        // The error of a solve that `what` at `x`, with its true relative residual (past the
+        // residual's convergence the recurrence's departs from it).
+        let fail = |what: String, x: &Pair| {
+            let mut ax = Pair::zero(voxels, nodes);
+            system.apply(x, &mut ax, &mut vec![0.0; wells]);
+            let mut true_r = b.clone();
+            true_r.add_scaled(-1.0, &ax);
+            let residual = true_r.dot(&true_r).sqrt() / b_norm;
+            match check(x) {
+                Ok((imbalance, tolerance)) => VoxelError::Solver(format!(
+                    "the perfusion's conjugate gradient {what}: relative residual {residual:e}, \
                  imbalance {imbalance:e}, tolerance {rtol:e}, imbalance tolerance {tolerance:e}"
-            )),
-            Err(e) => e,
+                )),
+                Err(e) => e,
+            }
         };
         loop {
             iterations += 1;
@@ -561,7 +570,7 @@ pub(crate) fn solve(
             let pq = p.dot(&q);
             if !(pq > 0.0 && pq.is_finite()) {
                 let what = format!("broke down at iteration {iterations} (p A p = {pq:e})");
-                return Err(fail(what, r.dot(&r).sqrt() / b_norm, &x));
+                return Err(fail(what, &x));
             }
             let alpha = rz / pq;
             x.add_scaled(alpha, &p);
@@ -603,7 +612,7 @@ pub(crate) fn solve(
                              {window_start:e} by less than a factor {STAGNATION_FACTOR} over \
                              {STAGNATION_WINDOW} iterations"
                         );
-                        return Err(fail(what, residual, &x));
+                        return Err(fail(what, &x));
                     }
                     window_start = residual;
                 }
@@ -615,7 +624,7 @@ pub(crate) fn solve(
             }
             if iterations == MAX_ITERATIONS {
                 let what = format!("did not converge in {MAX_ITERATIONS} iterations");
-                return Err(fail(what, r.dot(&r).sqrt() / b_norm, &x));
+                return Err(fail(what, &x));
             }
             preconditioner.apply(&system, &r, &mut z);
             let rz_next = r.dot(&z);

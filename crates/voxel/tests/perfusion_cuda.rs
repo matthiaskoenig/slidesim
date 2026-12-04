@@ -12,7 +12,7 @@ use contracts::{MeshSource, Scene, Study};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
 use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
-use voxel::perfusion::{self, PerfusionSolution, Tolerances};
+use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
 use voxel::testing::cuda_or_skip;
 use voxel::{Device, Fractions, Grid, PerfusionProblem, Precision, VoxelError};
 
@@ -397,15 +397,19 @@ fn a_rounding_floor_above_the_ceiling_fails_on_the_gpu() {
     for precision in [Precision::Double, Precision::Single] {
         let error =
             on_one_thread(|| perfusion::solve(&problem, &gpu, precision, RTOL)).unwrap_err();
-        let message = error.to_string();
-        assert!(
-            matches!(error, VoxelError::Solver(_)),
-            "{precision:?}: {message}"
-        );
-        assert!(
-            message.contains("rounding floor") && message.contains("pressure offset"),
-            "{precision:?}: {message}"
-        );
+        let VoxelError::ImbalanceFloor {
+            floor,
+            ceiling,
+            inflow,
+            magnitude,
+        } = error
+        else {
+            panic!("{precision:?}: {error}")
+        };
+        assert_eq!(ceiling, IMBALANCE_CEILING);
+        assert!(floor > ceiling, "{precision:?}: {floor:e}");
+        assert!(inflow > 0.0, "{precision:?}: {inflow:e}");
+        assert_eq!(floor, f64::EPSILON * magnitude / inflow);
     }
 }
 

@@ -709,12 +709,20 @@ fn a_rounding_floor_above_the_ceiling_fails_naming_its_cause() {
             }
             Err(error) => {
                 assert!(fails, "{offset:e}: {error}");
-                let message = error.to_string();
-                eprintln!("{offset:e}: {message}");
-                assert!(matches!(error, VoxelError::Solver(_)), "{message}");
-                for cause in ["rounding floor", "inflow", "a large common pressure offset"] {
-                    assert!(message.contains(cause), "{message}");
-                }
+                eprintln!("{offset:e}: {error}");
+                let VoxelError::ImbalanceFloor {
+                    floor,
+                    ceiling,
+                    inflow,
+                    magnitude,
+                } = error
+                else {
+                    panic!("{offset:e}: {error}")
+                };
+                assert_eq!(ceiling, IMBALANCE_CEILING);
+                assert!(floor > ceiling, "{floor:e}");
+                assert!(inflow > 0.0, "{inflow:e}");
+                assert_eq!(floor, f64::EPSILON * magnitude / inflow);
             }
         }
     }

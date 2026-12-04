@@ -100,9 +100,9 @@ impl Tolerances {
     /// The imbalance's tolerance for the inflow `inflow` and the magnitudes `magnitude` (`S`):
     /// `max(imbalance, rounding * eps * S / inflow)`, `imbalance` where nothing flows in.
     ///
-    /// Errors: [`VoxelError::Solver`] where the rounding floor `eps * S / inflow` exceeds
-    /// [`IMBALANCE_CEILING`] (whatever `rounding`): the inflow is too small relative to the
-    /// pressures' magnitudes for the flows to balance to any useful tolerance.
+    /// Errors: [`VoxelError::ImbalanceFloor`] where the rounding floor `eps * S / inflow`
+    /// exceeds [`IMBALANCE_CEILING`] (whatever `rounding`): the inflow is too small relative to
+    /// the pressures' magnitudes for the flows to balance to any useful tolerance.
     pub(crate) fn imbalance_for(&self, inflow: f64, magnitude: f64) -> Result<f64, VoxelError> {
         let floor = if inflow > 0.0 {
             f64::EPSILON * magnitude / inflow
@@ -110,12 +110,12 @@ impl Tolerances {
             return Ok(self.imbalance);
         };
         if floor > IMBALANCE_CEILING {
-            return Err(VoxelError::Solver(format!(
-                "the perfusion's imbalance cannot be resolved: its rounding floor eps * S / \
-                 inflow is {floor:e}, above {IMBALANCE_CEILING:e}; the inflow {inflow:e} um^3/s \
-                 is tiny relative to the pressure magnitudes S = sum_i (|A| |x| + |b|)_i = \
-                 {magnitude:e} um^3/s (e.g. a large common pressure offset)"
-            )));
+            return Err(VoxelError::ImbalanceFloor {
+                floor,
+                ceiling: IMBALANCE_CEILING,
+                inflow,
+                magnitude,
+            });
         }
         Ok(self.imbalance.max(self.rounding * floor))
     }
@@ -141,7 +141,9 @@ pub const IMBALANCE_CEILING: f64 = 1e-6;
 /// neither a root nor a well holds ([`tree::TreeSolver::new`]); [`VoxelError::Solver`] where
 /// the conjugate gradient does not converge within its iterations, naming the residual and the
 /// imbalance reached; [`VoxelError::Imbalance`] where the imbalance does not reach its
-/// tolerance within its iterations after the residual's convergence.
+/// tolerance within its iterations after the residual's convergence;
+/// [`VoxelError::ImbalanceFloor`] where the imbalance's rounding floor exceeds
+/// [`IMBALANCE_CEILING`].
 pub fn solve(
     problem: &PerfusionProblem,
     device: &Device,

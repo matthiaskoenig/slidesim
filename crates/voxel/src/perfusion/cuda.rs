@@ -1004,8 +1004,28 @@ impl<'a, R: Real> Gpu<'a, R> {
         ))
     }
 
-    /// The error of a conjugate gradient that `what` at a relative residual `residual`.
-    fn failure(&mut self, what: String, residual: f64, tolerances: &Tolerances) -> VoxelError {
+    /// The true relative residual `|b - A x| / |b|` of slot `X` into slot `out` (with `Q`).
+    fn true_residual(&mut self, out: usize, b_norm: f64) -> Result<f64, VoxelError> {
+        self.apply(X, Q)?;
+        self.copy(B, out)?;
+        self.add_scaled(-1.0, Q, out)?;
+        Ok(self.dot(out, out)?.sqrt() / b_norm)
+    }
+
+    /// The error of a conjugate gradient that `what` at the iterate of slot `X`, with its true
+    /// relative residual (past the residual's convergence the recurrence's departs from it),
+    /// computed into slot `scratch` (with `Q`), which the error ends the use of.
+    fn failure(
+        &mut self,
+        what: String,
+        scratch: usize,
+        b_norm: f64,
+        tolerances: &Tolerances,
+    ) -> VoxelError {
+        let residual = match self.true_residual(scratch, b_norm) {
+            Ok(residual) => residual,
+            Err(e) => return e,
+        };
         match self.imbalance(tolerances) {
             Ok((imbalance, tolerance)) => VoxelError::Solver(format!(
                 "the perfusion's conjugate gradient on the GPU {what}: relative residual \
@@ -1047,8 +1067,7 @@ impl<'a, R: Real> Gpu<'a, R> {
                 let pq = self.dot(P, Q)?;
                 if !(pq > 0.0 && pq.is_finite()) {
                     let what = format!("broke down at iteration {iterations} (p A p = {pq:e})");
-                    let residual = self.dot(r, r)?.sqrt() / b_norm;
-                    return Err(self.failure(what, residual, tolerances));
+                    return Err(self.failure(what, z, b_norm, tolerances));
                 }
                 let alpha = rz / pq;
                 self.add_scaled(alpha, P, X)?;
@@ -1058,10 +1077,7 @@ impl<'a, R: Real> Gpu<'a, R> {
                 let converged = convergence.residual_converged();
                 if recurrence <= rtol * b_norm || window_end || converged {
                     // The true residual into `z`; it replaces the recurrence's as on the CPU.
-                    self.apply(X, Q)?;
-                    self.copy(B, z)?;
-                    self.add_scaled(-1.0, Q, z)?;
-                    residual = self.dot(z, z)?.sqrt() / b_norm;
+                    residual = self.true_residual(z, b_norm)?;
                     if window_end || !converged {
                         std::mem::swap(&mut r, &mut z);
                     }
@@ -1092,7 +1108,7 @@ impl<'a, R: Real> Gpu<'a, R> {
                                  {window_start:e} by less than a factor {STAGNATION_FACTOR} \
                                  over {STAGNATION_WINDOW} iterations"
                             );
-                            return Err(self.failure(what, residual, tolerances));
+                            return Err(self.failure(what, z, b_norm, tolerances));
                         }
                         window_start = residual;
                     }
@@ -1104,8 +1120,7 @@ impl<'a, R: Real> Gpu<'a, R> {
                 }
                 if iterations == MAX_ITERATIONS {
                     let what = format!("did not converge in {MAX_ITERATIONS} iterations");
-                    let residual = self.dot(r, r)?.sqrt() / b_norm;
-                    return Err(self.failure(what, residual, tolerances));
+                    return Err(self.failure(what, z, b_norm, tolerances));
                 }
                 self.precondition(r, z)?;
                 let rz_next = self.dot(r, z)?;

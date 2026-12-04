@@ -100,6 +100,25 @@ pub enum VoxelError {
         /// The best iterate's imbalance tolerance.
         tolerance: f64,
     },
+    /// The imbalance of a perfusion solve cannot be resolved: its rounding floor
+    /// `eps * S / inflow` exceeds `ceiling`, the inflow tiny relative to the pressures'
+    /// magnitudes `S = sum_i (|A| |x| + |b|)_i` (e.g. a large common pressure offset).
+    #[error(
+        "solver: the perfusion's imbalance cannot be resolved: its rounding floor eps * S / \
+         inflow is {floor:e}, above {ceiling:e}; the inflow {inflow:e} um^3/s is tiny relative \
+         to the pressure magnitudes S = sum_i (|A| |x| + |b|)_i = {magnitude:e} um^3/s (e.g. a \
+         large common pressure offset)"
+    )]
+    ImbalanceFloor {
+        /// The rounding floor `eps * S / inflow`.
+        floor: f64,
+        /// The most the floor may be, [`crate::perfusion::IMBALANCE_CEILING`].
+        ceiling: f64,
+        /// The inflow in um^3/s.
+        inflow: f64,
+        /// The magnitudes `S` in um^3/s.
+        magnitude: f64,
+    },
     /// The study or the scene is invalid.
     #[error(transparent)]
     Contract(#[from] contracts::ContractError),
