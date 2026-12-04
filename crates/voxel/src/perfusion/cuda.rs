@@ -1000,7 +1000,7 @@ impl<'a, R: Real> Gpu<'a, R> {
         let magnitude = self.magnitude()?;
         Ok((
             balance.imbalance,
-            tolerances.imbalance_for(balance.inflow, magnitude),
+            tolerances.imbalance_for(balance.inflow, magnitude)?,
         ))
     }
 

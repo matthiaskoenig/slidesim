@@ -74,7 +74,7 @@ pub struct PerfusionSolution {
 /// over the inflow (measured on set 10 beads: the imbalance stops at 0.155 of it at 3e6, 2.5e7
 /// and 2e8 voxels, a floor that grows as about `N^0.62`). The imbalance's tolerance is therefore
 /// `max(imbalance, rounding * eps * S / inflow)`, at least the stated one and above the
-/// floor.
+/// floor. A floor above [`IMBALANCE_CEILING`] fails the solve.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tolerances {
     /// The relative residual `|b - A x| / |b|` at most.
@@ -99,15 +99,33 @@ impl Tolerances {
 
     /// The imbalance's tolerance for the inflow `inflow` and the magnitudes `magnitude` (`S`):
     /// `max(imbalance, rounding * eps * S / inflow)`, `imbalance` where nothing flows in.
-    pub(crate) fn imbalance_for(&self, inflow: f64, magnitude: f64) -> f64 {
-        if inflow > 0.0 {
-            self.imbalance
-                .max(self.rounding * f64::EPSILON * magnitude / inflow)
+    ///
+    /// Errors: [`VoxelError::Solver`] where the rounding floor `eps * S / inflow` exceeds
+    /// [`IMBALANCE_CEILING`] (whatever `rounding`): the inflow is too small relative to the
+    /// pressures' magnitudes for the flows to balance to any useful tolerance.
+    pub(crate) fn imbalance_for(&self, inflow: f64, magnitude: f64) -> Result<f64, VoxelError> {
+        let floor = if inflow > 0.0 {
+            f64::EPSILON * magnitude / inflow
         } else {
-            self.imbalance
+            return Ok(self.imbalance);
+        };
+        if floor > IMBALANCE_CEILING {
+            return Err(VoxelError::Solver(format!(
+                "the perfusion's imbalance cannot be resolved: its rounding floor eps * S / \
+                 inflow is {floor:e}, above {IMBALANCE_CEILING:e}; the inflow {inflow:e} um^3/s \
+                 is tiny relative to the pressure magnitudes S = sum_i (|A| |x| + |b|)_i = \
+                 {magnitude:e} um^3/s (e.g. a large common pressure offset)"
+            )));
         }
+        Ok(self.imbalance.max(self.rounding * floor))
     }
 }
+
+/// The rounding floor `eps * S / inflow` of the imbalance above which a solve fails
+/// ([`Tolerances`]): there the imbalance's tolerance would no longer check the flows' balance.
+/// The floor of a study grows with a common offset of its pressures, which raises `S` and leaves
+/// the inflow; set 10 at 100 um has 4.9e-10.
+pub const IMBALANCE_CEILING: f64 = 1e-6;
 
 /// The steady perfusion of `problem` on `device`, converged when the relative residual of the
 /// pressure system is at most `rtol` (1e-10 in the design) and the imbalance of the flows

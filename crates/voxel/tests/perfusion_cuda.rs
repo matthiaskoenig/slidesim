@@ -388,6 +388,28 @@ fn the_gpu_holds_the_imbalance_to_its_rounding_floor_as_the_cpu() {
 }
 
 #[test]
+fn a_rounding_floor_above_the_ceiling_fails_on_the_gpu() {
+    // As on the CPU: pressures offset by 1e10 Pa put the imbalance's rounding floor above
+    // IMBALANCE_CEILING, and the solve fails naming the cause.
+    let Some(dev) = cuda_or_skip() else { return };
+    let gpu = Device::Cuda(dev);
+    let problem = box_with_bead_faces([33, 17, 9], 100.0, 1e10 + 1000.0, 1e10 + 200.0);
+    for precision in [Precision::Double, Precision::Single] {
+        let error =
+            on_one_thread(|| perfusion::solve(&problem, &gpu, precision, RTOL)).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            matches!(error, VoxelError::Solver(_)),
+            "{precision:?}: {message}"
+        );
+        assert!(
+            message.contains("rounding floor") && message.contains("pressure offset"),
+            "{precision:?}: {message}"
+        );
+    }
+}
+
+#[test]
 fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
     // As on the CPU: 10 iterations past the residual's convergence, the error names the iterate
     // of the lowest imbalance, within the residual's tolerance.

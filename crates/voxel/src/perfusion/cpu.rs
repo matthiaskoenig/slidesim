@@ -530,8 +530,8 @@ pub(crate) fn solve(
     // The imbalance of `x` and its tolerance.
     let check = |x: &Pair| {
         let balance = balance::balance(problem, &faces, &x.n, &faces.gather(&x.t));
-        let tolerance = tolerances.imbalance_for(balance.inflow, system.magnitude(x, &b));
-        (balance.imbalance, tolerance)
+        let tolerance = tolerances.imbalance_for(balance.inflow, system.magnitude(x, &b))?;
+        Ok::<_, VoxelError>((balance.imbalance, tolerance))
     };
     let mut imbalance_tolerance = tolerances.imbalance;
     let mut x = Pair::zero(voxels, nodes);
@@ -547,12 +547,12 @@ pub(crate) fn solve(
         // The true relative residual at the start of the current window.
         let mut window_start = 1.0;
         let mut convergence = Convergence::default();
-        let fail = |what: String, residual: f64, x: &Pair| {
-            let (imbalance, tolerance) = check(x);
-            VoxelError::Solver(format!(
+        let fail = |what: String, residual: f64, x: &Pair| match check(x) {
+            Ok((imbalance, tolerance)) => VoxelError::Solver(format!(
                 "the perfusion's conjugate gradient {what}: relative residual {residual:e}, \
                  imbalance {imbalance:e}, tolerance {rtol:e}, imbalance tolerance {tolerance:e}"
-            ))
+            )),
+            Err(e) => e,
         };
         loop {
             iterations += 1;
@@ -576,7 +576,7 @@ pub(crate) fn solve(
                 z.add_scaled(-1.0, &q);
                 std::mem::swap(&mut r, &mut z);
                 residual = r.dot(&r).sqrt() / b_norm;
-                let balance = (residual <= rtol).then(|| check(&x));
+                let balance = (residual <= rtol).then(|| check(&x)).transpose()?;
                 log::debug!(
                     "perfusion on the CPU, iteration {iterations}: recurrence residual {:e}, true \
                      residual {residual:e}, imbalance {}",

@@ -11,7 +11,7 @@ use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::perfusion::multigrid::{Multigrid, level_dims};
 use voxel::perfusion::tree::TreeSolver;
-use voxel::perfusion::{self, PerfusionSolution, Tolerances};
+use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
 use voxel::{
     Device, Edge, Fractions, Grid, Node, PerfusionProblem, Precision, Root, VesselGraph,
     VoxelError, Well,
@@ -683,6 +683,41 @@ fn single_precision_on_the_cpu_is_double() {
     let double = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
     let single = perfusion::solve(&problem, &ONE, Precision::Single, 1e-12).unwrap();
     assert!(solution_bits(&double) == solution_bits(&single));
+}
+
+#[test]
+fn a_rounding_floor_above_the_ceiling_fails_naming_its_cause() {
+    // A common offset of the pressures raises the magnitudes `S` and leaves the inflow: at 1e7
+    // Pa the imbalance's tolerance rises with its floor, at 1e10 Pa the floor passes
+    // IMBALANCE_CEILING and the solve fails, naming the cause, instead of checking nothing.
+    for (offset, fails) in [(1e7, false), (1e10, true)] {
+        let problem = box_with_bead_faces([33, 17, 9], 100.0, offset + 1000.0, offset + 200.0);
+        let outcome = on_one_thread(|| perfusion::solve(&problem, &ONE, Precision::Double, 1e-10));
+        match outcome {
+            Ok(solution) => {
+                assert!(!fails, "{offset:e}: no failure");
+                let tolerance = solution.imbalance_tolerance;
+                eprintln!(
+                    "{offset:e}: imbalance {:e}, tolerance {tolerance:e}",
+                    solution.imbalance
+                );
+                assert!(
+                    1e-10 < tolerance && tolerance <= IMBALANCE_CEILING,
+                    "{tolerance:e}"
+                );
+                assert!(solution.imbalance <= tolerance, "{:e}", solution.imbalance);
+            }
+            Err(error) => {
+                assert!(fails, "{offset:e}: {error}");
+                let message = error.to_string();
+                eprintln!("{offset:e}: {message}");
+                assert!(matches!(error, VoxelError::Solver(_)), "{message}");
+                for cause in ["rounding floor", "inflow", "a large common pressure offset"] {
+                    assert!(message.contains(cause), "{message}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
