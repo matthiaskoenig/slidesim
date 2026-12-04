@@ -47,17 +47,6 @@ pub enum VoxelError {
         /// What is wrong.
         message: String,
     },
-    /// The multirate transport needs more time step levels than the study allows
-    /// (`voxel.levels_max`).
-    #[error("{cells} cells need {needed} time step levels, more than voxel.levels_max {cap}")]
-    Levels {
-        /// The number of cells beyond the cap.
-        cells: usize,
-        /// The levels the fastest of them needs.
-        needed: u32,
-        /// The cap, `voxel.levels_max`.
-        cap: u32,
-    },
     /// The run does not fit the device's memory; computed before anything is allocated.
     #[error("the run needs {needed} bytes of device memory, and {free} are free")]
     Memory {
