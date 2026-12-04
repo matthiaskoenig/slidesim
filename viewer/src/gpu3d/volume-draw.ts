@@ -15,9 +15,11 @@
 // once the band before it is done, as many rows as take about `BAND_MS` by the times of the
 // rows' last bands, scaled by how the band before took against its own (`nextBand`): so that a
 // move during it waits for one band only, not for the whole march, which takes seconds on a slow
-// device (SwiftShader). A march starts with a small band and at most doubles the rows of a band,
-// as the rows' times may be of another view. A move abandons the bands left; the march at rest
-// after it starts again. A device whose last march took less than `BAND_MS` marches in one band.
+// device (SwiftShader). The rows' times may be of another view: the rows outside the shadow of
+// the box on the target (`shadowOf`) cost next to nothing, and of those in it a march takes few
+// in its first band and where it enters the shadow, then at most twice as many in each band. A
+// move abandons the bands left; the march at rest after it starts again. A device whose last
+// march, scaled by the shadow's area now against then, took less than `BAND_MS` marches in one.
 //
 // The march is the frame's work: all else of a frame of the volume mode (the surface and the cut
 // face in the depth buffer, the lines, the tubes) is a small part of it. The cloud at rest is
@@ -137,6 +139,7 @@ export interface LastBand extends BandPlan {
  */
 interface Band extends LastBand {
   from: MarchedFrom
+  shadow: Shadow
   marchMs: number
   idle: Promise<number>
 }
@@ -148,22 +151,89 @@ interface Band extends LastBand {
 export type Marched = 'kept' | 'band' | 'marched'
 
 /**
- * The next band of a march at rest of `parts` on a target of `rowMs.length` rows: after `last`
- * when that is of the same march (the same cloud, parts and height, not yet whole), else from the
- * top. As many rows as take about `budget` ms by `rowMs` (`bandEnd`), their times scaled by how
- * much longer than expected the bands before took, as they may be of an earlier view; at most
- * twice as many as `last` had. The first band of a march takes at most `FIRST_BAND` of the rows,
- * but for a device on which the last march took less than `budget` in all (`lastMarchMs`): one
- * band then.
+ * The rows of a target which the part of the cloud's box the clip keeps covers in a view
+ * (`shadowOf`), from `top` to `bottom`, and the pixels of the rectangle around it (`area`): a
+ * ray outside it misses the box, a row outside it costs the march next to nothing.
+ */
+export interface Shadow {
+  top: number
+  bottom: number
+  area: number
+}
+
+/** The march at rest made whole last: its bands' time together, ms, and its shadow's area. */
+export interface LastMarch {
+  ms: number
+  area: number
+}
+
+/**
+ * The shadow of the box from `lo` of `size` (the clip's kept part of it: where
+ * `(x[axis] - position) side <= 0`) under `viewProj` (column-major) on a target of `viewport`
+ * px, a row and a column wider each way; the whole target when a corner lies behind the eye,
+ * nothing when the clip keeps nothing.
+ */
+export function shadowOf(
+  viewProj: Float32Array,
+  lo: readonly number[],
+  size: readonly number[],
+  clip: { axis: Axis; position: number; side: 1 | -1 } | undefined,
+  viewport: readonly [number, number],
+): Shadow {
+  const [width, height] = viewport
+  const min = [0, 1, 2].map((a) => lo[a] ?? 0)
+  const max = [0, 1, 2].map((a) => (lo[a] ?? 0) + (size[a] ?? 0))
+  if (clip) {
+    if (clip.side > 0) max[clip.axis] = Math.min(max[clip.axis] ?? 0, clip.position)
+    else min[clip.axis] = Math.max(min[clip.axis] ?? 0, clip.position)
+    if ((max[clip.axis] ?? 0) < (min[clip.axis] ?? 0)) return { top: 0, bottom: 0, area: 0 }
+  }
+  const m = (row: number, col: number) => viewProj[4 * col + row] ?? 0
+  let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity]
+  for (let corner = 0; corner < 8; corner++) {
+    const p = [0, 1, 2].map((a) => ((corner >> a) & 1 ? max[a] : min[a]) ?? 0)
+    const at = (row: number) =>
+      m(row, 0) * (p[0] ?? 0) + m(row, 1) * (p[1] ?? 0) + m(row, 2) * (p[2] ?? 0) + m(row, 3)
+    const w = at(3)
+    if (w <= 1e-9) return { top: 0, bottom: height, area: width * height }
+    const x = ((at(0) / w + 1) / 2) * width
+    const y = ((1 - at(1) / w) / 2) * height
+    x0 = Math.min(x0, x)
+    x1 = Math.max(x1, x)
+    y0 = Math.min(y0, y)
+    y1 = Math.max(y1, y)
+  }
+  const clamp = (v: number, n: number) => Math.min(Math.max(v, 0), n)
+  const top = clamp(Math.floor(y0) - 1, height)
+  const bottom = clamp(Math.ceil(y1) + 1, height)
+  const columns = clamp(Math.ceil(x1) + 1, width) - clamp(Math.floor(x0) - 1, width)
+  return { top, bottom, area: (bottom - top) * columns }
+}
+
+/** The rows from `start` to `end` within `shadow`. */
+const inShadow = (start: number, end: number, shadow: Shadow) =>
+  Math.max(0, Math.min(end, shadow.bottom) - Math.max(start, shadow.top))
+
+/**
+ * The next band of a march at rest of `parts` on a target of `rowMs.length` rows, the box's
+ * `shadow` on it: after `last` when that is of the same march (the same cloud, parts and height,
+ * not yet whole), else from the top. As many rows as take about `budget` ms (`bandEnd`): those
+ * outside the shadow nothing, those in it by `rowMs`, scaled by how much longer than expected the
+ * bands before took, as they may be of an earlier view. At most twice the rows in the shadow of
+ * `last`; `FIRST_BAND` of the rows (or as many as `last` had, if fewer) where a band enters the
+ * shadow, and in the first band of a march. But one band for a device whose last march, its time
+ * scaled by the area of the shadow now against then, takes less than `budget`.
  */
 export function nextBand(
   rowMs: Float64Array,
   parts: readonly Part[],
   last: LastBand | undefined,
-  lastMarchMs: number | undefined,
+  lastMarch: LastMarch | undefined,
+  shadow: Shadow,
   budget: number,
 ): BandPlan {
   const height = rowMs.length
+  const first = Math.ceil(height * FIRST_BAND)
   const goesOn =
     last !== undefined &&
     last.same &&
@@ -172,45 +242,73 @@ export function nextBand(
     last.parts.length === parts.length &&
     last.parts.every((part, k) => part === parts[k])
   if (!goesOn) {
-    const fast = lastMarchMs !== undefined && lastMarchMs < budget
-    return bandEnd(rowMs, 0, budget, fast ? height : Math.ceil(height * FIRST_BAND))
+    let expected = Infinity
+    if (lastMarch && lastMarch.area > 0) expected = (lastMarch.ms * shadow.area) / lastMarch.area
+    else if (lastMarch && shadow.area === 0) expected = lastMarch.ms
+    return bandEnd(rowMs, 0, budget, shadow, expected < budget ? height : first)
   }
   const ratio = last.ms !== undefined && last.estimate > 0 ? last.ms / last.estimate : 1
   const scale = last.scale * Math.min(Math.max(ratio, 1 / MAX_RATIO), MAX_RATIO)
-  return bandEnd(rowMs, last.end, budget, 2 * (last.end - last.start), scale)
+  const before = inShadow(last.start, last.end, shadow)
+  const cap = before > 0 ? 2 * before : Math.min(first, last.end - last.start)
+  return bandEnd(rowMs, last.end, budget, shadow, cap, scale)
 }
 
 /**
  * The band of the march at rest from row `start` of a target of `rowMs.length` rows: as many rows
- * as take `budget` ms, at least one and at most `cap`, each row as long as it took in its last
- * band times `scale`, or, never timed (NaN), as the row before it (nothing without one).
+ * as take `budget` ms, at least one, and at most `cap` of them in `shadow`. A row outside it takes
+ * nothing; one in it as long as it took in its last band (NaN: never timed, nothing) times
+ * `scale`, but no less than the row before the band when that is in the shadow too: timed in this
+ * march, of this view.
  */
 export function bandEnd(
   rowMs: Float64Array,
   start: number,
   budget: number,
+  shadow: Shadow,
   cap: number,
   scale = 1,
 ): BandPlan {
   const height = rowMs.length
-  // the row before is of this march: as it took
-  let guess = start > 0 ? (rowMs[start - 1] ?? NaN) : NaN
+  const inside = (row: number) => row >= shadow.top && row < shadow.bottom
+  const before = start > 0 && inside(start - 1) ? (rowMs[start - 1] ?? NaN) : NaN
+  const floor = Number.isNaN(before) ? 0 : before
   let end = start
   let estimate = 0
-  while (end < height && end - start < Math.max(cap, 1)) {
-    const ms = rowMs[end] ?? NaN
-    const row = Number.isNaN(ms) ? (Number.isNaN(guess) ? 0 : guess) : ms * scale
-    guess = row
+  let shaded = 0
+  while (end < height) {
+    let row = 0
+    if (inside(end)) {
+      if (shaded >= Math.max(cap, 1)) break
+      const ms = rowMs[end] ?? NaN
+      row = Math.max(Number.isNaN(ms) ? 0 : ms * scale, floor)
+    }
     if (estimate + row > budget && end > start) break
     estimate += row
+    if (inside(end)) shaded++
     end++
   }
   return { start, end, estimate, scale }
 }
 
-/** The band of rows `start` to `end` of `rowMs` took `ms`: the same time for each of its rows. */
-export function timeBand(rowMs: Float64Array, start: number, end: number, ms: number): void {
-  rowMs.fill(ms / (end - start), start, end)
+/**
+ * The band of rows `start` to `end` of `rowMs` took `ms`: the same time for each of its rows in
+ * `shadow`, nothing for the others (all alike when none is in it).
+ */
+export function timeBand(
+  rowMs: Float64Array,
+  start: number,
+  end: number,
+  ms: number,
+  shadow: Shadow,
+): void {
+  const shaded = inShadow(start, end, shadow)
+  if (shaded === 0) {
+    rowMs.fill(ms / (end - start), start, end)
+    return
+  }
+  rowMs.fill(0, start, end)
+  rowMs.fill(ms / shaded, Math.max(start, shadow.top), Math.min(end, shadow.bottom))
 }
 
 /** What a frame draws the cloud with. */
@@ -333,8 +431,10 @@ export class VolumeDrawPass {
   private encoded: Band | undefined
   /** The time each row of the targets at rest took in its last band, ms (`nextBand`). */
   private rowMs = new Float64Array(0)
-  /** The time of the last march at rest made whole, its bands' together, ms (`nextBand`). */
-  private lastMarchMs: number | undefined
+  /** The last march at rest made whole: its bands' time together, its shadow (`nextBand`). */
+  private lastMarch: LastMarch | undefined
+  /** The shadow of the box in the view of the last `prepare` (`nextBand`). */
+  private shadow: Shadow = { top: 0, bottom: 0, area: 0 }
   /** The uniforms of the last `prepare`. */
   private prepared: ArrayBuffer | undefined
   /** The tables written to the colormap (`setColormap`). */
@@ -480,6 +580,9 @@ export class VolumeDrawPass {
     u[51] = frame.coarse ? COARSE_STEPS : MAX_STEPS
     this.device.queue.writeBuffer(this.uniforms, 0, data)
     this.prepared = data
+    if (!frame.coarse) {
+      this.shadow = shadowOf(frame.viewProj, frame.lo, frame.size, clip, frame.viewport)
+    }
   }
 
   /**
@@ -521,7 +624,8 @@ export class VolumeDrawPass {
     const on = this.underway
     if (this.rowMs.length !== height) this.rowMs = new Float64Array(height).fill(NaN)
     const last = on && { ...on, same: sameMarch(on.from, from) }
-    const plan = nextBand(this.rowMs, parts, last, this.lastMarchMs, BAND_MS)
+    const shadow = this.shadow
+    const plan = nextBand(this.rowMs, parts, last, this.lastMarch, shadow, BAND_MS)
     const { start, end } = plan
     for (const part of parts) {
       const rest = this.restTarget(part, width, height)
@@ -549,7 +653,8 @@ export class VolumeDrawPass {
     const now = () => performance.now()
     const idle = this.device.queue.onSubmittedWorkDone().then(now, now)
     const marchMs = start > 0 && on ? on.marchMs : 0
-    this.encoded = { ...plan, from, parts, height, same: true, ms: undefined, marchMs, idle }
+    const band = { ...plan, from, parts, height, shadow, same: true, marchMs, idle }
+    this.encoded = { ...band, ms: undefined }
     return end === height ? 'marched' : 'band'
   }
 
@@ -579,8 +684,10 @@ export class VolumeDrawPass {
         const ms = performance.now() - Math.max(submitted, idle)
         band.ms = ms
         band.marchMs += ms
-        if (band.end === band.height) this.lastMarchMs = band.marchMs
-        if (this.rowMs === rowMs) timeBand(rowMs, band.start, band.end, ms)
+        if (band.end === band.height) {
+          this.lastMarch = { ms: band.marchMs, area: band.shadow.area }
+        }
+        if (this.rowMs === rowMs) timeBand(rowMs, band.start, band.end, ms, band.shadow)
       },
       () => undefined,
     )
