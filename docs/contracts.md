@@ -598,15 +598,15 @@ never shrinks).
 
 `summary()` is the `summary.json` of the run so far; its `phases` are the wall time of the run in
 each phase (`setup`, `pressure`, `transport`, `exchange`, `cells`, `output`, in s).
-`CreateOptions.pool` (`null` or none: no pool) takes a `KernelPool` of `createKernelPool({workers, spawn, chunk?,
-minPoints?, stallSeconds?})`: the cells of every split step then run on its workers and the
-simulation's thread together, bitwise as on one thread. The pool needs `SharedArrayBuffer` (a
-cross-origin isolated page) and a thread which may block (a worker or Node's main thread; its
-creation rejects otherwise). A simulation holds the pool from `createSimulation` to `free()`, one
-at a time; a pool which holds another simulation, was terminated or is broken (after an error
-of a worker, which `step()` throws as an `Error` naming the worker) is refused, and the
-caller makes a new one. `stats()` counts the calls of `advance` (`pooled + local`), the pooled
-points and seconds; `terminate()` ends the workers.
+`CreateOptions.pool` (`null` or none: no pool) takes a `KernelPool` of
+`createKernelPool({workers, spawn, chunk?, minPoints?, stallSeconds?})`: the cells of every split
+step then run on its workers and the simulation's thread together, bitwise as on one thread. The
+pool needs `SharedArrayBuffer` (a cross-origin isolated page) and a thread which may block (a
+worker or Node's main thread; its creation rejects otherwise). A simulation holds the pool from
+`createSimulation` to `free()`, one at a time; a pool which holds another simulation, was
+terminated or is broken (after an error of a worker, which `step()` throws as an `Error` naming
+the worker) is refused, and the caller makes a new one. `stats()` counts the calls of `advance`
+(`pooled + local`), the pooled points and seconds; `terminate()` ends the workers.
 
 `CreateOptions.memory.maximumPages` caps the wasm memory: the maximum of the memory the host creates
 for the simulation, for a compiled module and bytes alike. Exceeding it is an `Error` naming the
@@ -755,9 +755,9 @@ hold float32 with the fill value NaN, the codec `sharding_indexed` (the index at
 `crc32c`, the chunks of a shard in C order), each chunk `bytes` (little endian) and `zstd` level
 3; a chunk of NaN alone is not stored. A shard holds up to 4 chunks per space axis, no more than
 the level needs: `s_a = min(256, ceil(n_a / 64) * 64)` voxels along the axis `a` of `n_a` voxels
-of the level, so a small level is not padded to 256^3. Each level has the attribute `range`: of a property `[min, max]` of
-its finite values (`null` without one), of a field a list of those per output time, `null` for a
-time not written.
+of the level, so a small level is not padded to 256^3. Each level has the attribute `range`: of a
+property `[min, max]` of its finite values (`null` without one), of a field a list of those per
+output time, `null` for a time not written.
 
 The properties of a run: `pressure`, the steady pressure of the tissue (Pa, NaN in a voxel that
 holds no tissue or is closed off); `lumen_fraction` and `tissue_fraction`, the share of each voxel
@@ -781,8 +781,9 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
 
 - `version`: `voxel-summary/1`.
 - `device`: the device asked for (`requested`: `auto`, `cpu` or `cuda`, `slidesim run --device`),
-  the one the run ran on (`used`: `cpu` or `cuda`) and the precision of its states there
-  (`precision`: always `double` on the CPU).
+  the one the run ran on (`used`: `cpu` or `cuda`; `auto` runs on CUDA device 0 where it opens,
+  else on the CPU) and the precision of its states there (`precision`: always `double` on the
+  CPU, the study's `voxel.precision` on CUDA).
 - `threads`: the threads of the run (`count`) and where their number came from (`source`: `cli`,
   `env` or `default`), as in [summary.json](#summaryjson). The numbers of the run do not depend
   on it, its timings do.
@@ -797,5 +798,6 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
 - `phases`: the wall time in s of `setup` (the study, the scene, the vessel set, the perfusion
   problem and, with beads, the trees' graph of the store's vessels), `perfusion` (the solve),
   `output` (the store) and `total`; exactly these keys.
-- A run removes the store and the summary of an earlier run in its directory once it has read
-  the study, so a run that fails leaves neither behind.
+- A run removes the store and the summary of an earlier run in its directory once the study, its
+  scene and the vessel set are read and checked, so a run that fails after that leaves neither
+  behind; a run that fails before leaves them in place.
