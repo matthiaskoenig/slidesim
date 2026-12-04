@@ -336,15 +336,16 @@ the imbalance of the flows into and out of the domain, \(|Q_{\text{in}} - Q_{\te
 Q_{\text{in}}\), is within its tolerance: 1e-10, or the rounding floor of the pressures where
 that is higher ([Linear solver](solver.md#conjugate-gradient)).
 
-Set 10 measurements (one workstation, CPU on 8 threads, double precision, the trees with the
-arterial terminal conductance; the GPU on the page
+Set 10 measurements (the release build of the command line tool, CPU on 8 threads of an Intel
+Core i7-12700, double precision, the trees with the arterial terminal conductance; the solve is the
+perfusion phase of the run's summary, the median of three runs; the GPU on the page
 [Linear solver](solver.md#on-the-gpu)):
 
 | Mode, voxel | Voxels | Nodes | Iterations | Residual | Imbalance | Its tolerance | Solve |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| beads, 1000 um | 200,000 | 0 | 12 | 7.0e-11 | 4.3e-12 | 1e-10 | 0.09 s |
-| beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 1e-10 | 2.2 s |
-| trees, 1000 um | 200,000 | 1,090 | 9 | 2.0e-13 | 7.9e-11 | 1.7e-9 | 0.05 s |
+| beads, 1000 um | 200,000 | 0 | 12 | 7.0e-11 | 4.3e-12 | 1e-10 | 0.08 s |
+| beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 1e-10 | 1.6 s |
+| trees, 1000 um | 200,000 | 1,090 | 9 | 2.0e-13 | 7.9e-11 | 1.7e-9 | 0.06 s |
 
 ## Verification
 
