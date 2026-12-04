@@ -118,6 +118,8 @@ pub struct Root {
 pub struct GraphTerminal {
     /// The tree.
     pub tree: TreeId,
+    /// The row of `T.arrow` that lists the terminal ([`vessels::RawTerminal::row`]).
+    pub row: usize,
     /// The last piece of the segment ending at the terminal, by its index in
     /// [`VesselGraph::nodes`].
     pub node: u32,
@@ -221,6 +223,7 @@ impl VesselGraph {
             };
             builder.graph.terminals.push(GraphTerminal {
                 tree: terminal.tree,
+                row: terminal.row,
                 node,
                 at_um,
                 radius_um: builder.graph.nodes[node as usize].radius_um,

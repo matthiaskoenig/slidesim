@@ -124,6 +124,64 @@
       ],
       "type": "object"
     },
+    "TerminalFlow": {
+      "additionalProperties": false,
+      "description": "A terminal of a tree and the flow through it into the tissue.",
+      "properties": {
+        "at_um": {
+          "description": "The terminal point in um, as the vessel set gives it (in mm there).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "flow_um3_per_s": {
+          "description": "The flow in um^3/s from the terminal's vessel into the tissue, negative where it drains\nthe tissue (the venous tree's terminals, a portal terminal below the pressure around it).",
+          "format": "double",
+          "type": "number"
+        },
+        "row": {
+          "description": "The row of the vessel set's `T.arrow` that lists the terminal, its terminal unit, from\n0: with `tree` it names the terminal.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tree": {
+          "$ref": "#/$defs/TerminalTree",
+          "description": "The tree: `A`, `P` or `V`."
+        }
+      },
+      "required": [
+        "tree",
+        "row",
+        "at_um",
+        "flow_um3_per_s"
+      ],
+      "type": "object"
+    },
+    "TerminalTree": {
+      "description": "A vessel tree with terminals, which meet the tissue through wells.",
+      "oneOf": [
+        {
+          "const": "A",
+          "description": "Arterial, an inflow tree.",
+          "type": "string"
+        },
+        {
+          "const": "P",
+          "description": "Portal, an inflow tree.",
+          "type": "string"
+        },
+        {
+          "const": "V",
+          "description": "Hepatic vein, the draining tree.",
+          "type": "string"
+        }
+      ]
+    },
     "ThreadsSource": {
       "description": "Where the number of threads came from: `slidesim run --threads` (`cli`), the environment\nvariable `SLIDESIM_THREADS` (`env`), or the default, the CPUs the process may use (its\naffinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes\nof its node whose masks overlap it (`default`).",
       "enum": [
@@ -213,10 +271,9 @@
           "type": "array"
         },
         "terminal_flows": {
-          "description": "The flow from each terminal's vessel into the tissue (trees mode; empty with beads), in\nthe order of the vessel set's `T.arrow`.",
+          "description": "Each terminal of the arterial, portal and venous trees and the flow from its vessel into\nthe tissue (trees mode; empty with beads), in the order of the vessel set's `T.arrow`:\nrow by row, the trees of a row in the order of its columns.",
           "items": {
-            "format": "double",
-            "type": "number"
+            "$ref": "#/$defs/TerminalFlow"
           },
           "type": "array"
         },

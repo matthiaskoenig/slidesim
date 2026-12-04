@@ -495,6 +495,7 @@ mod tests {
         let grid = Grid::new([[0.0; 3], [400.0; 3]], 100.0).unwrap();
         let terminal = GraphTerminal {
             tree: TreeId::P,
+            row: 0,
             node: 0,
             at_um: [200.0; 3],
             radius_um: 4.0,

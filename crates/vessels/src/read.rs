@@ -99,6 +99,9 @@ pub struct RawSegment {
 pub struct RawTerminal {
     /// The tree the terminal belongs to.
     pub tree: TreeId,
+    /// The row of `T.arrow` that lists the terminal, its terminal unit (from 0): the terminals
+    /// of the trees of one unit share it.
+    pub row: usize,
     /// The terminal's position, in mm.
     pub at: [f64; 3],
     /// The pressure in Pa of the node of its tree the terminal sits on, where that tree's graph
@@ -430,6 +433,7 @@ fn read_terminals(
             })?;
             terminals.push(RawTerminal {
                 tree,
+                row,
                 at: at[row],
                 pressure_pa: (pressures.get(&tree))
                     .and_then(|of_tree| of_tree.get(&node_key(at[row])))

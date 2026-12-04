@@ -814,8 +814,10 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
 - `perfusion`: the terminal mode (`terminals`), the vessel pieces of the graph (`nodes`, 0 with
   beads), per root (trees) its tag, root point pressure and flow into the tree (`roots`), per
   bead tag (beads) its pressure and the flow out of its beads into the tissue (`beads`, negative
-  for the draining `V_terminal`), the flow from each terminal into the tissue in the order of
-  `T.arrow` (`terminal_flows`, trees), and the solve: the conjugate gradient's `iterations`, the
+  for the draining `V_terminal`), per terminal of the A, P and V trees (`terminal_flows`, trees;
+  in the order of `T.arrow`, row by row) its `tree`, its `row` of `T.arrow` (its terminal unit,
+  from 0; with the tree it names the terminal), its point `at_um` and the flow from its vessel
+  into the tissue (`flow_um3_per_s`, negative where it drains the tissue), and the solve: the conjugate gradient's `iterations`, the
   relative `residual`, the flows' `imbalance`, `|inflow - outflow| / inflow`, and the
   `imbalance_tolerance` it was held to, `max(rtol, eps * S / inflow)` with `S` the sum over the
   unknowns of `|A| |x| + |b|`: the rounding of the residual, which grows with the grid, puts a

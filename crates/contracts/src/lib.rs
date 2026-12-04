@@ -46,7 +46,7 @@ pub use voxel::{
     check_voxels, grid_dims, names_voxel_scene,
 };
 pub use voxel_summary::{
-    DeviceChoice, DeviceSummary, TagFlow, VOXEL_SUMMARY_VERSION, VoxelDevice,
+    DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION, VoxelDevice,
     VoxelPerfusionSummary, VoxelPhases, VoxelSummary, schema_voxel_summary,
 };
 

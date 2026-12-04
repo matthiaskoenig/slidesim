@@ -98,6 +98,13 @@ fn reads_a_four_tree_set() {
         let want: Vec<[f64; 3]> = (0..3).map(|i| terminal(t, i)).collect();
         assert_eq!(mine, want, "terminals of {id:?}");
     }
+    // A row of T.arrow is a terminal unit, a terminal of each tree.
+    let rows: Vec<usize> = trees
+        .terminals
+        .iter()
+        .map(|terminal| terminal.row)
+        .collect();
+    assert_eq!(rows, [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]);
 }
 
 #[test]

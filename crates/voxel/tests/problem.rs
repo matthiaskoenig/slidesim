@@ -75,6 +75,7 @@ fn vessel_set(trees: Vec<RawTree>, terminals_um: &[(TreeId, [f64; 3])]) -> Vesse
         terminals: (terminals_um.iter())
             .map(|&(tree, at)| RawTerminal {
                 tree,
+                row: 0,
                 at: mm(at),
                 pressure_pa: None,
                 flow_um3_per_s: None,

@@ -59,6 +59,7 @@ fn arterial(
         terminals: (terminals_um.iter())
             .map(|&at| RawTerminal {
                 tree: TreeId::A,
+                row: 0,
                 at: mm(at),
                 pressure_pa: Some(1000.0),
                 flow_um3_per_s: Some(1e6),

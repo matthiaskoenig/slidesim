@@ -6,14 +6,15 @@ use std::time::Instant;
 
 use contracts::{
     ContractError, GridMeta, MeshOptions, MeshSource, RESULT_3_CONTRACT, Result3Meta, Scene,
-    SolverOptions, Study, TagFlow, ThreadsSource, ThreadsSummary, VOXEL_SUMMARY_VERSION,
-    VoxelDevice, VoxelOptions, VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTerminals,
-    check_voxels,
+    SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource, ThreadsSummary,
+    VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelOptions, VoxelPerfusionSummary, VoxelPhases,
+    VoxelSummary, VoxelTerminals, check_voxels,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
 use crate::perfusion::{self, PerfusionSolution};
+use crate::problem::terminal_tree;
 use crate::store::{RESULT_STORE, Store, Total};
 use crate::{CudaDevice, Device, PerfusionProblem, VesselGraph, VoxelError};
 
@@ -332,7 +333,16 @@ fn perfusion_summary(
         nodes: problem.graph.nodes.len(),
         roots,
         beads,
-        terminal_flows: solution.terminal_flow.clone(),
+        terminal_flows: (problem.graph.terminals.iter())
+            .zip(&solution.terminal_flow)
+            .map(|(terminal, &flow_um3_per_s)| TerminalFlow {
+                tree: terminal_tree(terminal.tree)
+                    .expect("the biliary tree has no terminals in the graph"),
+                row: terminal.row as u64,
+                at_um: terminal.at_um,
+                flow_um3_per_s,
+            })
+            .collect(),
         iterations: solution.iterations,
         residual: solution.residual,
         imbalance: solution.imbalance,

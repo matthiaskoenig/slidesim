@@ -2566,6 +2566,20 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
         summary["perfusion"]["nodes"].as_u64().unwrap() > 0,
         "{summary}"
     );
+    // Each terminal's flow names its tree, its row of T.arrow and its point; the venous
+    // terminals drain the tissue.
+    let terminals = summary["perfusion"]["terminal_flows"].as_array().unwrap();
+    assert!(!terminals.is_empty());
+    for terminal in terminals {
+        let tree = terminal["tree"].as_str().unwrap();
+        assert!(["A", "P", "V"].contains(&tree), "{terminal}");
+        assert!(terminal["row"].is_u64(), "{terminal}");
+        assert_eq!(numbers(&terminal["at_um"]).len(), 3, "{terminal}");
+        let flow = terminal["flow_um3_per_s"].as_f64().unwrap();
+        if tree == "V" {
+            assert!(flow < 0.0, "{terminal}");
+        }
+    }
     let root: Value =
         serde_json::from_str(&std::fs::read_to_string(store.join("zarr.json")).unwrap()).unwrap();
     assert_eq!(

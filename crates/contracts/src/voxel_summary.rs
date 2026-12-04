@@ -8,7 +8,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{GridMeta, Precision, ThreadsSummary, VoxelTerminals};
+use crate::{GridMeta, Precision, TerminalTree, ThreadsSummary, VoxelTerminals};
 
 /// The version of the summary, the value of [`VoxelSummary::version`].
 pub const VOXEL_SUMMARY_VERSION: &str = "voxel-summary/1";
@@ -99,9 +99,10 @@ pub struct VoxelPerfusionSummary {
     /// `V_terminal`: their pressure and the flow out of them into the tissue around (negative
     /// for the draining beads).
     pub beads: Vec<TagFlow>,
-    /// The flow from each terminal's vessel into the tissue (trees mode; empty with beads), in
-    /// the order of the vessel set's `T.arrow`.
-    pub terminal_flows: Vec<f64>,
+    /// Each terminal of the arterial, portal and venous trees and the flow from its vessel into
+    /// the tissue (trees mode; empty with beads), in the order of the vessel set's `T.arrow`:
+    /// row by row, the trees of a row in the order of its columns.
+    pub terminal_flows: Vec<TerminalFlow>,
     /// The conjugate gradient's iterations.
     pub iterations: u32,
     /// The relative residual `|b - A x| / |b|` of the pressure solution.
@@ -113,6 +114,22 @@ pub struct VoxelPerfusionSummary {
     /// rounding the imbalance cannot fall below) and `eps` the double precision's machine
     /// epsilon.
     pub imbalance_tolerance: f64,
+}
+
+/// A terminal of a tree and the flow through it into the tissue.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalFlow {
+    /// The tree: `A`, `P` or `V`.
+    pub tree: TerminalTree,
+    /// The row of the vessel set's `T.arrow` that lists the terminal, its terminal unit, from
+    /// 0: with `tree` it names the terminal.
+    pub row: u64,
+    /// The terminal point in um, as the vessel set gives it (in mm there).
+    pub at_um: [f64; 3],
+    /// The flow in um^3/s from the terminal's vessel into the tissue, negative where it drains
+    /// the tissue (the venous tree's terminals, a portal terminal below the pressure around it).
+    pub flow_um3_per_s: f64,
 }
 
 /// The pressure of a tag and the flow through it.

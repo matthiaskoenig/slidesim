@@ -215,6 +215,7 @@ fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem 
         }],
         terminals: vec![RawTerminal {
             tree: TreeId::A,
+            row: 0,
             at: mm(b_um),
             pressure_pa: None,
             flow_um3_per_s: None,
