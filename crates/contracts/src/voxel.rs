@@ -164,10 +164,10 @@ impl From<VoxelSpec> for VoxelSpecRepr {
 
 /// The number of voxels of edge `voxel_um` along x, y and z of the box `bounds_um`.
 ///
-/// Errors: a `voxel_um` that is not finite and > 0, bounds that are no box, and an extent that is
-/// not a whole number of voxels (to a relative 1e-9, the rounding of the bounds' decimal
-/// digits); the message names the axis, the extent and the voxel size. A grid is never rounded
-/// to fit.
+/// Errors, each message naming the axis and the values: a `voxel_um` that is not finite and > 0;
+/// a bound that is not finite; a lower corner not below the upper one; an extent that is not a
+/// whole number of voxels (to a relative 1e-9, the rounding of the bounds' decimal digits); and a
+/// grid whose voxel count does not fit a `usize`. A grid is never rounded to fit.
 pub fn grid_dims(bounds_um: [[f64; 3]; 2], voxel_um: f64) -> Result<[usize; 3], ContractError> {
     if !(voxel_um.is_finite() && voxel_um > 0.0) {
         return Err(invalid(format!(
@@ -177,23 +177,43 @@ pub fn grid_dims(bounds_um: [[f64; 3]; 2], voxel_um: f64) -> Result<[usize; 3], 
     let [lo, hi] = bounds_um;
     let mut dims = [0; 3];
     for (k, axis) in ["x", "y", "z"].into_iter().enumerate() {
-        if !(lo[k].is_finite() && hi[k].is_finite() && lo[k] < hi[k]) {
+        let (lo, hi) = (lo[k], hi[k]);
+        if !(lo.is_finite() && hi.is_finite()) {
             return Err(invalid(format!(
-                "bounds_um is no box: on {axis} it runs from {} to {}",
-                lo[k], hi[k]
+                "bounds_um must be finite: on {axis} they run from {lo} to {hi}"
             )));
         }
-        let extent = hi[k] - lo[k];
+        if lo >= hi {
+            return Err(invalid(format!(
+                "bounds_um is no box: on {axis} the lower corner {lo} is not below the upper \
+                 corner {hi}"
+            )));
+        }
+        let extent = hi - lo;
         let voxels = extent / voxel_um;
         let count = voxels.round();
+        // `count` is finite or infinite, never NaN: the extent and the voxel size are finite and
+        // positive. On 64 bits `usize::MAX as f64` rounds up to 2^64, past every usize.
+        if count >= usize::MAX as f64 {
+            return Err(invalid(format!(
+                "bounds_um on {axis} span {extent} um, {voxels} voxels of voxel_um {voxel_um}, \
+                 more than a voxel index can count"
+            )));
+        }
         if count < 1.0 || (voxels - count).abs() > 1e-9 * count {
             return Err(invalid(format!(
-                "bounds_um on {axis} span {extent} um (from {} to {}), which is not a multiple of \
-                 voxel_um {voxel_um} ({voxels} voxels)",
-                lo[k], hi[k]
+                "bounds_um on {axis} span {extent} um (from {lo} to {hi}), which is not a \
+                 multiple of voxel_um {voxel_um} ({voxels} voxels)"
             )));
         }
         dims[k] = count as usize;
+    }
+    let [nx, ny, nz] = dims;
+    if nx.checked_mul(ny).and_then(|n| n.checked_mul(nz)).is_none() {
+        return Err(invalid(format!(
+            "the grid of {nx} x {ny} x {nz} voxels (voxel_um {voxel_um}) has more voxels than a \
+             voxel index can count"
+        )));
     }
     Ok(dims)
 }
@@ -528,4 +548,35 @@ pub fn check_fem(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fields and times of a study the options are checked against.
+    fn study() -> (Vec<FieldSpec>, TimeSpec) {
+        let text = include_str!("../../../testdata/contracts/study-minimal.json");
+        let study: Study = serde_json::from_str(text).unwrap();
+        (study.fields, study.time)
+    }
+
+    #[test]
+    fn an_inflow_concentration_or_time_that_is_not_finite_is_refused() {
+        let (fields, time) = study();
+        let field = fields[0].id.clone();
+        for point in [[0.0, f64::INFINITY], [0.0, f64::NAN], [f64::NAN, 0.5]] {
+            let options = VoxelOptions {
+                inflow: vec![Inflow {
+                    tag: "A_root".into(),
+                    field: field.clone(),
+                    points: vec![point],
+                }],
+                ..VoxelOptions::default()
+            };
+            let error = options.validate(&fields, &time).unwrap_err().to_string();
+            assert!(error.contains("voxel.inflow[0]"), "{point:?}: {error}");
+            assert!(error.contains("finite"), "{point:?}: {error}");
+        }
+    }
 }

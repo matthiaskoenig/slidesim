@@ -12,7 +12,9 @@
 #    (scripts/tests/comment_width.py), the process hygiene of the scripts
 #    (scripts/tests/proc_kill.sh), the CPUs of the tests in .config/nextest.toml
 #    (scripts/tests/nextest_config.py), the lint of the workflows of CI (actionlint, with
-#    ShellCheck on their scripts), the tests of the Python scripts (pytest) and Clippy;
+#    ShellCheck on their scripts), the tests of the Python scripts (pytest), Clippy and the
+#    dependencies of the voxel engine, free of PETSc, libCEED and Mmg
+#    (scripts/tests/voxel_deps.sh);
 # 2. the full test suite (the default profile of .config/nextest.toml; CI runs the profile ci,
 #    the fast tests, those which take several CPUs alone), the doctests and the API docs without
 #    warnings (`cargo doc`, broken or private links fail);
@@ -132,6 +134,8 @@ step "workflow lint" uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0
   actionlint .github/workflows/*.yml
 step "script tests" uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py
 step clippy cargo clippy --workspace --all-targets -- -D warnings
+# The voxel engine stays free of PETSc, libCEED and Mmg (scripts/tests/voxel_deps.sh).
+step "voxel dependencies" bash scripts/tests/voxel_deps.sh
 if [[ "$CI_ONLY" == 1 ]]; then
   step "tests (profile ci)" cargo nextest run --workspace --config-file "$NEXTEST_CONFIG" \
     --profile ci --no-tests=pass --test-threads "$TEST_THREADS"

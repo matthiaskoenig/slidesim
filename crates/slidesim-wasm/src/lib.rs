@@ -365,15 +365,19 @@ fn cell_row(simulation: &Simulation, layout: &ResultLayout, name: &str) -> Resul
 }
 
 /// An error unless the simulation of `scene` reads no file: the browser build has none. With a
-/// mesh in the inputs the mesh source of the scene is not read.
+/// mesh in the inputs the mesh source of the scene is not read. A voxel grid is an error too,
+/// with or without a mesh: the voxel engine is not in the browser build.
 fn no_files(scene: &Scene, has_mesh: bool) -> Result<()> {
     let file = match &scene.mesh {
+        MeshSource::Voxels(_) => bail!(
+            "a scene of mesh.format voxels does not run in the browser: the voxel engine is part \
+             of the native slidesim only"
+        ),
         _ if has_mesh => None,
         MeshSource::Gmsh { path } => Some(("the gmsh mesh", path)),
         MeshSource::Polygons { path, .. } => Some(("the polygons", path)),
         MeshSource::Lobules(_) => None,
         MeshSource::Vessels(spec) => Some(("the vessel trees", &spec.path)),
-        MeshSource::Voxels(spec) => Some(("the vessel trees", &spec.path)),
     };
     if let Some((what, path)) = file {
         bail!(
