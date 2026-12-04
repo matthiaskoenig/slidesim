@@ -18,7 +18,7 @@ use voxel::{Device, Fractions, Grid, PerfusionProblem, Precision, VoxelError};
 
 mod common;
 
-use common::{box_with_bead_faces, empty_graph};
+use common::{box_with_bead_faces, empty_graph, number_after};
 
 /// The tolerance of every solve, that of the design.
 const RTOL: f64 = 1e-10;
@@ -384,6 +384,40 @@ fn the_gpu_holds_the_imbalance_to_its_rounding_floor_as_the_cpu() {
         assert!(solution.imbalance <= solution.imbalance_tolerance);
         let relative = (solution.imbalance_tolerance / cpu.imbalance_tolerance - 1.0).abs();
         assert!(relative < 1e-6, "{precision:?}: {relative:e}");
+    }
+}
+
+#[test]
+fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
+    // As on the CPU: 10 iterations past the residual's convergence, the error names the iterate
+    // of the lowest imbalance, within the residual's tolerance.
+    let Some(dev) = cuda_or_skip() else { return };
+    let gpu = Device::Cuda(dev);
+    let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
+    let tolerances = Tolerances {
+        residual: RTOL,
+        imbalance: 1e-30,
+        rounding: 0.0,
+    };
+    for precision in [Precision::Double, Precision::Single] {
+        let error = on_one_thread(|| perfusion::solve_with(&problem, &gpu, precision, &tolerances))
+            .unwrap_err();
+        let message = error.to_string();
+        eprintln!("{precision:?}: {message}");
+        assert!(matches!(error, VoxelError::Solver(_)), "{message}");
+        assert!(
+            message.contains("within 10 further iterations"),
+            "{message}"
+        );
+        let first = number_after(&message, "at iteration");
+        let best = number_after(&message, "iterate, iteration");
+        assert!(first <= best && best <= first + 10.0, "{message}");
+        assert!(
+            number_after(&message, "relative residual") <= RTOL,
+            "{message}"
+        );
+        let imbalance = number_after(&message, "imbalance");
+        assert!(imbalance > 0.0 && imbalance < RTOL, "{message}");
     }
 }
 

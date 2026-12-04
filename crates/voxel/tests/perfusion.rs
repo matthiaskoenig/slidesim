@@ -19,7 +19,7 @@ use voxel::{
 
 mod common;
 
-use common::{MU, SIGMA, box_with_bead_faces, empty_graph};
+use common::{MU, SIGMA, box_with_bead_faces, empty_graph, number_after};
 
 /// The total flow of the finite element study of set 10, 0.20 L/min, in um^3/s.
 const FEM_TOTAL_FLOW: f64 = 3.33e12;
@@ -665,6 +665,44 @@ fn an_imbalance_tolerance_below_the_rounding_floor_rises_to_it() {
     let solution =
         on_one_thread(|| perfusion::solve(&problem, &ONE, Precision::Double, 1e-10)).unwrap();
     assert_eq!(solution.imbalance_tolerance, 1e-10);
+}
+
+#[test]
+fn an_unreachable_imbalance_stops_on_the_best_iterate() {
+    // An imbalance tolerance of 1e-30 without the rounding floor cannot be met: the solve stops
+    // 10 iterations after the residual's convergence and names the iterate of the lowest
+    // imbalance, whose residual is within its tolerance, not the last (whose residual the
+    // replaced recurrences let grow).
+    let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
+    let tolerances = Tolerances {
+        residual: 1e-10,
+        imbalance: 1e-30,
+        rounding: 0.0,
+    };
+    let error =
+        on_one_thread(|| perfusion::solve_with(&problem, &ONE, Precision::Double, &tolerances))
+            .unwrap_err();
+    let message = error.to_string();
+    eprintln!("{message}");
+    assert!(matches!(error, VoxelError::Solver(_)), "{message}");
+    assert!(
+        message.contains("within 10 further iterations"),
+        "{message}"
+    );
+    let first = number_after(&message, "at iteration");
+    let best = number_after(&message, "iterate, iteration");
+    assert!(first <= best && best <= first + 10.0, "{message}");
+    assert!(
+        number_after(&message, "relative residual") <= 1e-10,
+        "{message}"
+    );
+    let imbalance = number_after(&message, "imbalance");
+    assert!(imbalance > 0.0 && imbalance < 1e-10, "{message}");
+    assert_eq!(
+        number_after(&message, "imbalance tolerance"),
+        1e-30,
+        "{message}"
+    );
 }
 
 #[test]

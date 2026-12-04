@@ -394,6 +394,84 @@ impl Preconditioner {
     }
 }
 
+/// The iterations the imbalance may take to reach its tolerance after the first where the
+/// residual is within its own. Past the residual's rounding floor each iteration replaces the
+/// recurrence's residual by the true one, which loses the conjugate gradient's conjugacy: on set
+/// 10 at 100 um the residual grows from 2e-14 to 5e-9 within 30 such iterations.
+pub(crate) const IMBALANCE_ITERATIONS: u32 = 10;
+
+/// An iterate whose residual is within its tolerance and whose imbalance is not.
+#[derive(Debug, Clone, Copy)]
+struct Iterate {
+    /// The iteration.
+    iteration: u32,
+    /// The relative residual.
+    residual: f64,
+    /// The imbalance.
+    imbalance: f64,
+    /// The imbalance's tolerance.
+    tolerance: f64,
+}
+
+/// The convergence of the imbalance after the residual's: the first iteration whose residual
+/// was within its tolerance, and the iterate of the lowest imbalance since.
+#[derive(Debug, Default)]
+pub(crate) struct Convergence {
+    /// The first iteration whose true residual was within its tolerance.
+    first: Option<u32>,
+    /// The iterate of the lowest imbalance among those whose residual was within its tolerance.
+    best: Option<Iterate>,
+}
+
+impl Convergence {
+    /// Whether the residual has been within its tolerance: every iteration from then on
+    /// checks the true residual and the imbalance.
+    pub(crate) fn residual_converged(&self) -> bool {
+        self.first.is_some()
+    }
+
+    /// The iteration `iteration` of the true relative residual `residual` and, where it is
+    /// within its tolerance, the imbalance and its tolerance `balance`: `Ok(true)` where both
+    /// hold (the solve stops), `Ok(false)` to go on.
+    ///
+    /// Errors: [`VoxelError::Solver`] for the [`IMBALANCE_ITERATIONS`]-th iteration after the
+    /// residual's convergence without the imbalance's, named `solver`, with the residual, the
+    /// imbalance and its tolerance of the best iterate (never of the last).
+    pub(crate) fn step(
+        &mut self,
+        solver: &str,
+        iteration: u32,
+        residual: f64,
+        balance: Option<(f64, f64)>,
+    ) -> Result<bool, VoxelError> {
+        if let Some((imbalance, tolerance)) = balance {
+            if imbalance <= tolerance {
+                return Ok(true);
+            }
+            self.first.get_or_insert(iteration);
+            if self.best.is_none_or(|best| imbalance < best.imbalance) {
+                self.best = Some(Iterate {
+                    iteration,
+                    residual,
+                    imbalance,
+                    tolerance,
+                });
+            }
+        }
+        if let (Some(first), Some(best)) = (self.first, self.best)
+            && iteration >= first + IMBALANCE_ITERATIONS
+        {
+            return Err(VoxelError::Solver(format!(
+                "{solver} reached its residual's tolerance at iteration {first} but not the \
+                 imbalance's within {IMBALANCE_ITERATIONS} further iterations; its best iterate, \
+                 iteration {}: relative residual {:e}, imbalance {:e}, imbalance tolerance {:e}",
+                best.iteration, best.residual, best.imbalance, best.tolerance
+            )));
+        }
+        Ok(false)
+    }
+}
+
 /// The iterations over which the true residual must fall by [`STAGNATION_FACTOR`]: it is
 /// recomputed every so many iterations, and the solve stops where it has not fallen so.
 pub(crate) const STAGNATION_WINDOW: u32 = 50;
@@ -407,7 +485,9 @@ pub(crate) const STAGNATION_FACTOR: f64 = 0.9;
 /// The true residual `b - A x` is computed where the recurrence's falls to the residual's
 /// tolerance and every [`STAGNATION_WINDOW`] iterations, and replaces the recurrence's; the
 /// imbalance and its tolerance ([`super::Tolerances`]) only where the true residual is within
-/// its tolerance. The solve stops with [`VoxelError::Solver`] where the true
+/// its tolerance. From the first such iteration on both are checked every iteration, for at
+/// most [`IMBALANCE_ITERATIONS`] more ([`Convergence`]); the solve stops at the first iterate
+/// within both tolerances. The solve stops with [`VoxelError::Solver`] where the true
 /// residual has not fallen by [`STAGNATION_FACTOR`] over the last window, where the conjugate
 /// gradient breaks down, and after [`MAX_ITERATIONS`].
 pub(crate) fn solve(
@@ -463,6 +543,7 @@ pub(crate) fn solve(
         let mut rz = r.dot(&z);
         // The true relative residual at the start of the current window.
         let mut window_start = 1.0;
+        let mut convergence = Convergence::default();
         let fail = |what: String, residual: f64, x: &Pair| {
             let (imbalance, tolerance) = check(x);
             VoxelError::Solver(format!(
@@ -483,7 +564,7 @@ pub(crate) fn solve(
             r.add_scaled(-alpha, &q);
             let window_end = iterations % STAGNATION_WINDOW == 0;
             let recurrence = r.dot(&r).sqrt();
-            if recurrence <= rtol * b_norm || window_end {
+            if recurrence <= rtol * b_norm || window_end || convergence.residual_converged() {
                 // The true residual into `z` (rewritten by the preconditioner below), then it
                 // replaces the recurrence's.
                 system.apply(&x, &mut q, &mut sums);
@@ -499,13 +580,15 @@ pub(crate) fn solve(
                     recurrence / b_norm,
                     checked(balance)
                 );
-                if let Some((imbalance, tolerance)) = balance {
+                if let Some((_, tolerance)) = balance {
                     imbalance_tolerance = tolerance;
-                    if imbalance <= tolerance {
-                        break;
-                    }
                 }
-                if window_end {
+                let solver = "the perfusion's conjugate gradient";
+                if convergence.step(solver, iterations, residual, balance)? {
+                    break;
+                }
+                // Past the residual's convergence the imbalance's iterations bound the solve.
+                if window_end && !convergence.residual_converged() {
                     if residual > STAGNATION_FACTOR * window_start {
                         let what = format!(
                             "stagnated at iteration {iterations}: the residual fell from \

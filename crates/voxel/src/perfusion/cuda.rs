@@ -22,7 +22,9 @@ use cudarc::driver::{CudaFunction, DeviceRepr, LaunchConfig, PushKernelArg, Vali
 use rayon::prelude::*;
 
 use super::balance::{self, BeadFaces};
-use super::cpu::{self, MAX_ITERATIONS, Nodes, Pair, Rows, STAGNATION_FACTOR, STAGNATION_WINDOW};
+use super::cpu::{
+    self, Convergence, MAX_ITERATIONS, Nodes, Pair, Rows, STAGNATION_FACTOR, STAGNATION_WINDOW,
+};
 use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
 use super::{PerfusionSolution, Tissue, Tolerances};
@@ -1019,9 +1021,9 @@ impl<'a, R: Real> Gpu<'a, R> {
     ///
     /// As on the CPU, the imbalance is checked only where the true residual is within the
     /// tolerance, and then on the host from the pressures of the bead faces' voxels alone,
-    /// gathered on the device ([`Gathered`]). Where the imbalance is not yet within it, the
-    /// recurrence's residual stays within it and every later iteration checks again, until both
-    /// hold. The pressures of every voxel are downloaded once, for the solution.
+    /// gathered on the device ([`Gathered`]). From then on every iteration checks both, for at
+    /// most [`cpu::IMBALANCE_ITERATIONS`] more ([`Convergence`]). The pressures of every voxel
+    /// are downloaded once, for the solution.
     fn solve(mut self, tolerances: &Tolerances) -> Result<PerfusionSolution, VoxelError> {
         let rtol = tolerances.residual;
         let mut imbalance_tolerance = tolerances.imbalance;
@@ -1037,6 +1039,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             let mut rz = self.dot(r, z)?;
             // The true relative residual at the start of the current window.
             let mut window_start = 1.0;
+            let mut convergence = Convergence::default();
             loop {
                 iterations += 1;
                 self.apply(P, Q)?;
@@ -1051,7 +1054,7 @@ impl<'a, R: Real> Gpu<'a, R> {
                 self.add_scaled(-alpha, Q, r)?;
                 let window_end = iterations % STAGNATION_WINDOW == 0;
                 let recurrence = self.dot(r, r)?.sqrt();
-                if recurrence <= rtol * b_norm || window_end {
+                if recurrence <= rtol * b_norm || window_end || convergence.residual_converged() {
                     // The true residual into `z`, then it replaces the recurrence's.
                     self.apply(X, Q)?;
                     self.copy(B, z)?;
@@ -1069,13 +1072,16 @@ impl<'a, R: Real> Gpu<'a, R> {
                         recurrence / b_norm,
                         cpu::checked(balance)
                     );
-                    if let Some((imbalance, tolerance)) = balance {
+                    if let Some((_, tolerance)) = balance {
                         imbalance_tolerance = tolerance;
-                        if imbalance <= tolerance {
-                            break;
-                        }
                     }
-                    if window_end {
+                    let solver = "the perfusion's conjugate gradient on the GPU";
+                    if convergence.step(solver, iterations, residual, balance)? {
+                        break;
+                    }
+                    // Past the residual's convergence the imbalance's iterations bound the
+                    // solve.
+                    if window_end && !convergence.residual_converged() {
                         if residual > STAGNATION_FACTOR * window_start {
                             let what = format!(
                                 "stagnated at iteration {iterations}: the residual fell from \
