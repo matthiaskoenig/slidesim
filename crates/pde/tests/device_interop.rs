@@ -1,5 +1,6 @@
 //! Native PETSc / libCEED array handoffs. Set SLIDESIM_TEST_CUDA_INTEROP=1 with CUDA
-//! builds of both libraries to exercise the same borrows on the GPU.
+//! builds of both libraries to exercise the same borrows on the GPU. With an MPI that is not
+//! GPU-aware, also set `PETSC_OPTIONS="-use_gpu_aware_mpi 0"`, or PETSc aborts at its start.
 use ceed::{CVector, Ceed, MemType};
 use petsc::{AsVec, AsVecMut, Matrix, MemoryType, Petsc, Vector};
 

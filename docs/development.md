@@ -69,6 +69,17 @@ First use compiles device kernels. Small runs can be slower, so measure the comp
 Step bounds, coupling and some multigrid operations still access host memory. The native
 pointer interoperability synchronizes at library boundaries; each rank uses its assigned GPU.
 
+The CUDA build needs wasi-sdk like every other build (see [Installation](installation.md)):
+bindgen in `crates/ceed-sys` and `crates/petsc-sys` uses its clang, so set `WASI_SDK_PATH` when
+it is not in `~/opt/wasi-sdk`. The test `crates/pde/tests/device_interop.rs` runs its PETSc and
+libCEED array handoffs on the GPU with `SLIDESIM_TEST_CUDA_INTEROP=1`; with an MPI that is not
+GPU-aware, also set `PETSC_OPTIONS="-use_gpu_aware_mpi 0"`:
+
+```bash
+PETSC_OPTIONS="-use_gpu_aware_mpi 0" SLIDESIM_TEST_CUDA_INTEROP=1 CUDA_VISIBLE_DEVICES=0 \
+  CARGO_TARGET_DIR=target/cuda cargo test --release -p pde --test device_interop
+```
+
 `CUDA_PREFIX` selects the GPU installation, `CUDA_BUILD_DIR` its scratch directory, and
 `PETSC_CPU_DIR` the existing CPU installation. Keep that CPU installation available at its
 original path for the shared PT-Scotch libraries. With an existing CUDA-enabled libCEED, set
