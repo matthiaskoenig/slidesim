@@ -18,15 +18,62 @@ them in a preconditioned conjugate gradient.
 The matrix is symmetric and positive definite (on every part a bead or a root holds), so the
 system is solved by the preconditioned conjugate gradient (PCG; [Saad 2003](#references), chapter
 9) in double precision over the vector of the tissue voxels and the nodes. A voxel that is no
-unknown is an identity row with a zero right-hand side. The iteration stops when both the
-relative residual \(\|\mathbf{b} - A\mathbf{x}\| / \|\mathbf{b}\|\) and the imbalance of the
-flows (in against out over the roots and beads) are at most 1e-10. The residual of the
-recurrence drifts from the true residual over many iterations, so the true residual is computed
-again where the recurrence's reaches the tolerance and every 50 iterations. The iteration stops
-with an error naming the residual and the imbalance reached when the true residual has fallen by
-less than a factor 0.9 over 50 iterations, after 2000 iterations, or on a breakdown: a search
-direction \(\mathbf{d}\) with \(\mathbf{d}^T A \mathbf{d}\) not positive or not finite, which a
-symmetric positive definite matrix never gives in exact arithmetic.
+unknown is an identity row with a zero right-hand side.
+
+**Two criteria.** A solution must satisfy two tolerances: the relative residual \(\|\mathbf{b} -
+A\mathbf{x}\| / \|\mathbf{b}\|\) at most 1e-10, and the imbalance of the flows into and out of the
+domain (over the roots and the beads) within its own tolerance. The residual of the recurrence
+drifts from the true residual over many iterations, so the true residual is computed again every
+50 iterations, and from the first iteration whose recurrence residual meets its tolerance on,
+every iteration replaces it by the true residual and computes the imbalance. The solve stops at
+the first iterate that meets both.
+
+**The imbalance and its rounding floor.** Summed over the free voxels, the residuals of the
+interior faces cancel, so the imbalance times the inflow is the sum of the true residual,
+\(|\sum_i (\mathbf{b} - A\mathbf{x})_i|\): the residual's constant mode. The residual computed in
+double carries a rounding error of about \(\epsilon_{\text{mach}}\, (|A|\,|\mathbf{x}| + |\mathbf{b}|)_i\) per
+row, \(\epsilon_{\text{mach}}\) the unit roundoff of double precision, and no iteration reduces the constant mode below that noise.
+Set 10 in the beads mode, iterated past convergence, shows the floor: once the residual stops
+falling, the imbalance stays on a plateau of 0.155 times \(\epsilon_{\text{mach}} \mathcal{M} / Q_{\text{in}}\),
+with
+
+\[
+\mathcal{M} = \sum_i \left( |A|\, |\mathbf{x}| + |\mathbf{b}| \right)_i
+\]
+
+over the unknowns, at 400, 200 and 100 um alike; the plateau grows with the number of voxels to
+the power 0.62 (5.8e-12 at 400 um, 7.7e-11 at 100 um) and would reach 1e-10 at about 3e8 voxels in
+that box. The imbalance is therefore held to
+
+\[
+\text{tol}_{\text{imbalance}} = \max\left(10^{-10},\ \frac{\epsilon_{\text{mach}}\, \mathcal{M}}{Q_{\text{in}}}\right),
+\]
+
+which stays above the floor with a margin of about 6, and the summary reports it beside the
+imbalance reached. \(\mathcal{M}\) is computed only where the imbalance is checked; on the GPU its
+tissue part is a reduction on the device. In the trees mode the rows of the trees, with edge
+conductances of 1e11 to 1e12 um^3/(s Pa) at pressures of about 1e4 Pa, dominate \(\mathcal{M}\),
+and the bound is loose: on set 10 at 1000 um the tolerance is 1.7e-9 and the imbalance reached
+9.7e-11.
+
+**The flows of the imbalance.** The flows out of the beads are those through the faces between a
+bead voxel and a free voxel, so the imbalance needs the pressures of those free voxels alone: a
+list built once per problem, which the GPU gathers on the device and downloads, not the grid.
+The flows are summed with compensated (Neumaier) sums in blocks of a fixed order, so their
+rounding does not grow with the number of bead faces and the result does not depend on the
+threads.
+
+**Failures.** After the first iteration whose residual meets its tolerance, the solve takes at
+most 10 more iterations to meet the imbalance's. Past the residual's rounding floor further
+iterations no longer help, and replacing the recurrence's residual by the true one every iteration
+destroys the conjugacy of the search directions: on set 10 at 100 um the residual grows from 2e-14
+to 5e-9 within 30 such iterations. Without an iterate within both tolerances by then, the solve
+fails with an error naming the best iterate since that first iteration (the one of lowest
+imbalance) and its residual, imbalance and tolerance. Before the residual meets its tolerance, the
+solve fails when the true residual has fallen by less than a factor 0.9 over 50 iterations, after
+2000 iterations, or on a breakdown: a search direction \(\mathbf{d}\) with \(\mathbf{d}^T A
+\mathbf{d}\) not positive or not finite, which a symmetric positive definite matrix never gives in
+exact arithmetic.
 
 ## The preconditioner
 
@@ -131,13 +178,12 @@ factors of 0.25, 0.38 and 0.49 per cycle on 32^3, 64^3 and 128^3 voxels held at 
 against 0.14, 0.16 and 0.17 with the rule above).
 
 **Smoothing.** Red-black Gauss-Seidel, the cells whose axis indices have an even sum, then those
-with an odd sum: 2
-sweeps (red, black, red, black) before the coarse correction and 2 in the reverse order after.
-The coarsest level takes 101 half sweeps of alternating colours, red first and last. Because the
-sweeps after the correction reverse those before it, and the coarsest sweeps read the same
-forwards and backwards, a V-cycle started from zero is a symmetric operator, as the conjugate
-gradient requires. Each half sweep reads only the other colour, so it runs in parallel without
-any dependence on the order of the threads.
+with an odd sum: 2 sweeps (red, black, red, black) before the coarse correction and 2 in the
+reverse order after. The coarsest level takes 101 half sweeps of alternating colours, red first
+and last. Because the sweeps after the correction reverse those before it, and the coarsest sweeps
+read the same forwards and backwards, a V-cycle started from zero is a symmetric operator, as the
+conjugate gradient requires. Each half sweep reads only the other colour, so it runs in parallel
+without any dependence on the order of the threads.
 
 **Convergence.** On a constant coefficient the V-cycle reduces the residual by a factor of about
 0.14 per cycle on 64^3 voxels, 0.17 on 65^3 (a last cell with a single child on every level)
@@ -188,6 +234,10 @@ Set 10 measurements (one RTX 4090; the CPU on 32 threads of the same machine):
 | CPU, double | 14 | 6.16 s | - |
 | GPU, double | 14 | 0.80 s | 2.57 GB |
 | GPU, single | 15 | 0.72 s | 2.29 GB |
+
+At 100 um (200 M voxels) the GPU solves set 10 in the beads mode in 6.56 s in double and 5.85 s
+in single precision; from 200 to 100 um, 8 times the voxels, the solve in double takes 8.0 times
+as long, so it scales with the voxel count.
 
 The GPU agrees with the CPU to 1.3e-13 of the largest pressure in double precision and to
 5.7e-11 in single, and gives the same bits on every run. Single precision is only about 1.1

@@ -164,11 +164,15 @@ face of the transport, and \(\chi\) a compartment of a voxel.
 | \(Q\) | volumetric flow | um^3/s |
 | \(R_b\), \(r_w\) | bead radius, lumen radius of a terminal's vessel | um |
 | \(R\), \(r_e = 5R/6\) | radius of a terminal's ball, equivalent radius of the well | um |
-| \(G\) (well), \(g_{ni} = G\,\omega_i\) | conductance of a well, its share to voxel \(i\) | um^3/(s Pa) |
+| \(G\) (well), \(g_{ni} = G_{\text{eff}}\,\omega_i\) | conductance of a well, the share of voxel \(i\) | um^3/(s Pa) |
+| \(p_w\) | pressure at the opening of a terminal's vessel | Pa |
+| \(G_{\text{term}}\), \(G_{\text{eff}}\) | terminal conductance of a tree's unresolved vessels, its series with the well | um^3/(s Pa) |
 | \(s_i\), \(\omega_i\) | share of the samples of voxel \(i\) in the ball, weight of voxel \(i\) in the well | 1 |
 | **Linear solver** | | |
 | \(A_{tt}\), \(A_{nn}\), \(A_{tn} = A_{nt}^T\) | blocks of the matrix: tissue, nodes, couplings | um^3/(s Pa) |
 | \(P\), \(E\), \(\tilde A_{tt}\) | block diagonal and lower block of the preconditioner, the tissue operator one V-cycle inverts | |
+| \(\mathcal{M}\), \(\epsilon_{\text{mach}}\) | sum of \(\lvert A \rvert\, \lvert \mathbf{x} \rvert + \lvert \mathbf{b} \rvert\) over the unknowns, unit roundoff | um^3/s, 1 |
+| \(Q_{\text{in}}\) | flow into the domain | um^3/s |
 | \(G^{h}\), \(G^{2h}\) | a face's conductance on a level and on the next coarser one | um^3/(s Pa) |
 | **Transport** | | |
 | \(u\) | concentration in the blood | mM |

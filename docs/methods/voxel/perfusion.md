@@ -129,7 +129,9 @@ times its tissue fraction (shade), so the voxels in the vessel's own lumen weigh
 the pressure around the terminal in the two source models of the derivation. Solid: the flow
 spread uniformly over the ball, whose mean over the ball (orange) is what the voxels see.
 Dashed: the flow leaving a point, which equals that mean at r<sub>e</sub> = 5R/6 and gives the
-node's pressure at the lumen radius r<sub>w</sub>. The drop between the two is Q/G.</figcaption>
+pressure at the opening, at the lumen radius r<sub>w</sub>. The drop between the two is Q/G.
+Below: in the trees mode the flow from the node passes the terminal conductance of the
+unresolved vessels and then the well, in series.</figcaption>
 </figure>
 
 **The well conductance.** The derivation takes the tissue around the terminal as unbounded and
@@ -167,14 +169,14 @@ radius \(r_w\), and spreads from there; near the opening the flow is that of a p
 p_{\text{point}}(r) = \frac{Q}{4 \pi \sigma r},
 \]
 
-and the node's pressure is the pressure at the opening, \(p_n = p_{\text{point}}(r_w)\). The two
-models agree outside the ball, and the ball's mean is the point-source pressure at the
-equivalent radius: \(\bar p = p_{\text{point}}(r_e)\). The well conductance, the flow per
-pressure drop from the node to the ball's mean, is therefore the conductance of the spherical
-shell from \(r_w\) to \(r_e\) around a point source:
+and the pressure at the opening is \(p_w = p_{\text{point}}(r_w)\). The two models agree outside
+the ball, and the ball's mean is the point-source pressure at the equivalent radius:
+\(\bar p = p_{\text{point}}(r_e)\). The well conductance, the flow per pressure drop from the
+opening to the ball's mean, is therefore the conductance of the spherical shell from \(r_w\) to
+\(r_e\) around a point source:
 
 \[
-G = \frac{Q}{p_n - \bar p} = \frac{4 \pi \sigma}{1/r_w - 1/r_e}
+G = \frac{Q}{p_w - \bar p} = \frac{4 \pi \sigma}{1/r_w - 1/r_e}
 = \frac{4 \pi \sigma}{1/r_w - 6/(5R)}.
 \]
 
@@ -200,16 +202,33 @@ independent of the grid; on the grid the mean is approximated by the voxels (bel
 where the voxel size enters. The distributed sources of [Koch et al. (2020)](#references) build
 the same kind of coupling for 1D-3D models.
 
+**The terminal conductance.** The node of a terminal is the end of the resolved tree, and the
+opening above is where its blood enters the tissue. In the liver the vessels in between, the
+arterioles and the inlet venules below the resolution of the synthetic trees, carry a large part
+of the pressure drop: arterial blood enters the tree at about 80 mmHg and reaches the sinusoids
+at a few mmHg. A study can give each tree a terminal conductance \(G_{\text{term}}\)
+(`perfusion.terminal_conductance_um3_per_s_pa`, per tree `A`, `P` or `V`, in um^3/(s Pa)), the
+conductance of these unresolved vessels below each of its terminals. It lies in series with the
+well, so the node and the ball's mean are joined by
+
+\[
+G_{\text{eff}} = \frac{1}{1/G + 1/G_{\text{term}}},
+\]
+
+and the node's pressure is \(p_n = p_w + Q / G_{\text{term}}\). A tree without a terminal
+conductance has \(G_{\text{eff}} = G\) and \(p_n = p_w\). The beads mode has no wells and refuses
+the input.
+
 **On the grid.** The ball's mean is approximated by a weighted mean of the pressures of the
 voxels the ball meets, and the conductance is split over them:
 
 \[
-g_{n i} = G\, \omega_i, \qquad
+g_{n i} = G_{\text{eff}}\, \omega_i, \qquad
 \omega_i = \frac{s_i\, \theta_i}{\sum_{j \in \text{ball}} s_j\, \theta_j},
 \]
 
 \[
-Q_n = \sum_i g_{n i}\, (p_n - p_i) = G \left( p_n - \sum_i \omega_i\, p_i \right),
+Q_n = \sum_i g_{n i}\, (p_n - p_i) = G_{\text{eff}} \left( p_n - \sum_i \omega_i\, p_i \right),
 \]
 
 with \(s_i\) the share of the 64 samples of voxel \(i\) within \(R\) of the terminal point (as
@@ -217,7 +236,7 @@ for the [volume fractions](geometry.md#volume-fractions)). The tissue fraction w
 by their blood volume (the porosity is uniform), so the voxels of the terminal's own lumen take
 little. The part of a ball beyond the box holds no voxel, so the weights of a ball cut by the box
 or by the lumen are renormalized over its tissue voxels and the conductances always sum to
-\(G\). The balls of terminals close to each other overlap and their exchanges add.
+\(G_{\text{eff}}\). The balls of terminals close to each other overlap and their exchanges add.
 
 **Limits.** The ball must be at least twice the lumen radius, \(R \ge 2 r_w\): at
 \(R = \tfrac65 r_w\) the conductance is infinite, and below \(2 r_w\) the lumen fills a large
@@ -245,14 +264,35 @@ um^2/(Pa s)) give a sense of the sizes involved:
 The trees conduct far better than the tissue, so the pressure drops mostly in the tissue and at
 the wells.
 
-!!! warning "The trees mode of set 10 is not yet physiological"
+### Calibrating the terminal conductance on set 10
 
-    With its stored root pressures (arterial 10,666 Pa, portal 1,333 Pa, venous 540 Pa) and only
-    the wells between the trees and the tissue, set 10 in the trees mode drains the portal tree:
-    the tissue pressure around the portal terminals exceeds the portal root's, and blood leaves
-    the domain through the portal root (about 1.5e13 um^3/s at 1000 um) instead of entering it.
-    The model does not yet carry the resistance of the small vessels between a terminal and the
-    sinusoids. The flows of the trees mode on these pages show the method, not the physiology.
+Without a terminal conductance, set 10 in the trees mode drains its portal tree: the arterial
+tree takes its root pressure of 80 mmHg (10,666 Pa) from the vessel set and conducts so well
+that its terminals sit within a few mmHg of it; their wells push the tissue to about 25 mmHg,
+above the portal root's 10 mmHg (1,333 Pa), and portal blood leaves the tissue through the
+portal tree. The shipped trees study therefore gives the arterial terminals
+\(G_{\text{term}} = 5.45 \times 10^7\) um^3/(s Pa). The design flow of the arterial tree,
+0.35 L/min over its 11 terminals, is \(5.30 \times 10^{11}\) um^3/s per terminal; carried over
+the drop from 80 mmHg to 7.05 mmHg (939.7 Pa, the arterial terminal pressure of the finite
+element study), 9,726 Pa, it gives \(5.30 \times 10^{11} / 9726 = 5.45 \times 10^7\), about 18
+times below an arterial well's conductance. The portal and venous trees take none: the portal
+value derived the same way changes the flows by less than 10 %, and the venous root's 540.4 Pa
+is already the sinusoidal level of the venous side.
+
+| Root flow, L/min | A | P | V |
+| --- | --- | --- | --- |
+| without a terminal conductance | +2.71 | -0.92 | -1.79 |
+| with \(G_{\text{term}}\) of A (1000 um) | +0.31 | +0.08 | -0.39 |
+| design of the vessel set | +0.35 | +1.0 | -1.35 |
+
+Set 10 measurements (CPU, double precision). With the arterial term the arterial flow comes
+close to its design value and every root carries blood in the right direction, but the portal
+and venous flows stay well short: the tissue's permeability of 107.4 um^2, that of the finite
+element study, is too low to carry the design flows at these pressures. One portal terminal of
+11 still drains the tissue, 0.0025 L/min or 3.2 % of the portal inflow, because the arterial
+balls near it hold the tissue above its node's pressure. The calibration of the tissue
+conductivity against the design flows is open; it belongs to the validation against the finite
+elements.
 
 ## Roots and boundary conditions
 
@@ -289,18 +329,22 @@ positive definite on every part of the domain that a bead or a root holds. The
 
 From the solution follow the flows: through every face, \(Q_{ij} = G_{ij}(p_i - p_j)\); along
 every edge; from every well into each of its voxels; from every root into its node; and out of
-the beads of each tag. The solve is converged when both the relative residual and the imbalance
-of the flows into and out of the domain, \(|Q_{\text{in}} - Q_{\text{out}}| / Q_{\text{in}}\),
-are at most 1e-10.
+the beads of each tag. The solve is converged when the relative residual is at most 1e-10 and
+the imbalance of the flows into and out of the domain, \(|Q_{\text{in}} - Q_{\text{out}}| /
+Q_{\text{in}}\), is within its tolerance: 1e-10, or the rounding floor of the pressures where
+that is higher ([Linear solver](solver.md#conjugate-gradient)).
 
 Set 10 measurements (one workstation, CPU, double precision; the GPU on the page
 [Linear solver](solver.md#on-the-gpu)):
 
-| Mode, voxel | Voxels | Nodes | Iterations | Residual | Imbalance | Solve |
-| --- | --- | --- | --- | --- | --- | --- |
-| beads, 1000 um | 200,000 | 0 | 12 | 7.0e-11 | 4.3e-12 | 0.27 s |
-| beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 3.1 s |
-| trees, 1000 um | 200,000 | 1,090 | 10 | 7.1e-14 | 2.8e-11 | 0.26 s |
+| Mode, voxel | Voxels | Nodes | Iterations | Residual | Imbalance | Its tolerance | Solve |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| beads, 1000 um | 200,000 | 0 | 12 | 7.0e-11 | 4.3e-12 | 1e-10 | 0.27 s |
+| beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 1e-10 | 3.1 s |
+| trees, 1000 um | 200,000 | 1,090 | 9 | 2.0e-13 | 9.7e-11 | 1.7e-9 | - |
+
+The trees row is with the arterial terminal conductance; its solve time was not measured again
+(0.26 s before the term, 10 iterations).
 
 ## Verification
 
@@ -313,6 +357,11 @@ The tests of the crate pin each part against an exact solution:
 - an off-axis Y bifurcation at 100 and 40 um voxels: the flow into each branch exact to 1e-9;
 - set 10 in the trees mode with the terminals held at their stored pressures: the shares of the
   terminal flows equal the generator's to 1e-12, with the same sign at every terminal;
+- a terminal conductance in series with its tree's wells: a quarter of the well's conductance
+  gives a fifth in sum, split by the same weights, and leaves the other trees' wells unchanged;
+- set 10 in the trees mode with the shipped study: blood enters through the arterial and portal
+  roots and leaves through the venous root, and the portal terminals that drain carry at most
+  5 % of the portal inflow;
 - the same bits on 1 and on 4 threads, in both modes.
 
 ## References
