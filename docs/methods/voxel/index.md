@@ -221,7 +221,10 @@ slidesim run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
 `--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU, with
 one line on stderr that says why; `--device cpu` and `--device cuda` choose. Once a device has
 opened, a failed solve on it fails the run; there is no fallback then. The summary records the
-device and the precision used ([voxel-summary/1](../../contracts.md#voxel-summary1)).
+device and the precision used ([voxel-summary/1](../../contracts.md#voxel-summary1)). The scene's
+keys, the study's `voxel` options and the checks of a study are in
+[the contracts](../../contracts.md#the-voxel-engine), the command line in
+[Usage](../../usage.md#the-voxel-engine).
 
 The tests of the engine run with `cargo test -p voxel`. The tests of the GPU pass with a
 message where no CUDA device opens; on a machine with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p
