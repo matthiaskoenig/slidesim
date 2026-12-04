@@ -42,8 +42,8 @@ pub use summary::{
     SolverSummary, Summary, ThreadsSource, ThreadsSummary, schema_summary,
 };
 pub use voxel::{
-    Inflow, Precision, VoxelOptions, VoxelSpec, VoxelTerminals, check_fem, check_voxels, grid_dims,
-    names_voxel_scene,
+    Inflow, Precision, VoxelOptions, VoxelSpec, VoxelTerminals, check_fem, check_voxel_perfusion,
+    check_voxels, grid_dims, names_voxel_scene,
 };
 pub use voxel_summary::{
     DeviceChoice, DeviceSummary, TagFlow, VOXEL_SUMMARY_VERSION, VoxelDevice,

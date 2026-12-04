@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Condition, ContractError, FieldSpec, MeshSource, Scene, Study, TimeSpec};
+use crate::{
+    Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion, Scene, Study, TimeSpec,
+};
 
 fn invalid(message: String) -> ContractError {
     ContractError::Invalid(message)
@@ -453,12 +455,13 @@ fn format_name(mesh: &MeshSource) -> &'static str {
 }
 
 /// Checks a study against its scene for the voxel engine: the scene is a voxel grid, the study
-/// gives the pressures its terminal mode needs and names only its tags.
+/// gives a perfusion the engine runs on it ([`check_voxel_perfusion`]), and its fields and
+/// `voxel.inflow` name only the scene's inflow tags. It needs neither the vessel set nor the
+/// grid's voxels, so a run checks it before it reads either or touches its outputs.
 ///
-/// The tags are those of [`VoxelTerminals::tags`]. `perfusion` is required, with the pressures
-/// of [`VoxelTerminals::required_pressures`]; a field's boundaries are `dirichlet`
-/// concentrations on the inflow tags, as are the tags of `voxel.inflow`: the draining tree takes
-/// none.
+/// `perfusion` is required. A field's boundaries are `dirichlet` concentrations on the inflow
+/// tags ([`VoxelTerminals::inflow_tags`]), as are the tags of `voxel.inflow`: the draining tree
+/// takes none.
 pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     let MeshSource::Voxels(spec) = &scene.mesh else {
         return Err(invalid(format!(
@@ -472,35 +475,15 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         )));
     };
     let mode = spec.terminals;
-    let tags = mode.tags();
     let inflow_tags = mode.inflow_tags();
-    let listed = |tags: &[&str]| tags.join(", ");
     let Some(perfusion) = &study.perfusion else {
         return Err(invalid(format!(
             "a voxels scene is perfused: the study needs a perfusion section with the pressures \
              of [{}]",
-            listed(mode.required_pressures())
+            mode.required_pressures().join(", ")
         )));
     };
-    for b in &perfusion.boundaries {
-        if !tags.contains(&b.tag.as_str()) {
-            return Err(invalid(format!(
-                "perfusion.boundaries: '{}' is no tag of a voxels scene with mesh.terminals \
-                 \"{}\", whose tags are [{}]",
-                b.tag,
-                mode.name(),
-                listed(&tags)
-            )));
-        }
-    }
-    for tag in mode.required_pressures() {
-        if !perfusion.boundaries.iter().any(|b| b.tag == *tag) {
-            return Err(invalid(format!(
-                "perfusion.boundaries: mesh.terminals \"{}\" needs the pressure of '{tag}'",
-                mode.name()
-            )));
-        }
-    }
+    check_voxel_perfusion(spec, perfusion)?;
     let inflow_only = |what: &str, tag: &str| {
         if inflow_tags.contains(&tag) {
             Ok(())
@@ -509,7 +492,7 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
                 "{what}: '{tag}' is no inflow tag of a voxels scene with mesh.terminals \"{}\", \
                  whose inflow tags are [{}]",
                 mode.name(),
-                listed(&inflow_tags)
+                inflow_tags.join(", ")
             )))
         }
     };
@@ -528,6 +511,98 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     }
     for (n, inflow) in study.voxel.iter().flat_map(|v| &v.inflow).enumerate() {
         inflow_only(&format!("voxel.inflow[{n}]"), &inflow.tag)?;
+    }
+    Ok(())
+}
+
+/// Checks a study's `perfusion` against the voxel grid `spec`: what the voxel engine runs, from
+/// the study and the scene alone. [`check_voxels`] runs it, and so does the assembly of the
+/// perfusion problem, which may be called without.
+///
+/// - The pressure tags are those of the terminal mode ([`VoxelTerminals::tags`]), with the
+///   pressures of [`VoxelTerminals::required_pressures`].
+/// - The tissue is isotropic and uniform: a constant `k_across` and no `k_along` or `direction`
+///   (no permeability by map), the permeability and the viscosity finite and > 0.
+/// - Terminal conductances (`terminal_conductance_um3_per_s_pa`) only with trees: the beads hold
+///   their terminals at their pressures, without wells to put a conductance in series with.
+/// - With trees, a terminal ball (`mesh.terminal_ball_um`) of at least a voxel: a well spreads
+///   over a ball of voxels.
+pub fn check_voxel_perfusion(spec: &VoxelSpec, perfusion: &Perfusion) -> Result<(), ContractError> {
+    let mode = spec.terminals;
+    let tags = mode.tags();
+    for b in &perfusion.boundaries {
+        if !tags.contains(&b.tag.as_str()) {
+            return Err(invalid(format!(
+                "perfusion.boundaries: '{}' is no tag of a voxels scene with mesh.terminals \
+                 \"{}\", whose tags are [{}]",
+                b.tag,
+                mode.name(),
+                tags.join(", ")
+            )));
+        }
+    }
+    for tag in mode.required_pressures() {
+        if !perfusion.boundaries.iter().any(|b| b.tag == *tag) {
+            return Err(invalid(format!(
+                "perfusion.boundaries: mesh.terminals \"{}\" needs the pressure of '{tag}'",
+                mode.name()
+            )));
+        }
+    }
+    let Coefficient::Constant(k) = perfusion.k_across else {
+        return Err(invalid(
+            "perfusion.k_across: the voxel engine takes a constant permeability, not a table \
+             over a map"
+                .into(),
+        ));
+    };
+    if perfusion.direction.is_some() {
+        return Err(invalid(
+            "perfusion.direction: the voxel engine takes an isotropic permeability, k_across, \
+             and no flow direction"
+                .into(),
+        ));
+    }
+    if perfusion.k_along.is_some() {
+        return Err(invalid(
+            "perfusion.k_along: the voxel engine takes an isotropic permeability, k_across, and \
+             no permeability along a flow direction"
+                .into(),
+        ));
+    }
+    for (what, value) in [
+        ("perfusion.k_across", k),
+        ("perfusion.viscosity", perfusion.viscosity),
+    ] {
+        if !(value.is_finite() && value > 0.0) {
+            return Err(invalid(format!(
+                "{what} must be finite and > 0, got {value}"
+            )));
+        }
+    }
+    match mode {
+        VoxelTerminals::Beads => {
+            if !perfusion.terminal_conductance_um3_per_s_pa.is_empty() {
+                return Err(invalid(
+                    "perfusion.terminal_conductance_um3_per_s_pa: mesh.terminals \"beads\" holds \
+                     its terminals at the beads' pressures, without wells for a conductance in \
+                     series with; it is read in the trees mode alone"
+                        .into(),
+                ));
+            }
+        }
+        VoxelTerminals::Trees => {
+            if let Some(ball_um) = spec.terminal_ball_um
+                && ball_um < spec.voxel_um
+            {
+                return Err(invalid(format!(
+                    "mesh.terminal_ball_um {ball_um} um is smaller than mesh.voxel_um {} um: a \
+                     terminal's well spreads over a ball of voxels, so the ball spans at least a \
+                     voxel",
+                    spec.voxel_um
+                )));
+            }
+        }
     }
     Ok(())
 }

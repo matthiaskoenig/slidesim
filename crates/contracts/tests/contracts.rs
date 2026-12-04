@@ -2287,3 +2287,49 @@ fn a_study_names_a_voxel_scene_by_the_raw_json_alone() {
     assert!(!names_voxel_scene(&dir.join("absent.study.json")));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `check_voxels` of the voxel study `name` with its perfusion changed by `change`: the error.
+fn voxel_perfusion_error(name: &str, change: impl FnOnce(&mut serde_json::Value)) -> String {
+    let (study, scene) = voxel_study(name);
+    let mut value = serde_json::to_value(&study).unwrap();
+    change(&mut value["perfusion"]);
+    check_voxels_json(value, &scene).unwrap_err().to_string()
+}
+
+#[test]
+fn check_voxels_refuses_a_perfusion_the_voxel_engine_does_not_run() {
+    // What the assembly of the perfusion problem refused only after the vessel set was read:
+    // the study and the scene alone tell.
+    let trees = "vessels_10_ged_trees.study.json";
+    let beads = "vessels_10_ged_beads.study.json";
+    let error = voxel_perfusion_error(beads, |p| {
+        p["terminal_conductance_um3_per_s_pa"] = serde_json::json!({"A": 5.45e7});
+    });
+    assert!(
+        error.contains("perfusion.terminal_conductance_um3_per_s_pa") && error.contains("beads"),
+        "{error}"
+    );
+    let error = voxel_perfusion_error(trees, |p| {
+        p["k_along"] = serde_json::json!(200.0);
+        p["direction"] = serde_json::json!({"map": "m", "g0": 1.0});
+    });
+    assert!(error.contains("perfusion.direction"), "{error}");
+    let error = voxel_perfusion_error(trees, |p| {
+        p["k_across"] = serde_json::json!({"map": "m", "points": [[0.0, 1.0], [1.0, 2.0]]});
+    });
+    assert!(
+        error.contains("perfusion.k_across") && error.contains("constant"),
+        "{error}"
+    );
+
+    let (study, scene) = voxel_study(trees);
+    let mut spec = voxel_spec_of(&scene).clone();
+    spec.terminal_ball_um = Some(0.5 * spec.voxel_um);
+    let error = contracts::check_voxel_perfusion(&spec, study.perfusion.as_ref().unwrap())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("mesh.terminal_ball_um") && error.contains("smaller than mesh.voxel_um"),
+        "{error}"
+    );
+}

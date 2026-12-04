@@ -2500,6 +2500,29 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
         serde_json::json!(["pressure", "lumen_fraction", "tissue_fraction"])
     );
 
+    // A mistake the study and the scene tell alone stops the run before it reads the vessel set
+    // (here none: its directory does not exist) and before it touches the earlier outputs.
+    let beads = voxel_study(&dir, "beads", 1000.0);
+    let scene_path = beads.with_file_name("beads_1000.scene.json");
+    let mut scene: Value =
+        serde_json::from_str(&std::fs::read_to_string(&scene_path).unwrap()).unwrap();
+    scene["mesh"]["path"] = Value::from(dir.join("no-such-set").display().to_string());
+    std::fs::write(&scene_path, scene.to_string()).unwrap();
+    let mut study: Value = serde_json::from_str(&std::fs::read_to_string(&beads).unwrap()).unwrap();
+    study["perfusion"]["terminal_conductance_um3_per_s_pa"] = serde_json::json!({"A": 5.45e7});
+    std::fs::write(&beads, study.to_string()).unwrap();
+    let run = slidesim(&args(&beads, &out, &[]));
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("perfusion.terminal_conductance_um3_per_s_pa"),
+        "{}",
+        run.stderr
+    );
+    assert!(!run.stderr.contains("no-such-set"), "{}", run.stderr);
+    assert_eq!(summary_json(&out)["perfusion"]["terminals"], "trees");
+    assert!(store.join("properties/pressure/0/zarr.json").is_file());
+
     // At 4000 um a bead of 1200 um holds no voxel centre: the run fails after it has removed the
     // earlier outputs, and names the terminal.
     let run = slidesim(&args(&voxel_study(&dir, "beads", 4000.0), &out, &[]));
