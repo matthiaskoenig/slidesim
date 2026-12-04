@@ -188,8 +188,8 @@ jobs:
         # asset of a prerelease of slidesim, example-vessels-ged-<short sha>. A new store is a new
         # release and a new pin here: the download must have the sha256 pinned.
         env:
-          VESSELS_URL: https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-flow-ddb2cee/vessels-ged-flow-ddb2cee.result.zarr.tar
-          VESSELS_SHA256: 07ba2e711259d4ce9363bc76990ebd08d78e874fdd1d49f5b6d568e3c838c805
+          VESSELS_URL: https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-fc251c0/vessels-ged-fc251c0.result.zarr.tar
+          VESSELS_SHA256: 7906838c70285bc2c3f00f1ecec8996af127a02878760a635bd411abb12e17ee
         run: |
           dir="$RUNNER_TEMP/vessels"
           mkdir -p "$dir"
@@ -197,6 +197,7 @@ jobs:
           echo "$VESSELS_SHA256  $dir/store.tar" | sha256sum --check --strict
           tar -xf "$dir/store.tar" -C "$dir" result.zarr
           rm "$dir/store.tar"
+          python3 scripts/examples/check_vessels_store.py "$dir/result.zarr"
       - name: Size of the 3D stores
         # each at most 200 MB (10^6 bytes, the size of its files): the site carries them, and the
         # viewer reads them over the network
