@@ -55,6 +55,19 @@ pub enum VoxelError {
         /// The bytes free on the device.
         free: u64,
     },
+    /// The run does not fit the host's memory: the least it takes ([`crate::host::host_bytes`])
+    /// exceeds what the host has available for it; computed before anything is allocated.
+    #[error(
+        "the run needs at least {needed} bytes of host memory for its {voxels} voxels, and {available} are available"
+    )]
+    HostMemory {
+        /// The least bytes the run takes.
+        needed: u64,
+        /// The voxels of the grid.
+        voxels: u64,
+        /// The bytes available ([`crate::host::available_host_memory`]).
+        available: u64,
+    },
     /// The CUDA driver, NVRTC or a kernel failed.
     #[error("CUDA: {0}")]
     Cuda(String),

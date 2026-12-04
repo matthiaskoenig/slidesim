@@ -16,7 +16,7 @@ use vessels::{TreeId, VesselTrees};
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
 use crate::store::{RESULT_STORE, Store, Total};
-use crate::{CudaDevice, Device, PerfusionProblem, VesselGraph, VoxelError};
+use crate::{CudaDevice, Device, PerfusionProblem, VesselGraph, VoxelError, host};
 
 pub use contracts::DeviceChoice;
 
@@ -61,7 +61,9 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
-/// and for a study or scene that cannot be read or is not a voxel study; and every error of
+/// and for a study or scene that cannot be read or is not a voxel study;
+/// [`VoxelError::HostMemory`] for a grid the host has too little memory for
+/// ([`host::ensure_host_fits`]), before the vessel set is read; and every error of
 /// [`PerfusionProblem::assemble`], [`perfusion::solve`] and [`Store`].
 pub fn run(
     study_path: &Path,
@@ -113,6 +115,9 @@ pub fn run(
         Device::Cpu { .. } => VoxelDevice::Cpu,
         Device::Cuda(_) => VoxelDevice::Cuda,
     };
+    // The host memory the run takes at least, before it reads or allocates anything large.
+    let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
+    host::ensure_host_fits(voxels, &on, host::available_host_memory())?;
     let raw = VesselTrees::load(&spec.path)?;
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())

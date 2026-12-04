@@ -2425,6 +2425,19 @@ fn voxel_runs_refuse_what_they_cannot_do() {
         );
         assert!(run.stderr.contains("one process"), "{name}: {}", run.stderr);
     }
+
+    // Set 10 at 10 um, 2e11 voxels, needs more host memory than any host has: refused before
+    // the vessel set is read or anything allocated.
+    let mut huge = args(&voxel_beads_study(&dir, 10.0), &out, &[]);
+    huge.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim(&huge);
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("bytes of host memory for its 200000000000 voxels"),
+        "{}",
+        run.stderr
+    );
     assert!(!out.exists(), "a refused run writes nothing");
 
     let mut fem = args(&lobule_study(), &out, &[]);
