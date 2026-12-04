@@ -25,6 +25,7 @@ type Boxes = RTree<GeomWithData<Rectangle<P3>, usize>>;
 /// How many of the nearest bead centres [`Vessels::bead_areas`] ranks by surface distance. Beads
 /// of one tree are a vessel apart unless the file puts their nodes at one point, so the bead a
 /// face came from is among the first few centres whatever the radii are.
+#[cfg(feature = "mesh")]
 const BEAD_CANDIDATES: usize = 8;
 
 /// Micrometres per millimetre. The vessel files are in mm and the mesher works in um, so this is
@@ -548,6 +549,9 @@ impl Vessels {
     /// A bead with no face of its own gets zero: another lumen swallows it, the block clips it
     /// away, or a terminal at the same point that the table lists earlier took every face of the
     /// sphere they share.
+    ///
+    /// With the feature `mesh`, as the tags of [`Vessels::domain`] are.
+    #[cfg(feature = "mesh")]
     pub fn bead_areas(
         &self,
         [lo, hi]: [P3; 2],
@@ -801,6 +805,7 @@ fn scale(a: P3, s: f64) -> P3 {
 }
 
 /// The area of the triangle `p`, half the length of the cross product of two of its edges.
+#[cfg(feature = "mesh")]
 fn triangle_area(p: [P3; 3]) -> f64 {
     let (u, v) = (sub(p[1], p[0]), sub(p[2], p[0]));
     let c = [

@@ -11,12 +11,21 @@ publish = false
 # crate uses. Without the default features, which pull in the compute kernels, CSV, JSON,
 # Parquet and the Flight transport.
 arrow = { version = "60.2.0", default-features = false, features = ["ipc"] }
-contracts = { path = "../contracts" }
-mesher = { path = "../mesher" }
+# The domain the mesher meshes (`Vessels::domain`, `bead_radius`, `TAGS`) and the scene's vessel
+# spec it reads; with the feature `mesh` only, as the mesher brings in PETSc and Mmg.
+contracts = { path = "../contracts", optional = true }
+mesher = { path = "../mesher", optional = true }
 rstar.workspace = true
 thiserror = "2"
 
 [features]
+default = ["mesh"]
+# The tissue domain for the finite element mesher (the module `domain`: `Vessels::domain`,
+# `Vessels::bead_areas`, `bead_radius`, `TAGS` and the grading constants), which needs
+# `contracts` and `mesher`, and through the mesher PETSc and Mmg. On by default for the finite
+# element crates; the voxel engine turns it off and keeps the Arrow reader and the geometry, free
+# of PETSc.
+mesh = ["dep:contracts", "dep:mesher"]
 # The synthetic vessel sets `fixture::write_fixture` writes, for the tests of this crate and of
 # `mesh`. Off by default, so a release build carries no test data.
 fixture = []

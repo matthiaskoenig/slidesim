@@ -6,7 +6,14 @@
 //!
 //! Lengths are in millimetres throughout, as the vessel sets write them; volumes are in litres,
 //! which [`VOLUME_UNIT_MM3`] converts.
+//!
+//! The feature `mesh` (default) adds the tissue domain for the finite element mesher
+//! (`Vessels::domain`, `Vessels::bead_areas`, `bead_radius`, `TAGS` and the grading constants),
+//! which needs the crate `mesher` and through it PETSc. Without it the crate is the Arrow reader
+//! and the geometry of the trees (capsules, terminals, volume samples), as the voxel engine uses
+//! them.
 
+#[cfg(feature = "mesh")]
 mod domain;
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
@@ -15,6 +22,7 @@ mod porosity;
 mod random;
 mod read;
 
+#[cfg(feature = "mesh")]
 pub use domain::{CREASE_OVER_SIZE, GRADING, MAX_GRADING, TAGS, WALL_OVER_RADIUS, bead_radius};
 pub use geometry::{Capsule, Segment, Terminal, UNION_SAMPLES_PER_AXIS, Vessels, radius_um};
 pub use porosity::SAMPLES_PER_AXIS;
