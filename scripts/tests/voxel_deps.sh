@@ -5,16 +5,18 @@
 # `vessels` without that crate's feature `mesh` (the mesher's domain), which would bring them in
 # through `mesher`.
 #
-# Fails, naming the crate, if the normal dependencies of `voxel` hold one of the workspace crates
-# petsc, petsc-sys, ceed, ceed-sys, mmg-sys, mesher, mesh, pde, parallel, cells or simulation, or
-# any crate whose name contains petsc, ceed or mmg; and fails if `vessels` does not build without
-# its default features. Exits nonzero on any failure.
+# Fails, naming the crate, if the normal dependencies of `voxel` hold a crate of the families
+# petsc, ceed or mmg (a name that is one of them or starts with it and `-` or `_`: petsc,
+# petsc-sys, ceed, ceed-sys, mmg-sys) or one of the workspace crates mesher, mesh, pde, parallel,
+# cells or simulation, each name matched whole (not `meshx` nor `cellsy`); and fails if
+# `vessels` does not build without its default features. Exits nonzero on any failure.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-tree=$(cargo tree -p voxel -e normal --prefix none --format '{p}')
-forbidden='^([^ ]*(petsc|ceed|mmg)[^ ]*|mesher|mesh|pde|parallel|cells|simulation) '
-found=$(grep -E "$forbidden" <<<"$tree" | sort -u || true)
+# One crate per line, its name alone.
+names=$(cargo tree -p voxel -e normal --prefix none --format '{p}' | cut -d' ' -f1 | sort -u)
+forbidden='^((petsc|ceed|mmg)([-_][A-Za-z0-9_-]+)?|mesher|mesh|pde|parallel|cells|simulation)$'
+found=$(grep -E "$forbidden" <<<"$names" || true)
 if [[ -n "$found" ]]; then
   echo "crates/voxel depends on the finite element stack, it must not:" >&2
   while read -r crate; do echo "  $crate" >&2; done <<<"$found"
