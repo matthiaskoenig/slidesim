@@ -26,14 +26,14 @@ pub struct Piece {
 /// The pieces of the segment from `a_um` to `b_um` inside the grid's box, one per voxel its
 /// centerline crosses, in order from `a` to `b`.
 ///
-/// The traversal is that of Amanatides and Woo: from the voxel where the segment enters the box,
-/// it steps into the neighbour across whichever face the centerline reaches first. The part of
-/// the segment outside the box is dropped, and so is a part along one of the box's upper faces,
-/// which belong to no voxel (as for [`Grid::voxel_of`]). Consecutive pieces are contiguous (the
-/// `t1` of one is the `t0` of the next), the first starts at 0 when `a` is inside the box and the
-/// last ends at 1 when `b` is. A crossing through an edge or a corner of a voxel, where the
-/// centerline leaves along two or three axes at once, yields no piece of length zero. A segment
-/// of length zero inside the box is one piece from 0 to 1.
+/// The traversal is that of Amanatides and Woo: from the voxel where the segment enters the box, it
+/// steps into the neighbour across whichever face the centerline reaches first. The part of the
+/// segment outside the box is dropped, and so is a part along one of the box's upper faces, which
+/// belong to no voxel (as for [`Grid::voxel_of`]). Consecutive pieces are contiguous (the `t1` of
+/// one is the `t0` of the next), the first starts at 0 when `a` is in the box or on its faces, and
+/// the last ends at 1 when `b` is. A crossing through an edge or a corner of a voxel, where the
+/// centerline leaves along two or three axes at once, yields no piece of length zero. A segment of
+/// length zero inside the box is one piece from 0 to 1.
 ///
 /// # Panics
 ///
@@ -118,13 +118,17 @@ pub fn clip_segment(grid: &Grid, a_um: [f64; 3], b_um: [f64; 3]) -> Vec<Piece> {
 }
 
 /// The part of the segment `a + t d`, `t` in `[0, 1]`, inside the grid's box, as `(t_in, t_out)`;
-/// `None` when it has no length there. An end inside the box (by [`Grid::voxel_of`]) is the end
-/// of the span exactly, so that the segments meeting at a node inside the box agree on it.
+/// `None` when it has no length there. An end in the box or on its faces is the end of the span
+/// exactly, so that the segments meeting at a node there agree on it to the bit.
 fn span_in_box(grid: &Grid, a_um: [f64; 3], b_um: [f64; 3], d: [f64; 3]) -> Option<(f64, f64)> {
+    let lower = grid.min_um;
+    let upper: [f64; 3] =
+        std::array::from_fn(|axis| lower[axis] + grid.dims[axis] as f64 * grid.voxel_um);
+    let in_closed_box =
+        |p: [f64; 3]| (0..3).all(|axis| lower[axis] <= p[axis] && p[axis] <= upper[axis]);
     let (mut t_in, mut t_out) = (0.0f64, 1.0f64);
     for axis in 0..3 {
-        let lower = grid.min_um[axis];
-        let upper = lower + grid.dims[axis] as f64 * grid.voxel_um;
+        let (lower, upper) = (lower[axis], upper[axis]);
         if d[axis] == 0.0 {
             // Parallel to the faces of this axis: inside between them, the upper one excluded.
             if !(lower <= a_um[axis] && a_um[axis] < upper) {
@@ -139,10 +143,10 @@ fn span_in_box(grid: &Grid, a_um: [f64; 3], b_um: [f64; 3], d: [f64; 3]) -> Opti
         t_in = t_in.max(t_lower.min(t_upper));
         t_out = t_out.min(t_lower.max(t_upper));
     }
-    if grid.voxel_of(a_um).is_some() {
+    if in_closed_box(a_um) {
         t_in = 0.0;
     }
-    if grid.voxel_of(b_um).is_some() {
+    if in_closed_box(b_um) {
         t_out = 1.0;
     }
     (t_in < t_out).then_some((t_in, t_out))

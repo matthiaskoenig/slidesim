@@ -65,24 +65,29 @@ pub struct Edge {
     pub conductance: f64,
 }
 
-/// A node where a tree enters the box.
+/// Where a tree is fed: its root point, and the node of the graph the root feeds.
 ///
-/// The pressure applies at the upstream end of the node's piece, half its length from the node's
-/// centre: the tree's root itself, or the point where a segment from a root outside the box
-/// crosses into it. The pressure solve adds the resistance of that half piece,
-/// `8 mu (L / 2) / (pi r^4)`, between the two.
+/// The tree solve treats the root as a Dirichlet point at the root's pressure, connected to
+/// `node` by `conductance`. The root point is the tree's root ([`RawTree::root`]) in or outside
+/// the box: for a root inside the box the node is the first piece at it, and for a root outside
+/// the node is the first piece where the tree enters the box, with the vessels between the two
+/// in `conductance`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Root {
     /// The tree.
     pub tree: TreeId,
     /// The node, by its index in [`VesselGraph::nodes`].
     pub node: u32,
-    /// The pressure at the upstream end of the node's piece, in Pa, where the vessel set states
-    /// one: at the tree's root the root node's pressure, and where a segment enters the box the
-    /// pressures of its two ends interpolated linearly to the crossing (the pressure along a
-    /// tube of one radius is linear). `None` for a tree whose graph states no pressures, such as
-    /// the venous tree, whose root pressure the study gives.
+    /// The pressure at the root point in Pa, the root node's pressure where the tree's graph
+    /// states one (the arterial and the portal tree); `None` where it states none, as for the
+    /// venous tree, whose root pressure the study gives.
     pub pressure_pa: Option<f64>,
+    /// The Poiseuille conductance from the root point to the centre of `node`, in um^3/(s Pa):
+    /// the vessels in series along the way, `1/G = 8 mu / pi (sum L_i / r_i^4 + L / (2 r^4))`,
+    /// the sum over the parts outside the box (whole segments with their true lengths and
+    /// radii, and the part of the entering segment before the box) and the last term the half
+    /// of the node's piece. For a root inside the box only the half piece.
+    pub conductance: f64,
 }
 
 /// A terminal of a tree, where its blood exchanges with the tissue.
@@ -108,28 +113,30 @@ impl VesselGraph {
     /// `grid`, with the blood viscosity `viscosity_pa_s` for the conductances. The biliary tree is
     /// left out.
     ///
-    /// Each tree's topology comes from the segment ends, which meet where their positions in mm
-    /// are equal to the bit, and is oriented from [`RawTree::root`]. A segment's radius is its
+    /// Each tree's topology comes from the segment ends, which meet where their positions in mm are
+    /// equal to the bit, and is oriented from [`RawTree::root`]. A segment's radius is its
     /// `radius_mm` where the file states one, else the radius of a cylinder of its volume and
     /// length ([`radius_um`]). Each segment is clipped to the box: the parts outside it are
-    /// dropped. Where a segment enters the box from a part of its tree outside it (as the inlet
-    /// of each tree of set 10 does the box of the finite element study), the first piece inside
-    /// is a [`Root`]; where one leaves the box, its part inside ends there, and the segments
-    /// beyond link to nothing inside the box, with each first piece back in the box a root again.
-    /// A piece shorter than [`MIN_PIECE_OVER_VOXEL`] times
-    /// the voxel size merges into the longer of its neighbours along the segment, until every
-    /// piece is at least that long or the segment is one piece; the merged piece keeps the
-    /// summed length and lies in the voxel of its midpoint. Where segments meet, the last piece
-    /// of the segment towards the root links to the first piece of each segment it branches
-    /// into; at a root with several segments, the first piece of the first is the root node and
-    /// the others link to it. A terminal sits on the last piece of the segment ending at its
-    /// point.
+    /// dropped. Where the path from a root outside the box enters it (as the inlet of each tree of
+    /// set 10 does the box of the finite element study), the first piece inside is the node of a
+    /// [`Root`], whose conductance holds the vessels outside. Where a segment leaves the box
+    /// elsewhere, the tree in the box ends there: no flow goes on beyond the cut (the cut ends of a
+    /// window are left to the window runs, which feed them from a coarse run). A piece shorter than
+    /// [`MIN_PIECE_OVER_VOXEL`] times the voxel size merges into the longer of its neighbours along
+    /// the segment, until every piece is at least that long or the segment is one piece; the merged
+    /// piece keeps the summed length and lies in the voxel of its midpoint. Where segments meet,
+    /// the last piece of the segment towards the root links to the first piece of each segment it
+    /// branches into; at a root with several segments, the first piece of the first is the root
+    /// node and the others link to it. A terminal sits on the last piece of the segment ending at
+    /// its point.
     ///
     /// Errors: [`VoxelError::Topology`] naming the tree for a tree with segments and no root, a
-    /// root at no segment end, a cycle, or a segment not reached from the root;
-    /// [`VoxelError::Terminal`] naming the tree and the point for a terminal outside the box, at
-    /// no node of its tree, or on its root; [`VoxelError::Vessels`] for a radius that is not
-    /// finite and positive; [`VoxelError::Grid`] for a grid of more voxels than a `u32` indexes.
+    /// root at no segment end, a cycle, a segment not reached from the root, a segment that enters
+    /// the box after its path from the root has crossed the box (a cut end no root feeds), or two
+    /// entries into the box sharing a vessel outside it (which two roots cannot represent);
+    /// [`VoxelError::Terminal`] naming the tree and the point for a terminal outside the box, at no
+    /// node of its tree, or on its root; [`VoxelError::Vessels`] for a radius that is not finite
+    /// and positive; [`VoxelError::Grid`] for a grid of more voxels than a `u32` indexes.
     pub fn rasterize(
         raw: &VesselTrees,
         grid: &Grid,
@@ -329,16 +336,32 @@ impl Builder<'_> {
         // the segment arriving from the root, or the first piece of the first segment leaving a
         // node that none arrives at inside the box.
         let mut at_vertex: Vec<Option<u32>> = vec![None; topology.position.len()];
+        // For each node whose path from the root lies wholly outside the box, the sum of
+        // `L / r^4` along that path (um^-3); `None` once the path has crossed the box.
+        let mut outside: Vec<Option<f64>> = vec![None; topology.position.len()];
+        // The node each segment leaves, and whether a root's path outside the box runs along it.
+        let mut upstream = vec![0; tree.segments.len()];
+        let mut feeds_root = vec![false; tree.segments.len()];
         let mut last_pieces = vec![None; tree.segments.len()];
+        let Some(root_mm) = tree.root else {
+            return Ok(last_pieces);
+        };
+        if let Some(&root) = topology.vertex.get(&key(root_mm)) {
+            outside[root] = Some(0.0);
+        }
+        let root_pa = (self.raw.node_pressures_pa)
+            .get(&(tree.id, key(root_mm)))
+            .copied();
         let floor_um = MIN_PIECE_OVER_VOXEL * self.grid.voxel_um;
         for &(s, from, to) in &topology.order {
+            upstream[s] = from;
             let segment = &tree.segments[s];
-            let (a_mm, b_mm) = (topology.position[from], topology.position[to]);
-            let (a_um, b_um) = (um(a_mm), um(b_mm));
+            let (a_um, b_um) = (um(topology.position[from]), um(topology.position[to]));
             let length_um = distance(a_um, b_um);
             let radius_um = segment_radius_um(tree.id, segment, a_um, b_um)?;
             let pieces = merge_slivers(&clip_segment(self.grid, a_um, b_um), length_um, floor_um);
             let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
+                outside[to] = outside[from].map(|sum| sum + length_um / radius_um.powi(4));
                 continue;
             };
 
@@ -366,15 +389,50 @@ impl Builder<'_> {
                 }
             }
 
-            // The first piece links to the piece at the node the segment leaves, or starts the
-            // tree in the box.
+            // The first piece links to the piece at the node the segment leaves; else the tree
+            // enters the box here, fed from the root along a path outside the box.
             match (first.t0 == 0.0, at_vertex[from]) {
                 (true, Some(parent)) => self.link(parent, start),
-                (true, None) => {
-                    at_vertex[from] = Some(start);
-                    self.root(tree.id, start, a_mm, b_mm, 0.0);
+                (starts_at_node, _) => {
+                    let error = |message: String| VoxelError::Topology {
+                        tree: tree.id,
+                        message,
+                    };
+                    let entry_um: [f64; 3] = std::array::from_fn(|axis| {
+                        a_um[axis] + first.t0 * (b_um[axis] - a_um[axis])
+                    });
+                    let Some(sum) = outside[from] else {
+                        return Err(error(format!(
+                            "the segment from {a_um:?} to {b_um:?} um enters the box at \
+                             {entry_um:?} um after its path from the root has crossed the box: \
+                             no root feeds that cut end"
+                        )));
+                    };
+                    // The path outside the box of this entry is its own: walk it to the root.
+                    let mut node = from;
+                    while let Some(p) = topology.parent[node] {
+                        if std::mem::replace(&mut feeds_root[p], true) {
+                            return Err(error(format!(
+                                "the tree enters the box at {entry_um:?} um and elsewhere, both \
+                                 through the segment from {:?} to {:?} um outside it",
+                                um(topology.position[upstream[p]]),
+                                um(topology.position[node])
+                            )));
+                        }
+                        node = upstream[p];
+                    }
+                    if starts_at_node {
+                        at_vertex[from] = Some(start);
+                    }
+                    let first_um = self.graph.nodes[start as usize].length_um;
+                    let path = sum + (first.t0 * length_um + first_um / 2.0) / radius_um.powi(4);
+                    self.graph.roots.push(Root {
+                        tree: tree.id,
+                        node: start,
+                        pressure_pa: root_pa,
+                        conductance: PI / (8.0 * self.viscosity_pa_s * path),
+                    });
                 }
-                (false, _) => self.root(tree.id, start, a_mm, b_mm, first.t0),
             }
             if last.t1 == 1.0 {
                 let end = start + (pieces.len() - 1) as u32;
@@ -396,24 +454,6 @@ impl Builder<'_> {
             a,
             b,
             conductance: 1.0 / resistance,
-        });
-    }
-
-    /// Adds node `node` as a root of `tree` whose piece starts at `t` along the segment from
-    /// `a_mm` to `b_mm`, with the pressure there.
-    fn root(&mut self, tree: TreeId, node: u32, a_mm: [f64; 3], b_mm: [f64; 3], t: f64) {
-        let pressure = |at: [f64; 3]| self.raw.node_pressures_pa.get(&(tree, key(at))).copied();
-        let pressure_pa = if t == 0.0 {
-            pressure(a_mm)
-        } else {
-            pressure(a_mm)
-                .zip(pressure(b_mm))
-                .map(|(p_a, p_b)| p_a + t * (p_b - p_a))
-        };
-        self.graph.roots.push(Root {
-            tree,
-            node,
-            pressure_pa,
         });
     }
 }
