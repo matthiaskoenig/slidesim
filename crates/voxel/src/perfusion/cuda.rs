@@ -1022,8 +1022,9 @@ impl<'a, R: Real> Gpu<'a, R> {
     /// As on the CPU, the imbalance is checked only where the true residual is within the
     /// tolerance, and then on the host from the pressures of the bead faces' voxels alone,
     /// gathered on the device ([`Gathered`]). From then on every iteration checks both, for at
-    /// most [`cpu::IMBALANCE_ITERATIONS`] more ([`Convergence`]). The pressures of every voxel
-    /// are downloaded once, for the solution.
+    /// most [`cpu::IMBALANCE_ITERATIONS`] more ([`Convergence`]), the recurrence's residual
+    /// replaced only at the end of a window. The pressures of every voxel are downloaded once,
+    /// for the solution.
     fn solve(mut self, tolerances: &Tolerances) -> Result<PerfusionSolution, VoxelError> {
         let rtol = tolerances.residual;
         let mut imbalance_tolerance = tolerances.imbalance;
@@ -1054,13 +1055,16 @@ impl<'a, R: Real> Gpu<'a, R> {
                 self.add_scaled(-alpha, Q, r)?;
                 let window_end = iterations % STAGNATION_WINDOW == 0;
                 let recurrence = self.dot(r, r)?.sqrt();
-                if recurrence <= rtol * b_norm || window_end || convergence.residual_converged() {
-                    // The true residual into `z`, then it replaces the recurrence's.
+                let converged = convergence.residual_converged();
+                if recurrence <= rtol * b_norm || window_end || converged {
+                    // The true residual into `z`; it replaces the recurrence's as on the CPU.
                     self.apply(X, Q)?;
                     self.copy(B, z)?;
                     self.add_scaled(-1.0, Q, z)?;
-                    std::mem::swap(&mut r, &mut z);
-                    residual = self.dot(r, r)?.sqrt() / b_norm;
+                    residual = self.dot(z, z)?.sqrt() / b_norm;
+                    if window_end || !converged {
+                        std::mem::swap(&mut r, &mut z);
+                    }
                     let balance = if residual <= rtol {
                         Some(self.imbalance(tolerances)?)
                     } else {

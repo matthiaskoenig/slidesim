@@ -760,8 +760,7 @@ fn an_imbalance_tolerance_below_the_rounding_floor_rises_to_it() {
 fn an_unreachable_imbalance_stops_on_the_best_iterate() {
     // An imbalance tolerance of 1e-30 without the rounding floor cannot be met: the solve stops
     // 10 iterations after the residual's convergence and names the iterate of the lowest
-    // imbalance, whose residual is within its tolerance, not the last (whose residual the
-    // replaced recurrences let grow).
+    // imbalance, whose residual is within its tolerance, not the last.
     let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
     let tolerances = Tolerances {
         residual: 1e-10,
@@ -892,7 +891,9 @@ fn compensated(values: impl Iterator<Item = f64>) -> f64 {
 /// debug level (the residual and, past the residual's convergence, the imbalance), then the
 /// converged solution's bead flows summed plainly and compensated, and the bound
 /// `eps sum |q| / inflow`; then solves to tighter tolerances, which show where the imbalance
-/// stops falling; and the GPU's solves in both precisions where a device opens. Run with
+/// stops falling; solves to an imbalance no iterate reaches, whose iterations past the
+/// residual's convergence show the true residual and the imbalance there, on the CPU and the
+/// GPU; and the GPU's solves in both precisions where a device opens. Run with
 /// `--ignored --nocapture`.
 #[test]
 #[ignore = "minutes and tens of GB at 100 um, for the report"]
@@ -993,10 +994,32 @@ fn imbalance_floor_on_set_10_beads() {
             f64::EPSILON * magnitude / inflow * flows.len() as f64,
         );
     }
+    // Past the residual's convergence: an imbalance no iterate reaches runs the
+    // past-convergence iterations to their cap, each one's true residual and imbalance in the
+    // log.
+    let unreachable = Tolerances {
+        residual: 1e-10,
+        imbalance: 1e-30,
+        rounding: 0.0,
+    };
+    let past = |device: &Device, precision: Precision| {
+        let start = Instant::now();
+        let outcome =
+            pool.install(|| perfusion::solve_with(&problem, device, precision, &unreachable));
+        match outcome {
+            Ok(solution) => eprintln!("unreachable imbalance: {} iterations", solution.iterations),
+            Err(e) => eprintln!(
+                "unreachable imbalance, {:.1} s: {e}",
+                start.elapsed().as_secs_f64()
+            ),
+        }
+    };
+    past(&cpu, Precision::Double);
     // The GPU's iterations and the parts of its solve, where a device opens.
     if let Some(dev) = voxel::testing::cuda_or_skip() {
         let gpu = Device::Cuda(dev);
         for precision in [Precision::Double, Precision::Single] {
+            past(&gpu, precision);
             let start = Instant::now();
             let solution = pool
                 .install(|| perfusion::solve(&problem, &gpu, precision, 1e-10))

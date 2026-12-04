@@ -395,9 +395,9 @@ impl Preconditioner {
 }
 
 /// The iterations the imbalance may take to reach its tolerance after the first where the
-/// residual is within its own. Past the residual's rounding floor each iteration replaces the
-/// recurrence's residual by the true one, which loses the conjugate gradient's conjugacy: on set
-/// 10 at 100 um the residual grows from 2e-14 to 5e-9 within 30 such iterations.
+/// residual is within its own. Each of them computes the true residual and the imbalance, and
+/// the recurrence goes on (replaced at the end of a window alone, [`STAGNATION_WINDOW`]): past
+/// the residual's rounding floor further iterations no longer lower the imbalance.
 pub(crate) const IMBALANCE_ITERATIONS: u32 = 10;
 
 /// An iterate whose residual is within its tolerance and whose imbalance is not.
@@ -489,10 +489,11 @@ pub(crate) const STAGNATION_FACTOR: f64 = 0.9;
 /// tolerance and every [`STAGNATION_WINDOW`] iterations, and replaces the recurrence's; the
 /// imbalance and its tolerance ([`super::Tolerances`]) only where the true residual is within
 /// its tolerance. From the first such iteration on both are checked every iteration, for at
-/// most [`IMBALANCE_ITERATIONS`] more ([`Convergence`]); the solve stops at the first iterate
-/// within both tolerances. The solve stops with [`VoxelError::Solver`] where the true
-/// residual has not fallen by [`STAGNATION_FACTOR`] over the last window, where the conjugate
-/// gradient breaks down, and after [`MAX_ITERATIONS`].
+/// most [`IMBALANCE_ITERATIONS`] more ([`Convergence`]), the true residual replacing the
+/// recurrence's only at the end of a window, which keeps the conjugate directions; the solve
+/// stops at the first iterate within both tolerances. The solve stops with
+/// [`VoxelError::Solver`] where the true residual has not fallen by [`STAGNATION_FACTOR`] over
+/// the last window, where the conjugate gradient breaks down, and after [`MAX_ITERATIONS`].
 pub(crate) fn solve(
     problem: &PerfusionProblem,
     tolerances: &Tolerances,
@@ -567,15 +568,19 @@ pub(crate) fn solve(
             r.add_scaled(-alpha, &q);
             let window_end = iterations % STAGNATION_WINDOW == 0;
             let recurrence = r.dot(&r).sqrt();
-            if recurrence <= rtol * b_norm || window_end || convergence.residual_converged() {
-                // The true residual into `z` (rewritten by the preconditioner below), then it
-                // replaces the recurrence's.
+            let converged = convergence.residual_converged();
+            if recurrence <= rtol * b_norm || window_end || converged {
+                // The true residual into `z` (rewritten by the preconditioner below). It
+                // replaces the recurrence's before the residual's convergence and at the ends of
+                // the windows; past the convergence the recurrence goes on, its conjugacy kept.
                 system.apply(&x, &mut q, &mut sums);
                 z.t.copy_from_slice(&b.t);
                 z.n.copy_from_slice(&b.n);
                 z.add_scaled(-1.0, &q);
-                std::mem::swap(&mut r, &mut z);
-                residual = r.dot(&r).sqrt() / b_norm;
+                residual = z.dot(&z).sqrt() / b_norm;
+                if window_end || !converged {
+                    std::mem::swap(&mut r, &mut z);
+                }
                 let balance = (residual <= rtol).then(|| check(&x)).transpose()?;
                 log::debug!(
                     "perfusion on the CPU, iteration {iterations}: recurrence residual {:e}, true \
