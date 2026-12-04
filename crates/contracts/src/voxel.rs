@@ -333,9 +333,11 @@ pub struct VoxelOptions {
     #[serde(default = "default_levels_max")]
     #[schemars(range(min = 1))]
     pub levels_max: u32,
-    /// The Courant number of the transport's steps, in (0, 1], default 0.45.
+    /// The Courant number of the transport's steps, in (0, 0.5], default 0.45: above 0.5 the
+    /// MUSCL faces (which take up to twice their upwind cell's value out of it) may turn a
+    /// concentration negative.
     #[serde(default = "default_cfl")]
-    #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 1))]
+    #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 0.5))]
     pub cfl: f64,
     /// Inflow concentrations over time, at most one per tag and field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -376,9 +378,9 @@ impl VoxelOptions {
         if self.levels_max < 1 {
             return Err(invalid("voxel.levels_max must be >= 1, got 0".into()));
         }
-        if !(self.cfl.is_finite() && self.cfl > 0.0 && self.cfl <= 1.0) {
+        if !(self.cfl.is_finite() && self.cfl > 0.0 && self.cfl <= 0.5) {
             return Err(invalid(format!(
-                "voxel.cfl must be in (0, 1], got {}",
+                "voxel.cfl must be in (0, 0.5] (MUSCL positivity), got {}",
                 self.cfl
             )));
         }
