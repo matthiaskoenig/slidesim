@@ -258,6 +258,122 @@ pub(crate) fn balance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Fractions, Grid, VesselGraph};
+
+    /// A box of 24 x 20 x 18 voxels of tags 0 to 3 drawn at random (half of them free), so that
+    /// every axis has faces between a bead and a free voxel and between two beads, with face
+    /// conductances drawn from [0.5, 1.5) and every tenth 0; and pressures of the free voxels.
+    fn random_box() -> (PerfusionProblem, Vec<f64>) {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let grid = Grid::new([[0.0; 3], [240.0, 200.0, 180.0]], 10.0).unwrap();
+        let n = grid.len();
+        let bead_tag: Vec<u8> = (0..n)
+            .map(|_| match next() {
+                u if u < 0.5 => 0,
+                u => (1.0 + (u - 0.5) * 6.0) as u8,
+            })
+            .collect();
+        let face_g = std::array::from_fn(|_| {
+            (0..n)
+                .map(|_| {
+                    let u = next();
+                    if u < 0.1 { 0.0 } else { 0.5 + u }
+                })
+                .collect()
+        });
+        let x_t = (0..n).map(|_| 1000.0 * next()).collect();
+        let problem = PerfusionProblem {
+            grid,
+            face_g,
+            bead_pa: [f64::NAN, 2000.0, 1500.0, 100.0],
+            bead_tag,
+            wells: Vec::new(),
+            graph: VesselGraph {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                roots: Vec::new(),
+                terminals: Vec::new(),
+            },
+            root_pa: Vec::new(),
+            fractions: Fractions::new(&grid, &[], false),
+        };
+        (problem, x_t)
+    }
+
+    #[test]
+    fn bead_faces_find_the_flows_of_a_scan_of_all_faces() {
+        let (problem, x_t) = random_box();
+        let grid = &problem.grid;
+        let tags = &problem.bead_tag;
+        let pressure = |i: usize| match tags[i] {
+            0 => x_t[i],
+            tag => problem.bead_pa[tag as usize],
+        };
+        // Every face of the grid: the flows out of each tag, the free voxels beside a bead and
+        // the faces of each kind on each axis.
+        let mut flows = [0.0; 3];
+        let mut magnitude = 0.0;
+        let mut voxels = Vec::new();
+        let mut kinds = [[0; 2]; 3];
+        for at in 0..grid.len() {
+            let ijk = grid.ijk(at);
+            for d in 0..3 {
+                let g = problem.face_g[d][at];
+                if ijk[d] + 1 == grid.dims[d] || g == 0.0 {
+                    continue;
+                }
+                let mut above = ijk;
+                above[d] += 1;
+                let next = grid.index(above);
+                let (a, b) = (tags[at], tags[next]);
+                if a == b {
+                    continue;
+                }
+                let q = g * (pressure(at) - pressure(next));
+                magnitude += q.abs();
+                if a != 0 {
+                    flows[a as usize - 1] += q;
+                }
+                if b != 0 {
+                    flows[b as usize - 1] -= q;
+                }
+                for (side, tag) in [(at, a), (next, b)] {
+                    if tag == 0 {
+                        voxels.push(side as u32);
+                    }
+                }
+                kinds[d][usize::from(a != 0 && b != 0)] += 1;
+            }
+        }
+        voxels.sort_unstable();
+        voxels.dedup();
+        for (d, kind) in kinds.iter().enumerate() {
+            assert!(kind.iter().all(|&count| count > 0), "axis {d}: {kind:?}");
+        }
+        // On one thread, as a test without its entry in .config/nextest.toml.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let faces = pool.install(|| BeadFaces::new(&problem));
+        assert!(faces.faces.len() > 2 * BLOCK, "{} faces", faces.faces.len());
+        assert_eq!(faces.voxels, voxels);
+        let found = pool.install(|| faces.flows(&faces.gather(&x_t)));
+        assert_eq!(found.len(), 3);
+        for (tag, (found, scanned)) in found.iter().zip(flows).enumerate() {
+            assert!(
+                (found - scanned).abs() <= 1e-12 * magnitude,
+                "tag {}: {found:e} against {scanned:e}",
+                tag + 1
+            );
+        }
+    }
 
     /// An inflow of 1 and a million of 1e-16, below half a unit in the last place of 1: their
     /// sum is 1 + 1e-10, and an outflow of 1.
