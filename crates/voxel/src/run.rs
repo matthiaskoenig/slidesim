@@ -49,7 +49,9 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///   voxel lies in: 0 none, 1 arterial, 2 portal, 3 venous), every coarse level the plain mean;
 /// - the vessel pieces of the trees with the flow into each from the side of its tree's root (in
 ///   um^3/s, negative where the blood flows towards the root, as in the venous tree); with
-///   beads, which do not simulate the trees, the pieces of the same graph with the flow NaN;
+///   beads, which do not simulate the trees, the pieces of the same graph with the flow NaN,
+///   rasterized as the store is written, and none where the trees do not rasterize as that
+///   graph (a line on stderr says why; the beads need only the terminals);
 /// - the totals: `time` alone, no time courses yet.
 ///
 /// Every step but the summary's file runs on a rayon pool of the run's threads; the store and
@@ -109,12 +111,6 @@ pub fn run(
         let problem = PerfusionProblem::assemble(spec, perfusion, &raw)?;
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
-        // The pieces of the trees, which the beads do not simulate, for a viewer's tubes.
-        let bead_graph = if beads {
-            Some(VesselGraph::rasterize(&raw, &grid, perfusion.viscosity)?)
-        } else {
-            None
-        };
         let setup = started.elapsed().as_secs_f64();
 
         let solving = Instant::now();
@@ -146,9 +142,19 @@ pub fn run(
             let tag: Vec<f32> = problem.bead_tag.iter().map(|&t| f32::from(t)).collect();
             store.write_property("bead_tag", &tag, None)?;
         }
-        match &bead_graph {
-            Some(graph) => store.write_vessels(graph, &vec![f64::NAN; graph.nodes.len()])?,
-            None => store.write_vessels(&problem.graph, &node_flows(&problem.graph, &solution))?,
+        if beads {
+            // The pieces of the trees, which the beads do not simulate, for a viewer's tubes:
+            // where the trees are no graph the run can rasterize, the store has none, and the
+            // run goes on (the beads need only the terminals).
+            match VesselGraph::rasterize(&raw, &grid, perfusion.viscosity) {
+                Ok(graph) => store.write_vessels(&graph, &vec![f64::NAN; graph.nodes.len()])?,
+                Err(e) => eprintln!(
+                    "slidesim: the store has no vessels for a viewer's tubes: the trees do not \
+                     rasterize as a graph: {e}"
+                ),
+            }
+        } else {
+            store.write_vessels(&problem.graph, &node_flows(&problem.graph, &solution))?;
         }
         store.write_totals(&[Total {
             name: "time".into(),

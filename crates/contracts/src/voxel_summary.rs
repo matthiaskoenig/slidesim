@@ -59,12 +59,12 @@ pub struct VoxelSummary {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelPhases {
-    /// The study, the scene, the vessel set, the perfusion problem, and in the beads mode the
-    /// trees' graph of the store's vessels; the output directory prepared.
+    /// The study, the scene, the vessel set and the perfusion problem; the output directory
+    /// prepared.
     pub setup: f64,
     /// The steady perfusion solve.
     pub perfusion: f64,
-    /// The store.
+    /// The store, in the beads mode with the trees' graph of its vessels.
     pub output: f64,
     /// The whole run, up to the summary.
     pub total: f64,

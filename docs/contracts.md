@@ -788,7 +788,10 @@ lies in (0 none, 1 arterial, 2 portal, 3 venous). Each coarse level of these is 
 the group lists the letters of the trees (`A`, `P`, `V`) in the order of their first piece. Each
 array but `tree` has the attribute `units`. The flow of a piece is negative where the blood flows
 towards its root (the venous tree); in the beads mode, which does not simulate the trees, the
-pieces are those of the same graph and every flow is NaN. `totals` holds the time courses of the
+pieces are those of the same graph and every flow is NaN, and where the trees do not rasterize as
+that graph (a tree that re-enters the box, a segment without a positive radius, a terminal whose
+segment has no piece in the box) the store has no `vessels` and the run says why on stderr: the
+beads need only the terminals. `totals` holds the time courses of the
 run, each with the attributes `units` and `description`; a run of only the perfusion has `time`
 alone, of length 0.
 
@@ -818,9 +821,9 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   unknowns of `|A| |x| + |b|`: the rounding of the residual, which grows with the grid, puts a
   floor under the imbalance (about 0.15 of `eps * S / inflow`), and the tolerance stays above
   it. Flows in um^3/s, pressures in Pa.
-- `phases`: the wall time in s of `setup` (the study, the scene, the vessel set, the perfusion
-  problem and, with beads, the trees' graph of the store's vessels), `perfusion` (the solve),
-  `output` (the store) and `total`; exactly these keys.
+- `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the perfusion
+  problem), `perfusion` (the solve), `output` (the store and, with beads, the trees' graph of its
+  vessels) and `total`; exactly these keys.
 - A run removes the store and the summary of an earlier run in its directory once the study, its
   scene and the vessel set are read and checked, so a run that fails after that leaves neither
   behind; a run that fails before leaves them in place.

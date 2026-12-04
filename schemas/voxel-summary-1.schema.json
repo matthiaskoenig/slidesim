@@ -243,7 +243,7 @@
       "description": "The wall time in s of each phase of a voxel run.",
       "properties": {
         "output": {
-          "description": "The store.",
+          "description": "The store, in the beads mode with the trees' graph of its vessels.",
           "format": "double",
           "type": "number"
         },
@@ -253,7 +253,7 @@
           "type": "number"
         },
         "setup": {
-          "description": "The study, the scene, the vessel set, the perfusion problem, and in the beads mode the\ntrees' graph of the store's vessels; the output directory prepared.",
+          "description": "The study, the scene, the vessel set and the perfusion problem; the output directory\nprepared.",
           "format": "double",
           "type": "number"
         },
