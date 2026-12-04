@@ -57,16 +57,3 @@ pub fn empty_graph() -> VesselGraph {
         terminals: Vec::new(),
     }
 }
-
-/// The number right after the first `name ` in `message`.
-pub fn number_after(message: &str, name: &str) -> f64 {
-    let start = message
-        .find(&format!("{name} "))
-        .unwrap_or_else(|| panic!("{message}"));
-    let rest = &message[start + name.len() + 1..];
-    let end =
-        (rest.find(|c: char| !(c.is_ascii_digit() || ".eE-+".contains(c)))).unwrap_or(rest.len());
-    rest[..end]
-        .parse()
-        .unwrap_or_else(|e| panic!("{name} in {message}: {e}"))
-}

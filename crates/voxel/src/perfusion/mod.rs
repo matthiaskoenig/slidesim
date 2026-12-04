@@ -122,7 +122,8 @@ impl Tolerances {
 /// positive; [`VoxelError::Topology`] for a graph that is no forest or a part of it that
 /// neither a root nor a well holds ([`tree::TreeSolver::new`]); [`VoxelError::Solver`] where
 /// the conjugate gradient does not converge within its iterations, naming the residual and the
-/// imbalance reached.
+/// imbalance reached; [`VoxelError::Imbalance`] where the imbalance does not reach its
+/// tolerance within its iterations after the residual's convergence.
 pub fn solve(
     problem: &PerfusionProblem,
     device: &Device,

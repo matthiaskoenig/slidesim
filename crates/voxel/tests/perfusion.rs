@@ -19,7 +19,7 @@ use voxel::{
 
 mod common;
 
-use common::{MU, SIGMA, box_with_bead_faces, empty_graph, number_after};
+use common::{MU, SIGMA, box_with_bead_faces, empty_graph};
 
 /// The total flow of the finite element study of set 10, 0.20 L/min, in um^3/s.
 const FEM_TOTAL_FLOW: f64 = 3.33e12;
@@ -736,27 +736,25 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate() {
     let error =
         on_one_thread(|| perfusion::solve_with(&problem, &ONE, Precision::Double, &tolerances))
             .unwrap_err();
-    let message = error.to_string();
-    eprintln!("{message}");
-    assert!(matches!(error, VoxelError::Solver(_)), "{message}");
-    assert!(
-        message.contains("within 10 further iterations"),
-        "{message}"
-    );
-    let first = number_after(&message, "at iteration");
-    let best = number_after(&message, "iterate, iteration");
-    assert!(first <= best && best <= first + 10.0, "{message}");
-    assert!(
-        number_after(&message, "relative residual") <= 1e-10,
-        "{message}"
-    );
-    let imbalance = number_after(&message, "imbalance");
-    assert!(imbalance > 0.0 && imbalance < 1e-10, "{message}");
-    assert_eq!(
-        number_after(&message, "imbalance tolerance"),
-        1e-30,
-        "{message}"
-    );
+    eprintln!("{error}");
+    let VoxelError::Imbalance {
+        solver,
+        first,
+        more,
+        best,
+        residual,
+        imbalance,
+        tolerance,
+    } = error
+    else {
+        panic!("{error}")
+    };
+    assert_eq!(solver, "the perfusion's conjugate gradient");
+    assert_eq!(more, 10);
+    assert!(first <= best && best <= first + more, "{first} {best}");
+    assert!(residual <= 1e-10, "{residual:e}");
+    assert!(imbalance > 0.0 && imbalance < 1e-10, "{imbalance:e}");
+    assert_eq!(tolerance, 1e-30);
 }
 
 #[test]

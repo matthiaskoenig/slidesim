@@ -434,12 +434,12 @@ impl Convergence {
     /// within its tolerance, the imbalance and its tolerance `balance`: `Ok(true)` where both
     /// hold (the solve stops), `Ok(false)` to go on.
     ///
-    /// Errors: [`VoxelError::Solver`] for the [`IMBALANCE_ITERATIONS`]-th iteration after the
-    /// residual's convergence without the imbalance's, named `solver`, with the residual, the
-    /// imbalance and its tolerance of the best iterate (never of the last).
+    /// Errors: [`VoxelError::Imbalance`] for the [`IMBALANCE_ITERATIONS`]-th iteration after
+    /// the residual's convergence without the imbalance's, named `solver`, with the residual,
+    /// the imbalance and its tolerance of the best iterate (never of the last).
     pub(crate) fn step(
         &mut self,
-        solver: &str,
+        solver: &'static str,
         iteration: u32,
         residual: f64,
         balance: Option<(f64, f64)>,
@@ -461,12 +461,15 @@ impl Convergence {
         if let (Some(first), Some(best)) = (self.first, self.best)
             && iteration >= first + IMBALANCE_ITERATIONS
         {
-            return Err(VoxelError::Solver(format!(
-                "{solver} reached its residual's tolerance at iteration {first} but not the \
-                 imbalance's within {IMBALANCE_ITERATIONS} further iterations; its best iterate, \
-                 iteration {}: relative residual {:e}, imbalance {:e}, imbalance tolerance {:e}",
-                best.iteration, best.residual, best.imbalance, best.tolerance
-            )));
+            return Err(VoxelError::Imbalance {
+                solver,
+                first,
+                more: IMBALANCE_ITERATIONS,
+                best: best.iteration,
+                residual: best.residual,
+                imbalance: best.imbalance,
+                tolerance: best.tolerance,
+            });
         }
         Ok(false)
     }

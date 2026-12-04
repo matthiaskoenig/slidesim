@@ -18,7 +18,7 @@ use voxel::{Device, Fractions, Grid, PerfusionProblem, Precision, VoxelError};
 
 mod common;
 
-use common::{box_with_bead_faces, empty_graph, number_after};
+use common::{box_with_bead_faces, empty_graph};
 
 /// The tolerance of every solve, that of the design.
 const RTOL: f64 = 1e-10;
@@ -402,22 +402,28 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
     for precision in [Precision::Double, Precision::Single] {
         let error = on_one_thread(|| perfusion::solve_with(&problem, &gpu, precision, &tolerances))
             .unwrap_err();
-        let message = error.to_string();
-        eprintln!("{precision:?}: {message}");
-        assert!(matches!(error, VoxelError::Solver(_)), "{message}");
+        eprintln!("{precision:?}: {error}");
+        let VoxelError::Imbalance {
+            solver,
+            first,
+            more,
+            best,
+            residual,
+            imbalance,
+            tolerance,
+        } = error
+        else {
+            panic!("{precision:?}: {error}")
+        };
+        assert_eq!(solver, "the perfusion's conjugate gradient on the GPU");
+        assert_eq!(more, 10);
+        assert!(first <= best && best <= first + more, "{first} {best}");
+        assert!(residual <= RTOL, "{precision:?}: {residual:e}");
         assert!(
-            message.contains("within 10 further iterations"),
-            "{message}"
+            imbalance > 0.0 && imbalance < RTOL,
+            "{precision:?}: {imbalance:e}"
         );
-        let first = number_after(&message, "at iteration");
-        let best = number_after(&message, "iterate, iteration");
-        assert!(first <= best && best <= first + 10.0, "{message}");
-        assert!(
-            number_after(&message, "relative residual") <= RTOL,
-            "{message}"
-        );
-        let imbalance = number_after(&message, "imbalance");
-        assert!(imbalance > 0.0 && imbalance < RTOL, "{message}");
+        assert_eq!(tolerance, 1e-30);
     }
 }
 
