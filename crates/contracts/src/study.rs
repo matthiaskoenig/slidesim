@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
@@ -288,6 +288,24 @@ pub struct Perfusion {
     /// Pressure boundary conditions by mesh tag, at least one, with unique tags.
     #[schemars(length(min = 1))]
     pub boundaries: Vec<PressureBoundary>,
+    /// The voxel engine's trees mode: the conductance in um^3/(s Pa) of the vessels below a
+    /// terminal of each tree that the tree does not resolve (the arterioles and inlet venules,
+    /// a pre-sinusoidal resistance), in series with each of its terminals' wells, by tree `A`,
+    /// `P` or `V`, each > 0. A tree left out has none: its terminals meet the tissue through
+    /// their wells alone. Empty by default; refused by a mesh and by the beads mode, which have
+    /// no wells.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(schema_with = "terminal_conductance_schema")]
+    pub terminal_conductance_um3_per_s_pa: BTreeMap<String, f64>,
+}
+
+/// The trees `A`, `P` and `V`, each to a conductance > 0.
+fn terminal_conductance_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "propertyNames": {"enum": ["A", "P", "V"]},
+        "additionalProperties": {"type": "number", "exclusiveMinimum": 0}
+    })
 }
 
 /// The flow direction: that of the gradient of a scene map (e.g. a zonation coordinate).
@@ -846,6 +864,18 @@ impl Perfusion {
                 "perfusion.boundaries must have at least one boundary".into(),
             ));
         }
+        for (tree, &g) in &self.terminal_conductance_um3_per_s_pa {
+            let what = format!("perfusion.terminal_conductance_um3_per_s_pa: tree '{tree}'");
+            if !["A", "P", "V"].contains(&tree.as_str()) {
+                return Err(invalid(format!(
+                    "{what} is no tree with terminals: A (arterial), P (portal) or V (venous)"
+                )));
+            }
+            finite(&what, g)?;
+            if g <= 0.0 {
+                return Err(invalid(format!("{what} must be > 0, got {g}")));
+            }
+        }
         let mut tags = HashSet::new();
         for b in &self.boundaries {
             finite(
@@ -914,6 +944,46 @@ mod tests {
     fn study() -> Study {
         let text = include_str!("../../../testdata/contracts/study-minimal.json");
         serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn terminal_conductances_are_checked() {
+        let with = |conductances: serde_json::Value| {
+            let perfusion: Perfusion = serde_json::from_value(serde_json::json!({
+                "viscosity": 0.0024,
+                "k_across": 107.4,
+                "boundaries": [{"tag": "V_root", "pressure": 540.4}],
+                "terminal_conductance_um3_per_s_pa": conductances,
+            }))
+            .unwrap();
+            perfusion.validate()
+        };
+        with(serde_json::json!({})).unwrap();
+        with(serde_json::json!({"A": 5.45e7, "P": 1e9, "V": 1e9})).unwrap();
+        for (conductances, message) in [
+            (
+                serde_json::json!({"B": 1e8}),
+                "tree 'B' is no tree with terminals",
+            ),
+            (
+                serde_json::json!({"a": 1e8}),
+                "tree 'a' is no tree with terminals",
+            ),
+            (serde_json::json!({"A": 0.0}), "tree 'A' must be > 0"),
+            (serde_json::json!({"P": -1.0}), "tree 'P' must be > 0"),
+        ] {
+            let e = with(conductances.clone()).unwrap_err().to_string();
+            assert!(e.contains(message), "{conductances}: {e}");
+        }
+        // Left out, the key is not written.
+        let perfusion: Perfusion = serde_json::from_value(serde_json::json!({
+            "viscosity": 0.0024,
+            "k_across": 107.4,
+            "boundaries": [{"tag": "V_root", "pressure": 540.4}],
+        }))
+        .unwrap();
+        let text = serde_json::to_string(&perfusion).unwrap();
+        assert!(!text.contains("terminal_conductance"), "{text}");
     }
 
     #[test]

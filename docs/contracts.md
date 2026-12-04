@@ -328,6 +328,25 @@ before the first step otherwise), and outflow tags without a condition are free 
 | `k_along`, `k_across` | permeability along and across the direction (um^2, > 0), coefficients. `k_along` goes with `direction`: both or neither, and one without the other is refused |
 | `direction` | the gradient of the map `map` gives the direction; below the gradient magnitude `g0` (1/um) the permeability fades to isotropic. Optional: left out, the permeability is isotropic `k_across` everywhere and `k_along` is not read, which is what a scene with no maps has to use |
 | `boundaries` | fixed pressures (Pa) by tag, at least one, unique tags; every other boundary has no flow |
+| `terminal_conductance_um3_per_s_pa` | the voxel engine's trees mode: per tree `A`, `P` or `V`, the conductance (um^3/(s Pa), > 0) of the vessels below each of its terminals that the tree does not resolve (arterioles, inlet venules: a pre-sinusoidal resistance), in series with the terminal's well, `1 / (1 / G_well + 1 / G_terminal)`, split over the well's voxels by the same weights. A tree left out has none. Optional; refused by a mesh and by the beads mode, which have no wells |
+
+The shipped trees study of set 10 (`testdata/studies/voxels/vessels_10_ged_trees.study.json`)
+gives the arterial terminals `{"A": 5.45e7}`. Its tree takes the Arrow root pressure of 80 mmHg
+(10665.8 Pa) and conducts so well that its terminals sit within a few mmHg of it, while the
+arterial blood reaches the sinusoids at about 7 mmHg (939.7 Pa, the arterial terminal pressure
+of the FEM study of the set). The design flow of the arterial tree, 0.35 L/min over its 11
+terminals, is 5.30e11 um^3/s per terminal, and carried over the drop of 9726 Pa it gives
+`5.30e11 / 9726 = 5.45e7` um^3/(s Pa), about 18 times below an arterial well's conductance
+(about 1e9), so the well adds about 5 % to the terminal's resistance. Without it the arterial
+wells push the tissue to about 25 mmHg, above the portal root's 10 mmHg, and the portal tree
+drains the tissue. With it, at 1000 um, the roots carry A +0.31, P +0.08 and V -0.39 L/min
+(design +0.35, +1.0, -1.35): the tissue's permeability of 107.4 um^2 is too low for the design
+flows at these pressures (the FEM study's too), which leaves the portal and venous flows short,
+and one portal terminal of 11, at (90, 80, 10) mm, still drains 0.0025 L/min, its ball about
+23 Pa above its node. The portal and venous terminals have none: the same derivation gives the portal
+terminals `1.515e12 / (1333.2 - 1113.9) = 6.9e9` um^3/(s Pa), above their wells' (about 1.9e9),
+which changes the flows by less than 10 % and keeps that terminal draining; and the venous root's
+pressure, 540.4 Pa, is already the sinusoidal level of the venous side.
 
 ### Cells
 

@@ -1035,6 +1035,21 @@
           ],
           "description": "Permeability along the flow direction in um^2, must be > 0. Required with `direction`\nand refused without it, because nothing else reads it."
         },
+        "terminal_conductance_um3_per_s_pa": {
+          "additionalProperties": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "description": "The voxel engine's trees mode: the conductance in um^3/(s Pa) of the vessels below a\nterminal of each tree that the tree does not resolve (the arterioles and inlet venules,\na pre-sinusoidal resistance), in series with each of its terminals' wells, by tree `A`,\n`P` or `V`, each > 0. A tree left out has none: its terminals meet the tissue through\ntheir wells alone. Empty by default; refused by a mesh and by the beads mode, which have\nno wells.",
+          "propertyNames": {
+            "enum": [
+              "A",
+              "P",
+              "V"
+            ]
+          },
+          "type": "object"
+        },
         "viscosity": {
           "description": "Dynamic viscosity in Pa*s, must be > 0.",
           "exclusiveMinimum": 0,

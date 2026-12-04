@@ -165,7 +165,8 @@ impl Flow {
     /// `perfusion` is valid (`contracts::Study::validate`): positive viscosity, permeabilities
     /// and `g0`.
     ///
-    /// Errors: [`PdeError::Unsupported`] without pressure boundaries, or (on every process) if no
+    /// Errors: [`PdeError::Unsupported`] without pressure boundaries or with terminal
+    /// conductances (the voxel engine's trees mode reads them), or (on every process) if no
     /// connected component of the mesh has a point of a pressure tag (the pressure is not
     /// determined), for a viscosity or `g0` which is not positive, or (on every process) for a
     /// pressure tag whose flow cannot leave through facets of the boundary of the tag (a tag on
@@ -222,6 +223,13 @@ impl Flow {
         if perfusion.boundaries.is_empty() {
             return Err(PdeError::Unsupported(
                 "perfusion without pressure boundaries: the pressure is not determined".into(),
+            ));
+        }
+        if !perfusion.terminal_conductance_um3_per_s_pa.is_empty() {
+            return Err(PdeError::Unsupported(
+                "perfusion.terminal_conductance_um3_per_s_pa: a mesh has no vessel terminals; \
+                 the voxel engine's trees mode alone reads it"
+                    .into(),
             ));
         }
         let mut positive = vec![("viscosity", perfusion.viscosity)];

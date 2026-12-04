@@ -547,6 +547,58 @@ fn inflow_equals_outflow() {
     );
 }
 
+/// um^3/s in L/min.
+const L_PER_MIN: f64 = 60.0 / 1e15;
+
+/// The shipped trees study of set 10 at 1000 um, solved on one thread, and the flow from each
+/// tree's roots into it.
+fn set_10_trees_flows() -> (PerfusionProblem, PerfusionSolution, [f64; 3]) {
+    let problem = set_10_problem("trees", 1000.0);
+    let solution = solve_and_report("set 10 trees at 1000 um", &problem, &ONE);
+    let per_tree = |tree: TreeId| -> f64 {
+        (problem.graph.roots.iter().zip(&solution.root_flow))
+            .filter(|(root, _)| root.tree == tree)
+            .map(|(_, q)| q)
+            .sum()
+    };
+    let flows = [TreeId::A, TreeId::P, TreeId::V].map(per_tree);
+    eprintln!(
+        "set 10 trees at 1000 um, root flows: A {:+.4} L/min, P {:+.4} L/min, V {:+.4} L/min \
+         (design +0.35, +1.0, -1.35)",
+        flows[0] * L_PER_MIN,
+        flows[1] * L_PER_MIN,
+        flows[2] * L_PER_MIN
+    );
+    (problem, solution, flows)
+}
+
+#[test]
+fn set_10_trees_feeds_through_the_arterial_and_portal_roots_and_drains_through_the_venous() {
+    // Blood enters through the A and P roots and leaves through the V root. Without the
+    // arterial terminals' conductance in series with their wells (the arterioles the tree does
+    // not resolve), the arterial wells pushed the tissue to about 25 mmHg, above the 10 mmHg
+    // portal root, and the portal tree drained the tissue (P -0.92 L/min).
+    let (_, _, [a, p, v]) = set_10_trees_flows();
+    assert!(a > 0.0 && p > 0.0 && v < 0.0, "A {a:e}, P {p:e}, V {v:e}");
+}
+
+#[test]
+#[ignore = "one portal terminal of 11 still drains, -0.0025 L/min at (90, 80, 10) mm: the \
+            tissue around the arterial terminals sits at 8 to 14 mmHg, the tissue conductivity \
+            being too low for the design flows; awaits a ruling"]
+fn set_10_trees_feeds_the_tissue_through_every_portal_terminal() {
+    let (problem, solution, _) = set_10_trees_flows();
+    for (terminal, q) in problem.graph.terminals.iter().zip(&solution.terminal_flow) {
+        if terminal.tree == TreeId::P {
+            assert!(
+                *q >= 0.0,
+                "a portal terminal drains: {q:e} at {:?}",
+                terminal.at_um
+            );
+        }
+    }
+}
+
 #[test]
 fn beads_mode_set_10_flows_like_the_fem_in_total() {
     let problem = set_10_problem("beads", 400.0);

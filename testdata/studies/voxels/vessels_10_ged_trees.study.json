@@ -21,7 +21,8 @@
     "k_across": 107.4,
     "boundaries": [
       {"tag": "V_root", "pressure": 540.4}
-    ]
+    ],
+    "terminal_conductance_um3_per_s_pa": {"A": 5.45e7}
   },
   "time": {
     "end": 300.0, "dt": 0.5, "adaptive": false,

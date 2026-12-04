@@ -10,7 +10,7 @@
 //! Dirichlet point at its root pressure and each terminal node is coupled to the voxels of a
 //! ball around it by a well ([`Well`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
 use contracts::{Coefficient, ContractError, Perfusion, VoxelSpec, VoxelTerminals};
@@ -25,14 +25,17 @@ use crate::{Fractions, GraphTerminal, Grid, VesselGraph, VoxelError};
 /// terminal point (trees mode).
 ///
 /// The node exchanges with voxel `voxels[n]` through the conductance `g[n]`, `G w_n` for the
-/// well conductance `G` of the terminal ([`well_conductance`]) and the voxel's weight `w_n`: its
-/// overlap with the ball, the share of its [`crate::fractions::SAMPLES_PER_AXIS`] cubed samples
-/// within the ball's radius of the terminal point (as [`Fractions`] samples the lumen), times its
-/// tissue fraction, normalised to sum 1 over the ball. Voxels of weight 0, outside the ball or
-/// wholly lumen, are left out, and the part of a ball beyond the box faces holds no voxel, so the
-/// weights of a ball the box or the lumen cut are renormalised over its tissue voxels and `g`
-/// always sums to `G`. Balls of terminals close to each other overlap: each lists the voxels
-/// they share, and their exchanges add.
+/// conductance `G` of the terminal and the voxel's weight `w_n`. `G` is the well conductance
+/// ([`well_conductance`]), or, where the study gives the terminals of the tree a conductance
+/// `G_t` (`perfusion.terminal_conductance_um3_per_s_pa`, the vessels below the terminal the tree
+/// does not resolve), the two in series, `1 / (1 / G_well + 1 / G_t)`. The weight `w_n` is the
+/// voxel's overlap with the ball, the share of its [`crate::fractions::SAMPLES_PER_AXIS`] cubed
+/// samples within the ball's radius of the terminal point (as [`Fractions`] samples the lumen),
+/// times its tissue fraction, normalised to sum 1 over the ball. Voxels of weight 0, outside the
+/// ball or wholly lumen, are left out, and the part of a ball beyond the box faces holds no
+/// voxel, so the weights of a ball the box or the lumen cut are renormalised over its tissue
+/// voxels and `g` always sums to `G`. Balls of terminals close to each other overlap: each lists
+/// the voxels they share, and their exchanges add.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Well {
     /// The terminal, by its index in [`VesselGraph::terminals`].
@@ -106,9 +109,10 @@ impl PerfusionProblem {
     /// the beads mode, those of the trees' topology and of the terminals);
     /// [`VoxelError::Contract`] for a permeability by map, a flow direction or `k_along`, a
     /// permeability or viscosity that is not finite and positive, a pressure of the beads mode's
-    /// tags that the study does not give, a terminal ball smaller than a voxel (a well spreads over
-    /// a ball of voxels), and a root whose pressure neither the study (its tree's root tag) nor the
-    /// vessel set gives, naming the tree and the tag; [`VoxelError::Terminal`] naming the terminal
+    /// tags that the study does not give, terminal conductances in the beads mode, a terminal
+    /// ball smaller than a voxel (a well spreads over a ball of voxels), and a root whose pressure
+    /// neither the study (its tree's root tag) nor the vessel set gives, naming the tree and the
+    /// tag; [`VoxelError::Terminal`] naming the terminal
     /// for a bead that holds no voxel centre (its pressure would hold no voxel), a terminal ball
     /// below twice the terminal's vessel radius ([`well_conductance`]), a ball that holds no
     /// sample point of the voxels, and a ball that reaches no tissue (every voxel in it wholly
@@ -146,6 +150,14 @@ impl PerfusionProblem {
 
         let problem = match spec.terminals {
             VoxelTerminals::Beads => {
+                if !perfusion.terminal_conductance_um3_per_s_pa.is_empty() {
+                    return Err(invalid(
+                        "perfusion.terminal_conductance_um3_per_s_pa: mesh.terminals \"beads\" \
+                         holds its terminals at the beads' pressures, without wells for a \
+                         conductance in series with; it is read in the trees mode alone"
+                            .into(),
+                    ));
+                }
                 let mut bead_pa = [f64::NAN; 4];
                 for (pa, tag) in bead_pa[1..].iter_mut().zip(spec.terminals.tags()) {
                     *pa = tag_pressure(perfusion, tag).ok_or_else(|| {
@@ -178,7 +190,8 @@ impl PerfusionProblem {
                         grid.voxel_um
                     )));
                 }
-                let wells = wells(&grid, &graph, &fractions.tissue, sigma, ball_um)?;
+                let terminal_g = &perfusion.terminal_conductance_um3_per_s_pa;
+                let wells = wells(&grid, &graph, &fractions.tissue, sigma, ball_um, terminal_g)?;
                 let root_pa = root_pressures(&graph, perfusion)?;
                 PerfusionProblem {
                     grid,
@@ -392,22 +405,29 @@ fn beads(
     Ok(bead_tag)
 }
 
-/// The well of each terminal of `graph` ([`Well`]), a terminal per task on the threads of the
-/// rayon pool; the error of the first terminal in their order that has one.
+/// The well of each terminal of `graph` ([`Well`]), with the conductance of its tree's
+/// terminals in series where `terminal_g` gives one (by the tree's letter), a terminal per task on
+/// the threads of the rayon pool; the error of the first terminal in their order that has one.
 fn wells(
     grid: &Grid,
     graph: &VesselGraph,
     tissue: &[f32],
     sigma: f64,
     ball_um: f64,
+    terminal_g: &BTreeMap<String, f64>,
 ) -> Result<Vec<Well>, VoxelError> {
     let wells: Vec<Result<Well, VoxelError>> = (graph.terminals.par_iter().enumerate())
-        .map(|(t, terminal)| well(grid, t as u32, terminal, tissue, sigma, ball_um))
+        .map(|(t, terminal)| {
+            let series = terminal_g.get(terminal.tree.letter()).copied();
+            well(grid, t as u32, terminal, tissue, sigma, ball_um, series)
+        })
         .collect();
     wells.into_iter().collect()
 }
 
-/// The well of `terminal`, the terminal `t` of the graph.
+/// The well of `terminal`, the terminal `t` of the graph, with the terminal conductance `series`
+/// in series with its well conductance where there is one: the well's conductances sum to `1 /
+/// (1 / G + 1 / series)`, split over its voxels by the same weights.
 fn well(
     grid: &Grid,
     t: u32,
@@ -415,14 +435,19 @@ fn well(
     tissue: &[f32],
     sigma: f64,
     ball_um: f64,
+    series: Option<f64>,
 ) -> Result<Well, VoxelError> {
     let error = |message: String| VoxelError::Terminal {
         tree: terminal.tree,
         at_um: terminal.at_um,
         message,
     };
-    let g_total =
+    let g_well =
         well_conductance(sigma, terminal.radius_um, ball_um).map_err(|e| error(e.to_string()))?;
+    let g_total = match series {
+        Some(g_terminal) => 1.0 / (1.0 / g_well + 1.0 / g_terminal),
+        None => g_well,
+    };
     let ball = Capsule {
         a: terminal.at_um,
         b: terminal.at_um,
@@ -508,7 +533,7 @@ mod tests {
             flow_um3_per_s: None,
         };
         let tissue = vec![1.0; grid.len()];
-        let error = well(&grid, 0, &terminal, &tissue, 1.0, 10.0).unwrap_err();
+        let error = well(&grid, 0, &terminal, &tissue, 1.0, 10.0, None).unwrap_err();
         let VoxelError::Terminal { tree, at_um, .. } = &error else {
             panic!("{error}");
         };
