@@ -309,10 +309,49 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
+            let hint = cpu_hint(&e, args.device);
             // The error and its causes, as the finite elements print theirs.
             eprintln!("error: {}", simulation::causes(&anyhow::Error::from(e)));
+            if let Some(hint) = hint {
+                eprintln!("{hint}");
+            }
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The hint after an error of the GPU (CUDA, or too little device memory) of a run that did not
+/// ask for the CPU: `--device cpu` runs it there. `auto` falls back to the CPU only where no
+/// CUDA device opens; an error on a device that opened is the run's.
+fn cpu_hint(error: &voxel::VoxelError, device: Option<DeviceArg>) -> Option<&'static str> {
+    let on_gpu = matches!(
+        error,
+        voxel::VoxelError::Cuda(_) | voxel::VoxelError::Memory { .. }
+    );
+    (on_gpu && !matches!(device, Some(DeviceArg::Cpu))).then_some(
+        "hint: --device cpu runs the voxel engine on the CPU (--device auto falls back to it only \
+         where no CUDA device opens)",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use voxel::VoxelError;
+
+    use super::{DeviceArg, cpu_hint};
+
+    #[test]
+    fn an_error_of_the_gpu_hints_at_the_cpu_unless_the_run_asked_for_it() {
+        let memory = VoxelError::Memory { needed: 2, free: 1 };
+        let kernels = VoxelError::Cuda("NVRTC cannot compile the kernels vector".into());
+        for error in [&memory, &kernels] {
+            for device in [None, Some(DeviceArg::Auto), Some(DeviceArg::Cuda)] {
+                let hint = cpu_hint(error, device).unwrap();
+                assert!(hint.contains("--device cpu"), "{hint}");
+            }
+            assert_eq!(cpu_hint(error, Some(DeviceArg::Cpu)), None);
+        }
+        assert_eq!(cpu_hint(&VoxelError::Solver("x".into()), None), None);
     }
 }
 

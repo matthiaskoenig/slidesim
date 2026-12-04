@@ -2395,6 +2395,7 @@ fn voxel_runs_refuse_what_they_cannot_do() {
     let run = slidesim_with_env(&cuda, &[("CUDA_VISIBLE_DEVICES", Path::new("-1"))]);
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("CUDA"), "{}", run.stderr);
+    assert!(run.stderr.contains("hint: --device cpu"), "{}", run.stderr);
 
     let run = slidesim(&args(&study, &out, &["-ksp_monitor"]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
