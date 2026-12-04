@@ -47,8 +47,8 @@ def read_vtu(path: Path) -> Vtu:
         arrays = {}
         for kind, name, components, at in ARRAY.findall(piece):
             o = base + int(at)
-            n = int.from_bytes(raw[o:o + 8], "little")
-            values = np.frombuffer(raw[o + 8:o + 8 + n], dtype=TYPES[kind])
+            n = int.from_bytes(raw[o : o + 8], "little")
+            values = np.frombuffer(raw[o + 8 : o + 8 + n], dtype=TYPES[kind])
             arrays[name] = values.reshape(-1, int(components)) if int(components) > 1 else values
         points.append(arrays["Position"][:, :2])
         cells.append(arrays["connectivity"].reshape(-1, 3) + offset)
@@ -107,8 +107,7 @@ class DirectionMap:
         r = np.minimum(np.floor(p[..., 1]).astype(int), rows - 2)
         tx, ty = (p[..., 0] - c)[..., None], (p[..., 1] - r)[..., None]
         g = self.pixel_gradient
-        return ((1 - ty) * ((1 - tx) * g[r, c] + tx * g[r, c + 1])
-                + ty * ((1 - tx) * g[r + 1, c] + tx * g[r + 1, c + 1]))
+        return (1 - ty) * ((1 - tx) * g[r, c] + tx * g[r, c + 1]) + ty * ((1 - tx) * g[r + 1, c] + tx * g[r + 1, c + 1])
 
 
 def permeability(perfusion: dict, direction: DirectionMap, x: np.ndarray) -> np.ndarray:
@@ -134,8 +133,9 @@ class Run:
         if not (np.array_equal(pressure.points, velocity.points) and np.array_equal(pressure.cells, velocity.cells)):
             raise ValueError(f"{run_dir}: pressure.vtu and velocity.vtu have different meshes")
         # Merge the points the pieces share.
-        self.unique, self.first, inverse = np.unique(np.round(pressure.points, 6), axis=0, return_index=True,
-                                                     return_inverse=True)
+        self.unique, self.first, inverse = np.unique(
+            np.round(pressure.points, 6), axis=0, return_index=True, return_inverse=True
+        )
         self.inverse = inverse.reshape(-1)
         self.points = self.unique
         self.cells = self.inverse[pressure.cells]

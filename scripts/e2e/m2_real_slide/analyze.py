@@ -36,18 +36,30 @@ def flows(run: Run, direction: DirectionMap) -> dict:
         for node in run.nodes(tag):
             owner[node] = tag
     tag_flows = run.summary["perfusion"]["tag_flows"]
-    out = {"tag_flows": tag_flows,
-           "sum_over_largest": sum(tag_flows.values()) / max(abs(v) for v in tag_flows.values()), "pieces": {}}
+    out = {
+        "tag_flows": tag_flows,
+        "sum_over_largest": sum(tag_flows.values()) / max(abs(v) for v in tag_flows.values()),
+        "pieces": {},
+    }
     for tag in tags:
         pieces = []
         for edges in run.pieces(tag):
             nodes = [n for n in np.unique(run.edge_ends[edges]) if owner[n] == tag]
             centre = run.points[np.unique(run.edge_ends[edges])].mean(axis=0)
-            pieces.append({"centre_um": [round(float(c), 1) for c in centre], "edges": len(edges),
-                           "inflow_um2_s": float(inflow[nodes].sum())})
+            pieces.append(
+                {
+                    "centre_um": [round(float(c), 1) for c in centre],
+                    "edges": len(edges),
+                    "inflow_um2_s": float(inflow[nodes].sum()),
+                }
+            )
         total = sum(p["inflow_um2_s"] for p in pieces)
-        out["pieces"][tag] = {"count": len(pieces), "sum_um2_s": total,
-                              "sum_vs_tag_flow": total / tag_flows[tag] - 1, "pieces": pieces}
+        out["pieces"][tag] = {
+            "count": len(pieces),
+            "sum_um2_s": total,
+            "sum_vs_tag_flow": total / tag_flows[tag] - 1,
+            "pieces": pieces,
+        }
     portal = out["pieces"].get(PORTAL, {"pieces": []})["pieces"]
     central = out["pieces"].get(CENTRAL, {"pieces": []})["pieces"]
     out["every_portal_piece_inflow"] = all(p["inflow_um2_s"] > 0 for p in portal)
@@ -85,20 +97,30 @@ def balances(run: Run, direction: DirectionMap, field: str) -> list:
                 # where the piece lets the tracer out: the outflow-weighted centre of its edges
                 weight = outflow[e]
                 centre = (weight @ mid[e]) / weight.sum() if weight.sum() > 0 else mid[e].mean(axis=0)
-                pieces.append({"outflow_centre_um": [round(float(x), 1) for x in centre],
-                               "outflow": float(weight.sum())})
+                pieces.append(
+                    {"outflow_centre_um": [round(float(x), 1) for x in centre], "outflow": float(weight.sum())}
+                )
             pieces.sort(key=lambda p: -p["outflow"])
             recomputed = float(outflow[run.edge_tag == tag].sum())
-            free[tag] = {"outflow": recomputed, "summary_advective": inflows[tag]["advective"],
-                         "pct_of_portal_flow": 100 * recomputed / portal_flow, "pieces": pieces[:3]}
-        out.append({
-            "t": t, "storage_rate": balance["storage_rate"], "source": balance["source"],
-            "advection_defect": balance["advection_defect"],
-            "defect_pct_of_portal_flow": 100 * balance["advection_defect"] / portal_flow,
-            "closure_over_largest_term": residual / max(abs(x) for x in terms),
-            "inflow": inflows, "portal_advective_over_flow": inflows[PORTAL]["advective"] / portal_flow,
-            "free_outflow": free,
-        })
+            free[tag] = {
+                "outflow": recomputed,
+                "summary_advective": inflows[tag]["advective"],
+                "pct_of_portal_flow": 100 * recomputed / portal_flow,
+                "pieces": pieces[:3],
+            }
+        out.append(
+            {
+                "t": t,
+                "storage_rate": balance["storage_rate"],
+                "source": balance["source"],
+                "advection_defect": balance["advection_defect"],
+                "defect_pct_of_portal_flow": 100 * balance["advection_defect"] / portal_flow,
+                "closure_over_largest_term": residual / max(abs(x) for x in terms),
+                "inflow": inflows,
+                "portal_advective_over_flow": inflows[PORTAL]["advective"] / portal_flow,
+                "free_outflow": free,
+            }
+        )
     return out
 
 
@@ -123,19 +145,32 @@ def velocity(run: Run) -> dict:
     everywhere = np.ones_like(near)
     bands = {"portal_20um": dp < 20, "central_20um": dc < 20, "elsewhere": (dp >= 20) & (dc >= 20)}
     return {
-        "area_um2": float(a.sum()), "cells": len(a),
-        "interstitial_um_s": {"mean": mean(speed, everywhere), "p10": float(q[0]), "median": float(q[1]),
-                              "p90": float(q[2]), "p98": float(weighted_quantiles(speed, a, [0.98])[0])},
-        "near": {"area_pct": float(100 * a[near].sum() / a.sum()), "mean": mean(speed, near),
-                 "median": float(qn[0])},
+        "area_um2": float(a.sum()),
+        "cells": len(a),
+        "interstitial_um_s": {
+            "mean": mean(speed, everywhere),
+            "p10": float(q[0]),
+            "median": float(q[1]),
+            "p90": float(q[2]),
+            "p98": float(weighted_quantiles(speed, a, [0.98])[0]),
+        },
+        "near": {"area_pct": float(100 * a[near].sum() / a.sum()), "mean": mean(speed, near), "median": float(qn[0])},
         "within_20um": {"portal": mean(speed, bands["portal_20um"]), "central": mean(speed, bands["central_20um"])},
         "below_10_um_s_area_pct": float(100 * a[speed < 10].sum() / a.sum()),
         "in_69_180_um_s_area_pct": float(100 * a[(speed >= 69) & (speed <= 180)].sum() / a.sum()),
         "portal_plus_central_um": {"p10": float(qd[0]), "median": float(qd[1]), "p90": float(qd[2])},
         "grad_p_Pa_um": {"mean": mean(gradient, everywhere), **{k: mean(gradient, m) for k, m in bands.items()}},
-        "pressure_Pa": {"min": float(run.pressure.min()), "max": float(run.pressure.max()),
-                        **dict(zip(("p10", "median", "p90"), map(float, weighted_quantiles(
-                            run.pressure[run.cells].mean(axis=1), a, [0.1, 0.5, 0.9])), strict=True))},
+        "pressure_Pa": {
+            "min": float(run.pressure.min()),
+            "max": float(run.pressure.max()),
+            **dict(
+                zip(
+                    ("p10", "median", "p90"),
+                    map(float, weighted_quantiles(run.pressure[run.cells].mean(axis=1), a, [0.1, 0.5, 0.9])),
+                    strict=True,
+                )
+            ),
+        },
     }
 
 
@@ -148,9 +183,16 @@ def front(run: Run, field: str) -> list:
     for index, t in enumerate(summary["times"]):
         c = run.field(field, index)
         above = c[run.cells].mean(axis=1) > 0.5
-        out.append({"t": t, "area_above_half_pct": float(100 * run.areas[above].sum() / run.areas.sum()),
-                    "central_wall_mean": float(c[central].mean()), "min": float(c.min()), "max": float(c.max()),
-                    "total_mass": summary["total_mass"][index]})
+        out.append(
+            {
+                "t": t,
+                "area_above_half_pct": float(100 * run.areas[above].sum() / run.areas.sum()),
+                "central_wall_mean": float(c[central].mean()),
+                "min": float(c.min()),
+                "max": float(c.max()),
+                "total_mass": summary["total_mass"][index],
+            }
+        )
     return out
 
 
@@ -167,9 +209,14 @@ def main() -> None:
     run = Run(args.run, args.study, args.mesh)
     direction = DirectionMap(args.scene, run.study["perfusion"]["direction"]["map"])
     seconds = args.run / "seconds"
-    numbers = {"run": args.run.name, "seconds": float(seconds.read_text()) if seconds.exists() else None,
-               "flows": flows(run, direction), "balance": balances(run, direction, args.field),
-               "velocity": velocity(run), "front": front(run, args.field)}
+    numbers = {
+        "run": args.run.name,
+        "seconds": float(seconds.read_text()) if seconds.exists() else None,
+        "flows": flows(run, direction),
+        "balance": balances(run, direction, args.field),
+        "velocity": velocity(run),
+        "front": front(run, args.field),
+    }
     args.out.write_text(json.dumps(numbers, indent=1) + "\n")
 
 

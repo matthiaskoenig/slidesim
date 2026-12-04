@@ -97,7 +97,15 @@ def unit_square() -> None:
     edges = {"left": [], "right": [], "top": [], "bottom": []}
     for _, curve in gmsh.model.getBoundary([(2, surface)], oriented=False):
         x, y, _ = occ.getCenterOfMass(1, curve)
-        name = "left" if x < 1e-9 else "right" if x > 1 - 1e-9 else "bottom" if y < 1e-9 else "top"
+        name = (
+            "left"
+            if x < 1e-9
+            else "right"
+            if x > 1 - 1e-9
+            else "bottom"
+            if y < 1e-9
+            else "top"
+        )
         edges[name].append(curve)
     for tag, name in enumerate(("left", "right", "top", "bottom"), start=11):
         gmsh.model.addPhysicalGroup(1, edges[name], tag, name)
@@ -117,7 +125,8 @@ def tissue_small() -> None:
     for _, curve in gmsh.model.getBoundary([(2, surface)], oriented=False):
         x, y, _ = occ.getCenterOfMass(1, curve)
         on_hole = any(
-            abs(x - cx) < HOLE_RADIUS and abs(y - cy) < HOLE_RADIUS for cx, cy in HOLE_CENTERS
+            abs(x - cx) < HOLE_RADIUS and abs(y - cy) < HOLE_RADIUS
+            for cx, cy in HOLE_CENTERS
         )
         (walls if on_hole else section).append(curve)
     gmsh.model.addPhysicalGroup(1, walls, 11, "vessel_wall")
@@ -130,7 +139,10 @@ def lobule_toy() -> None:
     occ = gmsh.model.occ
     square = occ.addRectangle(0.0, 0.0, 0.0, 400.0, 400.0)
     centers = (LOBULE_PORTAL, LOBULE_CENTRAL)
-    holes = [occ.addDisk(x, y, 0.0, LOBULE_HOLE_RADIUS, LOBULE_HOLE_RADIUS) for x, y in centers]
+    holes = [
+        occ.addDisk(x, y, 0.0, LOBULE_HOLE_RADIUS, LOBULE_HOLE_RADIUS)
+        for x, y in centers
+    ]
     (tissue, *_), _ = occ.cut([(2, square)], [(2, h) for h in holes])
     occ.synchronize()
     surface = tissue[1]
@@ -139,11 +151,15 @@ def lobule_toy() -> None:
     for _, curve in gmsh.model.getBoundary([(2, surface)], oriented=False):
         x, y, _ = occ.getCenterOfMass(1, curve)
         name = "section_edge"
-        for wall, (cx, cy) in zip(("portal_wall", "central_wall"), centers, strict=True):
+        for wall, (cx, cy) in zip(
+            ("portal_wall", "central_wall"), centers, strict=True
+        ):
             if abs(x - cx) < LOBULE_HOLE_RADIUS and abs(y - cy) < LOBULE_HOLE_RADIUS:
                 name = wall
         walls[name].append(curve)
-    for tag, name in enumerate(("portal_wall", "central_wall", "section_edge"), start=11):
+    for tag, name in enumerate(
+        ("portal_wall", "central_wall", "section_edge"), start=11
+    ):
         gmsh.model.addPhysicalGroup(1, walls[name], tag, name)
     finish("lobule_toy")
 
@@ -156,7 +172,10 @@ def pinched() -> None:
         return [geo.addPoint(x, y, 0.0, PINCHED_SIZE) for x, y in coordinates]
 
     def loop(corners):
-        lines = [geo.addLine(a, b) for a, b in zip(corners, corners[1:] + corners[:1], strict=True)]
+        lines = [
+            geo.addLine(a, b)
+            for a, b in zip(corners, corners[1:] + corners[:1], strict=True)
+        ]
         return lines, geo.addCurveLoop(lines)
 
     p0, p1, p2, p3 = points([(0.0, 0.0), (4.0, 0.0), (4.0, 2.0), (0.0, 2.0)])
@@ -194,7 +213,10 @@ def island() -> None:
     def loop(x0, y0, x1, y1):
         corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
         points = [geo.addPoint(x, y, 0.0, ISLAND_SIZE) for x, y in corners]
-        lines = [geo.addLine(a, b) for a, b in zip(points, points[1:] + points[:1], strict=True)]
+        lines = [
+            geo.addLine(a, b)
+            for a, b in zip(points, points[1:] + points[:1], strict=True)
+        ]
         return lines, geo.addCurveLoop(lines)
 
     # The rest first, so that its nodes and triangles come first.
@@ -238,21 +260,32 @@ def two_areas() -> None:
     top_right, top_left = geo.addLine(p[3], p[4]), geo.addLine(p[4], p[5])
     left = geo.addLine(p[5], p[0])
     middle = geo.addLine(p[1], p[4])
-    tissue = geo.addPlaneSurface([geo.addCurveLoop([bottom_left, middle, top_left, left])])
-    lumen = geo.addPlaneSurface([geo.addCurveLoop([bottom_right, right, top_right, -middle])])
+    tissue = geo.addPlaneSurface(
+        [geo.addCurveLoop([bottom_left, middle, top_left, left])]
+    )
+    lumen = geo.addPlaneSurface(
+        [geo.addCurveLoop([bottom_right, right, top_right, -middle])]
+    )
     geo.synchronize()
     gmsh.model.addPhysicalGroup(2, [tissue], 3, "tissue")
     gmsh.model.addPhysicalGroup(2, [lumen], 4, "lumen")
     gmsh.model.addPhysicalGroup(1, [left], 11, "left")
     gmsh.model.addPhysicalGroup(1, [right], 12, "right")
-    gmsh.model.addPhysicalGroup(1, [bottom_left, bottom_right, top_right, top_left], 13, "rim")
+    gmsh.model.addPhysicalGroup(
+        1, [bottom_left, bottom_right, top_right, top_left], 13, "rim"
+    )
     finish("two_areas")
 
 
 def channel() -> None:
     start("channel", CHANNEL_SIZE)
     geo = gmsh.model.geo
-    corners = [(0.0, 0.0), (CHANNEL_LENGTH, 0.0), (CHANNEL_LENGTH, CHANNEL_WIDTH), (0.0, CHANNEL_WIDTH)]
+    corners = [
+        (0.0, 0.0),
+        (CHANNEL_LENGTH, 0.0),
+        (CHANNEL_LENGTH, CHANNEL_WIDTH),
+        (0.0, CHANNEL_WIDTH),
+    ]
     p = [geo.addPoint(x, y, 0.0) for x, y in corners]
     bottom, outlet, top, inlet = (geo.addLine(p[i], p[(i + 1) % 4]) for i in range(4))
     surface = geo.addPlaneSurface([geo.addCurveLoop([bottom, outlet, top, inlet])])

@@ -54,10 +54,14 @@ def main() -> int:
     found = 0
     for path in files:
         for number, width, text in too_wide(path):
-            print(f"{path}:{number}: {width} columns, {LIMIT} is the limit: {text[:60]}...")
+            print(
+                f"{path}:{number}: {width} columns, {LIMIT} is the limit: {text[:60]}..."
+            )
             found += 1
     if found:
-        print(f"{found} comment lines past {LIMIT} columns; rustfmt does not rewrap a comment")
+        print(
+            f"{found} comment lines past {LIMIT} columns; rustfmt does not rewrap a comment"
+        )
         return 1
     print(f"no comment line of the {len(files)} Rust sources is past {LIMIT} columns")
     return 0

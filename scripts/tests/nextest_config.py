@@ -48,7 +48,9 @@ CLI_THREADS = [
 JUDGED = {"parallel", "parallel_with_env", "on_threads", "on_threads_with_env"}
 JUDGED |= {"slidesim_parallel", "slidesim_parallel_with_env", "run_on"}
 COMMENT = re.compile(r"//.*")
-FN = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)\s*(?:<[^>]*>)?\(", re.MULTILINE)
+FN = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)\s*(?:<[^>]*>)?\(", re.MULTILINE
+)
 
 
 def bare(text: str) -> str:
@@ -85,7 +87,9 @@ class Fn:
     def __init__(self, name: str, is_test: bool, params: list[str], body: str):
         self.name, self.is_test, self.params, self.body = name, is_test, params, body
         self.multi = False
-        self.cond: set[int] = set()  # the parameters which, unless 1, make it start more
+        self.cond: set[int] = (
+            set()
+        )  # the parameters which, unless 1, make it start more
 
     def judge(self, arg: str) -> bool:
         """Records the argument `arg` of a call which starts more unless it is one: whether it
@@ -212,7 +216,9 @@ def main() -> int:
                 errors.append(f"the lists name the test {name}, which does not exist")
         for binary in sorted(set(re.findall(r"binary_id\(([\w:-]+)\)", expected))):
             if binary not in binaries:
-                errors.append(f"the lists name the binary {binary}, which does not exist")
+                errors.append(
+                    f"the lists name the binary {binary}, which does not exist"
+                )
     if errors:
         print(f"{CONFIG}:", *errors, sep="\n", file=sys.stderr)
         return 1

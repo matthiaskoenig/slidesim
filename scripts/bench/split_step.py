@@ -47,8 +47,16 @@ from pathlib import Path
 
 import numpy as np
 
-TYPES = {"Float64": "<f8", "Float32": "<f4", "Int32": "<i4", "Int64": "<i8", "UInt8": "u1"}
-ARRAY = re.compile(r'type="(\w+)" Name="([^"]+)"\s+NumberOfComponents="(\d+)" format="appended" offset="(\d+)"')
+TYPES = {
+    "Float64": "<f8",
+    "Float32": "<f4",
+    "Int32": "<i4",
+    "Int64": "<i8",
+    "UInt8": "u1",
+}
+ARRAY = re.compile(
+    r'type="(\w+)" Name="([^"]+)"\s+NumberOfComponents="(\d+)" format="appended" offset="(\d+)"'
+)
 STATES = ["S_ext", "P_ext", "P"]
 NECROTIC = 0.5
 MESH_ARRAYS = {"Position", "connectivity", "offsets", "types", "Rank"}
@@ -71,7 +79,9 @@ def read_vtu(path: Path) -> dict[str, np.ndarray]:
         o = base + int(at)
         n = int.from_bytes(raw[o : o + 8], "little")
         values = np.frombuffer(raw[o + 8 : o + 8 + n], dtype=TYPES[kind])
-        arrays[name] = values.reshape(-1, int(components)) if int(components) > 1 else values
+        arrays[name] = (
+            values.reshape(-1, int(components)) if int(components) > 1 else values
+        )
     return arrays
 
 
@@ -80,7 +90,10 @@ def triangles(mesh: dict[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
     p = mesh["Position"][:, :2]
     tri = mesh["connectivity"].reshape(-1, 3)
     a, b, c = p[tri[:, 0]], p[tri[:, 1]], p[tri[:, 2]]
-    area = 0.5 * np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
+    area = 0.5 * np.abs(
+        (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1])
+        - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+    )
     return area, (a + b + c) / 3.0
 
 
@@ -89,13 +102,21 @@ class Run:
         self.folder = folder
         self.name = folder.name
         self.summary = json.loads((folder / "summary.json").read_text())
-        self.study = json.loads(folder.with_name(folder.name + ".study.json").read_text())
+        self.study = json.loads(
+            folder.with_name(folder.name + ".study.json").read_text()
+        )
         self.split = float(self.study["cells"]["split_step"])
         self.dt = float(self.study["time"]["dt"])
         self.times = [float(t) for t in self.study["time"]["outputs"]]
         self.budget = (folder / "budget.txt").read_text().strip()
-        self.cells = [read_vtu(folder / f"cells_{i}.vtu") for i in range(len(self.times))]
-        wall = (folder / "wall.txt").read_text().split() if (folder / "wall.txt").exists() else ["nan"] * 3
+        self.cells = [
+            read_vtu(folder / f"cells_{i}.vtu") for i in range(len(self.times))
+        ]
+        wall = (
+            (folder / "wall.txt").read_text().split()
+            if (folder / "wall.txt").exists()
+            else ["nan"] * 3
+        )
         self.wall, self.loads = float(wall[0]), wall[1:]
         self.area, self.centroid = triangles(self.cells[0])
         self.fields = [f["id"] for f in self.study["fields"]]
@@ -126,7 +147,8 @@ class Run:
 
     def field_minimum(self, field: str) -> float:
         return min(
-            float(read_vtu(self.folder / f"{field}_{i}.vtu")[f"{field}.mM"].min()) for i in range(len(self.times))
+            float(read_vtu(self.folder / f"{field}_{i}.vtu")[f"{field}.mM"].min())
+            for i in range(len(self.times))
         )
 
     def cell_minimum(self) -> float:
@@ -142,7 +164,9 @@ class Run:
         balances = self.summary["fields"][field]["mass_balance"]
         return sum(
             abs(b["positivity"]) * (t1 - t0)
-            for b, t0, t1 in zip(balances[1:], self.times[:-1], self.times[1:], strict=True)
+            for b, t0, t1 in zip(
+                balances[1:], self.times[:-1], self.times[1:], strict=True
+            )
             if b is not None
         )
 
@@ -196,7 +220,12 @@ def clearance(r: Run, i: int) -> tuple[np.ndarray, np.ndarray]:
     km = c["SIM_Km_S"] if "SIM_Km_S" in c else r.parameter("SIM_Km_S")
     unit = float(r.study["cells"].get("time_unit_s", 1.0))
     sim = (
-        c["f_metabolism"] * (1.0 - c["necrosis"]) * c["Vli"] * c["SIM_Vmax"] / km * (c["S_ext"] - c["S"])
+        c["f_metabolism"]
+        * (1.0 - c["necrosis"])
+        * c["Vli"]
+        * c["SIM_Vmax"]
+        / km
+        * (c["S_ext"] - c["S"])
     ) / (1.0 + c["S_ext"] / km + c["S"] / km)
     scale = r.porosity["S"] * r.area / c["Vext"]
     uptake = sim * scale / unit
@@ -219,7 +248,9 @@ def extraction(r: Run) -> None:
         from scipy.spatial import cKDTree
 
         nearest = cKDTree(velocity["Position"][:, :2]).query(r.centroid)[1]
-        speed = np.linalg.norm(velocity["velocity"][nearest, :2], axis=1) / r.porosity["S"]
+        speed = (
+            np.linalg.norm(velocity["velocity"][nearest, :2], axis=1) / r.porosity["S"]
+        )
     except ImportError:
         speed = None
     print(
@@ -297,7 +328,11 @@ def main() -> None:
         f"end {ref.times[-1]:g} s, {len(ref.area)} cells, {len(ref.times)} outputs; it took up "
         f"{ref.exchanged('S')[-1]:.5g} mM*um^2 of S and gave {ref.exchanged('P')[-1]:.5g} of P back; "
         "necrotic share "
-        + ", ".join(f"{t / 3600:g} h {ref.share(i):.4f}" for i, t in enumerate(ref.times) if i % 2 == 0 or i == len(ref.times) - 1)
+        + ", ".join(
+            f"{t / 3600:g} h {ref.share(i):.4f}"
+            for i, t in enumerate(ref.times)
+            if i % 2 == 0 or i == len(ref.times) - 1
+        )
     )
     if missing:
         print(f"\nNo results (failed or not run): {', '.join(missing)}")
@@ -308,7 +343,9 @@ def main() -> None:
         "share, the smallest Dice, the output states (mean over the cells of the difference scaled by the "
         "reference's largest value, the largest over the outputs)\n"
     )
-    print("| run | split (s) | dt (s) | budget | S end | S max | P end | P max | share | Dice | S_ext | P_ext | P | goals |")
+    print(
+        "| run | split (s) | dt (s) | budget | S end | S max | P end | P max | share | Dice | S_ext | P_ext | P | goals |"
+    )
     print("|---" * 14 + "|")
     for r in runs:
         g = goals(ref, r, times)
@@ -322,12 +359,16 @@ def main() -> None:
         "\nScheme: passes (in all / per split step / most in one), halvings, guarded, unconverged, clamped "
         "drives, fallbacks of S and P, field minima, cell minimum, positivity added (S, P; mM*um^2)\n"
     )
-    print("| run | passes | per step | max | halvings | guarded | unconverged | clamped | fallbacks | S min | P min | cells min | positivity |")
+    print(
+        "| run | passes | per step | max | halvings | guarded | unconverged | clamped | fallbacks | S min | P min | cells min | positivity |"
+    )
     print("|---" * 13 + "|")
     for r in [*runs, ref]:
         c = r.summary["cells"]
         steps = round(r.times[-1] / r.split)
-        fallbacks = "/".join(str(r.summary["fields"][f]["fallbacks"][-1]) for f in ("S", "P"))
+        fallbacks = "/".join(
+            str(r.summary["fields"][f]["fallbacks"][-1]) for f in ("S", "P")
+        )
         positivity = "/".join(f"{r.positivity(f):.1e}" for f in ("S", "P"))
         print(
             f"| {r.name} | {c['passes']['total']} | {c['passes']['total'] / steps:.2f} | {c['passes']['max']} | "
@@ -335,10 +376,16 @@ def main() -> None:
             f"{r.field_minimum('S'):.1e} | {r.field_minimum('P'):.1e} | {r.cell_minimum():.1e} | {positivity} |"
         )
 
-    print("\nCost: phases of summary.json (s), steps of the cells, wall time (s) and the load averages before / after\n")
-    print("| run | setup | pressure | transport | exchange | cells | output | cell steps | wall | load | wall / Strang 30 s |")
+    print(
+        "\nCost: phases of summary.json (s), steps of the cells, wall time (s) and the load averages before / after\n"
+    )
+    print(
+        "| run | setup | pressure | transport | exchange | cells | output | cell steps | wall | load | wall / Strang 30 s |"
+    )
     print("|---" * 11 + "|")
-    base = next((r.wall for r in runs if r.budget == "strang" and r.split == 30), float("nan"))
+    base = next(
+        (r.wall for r in runs if r.budget == "strang" and r.split == 30), float("nan")
+    )
     for r in [*runs, ref]:
         p = r.summary["phases"]
         print(

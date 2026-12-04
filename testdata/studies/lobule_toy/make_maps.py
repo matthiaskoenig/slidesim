@@ -47,4 +47,13 @@ if __name__ == "__main__":
         zarr_format=3,
     )
     arr[:] = zonation()
-    print(json.dumps({"id": "zonation", "path": "zonation.zarr", "um_per_px": UM_PER_PX, "origin_um": ORIGIN}))
+    print(
+        json.dumps(
+            {
+                "id": "zonation",
+                "path": "zonation.zarr",
+                "um_per_px": UM_PER_PX,
+                "origin_um": ORIGIN,
+            }
+        )
+    )
