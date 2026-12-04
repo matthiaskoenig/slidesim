@@ -17,6 +17,14 @@ continuous normal component, so the advective form above equals the conservative
 
 ## Discretization
 
+The default simplex quadrature integrates polynomials through degree 4 with six points per
+triangle or fourteen per tetrahedron. To use degree 2 throughout the PDE solves, pass
+`-- -pde_quadrature_degree 2` to `slidesim run`. The smaller rule uses three points per
+triangle or four per tetrahedron. Both rules exactly integrate constant-coefficient P1 mass
+and diffusion and affine-velocity advection on affine elements. Map-dependent coefficients
+and products of variable coefficients can give different results. Compare the field and flow
+outputs for your study before using the smaller rule in production.
+
 P1 elements on triangles in 2D and on tetrahedra in 3D, by one code path: the dimension selects
 the QFunctions and the size of the data per quadrature point, nothing else. The Galerkin weak
 form is

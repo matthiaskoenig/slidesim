@@ -36,7 +36,8 @@ pub fn set_global_reproducible_ptap(comm: Comm<'_>) -> Result<()> {
 }
 
 /// The value of the option `name` in the global options database (see [`crate::Petsc::option`]).
-pub(crate) fn get(name: &str) -> Result<Option<String>> {
+pub fn get(name: &str) -> Result<Option<String>> {
+    crate::error::ensure_alive("PetscOptionsFindPair")?;
     let name = c_string(name, "PETSc option")?;
     let mut value: *const c_char = null();
     let mut set = false;

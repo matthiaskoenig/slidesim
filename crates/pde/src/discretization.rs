@@ -110,6 +110,7 @@ impl Deref for Shared {
 pub(crate) struct Geometry {
     // Keep the original DM alive while its identity is used in the cache.
     source: Dm,
+    quadrature: petsc::Quadrature,
     /// Owned exterior facets, independent of boundary labels and essential constraints.
     boundary_facets: Vec<BoundaryFacet>,
     /// Live global numberings of fields on this layout, including constrained entries.
@@ -160,6 +161,7 @@ impl Geometry {
     ) -> Result<Rc<Self>> {
         let x_offsets = dm.coordinate_dm()?.local_offsets(0)?;
         let coordinates = dm.local_coordinates()?;
+        let quadrature = fe.quadrature()?;
         let local_size = offsets.local_size;
         let kernels = kernels(dim);
         let num_cells = offsets.num_cells;
@@ -185,6 +187,7 @@ impl Geometry {
             entries.iter().filter_map(Weak::upgrade).find(|geometry| {
                 geometry.source.as_raw() == source.as_raw()
                     && geometry.ceed.as_raw() == ceed.as_raw()
+                    && geometry.quadrature == quadrature
                     && geometry.dim == dim
                     && geometry.nodes.len() == local_size
                     && geometry.cell_dofs.len() == offsets.offsets.len()
@@ -214,9 +217,10 @@ impl Geometry {
             nodes[dof] = node;
         }
 
-        let basis = basis_of(ceed, fe, 1)?;
-        let basis_x = basis_of(ceed, fe, dim)?;
-        let basis_values = fe.tabulation()?.values;
+        let tabulation = fe.tabulation()?;
+        let basis = basis_of(ceed, &quadrature, &tabulation, 1)?;
+        let basis_x = basis_of(ceed, &quadrature, &tabulation, dim)?;
+        let basis_values = tabulation.values;
         let cell_dofs = offsets.offsets.iter().map(|&d| d as usize).collect();
         let q = basis.num_quadrature_points();
         let restriction = restriction_of(ceed, offsets, 1)?;
@@ -310,6 +314,7 @@ impl Geometry {
             boundary_facets: Vec::new(),
             numberings: RefCell::default(),
             source: source.clone(),
+            quadrature,
             ceed: ceed.clone(),
             dim,
             kernels,
@@ -446,9 +451,15 @@ impl Counts {
     }
 }
 
-/// The quadrature degree of degree `degree` elements: mass matrices are integrated exactly.
-fn quadrature_degree(degree: usize) -> usize {
-    2 * degree
+/// PETSc requests a simplex rule of exact degree twice the quadrature order.
+fn quadrature_order() -> Result<usize> {
+    match petsc::global_option("-pde_quadrature_degree")?.as_deref() {
+        Some("2") => Ok(1),
+        None | Some("4") => Ok(2),
+        Some(value) => Err(PdeError::Unsupported(format!(
+            "-pde_quadrature_degree expects 2 or 4, got {value:?}"
+        ))),
+    }
 }
 
 impl Discretization {
@@ -588,7 +599,7 @@ impl Discretization {
         }
         // The affine coordinate element, for the restriction of the coordinates.
         dm.set_coordinate_disc(None, false)?;
-        let fe = Fe::lagrange(dim, 1, true, degree, quadrature_degree(degree))?;
+        let fe = Fe::lagrange(dim, 1, true, degree, quadrature_order()?)?;
         dm.add_field(&fe)?;
         dm.create_ds()?;
         for tag in &tags {
@@ -1132,9 +1143,12 @@ fn pin_floating_components(level: &Dm, dm: &mut Dm, tags: &[&str]) -> Result<Flo
 /// The libCEED H1 basis of the scalar element `fe` with `num_comp` components: the `PetscFE`
 /// tabulation on PETSc's reference cell, with its nodes in closure order (the order of
 /// `DMPlexGetLocalOffsets`).
-fn basis_of(ceed: &Ceed, fe: &Fe, num_comp: usize) -> Result<Basis> {
-    let quadrature = fe.quadrature()?;
-    let t = fe.tabulation()?;
+fn basis_of(
+    ceed: &Ceed,
+    quadrature: &petsc::Quadrature,
+    t: &petsc::Tabulation,
+    num_comp: usize,
+) -> Result<Basis> {
     let (q, p, dim) = (t.num_points, t.num_basis, t.dim);
     if t.num_comp != 1 || dim != quadrature.dim {
         return Err(PdeError::Unsupported(format!(

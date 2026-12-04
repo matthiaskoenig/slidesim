@@ -952,7 +952,8 @@ fn level_out_of_range_is_error() {
 /// distributed mesh (ghost dofs shared between processes, global numbering by owner), and errors
 /// found on some processes only. On 3 processes, `inverted_triangle.msh` (2 cells) leaves one
 /// without cells.
-const PARALLEL_TESTS: [&str; 20] = [
+const PARALLEL_TESTS: [&str; 21] = [
+    "simplex_quadrature_degree_preserves_p1_operators",
     "mpi_world_has_the_expected_size",
     "mass_integrates_area",
     "diffusion_kills_constants",
@@ -989,4 +990,59 @@ fn parallel_on_2_processes() {
 #[test]
 fn parallel_on_3_processes() {
     test_support::parallel(3, &PARALLEL_TESTS);
+}
+
+#[test]
+fn simplex_quadrature_degree_preserves_p1_operators() {
+    let p = Petsc::init(&[]).unwrap();
+    let ceed = ceed();
+    for (mesh, low_count, high_count) in [
+        (load(&p, "unit_square.msh", 0), 3, 6),
+        (unit_cube(&p, 2, 0), 4, 14),
+    ] {
+        let make = || Discretization::new(&mesh, 0, &ceed, 1);
+        let option = "-pde_quadrature_degree";
+        let low = p.with_option(option, Some("2"), make).unwrap();
+        let high = p.with_option(option, Some("4"), make).unwrap();
+        let default = make().unwrap();
+        assert_eq!(low.points_per_cell(), low_count);
+        assert_eq!(high.points_per_cell(), high_count);
+        assert_eq!(
+            default.quadrature_points().as_ptr(),
+            high.quadrature_points().as_ptr()
+        );
+        let essential = p
+            .with_option(option, Some("2"), || {
+                Discretization::with_essential(&mesh, 0, &ceed, 1, &["left"])
+            })
+            .unwrap();
+        assert_eq!(
+            essential.quadrature_points().as_ptr(),
+            low.quadrature_points().as_ptr()
+        );
+        assert_ne!(essential.dm().as_raw(), low.dm().as_raw());
+        assert!(p.with_option(option, Some("3"), make).is_err());
+        for (shift, diffusion, advection) in [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)] {
+            let action = |disc: &Discretization| {
+                let n = disc.num_quadrature_points();
+                let velocity = disc
+                    .quadrature_points()
+                    .iter()
+                    .map(|&[x, y, z]| [advection * (0.1 + x), advection * (0.3 - y), advection * z])
+                    .collect();
+                let data =
+                    PointData::isotropic(disc, &vec![1.0; n], &vec![0.0; n], &vec![diffusion; n])
+                        .with_velocity(velocity);
+                let mut op = Transport::new(disc, Rc::new(data), Terms::Jacobian).unwrap();
+                op.shift = shift;
+                let mut input = disc.global_vector().unwrap();
+                disc.interpolate(|[x, y, z]| x * y + y * z + 0.3 * x - z, &mut input)
+                    .unwrap();
+                apply(disc, op, &input)
+            };
+            let a = action(&low);
+            let b = action(&high);
+            assert!(distance(&high, &a, &b) < 1e-12 * (1.0 + b.norm2().unwrap()));
+        }
+    }
 }
