@@ -171,7 +171,7 @@ face of the transport, and \(\chi\) a compartment of a voxel.
 | **Linear solver** | | |
 | \(A_{tt}\), \(A_{nn}\), \(A_{tn} = A_{nt}^T\) | blocks of the matrix: tissue, nodes, couplings | um^3/(s Pa) |
 | \(P\), \(E\), \(\tilde A_{tt}\) | block diagonal and lower block of the preconditioner, the tissue operator one V-cycle inverts | |
-| \(\mathcal{M}\), \(\epsilon_{\text{mach}}\) | sum of \(\lvert A \rvert\, \lvert \mathbf{x} \rvert + \lvert \mathbf{b} \rvert\) over the unknowns, unit roundoff | um^3/s, 1 |
+| \(\mathcal{M}\), \(\epsilon_{\text{mach}}\) | sum of \(\lvert A \rvert\, \lvert \mathbf{x} \rvert + \lvert \mathbf{b} \rvert\) over the unknowns, machine epsilon of double precision (\(2^{-52}\)) | um^3/s, 1 |
 | \(Q_{\text{in}}\) | flow into the domain | um^3/s |
 | \(G^{h}\), \(G^{2h}\) | a face's conductance on a level and on the next coarser one | um^3/(s Pa) |
 | **Transport** | | |

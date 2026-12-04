@@ -261,8 +261,10 @@ um^2/(Pa s)) give a sense of the sizes involved:
   at 400 um, a link is on average about 1/50 of a face, and the terminal's flow enters a territory
   instead of a point.
 
-The trees conduct far better than the tissue, so the pressure drops mostly in the tissue and at
-the wells.
+The trees conduct far better than the tissue, so the pressure drops mostly in the tissue, at the
+wells and, where a tree has one, across its terminal conductance: the arterial one of the shipped
+study is 18 times below the well's ([below](#calibrating-the-terminal-conductance-on-set-10)), so
+the arterial drop lies mostly across it.
 
 ### Calibrating the terminal conductance on set 10
 
@@ -334,17 +336,15 @@ the imbalance of the flows into and out of the domain, \(|Q_{\text{in}} - Q_{\te
 Q_{\text{in}}\), is within its tolerance: 1e-10, or the rounding floor of the pressures where
 that is higher ([Linear solver](solver.md#conjugate-gradient)).
 
-Set 10 measurements (one workstation, CPU, double precision; the GPU on the page
+Set 10 measurements (one workstation, CPU on 8 threads, double precision, the trees with the
+arterial terminal conductance; the GPU on the page
 [Linear solver](solver.md#on-the-gpu)):
 
 | Mode, voxel | Voxels | Nodes | Iterations | Residual | Imbalance | Its tolerance | Solve |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| beads, 1000 um | 200,000 | 0 | 12 | 7.0e-11 | 4.3e-12 | 1e-10 | 0.27 s |
-| beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 1e-10 | 3.1 s |
-| trees, 1000 um | 200,000 | 1,090 | 9 | 2.0e-13 | 9.7e-11 | 1.7e-9 | - |
-
-The trees row is with the arterial terminal conductance; its solve time was not measured again
-(0.26 s before the term, 10 iterations).
+| beads, 1000 um | 200,000 | 0 | 12 | 7.0e-11 | 4.3e-12 | 1e-10 | 0.09 s |
+| beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 1e-10 | 2.2 s |
+| trees, 1000 um | 200,000 | 1,090 | 9 | 2.0e-13 | 7.9e-11 | 1.7e-9 | 0.05 s |
 
 ## Verification
 

@@ -26,7 +26,8 @@ domain (over the roots and the beads) within its own tolerance. The residual of 
 drifts from the true residual over many iterations, so the true residual is computed again, and
 replaces the recurrence's, at the end of every window of 50 iterations and where the recurrence's
 residual meets its tolerance. From the first iteration whose true residual meets the tolerance on,
-every iteration computes the true residual and the imbalance, but the recurrence goes on and is
+every iteration computes the true residual, and the imbalance where the true residual is within
+its tolerance, but the recurrence goes on and is
 replaced only at the end of a window: replacing it every iteration would destroy the conjugacy of
 the search directions. The solve stops at the first iterate that meets both.
 
@@ -34,7 +35,7 @@ the search directions. The solve stops at the first iterate that meets both.
 interior faces cancel, so the imbalance times the inflow is the sum of the true residual,
 \(|\sum_i (\mathbf{b} - A\mathbf{x})_i|\): the residual's constant mode. The residual computed in
 double carries a rounding error of about \(\epsilon_{\text{mach}}\, (|A|\,|\mathbf{x}| +
-|\mathbf{b}|)_i\) per row, \(\epsilon_{\text{mach}}\) the unit roundoff of double precision, and
+|\mathbf{b}|)_i\) per row, \(\epsilon_{\text{mach}} = 2^{-52} \approx 2.2 \times 10^{-16}\) the machine epsilon of double precision, and
 no iteration reduces the constant mode below that noise. Set 10 in the beads mode, iterated past
 convergence, shows the floor: once the residual stops falling, the imbalance stays on a plateau of
 0.155 times \(\epsilon_{\text{mach}} \mathcal{M} / Q_{\text{in}}\), with
@@ -60,10 +61,11 @@ of 1e10 Pa fails. \(\mathcal{M}\) is computed only where the imbalance is checke
 tissue part is a reduction on the device. In the trees mode the rows of the trees, with edge
 conductances of 1e11 to 1e12 um^3/(s Pa) at pressures of about 1e4 Pa, dominate \(\mathcal{M}\),
 and the bound is loose: on set 10 at 1000 um the tolerance is 1.7e-9 and the imbalance reached
-9.7e-11.
+7.9e-11.
 
-**The flows of the imbalance.** The flows out of the beads are those through the faces between a
-bead voxel and a free voxel, so the imbalance needs the pressures of those free voxels alone: a
+**The flows of the imbalance.** The flows out of the beads are those through the faces of a bead
+voxel to a free voxel or to a voxel of another bead; the pressures of the beads are held, so the
+imbalance needs the pressures of those free voxels alone: a
 list built once per problem, which the GPU gathers on the device and downloads, not the grid.
 The flows are summed with compensated (Neumaier) sums in blocks of a fixed order, so their
 rounding does not grow with the number of bead faces and the result does not depend on the
@@ -77,11 +79,11 @@ imbalance's. Held to an imbalance no iterate reaches, the solve shows the platea
 residual it keeps past convergence, 1.8e-14 at 200 um and 2.5e-14 at 100 um, while the
 recurrence's residual falls on. Without an iterate within both tolerances by then, the solve fails
 with an error naming the best iterate since that first iteration (the one of lowest imbalance) and
-its residual, imbalance and tolerance. Before the residual meets its tolerance, the solve fails
-when the true residual has fallen by less than a factor 0.9 over a window, after 2000 iterations,
-or on a breakdown: a search direction \(\mathbf{d}\) with \(\mathbf{d}^T A \mathbf{d}\) not
-positive or not finite, which a symmetric positive definite matrix never gives in exact
-arithmetic.
+its residual, imbalance and tolerance. Before the residual meets its tolerance, the solve also
+fails when the true residual has fallen by less than a factor 0.9 over a window. At any iteration
+it fails after 2000 iterations or on a breakdown: a search direction \(\mathbf{d}\) with
+\(\mathbf{d}^T A \mathbf{d}\) not positive or not finite, which a symmetric positive definite
+matrix never gives in exact arithmetic.
 
 ## The preconditioner
 
@@ -243,9 +245,9 @@ Set 10 measurements (one RTX 4090; the CPU on 32 threads of the same machine):
 | GPU, double | 14 | 0.80 s | 2.57 GB |
 | GPU, single | 15 | 0.72 s | 2.29 GB |
 
-At 100 um (200 M voxels) the GPU solves set 10 in the beads mode in 6.56 s in double and 5.85 s
-in single precision; from 200 to 100 um, 8 times the voxels, the solve in double takes 8.0 times
-as long, so it scales with the voxel count.
+At 100 um (200 M voxels) the GPU solves set 10 in the beads mode in 6.39 s in double (15
+iterations) and 5.85 s in single precision (16 iterations); from 200 to 100 um, 8 times the
+voxels, the solve in double takes 8.0 times as long, so it scales with the voxel count.
 
 The GPU agrees with the CPU to 1.3e-13 of the largest pressure in double precision and to
 5.7e-11 in single, and gives the same bits on every run. Single precision is only about 1.1

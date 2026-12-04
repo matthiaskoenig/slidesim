@@ -128,7 +128,7 @@
     <path class="soft" style="stroke-width:1.5" d="M452 400H742"/>
     <rect class="f-bg soft" style="stroke-width:1.5" x="478" y="388" width="96" height="24" rx="3"/>
     <rect class="f-bg soft" style="stroke-width:1.5" x="632" y="388" width="80" height="24" rx="3"/>
-    <text class="m" x="526" y="405">G<tspan dy="4" font-size="11">term</tspan></text>
+    <text class="m" x="526" y="405">G<tspan dy="4" font-size="11" font-style="normal">term</tspan></text>
     <text class="m" x="672" y="405">G</text>
     <circle class="ring" cx="452" cy="400" r="5"/>
     <circle class="f-ink" cx="603" cy="400" r="3.5"/>
