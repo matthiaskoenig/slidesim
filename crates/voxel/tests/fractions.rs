@@ -1,0 +1,170 @@
+//! The lumen and tissue volume fractions of the voxels: the share of each voxel the vessels'
+//! capsules fill, sampled on a stratified grid of points per voxel.
+
+use std::f64::consts::PI;
+
+use rayon::ThreadPoolBuilder;
+use vessels::Capsule;
+use voxel::fractions::{SAMPLES_PER_AXIS, lumen_fraction};
+use voxel::{Fractions, Grid};
+
+/// `f` on a rayon pool of `threads` threads, so that a test takes the CPUs it states.
+fn on_threads<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
+    let pool = ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap();
+    pool.install(f)
+}
+
+/// The lumen fraction of each voxel on one thread.
+fn lumen(grid: &Grid, capsules: &[Capsule]) -> Vec<f32> {
+    on_threads(1, || lumen_fraction(grid, capsules))
+}
+
+/// The lumen volume of the voxels in um^3.
+fn lumen_volume_um3(grid: &Grid, lumen: &[f32]) -> f64 {
+    lumen.iter().map(|&f| f64::from(f)).sum::<f64>() * grid.voxel_volume_um3()
+}
+
+/// The reference: every sample of every voxel tested against every capsule, the voxel's share
+/// of samples inside any of them. Sample `(a, b, c)` of voxel `(i, j, k)` is at
+/// `min_um + (i + (a + 1/2) / n) voxel_um` along x and alike along y and z.
+fn sampled_everywhere(grid: &Grid, capsules: &[Capsule]) -> Vec<f32> {
+    let n = SAMPLES_PER_AXIS;
+    (0..grid.len())
+        .map(|index| {
+            let ijk = grid.ijk(index);
+            let mut inside = 0;
+            for c in 0..n {
+                for b in 0..n {
+                    for a in 0..n {
+                        let x: [f64; 3] = std::array::from_fn(|axis| {
+                            let s = [a, b, c][axis];
+                            grid.min_um[axis]
+                                + (ijk[axis] as f64 + (s as f64 + 0.5) / n as f64) * grid.voxel_um
+                        });
+                        inside += usize::from(capsules.iter().any(|cap| cap.distance(x) <= 0.0));
+                    }
+                }
+            }
+            (inside as f64 / (n * n * n) as f64) as f32
+        })
+        .collect()
+}
+
+/// A mix of capsules over a box of 12 x 10 x 8 voxels of 50 um from `[-100, 0, 50]` um: one
+/// along each axis, a slanted one, one crossing a box face, one wholly outside, a ball (both
+/// ends at one point) and two crossing each other, of radii from below a voxel to several.
+fn mixed() -> (Grid, Vec<Capsule>) {
+    let grid = Grid::new([[-100.0, 0.0, 50.0], [500.0, 500.0, 450.0]], 50.0).unwrap();
+    let capsule = |a, b, r| Capsule { a, b, r };
+    let capsules = vec![
+        capsule([-50.0, 250.0, 250.0], [450.0, 250.0, 250.0], 80.0),
+        capsule([200.0, 20.0, 300.0], [200.0, 480.0, 300.0], 30.0),
+        capsule([300.0, 100.0, 60.0], [300.0, 100.0, 440.0], 12.0),
+        capsule([-90.0, 10.0, 70.0], [480.0, 470.0, 420.0], 45.0),
+        capsule([400.0, 400.0, 400.0], [700.0, 600.0, 500.0], 70.0),
+        capsule([900.0, 900.0, 900.0], [1200.0, 900.0, 900.0], 100.0),
+        capsule([0.0, 400.0, 150.0], [0.0, 400.0, 150.0], 90.0),
+        capsule([100.0, 300.0, 100.0], [350.0, 450.0, 200.0], 40.0),
+        capsule([100.0, 450.0, 200.0], [350.0, 300.0, 100.0], 40.0),
+    ];
+    (grid, capsules)
+}
+
+#[test]
+fn a_cylinder_along_x_has_its_volume() {
+    // 30 x 10 x 10 voxels of 100 um; the capsule's axis from x = 500 to 2500 um at y = z = 500
+    // um, its radius 300 um, all of it inside the box.
+    let grid = Grid::new([[0.0; 3], [3000.0, 1000.0, 1000.0]], 100.0).unwrap();
+    let (r, length) = (300.0, 2000.0);
+    let capsule = Capsule {
+        a: [500.0, 500.0, 500.0],
+        b: [500.0 + length, 500.0, 500.0],
+        r,
+    };
+    let exact = PI * r * r * length + 4.0 / 3.0 * PI * r.powi(3);
+    let volume = lumen_volume_um3(&grid, &lumen(&grid, &[capsule]));
+    let error = (volume - exact).abs() / exact;
+    assert!(
+        error < 0.01,
+        "lumen {volume} um^3, the capsule {exact} um^3: {error:e} off"
+    );
+}
+
+#[test]
+fn overlapping_capsules_are_counted_once() {
+    let (grid, capsules) = mixed();
+    let one = lumen(&grid, &capsules[..1]);
+    let twice = lumen(&grid, &[capsules[0], capsules[0]]);
+    assert_eq!(one, twice, "a capsule given twice fills its voxels once");
+    assert!(one.iter().any(|&f| f > 0.0));
+
+    // Two capsules crossing each other fill less than their two volumes apart.
+    let crossing = &capsules[7..9];
+    let apart: f64 = (crossing.iter())
+        .map(|c| lumen_volume_um3(&grid, &lumen(&grid, std::slice::from_ref(c))))
+        .sum();
+    let together = lumen_volume_um3(&grid, &lumen(&grid, crossing));
+    assert!(
+        together < 0.95 * apart,
+        "{together} um^3 together, {apart} um^3 apart"
+    );
+}
+
+#[test]
+fn fractions_are_between_zero_and_one() {
+    let (grid, capsules) = mixed();
+    let fractions = on_threads(1, || Fractions::new(&grid, &capsules, true));
+    assert_eq!(fractions.lumen.len(), grid.len());
+    assert_eq!(fractions.tissue.len(), grid.len());
+    for (&lumen, &tissue) in fractions.lumen.iter().zip(&fractions.tissue) {
+        assert!((0.0..=1.0).contains(&lumen), "lumen fraction {lumen}");
+        assert_eq!(tissue, 1.0 - lumen, "the tissue is the rest of the voxel");
+    }
+    assert!(
+        fractions.lumen.contains(&1.0),
+        "a voxel deep in a capsule is all lumen"
+    );
+    assert!(
+        fractions.lumen.contains(&0.0),
+        "a voxel far from every capsule has none"
+    );
+    assert!(fractions.lumen.iter().any(|&f| 0.0 < f && f < 1.0));
+}
+
+#[test]
+fn uncarved_lumen_leaves_every_voxel_tissue() {
+    let (grid, capsules) = mixed();
+    let fractions = on_threads(1, || Fractions::new(&grid, &capsules, false));
+    assert_eq!(fractions.lumen, vec![0.0; grid.len()]);
+    assert_eq!(fractions.tissue, vec![1.0; grid.len()]);
+}
+
+#[test]
+fn lumen_fraction_equals_sampling_every_voxel_against_every_capsule() {
+    // Only the voxels in a capsule's box are sampled, and those far inside or outside it are
+    // decided from their centre: neither changes a single fraction against testing every sample
+    // of the box against every capsule, the capsules crossing a box face and outside it too.
+    let (grid, capsules) = mixed();
+    assert_eq!(
+        lumen(&grid, &capsules),
+        sampled_everywhere(&grid, &capsules)
+    );
+}
+
+#[test]
+fn capsules_outside_the_box_fill_nothing() {
+    let (grid, capsules) = mixed();
+    assert_eq!(lumen(&grid, &capsules[5..6]), vec![0.0; grid.len()]);
+    assert_eq!(lumen(&grid, &[]), vec![0.0; grid.len()]);
+}
+
+#[test]
+fn lumen_fraction_is_bitwise_alike_on_one_and_three_threads() {
+    let (grid, capsules) = mixed();
+    let one = lumen(&grid, &capsules);
+    let three = on_threads(3, || lumen_fraction(&grid, &capsules));
+    assert_eq!(one, three);
+}

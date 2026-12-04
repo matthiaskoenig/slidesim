@@ -11,6 +11,8 @@ contracts = { path = "../contracts" }
 # The Arrow reader and the geometry of the trees, without the mesher's domain (the feature `mesh`),
 # which would bring in PETSc: the voxel engine is free of it.
 vessels = { path = "../vessels", default-features = false }
+# The voxels' volume fractions on the threads of the pool the caller runs them in.
+rayon.workspace = true
 thiserror = "2"
 
 [dev-dependencies]

@@ -2437,6 +2437,7 @@ name = "voxel"
 version = "0.1.0"
 dependencies = [
  "contracts",
+ "rayon",
  "thiserror",
  "vessels",
 ]
