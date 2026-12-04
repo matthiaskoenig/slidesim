@@ -18,7 +18,7 @@ use voxel::{
 
 mod common;
 
-use common::{MU, SIGMA, box_with_bead_faces, empty_graph};
+use common::{MU, SIGMA, beads_past_32_bit_indices, box_with_bead_faces, empty_graph};
 
 /// The total flow of the finite element study of set 10, 0.20 L/min, in um^3/s.
 const FEM_TOTAL_FLOW: f64 = 3.33e12;
@@ -1041,4 +1041,15 @@ fn imbalance_floor_on_set_10_beads() {
             );
         }
     }
+}
+
+#[test]
+fn a_beads_grid_past_32_bit_indices_is_refused_before_allocating() {
+    // 2^33 voxels and no array of them: a solve that allocated before refusing would abort.
+    let problem = beads_past_32_bit_indices();
+    let error = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap_err();
+    let VoxelError::Capacity { count, limit, .. } = error else {
+        panic!("{error}")
+    };
+    assert_eq!((count, limit), (1 << 33, 1 << 32));
 }

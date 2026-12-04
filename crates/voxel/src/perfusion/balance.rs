@@ -14,7 +14,8 @@
 use rayon::prelude::*;
 
 use super::BLOCK;
-use crate::PerfusionProblem;
+use crate::graph::INDEX_LIMIT;
+use crate::{PerfusionProblem, VoxelError};
 
 /// A compensated (Neumaier) sum: the running sum and the rounding errors of its additions,
 /// carried apart and added at the end.
@@ -90,17 +91,26 @@ impl BeadFaces {
     /// The bead faces of `problem`, one layer of voxels at a time on the threads of the rayon
     /// pool; empty without beads.
     ///
-    /// Panics where a bead face's free voxel has an index past 32 bits, as a well's voxel.
-    pub(crate) fn new(problem: &PerfusionProblem) -> BeadFaces {
+    /// Errors: [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
+    /// holds (the free voxels are indexed as a well's), before any work.
+    pub(crate) fn new(problem: &PerfusionProblem) -> Result<BeadFaces, VoxelError> {
         let tags = &problem.bead_tag;
         if tags.is_empty() {
-            return BeadFaces::default();
+            return Ok(BeadFaces::default());
         }
         let grid = &problem.grid;
+        if grid.len() as u64 > INDEX_LIMIT {
+            return Err(VoxelError::Capacity {
+                what: "voxels of a grid with beads",
+                count: grid.len() as u64,
+                limit: INDEX_LIMIT,
+            });
+        }
         let [nx, ny, nz] = grid.dims;
         let layer = nx * ny;
         let stride = [1, nx, layer];
-        let index = |i: usize| u32::try_from(i).expect("a grid of at most 2^32 voxels");
+        // Below INDEX_LIMIT, checked above.
+        let index = |i: usize| i as u32;
         let side = |i: usize| match tags[i] {
             0 => Side::Free(index(i)),
             tag => Side::Held(problem.bead_pa[tag as usize]),
@@ -148,11 +158,11 @@ impl BeadFaces {
                 *v = voxels.binary_search(v).expect("a voxel of a bead face") as u32;
             }
         }
-        BeadFaces {
+        Ok(BeadFaces {
             voxels,
             faces,
             beads: true,
-        }
+        })
     }
 
     /// The pressures of [`BeadFaces::voxels`] from the free voxels' `x_t`, a value per voxel of
@@ -361,7 +371,7 @@ mod tests {
             .num_threads(1)
             .build()
             .unwrap();
-        let faces = pool.install(|| BeadFaces::new(&problem));
+        let faces = pool.install(|| BeadFaces::new(&problem)).unwrap();
         assert!(faces.faces.len() > 2 * BLOCK, "{} faces", faces.faces.len());
         assert_eq!(faces.voxels, voxels);
         let found = pool.install(|| faces.flows(&faces.gather(&x_t)));

@@ -57,3 +57,22 @@ pub fn empty_graph() -> VesselGraph {
         terminals: Vec::new(),
     }
 }
+
+/// A beads problem on a grid of `2^11` voxels per axis, `2^33` in all, past the 32-bit indices of
+/// a solve, with no per-voxel array: what a solve must refuse before it allocates anything.
+pub fn beads_past_32_bit_indices() -> PerfusionProblem {
+    let grid = Grid::new([[0.0; 3], [2048.0; 3]], 1.0).unwrap();
+    PerfusionProblem {
+        grid,
+        face_g: [Vec::new(), Vec::new(), Vec::new()],
+        bead_pa: [f64::NAN, 1000.0, f64::NAN, 500.0],
+        bead_tag: vec![1],
+        wells: Vec::new(),
+        graph: empty_graph(),
+        root_pa: Vec::new(),
+        fractions: Fractions {
+            lumen: Vec::new(),
+            tissue: Vec::new(),
+        },
+    }
+}

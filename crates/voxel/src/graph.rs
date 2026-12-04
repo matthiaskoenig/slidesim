@@ -21,7 +21,7 @@ use crate::{Grid, VoxelError};
 const UM_PER_MM: f64 = 1000.0;
 
 /// The most voxels and the most vessel pieces the graph's `u32` indices hold, 2^32.
-const INDEX_LIMIT: u64 = 1 << 32;
+pub(crate) const INDEX_LIMIT: u64 = 1 << 32;
 
 /// The vessel trees of a set as one graph of pieces: the nodes of the arterial tree first, then
 /// those of the portal and of the venous tree. The biliary tree carries no flow and has no nodes.

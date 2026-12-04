@@ -139,7 +139,8 @@ pub const IMBALANCE_CEILING: f64 = 1e-6;
 /// number of them.
 ///
 /// Errors: [`VoxelError::Contract`] for a CPU of 0 threads or an `rtol` that is not finite and
-/// positive; [`VoxelError::Topology`] for a graph that is no forest or a part of it that
+/// positive; [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
+/// holds, before the solve allocates; [`VoxelError::Topology`] for a graph that is no forest or a part of it that
 /// neither a root nor a well holds ([`tree::TreeSolver::new`]); [`VoxelError::Solver`] where
 /// the conjugate gradient does not converge within its iterations, naming the residual and the
 /// imbalance reached; [`VoxelError::Imbalance`] where the imbalance does not reach its

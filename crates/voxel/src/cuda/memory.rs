@@ -96,10 +96,16 @@ pub fn perfusion_bytes(
 }
 
 /// [`perfusion_bytes`] of the solve of `problem` in `precision`, its counts from the problem.
-pub fn perfusion_bytes_of(problem: &PerfusionProblem, precision: Precision) -> u64 {
+///
+/// Errors: [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
+/// holds, which no solve takes.
+pub fn perfusion_bytes_of(
+    problem: &PerfusionProblem,
+    precision: Precision,
+) -> Result<u64, VoxelError> {
     let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
-    let beads = BeadFaces::new(problem).voxels.len();
-    perfusion_bytes(problem.grid.dims, wells, beads, precision)
+    let beads = BeadFaces::new(problem)?.voxels.len();
+    Ok(perfusion_bytes(problem.grid.dims, wells, beads, precision))
 }
 
 /// A buffer on a device, counted in its [`CudaDevice::live_bytes`] while it lives.

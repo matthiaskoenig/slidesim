@@ -476,7 +476,7 @@ pub(crate) fn solve(
     tolerances: &Tolerances,
 ) -> Result<PerfusionSolution, VoxelError> {
     let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
-    let faces = BeadFaces::new(problem);
+    let faces = BeadFaces::new(problem)?;
     let beads = faces.voxels.len();
     device.ensure_fits(perfusion_bytes(problem.grid.dims, wells, beads, precision))?;
     check_launch_dims(problem.grid.dims)?;

@@ -18,7 +18,7 @@ use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
 
-use common::{box_with_bead_faces, empty_graph};
+use common::{beads_past_32_bit_indices, box_with_bead_faces, empty_graph};
 
 /// The tolerance of every solve, that of the design.
 const RTOL: f64 = 1e-10;
@@ -253,7 +253,7 @@ fn the_device_memory_of_a_solve_stays_within_its_estimate() {
         let problem = set_10_problem(mode, 1000.0);
         for precision in [Precision::Single, Precision::Double] {
             let what = format!("set 10 {mode}, {precision:?}");
-            let estimate = perfusion_bytes_of(&problem, precision);
+            let estimate = perfusion_bytes_of(&problem, precision).unwrap();
             // The kernels and the context's lazy allocations in place first.
             solve(&format!("{what}, warm"), &problem, &gpu, precision);
             let mut taken = None;
@@ -506,8 +506,31 @@ fn gpu_perfusion_timings_on_set_10() {
                  free memory {taken}, estimate {}, tissue pressures differ by {tissue:.3e}",
                 dev.peak_bytes(),
                 dev.peak_bytes() as f64 / problem.grid.len() as f64,
-                perfusion_bytes_of(&problem, precision),
+                perfusion_bytes_of(&problem, precision).unwrap(),
             );
         }
+    }
+}
+
+#[test]
+fn a_beads_grid_past_32_bit_indices_is_refused_on_the_gpu_before_allocating() {
+    let Some(dev) = cuda_or_skip() else { return };
+    let problem = beads_past_32_bit_indices();
+    for precision in [Precision::Double, Precision::Single] {
+        let error = on_one_thread(|| {
+            perfusion::solve(&problem, &Device::Cuda(dev.clone()), precision, RTOL)
+        })
+        .unwrap_err();
+        assert!(
+            matches!(error, VoxelError::Capacity { count, .. } if count == 1 << 33),
+            "{precision:?}: {error}"
+        );
+        assert!(
+            matches!(
+                perfusion_bytes_of(&problem, precision),
+                Err(VoxelError::Capacity { .. })
+            ),
+            "{precision:?}"
+        );
     }
 }

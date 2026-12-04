@@ -499,9 +499,10 @@ pub(crate) fn solve(
     tolerances: &Tolerances,
 ) -> Result<PerfusionSolution, VoxelError> {
     let rtol = tolerances.residual;
+    // First: it refuses a grid its indices do not hold before the system is allocated.
+    let faces = BeadFaces::new(problem)?;
     let mut system = System::new(problem);
     let tree = TreeSolver::new(&problem.graph, &problem.wells, &problem.root_pa)?;
-    let faces = BeadFaces::new(problem);
     let multigrid = Multigrid::of(problem, &system.tissue);
     // Only the multigrid restricts the parts of the diagonal.
     system.tissue.held = Vec::new();
