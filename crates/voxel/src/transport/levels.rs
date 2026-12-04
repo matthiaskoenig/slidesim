@@ -1,12 +1,12 @@
 //! The levels of the multirate transport: each cell steps with `dt / 2^l` for the level `l` of
 //! its own stability limit, each face with the finer level of its two cells.
 //!
-//! A cell's level is the least `l >= 0` with `dt / 2^l <= cfl S_c / rate_c`
-//! ([`TransportPlan::stable_dt`] gives the rate), then the levels are raised until the cells of
-//! every face differ by at most one: a cell then has faces of its own level and of the level
-//! above, no finer. A face takes the higher level of its cells, a boundary face its cell's. The
-//! transport steps the cells of each level with the faces of the level and the registers of
-//! their finer faces, at the end of each of the level's intervals.
+//! A cell's level is the least `l >= 0` with `dt / 2^l <= cfl S_c / rate_c`, its own stable
+//! step (the least of which is [`TransportPlan::stable_dt`]), then the levels are raised until
+//! the cells of every face differ by at most one: a cell then has faces of its own level and of
+//! the level above, no finer. A face takes the higher level of its cells, a boundary face its
+//! cell's. The transport steps the cells of each level with the faces of the level and the
+//! registers of their finer faces over each of the level's intervals.
 
 use contracts::{ContractError, LEVELS_MAX_LIMIT};
 use rayon::prelude::*;
@@ -31,17 +31,19 @@ impl Levels {
     /// The levels of the cells and faces of `plan` for the base step `dt` in s with the Courant
     /// number `cfl` and at most `cap` levels above level 0.
     ///
-    /// Each cell `c` takes the least level `l >= 0` with `dt / 2^l <= cfl S_c / rate_c`, the
-    /// rate of [`TransportPlan::stable_dt`]: `max(0, ceil(log2(dt rate_c / (cfl S_c))))`, the
-    /// level 0 for a cell without a rate. The levels are then raised, from the highest down,
-    /// until neighbouring cells (the two cells of a face) differ by at most one: every cell ends
-    /// at the highest of its own level and `l_n - k` for each cell `n` `k` faces away, the
-    /// least such levels, whatever the order of the cells. Each face takes the higher level of
-    /// its two cells, each boundary face its cell's.
+    /// Each cell `c` takes the least level `l >= 0` with `dt / 2^l <= cfl S_c / rate_c`, its own
+    /// stable step (the least of which is [`TransportPlan::stable_dt`]):
+    /// `max(0, ceil(log2(dt rate_c / (cfl S_c))))`, the level 0 for a cell without a rate. The
+    /// levels are then raised, from the highest down, until neighbouring cells (the two cells of
+    /// a face) differ by at most one: every cell ends at the highest of its own level and
+    /// `l_n - k` for each cell `n` `k` faces away, the least such levels, whatever the order of
+    /// the cells. Each face takes the higher level of its two cells, each boundary face its
+    /// cell's.
     ///
     /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive, a `cfl`
     /// outside `(0, 0.5]` and a cap above [`LEVELS_MAX_LIMIT`]; [`VoxelError::Levels`] where cells
-    /// end above the cap, with their number and the highest level.
+    /// need a level above the cap for their own stable step, with their number and the highest
+    /// level (the smoothing raises no cell above the highest, so it is not run then).
     pub fn new(plan: &TransportPlan, dt: f64, cfl: f64, cap: u32) -> Result<Levels, VoxelError> {
         let invalid = |message: String| VoxelError::Contract(ContractError::Invalid(message));
         if !(dt.is_finite() && dt > 0.0) {
@@ -62,12 +64,12 @@ impl Levels {
         let mut cell: Vec<u32> = (rates.par_iter().zip(&plan.storage))
             .map(|(&rate, &s)| level(dt, limit(cfl, s, rate)))
             .collect();
-        smooth(plan, &mut cell);
         let needed = cell.iter().copied().max().unwrap_or(0);
         if needed > cap {
             let cells = cell.iter().filter(|&&l| l > cap).count();
             return Err(VoxelError::Levels { cells, needed, cap });
         }
+        smooth(plan, &mut cell);
         // Within the cap, at most `LEVELS_MAX_LIMIT`: a level fits a byte.
         let cell: Vec<u8> = cell.into_iter().map(|l| l as u8).collect();
         let mut face: Vec<u8> = (plan.faces.par_iter())
@@ -126,31 +128,32 @@ fn level(dt: f64, limit: f64) -> u32 {
 fn smooth(plan: &TransportPlan, cell: &mut Vec<u32>) {
     let n_faces = plan.faces.len();
     let max = cell.iter().copied().max().unwrap_or(0);
+    let mut next = vec![0u32; cell.len()];
     for top in (2..=max).rev() {
-        let next: Vec<u32> = (0..cell.len())
-            .into_par_iter()
-            .map(|c| {
-                let own = cell[c];
-                if own + 1 >= top {
-                    return own;
-                }
-                let links = &plan.links[plan.offsets[c]..plan.offsets[c + 1]];
-                let beside = (links.iter())
+        let now = &*cell;
+        (next.par_iter_mut().enumerate()).for_each(|(c, next)| {
+            let own = now[c];
+            let links = &plan.links[plan.offsets[c]..plan.offsets[c + 1]];
+            let beside = || {
+                (links.iter())
                     .filter(|&&f| (f as usize) < n_faces)
-                    .map(|&f| {
+                    .any(|&f| {
                         let face = &plan.faces[f as usize];
                         let other = if face.up as usize == c {
                             face.down
                         } else {
                             face.up
                         };
-                        cell[other as usize]
+                        now[other as usize] == top
                     })
-                    .any(|l| l == top);
-                if beside { top - 1 } else { own }
-            })
-            .collect();
-        *cell = next;
+            };
+            *next = if own + 1 < top && beside() {
+                top - 1
+            } else {
+                own
+            };
+        });
+        std::mem::swap(cell, &mut next);
     }
 }
 
