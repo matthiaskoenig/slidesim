@@ -113,7 +113,7 @@ jobs:
           . deps/install/native-check/env.sh
           cargo clippy --workspace --all-targets -- -D warnings
       - name: Dependencies of the voxel engine
-        # crates/voxel is free of PETSc, libCEED and Mmg (scripts/tests/voxel_deps.sh).
+        # crates/voxel is free of the finite element stack (scripts/tests/voxel_deps.sh).
         run: |
           . deps/install/native-check/env.sh
           bash scripts/tests/voxel_deps.sh
