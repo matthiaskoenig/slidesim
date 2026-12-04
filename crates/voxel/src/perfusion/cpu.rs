@@ -559,7 +559,8 @@ pub(crate) fn solve(
             match check(x) {
                 Ok((imbalance, tolerance)) => VoxelError::Solver(format!(
                     "the perfusion's conjugate gradient {what}: relative residual {residual:e}, \
-                 imbalance {imbalance:e}, tolerance {rtol:e}, imbalance tolerance {tolerance:e}"
+                     imbalance {imbalance:e}, tolerance {rtol:e}, imbalance tolerance \
+                     {tolerance:e}"
                 )),
                 Err(e) => e,
             }
