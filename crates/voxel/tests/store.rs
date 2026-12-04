@@ -1,0 +1,531 @@
+//! The store `result/3`: OME-Zarr 0.5 multiscale images of the voxel grid on Zarr v3, sharded,
+//! their coarse levels, metadata and ranges, the vessel pieces and the totals.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta};
+use rayon::ThreadPoolBuilder;
+use serde_json::{Value, json};
+use vessels::TreeId;
+use voxel::store::{RESULT_STORE, Store, Total, multiscale};
+use voxel::{Edge, Grid, Node, VesselGraph, VoxelError};
+use zarrs::array::Array;
+use zarrs::filesystem::FilesystemStore;
+
+/// `f` on a rayon pool of `threads` threads, the pool the writer encodes its chunks on.
+fn on_threads<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
+    let pool = ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap();
+    pool.install(f)
+}
+
+/// An empty output directory for the test `name`.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voxel-store-{name}"));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The grid of `dims` voxels (x, y, z) of 10 um from the corner `[-50, 20, 1000]` um.
+fn grid(dims: [usize; 3]) -> Grid {
+    let min = [-50.0, 20.0, 1000.0];
+    let max = std::array::from_fn(|a| min[a] + 10.0 * dims[a] as f64);
+    Grid::new([min, max], 10.0).unwrap()
+}
+
+/// The root attributes of a store of `grid` with the output times `times`, the fields `fields`
+/// and the properties `properties`.
+fn meta(grid: &Grid, times: &[f64], fields: &[&str], properties: &[&str]) -> Result3Meta {
+    Result3Meta {
+        contract: RESULT_3_CONTRACT.to_string(),
+        grid: GridMeta {
+            min_um: grid.min_um,
+            voxel_um: grid.voxel_um,
+            dims: grid.dims,
+        },
+        times: times.to_vec(),
+        fields: fields.iter().map(|s| s.to_string()).collect(),
+        properties: properties.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+/// The JSON of the metadata `zarr.json` of the node `path` (`a/b`) of the store in `out`.
+fn zarr_json(out: &Path, path: &str) -> Value {
+    let file = out.join(RESULT_STORE).join(path).join("zarr.json");
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{file:?}: {e}"));
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The array `path` (`/a/b`) of the store in `out`.
+fn open(out: &Path, path: &str) -> Array<FilesystemStore> {
+    let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
+    Array::open(storage, path).unwrap()
+}
+
+/// The shape and the values of the array `path` of the store in `out`.
+fn read<T: zarrs::array::ElementOwned>(out: &Path, path: &str) -> (Vec<u64>, Vec<T>) {
+    let array = open(out, path);
+    let values: Vec<T> = array.retrieve_array_subset(&array.subset_all()).unwrap();
+    (array.shape().to_vec(), values)
+}
+
+/// A value per voxel of `grid`, `f` of its `(i, j, k)`.
+fn per_voxel(grid: &Grid, f: impl Fn([usize; 3]) -> f32) -> Vec<f32> {
+    (0..grid.len()).map(|n| f(grid.ijk(n))).collect()
+}
+
+#[test]
+fn pyramid_levels_halve_until_one_chunk() {
+    // 300 x 200 x 100 voxels: each level halves every axis, rounding up, until the image fits
+    // one chunk of 64 voxels per axis.
+    let expected = vec![[300, 200, 100], [150, 100, 50], [75, 50, 25], [38, 25, 13]];
+    assert_eq!(multiscale::level_dims([300, 200, 100]), expected);
+    // One chunk is one level; a voxel past it is a second.
+    assert_eq!(multiscale::level_dims([64, 64, 64]), vec![[64, 64, 64]]);
+    assert_eq!(multiscale::level_dims([1, 1, 1]), vec![[1, 1, 1]]);
+    assert_eq!(
+        multiscale::level_dims([65, 1, 3]),
+        vec![[65, 1, 3], [33, 1, 2]]
+    );
+
+    // The store has those levels, as arrays z, y, x, and no more.
+    let out = scratch("levels");
+    let grid = grid([300, 200, 100]);
+    let values = per_voxel(&grid, |[i, j, k]| (i + j + k) as f32);
+    on_threads(1, || {
+        let mut store = Store::create(&out, &grid, &meta(&grid, &[], &[], &["p"])).unwrap();
+        store.write_property("p", &values, None).unwrap();
+        store.finish().unwrap();
+    });
+    for (level, [nx, ny, nz]) in expected.iter().enumerate() {
+        let array = open(&out, &format!("/properties/p/{level}"));
+        assert_eq!(
+            array.shape(),
+            [*nz as u64, *ny as u64, *nx as u64],
+            "level {level}"
+        );
+    }
+    assert!(!out.join(RESULT_STORE).join("properties/p/4").exists());
+}
+
+#[test]
+fn coarse_level_is_the_weighted_mean_and_nan_without_weight() {
+    // 131 x 3 x 2 voxels: three levels (131, 66, 33 along x), the last block of each axis of odd
+    // length a lone child.
+    let out = scratch("coarse");
+    let grid = grid([131, 3, 2]);
+    let value = |[i, j, k]: [usize; 3]| (1 + i + 7 * j + 31 * k) as f32 * 0.25;
+    // Weights 0 in every voxel of x below 4 and in the block of x 8..9 the weight 0 too: those
+    // blocks of level 1 and 2 have no weight. Voxels at x 20..23 hold NaN.
+    let weight = |[i, j, k]: [usize; 3]| {
+        if i < 4 || (8..10).contains(&i) {
+            0.0
+        } else {
+            (1 + (i + 2 * j + 3 * k) % 5) as f32 * 0.1
+        }
+    };
+    let nan = |[i, _, _]: [usize; 3]| (20..24).contains(&i);
+    let values = per_voxel(&grid, |ijk| if nan(ijk) { f32::NAN } else { value(ijk) });
+    let weights = per_voxel(&grid, weight);
+    on_threads(1, || {
+        let mut store =
+            Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["plain"])).unwrap();
+        store.write_property("plain", &values, None).unwrap();
+        store.write_field("c", 0, &values, Some(&weights)).unwrap();
+        store.finish().unwrap();
+    });
+
+    // The reference: the mean over the voxels of level 0 of each block of 2^level voxels per
+    // axis, weighted (the weights of NaN voxels left out) or plain (of the voxels not NaN).
+    for (level, dims) in multiscale::level_dims(grid.dims).into_iter().enumerate() {
+        let block = 1 << level;
+        let [nx, ny, nz] = dims;
+        let (shape, plain) = read::<f32>(&out, &format!("/properties/plain/{level}"));
+        assert_eq!(shape, [nz as u64, ny as u64, nx as u64]);
+        let (shape, weighted) = read::<f32>(&out, &format!("/fields/c/{level}"));
+        assert_eq!(shape, [1, nz as u64, ny as u64, nx as u64]);
+        for k in 0..nz {
+            for j in 0..ny {
+                for i in 0..nx {
+                    let (mut sum, mut count, mut wsum, mut w) = (0.0, 0.0, 0.0, 0.0);
+                    for kk in k * block..((k + 1) * block).min(grid.dims[2]) {
+                        for jj in j * block..((j + 1) * block).min(grid.dims[1]) {
+                            for ii in i * block..((i + 1) * block).min(grid.dims[0]) {
+                                let v = values[grid.index([ii, jj, kk])];
+                                if v.is_nan() {
+                                    continue;
+                                }
+                                let wt = f64::from(weights[grid.index([ii, jj, kk])]);
+                                sum += f64::from(v);
+                                count += 1.0;
+                                wsum += wt * f64::from(v);
+                                w += wt;
+                            }
+                        }
+                    }
+                    let n = i + nx * (j + ny * k);
+                    let at = format!("level {level} at {:?}", [i, j, k]);
+                    let (expected_plain, expected_weighted) = if level == 0 {
+                        // Level 0 is the values as given.
+                        let v = f64::from(values[n]);
+                        (v, v)
+                    } else {
+                        let plain = if count > 0.0 { sum / count } else { f64::NAN };
+                        (plain, if w > 0.0 { wsum / w } else { f64::NAN })
+                    };
+                    for (found, expected, what) in [
+                        (plain[n], expected_plain, "plain"),
+                        (weighted[n], expected_weighted, "weighted"),
+                    ] {
+                        if expected.is_nan() {
+                            assert!(found.is_nan(), "{what} {at}: {found}, expected NaN");
+                        } else {
+                            let found = f64::from(found);
+                            assert!(
+                                (found - expected).abs() <= 1e-6 * expected.abs(),
+                                "{what} {at}: {found}, expected {expected}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // The blocks of x 0..3 and 8..9 have no weight: NaN at level 1 there, and at level 2 the
+    // block of x 0..3; the block 8..11 of level 2 has the weight of x 10 and 11.
+    let (_, level_1) = read::<f32>(&out, "/fields/c/1");
+    for i in [0, 1, 4] {
+        assert!(level_1[i].is_nan(), "level 1 at x {i}: {}", level_1[i]);
+    }
+    let (_, level_2) = read::<f32>(&out, "/fields/c/2");
+    assert!(level_2[0].is_nan());
+    assert!(!level_2[2].is_nan());
+}
+
+#[test]
+fn ome_metadata_has_scale_and_translation_per_level() {
+    let out = scratch("ome");
+    let grid = grid([100, 30, 70]);
+    let values = per_voxel(&grid, |[i, j, k]| (i * j + k) as f32);
+    on_threads(1, || {
+        let mut store =
+            Store::create(&out, &grid, &meta(&grid, &[0.0, 2.5], &["c"], &["p"])).unwrap();
+        store.write_property("p", &values, None).unwrap();
+        store.write_field("c", 1, &values, None).unwrap();
+        store.finish().unwrap();
+    });
+
+    // The root: the attributes of the contract and no OME image.
+    let root = zarr_json(&out, "");
+    assert_eq!(root["node_type"], "group");
+    assert_eq!(root["zarr_format"], 3);
+    assert_eq!(
+        root["attributes"],
+        json!({"slidesim": {
+            "contract": "result/3",
+            "grid": {"min_um": [-50.0, 20.0, 1000.0], "voxel_um": 10.0, "dims": [100, 30, 70]},
+            "times": [0.0, 2.5],
+            "fields": ["c"],
+            "properties": ["p"],
+        }})
+    );
+
+    // Two levels: 100 voxels along x need two chunks of 64, 50 one.
+    let space = [
+        json!({"name": "z", "type": "space", "unit": "micrometer"}),
+        json!({"name": "y", "type": "space", "unit": "micrometer"}),
+        json!({"name": "x", "type": "space", "unit": "micrometer"}),
+    ];
+    let time = json!({"name": "t", "type": "time", "unit": "second"});
+    // Level k: voxels of 10 * 2^k um, the first one centred half of that past the corner.
+    let datasets = |with_time: bool| -> Value {
+        (0..2)
+            .map(|k| {
+                let s = 10.0 * f64::from(1 << k);
+                let mut scale = vec![s, s, s];
+                let mut translation = vec![1000.0 + s / 2.0, 20.0 + s / 2.0, -50.0 + s / 2.0];
+                if with_time {
+                    scale.insert(0, 1.0);
+                    translation.insert(0, 0.0);
+                }
+                json!({
+                    "path": k.to_string(),
+                    "coordinateTransformations": [
+                        {"type": "scale", "scale": scale},
+                        {"type": "translation", "translation": translation},
+                    ],
+                })
+            })
+            .collect()
+    };
+    let property = zarr_json(&out, "properties/p");
+    assert_eq!(property["node_type"], "group");
+    assert_eq!(
+        property["attributes"]["ome"],
+        json!({"version": "0.5", "multiscales": [{
+            "name": "p",
+            "axes": space,
+            "datasets": datasets(false),
+        }]})
+    );
+    let field = zarr_json(&out, "fields/c");
+    let mut axes = vec![time];
+    axes.extend(space);
+    assert_eq!(
+        field["attributes"]["ome"],
+        json!({"version": "0.5", "multiscales": [{
+            "name": "c",
+            "axes": axes,
+            "datasets": datasets(true),
+        }]})
+    );
+
+    // The dimension names of the arrays are the axes; each level has the range of its values,
+    // per output time for a field (null before it is written).
+    let level_0 = zarr_json(&out, "properties/p/0");
+    assert_eq!(level_0["dimension_names"], json!(["z", "y", "x"]));
+    let max = values.iter().copied().fold(f32::MIN, f32::max);
+    assert_eq!(level_0["attributes"]["range"], json!([0.0, max]));
+    let level_1 = zarr_json(&out, "properties/p/1");
+    let range = &level_1["attributes"]["range"];
+    let (lo, hi) = (range[0].as_f64().unwrap(), range[1].as_f64().unwrap());
+    assert!(lo >= 0.0 && hi <= f64::from(max) && lo < hi, "{range}");
+    let field_0 = zarr_json(&out, "fields/c/0");
+    assert_eq!(field_0["dimension_names"], json!(["t", "z", "y", "x"]));
+    assert_eq!(field_0["attributes"]["range"], json!([null, [0.0, max]]));
+}
+
+#[test]
+fn shards_hold_four_chunks_per_axis() {
+    let out = scratch("shards");
+    let grid = grid([70, 20, 10]);
+    let values = per_voxel(&grid, |[i, _, _]| i as f32);
+    on_threads(1, || {
+        let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"])).unwrap();
+        store.write_property("p", &values, None).unwrap();
+        store.write_field("c", 0, &values, None).unwrap();
+        store.finish().unwrap();
+    });
+    for (path, shard, chunk) in [
+        (
+            "properties/p/0",
+            json!([256, 256, 256]),
+            json!([64, 64, 64]),
+        ),
+        (
+            "fields/c/0",
+            json!([1, 256, 256, 256]),
+            json!([1, 64, 64, 64]),
+        ),
+    ] {
+        let array = zarr_json(&out, path);
+        assert_eq!(array["data_type"], "float32", "{path}");
+        assert_eq!(array["fill_value"], "NaN", "{path}");
+        assert_eq!(
+            array["chunk_grid"]["configuration"]["chunk_shape"], shard,
+            "{path}"
+        );
+        let codecs = array["codecs"].as_array().unwrap();
+        assert_eq!(codecs.len(), 1, "{path}: {codecs:?}");
+        assert_eq!(codecs[0]["name"], "sharding_indexed", "{path}");
+        let sharding = &codecs[0]["configuration"];
+        assert_eq!(sharding["chunk_shape"], chunk, "{path}");
+        let inner: Vec<&str> = (sharding["codecs"].as_array().unwrap().iter())
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(inner, ["bytes", "zstd"], "{path}");
+        assert_eq!(sharding["codecs"][1]["configuration"]["level"], 3, "{path}");
+    }
+    // The values read back through the shards.
+    let (_, read_back) = read::<f32>(&out, "/properties/p/0");
+    assert_eq!(read_back, values);
+}
+
+#[test]
+fn a_store_is_the_same_bit_for_bit_on_one_and_three_threads() {
+    let grid = grid([150, 70, 9]);
+    let values = per_voxel(&grid, |[i, j, k]| ((i * 13 + j * 7 + k) % 17) as f32 / 3.0);
+    let weights = per_voxel(&grid, |[i, j, _]| ((i + j) % 3) as f32);
+    let write = |threads: usize| {
+        let out = scratch(&format!("threads-{threads}"));
+        on_threads(threads, || {
+            let mut store =
+                Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"])).unwrap();
+            store.write_property("p", &values, None).unwrap();
+            store.write_field("c", 0, &values, Some(&weights)).unwrap();
+            store.finish().unwrap();
+        });
+        files(&out.join(RESULT_STORE))
+    };
+    let one = write(1);
+    let three = write(3);
+    assert_eq!(
+        one.keys().collect::<Vec<_>>(),
+        three.keys().collect::<Vec<_>>()
+    );
+    for (path, bytes) in &one {
+        assert!(three[path] == *bytes, "{path} differs");
+    }
+}
+
+/// Every file under `dir` by its path relative to it, with its bytes.
+fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().display().to_string();
+                files.insert(name, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn vessels_hold_each_piece_with_its_tree_and_flow() {
+    let out = scratch("vessels");
+    let grid = grid([4, 4, 4]);
+    let node = |tree, start_um: [f64; 3], end_um: [f64; 3], radius_um| Node {
+        tree,
+        voxel: 0,
+        centre_um: std::array::from_fn(|a| 0.5 * (start_um[a] + end_um[a])),
+        start_um,
+        end_um,
+        length_um: 10.0,
+        radius_um,
+        volume_um3: 1.0,
+    };
+    let graph = VesselGraph {
+        nodes: vec![
+            node(TreeId::P, [0.0, 0.0, 0.0], [10.0, 0.0, 0.0], 5.0),
+            node(TreeId::P, [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], 4.0),
+            node(TreeId::V, [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], 3.0),
+        ],
+        edges: vec![Edge {
+            a: 0,
+            b: 1,
+            conductance: 1.0,
+        }],
+        roots: Vec::new(),
+        terminals: Vec::new(),
+    };
+    on_threads(1, || {
+        let mut store = Store::create(&out, &grid, &meta(&grid, &[], &[], &[])).unwrap();
+        store.write_vessels(&graph, &[2.0, 1.5, -3.0]).unwrap();
+        // A flow per node, no fewer.
+        let e = store.write_vessels(&graph, &[1.0]).unwrap_err();
+        assert!(matches!(e, VoxelError::Store(_)), "{e}");
+        assert!(e.to_string().contains("3 nodes"), "{e}");
+        store.finish().unwrap();
+    });
+    assert_eq!(
+        zarr_json(&out, "vessels")["attributes"]["trees"],
+        json!(["P", "V"])
+    );
+    let (shape, start) = read::<f64>(&out, "/vessels/start");
+    assert_eq!(shape, [3, 3]);
+    assert_eq!(start, [0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
+    let (_, end) = read::<f64>(&out, "/vessels/end");
+    assert_eq!(end, [10.0, 0.0, 0.0, 20.0, 0.0, 0.0, 4.0, 5.0, 6.0]);
+    assert_eq!(read::<f64>(&out, "/vessels/radius").1, [5.0, 4.0, 3.0]);
+    assert_eq!(read::<u8>(&out, "/vessels/tree").1, [0, 0, 1]);
+    assert_eq!(read::<f64>(&out, "/vessels/flow").1, [2.0, 1.5, -3.0]);
+    assert_eq!(
+        zarr_json(&out, "vessels/flow")["attributes"]["units"],
+        "um^3/s"
+    );
+    assert_eq!(
+        zarr_json(&out, "vessels/start")["attributes"]["units"],
+        "um"
+    );
+}
+
+#[test]
+fn totals_are_time_courses_over_their_time() {
+    let out = scratch("totals");
+    let grid = grid([2, 2, 2]);
+    let total = |name: &str, units: &str, values: &[f64]| Total {
+        name: name.to_string(),
+        units: units.to_string(),
+        description: format!("the {name}"),
+        values: values.to_vec(),
+    };
+    on_threads(1, || {
+        let mut store = Store::create(&out, &grid, &meta(&grid, &[], &[], &[])).unwrap();
+        // Every total has a value per time, and `time` is one of them.
+        let e = (store.write_totals(&[total("a", "mM um^3", &[1.0])])).unwrap_err();
+        assert!(e.to_string().contains("time"), "{e}");
+        let e = store
+            .write_totals(&[
+                total("time", "s", &[0.0, 1.0]),
+                total("a", "mM um^3", &[1.0]),
+            ])
+            .unwrap_err();
+        assert!(e.to_string().contains("'a'"), "{e}");
+        store
+            .write_totals(&[
+                total("time", "s", &[0.0, 1.0, 2.0]),
+                total("ged.amount", "mM um^3", &[1.0, 2.0, 4.0]),
+            ])
+            .unwrap();
+        store.finish().unwrap();
+    });
+    assert_eq!(
+        zarr_json(&out, "totals")["attributes"]["names"],
+        json!(["ged.amount"])
+    );
+    assert_eq!(read::<f64>(&out, "/totals/time").1, [0.0, 1.0, 2.0]);
+    assert_eq!(read::<f64>(&out, "/totals/ged.amount").1, [1.0, 2.0, 4.0]);
+    let attributes = &zarr_json(&out, "totals/ged.amount")["attributes"];
+    assert_eq!(
+        *attributes,
+        json!({"units": "mM um^3", "description": "the ged.amount"})
+    );
+}
+
+#[test]
+fn a_store_refuses_what_its_attributes_do_not_name() {
+    let out = scratch("refuses");
+    let grid = grid([3, 2, 2]);
+    let values = vec![1.0; grid.len()];
+    on_threads(1, || {
+        // Attributes of another grid.
+        let other = self::grid([3, 2, 3]);
+        let e = Store::create(&out, &grid, &meta(&other, &[], &[], &[])).unwrap_err();
+        assert!(e.to_string().contains("dims"), "{e}");
+        // Output times that do not increase.
+        let e = Store::create(&out, &grid, &meta(&grid, &[1.0, 1.0], &[], &[])).unwrap_err();
+        assert!(e.to_string().contains("times"), "{e}");
+
+        let mut store =
+            Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p", "q"])).unwrap();
+        let e = store.write_property("r", &values, None).unwrap_err();
+        assert!(e.to_string().contains("'r'"), "{e}");
+        let e = store.write_property("p", &values[1..], None).unwrap_err();
+        assert!(e.to_string().contains("12 voxels"), "{e}");
+        let e = (store.write_property("p", &values, Some(&values[1..]))).unwrap_err();
+        assert!(e.to_string().contains("weight"), "{e}");
+        let e = store.write_field("c", 1, &values, None).unwrap_err();
+        assert!(e.to_string().contains("time index 1"), "{e}");
+        let e = store.write_field("d", 0, &values, None).unwrap_err();
+        assert!(e.to_string().contains("'d'"), "{e}");
+        store.write_property("p", &values, None).unwrap();
+        let e = store.write_property("p", &values, None).unwrap_err();
+        assert!(e.to_string().contains("twice"), "{e}");
+        // `q` is never written.
+        let e = store.finish().unwrap_err();
+        assert!(e.to_string().contains("'q'"), "{e}");
+    });
+}

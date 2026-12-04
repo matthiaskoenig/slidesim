@@ -629,6 +629,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crossbeam-channel"
 version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2199,6 +2208,7 @@ dependencies = [
  "cells",
  "clap",
  "contracts",
+ "jsonschema",
  "mesh",
  "mesher",
  "petsc",
@@ -2206,6 +2216,7 @@ dependencies = [
  "simulation",
  "test-support",
  "vessels",
+ "voxel",
 ]
 
 [[package]]
@@ -2438,8 +2449,10 @@ version = "0.1.0"
 dependencies = [
  "contracts",
  "rayon",
+ "serde_json",
  "thiserror",
  "vessels",
+ "zarrs",
 ]
 
 [[package]]
@@ -2675,6 +2688,7 @@ dependencies = [
  "base64 0.22.1",
  "bytemuck",
  "bytes",
+ "crc32c",
  "derive_more",
  "getrandom 0.3.4",
  "half",

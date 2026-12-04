@@ -234,6 +234,11 @@ fn schemas_are_current() {
         ("result-2.schema.json", contracts::schema_result()),
         ("result-2-run.schema.json", contracts::schema_run()),
         ("summary.schema.json", contracts::schema_summary()),
+        ("result-3.schema.json", contracts::schema_result3()),
+        (
+            "voxel-summary-1.schema.json",
+            contracts::schema_voxel_summary(),
+        ),
     ] {
         let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
         let on_disk: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();

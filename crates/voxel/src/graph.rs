@@ -57,6 +57,12 @@ pub struct Node {
     pub voxel: u32,
     /// The midpoint of the piece along the centerline, in um.
     pub centre_um: [f64; 3],
+    /// The end of the piece towards the root, on the centerline, in um: the end of the piece
+    /// before it along the segment, or the segment's first point.
+    pub start_um: [f64; 3],
+    /// The end of the piece away from the root, in um: the start of the piece after it along
+    /// the segment, or the segment's last point.
+    pub end_um: [f64; 3],
     /// The length of the piece along the centerline, in um.
     pub length_um: f64,
     /// The radius of its segment, in um.
@@ -499,8 +505,14 @@ impl Builder<'_> {
             for (k, piece) in pieces.iter().enumerate() {
                 let t_mid = 0.5 * (piece.t0 + piece.t1);
                 let piece_um = (piece.t1 - piece.t0) * length_um;
-                let centre_um: [f64; 3] =
-                    std::array::from_fn(|axis| a_um[axis] + t_mid * (b_um[axis] - a_um[axis]));
+                // The point at `t` along the segment, its ends exactly.
+                let at = |t: f64| -> [f64; 3] {
+                    if t == 1.0 {
+                        return b_um;
+                    }
+                    std::array::from_fn(|axis| a_um[axis] + t * (b_um[axis] - a_um[axis]))
+                };
+                let centre_um = at(t_mid);
                 // The voxel of the midpoint by the grid's convention; on an upper face of the
                 // box, which holds no voxel, that of the piece of the clip holding it.
                 let voxel = (self.grid.voxel_of(centre_um))
@@ -509,6 +521,8 @@ impl Builder<'_> {
                     tree: tree.id,
                     voxel,
                     centre_um,
+                    start_um: at(piece.t0),
+                    end_um: at(piece.t1),
                     length_um: piece_um,
                     radius_um,
                     volume_um3: PI * radius_um * radius_um * piece_um,

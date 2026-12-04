@@ -5,6 +5,11 @@
 //! `n` threads per process. `slidesim mesh <scene.json> --out <dir>` writes the mesh of a
 //! `scene/1` and its quality ([`mesh_command`]), on one process.
 //!
+//! A study whose scene is a voxel grid (`mesh.format` `voxels`) runs on the voxel engine instead
+//! (`voxel::run::run`, `--device auto|cpu|cuda`), before and without PETSc, on one process: it
+//! writes `result/3` and the summary `voxel-summary/1`. It takes no PETSc options, `--no-vtu` or
+//! `--no-zarr`, and a study of the finite elements takes no `--device`.
+//!
 //! Exit code 0 on success. Otherwise 1, with the error (and its causes) on stderr. On several
 //! processes an error ends every process (`MPI_Abort`, exit code 1), since the others may wait
 //! for the failing one in a collective call forever; each failing process prints its error
@@ -24,7 +29,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use contracts::{DeviceChoice, Study};
 use petsc::Petsc;
 
 #[derive(Debug, Parser)]
@@ -42,7 +48,7 @@ struct Cli {
 enum Command {
     /// Run a study/1 and write its results.
     #[command(
-        override_usage = "slidesim run <STUDY> --out <DIR> [--threads <N>] [--no-vtu] [--no-zarr] [-- <PETSC OPTIONS>...]",
+        override_usage = "slidesim run <STUDY> --out <DIR> [--threads <N>] [--device <DEVICE>] [--no-vtu] [--no-zarr] [-- <PETSC OPTIONS>...]",
         after_help = RUN_HELP
     )]
     Run(RunArgs),
@@ -134,6 +140,18 @@ Files <field id>_<index>.vtu, cells_<index>.vtu, pressure.vtu and velocity.vtu o
 in DIR are removed first for enabled formats, result.zarr whole. Disabling a format preserves
 its existing files. With both formats disabled only summary.json is written.
 
+A study whose scene has mesh.format voxels runs on the voxel engine, on one process, without
+PETSc (no PETSc options, --no-vtu or --no-zarr), on the device of --device (auto: a CUDA device
+where one opens, else the CPU). It writes in DIR:
+  summary.json            voxel-summary/1: the device asked for and used, the threads, the grid,
+                          the perfusion (flows per root, bead tag and terminal in um^3/s, the
+                          solver's iterations, residual and imbalance) and the wall time (s) of
+                          each phase: setup, perfusion, output and total
+  result.zarr             the store result/3 (Zarr v3, OME-Zarr 0.5 multiscale images in shards,
+                          zstd): the properties pressure (Pa), lumen_fraction, tissue_fraction
+                          and, with beads, bead_tag, each a pyramid of levels down to one chunk
+                          of 64^3 voxels; the vessel pieces with their flow; the totals
+
 The cell model of a study with cells is compiled with $CC (or cc) at the start of the run, and
 cached in $SBMLSIM_C_CACHE (default: $XDG_CACHE_HOME/sbmlsim/c or ~/.cache/sbmlsim/c).
 
@@ -156,11 +174,33 @@ struct RunArgs {
     /// processes of its node when their masks overlap.
     #[arg(long, value_name = "N")]
     threads: Option<NonZeroUsize>,
+    /// The device of a voxel study: auto (default: a CUDA device where one opens, else the
+    /// CPU), cpu or cuda. Not for a study of the finite elements.
+    #[arg(long, value_enum, value_name = "DEVICE")]
+    device: Option<DeviceArg>,
     #[command(flatten)]
     outputs: run::OutputOptions,
     /// PETSc options, for example -oxygen_ksp_monitor.
     #[arg(last = true, value_name = "PETSC OPTIONS")]
     petsc_options: Vec<String>,
+}
+
+/// The values of `--device`.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum DeviceArg {
+    Auto,
+    Cpu,
+    Cuda,
+}
+
+impl From<DeviceArg> for DeviceChoice {
+    fn from(arg: DeviceArg) -> DeviceChoice {
+        match arg {
+            DeviceArg::Auto => DeviceChoice::Auto,
+            DeviceArg::Cpu => DeviceChoice::Cpu,
+            DeviceArg::Cuda => DeviceChoice::Cuda,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -179,6 +219,7 @@ fn main() -> ExitCode {
         }
     };
     match cli.command {
+        Command::Run(args) if is_voxel_study(&args.study) => voxel_command(&args),
         Command::Run(args) => run_command(&args, started),
         Command::Mesh(args) => mesh(&args),
     }
@@ -212,7 +253,78 @@ fn mesh(args: &MeshArgs) -> ExitCode {
     }
 }
 
+/// Whether the study of the file `path` is one of the voxel engine: it loads, and its scene's
+/// `mesh.format` is `voxels`. Anything else goes to the finite elements, whose loading reports
+/// what is wrong with a study; the voxel run checks its scene itself.
+fn is_voxel_study(path: &std::path::Path) -> bool {
+    let Ok(study) = Study::load(path) else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(&study.scene) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
+        .is_ok_and(|scene| scene["mesh"]["format"] == "voxels")
+}
+
+/// The processes of the run under `mpiexec` (MPICH's `PMI_SIZE`, Open MPI's
+/// `OMPI_COMM_WORLD_SIZE`), 1 without.
+fn launched_processes() -> usize {
+    ["PMI_SIZE", "OMPI_COMM_WORLD_SIZE"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok()?.parse().ok())
+        .max()
+        .unwrap_or(1)
+}
+
+/// `slidesim run` of a voxel study: `voxel::run::run`, without PETSc.
+fn voxel_command(args: &RunArgs) -> ExitCode {
+    let refused = if !args.petsc_options.is_empty() {
+        Some(format!(
+            "a voxel study runs without PETSc, and takes no PETSc options (got {})",
+            args.petsc_options.join(" ")
+        ))
+    } else if args.outputs.no_vtu || args.outputs.no_zarr {
+        Some(
+            "a voxel study writes no VTU files and always writes result.zarr: --no-vtu and \
+             --no-zarr are for the finite elements"
+                .to_string(),
+        )
+    } else {
+        let processes = launched_processes();
+        (processes > 1)
+            .then(|| format!("a voxel study runs on one process, not on {processes} (mpiexec)"))
+    };
+    if let Some(message) = refused {
+        eprintln!("error: {message}");
+        return ExitCode::FAILURE;
+    }
+    let device = args.device.map_or(DeviceChoice::Auto, DeviceChoice::from);
+    let threads = args.threads.map(NonZeroUsize::get);
+    match voxel::run::run(&args.study, &args.out, device, threads) {
+        Ok(summary) => {
+            let p = &summary.perfusion;
+            println!(
+                "perfusion: {} iterations, residual {:.3e}, imbalance {:.3e}; {:?} on {} threads",
+                p.iterations, p.residual, p.imbalance, summary.device.used, summary.threads.count
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run_command(args: &RunArgs, started: Instant) -> ExitCode {
+    if args.device.is_some() {
+        eprintln!(
+            "error: --device picks the device of the voxel engine, and this study's scene is run \
+             by the finite elements"
+        );
+        return ExitCode::FAILURE;
+    }
     let options: Vec<&str> = args.petsc_options.iter().map(String::as_str).collect();
     let petsc = match Petsc::init(&options) {
         Ok(petsc) => petsc,

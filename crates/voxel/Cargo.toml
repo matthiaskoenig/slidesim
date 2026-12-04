@@ -13,7 +13,11 @@ contracts = { path = "../contracts" }
 vessels = { path = "../vessels", default-features = false }
 # The voxels' volume fractions on the threads of the pool the caller runs them in.
 rayon.workspace = true
+serde_json = "1"
 thiserror = "2"
+# The store result/3: Zarr v3 on the file system, zstd inside shards of chunks, the shard index
+# with its crc32c checksum (as zarr-python writes it; zarrs' sharding does not build without it).
+zarrs = { version = "0.23.14", default-features = false, features = ["filesystem", "zstd", "sharding", "crc32c"] }
 
 [dev-dependencies]
 # The synthetic vessel sets of `vessels::fixture` for the tests, still without the feature `mesh`:

@@ -15,11 +15,15 @@ mesher = { path = "../mesher" }
 petsc = { path = "../petsc" }
 serde_json = "1"
 simulation = { path = "../simulation" }
+# The voxel engine: a study of a scene of `format: "voxels"` runs on it, without PETSc.
+voxel = { path = "../voxel" }
 
 [dev-dependencies]
 # The example cells_probe (the cells alone along prescribed paths, `cells::probe`).
 ceed = { path = "../ceed" }
 cells = { path = "../cells" }
+# The summary of a voxel run checked against its schema.
+jsonschema = { version = "0.30", default-features = false }
 serde_json = "1"
 test-support = { path = "../test-support" }
 # The synthetic vessel trees of the terminal table test.

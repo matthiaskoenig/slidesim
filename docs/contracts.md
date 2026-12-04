@@ -1,10 +1,12 @@
 # Contracts
 
-slidesim reads three versioned contracts and writes two more. Each has one Rust definition
+slidesim reads three versioned contracts and writes four more. Each has one Rust definition
 (serde, crate `contracts`) and a JSON Schema generated from it. It reads `scene/1`, `polygons/1`
 and `study/1` (`schemas/scene-1.schema.json`, `schemas/polygons-1.schema.json` and
 `schemas/study-1.schema.json`), and writes `result/2` (`schemas/result-2.schema.json`) and
-`summary.json` (`schemas/summary.schema.json`). slideviz writes `scene/1` and `polygons/1`
+`summary.json` (`schemas/summary.schema.json`) of a run of the finite elements, and `result/3`
+(`schemas/result-3.schema.json`) and `voxel-summary/1` (`schemas/voxel-summary-1.schema.json`)
+of a run of the voxel engine (a scene of `mesh.format` `voxels`). slideviz writes `scene/1` and `polygons/1`
 against a copy of the schema, which its tests validate the files against. Unknown keys are
 errors in all of them.
 
@@ -709,3 +711,83 @@ Units: the amounts (`total_mass`, `cells.exchanged`, `cells.amounts`) are in mM*
 in mM*um in a 2D scene; in a 3D scene, whose measure is a volume, in mM*um^3, um^3/s, mM*um^3/s
 and mM*um^(3/2), and `pressure_islands.area_um2` holds the volume of the islands in um^3 (the
 keys stay).
+
+## result/3
+
+What a viewer reads from a run of the voxel engine: the store `result.zarr`, OME-Zarr 0.5
+multiscale images of the voxel grid on Zarr v3. Its root attributes are `{"slidesim":
+<Result3Meta>}` (schema `schemas/result-3.schema.json` of the object under `slidesim`, checked by
+`Result3Meta::check`): `contract` (`result/3`), the `grid` (`min_um`, the lower corner of the box,
+x y z; `voxel_um`; `dims`, the voxels along x, y and z), the output `times` (s, the indices along
+`t` of every field) and the names of the images of `fields` and `properties`, in order. Units:
+length um, time s, pressure Pa, flow um^3/s.
+
+| Node | dtype | shape | chunks | Meaning |
+| --- | --- | --- | --- | --- |
+| `fields/<name>` (a group) | | | | a multiscale image over time, axes `t, z, y, x` |
+| `fields/<name>/<k>` | f32 | `[T, nz_k, ny_k, nx_k]` | `[1, 64, 64, 64]` in shards of `[1, 256, 256, 256]` | level `k` of the field at each output time; NaN until written |
+| `properties/<name>` (a group) | | | | a multiscale image fixed over the run, axes `z, y, x` |
+| `properties/<name>/<k>` | f32 | `[nz_k, ny_k, nx_k]` | `[64, 64, 64]` in shards of `[256, 256, 256]` | level `k` of the property |
+| `vessels/start` | f64 | `[n, 3]` | `2^20` rows | the end of each vessel piece towards its tree's root in um |
+| `vessels/end` | f64 | `[n, 3]` | `2^20` rows | the other end of each piece in um |
+| `vessels/radius` | f64 | `[n]` | `2^20` rows | the radius of each piece in um |
+| `vessels/tree` | u8 | `[n]` | `2^20` rows | the tree of each piece, an index into the attribute `trees` of the group `vessels` |
+| `vessels/flow` | f64 | `[n]` | `2^20` rows | the flow into each piece from the side of its tree's root in um^3/s |
+| `totals/time` | f64 | `[c]` | all | the times of the time courses in s |
+| `totals/<name>` | f64 | `[c]` | all | a time course; each name of the attribute `names` of the group `totals` |
+
+The images: level 0 is the voxel grid (`nx_0, ny_0, nz_0` the grid's `dims`), each next level
+halves every axis rounding up, and the last level is the first whose image fits one chunk of 64
+voxels per axis. A coarse voxel is the block of up to 8 voxels of the level before it; its value
+is the mean of the values of level 0 in its block, weighted by a weight per voxel where the image
+has one (a field's blood volume, for instance) and plain otherwise, voxels of NaN left out; NaN
+where no voxel of its block has a weight (or, plain, all are NaN). The sums run in double in a
+fixed order, so a store is the same byte for byte on any number of threads. Each image group has
+the attribute `ome`, `{"version": "0.5", "multiscales": [{"name", "axes", "datasets"}]}`: the
+axes `t` (`time`, `second`; fields only), `z`, `y` and `x` (`space`, `micrometer`), and per level
+the dataset of path `"<k>"` with the `scale` `voxel_um * 2^k` on each space axis and the
+`translation` `min_um + voxel_um * 2^k / 2` (z, y, x: the centre of its first voxel); the time
+axis has scale 1 and translation 0. The arrays' `dimension_names` are their axes; they hold
+float32 with the fill value NaN, the codec `sharding_indexed` (4 x 4 x 4 chunks per shard, the
+index at the end with `crc32c`), each chunk `bytes` (little endian) and `zstd` level 3; a chunk
+of NaN alone is not stored. Each level has the attribute `range`: of a property `[min, max]` of
+its finite values (`null` without one), of a field a list of those per output time, `null` for a
+time not written.
+
+The properties of a run: `pressure`, the steady pressure of the tissue (Pa, NaN in a voxel that
+holds no tissue or is closed off); `lumen_fraction` and `tissue_fraction`, the share of each voxel
+the vessels' lumen and the tissue fill; and in the beads mode only `bead_tag`, the bead each voxel
+lies in (0 none, 1 arterial, 2 portal, 3 venous). Each coarse level of these is the plain mean.
+
+`vessels` holds the pieces of the trees' graph, the part of a vessel segment inside one voxel
+(slivers merged), tree by tree, each tree from its roots to its leaves; the attribute `trees` of
+the group lists the letters of the trees (`A`, `P`, `V`) in the order of their first piece. Each
+array but `tree` has the attribute `units`. The flow of a piece is negative where the blood flows
+towards its root (the venous tree); in the beads mode, which does not simulate the trees, the
+pieces are those of the same graph and every flow is NaN. `totals` holds the time courses of the
+run, each with the attributes `units` and `description`; a run of only the perfusion has `time`
+alone, of length 0.
+
+## voxel-summary/1
+
+The summary of a run of the voxel engine: `<out>/summary.json` of `slidesim run` of a voxel study.
+One Rust definition, `contracts::VoxelSummary` (its documentation has every key), and the schema
+`schemas/voxel-summary-1.schema.json`; unknown keys are not part of it.
+
+- `version`: `voxel-summary/1`.
+- `device`: the device asked for (`requested`: `auto`, `cpu` or `cuda`, `slidesim run --device`),
+  the one the run ran on (`used`: `cpu` or `cuda`) and the precision of its states there
+  (`precision`: always `double` on the CPU).
+- `threads`: the threads of the run (`count`) and where their number came from (`source`: `cli`,
+  `env` or `default`), as in [summary.json](#summaryjson). The numbers of the run do not depend
+  on it, its timings do.
+- `grid`: the voxel grid, as the root attributes of `result/3`.
+- `perfusion`: the terminal mode (`terminals`), the vessel pieces of the graph (`nodes`, 0 with
+  beads), per root (trees) its tag, root point pressure and flow into the tree (`roots`), per
+  bead tag (beads) its pressure and the flow out of its beads into the tissue (`beads`, negative
+  for the draining `V_terminal`), the flow from each terminal into the tissue in the order of
+  `T.arrow` (`terminal_flows`, trees), and the solve: the conjugate gradient's `iterations`, the
+  relative `residual` and the flows' `imbalance`, `|inflow - outflow| / inflow`. Flows in um^3/s,
+  pressures in Pa.
+- `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the
+  perfusion problem), `perfusion` (the solve), `output` (the store) and `total`.

@@ -211,6 +211,30 @@ fn slivers_merge_into_their_neighbour() {
     assert_eq!(graph.nodes[0].voxel, grid.index([1, 0, 0]) as u32);
 }
 
+#[test]
+fn pieces_run_end_to_end_along_their_segment() {
+    // Four pieces, the slivers of the corner merged: each starts where the one before ends, the
+    // first at the root, the last at the segment's end, each its length long and its midpoint
+    // halfway.
+    let grid = cube(2);
+    let (a, b) = ([50.0, 50.3, 49.6], [150.0, 150.3, 149.6]);
+    let graph = single(&grid, a, b);
+    let nodes = &graph.nodes;
+    assert_eq!(nodes[0].start_um, a);
+    assert_eq!(nodes[nodes.len() - 1].end_um, b);
+    for pair in nodes.windows(2) {
+        assert_eq!(pair[0].end_um, pair[1].start_um);
+    }
+    for node in nodes {
+        let length = distance(node.start_um, node.end_um);
+        assert!((length - node.length_um).abs() <= 1e-12 * length);
+        for axis in 0..3 {
+            let mid = 0.5 * (node.start_um[axis] + node.end_um[axis]);
+            assert!((mid - node.centre_um[axis]).abs() <= 1e-12 * 200.0);
+        }
+    }
+}
+
 /// The graph of a single arterial segment from `a` to `b` on `grid`, rooted at `a`.
 fn single(grid: &Grid, a: [f64; 3], b: [f64; 3]) -> VesselGraph {
     VesselGraph::rasterize(&arterial(a, vec![segment(a, b, 5.0)], &[]), grid, MU).unwrap()

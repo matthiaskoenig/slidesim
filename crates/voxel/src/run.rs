@@ -1,0 +1,270 @@
+//! A voxel study end to end ([`run`]): the steady perfusion, the store `result/3` and the summary
+//! `voxel-summary/1`, without PETSc.
+
+use std::path::Path;
+use std::time::Instant;
+
+use contracts::{
+    ContractError, GridMeta, MeshSource, RESULT_3_CONTRACT, Result3Meta, Scene, Study, TagFlow,
+    ThreadsSource, ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelPerfusionSummary,
+    VoxelSummary, VoxelTerminals, check_voxels,
+};
+use rayon::ThreadPoolBuilder;
+use vessels::{TreeId, VesselTrees};
+
+use crate::perfusion::{self, PerfusionSolution};
+use crate::store::{Store, Total};
+use crate::{Device, PerfusionProblem, Precision, VesselGraph, VoxelError};
+
+pub use contracts::DeviceChoice;
+
+/// The environment variable of the number of threads, below `--threads` and above the default.
+pub const THREADS_ENV: &str = "SLIDESIM_THREADS";
+
+/// The name of the summary in the output directory.
+pub const SUMMARY_FILE: &str = "summary.json";
+
+/// The relative tolerance of the perfusion: of the pressure system's residual and of the flows'
+/// imbalance.
+const PERFUSION_RTOL: f64 = 1e-10;
+
+/// The properties of a run's store, in their order; `bead_tag` only with beads.
+const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", "bead_tag"];
+
+/// Runs the voxel study of the file `study_path` and writes `<out>/result.zarr` (`result/3`) and
+/// `<out>/summary.json` (`voxel-summary/1`, also returned), `out` created if missing.
+///
+/// The run takes the study, its scene (`format: "voxels"`, checked against the study by
+/// [`check_voxels`]) and the vessel set, assembles the perfusion problem and solves it on
+/// `device` (until a CUDA backend is built: [`DeviceChoice::Auto`] is the CPU) on `threads`
+/// threads (else [`THREADS_ENV`], else the CPUs the process may use), then writes the store:
+///
+/// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
+///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
+///   voxel lies in: 0 none, 1 arterial, 2 portal, 3 venous), every coarse level the plain mean;
+/// - the vessel pieces of the trees with the flow into each from the side of its tree's root (in
+///   um^3/s, negative where the blood flows towards the root, as in the venous tree); with
+///   beads, which do not simulate the trees, the pieces of the same graph with the flow NaN;
+/// - the totals: `time` alone, no time courses yet.
+///
+/// Every step but the summary's file runs on a rayon pool of the run's threads; the store and
+/// the numbers of the summary (but its timings) are the same on any number of them.
+///
+/// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] (no CUDA backend yet);
+/// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
+/// and for a study or scene that cannot be read or is not a voxel study; and every error of
+/// [`PerfusionProblem::assemble`], [`perfusion::solve`] and [`Store`].
+pub fn run(
+    study_path: &Path,
+    out: &Path,
+    device: DeviceChoice,
+    threads: Option<usize>,
+) -> Result<VoxelSummary, VoxelError> {
+    let started = Instant::now();
+    let threads = run_threads(threads)?;
+    let used = match device {
+        DeviceChoice::Cuda => {
+            return Err(VoxelError::Cuda(
+                "this build has no CUDA backend yet".into(),
+            ));
+        }
+        DeviceChoice::Auto | DeviceChoice::Cpu => VoxelDevice::Cpu,
+    };
+    let study = Study::load(study_path)?;
+    let scene = Scene::load(&study.scene)?;
+    check_voxels(&study, &scene)?;
+    let MeshSource::Voxels(spec) = &scene.mesh else {
+        unreachable!("check_voxels refuses a scene of another format");
+    };
+    let Some(perfusion) = &study.perfusion else {
+        unreachable!("check_voxels refuses a study without perfusion");
+    };
+    let precision = match study
+        .voxel
+        .as_ref()
+        .map(|v| v.precision)
+        .unwrap_or_default()
+    {
+        contracts::Precision::Single => Precision::Single,
+        contracts::Precision::Double => Precision::Double,
+    };
+    let raw = VesselTrees::load(&spec.path)?;
+    let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
+        .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
+    pool.install(|| {
+        let problem = PerfusionProblem::assemble(spec, perfusion, &raw)?;
+        let setup = started.elapsed().as_secs_f64();
+
+        let solving = Instant::now();
+        let cpu = Device::Cpu {
+            threads: threads.count,
+        };
+        let solution = perfusion::solve(&problem, &cpu, precision, PERFUSION_RTOL)?;
+        let solve = solving.elapsed().as_secs_f64();
+
+        let writing = Instant::now();
+        std::fs::create_dir_all(out)
+            .map_err(|e| VoxelError::Store(format!("cannot create {}: {e}", out.display())))?;
+        let grid = problem.grid;
+        let beads = spec.terminals == VoxelTerminals::Beads;
+        let properties: Vec<String> = (PROPERTIES[..if beads { 4 } else { 3 }].iter())
+            .map(|p| p.to_string())
+            .collect();
+        let meta = Result3Meta {
+            contract: RESULT_3_CONTRACT.to_string(),
+            grid: GridMeta {
+                min_um: grid.min_um,
+                voxel_um: grid.voxel_um,
+                dims: grid.dims,
+            },
+            times: study.time.outputs.clone(),
+            fields: Vec::new(),
+            properties,
+        };
+        let mut store = Store::create(out, &grid, &meta)?;
+        let pressure: Vec<f32> = solution.tissue_pa.iter().map(|&p| p as f32).collect();
+        store.write_property("pressure", &pressure, None)?;
+        drop(pressure);
+        store.write_property("lumen_fraction", &problem.fractions.lumen, None)?;
+        store.write_property("tissue_fraction", &problem.fractions.tissue, None)?;
+        if beads {
+            let tag: Vec<f32> = problem.bead_tag.iter().map(|&t| f32::from(t)).collect();
+            store.write_property("bead_tag", &tag, None)?;
+        }
+        if beads {
+            // The pieces of the trees, which the beads do not simulate, for a viewer's tubes.
+            let graph = VesselGraph::rasterize(&raw, &grid, perfusion.viscosity)?;
+            store.write_vessels(&graph, &vec![f64::NAN; graph.nodes.len()])?;
+        } else {
+            store.write_vessels(&problem.graph, &node_flows(&problem.graph, &solution))?;
+        }
+        store.write_totals(&[Total {
+            name: "time".into(),
+            units: "s".into(),
+            description: "the times of the time courses".into(),
+            values: Vec::new(),
+        }])?;
+        store.finish()?;
+        let output = writing.elapsed().as_secs_f64();
+
+        let summary = VoxelSummary {
+            version: VOXEL_SUMMARY_VERSION.to_string(),
+            device: contracts::DeviceSummary {
+                requested: device,
+                used,
+                precision: contracts::Precision::Double,
+            },
+            threads,
+            grid: meta.grid,
+            perfusion: perfusion_summary(spec.terminals, &problem, &solution),
+            phases: [
+                ("setup", setup),
+                ("perfusion", solve),
+                ("output", output),
+                ("total", started.elapsed().as_secs_f64()),
+            ]
+            .into_iter()
+            .map(|(phase, s)| (phase.to_string(), s))
+            .collect(),
+        };
+        let path = out.join(SUMMARY_FILE);
+        let text = serde_json::to_string_pretty(&summary).expect("a summary is JSON") + "\n";
+        std::fs::write(&path, text)
+            .map_err(|e| VoxelError::Store(format!("cannot write {}: {e}", path.display())))?;
+        Ok(summary)
+    })
+}
+
+/// The threads of the run: `cli` (`--threads`), else [`THREADS_ENV`], else the CPUs the process
+/// may use (its affinity mask and its cgroup's CPU quota, `std::thread::available_parallelism`).
+fn run_threads(cli: Option<usize>) -> Result<ThreadsSummary, VoxelError> {
+    let invalid = |message: String| VoxelError::Contract(ContractError::Invalid(message));
+    let (count, source) = match cli {
+        Some(count) => (count, ThreadsSource::Cli),
+        None => match std::env::var(THREADS_ENV) {
+            Ok(text) => {
+                let count = text.trim().parse::<usize>().map_err(|_| {
+                    invalid(format!(
+                        "{THREADS_ENV}={text:?} is not a number of threads (an integer, at least \
+                         1)"
+                    ))
+                })?;
+                (count, ThreadsSource::Env)
+            }
+            Err(std::env::VarError::NotPresent) => {
+                let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+                (cpus, ThreadsSource::Default)
+            }
+            Err(std::env::VarError::NotUnicode(text)) => {
+                return Err(invalid(format!(
+                    "{THREADS_ENV}={text:?} is not a number of threads"
+                )));
+            }
+        },
+    };
+    if count == 0 {
+        return Err(invalid(format!(
+            "a run needs at least 1 thread, got 0 ({})",
+            match source {
+                ThreadsSource::Cli => "--threads",
+                ThreadsSource::Env => THREADS_ENV,
+                ThreadsSource::Default => "the CPUs of the process",
+            }
+        )));
+    }
+    Ok(ThreadsSummary { count, source })
+}
+
+/// The flow into each node of `graph` from the side of its tree's root: along the edge from its
+/// parent, or from its root's point; NaN for a node of neither.
+fn node_flows(graph: &VesselGraph, solution: &PerfusionSolution) -> Vec<f64> {
+    let mut flows = vec![f64::NAN; graph.nodes.len()];
+    for (edge, &q) in graph.edges.iter().zip(&solution.edge_flow) {
+        flows[edge.b as usize] = q;
+    }
+    for (root, &q) in graph.roots.iter().zip(&solution.root_flow) {
+        flows[root.node as usize] = q;
+    }
+    flows
+}
+
+/// The perfusion of the summary: the roots and their flows (trees), the beads of each tag and
+/// theirs (beads), the terminals' flows, and the solve.
+fn perfusion_summary(
+    terminals: VoxelTerminals,
+    problem: &PerfusionProblem,
+    solution: &PerfusionSolution,
+) -> VoxelPerfusionSummary {
+    let tags = terminals.tags();
+    let tree_tag = |tree: TreeId| match tree {
+        TreeId::A => tags[0],
+        TreeId::P => tags[1],
+        TreeId::V | TreeId::B => tags[2],
+    };
+    let roots = (problem.graph.roots.iter())
+        .zip(&problem.root_pa)
+        .zip(&solution.root_flow)
+        .map(|((root, &pressure_pa), &flow_um3_per_s)| TagFlow {
+            tag: tree_tag(root.tree).to_string(),
+            pressure_pa,
+            flow_um3_per_s,
+        })
+        .collect();
+    let beads = (solution.bead_flow.iter().enumerate())
+        .map(|(n, &flow_um3_per_s)| TagFlow {
+            tag: tags[n].to_string(),
+            pressure_pa: problem.bead_pa[n + 1],
+            flow_um3_per_s,
+        })
+        .collect();
+    VoxelPerfusionSummary {
+        terminals,
+        nodes: problem.graph.nodes.len(),
+        roots,
+        beads,
+        terminal_flows: solution.terminal_flow.clone(),
+        iterations: solution.iterations,
+        residual: solution.residual,
+        imbalance: solution.imbalance,
+    }
+}

@@ -83,7 +83,8 @@ test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
                               | test(=toy_output_bytes_equal_across_threads))) \
 | (binary_id(slidesim::driven) & (test(=driven_parity) \
                                   | test(=runs_on_three_processes_are_reproducible))) \
-| (binary_id(voxel::problem) & test(=assemble_is_bitwise_alike_on_one_and_three_threads))\
+| (binary_id(voxel::problem) & test(=assemble_is_bitwise_alike_on_one_and_three_threads)) \
+| (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_three_threads))\
 """
 threads-required = 3
 
@@ -292,7 +293,8 @@ filter = """
                                  | test(=toy_output_bytes_equal_across_threads))) \
    | (binary_id(slidesim::driven) & (test(=driven_parity) \
                                      | test(=runs_on_three_processes_are_reproducible))) \
-   | (binary_id(voxel::problem) & test(=assemble_is_bitwise_alike_on_one_and_three_threads))) \
+   | (binary_id(voxel::problem) & test(=assemble_is_bitwise_alike_on_one_and_three_threads)) \
+   | (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_three_threads))) \
 | (test(=parallel_on_2_processes) \
    | (binary_id(pde::multigrid) & test(=two_processes_match_one)) \
    | (binary_id(petsc::basics) & (test(=abort_ends_every_process) \

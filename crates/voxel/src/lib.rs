@@ -15,6 +15,8 @@ mod graph;
 mod grid;
 pub mod perfusion;
 pub mod problem;
+pub mod run;
+pub mod store;
 
 pub use device::{Device, Precision};
 pub use error::VoxelError;

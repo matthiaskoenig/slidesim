@@ -2249,3 +2249,135 @@ fn result_carries_the_slide() {
     let data = simulation::read_result(&plain.join(simulation::RESULT_STORE)).unwrap();
     assert!(data.meta.slide.is_none());
 }
+
+/// The beads study of vessel set 10 (`testdata/studies/voxels`) at `voxel_um`, written into `dir`
+/// with its scene: the scene's vessel set by its absolute path.
+fn voxel_beads_study(dir: &Path, voxel_um: f64) -> PathBuf {
+    let voxels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
+    let read = |name: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(voxels.join(name)).unwrap()).unwrap()
+    };
+    let mut scene = read("vessels_10_ged_beads.scene.json");
+    let set = voxels.join(scene["mesh"]["path"].as_str().unwrap());
+    scene["mesh"]["path"] = Value::from(set.canonicalize().unwrap().display().to_string());
+    scene["mesh"]["voxel_um"] = Value::from(voxel_um);
+    let mut study = read("vessels_10_ged_beads.study.json");
+    study["scene"] = Value::from("scene.json");
+    std::fs::write(dir.join("scene.json"), scene.to_string()).unwrap();
+    let path = dir.join("study.json");
+    std::fs::write(&path, study.to_string()).unwrap();
+    path
+}
+
+/// A voxel study runs on the voxel engine, before and without PETSc: PETSc's options name a file
+/// that does not exist, which would fail its initialization. The run writes `summary.json` of
+/// `voxel-summary/1` and the store `result/3`; the device is the one asked for.
+#[test]
+fn voxel_study_runs_without_petsc_and_writes_result_3() {
+    let dir = scratch("voxel_study_runs_without_petsc_and_writes_result_3");
+    let study = voxel_beads_study(&dir, 1000.0);
+    let out = dir.join("out");
+    let no_petsc = PathBuf::from(format!(
+        "-options_file {}",
+        dir.join("no-such-petsc-options").display()
+    ));
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let started = std::time::Instant::now();
+    let run = slidesim_with_env(&run_args, &[("PETSC_OPTIONS", &no_petsc)]);
+    assert_success(&run);
+    println!("voxel run of set 10 at 1000 um: {:?}", started.elapsed());
+    // The same options stop a run of the finite elements, in PETSc's initialization.
+    let fem = slidesim_with_env(
+        &args(&lobule_study(), &dir.join("fem"), &[]),
+        &[("PETSC_OPTIONS", &no_petsc)],
+    );
+    assert_eq!(fem.status.unwrap().code(), Some(1), "{}", fem.stderr);
+    assert!(fem.stderr.contains("PETSc"), "{}", fem.stderr);
+
+    let text = std::fs::read_to_string(out.join("summary.json")).unwrap();
+    let summary: Value = serde_json::from_str(&text).unwrap();
+    let schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-1.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&summary)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}\n{summary}");
+    let parsed: contracts::VoxelSummary = serde_json::from_str(&text).unwrap();
+    assert_eq!(parsed.version, "voxel-summary/1");
+    assert_eq!(parsed.device.used, contracts::VoxelDevice::Cpu);
+    assert_eq!(parsed.device.requested, contracts::DeviceChoice::Cpu);
+    assert_eq!(parsed.grid.dims, [100, 100, 20]);
+    assert_eq!(parsed.threads.count, 1);
+    // Three bead tags, flow in by the inflow beads and out by the venous one, balanced.
+    let beads = &parsed.perfusion.beads;
+    let tags: Vec<&str> = beads.iter().map(|b| b.tag.as_str()).collect();
+    assert_eq!(tags, ["A_terminal", "P_terminal", "V_terminal"]);
+    assert!(beads[0].flow_um3_per_s > 0.0 && beads[1].flow_um3_per_s > 0.0);
+    assert!(beads[2].flow_um3_per_s < 0.0);
+    assert!(
+        parsed.perfusion.imbalance <= 1e-10,
+        "{}",
+        parsed.perfusion.imbalance
+    );
+    for phase in ["setup", "perfusion", "output"] {
+        assert!(parsed.phases.contains_key(phase), "{:?}", parsed.phases);
+    }
+
+    let store = out.join("result.zarr");
+    let root: Value =
+        serde_json::from_str(&std::fs::read_to_string(store.join("zarr.json")).unwrap()).unwrap();
+    let meta = &root["attributes"]["slidesim"];
+    assert_eq!(meta["contract"], "result/3");
+    assert_eq!(
+        meta["properties"],
+        serde_json::json!(["pressure", "lumen_fraction", "tissue_fraction", "bead_tag"])
+    );
+    for property in ["pressure", "lumen_fraction", "tissue_fraction", "bead_tag"] {
+        let level_0 = store.join("properties").join(property).join("0");
+        assert!(level_0.join("zarr.json").is_file(), "{level_0:?}");
+    }
+    // The pressure lies between the venous and the portal bead pressures.
+    let level_0: Value = serde_json::from_str(
+        &std::fs::read_to_string(store.join("properties/pressure/0/zarr.json")).unwrap(),
+    )
+    .unwrap();
+    let range = numbers(&level_0["attributes"]["range"]);
+    assert!(
+        range[0] >= 540.4 - 1e-3 && range[1] <= 1113.9 + 1e-3,
+        "{range:?}"
+    );
+    // The vessel pieces, for the tubes of a viewer, without a flow in the beads mode.
+    assert!(store.join("vessels/start/zarr.json").is_file());
+}
+
+/// `--device cuda` on a build without a CUDA backend stops with an error naming it; a voxel run
+/// takes no PETSc options, and a study of the finite elements no device.
+#[test]
+fn voxel_runs_refuse_what_they_cannot_do() {
+    let dir = scratch("voxel_runs_refuse_what_they_cannot_do");
+    let study = voxel_beads_study(&dir, 4000.0);
+    let out = dir.join("out");
+    let mut cuda = args(&study, &out, &[]);
+    cuda.extend(["--device".to_string(), "cuda".to_string()]);
+    let run = slidesim(&cuda);
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("CUDA"), "{}", run.stderr);
+
+    let run = slidesim(&args(&study, &out, &["-ksp_monitor"]));
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("PETSc options"), "{}", run.stderr);
+
+    let mut fem = args(&lobule_study(), &out, &[]);
+    fem.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim(&fem);
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("--device"), "{}", run.stderr);
+}
