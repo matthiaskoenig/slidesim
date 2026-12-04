@@ -26,11 +26,11 @@ petsc-sys = { path = "crates/petsc-sys" }
 robust = "1.2.0"
 rstar = "0.14.0"
 spade = "=2.15.1"
-# sbmlsim-core's C target and engine: the cell models as native code. The release 0.68.0, the
+# sbmlsim-core's C target and engine: the cell models as native code. The release 0.69.0, the
 # revision of the browser build too (SBMLSIM_CORE_KERNEL_REV of deps/versions.env).
-sbmlsim-abi = { git = "https://github.com/matthiaskoenig/sbmlsim-core", tag = "v0.68.0" }
-sbmlsim-c = { git = "https://github.com/matthiaskoenig/sbmlsim-core", tag = "v0.68.0" }
-sbmlsim-engine = { git = "https://github.com/matthiaskoenig/sbmlsim-core", tag = "v0.68.0" }
+sbmlsim-abi = { git = "https://github.com/matthiaskoenig/sbmlsim-core", tag = "v0.69.0" }
+sbmlsim-c = { git = "https://github.com/matthiaskoenig/sbmlsim-core", tag = "v0.69.0" }
+sbmlsim-engine = { git = "https://github.com/matthiaskoenig/sbmlsim-core", tag = "v0.69.0" }
 
 # The mesher's geometry in debug builds (`cargo build`; the tests inherit it): unoptimized, spade
 # and rstar make the triangulation of a large domain about 50 times slower.
