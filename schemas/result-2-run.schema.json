@@ -1042,11 +1042,7 @@
           },
           "description": "The voxel engine's trees mode: the conductance in um^3/(s Pa) of the vessels below a\nterminal of each tree that the tree does not resolve (the arterioles and inlet venules,\na pre-sinusoidal resistance), in series with each of its terminals' wells, by tree `A`,\n`P` or `V`, each > 0. A tree left out has none: its terminals meet the tissue through\ntheir wells alone. Empty by default; refused by a mesh and by the beads mode, which have\nno wells.",
           "propertyNames": {
-            "enum": [
-              "A",
-              "P",
-              "V"
-            ]
+            "$ref": "#/$defs/TerminalTree"
           },
           "type": "object"
         },
@@ -1479,6 +1475,26 @@
         {
           "const": "points",
           "description": "No geometry at all: the terminal is a row of the terminal table, and the mesh carries no\nface of it.",
+          "type": "string"
+        }
+      ]
+    },
+    "TerminalTree": {
+      "description": "A vessel tree with terminals, which meet the tissue through wells.",
+      "oneOf": [
+        {
+          "const": "A",
+          "description": "Arterial, an inflow tree.",
+          "type": "string"
+        },
+        {
+          "const": "P",
+          "description": "Portal, an inflow tree.",
+          "type": "string"
+        },
+        {
+          "const": "V",
+          "description": "Hepatic vein, the draining tree.",
           "type": "string"
         }
       ]

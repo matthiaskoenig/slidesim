@@ -296,16 +296,41 @@ pub struct Perfusion {
     /// no wells.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(schema_with = "terminal_conductance_schema")]
-    pub terminal_conductance_um3_per_s_pa: BTreeMap<String, f64>,
+    pub terminal_conductance_um3_per_s_pa: BTreeMap<TerminalTree, f64>,
 }
 
-/// The trees `A`, `P` and `V`, each to a conductance > 0.
-fn terminal_conductance_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+/// A map from each [`TerminalTree`], its keys the enum's derived schema, to a conductance > 0.
+fn terminal_conductance_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let trees = generator.subschema_for::<TerminalTree>();
     schemars::json_schema!({
         "type": "object",
-        "propertyNames": {"enum": ["A", "P", "V"]},
+        "propertyNames": trees,
         "additionalProperties": {"type": "number", "exclusiveMinimum": 0}
     })
+}
+
+/// A vessel tree with terminals, which meet the tissue through wells.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+pub enum TerminalTree {
+    /// Arterial, an inflow tree.
+    A,
+    /// Portal, an inflow tree.
+    P,
+    /// Hepatic vein, the draining tree.
+    V,
+}
+
+impl TerminalTree {
+    /// The tree's letter, as the study and the vessel set name it.
+    pub fn letter(self) -> &'static str {
+        match self {
+            TerminalTree::A => "A",
+            TerminalTree::P => "P",
+            TerminalTree::V => "V",
+        }
+    }
 }
 
 /// The flow direction: that of the gradient of a scene map (e.g. a zonation coordinate).
@@ -865,12 +890,10 @@ impl Perfusion {
             ));
         }
         for (tree, &g) in &self.terminal_conductance_um3_per_s_pa {
-            let what = format!("perfusion.terminal_conductance_um3_per_s_pa: tree '{tree}'");
-            if !["A", "P", "V"].contains(&tree.as_str()) {
-                return Err(invalid(format!(
-                    "{what} is no tree with terminals: A (arterial), P (portal) or V (venous)"
-                )));
-            }
+            let what = format!(
+                "perfusion.terminal_conductance_um3_per_s_pa: tree '{}'",
+                tree.letter()
+            );
             finite(&what, g)?;
             if g <= 0.0 {
                 return Err(invalid(format!("{what} must be > 0, got {g}")));
@@ -960,15 +983,18 @@ mod tests {
         };
         with(serde_json::json!({})).unwrap();
         with(serde_json::json!({"A": 5.45e7, "P": 1e9, "V": 1e9})).unwrap();
+        // A tree without terminals, or no tree, is no key.
+        for tree in ["B", "a", ""] {
+            let parsed = serde_json::from_value::<Perfusion>(serde_json::json!({
+                "viscosity": 0.0024,
+                "k_across": 107.4,
+                "boundaries": [{"tag": "V_root", "pressure": 540.4}],
+                "terminal_conductance_um3_per_s_pa": {tree: 1e8},
+            }));
+            let e = parsed.unwrap_err().to_string();
+            assert!(e.contains("unknown variant"), "{tree}: {e}");
+        }
         for (conductances, message) in [
-            (
-                serde_json::json!({"B": 1e8}),
-                "tree 'B' is no tree with terminals",
-            ),
-            (
-                serde_json::json!({"a": 1e8}),
-                "tree 'a' is no tree with terminals",
-            ),
             (serde_json::json!({"A": 0.0}), "tree 'A' must be > 0"),
             (serde_json::json!({"P": -1.0}), "tree 'P' must be > 0"),
         ] {

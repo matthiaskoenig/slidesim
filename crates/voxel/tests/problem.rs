@@ -7,12 +7,12 @@ use std::path::Path;
 
 use contracts::{
     Coefficient, Direction, MeshSource, Perfusion, PressureBoundary, Scene, Study, Table,
-    VoxelSpec, VoxelTerminals,
+    TerminalTree, VoxelSpec, VoxelTerminals,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::fractions::SAMPLES_PER_AXIS;
-use voxel::problem::well_conductance;
+use voxel::problem::{terminal_tree, well_conductance};
 use voxel::{Grid, PerfusionProblem, VoxelError, Well};
 
 /// The viscosity of blood in Pa s, as the set 10 study.
@@ -627,7 +627,7 @@ fn a_terminal_conductance_lies_in_series_with_its_trees_wells() {
     let g_terminal = 0.25 * g_well;
     perfusion
         .terminal_conductance_um3_per_s_pa
-        .insert("A".into(), g_terminal);
+        .insert(TerminalTree::A, g_terminal);
     let series = assemble(&spec, &perfusion, &raw).unwrap();
     let (alone, series) = (&alone.wells[0], &series.wells[0]);
     assert_eq!(alone.voxels, series.voxels);
@@ -644,7 +644,7 @@ fn a_terminal_conductance_lies_in_series_with_its_trees_wells() {
     perfusion.terminal_conductance_um3_per_s_pa.clear();
     perfusion
         .terminal_conductance_um3_per_s_pa
-        .insert("P".into(), g_terminal);
+        .insert(TerminalTree::P, g_terminal);
     let other = assemble(&spec, &perfusion, &raw).unwrap();
     assert_eq!(other.wells[0], *alone);
 }
@@ -664,7 +664,7 @@ fn terminal_conductances_are_refused_in_the_beads_mode() {
     let mut perfusion = bead_pressures();
     perfusion
         .terminal_conductance_um3_per_s_pa
-        .insert("A".into(), 1e8);
+        .insert(TerminalTree::A, 1e8);
     let error = assemble(&spec, &perfusion, &raw).unwrap_err();
     assert!(matches!(error, VoxelError::Contract(_)), "{error}");
     assert!(
@@ -770,11 +770,11 @@ fn set_10_assembles_in_both_modes() {
     }
     // The study gives the arterial terminals a conductance in series with their wells.
     let series = &perfusion.terminal_conductance_um3_per_s_pa;
-    assert_eq!(series.keys().collect::<Vec<_>>(), ["A"]);
+    assert_eq!(series.keys().collect::<Vec<_>>(), [&TerminalTree::A]);
     for well in &trees.wells {
         let terminal = &trees.graph.terminals[well.terminal as usize];
         let mut g = well_conductance(SIGMA, terminal.radius_um, ball_um).unwrap();
-        if let Some(g_terminal) = series.get(terminal.tree.letter()) {
+        if let Some(g_terminal) = terminal_tree(terminal.tree).and_then(|t| series.get(&t)) {
             g = 1.0 / (1.0 / g + 1.0 / g_terminal);
         }
         assert_close(well.g.iter().sum(), g, 1e-12, "a well of set 10");

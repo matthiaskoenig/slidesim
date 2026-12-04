@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
-use contracts::{Coefficient, ContractError, Perfusion, VoxelSpec, VoxelTerminals};
+use contracts::{Coefficient, ContractError, Perfusion, TerminalTree, VoxelSpec, VoxelTerminals};
 use rayon::prelude::*;
 use vessels::{Capsule, TreeId, VesselTrees};
 
@@ -406,23 +406,35 @@ fn beads(
 }
 
 /// The well of each terminal of `graph` ([`Well`]), with the conductance of its tree's
-/// terminals in series where `terminal_g` gives one (by the tree's letter), a terminal per task on
-/// the threads of the rayon pool; the error of the first terminal in their order that has one.
+/// terminals in series where `terminal_g` gives one, a terminal per task on the threads of the
+/// rayon pool; the error of the first terminal in their order that has one.
 fn wells(
     grid: &Grid,
     graph: &VesselGraph,
     tissue: &[f32],
     sigma: f64,
     ball_um: f64,
-    terminal_g: &BTreeMap<String, f64>,
+    terminal_g: &BTreeMap<TerminalTree, f64>,
 ) -> Result<Vec<Well>, VoxelError> {
     let wells: Vec<Result<Well, VoxelError>> = (graph.terminals.par_iter().enumerate())
         .map(|(t, terminal)| {
-            let series = terminal_g.get(terminal.tree.letter()).copied();
+            let series = terminal_tree(terminal.tree).and_then(|tree| terminal_g.get(&tree));
+            let series = series.copied();
             well(grid, t as u32, terminal, tissue, sigma, ball_um, series)
         })
         .collect();
     wells.into_iter().collect()
+}
+
+/// The study's name of `tree`, a tree with terminals; `None` for the biliary tree, which has
+/// none.
+pub fn terminal_tree(tree: TreeId) -> Option<TerminalTree> {
+    match tree {
+        TreeId::A => Some(TerminalTree::A),
+        TreeId::P => Some(TerminalTree::P),
+        TreeId::V => Some(TerminalTree::V),
+        TreeId::B => None,
+    }
 }
 
 /// The well of `terminal`, the terminal `t` of the graph, with the terminal conductance `series`

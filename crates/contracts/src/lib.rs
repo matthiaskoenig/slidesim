@@ -34,7 +34,7 @@ pub use study::{
     BoundarySpec, CellParameter, CellSolverKind, CellsSpec, Coefficient, Condition,
     DEFAULT_LINEAR_RTOL, Direction, FieldSpec, MeshOptions, Perfusion, PressureBoundary,
     RasterOptions, Replace, ResultOptions, STUDY_VERSION, SolverOptions, SpeciesLink, Study, Table,
-    TimeSpec, VolumeLink, check_cells, check_maps, schema_study,
+    TerminalTree, TimeSpec, VolumeLink, check_cells, check_maps, schema_study,
 };
 pub use summary::{
     Attempts, BalanceSummary, BuildsSummary, CellsSummary, FieldSummary, ImbalanceSummary,
