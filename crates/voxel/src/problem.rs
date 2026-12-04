@@ -201,13 +201,22 @@ impl PerfusionProblem {
 ///
 /// `4 pi sigma / (1/r_w - 6/(5 ball_r))` for the tissue's conductivity `sigma` in um^2/(s Pa)
 /// (`k_across / viscosity`), the lumen radius `r_w` of the terminal's vessel and the ball's
-/// radius `ball_r`, both in um. A source `Q` spread uniformly over a ball of radius `R` in a
-/// medium of conductivity `sigma` has the pressure `Q / (4 pi sigma r)` outside the ball and
-/// `Q (3 R^2 - r^2) / (8 pi sigma R^3)` inside it, whose mean over the ball, `6 Q / (20 pi sigma
-/// R)`, is the pressure of the exterior point-source solution at `r_e = 5R/6`. The node's
-/// pressure is that solution at the lumen radius `r_w`, so the drop from the node to the ball's
-/// mean pressure is `Q / (4 pi sigma) (1/r_w - 1/r_e)`: a well index (Peaceman's), which does
-/// not depend on the voxel size once the ball spans a few voxels.
+/// radius `ball_r`, both in um (docs/methods/voxel/perfusion.md, "The well conductance"). The
+/// tissue around the terminal is taken as unbounded and homogeneous, and the flow `Q` of the
+/// terminal is modelled by two sources, one for each end of the well:
+///
+/// - the voxels see the mean pressure of a source spread uniformly over the ball of radius `R`,
+///   `Q (3 R^2 - r^2) / (8 pi sigma R^3)` inside it; its mean over the ball, `3 Q / (10 pi sigma
+///   R)`, is the pressure `Q / (4 pi sigma r)` of a point source at `r_e = 5R/6`;
+/// - the node sits at the opening of the terminal's vessel, where the flow leaves as from a point
+///   source: its pressure is the point source's at the lumen radius `r_w`.
+///
+/// The conductance is therefore that of the spherical shell from `r_w` to `r_e` around a point
+/// source, `Q / (p_node - mean)`: a well index in Peaceman's sense. Combining the two sources is
+/// an assumption of the model, and `r_e = 5R/6` is exact only for the continuous mean over the
+/// ball; on the grid that mean is approximated by the weighted voxels of the ball, which is where
+/// the voxel size enters, so the conductance stops depending on it once the ball spans a few
+/// voxels.
 ///
 /// Errors: [`VoxelError::Contract`] for a `sigma`, `r_w` or `ball_r` that is not finite and
 /// positive, and for a ball smaller than twice the lumen radius, naming both: the lumen of the
