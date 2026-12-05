@@ -253,11 +253,11 @@ target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.j
 ```
 
 The times above were measured with a release build on 8 threads of an AMD EPYC 7763 and on an RTX
-4090 (set 10 at 400 um, 3.1e6 voxels; the GPU's with the build of df82c92, the CPU's with that of
-#39); the trees study takes about 60 min on the CPU and 150 s on the GPU. The run tells its progress
-on stderr, a line at the start of each phase and, during a field's transport, at each output time
-and at most every 30 s between them: the simulated time, the base steps, the wall time of the steps
-and, from their rate so far, the wall time left.
+4090 (set 10 at 400 um, 3.1e6 voxels; the GPU's with the follow-up to #40, the CPU's with #39); the
+trees study takes about 60 min on the CPU and 150 s on the GPU. The run tells its progress on
+stderr, a line at the start of each phase and, during a field's transport, at each output time and
+at most every 30 s between them: the simulated time, the base steps, the wall time of the steps and,
+from their rate so far, the wall time left.
 
 ```text
 slidesim: voxel run: setup

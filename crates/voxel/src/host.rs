@@ -19,6 +19,9 @@ pub struct HostRun {
     pub fields: usize,
     /// How the terminals meet the tissue, which decides what the fields but the last keep.
     pub terminals: VoxelTerminals,
+    /// Whether the trees mode has wells, a terminal's ball in the box (false where it is not
+    /// known yet): only then do the fields but the last keep the voxels' pressures.
+    pub wells: bool,
 }
 
 /// The least host memory in bytes per voxel each phase of a run takes at its peak; the run
@@ -38,8 +41,8 @@ pub struct HostPhases {
     /// after it, of the perfusion's problem and solution, in either mode: the faces' flows (24
     /// bytes) and the tissue fraction (4).
     pub kept: u64,
-    /// What it keeps on top in the trees mode: the voxels' pressures (8 bytes; the wells, under
-    /// a byte per link, are not counted).
+    /// What it keeps on top in the trees mode with wells: the voxels' pressures (8 bytes; the
+    /// wells, under a byte per link, are not counted). Without a well the run drops them.
     pub kept_trees: u64,
     /// What it keeps on top with beads: the voxels' bead tags (1 byte).
     pub kept_beads: u64,
@@ -72,9 +75,10 @@ impl HostPhases {
     pub const fn bytes(&self, run: &HostRun) -> u64 {
         let kept = if run.fields > 1 {
             self.kept
-                + match run.terminals {
-                    VoxelTerminals::Trees => self.kept_trees,
-                    VoxelTerminals::Beads => self.kept_beads,
+                + match (run.terminals, run.wells) {
+                    (VoxelTerminals::Trees, true) => self.kept_trees,
+                    (VoxelTerminals::Trees, false) => 0,
+                    (VoxelTerminals::Beads, _) => self.kept_beads,
                 }
         } else {
             0
@@ -254,19 +258,27 @@ mod tests {
 
     const CPU: Device = Device::Cpu { threads: 1 };
 
-    /// A run of `voxels` voxels, `links` well links and `fields` fields with `terminals`.
-    fn run(voxels: u64, links: u64, fields: usize, terminals: VoxelTerminals) -> HostRun {
+    /// A run of `voxels` voxels, `links` well links and `fields` fields with `terminals`, with
+    /// wells or not.
+    fn run(
+        voxels: u64,
+        links: u64,
+        fields: usize,
+        terminals: VoxelTerminals,
+        wells: bool,
+    ) -> HostRun {
         HostRun {
             voxels,
             links,
             fields,
             terminals,
+            wells,
         }
     }
 
-    /// A run of the trees mode.
+    /// A run of the trees mode with wells.
     fn trees(voxels: u64, links: u64, fields: usize) -> HostRun {
-        run(voxels, links, fields, VoxelTerminals::Trees)
+        run(voxels, links, fields, VoxelTerminals::Trees, true)
     }
 
     #[test]
@@ -285,7 +297,7 @@ mod tests {
             assert!(several < phases.perfusion + phases.transport);
             // The fields but the last keep the voxels' pressures in the trees mode, the bead
             // tags with beads.
-            let beads = run(1_000, 0, 3, VoxelTerminals::Beads);
+            let beads = run(1_000, 0, 3, VoxelTerminals::Beads, false);
             let kept_beads = phases.transport + phases.kept + phases.kept_beads;
             assert_eq!(host_bytes(&beads, &device), 1_000 * peak.max(kept_beads));
             let kept_trees = phases.transport + phases.kept + phases.kept_trees;
@@ -294,6 +306,10 @@ mod tests {
                 1_000 * peak.max(kept_trees)
             );
             assert!(kept_trees > kept_beads && kept_beads > several);
+            // A trees run without a well drops the pressures, as does one whose wells are not
+            // known yet: the least counts them only once the wells are there.
+            let bare = run(1_000, 0, 3, VoxelTerminals::Trees, false);
+            assert_eq!(host_bytes(&bare, &device), 1_000 * several);
             // The CPU's transport holds its well links as faces on top.
             let links = 3_400;
             let with_links = (1_000 * kept_trees + links * phases.link)

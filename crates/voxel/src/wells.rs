@@ -600,8 +600,9 @@ impl BallRow {
     }
 }
 
-/// The fewest voxels along a bin's edge: a bin per 8 voxels at most, so that the bins' offsets
-/// and level masks (4 bytes each a bin) take at most a byte per voxel however small the balls.
+/// The fewest voxels along a bin's edge: about a bin per 8 voxels at most (more on small or odd
+/// grids, whose bins at the upper faces are cut), so that the bins' offsets and level masks (4
+/// bytes each a bin) take about a byte per voxel at most however small the balls.
 /// Wider bins list more wells for a voxel to pass over: at 4 voxels a base step of set 1000 trees
 /// at 1000 um (balls 9 voxels wide, bins of 2) took 19 % longer.
 pub(crate) const MIN_BIN_EDGE: usize = 2;

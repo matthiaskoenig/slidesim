@@ -28,14 +28,15 @@
 //! compute, and the signed flows and the fluxes of its three tissue faces towards `+x`, `+y`,
 //! `+z` in `REAL` (28 bytes in single, 52 in double); per plain cell (a tissue cell without
 //! another face) its place in the cells by level (4 bytes). So some 69 bytes per voxel and 4 per
-//! cell in single, 117 and 4 in double: 77 to 82 bytes per cell of set 10 at 200 um in single,
-//! 126 to 133 in double. Per linked cell (a node, a tissue cell beside a bead) its place and the
-//! starts of its rows; per explicit face (an edge, a bead link) its three slots, its flow,
-//! diffusive conductance and flux in `REAL` and its two links; per boundary face besides its
-//! inflow and outflow as compensated sums in double (32 bytes). The well links keep nothing:
-//! their wells' balls, rows, sample counts and bins, two sums per row of a ball's box and the
-//! voxels' pressures (8 bytes per voxel) do ([`well_bytes`]). The CUDA graph of the finer
-//! levels' events comes on top ([`graph_bytes`]: bounded by 44 MB, 36 MB measured).
+//! cell in single, 117 and 4 in double, without the wells: on set 10 at 200 um 77.6 bytes per cell
+//! with beads in single (125.8 in double), and in the trees mode with its wells 90.8 (141.8). Per
+//! linked cell (a node, a tissue cell beside a bead) its place and the starts of its rows; per
+//! explicit face (an edge, a bead link) its three slots, its flow, diffusive conductance and flux
+//! in `REAL` and its two links; per boundary face besides its inflow and outflow as compensated
+//! sums in double (32 bytes). The well links keep nothing: their wells' balls, rows, sample counts
+//! and bins, two sums per row of a ball's box and the voxels' pressures (8 bytes per voxel) do
+//! ([`well_bytes`]). The CUDA graph of the finer levels' events comes on top ([`graph_bytes`]:
+//! bounded by 44 MB, 36 MB measured).
 
 use contracts::Precision;
 use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};

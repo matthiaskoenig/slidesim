@@ -86,8 +86,9 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// and for a study or scene that cannot be read or is not a voxel study;
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
-/// ([`host::ensure_host_fits`]), before the vessel set is read, and on the CPU in the trees mode
-/// for one whose well links it has too little memory for, once the problem is assembled;
+/// ([`host::ensure_host_fits`]), before the vessel set is read, and in the trees mode for one
+/// whose wells (on the CPU their links) it has too little memory for, once the problem is
+/// assembled;
 /// [`VoxelError::Memory`] on a CUDA device for a transport its free memory cannot hold, from an
 /// upper bound of its need ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is
 /// assembled and before the perfusion is solved, else from its exact need before it allocates;
@@ -151,6 +152,7 @@ pub fn run(
         links: 0,
         fields: study.fields.len(),
         terminals: spec.terminals,
+        wells: false,
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
@@ -160,14 +162,23 @@ pub fn run(
     let ran = pool.install(|| {
         let trees = raw.as_ref().expect("the trees are read");
         let mut problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
-        if matches!(on, Device::Cpu { .. }) && !problem.wells.is_empty() {
-            // The CPU's transport holds its well links as faces: a grid whose links the host
-            // cannot hold is refused now, before the solve. The run already holds the vessel set
-            // and the problem, part of its least need: they count as room.
-            let links = problem.wells.links_total(&problem.fractions.tissue);
+        if !problem.wells.is_empty() {
+            // With wells the fields but the last keep the voxels' pressures, and the CPU's
+            // transport holds the well links as faces: a grid the host cannot hold with them is
+            // refused now, before the solve. The run already holds the vessel set and the
+            // problem, part of its least need: they count as room.
+            let links = match on {
+                Device::Cpu { .. } => problem.wells.links_total(&problem.fractions.tissue),
+                Device::Cuda(_) => 0,
+            };
             let room = host::available_host_memory();
             let room = host::room_with_resident(room, host::resident_host_memory());
-            host::ensure_host_fits(&HostRun { links, ..host_run }, &on, room)?;
+            let with_wells = HostRun {
+                links,
+                wells: true,
+                ..host_run
+            };
+            host::ensure_host_fits(&with_wells, &on, room)?;
         }
         if let Device::Cuda(gpu) = &on {
             // The transport's device memory, bounded from the problem's cells and faces before
