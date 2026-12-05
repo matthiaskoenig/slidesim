@@ -600,8 +600,15 @@ impl BallRow {
     }
 }
 
-/// The bins of `wells` over a grid of `dims` voxels: cubes of an eighth of the widest box (at
-/// least a voxel), each listing the wells whose boxes meet it, ascending.
+/// The fewest voxels along a bin's edge: about a bin per 8 voxels at most (more on small or odd
+/// grids, whose bins at the upper faces are cut), so that the bins' offsets and level masks (4
+/// bytes each a bin) take about a byte per voxel at most however small the balls.
+/// Wider bins list more wells for a voxel to pass over: at 4 voxels a base step of set 1000 trees
+/// at 1000 um (balls 9 voxels wide, bins of 2) took 19 % longer.
+pub(crate) const MIN_BIN_EDGE: usize = 2;
+
+/// The bins of `wells` over a grid of `dims` voxels: cubes of an eighth of the widest box, at
+/// least [`MIN_BIN_EDGE`] voxels, each listing the wells whose boxes meet it, ascending.
 ///
 /// Errors: [`VoxelError::Capacity`] where the wells listed pass a 32-bit offset.
 fn bins(dims: [usize; 3], wells: &[Well]) -> Result<Bins, VoxelError> {
@@ -613,7 +620,7 @@ fn bins(dims: [usize; 3], wells: &[Well]) -> Result<Bins, VoxelError> {
         .max()
         .expect("a well")
         .max(1);
-    let edge = widest.div_ceil(8).max(1) as usize;
+    let edge = (widest.div_ceil(8) as usize).max(MIN_BIN_EDGE);
     let nb = dims.map(|n| n.div_ceil(edge).max(1));
     let span = |w: &Well, a: usize| {
         let o = w.origin[a] as usize;
@@ -688,6 +695,53 @@ mod tests {
                 );
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn bins_of_balls_of_a_voxel_take_at_most_one_bin_per_8_voxels() {
+        // Boxes of 1 to 3 voxels, one at every fifth voxel of a grid of 40^3 voxels: the bins
+        // stay at least 2 voxels wide, and each lists the wells whose boxes meet it.
+        let dims = [40usize; 3];
+        let mut wells = Vec::new();
+        for k in (0..40).step_by(5) {
+            for j in (0..40).step_by(5) {
+                for i in (0..40).step_by(5) {
+                    let size = [1 + (i % 3) as u32, 1 + (j % 3) as u32, 1];
+                    wells.push(Well {
+                        terminal: wells.len() as u32,
+                        node: 0,
+                        conductance: 1.0,
+                        weight: 1.0,
+                        total: 1.0,
+                        origin: [i as u32, j as u32, k as u32],
+                        size,
+                        rows: 0,
+                        samples: 0,
+                    });
+                }
+            }
+        }
+        let bins = bins(dims, &wells).unwrap();
+        assert_eq!(bins.edge as usize, MIN_BIN_EDGE);
+        let voxels: usize = dims.iter().product();
+        let count = bins.offsets.len() - 1;
+        assert_eq!(count, 8000);
+        assert!(count * 8 <= voxels, "{count} bins for {voxels} voxels");
+        for (w, well) in wells.iter().enumerate() {
+            for k in 0..well.size[2] {
+                for j in 0..well.size[1] {
+                    for i in 0..well.size[0] {
+                        let at = [0, 1, 2]
+                            .map(|a| (well.origin[a] + [i, j, k][a]) as usize / MIN_BIN_EDGE);
+                        let b = at[0] + 20 * (at[1] + 20 * at[2]);
+                        let (from, to) = (bins.offsets[b], bins.offsets[b + 1]);
+                        let listed = &bins.wells[from as usize..to as usize];
+                        assert!(listed.contains(&(w as u32)), "well {w} not in bin {b}");
+                        assert!(listed.is_sorted(), "bin {b}");
+                    }
+                }
+            }
         }
     }
 

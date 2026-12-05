@@ -17,6 +17,7 @@ use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
 use self::transport::{Transported, ensure_fields_fit, plan_field, stops, transport_field};
+use crate::host::HostRun;
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
 use crate::store::{RESULT_STORE, Store, Total};
@@ -85,8 +86,9 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// and for a study or scene that cannot be read or is not a voxel study;
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
-/// ([`host::ensure_host_fits`]), before the vessel set is read, and on the CPU in the trees mode
-/// for one whose well links it has too little memory for, once the problem is assembled;
+/// ([`host::ensure_host_fits`]), before the vessel set is read, and in the trees mode for one
+/// whose wells (on the CPU their links) it has too little memory for, once the problem is
+/// assembled;
 /// [`VoxelError::Memory`] on a CUDA device for a transport its free memory cannot hold, from an
 /// upper bound of its need ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is
 /// assembled and before the perfusion is solved, else from its exact need before it allocates;
@@ -145,13 +147,14 @@ pub fn run(
     };
     // The host memory the run takes at least, before it reads or allocates anything large.
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
-    host::ensure_host_fits(
+    let host_run = HostRun {
         voxels,
-        0,
-        study.fields.len(),
-        &on,
-        host::available_host_memory(),
-    )?;
+        links: 0,
+        fields: study.fields.len(),
+        terminals: spec.terminals,
+        wells: false,
+    };
+    host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
@@ -159,15 +162,23 @@ pub fn run(
     let ran = pool.install(|| {
         let trees = raw.as_ref().expect("the trees are read");
         let mut problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
-        if matches!(on, Device::Cpu { .. }) && !problem.wells.is_empty() {
-            // The CPU's transport holds its well links as faces: a grid whose links the host
-            // cannot hold is refused now, before the solve. The run already holds the vessel set
-            // and the problem, part of its least need: they count as room.
-            let links = problem.wells.links_total(&problem.fractions.tissue);
-            let fields = study.fields.len();
+        if !problem.wells.is_empty() {
+            // With wells the fields but the last keep the voxels' pressures, and the CPU's
+            // transport holds the well links as faces: a grid the host cannot hold with them is
+            // refused now, before the solve. The run already holds the vessel set and the
+            // problem, part of its least need: they count as room.
+            let links = match on {
+                Device::Cpu { .. } => problem.wells.links_total(&problem.fractions.tissue),
+                Device::Cuda(_) => 0,
+            };
             let room = host::available_host_memory();
             let room = host::room_with_resident(room, host::resident_host_memory());
-            host::ensure_host_fits(voxels, links, fields, &on, room)?;
+            let with_wells = HostRun {
+                links,
+                wells: true,
+                ..host_run
+            };
+            host::ensure_host_fits(&with_wells, &on, room)?;
         }
         if let Device::Cuda(gpu) = &on {
             // The transport's device memory, bounded from the problem's cells and faces before
@@ -225,9 +236,9 @@ pub fn run(
             // run goes on (the beads need only the terminals).
             match VesselGraph::rasterize(trees, &grid, perfusion.viscosity) {
                 Ok(graph) => store.write_vessels(&graph, &vec![f64::NAN; graph.nodes.len()])?,
-                Err(e) => eprintln!(
-                    "slidesim: the store has no vessels for a viewer's tubes: the trees do not \
-                     rasterize as a graph: {e}"
+                Err(e) => log::warn!(
+                    "the store has no vessels for a viewer's tubes: the trees do not rasterize \
+                     as a graph: {e}"
                 ),
             }
         } else {

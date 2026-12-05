@@ -59,7 +59,7 @@ fn assert_voxels_find_the_links(problem: &PerfusionProblem, what: &str) -> usize
     }
     assert_eq!(found, by_ball.len(), "{what}: links the voxels find");
     assert_eq!(
-        wells.links_total(tissue),
+        on_one_thread(|| wells.links_total(tissue)),
         by_ball.len() as u64,
         "{what}: the links counted"
     );
@@ -108,7 +108,7 @@ fn a_voxel_finds_the_links_of_the_balls_of_set_10_with_their_bits() {
     let problem = on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap();
     let shared = assert_voxels_find_the_links(&problem, "set 10 at 400 um");
     let sizes = problem.wells.sizes();
-    let links = problem.wells.links_total(&problem.fractions.tissue);
+    let links = on_one_thread(|| problem.wells.links_total(&problem.fractions.tissue));
     eprintln!(
         "set 10 trees at 400 um: {} wells, {links} links, {shared} voxels in several balls, {} \
          rows, {} sample counts, {} bins of {} wells",
