@@ -169,15 +169,18 @@ mod tests {
     fn a_run_takes_the_peak_of_its_phases_not_their_sum() {
         // The perfusion's problem and solution are dropped before a field's transport, so the
         // phases' peaks do not add up.
-        for (device, phases) in [(CPU, CPU_PHASES), (Device::Cpu { threads: 8 }, CPU_PHASES)] {
+        for device in [CPU, Device::Cpu { threads: 8 }] {
+            let phases = CPU_PHASES;
             let peak = phases.perfusion.max(phases.plan).max(phases.transport);
             assert_eq!(phases.peak(), peak);
             assert!(peak < phases.perfusion + phases.plan + phases.transport);
             assert_eq!(host_bytes(1_000, &device), 1_000 * peak);
         }
         // A CUDA device keeps the solve's and the transport's state: less on the host.
-        assert!(CUDA_PHASES.peak() < CPU_PHASES.peak());
-        assert!(CUDA_PHASES.perfusion < CPU_PHASES.perfusion);
+        const {
+            assert!(CUDA_PHASES.peak() < CPU_PHASES.peak());
+            assert!(CUDA_PHASES.perfusion < CPU_PHASES.perfusion);
+        }
     }
 
     #[test]

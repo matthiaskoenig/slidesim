@@ -10,25 +10,26 @@
 //!
 //! The cells are in a slot per voxel and per node ([`super::layout`]): a tissue cell finds its
 //! tissue faces by the grid's strides, each kept at its lower voxel with its signed flow and its
-//! flux from its lower voxel to its upper one, and computes their diffusive conductances and its storage from the tissue fractions; the
-//! edges and the well links (the explicit faces) and the boundary faces keep their cells, the
-//! cells with any a compressed row of links to them. One launch computes the fluxes of a level's
-//! faces, then each cell of the level sums the fluxes of its faces in the order of the plan's
-//! row. No value is written by two threads, every sum runs in a fixed order and no atomic adds a
-//! float: a run gives the same bits on every run of the same build on the same device.
+//! flux from its lower voxel to its upper one, and computes their diffusive conductances and its
+//! storage from the tissue fractions; the edges and the well links (the explicit faces) and the
+//! boundary faces keep their cells, the cells with any a compressed row of links to them. One
+//! launch computes the fluxes of a level's faces, then each cell of the level sums the fluxes of
+//! its faces in the order of the plan's row. No value is written by two threads, every sum runs
+//! in a fixed order and no atomic adds a float: a run gives the same bits on every run of the
+//! same build on the same device.
 //!
 //! A base step has `2 (2^(max + 1) - 1)` events, the start and the end of each interval of each
 //! level, of two and three launches; 2555 launches at the 8 levels above level 0 of set 10 at 1000
 //! um, most of them over a few cells of the fine levels. The launches of the finer levels' events
-//! are captured once into a CUDA graph of at most [`super::layout::GRAPH_LEVELS`] levels (the whole base step
-//! where it has no more), which each base step launches once per interval of the level above its
-//! first, the coarser levels' events launched one by one around it: a graph takes some 7 KB of
-//! device memory per kernel, 4.5 GB for the 655 000 of a base step of 17 levels. The step lengths
-//! of the levels and the inflow concentrations of the boundaries at each event, which change from
-//! one base step to the next, are read from the device, written before each base step; each launch
-//! of the graph reads the substep and the event it starts at from the device. The boundary faces'
-//! inflow and outflow and the compensation's amount (per block of cells) stay on the device as
-//! compensated sums, read when asked for.
+//! are captured once into a CUDA graph of at most [`super::layout::GRAPH_LEVELS`] levels (the
+//! whole base step where it has no more), which each base step launches once per interval of the
+//! level above its first, the coarser levels' events launched one by one around it: a graph takes
+//! some 6 KB of device memory per kernel, 4.5 GB for the 655 000 of a base step of 17 levels. The
+//! step lengths of the levels and the inflow concentrations of the boundaries at each event,
+//! which change from one base step to the next, are read from the device, written before each
+//! base step; each launch of the graph reads the substep and the event it starts at from the
+//! device. The boundary faces' inflow and outflow and the compensation's amount (per block of
+//! cells) stay on the device as compensated sums, read when asked for.
 
 use std::sync::{Arc, Mutex};
 

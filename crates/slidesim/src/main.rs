@@ -9,8 +9,9 @@
 //! study and its scene, `contracts::names_voxel_scene`) runs on the voxel engine instead
 //! (`voxel::run::run`, `--device auto|cpu|cuda`), before and without PETSc, on one process: it
 //! writes `result/3` and the summary `voxel-summary/1`, and tells its progress on stderr
-//! ([`progress`]); its loading reports a mistake of the study. It takes no PETSc options, `--no-vtu` or `--no-zarr`, and a study of the finite
-//! elements takes no `--device` (a study that does not load reports its own error first).
+//! ([`progress`]); its loading reports a mistake of the study. It takes no PETSc options,
+//! `--no-vtu` or `--no-zarr`, and a study of the finite elements takes no `--device` (a study
+//! that does not load reports its own error first).
 //!
 //! Exit code 0 on success. Otherwise 1, with the error (and its causes) on stderr. On several
 //! processes an error ends every process (`MPI_Abort`, exit code 1), since the others may wait
