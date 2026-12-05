@@ -69,9 +69,11 @@ its residual: the net outflow of a cell, its continuity residual
 \(d_c = \sum_{f \ni c} \pm Q_f\), is small but not 0. The perfusion's convergence measures the
 residual over the whole system, whose right-hand side the roots dominate, and on set 10 at
 1000 um and rtol 1e-10 a tissue voxel of the trees mode still has
-\(|d_c| / S_c = 1.3 \times 10^{-6}\) per second. In the flux form above a constant field would
-drift by \(u\, d_c / S_c\). As finite volume codes do with a flux field that is not exactly
-continuous (OpenFOAM's `- Sp(div(phi), T)`), the scheme compensates it:
+\(|d_c| / S_c = 1.1 \times 10^{-5}\) per second (the perfusion stops at an imbalance of 1.8e-9,
+within the rounding floor of its tolerance; one more iteration, to 8e-11, gives 1.3e-6). In the
+flux form above a constant field would drift by \(u\, d_c / S_c\). As finite volume codes do with
+a flux field that is not exactly continuous (OpenFOAM's `- Sp(div(phi), T)`), the scheme
+compensates it:
 
 \[
 S_c\, \frac{d u_c}{dt} = -\sum_{f \ni c} \pm F_f + u_c\, d_c,
@@ -82,7 +84,7 @@ then stays constant to rounding, and the amount changes through the boundary and
 integral of \(\sum_c u_c d_c\), which the transport sums in double as the continuity amount: the
 balance \(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
 \text{continuity}\) closes to rounding. The continuity amount is at most \(t \max_c |d_c| / S_c\)
-of the amount (5e-11 of the inflow over 100 steps on set 10 trees).
+of the amount (2e-10 of the inflow over 100 steps on set 10 trees).
 
 **Upwind values.** The face value \(u_f^{\text{up}}\) is taken from the upwind cell \(U\). Along
 a line of tissue voxels or a chain of graph nodes it is reconstructed to second order by MUSCL
@@ -174,8 +176,8 @@ base step is 0.092 s in the trees mode and 0.26 s in the beads mode, levels 0 to
 and a few cells (the fastest vessel nodes) at the finest level. The smoothing lowers the share
 of the tissue at level 0 below the median's half: 48.5 % of the tissue voxels in the trees mode
 (93 561 of 192 910), where the voxels around the wells rise, and 50.0 % in the beads mode. On
-one CPU thread (release build) the multirate run is 17.5 times faster than the single-rate run
-at its stable step in the trees mode and 11 times in the beads mode at 1000 um, 35 and 23 times
+one CPU thread (release build) the multirate run is 15.5 times faster than the single-rate run
+at its stable step in the trees mode and 11 times in the beads mode at 1000 um, 28 and 18 times
 at 500 um (on a shared machine, so the ratios vary by tens of percent between runs).
 
 <figure class="vx-figure">
@@ -300,17 +302,17 @@ halves, the reference staying the same:
 
 | time | cfl 0.45 | cfl 0.225 | cfl 0.1125 | order |
 |---|---|---|---|---|
-| 1 s (front) | 2.3 % / 0.23 % | 0.46 % / 0.053 % | 0.11 % / 0.013 % | 2.0 to 2.3 |
-| 2 s (front) | 2.2 % / 0.17 % | 0.45 % / 0.041 % | 0.11 % / 0.010 % | 2.0 to 2.3 |
-| 5 s (front) | 1.4 % / 0.074 % | 0.36 % / 0.018 % | 0.093 % / 0.0045 % | 1.9 to 2.0 |
-| 30 s (washout) | 1.1 % / 0.067 % | 0.27 % / 0.016 % | 0.067 % / 0.0041 % | 2.0 |
+| 1 s (front) | 2.2 % / 0.23 % | 0.43 % / 0.051 % | 0.10 % / 0.013 % | 2.0 to 2.3 |
+| 2 s (front) | 2.2 % / 0.17 % | 0.46 % / 0.041 % | 0.11 % / 0.010 % | 2.0 to 2.2 |
+| 5 s (front) | 1.4 % / 0.076 % | 0.36 % / 0.019 % | 0.090 % / 0.0047 % | 2.0 |
+| 30 s (washout) | 1.0 % / 0.067 % | 0.26 % / 0.016 % | 0.065 % / 0.0041 % | 2.0 |
 
 The scheme is second order in time across the levels; at the default Courant number of 0.45 it
 differs from the single-rate run by about 2 % of the peak at the fronts and by 0.1 % to 0.2 %
 summed over the cells. Against a single-rate run at the step of the finest level,
-\(\Delta t / 2^{\ell_{\max}}\), over 60 s at that Courant number the largest difference is 2.3 % at
+\(\Delta t / 2^{\ell_{\max}}\), over 60 s at that Courant number the largest difference is 2.2 % at
 1 s, 1.0 % at 30 s as the washout front passes and 0.02 % at 60 s (summed at most 0.23 %), while
-the multirate run takes 654 base steps for the single-rate run's 166 477 (88 s against 537 s on
+the multirate run takes 654 base steps for the single-rate run's 166 477 (74 s against 355 s on
 8 threads of a shared machine). With the coarser cells held at their value through their
 interval the differences were four times larger at the fronts (5.7 % at 1 s, 8 % at 5 s) and
 fell only in proportion to the Courant number.
@@ -356,21 +358,21 @@ one CUDA graph, captured once; a CUDA device takes at most 16 levels above level
 
 Measured on an RTX 4090 against the CPU on set 10 at 1000 um (trees: 194000 cells over 9
 levels; beads: 8 levels), with a bolus of 1 mM for 20 s at the arterial and portal inflow, over
-60 s (653 base steps in the trees mode): in double the concentrations agree to 7.9e-14 of the
+60 s (653 base steps in the trees mode): in double the concentrations agree to 2.0e-13 of the
 highest in the trees mode (the long rows and the continuity amount are summed in another order)
 and to the bit in the beads mode, the amounts and the boundaries' inflows and outflows to 3.4e-16;
-in `float` the concentrations agree to 1.1e-6, the amounts to 1.2e-7, the continuity amount to
-8.8e-6 of the amount, the balance closes to 2e-16 of the amount, and no concentration is
-negative. A constant field of 1 mM with an inflow of 1 mM stays within 1.4e-15 in double and
+in `float` the concentrations agree to 1.5e-6, the amounts to 1.2e-7, the continuity amount to
+7.9e-6 of the amount, the balance closes to 2e-16 of the amount, and no concentration is
+negative. A constant field of 1 mM with an inflow of 1 mM stays within 7.8e-16 in double and
 2.4e-7 (two units of the last place of a float) in `float` over the minute. Two runs give the
 same bits in either precision. Per base step, with the device memory the transport estimates
 (each buffer rounded up to the driver's 2 MiB granule, so small problems are overstated):
 
 | Set 10 trees | Cells | CPU, 32 threads | GPU, double | GPU, `float` | GPU memory estimate, `float` |
 | --- | --- | --- | --- | --- | --- |
-| 1000 um | 194000 | 0.16 s | 0.0094 s | 0.0080 s | 86 MB (30 MB held) |
-| 500 um | 1.5 million | 0.35 s | 0.013 s | 0.010 s | 268 MB |
-| 200 um | 23.6 million | 2.34 s | 0.071 s | 0.062 s | 3.7 GB (157 bytes per cell) |
+| 1000 um | 194000 | 0.13 s | 0.0093 s | 0.0080 s | 86 MB (30 MB held) |
+| 500 um | 1.5 million | 0.28 s | 0.012 s | 0.0091 s | 268 MB |
+| 200 um | 23.6 million | 2.82 s | 0.088 s | 0.077 s | 3.7 GB (157 bytes per cell) |
 
 At 1000 um the step is bound by its some 2500 kernels in sequence (2 (2^9 - 1) events of the
 levels), not by the cells.

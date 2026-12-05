@@ -10,7 +10,8 @@ use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 mod common;
 
 use common::entries::{
-    three_entries, three_entries_inflow, three_entries_problem, with_a_terminal_at_the_face,
+    FACE_TERMINAL, three_entries, three_entries_inflow, three_entries_problem,
+    with_a_terminal_at_the_face,
 };
 use common::transport::{
     ONE, balance, field, on_one_thread, plan_at_base_step, plan_at_stable_step, set_10_flow, tube,
@@ -170,10 +171,13 @@ fn a_tree_entering_the_box_three_times_carries_its_inflow_through_the_vessels_ou
 }
 
 #[test]
-fn the_pieces_outside_the_box_stay_below_the_finest_level() {
-    // The vessels outside the box are split into pieces of at most a voxel, as those inside:
-    // their storage over their throughput stays above the shortest of the trees', so they never
-    // set the finest level of the multirate steps (set 10 at 1000 um, the three-entry set).
+fn splitting_the_vessels_outside_the_box_adds_no_level() {
+    // Splitting a part outside the box into pieces of at most a voxel shortens its cells, and a
+    // cell's stable step is its storage over its throughput. On set 10 at 1000 um and on the
+    // three-entry set every piece outside stays below the finest level, which the cells inside
+    // set, so the levels are as many as with one node per part outside (whose longer cell has
+    // a longer step). A vessel outside that is short and fast of itself may still set it, as
+    // one node too: the arterial root's first segment of set 1000, shorter than a voxel.
     let entries = three_entries_problem();
     let entries_flow = perfusion::solve(&entries, &ONE, Precision::Double, 1e-12).unwrap();
     let (set_10, set_10_flow, field) = set_10_flow("trees");
@@ -213,7 +217,13 @@ fn a_terminal_on_a_piece_without_a_voxel_passes_the_field_to_the_tissue_and_bala
     field.initial = 0.0;
     let plan = plan_at_stable_step(&problem, &flow, &field, &three_entries_inflow(&field.id));
     let dt = plan.dt();
-    let well = problem.wells.last().unwrap().clone();
+    let t = (problem.graph.terminals.iter())
+        .position(|t| (0..3).all(|i| (t.at_um[i] - FACE_TERMINAL[i]).abs() < 1e-9))
+        .unwrap();
+    let well = problem.wells[t].clone();
+    assert_eq!(well.terminal as usize, t);
+    assert_eq!(well.node, problem.graph.terminals[t].node);
+    assert_eq!(problem.graph.nodes[well.node as usize].voxel, None);
     let cells: Vec<usize> = (well.voxels.iter())
         .map(|&v| plan.cell_of_voxel(v as usize).unwrap())
         .collect();
@@ -306,9 +316,9 @@ fn a_constant_field_stays_constant() {
     // Without its compensation a constant field would drift by the continuity residual of the
     // flows, `dt u d_c / S_c` per step: the perfusion's continuity holds per cell only to its
     // residual, which its convergence measures over the whole system (`|b - A x| / |b|`, the
-    // roots' terms dominating `b`), 1.3e-6 of a tissue voxel's blood volume per s in the trees
-    // mode of set 10 at rtol 1e-10 (a drift of 1.8e-8 over these 100 steps). Between two bead
-    // faces the flow is uniform and the residual that of the rounding alone.
+    // roots' terms dominating `b`), 1.1e-5 of a tissue voxel's blood volume per s in the trees
+    // mode of set 10 at rtol 1e-10 (a drift of 1.4e-7 mM at 0.3 mM over these 100 steps).
+    // Between two bead faces the flow is uniform and the residual that of the rounding alone.
     let beads = box_with_bead_faces([20, 6, 6], 100.0, 1.0, 0.0);
     let beads_flow = perfusion::solve(&beads, &ONE, Precision::Double, 1e-12).unwrap();
     let box_field = field(0.5, true, &["A_terminal", "P_terminal"], 0.5);

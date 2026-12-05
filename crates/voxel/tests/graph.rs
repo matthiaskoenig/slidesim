@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use vessels::fixture::{FixtureSchema, write_fixture};
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
-use voxel::clip::{MIN_PIECE_OVER_VOXEL, clip_segment};
+use voxel::clip::{MIN_PIECE_OVER_VOXEL, clip_segment, meets_box};
 use voxel::{Grid, VesselGraph, VoxelError};
 
 mod common;
@@ -374,7 +374,7 @@ fn a_segment_of_length_zero_and_positions_not_finite_are_errors_naming_them() {
 }
 
 #[test]
-fn each_tree_is_a_tree() {
+fn each_tree_splits_into_a_tree_per_root() {
     let dir = scratch("each-tree");
     let n = 3;
     write_fixture(&dir, n, FixtureSchema::Regenerated).unwrap();
@@ -383,29 +383,37 @@ fn each_tree_is_a_tree() {
     let grid = Grid::new([[0.0; 3], [240_000.0, 30_000.0, 10_000.0]], 1000.0).unwrap();
     let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
 
+    // A root per segment leaving the hub, the fixture's root point; the biliary tree has none.
     let trees = [TreeId::A, TreeId::P, TreeId::V];
-    assert_eq!(
-        graph.roots.len(),
-        trees.len(),
-        "one root per tree, the biliary has none"
-    );
-    for (root, tree) in graph.roots.iter().zip(trees) {
-        assert_eq!(root.tree, tree);
+    let roots: Vec<TreeId> = graph.roots.iter().map(|root| root.tree).collect();
+    assert_eq!(roots, trees.map(|tree| [tree; 3]).concat());
+    for tree in trees {
         let nodes = graph.nodes.iter().filter(|n| n.tree == tree).count();
         let edges = (graph.edges.iter())
             .filter(|e| graph.nodes[e.a as usize].tree == tree)
             .count();
-        assert_eq!(edges, nodes - 1, "tree {tree:?}");
-        let seen = reachable(&graph, root.node);
+        assert_eq!(edges, nodes - n, "tree {tree:?}");
+        let mut seen = vec![false; graph.nodes.len()];
+        for root in graph.roots.iter().filter(|root| root.tree == tree) {
+            for (seen, reached) in seen.iter_mut().zip(reachable(&graph, root.node)) {
+                assert!(!(*seen && reached), "tree {tree:?}: a node of two roots");
+                *seen |= reached;
+            }
+        }
         for (node, seen) in graph.nodes.iter().zip(&seen) {
             assert_eq!(*seen, node.tree == tree, "tree {tree:?}");
         }
     }
     // The fixture's inflow trees state their root pressure, the vein does not.
     let mmhg = vessels::PA_PER_MMHG;
-    assert_eq!(graph.roots[0].pressure_pa, Some(80.0 * mmhg));
-    assert_eq!(graph.roots[1].pressure_pa, Some(10.0 * mmhg));
-    assert_eq!(graph.roots[2].pressure_pa, None);
+    for root in &graph.roots {
+        let want = match root.tree {
+            TreeId::A => Some(80.0 * mmhg),
+            TreeId::P => Some(10.0 * mmhg),
+            _ => None,
+        };
+        assert_eq!(root.pressure_pa, want);
+    }
     // Each root, at a hub inside the box, is coupled to its node by the half of the node's piece.
     for root in &graph.roots {
         let node = &graph.nodes[root.node as usize];
@@ -688,6 +696,22 @@ fn a_segment_leaving_the_box_is_clipped() {
     // Wholly outside, and along the upper face, which is outside too.
     assert!(clip_segment(&grid, [50.0, 150.0, 50.0], [350.0, 250.0, 50.0]).is_empty());
     assert!(clip_segment(&grid, [50.0, 100.0, 50.0], [350.0, 100.0, 50.0]).is_empty());
+
+    // The box test without clipping agrees, a segment ending on a lower face from outside and
+    // one touching the box at a corner having no part in it either.
+    for (a, b) in [
+        ([50.0, 50.0, 50.0], [550.0, 50.0, 50.0]),
+        ([-150.0, 50.0, 50.0], [250.0, 50.0, 50.0]),
+        ([50.0, 150.0, 50.0], [350.0, 250.0, 50.0]),
+        ([50.0, 100.0, 50.0], [350.0, 100.0, 50.0]),
+        ([-150.0, 50.0, 50.0], [0.0, 50.0, 50.0]),
+        ([-100.0, -100.0, 50.0], [0.0, 0.0, 50.0]),
+        ([-100.0, -100.0, -100.0], [500.0, 200.0, 200.0]),
+        ([450.0, 50.0, 50.0], [400.0, 50.0, 50.0]),
+    ] {
+        let clipped = !clip_segment(&grid, a, b).is_empty();
+        assert_eq!(meets_box(&grid, a, b), clipped, "{a:?} to {b:?}");
+    }
 
     // A tree leaving the box keeps the length inside it.
     let (a, b) = ([50.0, 50.0, 50.0], [550.0, 50.0, 50.0]);
@@ -1082,16 +1106,71 @@ fn a_tree_leaving_the_box_and_entering_it_again_or_twice_through_one_vessel_is_o
         );
     }
 
-    // Two branches from a root outside, each through a vessel of its own: one root, whose node
-    // the first branch's part outside is and to which the second branch's part links.
+    // Two branches from a root outside, each through a vessel of its own: a root per branch at
+    // the root point, each coupled to its branch's first piece outside through its half, so
+    // either path from the root point is the Poiseuille sum of its own vessel alone.
     let raw = arterial(
         hub,
-        vec![segment(hub, left, 5.0), segment(hub, right, 5.0)],
-        &[],
+        vec![segment(hub, left, 5.0), segment(hub, right, 3.0)],
+        &[left, right],
     );
     let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
-    assert_eq!(graph.roots.len(), 1);
+    assert_eq!(graph.roots.len(), 2);
     assert_eq!(outside_inside_entries(&graph), (4, 4, 2));
+    for root in &graph.roots {
+        let node = graph.nodes[root.node as usize];
+        assert_eq!(node.voxel, None);
+        assert!(distance(node.start_um, hub) < 1e-9);
+        let want = poiseuille(node.length_um / 2.0, node.radius_um);
+        assert!((root.conductance - want).abs() <= 1e-12 * want);
+    }
+    for (terminal, (at, r)) in graph.terminals.iter().zip([(left, 5.0), (right, 3.0)]) {
+        let want = distance(hub, at) / f64::powi(r, 4);
+        let resistance = resistance_from_root(&graph, terminal.node);
+        assert!(
+            (resistance - want).abs() <= 1e-12 * want,
+            "{resistance} != {want}"
+        );
+    }
+}
+
+#[test]
+fn a_terminal_on_a_face_of_the_box_reached_from_outside_ends_its_vessel_there() {
+    // The closed box holds a terminal on any of its faces. One on a lower face, at the end of a
+    // segment that comes from outside, ends a vessel of pieces without a voxel; so does one on
+    // an upper face reached from beyond it.
+    let grid = Grid::new([[0.0; 3], [400.0, 100.0, 100.0]], 100.0).unwrap();
+    let r = 10.0;
+    for (root, face) in [
+        ([-150.0, 50.0, 50.0], [0.0, 50.0, 50.0]),
+        ([200.0, -120.0, 50.0], [200.0, 0.0, 50.0]),
+        ([550.0, 50.0, 50.0], [400.0, 50.0, 50.0]),
+        ([200.0, 50.0, 330.0], [200.0, 50.0, 100.0]),
+    ] {
+        let raw = arterial(root, vec![segment(root, face, r)], &[face]);
+        let graph = VesselGraph::rasterize(&raw, &grid, MU)
+            .unwrap_or_else(|e| panic!("{root:?} to {face:?}: {e}"));
+        assert_eq!(graph.roots.len(), 1);
+        assert!(graph.nodes.iter().all(|node| node.voxel.is_none()));
+        let length = distance(root, face);
+        let pieces = (length / 100.0).ceil() as usize;
+        assert_eq!(graph.nodes.len(), pieces, "{root:?} to {face:?}");
+        let terminal = graph.terminals[0];
+        assert_eq!(terminal.node as usize, graph.nodes.len() - 1);
+        assert!(distance(graph.nodes[terminal.node as usize].end_um, face) < 1e-9);
+        let want = length / r.powi(4);
+        let resistance = resistance_from_root(&graph, terminal.node);
+        assert!(
+            (resistance - want).abs() <= 1e-12 * want,
+            "{resistance} != {want}"
+        );
+    }
+    // Along an upper face, which holds no voxel, to a terminal on it: pieces without a voxel.
+    let (root, face) = ([50.0, 100.0, 50.0], [350.0, 100.0, 50.0]);
+    let raw = arterial(root, vec![segment(root, face, r)], &[face]);
+    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    assert_eq!(graph.nodes.len(), 3);
+    assert!(graph.nodes.iter().all(|node| node.voxel.is_none()));
 }
 
 #[test]

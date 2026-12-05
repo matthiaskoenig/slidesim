@@ -2480,13 +2480,12 @@ fn voxel_runs_refuse_what_they_cannot_do() {
     assert!(run.stderr.contains("--device"), "{}", run.stderr);
 }
 
-/// A beads run needs only the terminals of the trees. Where the trees are no graph the run can
-/// rasterize for the store's vessels (here every segment lies outside the box but for its
-/// terminal on the box's face, so no segment has a piece in it), the run goes on and writes the
-/// store without `vessels`, saying why in one line on stderr.
+/// Terminals on the lower faces of the box, each at the end of a segment that lies wholly outside
+/// it: the closed box holds them, so a beads run places their beads, and the store's vessels
+/// (for a viewer's tubes) are the segments as pieces without a voxel, every one outside the box.
 #[test]
-fn a_beads_run_goes_on_without_the_vessels_its_trees_cannot_give() {
-    let dir = scratch("a_beads_run_goes_on_without_the_vessels_its_trees_cannot_give");
+fn terminals_on_the_lower_faces_reached_from_outside_end_their_vessels_there() {
+    let dir = scratch("terminals_on_the_lower_faces_reached_from_outside_end_their_vessels_there");
     // Star trees of one segment: the hub of tree t at [100 t, 0, 0] mm, its terminal at
     // [100 t + 10, 20, 3] mm. The box's lower corner in y and z is the terminals' y and z.
     let set = dir.join("set");
@@ -2519,14 +2518,22 @@ fn a_beads_run_goes_on_without_the_vessels_its_trees_cannot_give() {
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
     let run = slidesim(&run_args);
     assert_success(&run);
-    let lines: Vec<&str> = (run.stderr.lines())
-        .filter(|line| line.contains("no vessels"))
-        .collect();
-    assert_eq!(lines.len(), 1, "{}", run.stderr);
-    assert!(lines[0].contains("no part in the box"), "{}", run.stderr);
+    assert!(!run.stderr.contains("no vessels"), "{}", run.stderr);
     let store = out.join("result.zarr");
     assert!(store.join("properties/bead_tag/0/zarr.json").is_file());
-    assert!(!store.join("vessels").exists());
+    // Each tree's one segment of about 22 mm, in pieces of at most a voxel (2 mm), the last
+    // ending at the terminal on the box's lower corner in y and z; no piece lies in the box.
+    let (shape, start) = zarr_array::<f64>(&out, "/vessels/start");
+    let (_, end) = zarr_array::<f64>(&out, "/vessels/end");
+    assert_eq!(shape, [3 * 12, 3]);
+    let outside = |p: &[f64]| p[1] < 20000.0 || p[2] < 3000.0;
+    for (start, end) in start.chunks(3).zip(end.chunks(3)) {
+        assert!(outside(start), "{start:?}");
+        assert!(
+            outside(end) || (end[1] == 20000.0 && end[2] == 3000.0),
+            "{end:?}"
+        );
+    }
     // The portal beads, at the highest pressure, feed the venous ones.
     let summary = summary_json(&out);
     let flow = |n: usize| {

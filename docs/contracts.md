@@ -888,7 +888,7 @@ the group lists the letters of the trees (`A`, `P`, `V`) in the order of their f
 array but `tree` has the attribute `units`. The flow of a piece is negative where the blood flows
 towards its root (the venous tree); in the beads mode, which does not simulate the trees, the
 pieces are those of the same graph and every flow is NaN, and where the trees do not rasterize as
-that graph (a segment without a positive radius, a terminal whose segment has no part in the box)
+that graph (a segment away from the terminals without a positive radius)
 the store has no `vessels` and the run says why on stderr: the
 beads need only the terminals. `vessels/<field>` holds the concentration of each field in the
 lumen of each piece at every output time; NaN in the beads mode, which does not transport the

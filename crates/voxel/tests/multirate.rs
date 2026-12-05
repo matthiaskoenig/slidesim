@@ -126,8 +126,8 @@ fn multirate_against_single_rate(times: &[f64], threads: usize, bounds: (f64, f6
 
 #[test]
 fn multirate_equals_single_rate_at_the_finest_step() {
-    // The bolus front in the trees and the first tissue, measured: largest 8.4e-3, summed
-    // 7.2e-4. With the coarser cells held at their value through their interval the largest
+    // The bolus front in the trees and the first tissue, measured: largest 8.9e-3, summed
+    // 6.3e-4. With the coarser cells held at their value through their interval the largest
     // difference was 9.9e-2 and the summed 6.2e-3; with the faces between levels first order (no
     // MUSCL there) the summed one 1.3e-1; with each face updated alone at the start of its
     // interval the field overshot the inflow.
@@ -137,8 +137,8 @@ fn multirate_equals_single_rate_at_the_finest_step() {
 #[test]
 #[ignore = "tens of minutes of single-rate steps, for the report"]
 fn multirate_equals_single_rate_at_the_finest_step_over_60_s() {
-    // Measured: largest 2.3e-2 at 1 s, 1.4e-2 at 5 s (fronts), 2.8e-3 at 20 s, 1.0e-2 at 30 s
-    // (the washout front), 2.3e-4 at 60 s; summed at most 2.3e-3.
+    // Measured: largest 2.2e-2 at 1 s, 1.4e-2 at 5 s (fronts), 2.5e-3 at 20 s, 1.0e-2 at 30 s
+    // (the washout front), 2.4e-4 at 60 s; summed at most 2.3e-3.
     multirate_against_single_rate(&[1.0, 5.0, 10.0, 20.0, 30.0, 40.0, 60.0], 8, (5e-2, 5e-3));
 }
 
@@ -200,8 +200,8 @@ fn orders(row: &[(f64, f64)]) -> Vec<(f64, f64)> {
 #[test]
 fn multirate_converges_at_second_order_in_time() {
     // The coupling of the levels is second order in time: halving the Courant number divides the
-    // difference to the single-rate run by about 4. Measured at 1 s: orders 2.33 (largest) and
-    // 2.15 (summed); 1.0 with the coarser cells held at their value through their interval.
+    // difference to the single-rate run by about 4. Measured at 1 s: orders 2.32 (largest) and
+    // 2.16 (summed); 1.0 with the coarser cells held at their value through their interval.
     let table = multirate_convergence(&[0.45, 0.225], &[1.0], 4);
     let [(largest, summed)] = orders(&table[0])[..] else {
         unreachable!()

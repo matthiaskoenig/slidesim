@@ -532,10 +532,19 @@ fn the_tree_solve_on_the_segments_of_set_10_has_the_generators_node_pressures() 
 
 #[test]
 fn inflow_equals_outflow() {
-    // The imbalance held to 1e-10 itself, without the rounding floor of its tolerance (1.9e-9
-    // here, loose in the trees mode: the trees' rows dominate the magnitudes), which `solve`
-    // would stop at.
     let problem = set_10_problem("trees", 1000.0);
+    // The default solve holds the imbalance to its tolerance: 1e-10, or the rounding floor where
+    // that is above it (1.9e-9 here, loose in the trees mode: the trees' rows dominate the
+    // magnitudes).
+    let default = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
+    assert!(
+        default.imbalance <= default.imbalance_tolerance,
+        "{} > {}",
+        default.imbalance,
+        default.imbalance_tolerance
+    );
+    assert!(default.imbalance_tolerance >= 1e-10);
+    // Held to 1e-10 itself, without the rounding floor.
     let exact = Tolerances {
         residual: 1e-10,
         imbalance: 1e-10,
