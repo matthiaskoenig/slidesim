@@ -25,8 +25,8 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # the list of the profile ci (scripts/tests/nextest_config.py checks that they agree).
 #
 # Every CPU: the default number of threads of the CLI is all of them; the CPU references of the
-# GPU benchmarks (ignored but for --run-ignored) run on 32; the GPU memory test reads the
-# device's free memory, which a test beside it would change.
+# GPU benchmarks (ignored but for --run-ignored) run on 32; the GPU memory tests read the
+# device's free memory, which a test beside them would change (and the refusal's takes it all).
 [[profile.default.overrides]]
 filter = """
 (binary_id(slidesim::cli) & test(=summary_records_threads)) \
@@ -37,6 +37,7 @@ filter = """
                                       | test(=the_device_memory_of_a_single_transport_stays_within_its_estimate) \
                                       | test(=the_device_memory_of_a_double_transport_stays_within_its_estimate) \
                                       | test(=the_graphs_of_a_base_step_of_16_levels_stay_within_the_estimate)))\
+| (binary_id(voxel::run_cuda) & test(=a_transport_beyond_the_free_memory_is_refused_before_the_perfusion))\
 """
 threads-required = "num-test-threads"
 priority = 100
@@ -289,7 +290,8 @@ filter = """
    | (binary_id(voxel::transport_cuda) & (test(=gpu_transport_timings_on_set_10) \
                                          | test(=the_device_memory_of_a_single_transport_stays_within_its_estimate) \
                                          | test(=the_device_memory_of_a_double_transport_stays_within_its_estimate) \
-                                         | test(=the_graphs_of_a_base_step_of_16_levels_stay_within_the_estimate)))) \
+                                         | test(=the_graphs_of_a_base_step_of_16_levels_stay_within_the_estimate))) \
+   | (binary_id(voxel::run_cuda) & test(=a_transport_beyond_the_free_memory_is_refused_before_the_perfusion))) \
 | ((binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
    | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo)) \
    | (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_eight_threads)) \

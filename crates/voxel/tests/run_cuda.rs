@@ -1,16 +1,19 @@
 //! A voxel run end to end on a CUDA device in single precision ([`voxel::run::run`]): the same
 //! store bit for bit and the same numbers on every run of the same build, the balance of its
-//! totals closed to 1e-6 by their double sums, no concentration below 0, and a base step the
-//! levels it takes shorten.
+//! totals closed to 1e-6 by their double sums, no concentration below 0, a base step the
+//! levels it takes shorten, and a transport the device's free memory cannot hold refused before
+//! the perfusion.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use cudarc::driver::CudaContext;
 use serde_json::Value;
+use voxel::VoxelError;
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run};
 use voxel::store::RESULT_STORE;
 use voxel::testing::cuda_or_skip;
@@ -161,4 +164,62 @@ fn levels_max_shortens_the_base_step_on_a_cuda_device() {
     assert_eq!(s.base_dt, 8.0 * s.stable_dt);
     assert!(s.base_dt < u.base_dt);
     assert!(s.residual <= 1e-6, "{:e}", s.residual);
+}
+
+/// The lines the run logs at the info level and above, its progress on stderr in the CLI.
+static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A logger which keeps the run's lines in [`LINES`].
+struct Lines;
+
+impl log::Log for Lines {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            LINES.lock().unwrap().push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+#[test]
+fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
+    // Set 10 trees at 1000 um, whose transport needs some 105 MB of device memory, with all the
+    // device's memory but 48 MiB taken by a buffer of the test: the run is refused with the
+    // transport's need and the free bytes once the problem is assembled, before the perfusion is
+    // solved (no progress line of it), and leaves no output.
+    let Some(dev) = cuda_or_skip() else { return };
+    log::set_logger(&Lines).unwrap();
+    log::set_max_level(log::LevelFilter::Info);
+    let dir = scratch("refused");
+    let study = study(&dir, "trees");
+    let out = dir.join("out");
+    let stream = CudaContext::new(dev.ordinal()).unwrap().default_stream();
+    const LEFT: u64 = 48 << 20;
+    let free = dev.free_memory().unwrap();
+    let taken = stream.alloc_zeros::<u8>((free - LEFT) as usize).unwrap();
+    stream.synchronize().unwrap();
+    let left = dev.free_memory().unwrap();
+    let error = run(&study, &out, DeviceChoice::Cuda, Some(1)).unwrap_err();
+    drop(taken);
+    eprintln!("{left} bytes free: {error}");
+    let VoxelError::Memory { part, needed, free } = &error else {
+        panic!("not a memory error: {error}");
+    };
+    // The bound of the assembled problem's, not the exact need of the plan's levels.
+    assert_eq!(
+        part,
+        "the transport of field 'ged' (at most, before its time step levels are known)"
+    );
+    assert!(free < needed && *needed < 4 * LEFT, "{error}");
+    let lines = LINES.lock().unwrap().clone();
+    assert_eq!(lines, ["voxel run: setup"]);
+    assert!(
+        !out.exists() || files(&out).is_empty(),
+        "the run left outputs"
+    );
 }
