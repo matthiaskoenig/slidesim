@@ -5,11 +5,12 @@
 // compile options (`-DREAL=float` or `-DREAL=double`). The engine's other constants come as
 // options too, from the Rust constants they must agree with (crates/voxel/src/cuda/mod.rs):
 // DOT_THREADS and DOT_BLOCKS, the shape of the dot product; COARSEST, the most cells along each
-// axis of the multigrid's coarsest level; COARSEST_THREADS, the threads of its block.
+// axis of the multigrid's coarsest level; COARSEST_THREADS, the threads of its block;
+// TRANSPORT_THREADS, the threads of a block of the transport's kernels.
 
 #if !defined(REAL) || !defined(DOT_THREADS) || !defined(DOT_BLOCKS) || !defined(COARSEST) || \
-    !defined(COARSEST_THREADS)
-#error "REAL, DOT_THREADS, DOT_BLOCKS, COARSEST and COARSEST_THREADS must be defined"
+    !defined(COARSEST_THREADS) || !defined(TRANSPORT_THREADS)
+#error "REAL, DOT_THREADS, DOT_BLOCKS, COARSEST, COARSEST_THREADS, TRANSPORT_THREADS: undefined"
 #endif
 
 static_assert(COARSEST * COARSEST * COARSEST <= COARSEST_THREADS,

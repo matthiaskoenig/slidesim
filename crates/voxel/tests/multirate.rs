@@ -38,7 +38,7 @@ fn inflow(tags: &[&str], points: &[[f64; 2]]) -> VoxelOptions {
 
 /// The lowest and the highest concentration of `transport`'s cells.
 fn range(transport: &Transport) -> (f64, f64) {
-    let u = transport.state();
+    let u = transport.state().unwrap();
     let min = u.iter().copied().fold(f64::INFINITY, f64::min);
     let max = u.iter().copied().fold(0.0, f64::max);
     (min, max)
@@ -90,7 +90,7 @@ fn multirate_against_single_rate(times: &[f64], threads: usize, bounds: (f64, f6
         let start = Instant::now();
         single.advance(t).unwrap();
         time_single += start.elapsed().as_secs_f64();
-        let (u_multi, u_single) = (multi.state(), single.state());
+        let (u_multi, u_single) = (multi.state().unwrap(), single.state().unwrap());
         let highest = u_single.iter().copied().fold(0.0, f64::max);
         let (largest, summed) = differences(&u_multi, &u_single);
         eprintln!(
@@ -171,11 +171,11 @@ fn multirate_convergence(cfls: &[f64], times: &[f64], threads: usize) -> Vec<Vec
     let mut table = Vec::new();
     for &t in times {
         single.advance(t).unwrap();
-        let reference = single.state();
+        let reference = single.state().unwrap();
         let row: Vec<(f64, f64)> = (multi.iter_mut())
             .map(|m| {
                 m.advance(t).unwrap();
-                differences(&m.state(), &reference)
+                differences(&m.state().unwrap(), &reference)
             })
             .collect();
         for (cfl, (largest, summed)) in cfls.iter().zip(&row) {
@@ -389,7 +389,7 @@ fn a_rough_field_stays_within_its_range_over_the_levels() {
     let (dt, max) = (plan.dt(), plan.levels().max);
     assert!(max >= 2, "{max} levels");
     let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
-    let rough: Vec<f64> = (0..transport.state().len() as u64)
+    let rough: Vec<f64> = (0..transport.state().unwrap().len() as u64)
         .map(|c| {
             // splitmix64 of the cell's index, its top 53 bits as a fraction in [0, 1).
             let mut z = c.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -436,7 +436,7 @@ fn a_constant_field_stays_constant_over_the_levels() {
         assert!(max >= 2, "{mode}: {max} levels");
         let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
         transport.advance(10.0 * dt).unwrap();
-        let deviation = (transport.state().iter())
+        let deviation = (transport.state().unwrap().iter())
             .map(|u| (u - 0.3).abs())
             .fold(0.0, f64::max);
         eprintln!(
@@ -565,7 +565,7 @@ fn overlapping_wells_conserve_mass() {
         transport.advance(transport.time() + dt).unwrap();
         lowest = lowest.min(range(&transport).0);
     }
-    let totals = transport.boundary();
+    let totals = transport.boundary().unwrap();
     let residual = balance(&transport, 0.0);
     eprintln!(
         "overlapping wells: flows into the {} shared voxels {left:.4e} and {right:.4e} um^3/s, \
@@ -592,9 +592,14 @@ fn multirate_is_bitwise_alike_on_one_and_four_threads() {
         let device = Device::Cpu { threads };
         let mut transport = Transport::new(plan.clone(), &device, Precision::Double).unwrap();
         transport.advance(5.0 * dt).unwrap();
-        let totals = transport.boundary();
-        let amounts = transport.amounts();
-        let mut bits: Vec<u64> = transport.state().iter().map(|u| u.to_bits()).collect();
+        let totals = transport.boundary().unwrap();
+        let amounts = transport.amounts().unwrap();
+        let mut bits: Vec<u64> = transport
+            .state()
+            .unwrap()
+            .iter()
+            .map(|u| u.to_bits())
+            .collect();
         bits.extend((totals.inflow.iter().chain(&totals.outflow)).map(|x| x.to_bits()));
         bits.extend([amounts.blood, amounts.lumen, totals.continuity].map(f64::to_bits));
         bits

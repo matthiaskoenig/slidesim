@@ -1,0 +1,288 @@
+//! The multirate transport on a CUDA device against the CPU reference: the same concentrations
+//! in double precision to 1e-10 and in single precision to 1e-4, the balance of a single precision
+//! run closed to 1e-6 by its double sums, the same bits on every run, and the device memory within
+//! its estimate.
+//!
+//! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
+//! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
+
+use std::time::Instant;
+
+use contracts::{FieldSpec, Inflow, Precision, VoxelOptions};
+use voxel::cuda::memory::{GRANULE, transport_bytes_of};
+use voxel::perfusion::{self, PerfusionSolution};
+use voxel::testing::cuda_or_skip;
+use voxel::transport::{Transport, TransportPlan};
+use voxel::{CudaDevice, Device, PerfusionProblem};
+
+mod common;
+
+use common::transport::{balance, plan_at_base_step, set_10, set_10_flow};
+
+/// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
+/// end of the minute.
+const TIMES: [f64; 4] = [5.0, 20.0, 30.0, 60.0];
+
+/// The threads of the CPU reference.
+const THREADS: usize = 8;
+
+/// The options with a bolus of 1 mM for 20 s at the arterial and portal roots, falling to 0 over
+/// the next second.
+fn bolus() -> VoxelOptions {
+    VoxelOptions {
+        inflow: (["A_root", "P_root"].iter())
+            .map(|tag| Inflow {
+                tag: (*tag).into(),
+                field: "ged".into(),
+                points: vec![[0.0, 1.0], [20.0, 1.0], [21.0, 0.0]],
+            })
+            .collect(),
+        ..VoxelOptions::default()
+    }
+}
+
+/// The plan of set 10 trees at 1000 um with the bolus, at its base step, the field at 0 at
+/// time 0.
+fn set_10_bolus() -> TransportPlan {
+    let (problem, flow, mut field) = set_10_flow("trees");
+    field.initial = 0.0;
+    let plan = plan_at_base_step(&problem, &flow, &field, &bolus());
+    assert!(plan.levels().max >= 2, "set 10 trees spans several levels");
+    plan
+}
+
+/// The largest difference between `actual` and `expected` relative to the largest magnitude of
+/// `expected`.
+fn max_relative_difference(actual: &[f64], expected: &[f64]) -> f64 {
+    assert_eq!(actual.len(), expected.len());
+    let scale = expected.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    let worst = (actual.iter().zip(expected))
+        .map(|(a, e)| (a - e).abs())
+        .fold(0.0f64, f64::max);
+    worst / scale
+}
+
+/// What a run gives at a time: the concentrations, the amounts in the blood and the lumen, the
+/// inflow and outflow per boundary and the continuity amount.
+struct Snapshot {
+    /// The concentration of each cell.
+    state: Vec<f64>,
+    /// The blood's and the lumen's amounts, the inflows, the outflows, then the continuity.
+    sums: Vec<f64>,
+}
+
+/// The snapshot of `transport` now.
+fn snapshot(transport: &Transport) -> Snapshot {
+    let amounts = transport.amounts().unwrap();
+    let totals = transport.boundary().unwrap();
+    let mut sums = vec![amounts.blood, amounts.lumen];
+    sums.extend(totals.inflow.iter().chain(&totals.outflow));
+    sums.push(totals.continuity);
+    Snapshot {
+        state: transport.state().unwrap(),
+        sums,
+    }
+}
+
+/// The snapshots of a run of `plan` on `device` in `precision` at each of `times`, and the run.
+fn run(
+    plan: &TransportPlan,
+    device: &Device,
+    precision: Precision,
+    times: &[f64],
+) -> (Vec<Snapshot>, Transport) {
+    let mut transport = Transport::new(plan.clone(), device, precision).unwrap();
+    let start = Instant::now();
+    let mut snapshots = Vec::new();
+    for &t in times {
+        transport.advance(t).unwrap();
+        snapshots.push(snapshot(&transport));
+    }
+    eprintln!(
+        "{device:?} in {precision:?}: {} base steps of {:.4e} s over the levels {:?} to {} s in \
+         {:.2} s",
+        transport.steps(),
+        plan.dt(),
+        plan.levels().histogram(),
+        times[times.len() - 1],
+        start.elapsed().as_secs_f64()
+    );
+    (snapshots, transport)
+}
+
+/// Set 10 trees with the bolus on `device` in `precision` against the CPU at each of [`TIMES`]:
+/// asserts the concentrations and the sums within `bound` of the CPU's, relative to the largest
+/// of each.
+fn transport_matches_the_cpu(dev: CudaDevice, precision: Precision, bound: f64) {
+    let plan = set_10_bolus();
+    let cpu = Device::Cpu { threads: THREADS };
+    let (expected, _) = run(&plan, &cpu, Precision::Double, &TIMES);
+    let (actual, _) = run(&plan, &Device::Cuda(dev), precision, &TIMES);
+    for ((t, a), e) in TIMES.iter().zip(&actual).zip(&expected) {
+        let state = max_relative_difference(&a.state, &e.state);
+        // The amounts and the boundaries' inflows and outflows each relative to itself (at least
+        // 1e-12 of the amount); the continuity amount, a sum of terms of both signs 1e-9 of the
+        // amounts or less, relative to the amounts.
+        let scale = e.sums[0] + e.sums[1];
+        let last = e.sums.len() - 1;
+        let sums = (a.sums[..last].iter().zip(&e.sums[..last]))
+            .map(|(x, y)| (x - y).abs() / y.abs().max(1e-12 * scale))
+            .fold(0.0f64, f64::max);
+        let continuity = (a.sums[last] - e.sums[last]).abs() / scale;
+        let highest = e.state.iter().copied().fold(0.0, f64::max);
+        eprintln!(
+            "{precision:?} at {t} s: highest {highest:.4} mM, concentrations within \
+             {state:.3e}, amounts and boundaries within {sums:.3e}, continuity within \
+             {continuity:.3e} of the CPU's"
+        );
+        assert!(
+            state <= bound,
+            "{precision:?} at {t} s: concentrations {state:e}"
+        );
+        assert!(sums <= bound, "{precision:?} at {t} s: sums {sums:e}");
+        assert!(
+            continuity <= bound,
+            "{precision:?} at {t} s: continuity {continuity:e} of the amount"
+        );
+    }
+}
+
+#[test]
+fn gpu_double_transport_matches_the_cpu() {
+    let Some(dev) = cuda_or_skip() else { return };
+    transport_matches_the_cpu(dev, Precision::Double, 1e-10);
+}
+
+#[test]
+fn gpu_single_transport_within_1e_4() {
+    let Some(dev) = cuda_or_skip() else { return };
+    transport_matches_the_cpu(dev, Precision::Single, 1e-4);
+}
+
+#[test]
+fn gpu_single_balance_residual_below_1e_6() {
+    // The concentrations in float, the amounts, the inflow and outflow and the continuity
+    // amount summed in double: the balance of the minute closes to the floats' rounding.
+    let Some(dev) = cuda_or_skip() else { return };
+    let plan = set_10_bolus();
+    let (_, transport) = run(&plan, &Device::Cuda(dev), Precision::Single, &TIMES);
+    let balance = balance(&transport, 0.0);
+    let lowest = transport.state().unwrap().into_iter().fold(0.0, f64::min);
+    eprintln!("single precision over 60 s: balance {balance:.3e}, lowest {lowest:e} mM");
+    assert!(balance.abs() <= 1e-6, "balance {balance:e}");
+    assert!(lowest >= 0.0, "a negative concentration {lowest:e}");
+}
+
+#[test]
+fn gpu_transport_is_bitwise_reproducible() {
+    let Some(dev) = cuda_or_skip() else { return };
+    let plan = set_10_bolus();
+    let device = Device::Cuda(dev);
+    for precision in [Precision::Single, Precision::Double] {
+        let bits = || {
+            let (snapshots, _) = run(&plan, &device, precision, &TIMES);
+            (snapshots.iter())
+                .flat_map(|s| s.state.iter().chain(&s.sums).map(|x| x.to_bits()))
+                .collect::<Vec<u64>>()
+        };
+        assert!(
+            bits() == bits(),
+            "two runs in {precision:?} differ in their bits"
+        );
+    }
+}
+
+/// Set 10 trees at `voxel_um`: the problem, its perfusion on the GPU in double (the CPU's at
+/// 1000 um) and the study's field at 0.
+fn set_10_on(dev: &CudaDevice, voxel_um: f64) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
+    let (spec, perfusion, mut field, raw) = set_10("trees", voxel_um);
+    field.initial = 0.0;
+    let problem = PerfusionProblem::assemble(&spec, &perfusion, &raw).unwrap();
+    let device = Device::Cuda(dev.clone());
+    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    (problem, flow, field)
+}
+
+#[test]
+fn the_device_memory_of_a_transport_stays_within_its_estimate() {
+    // Each buffer counted at its size: the transport's buffers hold no more than the estimate,
+    // which rounds each up to the driver's granule, and not much less.
+    let Some(dev) = cuda_or_skip() else { return };
+    let plan = set_10_bolus();
+    for precision in [Precision::Single, Precision::Double] {
+        let estimate = transport_bytes_of(&plan, precision).unwrap();
+        let before = dev.live_bytes();
+        let transport =
+            Transport::new(plan.clone(), &Device::Cuda(dev.clone()), precision).unwrap();
+        let held = dev.live_bytes() - before;
+        eprintln!(
+            "{precision:?}: {} cells, {held} bytes held, estimate {estimate} bytes",
+            plan.cells()
+        );
+        assert!(held <= estimate, "{held} bytes held, estimate {estimate}");
+        // Each of the some 40 buffers is rounded up by less than a granule.
+        assert!(
+            estimate <= held + 48 * GRANULE,
+            "{held} bytes held, estimate {estimate}"
+        );
+        drop(transport);
+        assert_eq!(dev.live_bytes(), before);
+    }
+}
+
+#[test]
+#[ignore = "a benchmark of minutes, for the report"]
+fn gpu_transport_timings_on_set_10() {
+    // Set 10 trees at 1000, 500 and 200 um with the bolus: a few base steps on the CPU (32
+    // threads) and on the GPU in both precisions, each after one step that compiles and warms.
+    let Some(dev) = cuda_or_skip() else { return };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(32)
+        .build()
+        .unwrap();
+    for (voxel_um, steps) in [(1000.0, 20u32), (500.0, 10), (200.0, 4)] {
+        let (problem, flow, field) = pool.install(|| set_10_on(&dev, voxel_um));
+        let plan = pool.install(|| {
+            let plan = TransportPlan::new(&problem, &flow, &field, &bolus()).unwrap();
+            let dt = plan.base_dt();
+            plan.with_dt(dt).unwrap()
+        });
+        let (cells, dt) = (plan.cells(), plan.dt());
+        let histogram = plan.levels().histogram();
+        eprintln!(
+            "set 10 trees at {voxel_um} um: {cells} cells, base step {dt:.4e} s, levels \
+             {histogram:?}"
+        );
+        drop(problem);
+        drop(flow);
+        let devices = [
+            (Device::Cpu { threads: 32 }, Precision::Double),
+            (Device::Cuda(dev.clone()), Precision::Double),
+            (Device::Cuda(dev.clone()), Precision::Single),
+        ];
+        for (device, precision) in devices {
+            let built = Instant::now();
+            let mut transport = Transport::new(plan.clone(), &device, precision).unwrap();
+            transport.advance(dt).unwrap();
+            let _ = transport.amounts().unwrap();
+            let warm = built.elapsed().as_secs_f64();
+            let start = Instant::now();
+            transport.advance(f64::from(steps + 1) * dt).unwrap();
+            let _ = transport.amounts().unwrap();
+            let each = start.elapsed().as_secs_f64() / f64::from(steps);
+            let bytes = match &device {
+                Device::Cuda(_) => transport_bytes_of(&plan, precision).unwrap(),
+                Device::Cpu { .. } => 0,
+            };
+            eprintln!(
+                "  {}: built and first step {warm:.3} s, {each:.4} s per base step over {steps}, \
+                 {bytes} device bytes ({:.1} per cell)",
+                match &device {
+                    Device::Cpu { threads } => format!("CPU {threads} threads"),
+                    Device::Cuda(_) => format!("GPU {precision:?}"),
+                },
+                bytes as f64 / cells as f64
+            );
+        }
+    }
+}

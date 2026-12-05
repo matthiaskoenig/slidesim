@@ -32,8 +32,15 @@
 //! prediction of its value at the interval's end, bounded so that its step stays non-negative:
 //! the coupling across levels is second order in time. At or below the stable step
 //! ([`TransportPlan::stable_dt`]) every cell is at level 0 and the scheme is single rate.
+//!
+//! The CPU runs the scheme in double precision, the reference. A CUDA device runs the same scheme
+//! step for step with its concentrations in `float` or `double`: the faces of each level grouped
+//! by kind, a launch per level's faces and per level's cells, the launches of a base step
+//! captured once into a CUDA graph; the amounts, the boundary's inflow and outflow and the
+//! compensation's amount summed in double in a fixed order.
 
 mod cpu;
+mod cuda;
 pub mod levels;
 mod plan;
 
@@ -43,6 +50,7 @@ use rayon::prelude::*;
 
 use crate::{Device, VoxelError};
 
+pub use cuda::LEVELS_LIMIT as CUDA_LEVELS_LIMIT;
 pub use plan::{Boundary, InflowTable, TransportPlan};
 
 /// The amounts of the field in the two compartments the blood carries it in, in mM um^3.
@@ -77,15 +85,19 @@ enum Backend {
         /// The pool.
         pool: ThreadPool,
         /// The state.
-        state: cpu::Cpu,
+        state: Box<cpu::Cpu>,
     },
+    /// A CUDA device, in the precision asked.
+    Cuda(Box<dyn cuda::DeviceTransport>),
 }
 
 /// A transport of a field over its [`TransportPlan`], advanced in base steps of the plan's step,
 /// each over the plan's levels.
 ///
 /// On the CPU the concentrations are doubles and every result is the same bit for bit on any
-/// number of threads. The amounts and the boundary totals are sums in double in a fixed order.
+/// number of threads. On a CUDA device they are in the precision asked, `float` or `double`, and
+/// every result is the same bit for bit on every run of the same build on the same device. The
+/// amounts and the boundary totals are sums in double in a fixed order on either.
 #[derive(Debug)]
 pub struct Transport {
     /// The finite volumes and the step.
@@ -103,11 +115,16 @@ pub struct Transport {
 impl Transport {
     /// The transport of `plan` on `device` at time 0, every cell at the field's initial
     /// concentration. The CPU ([`Device::Cpu`]) runs in double precision whatever `precision`
-    /// asks: it is the reference.
+    /// asks: it is the reference. A CUDA device ([`Device::Cuda`]) runs in `precision`, its
+    /// arrays sized from the plan's counts and checked against the device's free memory before
+    /// any is allocated ([`crate::cuda::memory::transport_bytes_of`]).
     ///
     /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`])
     /// and a CPU of 0 threads; [`VoxelError::Solver`] where its pool cannot be built;
-    /// [`VoxelError::Cuda`] for a CUDA device, which the transport does not run on yet.
+    /// [`VoxelError::Memory`] where the transport does not fit the CUDA device;
+    /// [`VoxelError::Capacity`] for more levels than a CUDA device takes ([`CUDA_LEVELS_LIMIT`])
+    /// or more faces than its links index (2^31); [`VoxelError::Cuda`] where NVRTC or the driver
+    /// fail.
     pub fn new(
         plan: TransportPlan,
         device: &Device,
@@ -129,15 +146,13 @@ impl Transport {
                 }
                 let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
                     .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
-                let state = cpu::Cpu::new(&plan);
+                let state = Box::new(cpu::Cpu::new(&plan));
                 Backend::Cpu { pool, state }
             }
-            Device::Cuda(_) => {
-                return Err(VoxelError::Cuda(format!(
-                    "the transport does not run on a CUDA device yet (asked in {precision:?} \
-                     precision): run it on the CPU"
-                )));
-            }
+            Device::Cuda(device) => Backend::Cuda(match precision {
+                Precision::Single => Box::new(cuda::Gpu::<f32>::new(&plan, device)?),
+                Precision::Double => Box::new(cuda::Gpu::<f64>::new(&plan, device)?),
+            }),
         };
         Ok(Transport {
             plan,
@@ -153,7 +168,9 @@ impl Transport {
     /// equal steps (no sliver of a step, and no step above the plan's). A shorter base step
     /// keeps the plan's levels and shortens each level's step alike.
     ///
-    /// Errors: [`VoxelError::Contract`] for a `t_end` that is not finite or before the time.
+    /// Errors: [`VoxelError::Contract`] for a `t_end` that is not finite or before the time;
+    /// [`VoxelError::Cuda`] where a copy or a launch on a CUDA device fails (the time then stays
+    /// where it was, the state is undefined).
     pub fn advance(&mut self, t_end: f64) -> Result<(), VoxelError> {
         if !(t_end.is_finite() && t_end >= self.time) {
             return Err(VoxelError::Contract(ContractError::Invalid(format!(
@@ -164,35 +181,24 @@ impl Transport {
         let dt = self.plan.dt;
         let start = self.time;
         let plan = &self.plan;
+        let (steps, longest) = (&mut self.steps, &mut self.longest);
+        let mut count = |h: f64| {
+            *steps += 1;
+            *longest = longest.max(h);
+        };
         match &mut self.backend {
             Backend::Cpu { pool, state } => pool.install(|| {
-                let mut step = |t: f64, h: f64| {
+                base_steps(start, t_end, dt, |t, h| {
                     state.step(plan, t, h);
-                    self.steps += 1;
-                    self.longest = self.longest.max(h);
-                };
-                let mut k = 0u64;
-                loop {
-                    let t = start + k as f64 * dt;
-                    let rest = t_end - t;
-                    if rest <= 0.0 {
-                        break;
-                    }
-                    if rest <= dt {
-                        step(t, rest);
-                        break;
-                    }
-                    if rest < 2.0 * dt {
-                        // Halves below `dt`: `rest / 2` is exact.
-                        let half = 0.5 * rest;
-                        step(t, half);
-                        step(t + half, half);
-                        break;
-                    }
-                    step(t, dt);
-                    k += 1;
-                }
-            }),
+                    count(h);
+                    Ok(())
+                })
+            })?,
+            Backend::Cuda(state) => base_steps(start, t_end, dt, |t, h| {
+                state.step(plan, t, h)?;
+                count(h);
+                Ok(())
+            })?,
         }
         self.time = t_end;
         Ok(())
@@ -221,10 +227,12 @@ impl Transport {
 
     /// The concentration of each voxel's blood in mM ([`crate::Grid::index`] order), NaN outside
     /// the blood compartment (a bead voxel, a voxel without tissue).
-    pub fn tissue(&self) -> Vec<f32> {
-        let u = self.state();
+    ///
+    /// Errors: those of [`Transport::state`].
+    pub fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
+        let u = self.state()?;
         let plan = &self.plan;
-        self.install(|| {
+        Ok(self.install(|| {
             (plan.voxel_cell.par_iter())
                 .map(|&c| {
                     if c == plan::NONE {
@@ -234,31 +242,35 @@ impl Transport {
                     }
                 })
                 .collect()
-        })
+        }))
     }
 
     /// The concentration of each node's lumen in mM, in the order of the graph's nodes.
-    pub fn nodes(&self) -> Vec<f32> {
-        let u = self.state();
-        u[self.plan.tissue_cells..]
-            .iter()
+    ///
+    /// Errors: those of [`Transport::state`].
+    pub fn nodes(&self) -> Result<Vec<f32>, VoxelError> {
+        let u = self.state()?;
+        Ok((u[self.plan.tissue_cells..].iter())
             .map(|&u| u as f32)
-            .collect()
+            .collect())
     }
 
     /// The concentration of each cell in mM, in double: the tissue cells, then the nodes
-    /// ([`TransportPlan::cells`]).
-    pub fn state(&self) -> Vec<f64> {
+    /// ([`TransportPlan::cells`]); from a CUDA device its values in the precision it runs in.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy from a CUDA device fails.
+    pub fn state(&self) -> Result<Vec<f64>, VoxelError> {
         match &self.backend {
-            Backend::Cpu { state, .. } => state.u.clone(),
+            Backend::Cpu { state, .. } => Ok(state.u.clone()),
+            Backend::Cuda(state) => state.state(),
         }
     }
 
     /// Sets the concentration of each cell to `values` in mM, in the order of
-    /// [`Transport::state`].
+    /// [`Transport::state`]; on a CUDA device rounded to the precision it runs in.
     ///
     /// Errors: [`VoxelError::Contract`] for a length other than the cells' and a value that is
-    /// not finite and `>= 0`.
+    /// not finite and `>= 0`; [`VoxelError::Cuda`] where the copy to a CUDA device fails.
     pub fn set_state(&mut self, values: &[f64]) -> Result<(), VoxelError> {
         let invalid = |message: String| VoxelError::Contract(ContractError::Invalid(message));
         if values.len() != self.plan.cells() {
@@ -277,16 +289,20 @@ impl Transport {
         }
         match &mut self.backend {
             Backend::Cpu { state, .. } => state.u.copy_from_slice(values),
+            Backend::Cuda(state) => state.set_state(values)?,
         }
         Ok(())
     }
 
     /// The amounts in the tissue's blood and in the lumen.
-    pub fn amounts(&self) -> Amounts {
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
+    pub fn amounts(&self) -> Result<Amounts, VoxelError> {
         let (blood, lumen) = match &self.backend {
             Backend::Cpu { pool, state } => pool.install(|| state.amounts(&self.plan)),
+            Backend::Cuda(state) => state.amounts()?,
         };
-        Amounts { blood, lumen }
+        Ok(Amounts { blood, lumen })
     }
 
     /// The amounts that entered and left through each boundary since time 0, and the amount
@@ -300,24 +316,60 @@ impl Transport {
     /// natural condition), and roots do not. Each boundary face's amount of a step, `h (F0 +
     /// F1) / 2`, counts as inflow where it is positive and as outflow where it is negative: a
     /// field diffusing back into an arterial bead leaves through it.
-    pub fn boundary(&self) -> BoundaryTotals {
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy from a CUDA device fails.
+    pub fn boundary(&self) -> Result<BoundaryTotals, VoxelError> {
         let (inflow, outflow, continuity) = match &self.backend {
             Backend::Cpu { state, .. } => {
                 let (inflow, outflow) = state.totals(&self.plan);
                 (inflow, outflow, state.continuity())
             }
+            Backend::Cuda(state) => state.totals(&self.plan)?,
         };
-        BoundaryTotals {
+        Ok(BoundaryTotals {
             inflow,
             outflow,
             continuity,
-        }
+        })
     }
 
-    /// `f` on the device's threads.
+    /// `f` on the device's threads: the CPU's pool, or the pool it is called in for a CUDA
+    /// device.
     fn install<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
         match &self.backend {
             Backend::Cpu { pool, .. } => pool.install(f),
+            Backend::Cuda(_) => f(),
         }
+    }
+}
+
+/// Calls `step(t, h)` for each base step from `start` to `t_end` in steps of `dt`, and the rest
+/// up to it: a rest of at most a step in one step, a rest of one to two steps in two equal steps.
+///
+/// Errors: the first error of `step`.
+fn base_steps(
+    start: f64,
+    t_end: f64,
+    dt: f64,
+    mut step: impl FnMut(f64, f64) -> Result<(), VoxelError>,
+) -> Result<(), VoxelError> {
+    let mut k = 0u64;
+    loop {
+        let t = start + k as f64 * dt;
+        let rest = t_end - t;
+        if rest <= 0.0 {
+            return Ok(());
+        }
+        if rest <= dt {
+            return step(t, rest);
+        }
+        if rest < 2.0 * dt {
+            // Halves below `dt`: `rest / 2` is exact.
+            let half = 0.5 * rest;
+            step(t, half)?;
+            return step(t + half, half);
+        }
+        step(t, dt)?;
+        k += 1;
     }
 }

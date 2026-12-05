@@ -36,18 +36,73 @@ pub(crate) const DOT_BLOCKS: u32 = 1024;
 /// The threads of the block of the multigrid's coarsest level, a thread per cell.
 pub(crate) const COARSEST_THREADS: u32 = 512;
 
+/// The threads of a block of the transport's kernels, and the terms of a block's sum of the
+/// compensation's amount.
+pub(crate) const TRANSPORT_THREADS: u32 = 256;
+
+/// The most links of a row a thread of the transport sums alone: a cell with a longer row (a
+/// terminal node with the well links to its ball) has a block of [`TRANSPORT_THREADS`] threads
+/// sum it in a tree.
+pub(crate) const TRANSPORT_LONG_ROW: usize = 64;
+
 // The coarsest level has at most COARSEST cells along each axis, a thread each.
 const _: () = assert!(COARSEST.pow(3) <= COARSEST_THREADS as usize);
 
 /// The constants every kernel source is compiled with (`-D<name>=<value>`), so the kernels and
 /// the launches agree and the constants enter the PTX cache's key.
-fn defines() -> [String; 4] {
+fn defines() -> [String; 5] {
     [
         format!("-DDOT_THREADS={DOT_THREADS}"),
         format!("-DDOT_BLOCKS={DOT_BLOCKS}"),
         format!("-DCOARSEST={COARSEST}"),
         format!("-DCOARSEST_THREADS={COARSEST_THREADS}"),
+        format!("-DTRANSPORT_THREADS={TRANSPORT_THREADS}"),
     ]
+}
+
+/// The floating point type `REAL` of a precision's fields on the device.
+pub(crate) trait Real:
+    cudarc::driver::DeviceRepr
+    + cudarc::driver::ValidAsZeroBits
+    + Copy
+    + Default
+    + Send
+    + Sync
+    + std::fmt::Debug
+    + 'static
+{
+    /// The precision.
+    const PRECISION: Precision;
+
+    /// `x` rounded to the type.
+    fn from_f64(x: f64) -> Self;
+
+    /// The value in double, exact.
+    fn to_f64(self) -> f64;
+}
+
+impl Real for f32 {
+    const PRECISION: Precision = Precision::Single;
+
+    fn from_f64(x: f64) -> f32 {
+        x as f32
+    }
+
+    fn to_f64(self) -> f64 {
+        f64::from(self)
+    }
+}
+
+impl Real for f64 {
+    const PRECISION: Precision = Precision::Double;
+
+    fn from_f64(x: f64) -> f64 {
+        x
+    }
+
+    fn to_f64(self) -> f64 {
+        self
+    }
 }
 
 /// A GPU the engine runs on: the primary context of a CUDA device and a stream of it, the
@@ -227,6 +282,15 @@ impl CudaDevice {
     /// The stream of the engine's copies and launches.
     pub(crate) fn stream(&self) -> &Arc<CudaStream> {
         &self.inner.stream
+    }
+
+    /// A new stream of the device's context, on which work is captured into a CUDA graph (the
+    /// engine's stream, the context's default stream, cannot be captured); the graph is then
+    /// launched on the engine's stream.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver fails.
+    pub(crate) fn capture_stream(&self) -> Result<Arc<CudaStream>, VoxelError> {
+        (self.inner.ctx.new_stream()).map_err(|e| cuda_error("a stream to capture a graph on", e))
     }
 
     /// Counts `bytes` more held by the engine's buffers.

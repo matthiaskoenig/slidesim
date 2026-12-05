@@ -2,10 +2,10 @@
 
 !!! info "Being built"
 
-    The multirate scheme runs on the CPU (`voxel::transport`, the levels in
-    `voxel::transport::levels`); the GPU kernels and the fields over time in `result/3` are
-    still to be built. The page describes the scheme as it runs on the CPU; the GPU will run the
-    same scheme.
+    The multirate scheme runs on the CPU and on an NVIDIA GPU (`voxel::transport`, the levels
+    in `voxel::transport::levels`, the kernels in `crates/voxel/kernels/transport.cu`); the
+    fields over time in `result/3` are still to be built. The page describes the scheme as it
+    runs on the CPU; the GPU runs the same scheme step for step.
 
 One field is carried by the blood: a contrast agent such as gadoxetate, with a concentration per
 tissue voxel (in its sinusoidal blood) and per vessel node (in its lumen). The hepatocytes do
@@ -326,10 +326,34 @@ On the CPU the transport runs in double precision, and its tests hold: the balan
 total, with the continuity amount among the terms; no concentration is ever negative; a constant
 field stays constant (to 1e-9 over 100 steps on set 10, and over 10 base steps of all its
 levels); a front along a single vessel arrives at its volume over its flow; and a run gives the
-same bits on any number of threads. On the GPU, still to be built, the concentrations are
-`float` by default, while the inflow and outflow at the boundaries and the amounts are summed in
-double in a fixed order; its balance is to close to 1e-6 over the run, and the same build on the
-same device is to give the same bits (a cell gathers the fluxes of its faces, without atomics).
+same bits on any number of threads.
+
+On the GPU the concentrations, the fluxes and the predictions are `float` by default (`double`
+on request). Each cell sums the fluxes of its faces in double, in the order of its row, and
+updates its concentration in double before it rounds it to `float` once; the amount the
+rounding leaves out stays in the cell's register for its next step and counts in the amounts.
+Without that, a cell a unit of the last place below its upstream neighbour loses the same
+increment at every step, and the balance of the minute below drifts to some 6e-6. The inflow and
+outflow at the boundaries, the continuity amount and the amounts are summed in double in a
+fixed order. A face computes its flux, and each cell then gathers the fluxes of its faces
+through a list of its faces built on the host, without atomics; a cell with more than 64 faces
+(the terminal nodes of the trees, up to some 400) is summed by a block of threads in a fixed
+tree. One base step, every level's substeps, is one CUDA graph, captured once.
+
+Measured on an RTX 4090 against the CPU on set 10 trees at 1000 um (194000 cells over 9 levels),
+with a bolus of 1 mM for 20 s at the arterial and portal roots, over 60 s (653 base steps): in
+double the concentrations agree to 1e-13 of the highest and the amounts to 4e-15; in `float` the
+concentrations agree to 1.3e-6, the balance closes to 1e-16 of the amount, and no concentration
+is negative; two runs give the same bits in either precision. Per base step:
+
+| Set 10 trees | Cells | CPU, 32 threads | GPU, double | GPU, `float` | GPU memory, `float` |
+| --- | --- | --- | --- | --- | --- |
+| 1000 um | 194000 | 0.17 s | 0.0096 s | 0.0079 s | 86 MB |
+| 500 um | 1.5 million | 0.34 s | 0.013 s | 0.0099 s | 268 MB |
+| 200 um | 23.6 million | 2.33 s | 0.070 s | 0.062 s | 3.7 GB (157 bytes per cell) |
+
+At 1000 um the step is bound by its some 2500 kernels in sequence (2 (2^9 - 1) events of the
+levels), not by the cells.
 
 ## References
 

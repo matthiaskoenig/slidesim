@@ -29,7 +29,10 @@ fn outlet_after_a_step_of_the_inflow() -> (f64, Vec<(f64, f64)>) {
     let mut curve = vec![(0.0, 0.0)];
     while transport.time() < 2.0 * transit {
         transport.advance(transport.time() + dt).unwrap();
-        curve.push((transport.time(), f64::from(transport.nodes()[outlet])));
+        curve.push((
+            transport.time(),
+            f64::from(transport.nodes().unwrap()[outlet]),
+        ));
     }
     (transit, curve)
 }
@@ -106,10 +109,10 @@ fn mass_balance_closes_to_1e_12() {
         let plan = plan_at_stable_step(problem, flow, &field, &options);
         let dt = plan.dt();
         let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
-        let start = transport.amounts();
+        let start = transport.amounts().unwrap();
         assert_eq!(start.blood + start.lumen, 0.0);
         transport.advance(100.0 * dt).unwrap();
-        let totals = transport.boundary();
+        let totals = transport.boundary().unwrap();
         let inflow: f64 = totals.inflow.iter().sum();
         let outflow: f64 = totals.outflow.iter().sum();
         assert!(inflow > 0.0, "{what}: nothing flowed in");
@@ -168,7 +171,7 @@ fn concentrations_never_go_negative() {
             let (mut lowest, mut highest) = (f64::INFINITY, 0.0f64);
             for step in 0..200 {
                 transport.advance(transport.time() + dt).unwrap();
-                let cells = transport.state();
+                let cells = transport.state().unwrap();
                 let min = cells.iter().copied().fold(f64::INFINITY, f64::min);
                 let max = cells.iter().copied().fold(0.0, f64::max);
                 assert!(
@@ -189,7 +192,7 @@ fn concentrations_never_go_negative() {
 
 /// The largest deviation from `c` mM of the cells of `transport`.
 fn deviation_from(transport: &Transport, c: f64) -> f64 {
-    (transport.state().iter())
+    (transport.state().unwrap().iter())
         .map(|u| (u - c).abs())
         .fold(0.0, f64::max)
 }
@@ -234,10 +237,10 @@ fn a_constant_field_stays_constant() {
             let dt = plan.dt();
             let rate = plan.continuity_rate();
             let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
-            let start = transport.amounts();
+            let start = transport.amounts().unwrap();
             transport.advance(100.0 * dt).unwrap();
             let deviation = deviation_from(&transport, c);
-            let continuity = transport.boundary().continuity;
+            let continuity = transport.boundary().unwrap().continuity;
             eprintln!(
                 "{what} at {c} mM, 100 steps of {dt:.3e} s: perfusion residual {:.3e}, \
                  imbalance {:.3e}, largest continuity residual / S {rate:.3e} / s, compensated \
@@ -289,7 +292,7 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
     transport.set_state(&spike).unwrap();
     let t = 150.0;
     transport.advance(t).unwrap();
-    let u = transport.state();
+    let u = transport.state().unwrap();
     let mass: f64 = u.iter().sum();
     let mid = grid.centre_um([n / 2; 3]);
     let moments: [f64; 3] = std::array::from_fn(|axis| {
@@ -382,7 +385,7 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
     let w = 1.0 - kh + 0.5 * kh * kh;
     let total = s[0] + s[1];
     let expected = [(s[0] + s[1] * w) / total, (s[0] - s[0] * w) / total];
-    let u = transport.state();
+    let u = transport.state().unwrap();
     for (c, (u, e)) in u.iter().zip(expected).enumerate() {
         assert!((u - e).abs() < 1e-14, "cell {c}: {u} against {e}");
     }
@@ -401,14 +404,14 @@ fn venous_bead_links_do_not_diffuse() {
     let dt = plan.dt();
     let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
     transport.advance(50.0 * dt).unwrap();
-    let totals = transport.boundary();
+    let totals = transport.boundary().unwrap();
     assert!(
         totals.outflow[0] > 0.0,
         "nothing left into the arterial bead"
     );
     assert_eq!((totals.inflow[2], totals.outflow[2]), (0.0, 0.0));
     // The field falls towards the arterial bead and stays highest beside the venous one.
-    let u = transport.state();
+    let u = transport.state().unwrap();
     assert!(u.windows(2).all(|w| w[0] < w[1]), "{u:?}");
 }
 
@@ -476,13 +479,22 @@ fn a_rest_of_one_to_two_steps_takes_two_equal_halves() {
         halves.advance(0.5 * rest).unwrap();
         halves.advance(rest).unwrap();
         assert_eq!(halves.steps(), 2);
-        let bits = |t: &Transport| t.state().iter().map(|u| u.to_bits()).collect::<Vec<_>>();
+        let bits = |t: &Transport| {
+            t.state()
+                .unwrap()
+                .iter()
+                .map(|u| u.to_bits())
+                .collect::<Vec<_>>()
+        };
         assert!(
             bits(&split) == bits(&halves),
             "a rest of {} steps",
             rest / dt
         );
-        assert!(split.state().iter().any(|&u| u > 0.0), "nothing entered");
+        assert!(
+            split.state().unwrap().iter().any(|&u| u > 0.0),
+            "nothing entered"
+        );
     }
 }
 
@@ -497,9 +509,14 @@ fn transport_is_bitwise_alike_on_one_and_four_threads() {
         let device = Device::Cpu { threads };
         let mut transport = Transport::new(plan, &device, Precision::Double).unwrap();
         transport.advance(50.0 * dt).unwrap();
-        let totals = transport.boundary();
-        let amounts = transport.amounts();
-        let mut bits: Vec<u64> = transport.state().iter().map(|u| u.to_bits()).collect();
+        let totals = transport.boundary().unwrap();
+        let amounts = transport.amounts().unwrap();
+        let mut bits: Vec<u64> = transport
+            .state()
+            .unwrap()
+            .iter()
+            .map(|u| u.to_bits())
+            .collect();
         bits.extend(
             totals
                 .inflow

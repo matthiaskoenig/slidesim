@@ -165,8 +165,8 @@ pub fn set_10_flow(mode: &str) -> (PerfusionProblem, PerfusionSolution, FieldSpe
 /// `amount(t) - amount(0) - inflow + outflow - continuity` over `amount(0) + inflow`, the
 /// balance of `transport` since its amount was `start`.
 pub fn balance(transport: &Transport, start: f64) -> f64 {
-    let amounts = transport.amounts();
-    let totals = transport.boundary();
+    let amounts = transport.amounts().unwrap();
+    let totals = transport.boundary().unwrap();
     let inflow: f64 = totals.inflow.iter().sum();
     let outflow: f64 = totals.outflow.iter().sum();
     let amount = amounts.blood + amounts.lumen;

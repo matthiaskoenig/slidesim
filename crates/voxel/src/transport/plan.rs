@@ -92,6 +92,29 @@ pub struct Boundary {
     pub inflow: InflowTable,
 }
 
+/// What a face joins: a tissue face along an axis, an edge of the graph or a well link. A CUDA
+/// device keeps the faces of each level grouped by it, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FaceKind {
+    /// Two voxels along x.
+    TissueX,
+    /// Two voxels along y.
+    TissueY,
+    /// Two voxels along z.
+    TissueZ,
+    /// Two nodes of the graph.
+    Edge,
+    /// A terminal node and a voxel of its ball.
+    Well,
+}
+
+impl FaceKind {
+    /// The kind of the tissue faces along the axis `d` (0, 1 or 2 for x, y or z).
+    fn tissue(d: usize) -> FaceKind {
+        [FaceKind::TissueX, FaceKind::TissueY, FaceKind::TissueZ][d]
+    }
+}
+
 /// A face between two cells of the transport, oriented with the flow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Face {
@@ -108,6 +131,8 @@ pub(crate) struct Face {
     /// The diffusive conductance in um^3/s, `d * phi * h * hmean(tissue)` on a tissue face, 0
     /// on an edge and a well link.
     pub(crate) diffusive: f64,
+    /// What the face joins.
+    pub(crate) kind: FaceKind,
 }
 
 /// A face between a cell and the outside: a bead link or a root.
@@ -646,10 +671,16 @@ fn storages(
     Ok(storage)
 }
 
-/// The face from `a` to `b` with the flow `q` from `a` to `b`, oriented with it: `far_a` is the
-/// cell upwind of `a` (where the flow runs from `a`), `far_b` that beyond `b` (where it runs
-/// from `b`).
-fn oriented(a: u32, b: u32, q: f64, far_a: u32, far_b: u32, diffusive: f64) -> Face {
+/// The face of `kind` from `a` to `b` with the flow `q` from `a` to `b`, oriented with it:
+/// `far_a` is the cell upwind of `a` (where the flow runs from `a`), `far_b` that beyond `b`
+/// (where it runs from `b`).
+fn oriented(
+    kind: FaceKind,
+    (a, b): (u32, u32),
+    q: f64,
+    (far_a, far_b): (u32, u32),
+    diffusive: f64,
+) -> Face {
     if q > 0.0 {
         Face {
             up: a,
@@ -657,6 +688,7 @@ fn oriented(a: u32, b: u32, q: f64, far_a: u32, far_b: u32, diffusive: f64) -> F
             far: far_a,
             flow: q,
             diffusive,
+            kind,
         }
     } else if q < 0.0 {
         Face {
@@ -665,6 +697,7 @@ fn oriented(a: u32, b: u32, q: f64, far_a: u32, far_b: u32, diffusive: f64) -> F
             far: far_b,
             flow: -q,
             diffusive,
+            kind,
         }
     } else {
         Face {
@@ -673,6 +706,7 @@ fn oriented(a: u32, b: u32, q: f64, far_a: u32, far_b: u32, diffusive: f64) -> F
             far: NONE,
             flow: 0.0,
             diffusive,
+            kind,
         }
     }
 }
@@ -720,7 +754,8 @@ fn tissue_faces(
                             NONE
                         };
                         let diffusive = open * hmean(tissue[v], tissue[w]);
-                        faces.push(oriented(cv, cw, q, far_v, far_w, diffusive));
+                        let kind = FaceKind::tissue(d);
+                        faces.push(oriented(kind, (cv, cw), q, (far_v, far_w), diffusive));
                         continue;
                     }
                     // A bead link: a bead voxel beside a cell, the flow into the cell.
@@ -802,7 +837,8 @@ fn edge_faces(
         .map(|(e, edge)| {
             let q = if advection { flow.edge_flow[e] } else { 0.0 };
             let (far_a, far_b) = (beyond(edge.a, e), beyond(edge.b, e));
-            oriented(node_cell(edge.a), node_cell(edge.b), q, far_a, far_b, 0.0)
+            let cells = (node_cell(edge.a), node_cell(edge.b));
+            oriented(FaceKind::Edge, cells, q, (far_a, far_b), 0.0)
         })
         .collect()
 }
@@ -828,7 +864,8 @@ fn well_faces(
                 )));
             }
             let q = if advection { flow.well_flow[w][k] } else { 0.0 };
-            faces.push(oriented(node_cell(well.node), cell, q, NONE, NONE, 0.0));
+            let cells = (node_cell(well.node), cell);
+            faces.push(oriented(FaceKind::Well, cells, q, (NONE, NONE), 0.0));
         }
     }
     Ok(faces)

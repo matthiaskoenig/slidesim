@@ -18,13 +18,23 @@
 //! So about 91.5 bytes per voxel in single and 103 in double; and the wells' voxels and the free
 //! voxels beside the beads' faces (an index and a value each), and the dot product's partial
 //! sums. The trees' nodes stay on the host.
+//!
+//! The transport keeps on the device (`transport_buffers`), per cell (a free tissue voxel or a
+//! node): its concentration, first stage, prediction and ceiling, its storage and the two rates
+//! of its ceiling in `REAL`, its register and continuity residual in double (44 bytes in single,
+//! 72 in double); its level (a byte); its place in the cells by level and the start of its row
+//! (12 bytes). Per face: its three cells (12 bytes), its flow, diffusive conductance and flux in
+//! `REAL`, and its two links from its cells (8 bytes); per boundary face besides, its inflow and
+//! outflow as compensated sums in double (32 bytes). With about three faces per cell, some 153
+//! bytes per cell in single and 217 in double.
 
 use contracts::Precision;
 use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
 
-use super::{CudaDevice, DOT_BLOCKS, cuda_error};
+use super::{CudaDevice, DOT_BLOCKS, TRANSPORT_LONG_ROW, TRANSPORT_THREADS, cuda_error};
 use crate::perfusion::balance::BeadFaces;
 use crate::perfusion::multigrid::level_dims;
+use crate::transport::TransportPlan;
 use crate::{PerfusionProblem, VoxelError};
 
 /// The granularity a buffer is counted in: 2 MiB, the GPU's large page, by which the driver
@@ -108,6 +118,147 @@ pub fn perfusion_bytes_of(
     Ok(perfusion_bytes(problem.grid.dims, wells, beads, precision))
 }
 
+/// The counts the device arrays of a transport are sized by ([`transport_bytes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransportCounts {
+    /// The cells: the free tissue voxels and the nodes.
+    pub cells: u64,
+    /// The faces between cells.
+    pub faces: u64,
+    /// The boundary faces: the bead links and the roots.
+    pub boundary_faces: u64,
+    /// The links of the cells to their faces of their own level.
+    pub own_links: u64,
+    /// The links of the cells to their faces of the level above their own.
+    pub fine_links: u64,
+    /// The cells with a face of the level above their own.
+    pub below: u64,
+    /// The blocks of the transport's first stage: per level one per 256 cells of at most 64
+    /// links of their level, and one per cell of more; the compensation's amounts of each are
+    /// summed apart.
+    pub blocks: u64,
+    /// The levels, the highest plus one.
+    pub levels: u64,
+    /// The events of a base step: the start and the end of each interval of each level,
+    /// `2 (2^levels - 1)`, saturating at `u64::MAX`.
+    pub events: u64,
+    /// The boundaries: the bead tags and the roots.
+    pub boundaries: u64,
+}
+
+impl TransportCounts {
+    /// The counts of `plan` with its levels.
+    ///
+    /// Errors: [`VoxelError::Contract`] for a plan without a step
+    /// ([`TransportPlan::with_dt`]).
+    pub fn of(plan: &TransportPlan) -> Result<TransportCounts, VoxelError> {
+        if plan.dt.is_nan() {
+            return Err(VoxelError::Contract(contracts::ContractError::Invalid(
+                "the transport's plan has no step yet: give it one with TransportPlan::with_dt"
+                    .into(),
+            )));
+        }
+        let levels = &plan.levels;
+        // The short and the long rows of each level.
+        let mut rows = vec![[0u64; 2]; usize::from(levels.max) + 1];
+        let (mut fine_links, mut below) = (0u64, 0u64);
+        for (c, &l) in levels.cell.iter().enumerate() {
+            let links = &plan.links[plan.offsets[c]..plan.offsets[c + 1]];
+            let fine = (links.iter())
+                .filter(|&&f| levels.face[f as usize] > l)
+                .count();
+            rows[usize::from(l)][usize::from(links.len() - fine > TRANSPORT_LONG_ROW)] += 1;
+            fine_links += fine as u64;
+            below += u64::from(fine > 0);
+        }
+        let threads = u64::from(TRANSPORT_THREADS);
+        let count = |n: usize| n as u64;
+        let levels_count = u64::from(levels.max) + 1;
+        Ok(TransportCounts {
+            cells: count(plan.cells()),
+            faces: count(plan.faces.len()),
+            boundary_faces: count(plan.boundary_faces.len()),
+            own_links: count(plan.links.len()) - fine_links,
+            fine_links,
+            below,
+            blocks: rows
+                .iter()
+                .map(|[short, long]| short.div_ceil(threads) + long)
+                .sum(),
+            levels: levels_count,
+            events: 1u64
+                .checked_shl(levels_count as u32)
+                .map_or(u64::MAX, |n| (n - 1).saturating_mul(2)),
+            boundaries: count(plan.boundaries.len()),
+        })
+    }
+}
+
+/// The bytes of each buffer of a transport of `counts` on a device in `precision`, in the order
+/// the transport allocates them (each at least one value), saturating at `u64::MAX`.
+pub(crate) fn transport_buffers(counts: &TransportCounts, precision: Precision) -> Vec<u64> {
+    let real: u64 = match precision {
+        Precision::Single => 4,
+        Precision::Double => 8,
+    };
+    let c = counts;
+    let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
+    // Per cell: the concentration, the first stage, the register (double), the prediction, the
+    // ceiling, the storage, the continuity residual (double) and the two rates; the level; the
+    // cells by level and the starts of their rows.
+    let mut buffers = vec![bytes(c.cells, real); 9];
+    buffers[2] = bytes(c.cells, 8);
+    buffers[6] = bytes(c.cells, 8);
+    buffers.extend([
+        bytes(c.cells, 1),
+        bytes(c.cells, 4),
+        bytes(c.cells.saturating_add(1), 8),
+    ]);
+    // The cells with faces of the level above theirs and the starts of their rows of them; the
+    // rows.
+    buffers.extend([
+        bytes(c.below, 4),
+        bytes(c.below.saturating_add(1), 8),
+        bytes(c.own_links, 4),
+        bytes(c.fine_links, 4),
+    ]);
+    // The faces' cells, flows and diffusive conductances; the boundary faces' cells,
+    // boundaries, flows, diffusive conductances, inflows and outflows.
+    buffers.extend([bytes(c.faces, 4); 3]);
+    buffers.extend([bytes(c.faces, real); 2]);
+    buffers.extend([bytes(c.boundary_faces, 4); 2]);
+    buffers.extend([bytes(c.boundary_faces, real); 2]);
+    buffers.extend([bytes(c.boundary_faces.saturating_mul(2), 8); 2]);
+    // The fluxes; the compensation's sums; the steps of the levels and the inflow
+    // concentrations of each event; the amount's partial sums.
+    buffers.extend([
+        bytes(c.faces.saturating_add(c.boundary_faces), real),
+        bytes(c.blocks.saturating_mul(2), 8),
+        bytes(c.levels, 8),
+        bytes(c.events.saturating_mul(c.boundaries), real),
+        bytes(u64::from(DOT_BLOCKS), 8),
+        bytes(1, 8),
+    ]);
+    buffers
+}
+
+/// The device memory in bytes a transport of `counts` needs in `precision`: each of its buffers
+/// rounded up to the [`GRANULE`], at least the [`POOL_MINIMUM`], saturating at `u64::MAX`. The
+/// CUDA graph of its base step is the driver's, beside it.
+pub fn transport_bytes(counts: &TransportCounts, precision: Precision) -> u64 {
+    (transport_buffers(counts, precision).into_iter())
+        .map(|bytes| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX))
+        .fold(0u64, u64::saturating_add)
+        .max(POOL_MINIMUM)
+}
+
+/// [`transport_bytes`] of the transport of `plan` in `precision`, its counts from the plan.
+///
+/// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`]).
+pub fn transport_bytes_of(plan: &TransportPlan, precision: Precision) -> Result<u64, VoxelError> {
+    Ok(transport_bytes(&TransportCounts::of(plan)?, precision))
+}
+
 /// A buffer on a device, counted in its [`CudaDevice::live_bytes`] while it lives.
 pub(crate) struct Buffer<T> {
     /// The device memory.
@@ -138,6 +289,18 @@ impl<T: DeviceRepr + ValidAsZeroBits> Buffer<T> {
             bytes,
             device: device.clone(),
         })
+    }
+
+    /// A buffer on `device` holding `values` (a single 0 where there are none).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the allocation or the copy fails.
+    pub(crate) fn from_host(device: &CudaDevice, values: &[T]) -> Result<Buffer<T>, VoxelError> {
+        let mut buffer = Buffer::zeros(device, values.len())?;
+        if !values.is_empty() {
+            (device.stream().memcpy_htod(values, &mut buffer.slice))
+                .map_err(|e| cuda_error("values to the device", e))?;
+        }
+        Ok(buffer)
     }
 
     /// Sets every value to 0.

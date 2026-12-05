@@ -449,7 +449,7 @@ fn ceiling(u: f64, a: f64, own: f64, fine: f64) -> f64 {
 /// face value is at most twice the cell's), `D` where it is the downwind one, a boundary face's
 /// outflow `max(0, -q) + D` and the continuity's `max(0, -d)`. Their sum is at most twice the
 /// cell's rate, so `h K / S <= 2 cfl <= 1` within its level's step `h`.
-fn capacities(plan: &TransportPlan) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn capacities(plan: &TransportPlan) -> (Vec<f64>, Vec<f64>) {
     let levels = &plan.levels;
     let mut own: Vec<f64> = (plan.continuity.iter()).map(|&d| (-d).max(0.0)).collect();
     let mut fine = vec![0.0; plan.cells()];

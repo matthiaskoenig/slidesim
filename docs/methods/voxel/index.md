@@ -121,7 +121,7 @@ The flows of the steady perfusion then drive the transport over every split step
 | Perfusion solve on the CPU (double precision, the reference) | [Linear solver](solver.md) | implemented |
 | Perfusion solve on an NVIDIA GPU (CUDA; conjugate gradient in double, multigrid in single or double) | [Linear solver](solver.md#on-the-gpu) | implemented |
 | `result/3` with the static properties and the vessels; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
-| Transport: explicit finite volumes, multirate, CPU and GPU | [Transport](transport.md) | planned |
+| Transport: explicit finite volumes, multirate, CPU and GPU | [Transport](transport.md) | implemented, its fields in `result/3` planned |
 | Cell models on the GPU and their coupling | [Cell models](cells.md) | integrator released (sbmlsim-core 0.69.0), coupling planned |
 | MRI and CT signal, region curves | [Observation](observation.md) | planned |
 | 3D viewer of the pyramids | [Result store](store.md#reading-the-pyramids) | planned |
