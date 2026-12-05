@@ -244,7 +244,7 @@ slidesim run <STUDY> --out <DIR> [--threads <N>] [--device auto|cpu|cuda]
 ```
 
 ```bash
-# The first 10 s of set 10 in the beads mode: about 45 s on 8 CPU threads, 3 s on an RTX 4090.
+# The first 10 s of set 10 in the beads mode: about 50 s on 8 CPU threads, 3 s on an RTX 4090.
 target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json \
   --out out --device cpu
 # The whole 300 s: about 22 min on 8 CPU threads, 40 s on an RTX 4090 (--device cuda).

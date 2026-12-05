@@ -223,7 +223,7 @@ beads mode for its first 10 s:
 slidesim run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
 # About 40 s on an RTX 4090; about 22 min on 8 CPU threads.
 slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json --out out
-# About 3 s on an RTX 4090; about 45 s on 8 CPU threads.
+# About 3 s on an RTX 4090; about 50 s on 8 CPU threads.
 slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json --out out --device cpu
 ```
 
