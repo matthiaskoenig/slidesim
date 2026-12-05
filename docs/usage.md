@@ -275,9 +275,9 @@ and a line per field with its base steps, levels and balance residual. A line on
 the parts of the study the engine does not run (`cells`, `result.raster`, the finite elements'
 `solver` and `mesh` options) where the study names them.
 
-The study's output times cost a field's pyramid each: a 300 s run of set 10 at 100 um writes
-some 0.8 GB per output time and field. `voxel.full_resolution_times` keeps levels 0 and 1 to
-the times it lists.
+Each output time costs a pyramid per field in the store, of which levels 0 and 1 are nearly
+all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
+levels hold every output time.
 
 ## Cell models
 
