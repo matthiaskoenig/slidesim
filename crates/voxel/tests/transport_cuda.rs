@@ -1,8 +1,8 @@
 //! The multirate transport on a CUDA device against the CPU reference, on set 10 in its trees and
-//! its beads mode: the same concentrations in double precision to 1e-12 and in single precision
-//! to 1e-5, the balance of a single precision run closed to 1e-6 by its double sums, a constant
-//! field kept, the same bits on every run, the refusal of more levels than the device takes, and
-//! the device memory within its estimate.
+//! its beads mode: the same concentrations in double precision (the CPU's bits with beads, 3e-13
+//! with trees) and in single precision to 1e-5, the balance of a single precision run closed to
+//! 1e-6 by its double sums, a constant field kept, the same bits on every run, the refusal of more
+//! levels than the device takes, and the device memory within its estimate.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -134,17 +134,22 @@ fn run(
     (snapshots, transport)
 }
 
+/// How far a GPU transport may be from the CPU's: its concentrations relative to the highest, its
+/// amounts and boundaries' inflows and outflows each relative to itself, and its continuity
+/// amount relative to the amounts.
+struct Bounds {
+    /// The concentrations' bound.
+    state: f64,
+    /// The amounts' and the boundaries' bound.
+    sums: f64,
+    /// The continuity amount's bound.
+    continuity: f64,
+}
+
 /// Set 10 in `mode` with the bolus on `device` in `precision` against the CPU at each of
 /// [`TIMES`]: asserts the concentrations, the amounts and the boundaries' inflows and outflows
-/// within `bound` of the CPU's, and the continuity amount within `continuity_bound` of the
-/// amount.
-fn transport_matches_the_cpu(
-    dev: CudaDevice,
-    mode: &str,
-    precision: Precision,
-    bound: f64,
-    continuity_bound: f64,
-) {
+/// and the continuity amount within `bounds` of the CPU's.
+fn transport_matches_the_cpu(dev: CudaDevice, mode: &str, precision: Precision, bounds: Bounds) {
     let plan = set_10_bolus(mode);
     let cpu = Device::Cpu { threads: THREADS };
     let (expected, _) = run(&plan, &cpu, Precision::Double, &TIMES);
@@ -167,40 +172,61 @@ fn transport_matches_the_cpu(
              {continuity:.3e} of the CPU's"
         );
         assert!(
-            state <= bound,
+            state <= bounds.state,
             "{precision:?} at {t} s: concentrations {state:e}"
         );
-        assert!(sums <= bound, "{precision:?} at {t} s: sums {sums:e}");
+        assert!(sums <= bounds.sums, "{precision:?} at {t} s: sums {sums:e}");
         assert!(
-            continuity <= continuity_bound,
+            continuity <= bounds.continuity,
             "{precision:?} at {t} s: continuity {continuity:e} of the amount"
         );
     }
 }
 
+/// The bounds of a single precision transport: 1e-5, the continuity [`SINGLE_CONTINUITY`].
+const SINGLE: Bounds = Bounds {
+    state: 1e-5,
+    sums: 1e-5,
+    continuity: SINGLE_CONTINUITY,
+};
+
 #[test]
 fn gpu_double_transport_matches_the_cpu() {
+    // The concentrations agree to 2.0e-13 of the highest, the amounts to 2.2e-16 of themselves,
+    // the continuity amount to 2.6e-21 of the amounts.
     let Some(dev) = cuda_or_skip() else { return };
-    transport_matches_the_cpu(dev, "trees", Precision::Double, 1e-12, 1e-12);
+    let bounds = Bounds {
+        state: 3e-13,
+        sums: 1e-15,
+        continuity: 1e-20,
+    };
+    transport_matches_the_cpu(dev, "trees", Precision::Double, bounds);
 }
 
 #[test]
 fn gpu_double_transport_of_the_beads_matches_the_cpu() {
-    // The bead links as boundary faces, with their diffusive term, and no trees.
+    // The bead links as boundary faces, with their diffusive term, and no trees: the
+    // concentrations, the amounts and the boundaries are the CPU's bits, the continuity amount
+    // within 4.8e-26 of the amounts.
     let Some(dev) = cuda_or_skip() else { return };
-    transport_matches_the_cpu(dev, "beads", Precision::Double, 1e-12, 1e-12);
+    let bounds = Bounds {
+        state: 0.0,
+        sums: 0.0,
+        continuity: 1e-24,
+    };
+    transport_matches_the_cpu(dev, "beads", Precision::Double, bounds);
 }
 
 #[test]
 fn gpu_single_transport_within_1e_5() {
     let Some(dev) = cuda_or_skip() else { return };
-    transport_matches_the_cpu(dev, "trees", Precision::Single, 1e-5, SINGLE_CONTINUITY);
+    transport_matches_the_cpu(dev, "trees", Precision::Single, SINGLE);
 }
 
 #[test]
 fn gpu_single_transport_of_the_beads_within_1e_5() {
     let Some(dev) = cuda_or_skip() else { return };
-    transport_matches_the_cpu(dev, "beads", Precision::Single, 1e-5, SINGLE_CONTINUITY);
+    transport_matches_the_cpu(dev, "beads", Precision::Single, SINGLE);
 }
 
 #[test]
