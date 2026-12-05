@@ -159,8 +159,9 @@ pub struct VoxelTransportSummary {
     /// The field, its `id` in the study.
     pub field: String,
     /// The base step in s, the step of level 0: the step at which the median tissue cell is
-    /// stable, at most `voxel.curve_dt` and `time.end`. A base step that ends at an output or a
-    /// curve time is shortened to it.
+    /// stable, at most `voxel.curve_dt`, `time.end` and `stable_dt * 2^L` for the levels the run
+    /// takes, `L` = `voxel.levels_max` (on a CUDA device at most 16). A base step that ends at
+    /// an output or a curve time is shortened to it.
     pub base_dt: f64,
     /// The largest stable step of a single rate transport in s: that of the fastest cell, the
     /// step of the finest level at most.

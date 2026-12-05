@@ -52,6 +52,23 @@ const SIGN: u32 = 1 << 31;
 /// `2 (2^(max + 1) - 1)` events, some 260 000 at level 16.
 pub const LEVELS_LIMIT: u8 = 16;
 
+/// Checks that the levels of `plan` are within [`LEVELS_LIMIT`].
+///
+/// Errors: [`VoxelError::Levels`] naming the cells above it and the longest base step within it.
+fn check_levels(plan: &TransportPlan) -> Result<(), VoxelError> {
+    let levels = &plan.levels;
+    if levels.max <= LEVELS_LIMIT {
+        return Ok(());
+    }
+    Err(VoxelError::Levels {
+        cells: levels.cell.iter().filter(|&&l| l > LEVELS_LIMIT).count(),
+        needed: u32::from(levels.max),
+        cap: u32::from(LEVELS_LIMIT),
+        limit: "a CUDA device (its graph of a base step doubles with each level)",
+        dt_max: plan.longest_dt(u32::from(LEVELS_LIMIT)),
+    })
+}
+
 /// Launches the kernel `$f` on `$stream` with the launch configuration `$cfg` and the arguments
 /// `$arg`.
 macro_rules! launch {
@@ -167,9 +184,11 @@ impl Layout {
     /// The layout of `plan` with its levels, its orders by counting sorts and its rows built on
     /// the threads of the rayon pool, the same whatever their number.
     ///
-    /// Errors: [`VoxelError::Capacity`] for more faces and boundary faces than a link holds
-    /// (2^31).
+    /// Errors: [`VoxelError::Levels`] for more levels than [`LEVELS_LIMIT`], within which a
+    /// face's key of level and kind fits a byte; [`VoxelError::Capacity`] for more faces and
+    /// boundary faces than a link holds (2^31).
     pub(crate) fn new(plan: &TransportPlan) -> Result<Layout, VoxelError> {
+        check_levels(plan)?;
         let levels = &plan.levels;
         let max = usize::from(levels.max);
         let n_faces = plan.faces.len();
@@ -182,7 +201,9 @@ impl Layout {
                 within: "a link holds (a 31-bit index and the sign bit)",
             });
         }
-        // The faces by level, then kind; the boundary faces by level.
+        // The faces by level, then kind; the boundary faces by level. Within the levels' limit a
+        // key fits a byte.
+        const _: () = assert!((LEVELS_LIMIT as usize + 1) * FaceKind::COUNT <= 256);
         let keys: Vec<u8> = (plan.faces.par_iter().enumerate())
             .map(|(f, face)| levels.face[f] * FaceKind::COUNT as u8 + face.kind as u8)
             .collect();
@@ -481,20 +502,13 @@ impl<R: Real> Gpu<R> {
     /// The transport of `plan` on `device`, every cell at the plan's initial concentration, its
     /// base step captured into a graph.
     ///
-    /// Errors: [`VoxelError::Capacity`] for more levels than [`LEVELS_LIMIT`] or more faces than
-    /// a link holds; [`VoxelError::Memory`] where the transport does not fit the device's free
+    /// Errors: [`VoxelError::Levels`] for more levels than [`LEVELS_LIMIT`], naming the longest
+    /// base step within it; [`VoxelError::Capacity`] for more faces than a link holds;
+    /// [`VoxelError::Memory`] where the transport does not fit the device's free
     /// memory ([`transport_bytes`]), checked before anything is allocated; [`VoxelError::Cuda`]
     /// where NVRTC or the driver fail.
     pub(crate) fn new(plan: &TransportPlan, device: &CudaDevice) -> Result<Gpu<R>, VoxelError> {
-        if plan.levels.max > LEVELS_LIMIT {
-            return Err(VoxelError::Capacity {
-                what: "levels above level 0 of a transport on a CUDA device",
-                count: u64::from(plan.levels.max),
-                limit: u64::from(LEVELS_LIMIT),
-                within: "it takes (its graph of a base step doubles with each level): lower \
-                         levels_max or run on the CPU",
-            });
-        }
+        check_levels(plan)?;
         let counts = TransportCounts::of(plan)?;
         device.ensure_fits(
             &transport_part(&plan.field),
@@ -513,30 +527,10 @@ impl<R: Real> Gpu<R> {
         };
         let cells = plan.cells();
         let n_faces = plan.faces.len();
-        // The continuity residual of the flows as the device holds them, summed in double in the
-        // order of each cell's row as the plan's: in double the plan's, in single that of the
-        // rounded flows, so a constant field stays constant to the sums' rounding.
-        let round = |q: f64| R::from_f64(q).to_f64();
-        let residual: Vec<f64> = (0..cells)
-            .into_par_iter()
-            .map(|c| {
-                let mut inflow = 0.0;
-                for &f in &plan.links[plan.offsets[c]..plan.offsets[c + 1]] {
-                    let f = f as usize;
-                    inflow += if f < n_faces {
-                        let face = &plan.faces[f];
-                        if face.down as usize == c {
-                            round(face.flow)
-                        } else {
-                            -round(face.flow)
-                        }
-                    } else {
-                        round(plan.boundary_faces[f - n_faces].flow)
-                    };
-                }
-                -inflow
-            })
-            .collect();
+        // The continuity residual of the flows as the device holds them: in double the plan's,
+        // in single that of the rounded flows, whose residual differs from the plan's by their
+        // rounding, so a constant field stays constant to the sums' rounding.
+        let residual = plan.net_outflows_of(|q| R::from_f64(q).to_f64());
         let (own_rate, fine_rate) = capacities(plan);
         let real =
             |values: &[f64]| Buffer::from_host(device, &rounded::<R>(values.iter().copied()));

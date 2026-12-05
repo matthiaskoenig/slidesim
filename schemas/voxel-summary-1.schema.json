@@ -398,7 +398,7 @@
       "description": "The transport of one field of a voxel run: its steps, its multirate levels, its balance and\nits timings.",
       "properties": {
         "base_dt": {
-          "description": "The base step in s, the step of level 0: the step at which the median tissue cell is\nstable, at most `voxel.curve_dt` and `time.end`. A base step that ends at an output or a\ncurve time is shortened to it.",
+          "description": "The base step in s, the step of level 0: the step at which the median tissue cell is\nstable, at most `voxel.curve_dt`, `time.end` and `stable_dt * 2^L` for the levels the run\ntakes, `L` = `voxel.levels_max` (on a CUDA device at most 16). A base step that ends at\nan output or a curve time is shortened to it.",
           "format": "double",
           "type": "number"
         },

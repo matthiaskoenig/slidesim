@@ -2695,12 +2695,13 @@ fn full_resolution_times_limit_the_two_finest_levels() {
 }
 
 /// The totals of a trees run, read from the store: per field the amounts in the blood and in
-/// the lumen, the inflow and outflow per root tag and the continuity amount at every curve time,
-/// and the balance residual, which closes to rounding on the CPU.
+/// the lumen, the inflow and outflow per root tag and the continuity amount at every output and
+/// curve time, and the balance residual, which closes to rounding on the CPU.
 #[test]
 fn totals_close_the_balance() {
     let dir = scratch("totals_close_the_balance");
-    let study = voxel_study_over(&dir, "trees", 1000.0, &[0.0, 1.0], |study| {
+    // An output time off the curve grid, 0.6 s, has its totals too.
+    let study = voxel_study_over(&dir, "trees", 1000.0, &[0.0, 0.6, 1.0], |study| {
         study["voxel"] = serde_json::json!({"curve_dt": 0.25});
     });
     let out = dir.join("out");
@@ -2720,7 +2721,7 @@ fn totals_close_the_balance() {
     expected.extend(["ged.continuity".to_string(), "ged.residual".to_string()]);
     assert_eq!(names, serde_json::json!(expected));
     let total = |name: &str| zarr_array::<f64>(&out, &format!("/totals/{name}")).1;
-    assert_eq!(total("time"), [0.0, 0.25, 0.5, 0.75, 1.0]);
+    assert_eq!(total("time"), [0.0, 0.25, 0.5, 0.6, 0.75, 1.0]);
     let residual = total("ged.residual");
     assert!(
         residual.iter().all(|r| r.abs() <= 1e-12),
@@ -2728,16 +2729,16 @@ fn totals_close_the_balance() {
     );
     // The roots of the arterial and portal trees bring the field in, the lumen fills first.
     let inflow = total("ged.inflow.A_root");
-    assert!(inflow[0] == 0.0 && inflow[4] > 0.0, "{inflow:?}");
+    assert!(inflow[0] == 0.0 && inflow[5] > 0.0, "{inflow:?}");
     let lumen = total("ged.amount.lumen");
     let blood = total("ged.amount.blood");
-    assert!(lumen[0] == 0.0 && lumen[4] > 0.0, "{lumen:?}");
-    let amount = lumen[4] + blood[4];
+    assert!(lumen[0] == 0.0 && lumen[5] > 0.0, "{lumen:?}");
+    let amount = lumen[5] + blood[5];
     let entered: f64 = ["A_root", "P_root", "V_root"]
         .iter()
-        .map(|tag| total(&format!("ged.inflow.{tag}"))[4] - total(&format!("ged.outflow.{tag}"))[4])
+        .map(|tag| total(&format!("ged.inflow.{tag}"))[5] - total(&format!("ged.outflow.{tag}"))[5])
         .sum();
-    let balance = (amount - entered - total("ged.continuity")[4]) / inflow[4];
+    let balance = (amount - entered - total("ged.continuity")[5]) / inflow[5];
     assert!(balance.abs() <= 1e-12, "{balance:e}");
     let summary = summary_json(&out);
     assert!(
@@ -2747,9 +2748,44 @@ fn totals_close_the_balance() {
     // The lumen concentrations of the vessel pieces at each output time.
     let (shape, lumen) = zarr_array::<f32>(&out, "/vessels/ged");
     let pieces = summary["perfusion"]["nodes"].as_u64().unwrap();
-    assert_eq!(shape, [2, pieces]);
+    assert_eq!(shape, [3, pieces]);
     assert!(lumen.iter().all(|u| u.is_finite() && *u >= 0.0));
     assert!(lumen[pieces as usize..].iter().any(|&u| u > 0.0));
+}
+
+/// `voxel.levels_max` caps the levels by shortening the base step, never by refusing: with 1
+/// level above level 0 the run takes two levels, its base step twice the stable step of its
+/// fastest cell, below the median tissue cell's.
+#[test]
+fn levels_max_shortens_the_base_step() {
+    let dir = scratch("levels_max_shortens_the_base_step");
+    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 1.0], |study| {
+        study["voxel"] = serde_json::json!({"levels_max": 1});
+    });
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim(&run_args);
+    assert_success(&run);
+    assert!(run.stdout.contains("on 2 levels"), "{}", run.stdout);
+    let transport = &summary_json(&out)["transport"][0];
+    let number = |key: &str| transport[key].as_f64().unwrap();
+    assert_eq!(number("base_dt"), 2.0 * number("stable_dt"), "{transport}");
+    assert_eq!(
+        transport["levels"].as_array().unwrap().len(),
+        2,
+        "{transport}"
+    );
+    assert!(number("residual") <= 1e-12, "{transport}");
+    // Unshortened, the base step is the median tissue cell's, on more levels.
+    let free = voxel_study(&dir, "beads", 1000.0);
+    let out = dir.join("free");
+    let mut run_args = args(&free, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    assert_success(&slidesim(&run_args));
+    let unshortened = &summary_json(&out)["transport"][0];
+    assert!(unshortened["base_dt"].as_f64().unwrap() > number("base_dt"));
+    assert!(unshortened["levels"].as_array().unwrap().len() > 2);
 }
 
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after
@@ -2838,16 +2874,19 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     assert!(store.join("properties/pressure/0/zarr.json").is_file());
     assert!(store.join("fields/ged/0/zarr.json").is_file());
 
-    // A transport that needs more levels than the study allows fails after the perfusion, the
-    // properties and the vessels are written: the run removes its own partial store.
-    let capped = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 1.0], |study| {
-        study["voxel"] = serde_json::json!({"levels_max": 1});
-    });
-    let run = slidesim(&args(&capped, &out, &[]));
+    // A run that fails once its store is written (here its summary, a link to a directory that
+    // does not exist) removes its own store.
+    std::fs::remove_file(out.join("summary.json")).unwrap();
+    std::os::unix::fs::symlink(
+        dir.join("no-such-dir/summary.json"),
+        out.join("summary.json"),
+    )
+    .unwrap();
+    let run = slidesim(&args(&voxel_study(&dir, "beads", 1000.0), &out, &[]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
-    assert!(run.stderr.contains("voxel.levels_max 1"), "{}", run.stderr);
-    assert!(!out.join("summary.json").exists());
+    assert!(run.stderr.contains("cannot write"), "{}", run.stderr);
     assert!(!store.exists(), "a failed run leaves no partial store");
+    std::fs::remove_file(out.join("summary.json")).unwrap();
 
     // At 4000 um a bead of 1200 um holds no voxel centre: the run fails after it has removed the
     // earlier outputs, and names the terminal.

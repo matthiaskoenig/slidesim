@@ -316,15 +316,31 @@ fn a_cell_beyond_the_cap_is_an_error_naming_the_count() {
         probe.clone().with_dt(dt).unwrap_err(),
         Levels::new(&probe, dt, capped.cfl, 2).unwrap_err(),
     ] {
-        let VoxelError::Levels { cells, needed, cap } = error else {
+        let VoxelError::Levels {
+            cells,
+            needed,
+            cap,
+            limit,
+            dt_max,
+        } = error
+        else {
             panic!("not a levels error: {error}");
         };
         assert_eq!((cells as u64, needed, cap), (beyond, 5, 2));
+        assert_eq!(limit, "voxel.levels_max");
+        // The advice works: the longest base step within the cap is 4 stable steps.
+        assert_eq!(dt_max, 4.0 * probe.stable_dt());
         let message = error.to_string();
         assert!(message.contains(&format!("{beyond} cells")), "{message}");
+        assert!(message.contains("a base step of at most"), "{message}");
     }
-    // Within the cap the plan builds.
-    assert_eq!(probe.with_dt(4.0 * dt / 32.0).unwrap().levels().max, 2);
+    // Within the cap the plan builds, at the longest step it names too.
+    assert_eq!(
+        probe.clone().with_dt(4.0 * dt / 32.0).unwrap().levels().max,
+        2
+    );
+    let longest = probe.longest_dt(2);
+    assert_eq!(probe.with_dt(longest).unwrap().levels().max, 2);
 }
 
 #[test]

@@ -904,7 +904,7 @@
         },
         "levels_max": {
           "default": 24,
-          "description": "The most time step levels of the multirate transport above level 0 (a level halves the\nstep), in [1, 63], default 24. A cell that needs more stops the run.",
+          "description": "The most time step levels of the multirate transport above level 0 (a level halves the\nstep), in [1, 63], default 24. Where the fastest cell would need more at the base step,\nthe run shortens the base step to its stable step times `2^levels_max` (on a CUDA device\ntimes at most `2^16`).",
           "format": "uint32",
           "maximum": 63,
           "minimum": 1,

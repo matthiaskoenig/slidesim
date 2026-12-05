@@ -415,7 +415,7 @@ The options of the engine, `voxel`, all optional:
 | Key | Meaning |
 | --- | --- |
 | `precision` | the precision of the states and kernels on a GPU, `single` (default) or `double`; the CPU, the reference, always computes in double, and the sums of amounts and balances are double on both |
-| `levels_max` | the most time step levels of the multirate transport above level 0 (a level halves the step), in [1, 63], default 24; a cell that needs more stops the run. On a CUDA device at most 16 levels run, whatever the value: a plan of more is refused with the error "at least N levels above level 0 of a transport on a CUDA device, more than the 16 it takes (...): lower levels_max or run on the CPU" |
+| `levels_max` | the most time step levels of the multirate transport above level 0 (a level halves the step), in [1, 63], default 24. A run never refuses for its levels: where the fastest cell would need more at the base step, the run shortens the base step to that cell's stable step times `2^L`, `L` the levels it takes: `levels_max`, and on a CUDA device at most 16 (its graph of a base step doubles with each level). The summary's `base_dt` and `stable_dt` show it; set 10 needs 9 to 11 levels, so the default shortens nothing there |
 | `cfl` | the Courant number of the transport's steps, in (0, 0.5], default 0.45; above 0.5 the MUSCL faces, which take up to twice their upwind cell's value out of it, may turn a concentration negative |
 | `inflow` | the inflow concentration of a field at an inflow tag over time, `[{"tag", "field", "points"}]`: at most one table per tag and field, the field one of the study's, `points` `[time s, concentration mM]` pairs, at least one, the times finite, >= 0 and strictly increasing, the concentrations finite and >= 0; piecewise linear between the points, constant before the first and after the last. Without a table the field's constant `dirichlet` boundary on the tag gives it |
 | `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |
@@ -891,8 +891,9 @@ beads need only the terminals. `vessels/<field>` holds the concentration of each
 lumen of each piece at every output time; NaN in the beads mode, which does not transport the
 trees.
 
-`totals` holds the time courses of the run at the curve times, `totals/time`: every
-`voxel.curve_dt` from 0, and `time.end`; each with the attributes `units` and `description`. Per
+`totals` holds the time courses of the run at the output times and the curve times (every
+`voxel.curve_dt` from 0, and `time.end`), merged in ascending order, each time once,
+`totals/time`; each with the attributes `units` and `description`. Per
 field `<id>`, in this order (amounts in mM um^3):
 
 | Name | Meaning |
@@ -901,7 +902,7 @@ field `<id>`, in this order (amounts in mM um^3):
 | `<id>.amount.lumen` | the amount in the lumen of the trees (0 with beads) |
 | `<id>.inflow.<tag>`, `<id>.outflow.<tag>` | per tag of the terminal mode (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees, the roots of a tree summed), the amount that entered and left through it since time 0; every tag has its columns, 0 throughout where it has no bead or root (a tree that does not enter the box) |
 | `<id>.continuity` | the amount the compensation of the flows' continuity residual added since time 0 (negative where it removed; [Transport](methods/voxel/transport.md#precision-balance-and-determinism)) |
-| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), units `1`: rounding alone, about 1e-16 in double |
+| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), units `1`: rounding alone, below 1e-13 in double in the runs measured (4.2e-14 on set 10 trees at 200 um over 10 s), growing with the cells and the steps |
 
 ## voxel-summary/1
 
@@ -933,11 +934,12 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   it. Flows in um^3/s, pressures in Pa.
 - `transport`: per field, in the order of the study's fields, its `field` (the `id`), the base
   step `base_dt` (s: the step at which the median tissue cell is stable, at most
-  `voxel.curve_dt` and `time.end`; a base step that ends past an output or curve time is
-  shortened to it), the `stable_dt` of a single rate transport (s, the fastest cell's), the
+  `voxel.curve_dt`, `time.end` and `stable_dt` times `2^L` for the levels the run takes,
+  `voxel.levels_max` and on a CUDA device at most 16; a base step that ends past an output or
+  curve time is shortened to it), the `stable_dt` of a single rate transport (s, the fastest cell's), the
   `base_steps` taken, per multirate level from 0 (`levels`) its `level`, its `cells`, its `faces`
   (the boundary faces among them), its `steps` (`2^level` per base step) and its `face_events`
-  (faces times steps), the largest balance `residual` over the curve times (the totals'
+  (faces times steps), the largest balance `residual` over the output and curve times (the totals'
   `<id>.residual`) and its `timings` in s: `plan` (the finite volumes, the levels, the transport
   on its device), `steps` (the steps with the totals) and `output` (the field and its lumen
   concentrations read and written at the output times).

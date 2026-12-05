@@ -235,30 +235,43 @@ fn gpu_constant_field_stays_constant_in_both_precisions() {
 }
 
 #[test]
-fn more_levels_than_a_cuda_device_takes_are_refused() {
+fn more_levels_than_a_cuda_device_takes_are_refused_with_a_step_that_fits() {
     // Set 10 trees at 512 times its base step: 17 levels above level 0, one more than the
-    // device's graph of a base step takes.
+    // device's graph of a base step takes. A run never builds such a plan (it shortens its base
+    // step); a caller of the transport is refused, told the longest base step within the 16,
+    // and that step runs.
     let Some(dev) = cuda_or_skip() else { return };
     let (problem, flow, field) = set_10_flow("trees");
     let plan = TransportPlan::new(&problem, &flow, &field, &bolus("trees")).unwrap();
     let dt = 512.0 * plan.base_dt();
+    let longest = plan.longest_dt(u32::from(CUDA_LEVELS_LIMIT));
+    let fits = plan.clone().with_dt(longest).unwrap();
     let plan = plan.with_dt(dt).unwrap();
     assert!(
         plan.levels().max > CUDA_LEVELS_LIMIT,
         "{} levels",
         plan.levels().max
     );
-    let error = Transport::new(plan, &Device::Cuda(dev), Precision::Single).unwrap_err();
-    eprintln!("{error}");
-    assert!(
-        matches!(error, VoxelError::Capacity { limit: 16, .. }),
-        "{error:?}"
-    );
-    assert!(
-        error
-            .to_string()
-            .contains("lower levels_max or run on the CPU")
-    );
+    let gpu = Device::Cuda(dev);
+    let error = Transport::new(plan, &gpu, Precision::Single).unwrap_err();
+    let message = error.to_string();
+    eprintln!("{message}");
+    assert!(message.contains("a base step of at most"), "{message}");
+    assert!(!message.contains("levels_max"), "{message}");
+    let VoxelError::Levels {
+        cap, limit, dt_max, ..
+    } = error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(cap, 16);
+    assert!(limit.contains("CUDA device"), "{limit}");
+    assert_eq!(dt_max, longest);
+    // At the step it names, the plan has the 16 levels and runs.
+    assert_eq!(fits.levels().max, CUDA_LEVELS_LIMIT);
+    let mut transport = Transport::new(fits, &gpu, Precision::Single).unwrap();
+    transport.advance(longest).unwrap();
+    assert_eq!(transport.steps(), 1);
 }
 
 #[test]

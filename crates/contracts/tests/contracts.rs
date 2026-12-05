@@ -1888,8 +1888,23 @@ fn voxel_studies_in_testdata_load() {
         .collect();
     assert_eq!(pressures, [("V_root", 540.4)]);
 
+    // The quick example is the beads study over its first 10 s.
+    let (quick, quick_scene) = voxel_study("vessels_10_ged_beads_10s.study.json");
+    check_voxels(&quick, &quick_scene).unwrap();
+    assert_eq!(quick.fields, beads.fields);
+    assert_eq!(quick.perfusion, beads.perfusion);
+    assert_eq!(quick.scene, beads.scene);
+    assert_eq!(
+        (quick.time.end, &quick.time.outputs[..]),
+        (10.0, &[0.0, 5.0, 10.0][..])
+    );
+
     // The schemas take what `load` takes.
     for (schema, file) in [
+        (
+            contracts::schema_study(),
+            "vessels_10_ged_beads_10s.study.json",
+        ),
         (contracts::schema_study(), "vessels_10_ged_beads.study.json"),
         (contracts::schema_scene(), "vessels_10_ged_beads.scene.json"),
         (contracts::schema_study(), "vessels_10_ged_trees.study.json"),

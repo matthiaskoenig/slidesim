@@ -122,8 +122,9 @@ impl Transport {
     /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`])
     /// and a CPU of 0 threads; [`VoxelError::Solver`] where its pool cannot be built;
     /// [`VoxelError::Memory`] where the transport does not fit the CUDA device;
-    /// [`VoxelError::Capacity`] for more levels than a CUDA device takes ([`CUDA_LEVELS_LIMIT`])
-    /// or more faces than its links index (2^31); [`VoxelError::Cuda`] where NVRTC or the driver
+    /// [`VoxelError::Levels`] for more levels than a CUDA device takes ([`CUDA_LEVELS_LIMIT`]),
+    /// naming the longest base step within it; [`VoxelError::Capacity`] for more faces than its
+    /// links index (2^31); [`VoxelError::Cuda`] where NVRTC or the driver
     /// fail.
     pub fn new(
         plan: TransportPlan,

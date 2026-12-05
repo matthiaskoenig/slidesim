@@ -1,0 +1,32 @@
+{
+  "version": "study/1",
+  "scene": "vessels_10_ged_beads.scene.json",
+  "fields": [
+    {
+      "id": "ged",
+      "diffusion": 300.0,
+      "decay": 0.0,
+      "source": 0.0,
+      "porosity": 0.15,
+      "advection": true,
+      "initial": 0.0,
+      "boundaries": [
+        {"tag": "A_terminal", "dirichlet": 0.5},
+        {"tag": "P_terminal", "dirichlet": 0.5}
+      ]
+    }
+  ],
+  "perfusion": {
+    "viscosity": 0.0024,
+    "k_across": 107.4,
+    "boundaries": [
+      {"tag": "A_terminal", "pressure": 939.7},
+      {"tag": "P_terminal", "pressure": 1113.9},
+      {"tag": "V_terminal", "pressure": 540.4}
+    ]
+  },
+  "time": {
+    "end": 10.0, "dt": 0.5, "adaptive": false,
+    "outputs": [0.0, 5.0, 10.0]
+  }
+}

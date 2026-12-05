@@ -50,8 +50,10 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// [`THREADS_ENV`], else the CPUs the process may use), in the study's `voxel.precision` on CUDA
 /// and in double on the CPU. Then it transports each field of the study, one after the other,
 /// on the same device and in the same precision, from time 0 to `time.end` (its base step the
-/// step at which the median tissue cell is stable, at most `voxel.curve_dt` and `time.end`,
-/// stopping at every output and curve time), and writes the store:
+/// step at which the median tissue cell is stable, at most `voxel.curve_dt`, `time.end` and the
+/// longest step within the levels it takes, `voxel.levels_max` and on a CUDA device at most
+/// 16, so that it never refuses for its levels; stopping at every output and curve time), and
+/// writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
@@ -66,7 +68,8 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///   simulate the trees, the pieces of the same graph with the flow and the concentrations NaN,
 ///   rasterized as the store is written, and none where the trees do not rasterize as that
 ///   graph (a line on stderr says why; the beads need only the terminals);
-/// - the totals at every curve time (`voxel.curve_dt` from 0, and `time.end`): per field the
+/// - the totals at every output time and every curve time (`voxel.curve_dt` from 0, and
+///   `time.end`), merged in one ascending time course: per field the
 ///   amounts in the blood and in the lumen, the amounts that entered and left through each tag
 ///   of the terminal mode (the beads of a tag, the roots of a tree; 0 for a tree that does not
 ///   enter the box), the amount the compensation of the flows'
@@ -204,8 +207,8 @@ pub fn run(
         let mut totals = vec![Total {
             name: "time".into(),
             units: "s".into(),
-            description: "the times of the time courses".into(),
-            values: (stops.iter()).filter(|s| s.curve).map(|s| s.t).collect(),
+            description: "the times of the time courses: the output and the curve times".into(),
+            values: stops.iter().map(|s| s.t).collect(),
         }];
         let mut transport = Vec::new();
         let mut transport_time = 0.0;

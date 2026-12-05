@@ -1,6 +1,7 @@
 //! A voxel run end to end on a CUDA device in single precision ([`voxel::run::run`]): the same
 //! store bit for bit and the same numbers on every run of the same build, the balance of its
-//! totals closed to 1e-6 by their double sums, and no concentration below 0.
+//! totals closed to 1e-6 by their double sums, no concentration below 0, and a base step the
+//! levels it takes shorten.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -131,4 +132,33 @@ fn a_single_precision_run_is_the_same_on_every_run() {
             serde_json::to_string(&numbers(&outs[0])["transport"][0]["residual"]).unwrap()
         );
     }
+}
+
+/// The levels a run takes cap its base step, on a CUDA device as on the CPU: with
+/// `voxel.levels_max` 3 the run completes on 4 levels, its base step 8 stable steps of its
+/// fastest cell, shorter than the median tissue cell's.
+#[test]
+fn levels_max_shortens_the_base_step_on_a_cuda_device() {
+    let Some(_dev) = cuda_or_skip() else { return };
+    let dir = scratch("levels-max");
+    let free = study(&dir, "trees");
+    let capped = dir.join("capped.study.json");
+    let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&free).unwrap()).unwrap();
+    value["voxel"] = serde_json::json!({"levels_max": 3});
+    std::fs::write(&capped, value.to_string()).unwrap();
+    let unshortened = run(&free, &dir.join("free"), DeviceChoice::Cuda, Some(1)).unwrap();
+    let shortened = run(&capped, &dir.join("capped"), DeviceChoice::Cuda, Some(1)).unwrap();
+    let (u, s) = (&unshortened.transport[0], &shortened.transport[0]);
+    eprintln!(
+        "base step {:.4e} s on {} levels, capped {:.4e} s on {} levels",
+        u.base_dt,
+        u.levels.len(),
+        s.base_dt,
+        s.levels.len()
+    );
+    assert!(u.levels.len() > 4, "{} levels", u.levels.len());
+    assert_eq!(s.levels.len(), 4);
+    assert_eq!(s.base_dt, 8.0 * s.stable_dt);
+    assert!(s.base_dt < u.base_dt);
+    assert!(s.residual <= 1e-6, "{:e}", s.residual);
 }

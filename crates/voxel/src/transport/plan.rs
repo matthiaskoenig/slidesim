@@ -437,7 +437,7 @@ impl TransportPlan {
     ///
     /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive;
     /// [`VoxelError::Levels`] where cells need more levels than `voxel.levels_max`, naming
-    /// their number.
+    /// their number and the longest base step within it ([`TransportPlan::longest_dt`]).
     pub fn with_dt(mut self, dt: f64) -> Result<TransportPlan, VoxelError> {
         self.levels = Levels::new(&self, dt, self.cfl, self.cap)?;
         self.dt = dt;
@@ -484,6 +484,13 @@ impl TransportPlan {
     /// infinite where no cell has a rate. The step of the finest level is at most this.
     pub fn stable_dt(&self) -> f64 {
         self.limit
+    }
+
+    /// The longest base step at which no cell needs more than `levels` levels above level 0,
+    /// [`TransportPlan::stable_dt`] times `2^levels` (exact: a cell's level is found by exact
+    /// halvings of the step); infinite where no cell has a rate.
+    pub fn longest_dt(&self, levels: u32) -> f64 {
+        self.limit * 2f64.powi(levels.min(1023) as i32)
     }
 
     /// The number of cells: the tissue cells, then the nodes.
@@ -553,6 +560,15 @@ impl TransportPlan {
     /// faces in the order of its row: the negative of the net inflow the update sums, so that a
     /// constant field's fluxes and its compensation cancel to rounding.
     fn net_outflows(&self) -> Vec<f64> {
+        self.net_outflows_of(|q| q)
+    }
+
+    /// The net volumetric outflow of each cell of the flows `held(q)` of its faces (the flows
+    /// as a device holds them: the plan's in double, each rounded to float in single), summed
+    /// in double in the order of each cell's row: the one definition of the continuity residual
+    /// (R19) of every device, so a constant field stays constant to the sums' rounding with the
+    /// flows the device steps with.
+    pub(crate) fn net_outflows_of(&self, held: impl Fn(f64) -> f64 + Sync) -> Vec<f64> {
         let n_faces = self.faces.len();
         (0..self.cells())
             .into_par_iter()
@@ -563,12 +579,12 @@ impl TransportPlan {
                     inflow += if f < n_faces {
                         let face = &self.faces[f];
                         if face.down as usize == c {
-                            face.flow
+                            held(face.flow)
                         } else {
-                            -face.flow
+                            -held(face.flow)
                         }
                     } else {
-                        self.boundary_faces[f - n_faces].flow
+                        held(self.boundary_faces[f - n_faces].flow)
                     };
                 }
                 -inflow

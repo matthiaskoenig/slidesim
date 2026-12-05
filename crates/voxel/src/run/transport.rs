@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use crate::cuda::memory::ensure_transport_fits;
 use crate::perfusion::PerfusionSolution;
 use crate::store::{FieldLevels, Store, Total};
-use crate::transport::{PlanSizes, Transport, TransportPlan};
+use crate::transport::{CUDA_LEVELS_LIMIT, PlanSizes, Transport, TransportPlan};
 use crate::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 /// Checks, from the assembled `problem` before its perfusion is solved, that the transport of
@@ -38,45 +38,44 @@ pub(super) fn ensure_fields_fit(
     ensure_transport_fits(&sizes, &field.id, options.levels_max, precision, free)
 }
 
-/// A time the transport of a run stops at: an output time, a curve time of the totals, or both.
+/// A time the transport of a run stops at and takes the totals at: an output time, a curve time
+/// of the totals, or both.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Stop {
     /// The time in s.
     pub(super) t: f64,
     /// The index of the output time, where it is one.
     pub(super) output: Option<usize>,
-    /// Whether the totals are taken.
-    pub(super) curve: bool,
 }
 
-/// The times a run's transport stops at, ascending from 0: the output times `outputs` and the
-/// curve times `k curve_dt` below `end` and `end` itself. A curve time within `1e-9 curve_dt` of
-/// an output time is that time, so that rounding does not put a sliver of a step between them.
+/// The times a run's transport stops at and takes its totals at, ascending from 0, each once:
+/// the output times `outputs` (ascending, the last `end`) and the curve times `k curve_dt` below
+/// `end` and `end` itself, merged. A curve time within `1e-9 curve_dt` of an output time is that
+/// time, so that rounding does not put a sliver of a step between them.
 pub(super) fn stops(outputs: &[f64], end: f64, curve_dt: f64) -> Vec<Stop> {
     let near = 1e-9 * curve_dt;
-    let mut curve: Vec<f64> = (0u64..)
+    let curve = (0u64..)
         .map(|k| k as f64 * curve_dt)
         .take_while(|&t| t < end - near)
-        .collect();
-    curve.push(end);
-    let mut stops: Vec<Stop> = (outputs.iter().enumerate())
-        .map(|(i, &t)| Stop {
-            t,
-            output: Some(i),
-            curve: false,
-        })
-        .collect();
+        .chain([end]);
+    let mut outputs = outputs.iter().copied().enumerate().peekable();
+    let mut stops = Vec::new();
     for t in curve {
-        match stops.iter_mut().find(|s| (s.t - t).abs() <= near) {
-            Some(stop) => stop.curve = true,
-            None => stops.push(Stop {
-                t,
-                output: None,
-                curve: true,
+        while let Some((i, o)) = outputs.next_if(|&(_, o)| o < t - near) {
+            stops.push(Stop {
+                t: o,
+                output: Some(i),
+            });
+        }
+        match outputs.next_if(|&(_, o)| (o - t).abs() <= near) {
+            Some((i, o)) => stops.push(Stop {
+                t: o,
+                output: Some(i),
             }),
+            None => stops.push(Stop { t, output: None }),
         }
     }
-    stops.sort_by(|a, b| a.t.total_cmp(&b.t));
+    stops.extend(outputs.map(|(i, t)| Stop { t, output: Some(i) }));
     stops
 }
 
@@ -107,13 +106,15 @@ pub(super) struct Transported<'a> {
 
 /// The transport of the field of `run` from time 0 to `time.end`: its plan
 /// ([`TransportPlan::new`]) with the base step at which the median tissue cell is stable
-/// ([`TransportPlan::base_dt`]), at most `voxel.curve_dt` and `time.end`, and its levels;
+/// ([`TransportPlan::base_dt`]), at most `voxel.curve_dt`, `time.end` and the longest step
+/// within the levels the run takes ([`TransportPlan::longest_dt`] of `voxel.levels_max`, and of
+/// [`crate::transport::CUDA_LEVELS_LIMIT`] on a CUDA device), and its levels;
 /// advanced from stop to stop ([`stops`], [`Transport::advance`]: the base steps of the plan's
 /// step, the last before a stop shortened to it). At each output time it writes the field into
 /// `store`, weighted by the blood volume `porosity * tissue_fraction`, every level or without
 /// levels 0 and 1 ([`FieldLevels::Coarse`]) at a time `voxel.full_resolution_times` does not
-/// list, and in trees mode the lumen concentrations of the vessel pieces; at each curve time it
-/// takes its totals ([`field_totals`]).
+/// list, and in trees mode the lumen concentrations of the vessel pieces; at every stop it takes
+/// its totals ([`field_totals`]).
 pub(super) fn transport_field(
     run: &Transported<'_>,
     store: &mut Store,
@@ -122,7 +123,14 @@ pub(super) fn transport_field(
     let planning = Instant::now();
     let plan = TransportPlan::new(run.problem, run.flow, field, run.options)?;
     let stable_dt = plan.stable_dt();
-    let dt = plan.base_dt().min(run.options.curve_dt).min(run.end);
+    // The levels the run takes: a base step longer than the longest within them would need
+    // more, so the run shortens it rather than refuse (R32).
+    let levels_cap = match run.device {
+        Device::Cpu { .. } => run.options.levels_max,
+        Device::Cuda(_) => run.options.levels_max.min(u32::from(CUDA_LEVELS_LIMIT)),
+    };
+    let dt =
+        (plan.base_dt().min(run.options.curve_dt).min(run.end)).min(plan.longest_dt(levels_cap));
     let plan = plan.with_dt(dt)?;
     let tags: Vec<String> = run.terminals.tags().map(String::from).into();
     let mut transport = Transport::new(plan, run.device, run.precision)?;
@@ -142,9 +150,7 @@ pub(super) fn transport_field(
     for stop in run.stops {
         let stepping = Instant::now();
         transport.advance(stop.t)?;
-        if stop.curve {
-            curves.take(&transport, &tags)?;
-        }
+        curves.take(&transport, &tags)?;
         steps_time += stepping.elapsed().as_secs_f64();
         if let Some(i) = stop.output {
             let writing = Instant::now();
@@ -344,15 +350,16 @@ mod tests {
 
     #[test]
     fn the_transport_stops_at_the_output_and_the_curve_times() {
-        let at = |t: f64, output: Option<usize>, curve: bool| Stop { t, output, curve };
+        let at = |t: f64, output: Option<usize>| Stop { t, output };
+        // An output time off the curve grid is a stop of its own, between two curve times.
         assert_eq!(
             stops(&[0.0, 1.5, 3.0], 3.0, 1.0),
             [
-                at(0.0, Some(0), true),
-                at(1.0, None, true),
-                at(1.5, Some(1), false),
-                at(2.0, None, true),
-                at(3.0, Some(2), true),
+                at(0.0, Some(0)),
+                at(1.0, None),
+                at(1.5, Some(1)),
+                at(2.0, None),
+                at(3.0, Some(2)),
             ]
         );
         // A curve time within rounding of an output time is that time; the last curve time is
@@ -361,11 +368,22 @@ mod tests {
         assert_eq!(
             stops(&[0.3, 0.35], 0.35, tenth),
             [
-                at(0.0, None, true),
-                at(tenth, None, true),
-                at(2.0 * tenth, None, true),
-                at(0.3, Some(0), true),
-                at(0.35, Some(1), true),
+                at(0.0, None),
+                at(tenth, None),
+                at(2.0 * tenth, None),
+                at(0.3, Some(0)),
+                at(0.35, Some(1)),
+            ]
+        );
+        // Several output times between two curve times.
+        assert_eq!(
+            stops(&[0.0, 0.2, 0.4, 2.0], 2.0, 1.0),
+            [
+                at(0.0, Some(0)),
+                at(0.2, Some(1)),
+                at(0.4, Some(2)),
+                at(1.0, None),
+                at(2.0, Some(3)),
             ]
         );
     }

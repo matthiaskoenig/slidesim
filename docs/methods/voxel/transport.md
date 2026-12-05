@@ -161,12 +161,15 @@ its two cells, \(\ell_f = \max(\ell_a, \ell_b)\), and a boundary face its cell's
 level \(\ell\) thus has faces of the levels \(\ell\) and \(\ell + 1\). The base step
 \(\Delta t\) is the stable step of the median tissue cell (its own level is 0; the smoothing
 may raise it where it lies near a fast cell), and at most the time to the next output or split
-step. The number of levels above 0 is capped (`levels_max`, 24 by default, at most 63); cells
-that would need more stop the run with an error naming their number. On a CUDA device the cap is
-16 whatever `levels_max` says: a plan of more levels is refused before anything is put on the
-device, with the error "at least 17 levels above level 0 of a transport on a CUDA device, more
-than the 16 it takes (its graph of a base step doubles with each level): lower levels_max or
-run on the CPU" (the GPU section below). On set 10 at 1000 um the
+step. The number of levels above 0 is capped: by `levels_max` (24 by default, at most 63), and
+on a CUDA device by 16 whatever `levels_max` says, since the graph of a base step doubles with
+each level (the GPU section below). The cap never stops a run: where the fastest cell would
+need more levels at the base step, the run shortens the base step to that cell's stable step
+times \(2^L\) for the cap \(L\), at which it needs exactly \(L\) (its level is found by exact
+halvings of the step, and the smoothing raises no cell above the highest). The slow tissue then
+takes more base steps than its own stability needs; the summary's `base_dt` and `stable_dt`
+show it. A caller of the transport's own interface who gives a longer step is refused, the
+error naming the longest step within the cap. On set 10 at 1000 um the
 base step is 0.092 s in the trees mode and 0.26 s in the beads mode, levels 0 to 8 and 0 to 7,
 and a few cells (the fastest vessel nodes) at the finest level. The smoothing lowers the share
 of the tissue at level 0 below the median's half: 48.5 % of the tissue voxels in the trees mode
@@ -374,28 +377,29 @@ levels), not by the cells.
 
 ## In a run
 
-`slidesim run` transports each field of a voxel study after the steady perfusion, on the same
-device and in the same precision, one field after the other: a field's plan and its state exist
-while it runs. The base step \(\Delta t\) is the step at which the median tissue cell is stable
-(the lower median of \(\text{cfl}\, S_c / \text{rate}_c\) over the tissue cells), at most the
-curve step `voxel.curve_dt` and `time.end`; the levels follow from it, so the slow tissue takes
-one step per base step and the vessels and the voxels beside the beads take theirs on finer
-levels.
+`slidesim run` transports each field of a voxel study after the steady perfusion, on the same device
+and in the same precision, one field after the other: a field's plan and its state exist while it
+runs. The base step \(\Delta t\) is the step at which the median tissue cell is stable (the lower
+median of \(\text{cfl}\, S_c / \text{rate}_c\) over the tissue cells), at most the curve step
+`voxel.curve_dt`, `time.end` and the stable step times \(2^L\) for the levels the run takes
+(`levels_max`, on a CUDA device at most 16: set 10 needs 9 to 11, so only a smaller `levels_max`
+shortens it there); the levels follow from it, so the slow tissue takes one step per base step and
+the vessels and the voxels beside the beads take theirs on finer levels.
 
-The transport stops at every output time and every curve time (every `voxel.curve_dt` from 0,
-and `time.end`; a curve time within \(10^{-9}\) curve steps of an output time is that time). It
-advances from stop to stop in base steps, the rest before a stop in one step where it is at most
-a base step and in two equal steps where it is longer, so no stop takes a sliver of a step; a
-shorter step keeps the levels and shortens each level's step alike, which keeps every cell
-stable. At an output time the run writes the concentration in the blood of each voxel and, in
-the trees mode, in the lumen of each vessel piece ([Result store](store.md)); at a curve time it
-takes the totals: the amounts in the blood and in the lumen, the amount that entered and left
-through each tag since time 0 (the roots of a tree summed), the continuity amount and the
-balance residual \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
-\text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\). The summary
-records per field the base step, the stable step of a single rate scheme, the base steps taken,
-per level its cells, faces, steps (\(2^\ell\) per base step) and face events (faces times
-steps), the largest residual and the wall time of the plan, the steps and the output.
+The transport stops at every output time and every curve time (every `voxel.curve_dt` from 0, and
+`time.end`; a curve time within \(10^{-9}\) curve steps of an output time is that time) and takes
+the totals at each. It advances from stop to stop in base steps, the rest before a stop in one step
+where it is at most a base step and in two equal steps where it is longer, so no stop takes a sliver
+of a step; a shorter step keeps the levels and shortens each level's step alike, which keeps every
+cell stable. At an output time the run writes the concentration in the blood of each voxel and, in
+the trees mode, in the lumen of each vessel piece ([Result store](store.md)); the totals are the
+amounts in the blood and in the lumen, the amount that entered and left through each tag since time
+0 (the roots of a tree summed), the continuity amount and the balance residual
+\(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
+\text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\). The summary records per
+field the base step, the stable step of a single rate scheme, the base steps taken, per level its
+cells, faces, steps (\(2^\ell\) per base step) and face events (faces times steps), the largest
+residual and the wall time of the plan, the steps and the output.
 
 On a CUDA device the transport needs about 153 bytes per cell in `float` (217 in double); the
 perfusion's arrays are released when its solve ends, so the transport has the card to itself.

@@ -50,16 +50,26 @@ pub enum VoxelError {
         /// What is wrong.
         message: String,
     },
-    /// The multirate transport needs more time step levels than the study allows
-    /// (`voxel.levels_max`).
-    #[error("{cells} cells need {needed} time step levels, more than voxel.levels_max {cap}")]
+    /// Cells of the multirate transport need more time step levels above level 0 at the plan's
+    /// base step than `limit` allows (`voxel.levels_max`, or a CUDA device's 16). A run never
+    /// meets it: it shortens its base step to keep within both ([`crate::run::run`]); a caller of
+    /// [`crate::transport::TransportPlan::with_dt`] or [`crate::transport::Transport::new`]
+    /// does with a base step of at most `dt_max`.
+    #[error(
+        "{cells} cells need {needed} time step levels above level 0, more than the {cap} of \
+         {limit}: a base step of at most {dt_max:.6e} s keeps them within it"
+    )]
     Levels {
         /// The number of cells beyond the cap.
         cells: usize,
         /// The levels the fastest of them needs.
         needed: u32,
-        /// The cap, `voxel.levels_max`.
+        /// The cap.
         cap: u32,
+        /// What sets the cap: `voxel.levels_max`, or a CUDA device.
+        limit: &'static str,
+        /// The longest base step within the cap: the stable step times `2^cap`.
+        dt_max: f64,
     },
     /// A part of the run does not fit the device's memory; computed before anything of it is
     /// allocated.

@@ -67,7 +67,13 @@ impl Levels {
         let needed = cell.iter().copied().max().unwrap_or(0);
         if needed > cap {
             let cells = cell.iter().filter(|&&l| l > cap).count();
-            return Err(VoxelError::Levels { cells, needed, cap });
+            return Err(VoxelError::Levels {
+                cells,
+                needed,
+                cap,
+                limit: "voxel.levels_max",
+                dt_max: plan.longest_dt(cap),
+            });
         }
         smooth(plan, &mut cell);
         // Within the cap, at most `LEVELS_MAX_LIMIT`: a level fits a byte.
@@ -423,7 +429,9 @@ mod tests {
                 VoxelError::Levels {
                     cells: 5,
                     needed: 3,
-                    cap: 1
+                    cap: 1,
+                    limit: "voxel.levels_max",
+                    ..
                 }
             ),
             "{error}"
@@ -442,7 +450,9 @@ mod tests {
                 VoxelError::Levels {
                     cells: 5,
                     needed: 4,
-                    cap: 1
+                    cap: 1,
+                    limit: "voxel.levels_max",
+                    ..
                 }
             ),
             "{error}"
