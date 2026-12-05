@@ -1,0 +1,215 @@
+# Grid and geometry
+
+!!! success "Implemented"
+
+    The grid, the vessel graph and the volume fractions run today on the CPU (`crates/voxel`:
+    `grid.rs`, `clip.rs`, `graph.rs`, `fractions.rs`), each rule below with its tests.
+
+The geometry of a run is built once: the grid over the box of the scene, the A, P and V trees of
+the vessel set drawn into it as a graph of vessel pieces, and the share of every voxel that the
+vessels' lumen fills. Nothing of it changes during a run.
+
+## The voxel grid
+
+The scene gives a box, `bounds_um` (its lower corner \(\mathbf{x}_{\min}\) and its upper
+corner), and the voxel edge \(h\) (`voxel_um`). The extent along each axis must be a whole
+number of voxels: a box of 250 um at \(h = 100\) um is refused with both numbers named, never
+rounded. The grid has \(n_x \times n_y \times n_z\) voxels; voxel \((i, j, k)\) spans
+\(\mathbf{x}_{\min} + [i, i+1) \times [j, j+1) \times [k, k+1)\, h\), its centre is at
+\(\mathbf{x}_{\min} + (i + \tfrac12, j + \tfrac12, k + \tfrac12)\, h\), and its linear index runs
+x fastest:
+
+\[
+i + n_x \,(j + n_y\, k).
+\]
+
+The other pages name a voxel by this linear index alone, as \(i\) or \(j\).
+
+A voxel owns its lower faces, so a point on an upper face of the box lies in no voxel. Every
+per-voxel array of the engine (fractions, conductances, pressures, concentrations) is one
+contiguous array in this order, a structure of arrays; indices are 32-bit, so a grid holds at
+most 2^32 voxels (a 20 um window of 2e8 voxels fits, the whole liver of 1.5e9 voxels too; the
+scale-out to several GPUs splits the grid into subdomains).
+
+## The vessel trees as graphs of pieces
+
+A vessel set is a directory of Arrow files, one per tree (`A`, `P`, `V`, `B`) and one of the
+terminals (`T`), with positions in mm, a radius per segment and pressures and flows from the
+generator ([the vessel files](../meshing.md#the-vessel-files)). The engine reads A, P and V; the
+biliary tree carries no blood and is left out. A tree's topology comes from its segment ends,
+which meet where their coordinates are equal to the bit, and is oriented from the tree's root
+breadth first. A cycle, a segment not reached from the root, or a terminal at no node of its
+tree is an error naming the tree. The radius of a segment is its `radius_mm` where the file
+gives one, else that of a cylinder of its volume and length.
+
+<figure class="vx-figure">
+--8<-- "methods/voxel/vessel-pieces.svg"
+<figcaption>A segment from a root outside the box branches into two children that end at
+terminals, drawn on a slice of the grid. Each segment is cut into one piece per voxel; a sliver
+shorter than h/4 merges into its neighbour. Each piece is a node of the graph with a pressure
+point at its midpoint, but the last piece of a segment has it at the segment's downstream end:
+the bifurcation, or the terminal. Below: the edges along one path from the root to a terminal,
+each spanning the parts of pieces between two pressure points; together they cover every piece
+exactly once.</figcaption>
+</figure>
+
+### Clipping a segment against the voxels
+
+A segment from \(\mathbf{a}\) to \(\mathbf{b}\) is the line \(\mathbf{x}(t) = \mathbf{a} +
+t\,(\mathbf{b} - \mathbf{a})\), \(t \in [0, 1]\). It is first clipped to the box, the interval
+\([t_{\text{in}}, t_{\text{out}}]\) where the line is inside all three slabs of the box, and then
+traversed voxel by voxel with the algorithm of [Amanatides and Woo (1987)](#references): from the
+voxel it is in, the line leaves across the face whose plane it reaches first,
+
+\[
+t_{\text{next}} = \min_{\xi:\, b_\xi \ne a_\xi}
+\frac{x_{\min,\xi} + c_\xi\, h - a_\xi}{b_\xi - a_\xi},
+\qquad c_\xi = \begin{cases} i_\xi + 1 & b_\xi > a_\xi, \\ i_\xi & b_\xi < a_\xi, \end{cases}
+\]
+
+over the axes \(\xi\), with \(i_\xi\) the voxel's index along \(\xi\) (the plane \(c_\xi\) is the
+voxel's upper or lower face along \(\xi\)), and steps into the neighbour across that face. Each
+voxel crossed gives a piece (its voxel, \(t_0\), \(t_1\)) of length \((t_1 - t_0)\, |\mathbf{b} -
+\mathbf{a}|\); consecutive pieces share their ends, so the lengths add up to the length of the
+segment in the box exactly (to rounding), and a crossing through an edge or a corner of a voxel,
+where two or three planes are reached at once, gives no piece of length zero. The cost is one step
+per voxel crossed, a few floating point operations each. The part of a segment outside the box is
+dropped. Where a tree enters the box from a root outside it (the roots of set 10 lie about 5 mm
+outside the box of the finite element study), the vessels between the root and the box are kept as
+a resistance of the root (below); where a segment leaves the box elsewhere, the tree in the box
+ends there, a dead end. The 20 um windows of a later stage will feed such cut ends from a coarser
+run.
+
+### Slivers
+
+A line that cuts the corner of a voxel leaves a piece far shorter than the voxel. As a node of
+its own such a sliver would hold a tiny lumen volume \(\pi r^2 L\) and, carrying the full flow of
+its vessel, set the shortest time step of the whole transport (its limit is the volume over the
+flow, [Transport](transport.md#time-step-and-cfl-condition)). A piece shorter than \(h/4\)
+therefore merges into the longer of its neighbours along the same segment, repeatedly, until
+every piece is at least \(h/4\) or the segment is one piece. The merged piece keeps the summed
+length, so the segment's length, resistance and volume stay exact; it lies in the voxel of its
+midpoint. Only a whole segment shorter than \(h/4\) stays a short node.
+
+### Nodes, edges and pressure points
+
+Every piece is a node \(n\) of the graph with its tree, its voxel, its length \(L_n\), the radius
+\(r_n\) of its segment and its lumen volume \(V_n = \pi r_n^2 L_n\). The graph is a forest, one
+tree per vessel tree: consecutive pieces of a segment are linked by an edge, and the last piece
+of a segment is linked to the first piece of each segment it branches into. There is no extra
+node at a bifurcation and no node of zero volume.
+
+The flow along a vessel is Poiseuille's ([Sutera and Skalak 1993](#references)): a cylinder of
+radius \(r\) and length \(L\) carries
+
+\[
+Q = G\, \Delta p, \qquad G = \frac{\pi r^4}{8 \mu L},
+\]
+
+for laminar, fully developed flow of a Newtonian fluid of viscosity \(\mu\) in a rigid tube. The
+engine takes one viscosity for all vessels (2.4 mPa s in the studies); the lower apparent
+viscosity of blood in the smallest vessels (the Fåhræus-Lindqvist effect) is not modelled, nor
+are pulsatility and the compliance of the walls.
+
+Each node carries one pressure, the pressure at its **pressure point**: the midpoint of the
+piece, except for the last piece of a segment, whose pressure point is the segment's downstream
+end (the bifurcation where its children leave, or its terminal point). An edge from node \(a\)
+(towards the root) to node \(b\) spans the part of \(a\) beyond its pressure point and the part of
+\(b\) before its own, in series:
+
+\[
+\frac{1}{G_{ab}} = \frac{8\mu}{\pi} \left( \frac{L^{\mathrm{d}}_a}{r_a^4}
++ \frac{L^{\mathrm{u}}_b}{r_b^4} \right),
+\]
+
+\[
+L^{\mathrm{d}}_a = \begin{cases} 0 & a \text{ last of its segment,} \\ L_a / 2 & \text{else,}
+\end{cases}
+\]
+
+\[
+L^{\mathrm{u}}_b = \begin{cases} L_b & b \text{ last of its segment,} \\ L_b / 2 & \text{else,}
+\end{cases}
+\]
+
+the part of \(a\) downstream of its pressure point and the part of \(b\) upstream of its own.
+
+Along a segment this is two half pieces, or the half before the last piece and the whole last
+piece; across a bifurcation it is only the child's first half piece (or the whole child where
+it is a single piece), since the parent's pressure point already sits at the junction.
+
+**Why the paths are exact.** Follow a path from a root to a terminal. Every piece that is not
+the last of its segment contributes \(L/2\) to the edge into it and \(L/2\) to the edge out of
+it; every last piece contributes \(L\) to the edge into it and nothing to the edges to the
+children. Each piece is counted once and whole, so the resistance of the path, the reciprocal of
+its conductance, is
+
+\[
+\frac{1}{G_{\text{path}}} = \sum_{\text{segments } s \text{ on the path}}
+\frac{8 \mu\, L_s}{\pi\, r_s^4},
+\]
+
+the Poiseuille sum of its segments with their true lengths \(L_s\), at any voxel size and for any
+direction of the vessels: a diagonal vessel has its true length, resistance, volume and transit
+time, not that of a staircase of voxels. The branches of a bifurcation meet at the true junction.
+Joining the pieces at their midpoints instead would join the children at the middle of the
+parent's last piece and shift the shares of the flow at the bifurcations. And since a node per
+piece is kept (no junction nodes), the graph stays a tree with a node of positive volume
+everywhere, which the exact tree solve and the transport need. On set 10 at 1000 um, with every
+terminal held at the pressure the vessel set stores for it and the tissue left out, each
+terminal's share of its tree's flow equals the share of the generator's own graph solution to
+1e-12.
+
+**Roots.** Each tree's root is a Dirichlet point at the true root of the Arrow file, at the
+root pressure (the study's `A_root`, `P_root`, `V_root`, or the root node pressure of the file).
+It connects to the first piece in the box, its node, through the vessels in between:
+
+\[
+\frac{1}{G_{\text{root}}} = \frac{8\mu}{\pi} \left( \sum_{\text{outside}} \frac{L_s}{r_s^4}
++ \frac{L^{\mathrm{u}}_n}{r_n^4} \right),
+\]
+
+the sum over the whole segments outside the box and the part of the entering segment before the
+box, and \(L^{\mathrm{u}}_n\) the part of the node's piece up to its pressure point (its half, or
+all of it where it is also the last piece of its segment). For a root inside the box only the last
+term remains. The pressure is never interpolated: the root pressure applies where the vessel set
+states it.
+
+**Terminals.** A terminal of `T.arrow` sits on the last piece of the segment ending at its
+point, whose pressure point is the terminal point. A terminal outside the box is an error
+naming the tree and the point.
+
+Set 10 measurements: the graph of the three trees has 1,090 nodes at 1000 um and 2,699 at
+400 um, for 33 terminals.
+
+## Volume fractions
+
+The lumen fraction \(f_i\) of voxel \(i\) is the share of its 64 stratified samples, the centres
+of the cells of a \(4 \times 4 \times 4\) subdivision of the voxel (the same on every run),
+that lie inside the lumen of any vessel. A vessel segment is a capsule: the points within its
+radius of the segment between its ends. A sample is one bit of a 64-bit mask per voxel, the masks
+of all capsules are joined by OR, so a point inside several capsules (two segments at their
+joint) is counted once and the result does not depend on the order of the capsules or the
+threads. Only the voxels in a capsule's bounding box are visited, and a voxel whose centre lies
+farther inside or outside the capsule than its samples reach is decided without testing them.
+The tissue fraction is
+
+\[
+\theta_i = 1 - f_i .
+\]
+
+The accuracy is that of 64 samples: a vessel of a radius of 3 voxels has its volume within
+2.1 % at worst and 0.37 % on average (over the axis shifted against the samples), and a vessel
+thinner than a voxel fills it by a coarser share. The fractions only carve the vessels' space out
+of the tissue; the volume of the lumen itself is that of the graph, exact per piece. With
+`carve_lumen` false (the beads mode, as the finite element study, which carves no lumen) every
+voxel is tissue, \(\theta_i = 1\).
+
+## References
+
+- Amanatides J, Woo A (1987). A fast voxel traversal algorithm for ray tracing. In
+  *Eurographics '87 Technical Papers*, Eurographics Association.
+  [doi:10.2312/egtp.19871000](https://doi.org/10.2312/egtp.19871000)
+- Sutera SP, Skalak R (1993). The history of Poiseuille's law. *Annu. Rev. Fluid Mech.*
+  25:1-20.
+  [doi:10.1146/annurev.fl.25.010193.000245](https://doi.org/10.1146/annurev.fl.25.010193.000245)

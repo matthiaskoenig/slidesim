@@ -28,9 +28,11 @@ fn segment(a: [f64; 3], b: [f64; 3], radius_um: f64) -> RawSegment {
 fn terminal(tree: TreeId, at: [f64; 3]) -> RawTerminal {
     RawTerminal {
         tree,
+        row: 0,
         at: at.map(|x| x / MM),
         pressure_pa: None,
         flow_um3_per_s: None,
+        pressure_flow_um3_per_s: None,
     }
 }
 

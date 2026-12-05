@@ -71,3 +71,11 @@ The pages of this section:
   the coupling does in each.
 - [Perfusion parameters](../parameters/m2-perfusion-mouse.md): the literature parameters of the
   mouse liver lobule behind the perfusion studies.
+
+## The voxel simulator
+
+A second engine, without a mesh and without PETSc, runs perfusion and transport on a regular grid
+of cubic voxels for whole vessel sets at the scale of an organ on GPUs: the vessel trees as graphs
+of vessel pieces with their true lengths, the tissue as a porous medium, the terminals as wells,
+and the cell models per voxel. Its pages introduce the method, its equations and their background,
+and say per page what runs today and what is planned: [Voxel simulator](voxel/index.md).

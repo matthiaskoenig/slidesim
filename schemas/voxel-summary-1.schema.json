@@ -1,0 +1,387 @@
+{
+  "$defs": {
+    "DeviceChoice": {
+      "description": "The device a voxel run asks for (`slidesim run --device`).",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "A CUDA device where one opens, else the CPU. The default.",
+          "type": "string"
+        },
+        {
+          "const": "cpu",
+          "description": "The CPU reference, in double precision.",
+          "type": "string"
+        },
+        {
+          "const": "cuda",
+          "description": "A CUDA device; a run without one is an error.",
+          "type": "string"
+        }
+      ]
+    },
+    "DeviceSummary": {
+      "additionalProperties": false,
+      "description": "The device of a voxel run.",
+      "properties": {
+        "precision": {
+          "$ref": "#/$defs/Precision",
+          "description": "The precision of the states on the device used: always `double` on the CPU, the study's\n`voxel.precision` on a GPU."
+        },
+        "requested": {
+          "$ref": "#/$defs/DeviceChoice",
+          "description": "The device asked for, `auto` by default."
+        },
+        "used": {
+          "$ref": "#/$defs/VoxelDevice",
+          "description": "The device the run ran on: with `auto`, CUDA where a device opened, else the CPU."
+        }
+      },
+      "required": [
+        "requested",
+        "used",
+        "precision"
+      ],
+      "type": "object"
+    },
+    "GridMeta": {
+      "additionalProperties": false,
+      "description": "The voxel grid of a store, as `voxel::Grid` holds it: voxel `(i, j, k)` spans `min_um + [i, i\n+ 1) * voxel_um` along x, and alike along y and z.",
+      "properties": {
+        "dims": {
+          "description": "The number of voxels along x, y and z, each at least 1. The arrays of the store run z, y,\nx: level 0 of an image is `[dims[2], dims[1], dims[0]]`.",
+          "items": {
+            "format": "uint",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "min_um": {
+          "description": "The lower corner of the grid's box in um, x, y and z.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "voxel_um": {
+          "description": "The edge of a voxel in um, > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min_um",
+        "voxel_um",
+        "dims"
+      ],
+      "type": "object"
+    },
+    "Precision": {
+      "description": "The floating point precision of the voxel engine's states and kernels on a GPU\n(`voxel.precision`). The CPU reference always computes in double whatever is asked, and the\nGPU's single and double precision are checked against it; sums of amounts and balances are\ndouble on both.",
+      "oneOf": [
+        {
+          "const": "single",
+          "description": "32-bit states, the default.",
+          "type": "string"
+        },
+        {
+          "const": "double",
+          "description": "64-bit states.",
+          "type": "string"
+        }
+      ]
+    },
+    "TagFlow": {
+      "additionalProperties": false,
+      "description": "The pressure of a tag and the flow through it.",
+      "properties": {
+        "flow_um3_per_s": {
+          "description": "The flow in um^3/s, positive into the domain.",
+          "format": "double",
+          "type": "number"
+        },
+        "pressure_pa": {
+          "description": "The pressure in Pa.",
+          "format": "double",
+          "type": "number"
+        },
+        "tag": {
+          "description": "The tag: `A_root`, `P_root`, `V_root` or `A_terminal`, `P_terminal`, `V_terminal`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag",
+        "pressure_pa",
+        "flow_um3_per_s"
+      ],
+      "type": "object"
+    },
+    "TerminalFlow": {
+      "additionalProperties": false,
+      "description": "A terminal of a tree and the flow through it into the tissue.",
+      "properties": {
+        "at_um": {
+          "description": "The terminal point in um, as the vessel set gives it (in mm there).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "flow_um3_per_s": {
+          "description": "The flow in um^3/s from the terminal's vessel into the tissue, negative where it drains\nthe tissue (the venous tree's terminals, a portal terminal below the pressure around it).",
+          "format": "double",
+          "type": "number"
+        },
+        "row": {
+          "description": "The row of the vessel set's `T.arrow` that lists the terminal, its terminal unit, from\n0: with `tree` it names the terminal.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tree": {
+          "$ref": "#/$defs/TerminalTree",
+          "description": "The tree: `A`, `P` or `V`."
+        }
+      },
+      "required": [
+        "tree",
+        "row",
+        "at_um",
+        "flow_um3_per_s"
+      ],
+      "type": "object"
+    },
+    "TerminalTree": {
+      "description": "A vessel tree with terminals, which meet the tissue through wells.",
+      "oneOf": [
+        {
+          "const": "A",
+          "description": "Arterial, an inflow tree.",
+          "type": "string"
+        },
+        {
+          "const": "P",
+          "description": "Portal, an inflow tree.",
+          "type": "string"
+        },
+        {
+          "const": "V",
+          "description": "Hepatic vein, the draining tree.",
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadsSource": {
+      "description": "Where the number of threads came from: `slidesim run --threads` (`cli`), the environment\nvariable `SLIDESIM_THREADS` (`env`), or the default, the CPUs the process may use (its\naffinity mask, or the CPU quota of its cgroup where that is lower), shared with the processes\nof its node whose masks overlap it (`default`).",
+      "enum": [
+        "cli",
+        "env",
+        "default"
+      ],
+      "type": "string"
+    },
+    "ThreadsSummary": {
+      "additionalProperties": false,
+      "description": "The threads of the run: those of the pool of process 0, its own thread included.",
+      "properties": {
+        "count": {
+          "format": "uint",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/ThreadsSource"
+        }
+      },
+      "required": [
+        "count",
+        "source"
+      ],
+      "type": "object"
+    },
+    "VoxelDevice": {
+      "description": "The device a voxel run ran on.",
+      "oneOf": [
+        {
+          "const": "cpu",
+          "description": "The CPU reference.",
+          "type": "string"
+        },
+        {
+          "const": "cuda",
+          "description": "A CUDA device.",
+          "type": "string"
+        }
+      ]
+    },
+    "VoxelPerfusionSummary": {
+      "additionalProperties": false,
+      "description": "The steady perfusion of a voxel run. Flows in um^3/s, positive into the tissue and the trees\nfrom outside the domain.",
+      "properties": {
+        "beads": {
+          "description": "The beads of each tag (beads mode; none with trees), `A_terminal`, `P_terminal`,\n`V_terminal`: their pressure and the flow out of them into the tissue around (negative\nfor the draining beads).",
+          "items": {
+            "$ref": "#/$defs/TagFlow"
+          },
+          "type": "array"
+        },
+        "imbalance": {
+          "description": "`|inflow - outflow| / inflow` over the roots and the beads.",
+          "format": "double",
+          "type": "number"
+        },
+        "imbalance_tolerance": {
+          "description": "The tolerance the imbalance was held to: `max(rtol, eps * S / inflow)`, `S` the sum over\nthe unknowns of `|A| |x| + |b|` (the magnitudes the residual is computed from, whose\nrounding the imbalance cannot fall below) and `eps` the double precision's machine\nepsilon.",
+          "format": "double",
+          "type": "number"
+        },
+        "iterations": {
+          "description": "The conjugate gradient's iterations.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nodes": {
+          "description": "The vessel pieces of the trees' graph (trees mode); 0 with beads.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "residual": {
+          "description": "The relative residual `|b - A x| / |b|` of the pressure solution.",
+          "format": "double",
+          "type": "number"
+        },
+        "roots": {
+          "description": "Each root of the trees (trees mode; none with beads), in the order of the graph: the\ntree's root tag, the pressure at the root point and the flow from it into the tree.",
+          "items": {
+            "$ref": "#/$defs/TagFlow"
+          },
+          "type": "array"
+        },
+        "terminal_flows": {
+          "description": "Each terminal of the arterial, portal and venous trees and the flow from its vessel into\nthe tissue (trees mode; empty with beads), in the order of the vessel set's `T.arrow`:\nrow by row, the trees of a row in the order of its columns.",
+          "items": {
+            "$ref": "#/$defs/TerminalFlow"
+          },
+          "type": "array"
+        },
+        "terminals": {
+          "$ref": "#/$defs/VoxelTerminals",
+          "description": "How the terminals meet the tissue."
+        }
+      },
+      "required": [
+        "terminals",
+        "nodes",
+        "roots",
+        "beads",
+        "terminal_flows",
+        "iterations",
+        "residual",
+        "imbalance",
+        "imbalance_tolerance"
+      ],
+      "type": "object"
+    },
+    "VoxelPhases": {
+      "additionalProperties": false,
+      "description": "The wall time in s of each phase of a voxel run.",
+      "properties": {
+        "output": {
+          "description": "The store, in the beads mode with the trees' graph of its vessels.",
+          "format": "double",
+          "type": "number"
+        },
+        "perfusion": {
+          "description": "The steady perfusion solve.",
+          "format": "double",
+          "type": "number"
+        },
+        "setup": {
+          "description": "The study, the scene, the vessel set and the perfusion problem; the output directory\nprepared.",
+          "format": "double",
+          "type": "number"
+        },
+        "total": {
+          "description": "The whole run, up to the summary.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "setup",
+        "perfusion",
+        "output",
+        "total"
+      ],
+      "type": "object"
+    },
+    "VoxelTerminals": {
+      "description": "How the terminals of the vessel trees meet the tissue of a voxel grid.",
+      "oneOf": [
+        {
+          "const": "beads",
+          "description": "As the finite elements' beads: every voxel whose centre lies in a terminal's bead is held\nat the pressure of its tree's tag (`A_terminal`, `P_terminal`, `V_terminal`) and, for the\ninflow trees, at the inflow concentration. The trees themselves are not simulated.",
+          "type": "string"
+        },
+        {
+          "const": "trees",
+          "description": "The trees are simulated: their roots carry the tags `A_root`, `P_root` and `V_root`, and\neach terminal exchanges with the blood of the voxels in a ball around it.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The summary of a run of the voxel engine.",
+  "properties": {
+    "device": {
+      "$ref": "#/$defs/DeviceSummary",
+      "description": "The device asked for and the one used."
+    },
+    "grid": {
+      "$ref": "#/$defs/GridMeta",
+      "description": "The voxel grid."
+    },
+    "perfusion": {
+      "$ref": "#/$defs/VoxelPerfusionSummary",
+      "description": "The steady perfusion."
+    },
+    "phases": {
+      "$ref": "#/$defs/VoxelPhases",
+      "description": "The wall time of each phase."
+    },
+    "threads": {
+      "$ref": "#/$defs/ThreadsSummary",
+      "description": "The threads of the run on the CPU, and where their number came from."
+    },
+    "version": {
+      "const": "voxel-summary/1",
+      "description": "The version, exactly `voxel-summary/1`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "device",
+    "threads",
+    "grid",
+    "perfusion",
+    "phases"
+  ],
+  "title": "VoxelSummary",
+  "type": "object"
+}

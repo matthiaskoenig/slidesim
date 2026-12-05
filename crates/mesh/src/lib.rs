@@ -215,7 +215,10 @@ impl Mesh {
     ) -> Result<Mesh, MeshError> {
         let path = match &scene.mesh {
             MeshSource::Gmsh { path } => path,
-            MeshSource::Polygons { .. } | MeshSource::Lobules(_) | MeshSource::Vessels(_) => {
+            MeshSource::Polygons { .. }
+            | MeshSource::Lobules(_)
+            | MeshSource::Vessels(_)
+            | MeshSource::Voxels(_) => {
                 return Mesh::generate(petsc, scene, refinements, log);
             }
         };
@@ -587,7 +590,8 @@ fn check_readable(petsc: &Petsc, path: &Path) -> Result<(), MeshError> {
 /// which PETSc cannot read; [`MeshError::Dimension`] for a gmsh mesh of another dimension than
 /// the scene; [`MeshError::Mesher`] if the polygons file cannot be read, or the mesh cannot be
 /// made (a mesher error, with the path of the polygons or gmsh file, and the place in um), or the
-/// source has no mesh of the dimension of the scene (polygons are 2D).
+/// source has no mesh of the dimension of the scene (polygons are 2D), or none at all (a voxel
+/// grid, which the voxel engine runs).
 pub fn mesh_serial(
     petsc: &Petsc,
     scene: &Scene,
@@ -658,6 +662,11 @@ pub fn mesh_serial(
                 MeshQuality::Triangles(quality),
             ))
         }
+        MeshSource::Voxels(spec) => Err(mesher(format!(
+            "cannot mesh the voxel grid of the vessel trees {}: mesh.format voxels is run by the \
+             voxel engine, not meshed",
+            spec.path.display()
+        ))),
         #[cfg(not(feature = "vessels"))]
         MeshSource::Vessels(spec) => Err(mesher(format!(
             "cannot mesh the vessel trees {}: this build of slidesim has no vessels support",

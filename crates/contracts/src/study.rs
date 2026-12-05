@@ -1,10 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ContractError, Scene, base_dir, check_version, read_json, resolve};
+use crate::{ContractError, Scene, VoxelOptions, base_dir, check_version, read_json, resolve};
 
 pub const STUDY_VERSION: &str = "study/1";
 
@@ -36,6 +36,10 @@ pub struct Study {
     /// What the result store holds besides the mesh values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<ResultOptions>,
+    /// The options of the voxel engine, for a scene of `format: "voxels"` only (the finite
+    /// elements refuse them, see [`crate::check_fem`]). Absent: their defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voxel: Option<VoxelOptions>,
 }
 
 /// Options of the result store `result/2`.
@@ -284,6 +288,49 @@ pub struct Perfusion {
     /// Pressure boundary conditions by mesh tag, at least one, with unique tags.
     #[schemars(length(min = 1))]
     pub boundaries: Vec<PressureBoundary>,
+    /// The voxel engine's trees mode: the conductance in um^3/(s Pa) of the vessels below a
+    /// terminal of each tree that the tree does not resolve (the arterioles and inlet venules,
+    /// a pre-sinusoidal resistance), in series with each of its terminals' wells, by tree `A`,
+    /// `P` or `V`, each > 0. A tree left out has none: its terminals meet the tissue through
+    /// their wells alone. Empty by default; refused by a mesh and by the beads mode, which have
+    /// no wells.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(schema_with = "terminal_conductance_schema")]
+    pub terminal_conductance_um3_per_s_pa: BTreeMap<TerminalTree, f64>,
+}
+
+/// A map from each [`TerminalTree`], its keys the enum's derived schema, to a conductance > 0.
+fn terminal_conductance_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let trees = generator.subschema_for::<TerminalTree>();
+    schemars::json_schema!({
+        "type": "object",
+        "propertyNames": trees,
+        "additionalProperties": {"type": "number", "exclusiveMinimum": 0}
+    })
+}
+
+/// A vessel tree with terminals, which meet the tissue through wells.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+pub enum TerminalTree {
+    /// Arterial, an inflow tree.
+    A,
+    /// Portal, an inflow tree.
+    P,
+    /// Hepatic vein, the draining tree.
+    V,
+}
+
+impl TerminalTree {
+    /// The tree's letter, as the study and the vessel set name it.
+    pub fn letter(self) -> &'static str {
+        match self {
+            TerminalTree::A => "A",
+            TerminalTree::P => "P",
+            TerminalTree::V => "V",
+        }
+    }
 }
 
 /// The flow direction: that of the gradient of a scene map (e.g. a zonation coordinate).
@@ -705,7 +752,11 @@ impl Study {
         if let Some(r) = self.result.as_ref().and_then(|r| r.raster.as_ref()) {
             r.validate()?;
         }
-        self.time.validate()
+        self.time.validate()?;
+        if let Some(v) = &self.voxel {
+            v.validate(&self.fields, &self.time)?;
+        }
+        Ok(())
     }
 }
 
@@ -838,6 +889,16 @@ impl Perfusion {
                 "perfusion.boundaries must have at least one boundary".into(),
             ));
         }
+        for (tree, &g) in &self.terminal_conductance_um3_per_s_pa {
+            let what = format!(
+                "perfusion.terminal_conductance_um3_per_s_pa: tree '{}'",
+                tree.letter()
+            );
+            finite(&what, g)?;
+            if g <= 0.0 {
+                return Err(invalid(format!("{what} must be > 0, got {g}")));
+            }
+        }
         let mut tags = HashSet::new();
         for b in &self.boundaries {
             finite(
@@ -906,6 +967,49 @@ mod tests {
     fn study() -> Study {
         let text = include_str!("../../../testdata/contracts/study-minimal.json");
         serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn terminal_conductances_are_checked() {
+        let with = |conductances: serde_json::Value| {
+            let perfusion: Perfusion = serde_json::from_value(serde_json::json!({
+                "viscosity": 0.0024,
+                "k_across": 107.4,
+                "boundaries": [{"tag": "V_root", "pressure": 540.4}],
+                "terminal_conductance_um3_per_s_pa": conductances,
+            }))
+            .unwrap();
+            perfusion.validate()
+        };
+        with(serde_json::json!({})).unwrap();
+        with(serde_json::json!({"A": 5.45e7, "P": 1e9, "V": 1e9})).unwrap();
+        // A tree without terminals, or no tree, is no key.
+        for tree in ["B", "a", ""] {
+            let parsed = serde_json::from_value::<Perfusion>(serde_json::json!({
+                "viscosity": 0.0024,
+                "k_across": 107.4,
+                "boundaries": [{"tag": "V_root", "pressure": 540.4}],
+                "terminal_conductance_um3_per_s_pa": {tree: 1e8},
+            }));
+            let e = parsed.unwrap_err().to_string();
+            assert!(e.contains("unknown variant"), "{tree}: {e}");
+        }
+        for (conductances, message) in [
+            (serde_json::json!({"A": 0.0}), "tree 'A' must be > 0"),
+            (serde_json::json!({"P": -1.0}), "tree 'P' must be > 0"),
+        ] {
+            let e = with(conductances.clone()).unwrap_err().to_string();
+            assert!(e.contains(message), "{conductances}: {e}");
+        }
+        // Left out, the key is not written.
+        let perfusion: Perfusion = serde_json::from_value(serde_json::json!({
+            "viscosity": 0.0024,
+            "k_across": 107.4,
+            "boundaries": [{"tag": "V_root", "pressure": 540.4}],
+        }))
+        .unwrap();
+        let text = serde_json::to_string(&perfusion).unwrap();
+        assert!(!text.contains("terminal_conductance"), "{text}");
     }
 
     #[test]

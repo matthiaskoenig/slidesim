@@ -1,0 +1,127 @@
+use vessels::TreeId;
+
+/// Errors of the voxel engine.
+#[derive(Debug, thiserror::Error)]
+pub enum VoxelError {
+    /// The grid cannot be built: a voxel size that is not positive, bounds that are no box or not
+    /// a whole number of voxels. The message names the values.
+    #[error("voxel grid: {0}")]
+    Grid(String),
+    /// The vessel set cannot be read.
+    #[error("vessel set: {0}")]
+    Vessels(#[from] vessels::VesselError),
+    /// A count past what the engine's 32-bit indices hold: the voxels of a grid that carries a
+    /// vessel graph, or the vessel pieces of the graph.
+    #[error("at least {count} {what}, more than the {limit} a 32-bit index holds")]
+    Capacity {
+        /// What is counted.
+        what: &'static str,
+        /// The count reached.
+        count: u64,
+        /// The most there may be.
+        limit: u64,
+    },
+    /// A tree's graph is not a tree the engine can simulate; the message names the nodes or
+    /// segments.
+    #[error("tree {}: {message}", tree.letter())]
+    Topology {
+        /// The tree.
+        tree: TreeId,
+        /// What is wrong, naming the nodes or segments.
+        message: String,
+    },
+    /// A terminal cannot be coupled to the tissue: outside the grid's box, or with no tissue
+    /// voxel in its reach.
+    #[error(
+        "terminal of tree {} at [{}, {}, {}] um: {message}",
+        tree.letter(),
+        at_um[0],
+        at_um[1],
+        at_um[2]
+    )]
+    Terminal {
+        /// The tree of the terminal.
+        tree: TreeId,
+        /// The terminal point in um.
+        at_um: [f64; 3],
+        /// What is wrong.
+        message: String,
+    },
+    /// The run does not fit the device's memory; computed before anything is allocated.
+    #[error("the run needs {needed} bytes of device memory, and {free} are free")]
+    Memory {
+        /// The bytes the run needs.
+        needed: u64,
+        /// The bytes free on the device.
+        free: u64,
+    },
+    /// The run does not fit the host's memory: the least it takes ([`crate::host::host_bytes`])
+    /// exceeds what the host has available for it; computed before anything is allocated.
+    #[error(
+        "the run needs at least {needed} bytes of host memory for its {voxels} voxels, and {available} are available"
+    )]
+    HostMemory {
+        /// The least bytes the run takes.
+        needed: u64,
+        /// The voxels of the grid.
+        voxels: u64,
+        /// The bytes available ([`crate::host::available_host_memory`]).
+        available: u64,
+    },
+    /// The CUDA driver, NVRTC or a kernel failed.
+    #[error("CUDA: {0}")]
+    Cuda(String),
+    /// The result store cannot be written.
+    #[error("result store: {0}")]
+    Store(String),
+    /// A solve did not converge.
+    #[error("solver: {0}")]
+    Solver(String),
+    /// A perfusion solve reached its residual's tolerance but not its imbalance's within
+    /// `more` further iterations; the numbers are those of the best iterate since, the one of
+    /// the lowest imbalance (never of the last).
+    #[error(
+        "solver: {solver} reached its residual's tolerance at iteration {first} but not the \
+         imbalance's within {more} further iterations; its best iterate, iteration {best}: \
+         relative residual {residual:e}, imbalance {imbalance:e}, imbalance tolerance \
+         {tolerance:e}"
+    )]
+    Imbalance {
+        /// The solver, e.g. the perfusion's conjugate gradient on the GPU.
+        solver: &'static str,
+        /// The first iteration whose residual was within its tolerance.
+        first: u32,
+        /// The iterations after `first` the imbalance was given.
+        more: u32,
+        /// The iteration of the best iterate.
+        best: u32,
+        /// The best iterate's relative residual `|b - A x| / |b|`.
+        residual: f64,
+        /// The best iterate's imbalance.
+        imbalance: f64,
+        /// The best iterate's imbalance tolerance.
+        tolerance: f64,
+    },
+    /// The imbalance of a perfusion solve cannot be resolved: its rounding floor
+    /// `eps * S / inflow` exceeds `ceiling`, the inflow tiny relative to the pressures'
+    /// magnitudes `S = sum_i (|A| |x| + |b|)_i` (e.g. a large common pressure offset).
+    #[error(
+        "solver: the perfusion's imbalance cannot be resolved: its rounding floor eps * S / \
+         inflow is {floor:e}, above {ceiling:e}; the inflow {inflow:e} um^3/s is tiny relative \
+         to the pressure magnitudes S = sum_i (|A| |x| + |b|)_i = {magnitude:e} um^3/s (e.g. a \
+         large common pressure offset)"
+    )]
+    ImbalanceFloor {
+        /// The rounding floor `eps * S / inflow`.
+        floor: f64,
+        /// The most the floor may be, [`crate::perfusion::IMBALANCE_CEILING`].
+        ceiling: f64,
+        /// The inflow in um^3/s.
+        inflow: f64,
+        /// The magnitudes `S` in um^3/s.
+        magnitude: f64,
+    },
+    /// The study or the scene is invalid.
+    #[error(transparent)]
+    Contract(#[from] contracts::ContractError),
+}

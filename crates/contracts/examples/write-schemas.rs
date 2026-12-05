@@ -12,6 +12,11 @@ fn main() {
         ("result-2.schema.json", contracts::schema_result()),
         ("result-2-run.schema.json", contracts::schema_run()),
         ("summary.schema.json", contracts::schema_summary()),
+        ("result-3.schema.json", contracts::schema_result3()),
+        (
+            "voxel-summary-1.schema.json",
+            contracts::schema_voxel_summary(),
+        ),
     ];
     for entry in std::fs::read_dir(&dir).expect("read schemas dir") {
         let path = entry.expect("read schemas dir").path();

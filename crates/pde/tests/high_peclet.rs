@@ -52,6 +52,7 @@ fn flow_along_x(mesh: &Mesh, maps: &Maps) -> Flow {
             map: "direction".to_string(),
             g0: 1e-6,
         }),
+        terminal_conductance_um3_per_s_pa: Default::default(),
         boundaries: [("left", SPEED), ("right", 0.0)]
             .iter()
             .map(|&(tag, pressure)| PressureBoundary {

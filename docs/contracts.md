@@ -1,12 +1,14 @@
 # Contracts
 
-slidesim reads three versioned contracts and writes two more. Each has one Rust definition
+slidesim reads three versioned contracts and writes four more. Each has one Rust definition
 (serde, crate `contracts`) and a JSON Schema generated from it. It reads `scene/1`, `polygons/1`
 and `study/1` (`schemas/scene-1.schema.json`, `schemas/polygons-1.schema.json` and
 `schemas/study-1.schema.json`), and writes `result/2` (`schemas/result-2.schema.json`) and
-`summary.json` (`schemas/summary.schema.json`). slideviz writes `scene/1` and `polygons/1`
-against a copy of the schema, which its tests validate the files against. Unknown keys are
-errors in all of them.
+`summary.json` (`schemas/summary.schema.json`) of a run of the finite elements, and `result/3`
+(`schemas/result-3.schema.json`) and `voxel-summary/1` (`schemas/voxel-summary-1.schema.json`)
+of a run of the voxel engine (a scene of `mesh.format` `voxels`). slideviz writes `scene/1` and
+`polygons/1` against a copy of the schema, which its tests validate the files against. Unknown
+keys are errors in all of them.
 
 Units throughout: length um, time s, concentration mM, pressure Pa, permeability um^2,
 viscosity Pa*s, velocity um/s; porosity is dimensionless. What is integrated over the mesh takes
@@ -40,9 +42,9 @@ the tissue.
 | Key | Meaning |
 | --- | --- |
 | `version` | exactly `scene/1` |
-| `dimension` | 2 or 3; the solvers take triangles in 2D and tetrahedra in 3D. A scene of dimension 3 takes a `gmsh`, `lobules` or `vessels` mesh (not `polygons`) and no `maps` |
+| `dimension` | 2 or 3; the solvers take triangles in 2D and tetrahedra in 3D. A scene of dimension 3 takes a `gmsh`, `lobules`, `vessels` or `voxels` mesh (not `polygons`) and no `maps`; `voxels` is 3D only |
 | `units.length` | `um`, the only unit of the mesh coordinates |
-| `mesh` | where the mesh comes from, by `format`: `gmsh`, `polygons`, `lobules` or `vessels`, see below |
+| `mesh` | where the mesh comes from, by `format`: `gmsh`, `polygons`, `lobules` or `vessels`, or the voxel grid of the voxel engine, `voxels`; see below |
 | `maps` | raster maps over the tissue (optional), see below |
 | `slide` | optional `{name, um_per_px}`: the slide whose um frame the scene uses, see below |
 
@@ -209,6 +211,43 @@ pressures and its inflow concentrations; `vessel_wall`, the lateral surface of t
 `interior_um` more than 64 times the smallest size the field asks for: the first leaves faces the
 mesher cannot tag, the second a background grid it cannot adapt down from.
 
+**`voxels`**: the vascular trees of a liver over a regular grid of cubic voxels, which the voxel
+engine runs (`slidesim run` sends a study of such a scene to it; the finite elements and
+`slidesim mesh` refuse it). The source is a vessel set as for `vessels`. Each voxel is tissue
+(sinusoidal blood and hepatocytes) less the share of it the vessels' lumen fills; the trees
+become graphs of vessel pieces, the part of a segment inside one voxel. Scenes of dimension 3
+only ([The voxel simulator](methods/voxel/index.md)).
+
+| Key | Meaning |
+| --- | --- |
+| `path` | the directory holding `graphs/`, relative to the scene file |
+| `bounds_um` | the box of the grid, `[[x0, y0, z0], [x1, y1, z1]]` in um, each bound finite and `x0 < x1`; each extent a whole number of voxels (to a relative 1e-9), never rounded to fit, and the voxel count within what an index counts |
+| `voxel_um` | the edge of a voxel in um, finite and > 0 |
+| `terminals` | how the terminals meet the tissue: `beads`, each terminal a ball of voxels held at its tree's terminal pressure (and inflow concentration) as the finite elements' beads, the trees not simulated; or `trees`, the trees simulated, their roots at their root pressures and each terminal exchanging with the tissue of a ball of voxels around it through a well |
+| `bead_um` | `beads` only (refused with `trees`): the radius of a bead in um, > 0; a terminal's bead is the larger of it and the terminal's vessel radius, and every voxel whose centre lies in it is held. Absent: the vessel radius. A bead that holds no voxel centre is an error naming the terminal |
+| `terminal_ball_um` | `trees` only, and required there (refused with `beads`): the radius in um of the ball of voxels a terminal exchanges with, > 0, at least `voxel_um` and at least twice the lumen radius of each terminal's vessel (an error naming the terminal) |
+| `carve_lumen` | whether the vessels' lumen is taken out of the tissue of the voxels it fills: default true with `trees`, which carry the blood of their lumen themselves; must be false with `beads` (the default there), which do not simulate the trees |
+
+```json
+"mesh": {
+  "format": "voxels",
+  "path": "../vessels/Rectangle_quad_10",
+  "bounds_um": [[0, 0, 0], [100000, 100000, 20000]],
+  "voxel_um": 400.0,
+  "terminals": "trees",
+  "terminal_ball_um": 4000.0
+}
+```
+
+The tags of a `voxels` scene are those of its terminal mode: with `beads` `A_terminal`,
+`P_terminal` and `V_terminal`, the beads of the terminals of each tree; with `trees` `A_root`,
+`P_root` and `V_root`, the roots of the trees. The arterial and portal tags are the inflow tags.
+Every terminal of the A, P and V trees must lie in the closed box (an error naming it when the
+vessel set is read); the biliary tree is left out (no lumen, no terminals). With `trees` a root
+outside the box
+holds its pressure at the true root point, its path to the box a conductance in series
+([Perfusion](methods/voxel/perfusion.md)).
+
 A **map** is a 2D Zarr v3 array (rows along y, columns along x, float32 or float64), sampled
 bilinearly by slidesim at the quadrature points of every mesh level that needs it. Each process
 reads only the chunks over its part of the mesh.
@@ -275,6 +314,7 @@ solvers.
 | `time` | `end` (s), `dt` (s, the first step if adaptive), `adaptive` (default false), `outputs` (s, required: at least one time, strictly increasing, the first >= 0 and the last equal to `end`; output index 0 is the state at the first time, the initial state when it is 0) |
 | `mesh` | `refinements`: the number of uniform refinements of the scene's mesh (default 0) |
 | `result` | optional: `raster` `{um_per_px, origin_um, levels}` also writes the fields as the raster pyramid of [`result/2`](#result2): `um_per_px` > 0 and finite, `origin_um` (finite, default the lower corner of the mesh's bounding box), `levels` >= 1; 2D only (an error with a 3D scene) |
+| `voxel` | optional, a scene of `mesh.format` `voxels` only (the finite elements refuse it): the options of the voxel engine, see [The voxel engine](#the-voxel-engine) |
 | `solver` | `linear_rtol`: the relative tolerance of the linear solves of the transport, in (0, 1), default 1e-10 (the residual of each solve reduced by it; with fixed steps the time integration has no error estimate to derive it from, so the study sets it; `-ksp_rtol` in `petsc_options` overrides it); `petsc_options`: a PETSc options string of the field's solvers, written **without** the field's prefix, which the solver adds, for example `-ksp_type cg -pc_type jacobi` or `-ts_bdf_order 1`. An option here which no solver of any field reads ends the run at the first output after the start time, where the fields have taken their first steps, and is named, so a name which carries the prefix already, a misspelt name, a name of another field and an option of a solver these options did not build cannot pass unnoticed. The one string is given to every field, and an option any field reads has reached the study. The options after `--` on the command line do carry the prefix, and override these |
 
 ### Coefficients
@@ -326,6 +366,62 @@ before the first step otherwise), and outflow tags without a condition are free 
 | `k_along`, `k_across` | permeability along and across the direction (um^2, > 0), coefficients. `k_along` goes with `direction`: both or neither, and one without the other is refused |
 | `direction` | the gradient of the map `map` gives the direction; below the gradient magnitude `g0` (1/um) the permeability fades to isotropic. Optional: left out, the permeability is isotropic `k_across` everywhere and `k_along` is not read, which is what a scene with no maps has to use |
 | `boundaries` | fixed pressures (Pa) by tag, at least one, unique tags; every other boundary has no flow |
+| `terminal_conductance_um3_per_s_pa` | the voxel engine's trees mode: per tree `A`, `P` or `V`, the conductance (um^3/(s Pa), > 0) of the vessels below each of its terminals that the tree does not resolve (arterioles, inlet venules: a pre-sinusoidal resistance), in series with the terminal's well, `1 / (1 / G_well + 1 / G_terminal)`, split over the well's voxels by the same weights. A tree left out has none. Optional; refused by a mesh and by the beads mode, which have no wells |
+
+The shipped trees study of set 10 (`testdata/studies/voxels/vessels_10_ged_trees.study.json`)
+gives the arterial terminals `{"A": 5.45e7}`. Its tree takes the Arrow root pressure of 80 mmHg
+(10665.8 Pa) and conducts so well that its terminals sit within a few mmHg of it, while the
+arterial blood reaches the sinusoids at about 7 mmHg (939.7 Pa, the arterial terminal pressure
+of the FEM study of the set). The design flow of the arterial tree, 0.35 L/min over its 11
+terminals, is 5.30e11 um^3/s per terminal, and carried over the drop of 9726 Pa it gives
+`5.30e11 / 9726 = 5.45e7` um^3/(s Pa), about 18 times below an arterial well's conductance
+(about 1e9), so the well adds about 5 % to the terminal's resistance. Without it the arterial
+wells push the tissue to about 25 mmHg, above the portal root's 10 mmHg, and the portal tree
+drains the tissue. With it, at 1000 um, the roots carry A +0.31, P +0.08 and V -0.39 L/min
+(design +0.35, +1.0, -1.35): the tissue's permeability of 107.4 um^2 is too low for the design
+flows at these pressures (the FEM study's too), which leaves the portal and venous flows short,
+and one portal terminal of 11, at (90, 80, 10) mm, still drains 0.0025 L/min, its ball about
+23 Pa above its node. The portal and venous terminals have none: the same derivation gives the portal
+terminals `1.515e12 / (1333.2 - 1113.9) = 6.9e9` um^3/(s Pa), above their wells' (about 1.9e9),
+which changes the flows by less than 10 % and keeps that terminal draining; and the venous root's
+pressure, 540.4 Pa, is already the sinusoidal level of the venous side.
+
+### The voxel engine
+
+A study of a `voxels` scene runs on the voxel engine, on one process without PETSc
+([Usage](usage.md)). Before it reads the vessel set or touches the outputs of an earlier run, the
+study is checked against its scene (`contracts::check_voxels`):
+
+- `perfusion` is required. Its `boundaries` name only the tags of the scene's terminal mode
+  (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees).
+  With beads all three pressures are required, the beads having no other source of one; with
+  trees only `V_root`, the inflow roots defaulting to the pressures of the root nodes the vessel
+  set states (a root of neither is an error naming the tree and the tag).
+- The tissue is isotropic and uniform: `k_across` a number (no table), no `k_along` and no
+  `direction`; `k_across` and `viscosity` finite and > 0.
+- `terminal_conductance_um3_per_s_pa` only with trees, which have wells; with trees
+  `mesh.terminal_ball_um` at least `mesh.voxel_um`.
+- A field's `boundaries` are `dirichlet` concentrations on the inflow tags (`A_terminal`,
+  `P_terminal`, or `A_root`, `P_root`), as are the tags of `voxel.inflow`: the draining tree and
+  the venous tag take none, and a `flux` is refused.
+
+The options of the engine, `voxel`, all optional:
+
+| Key | Meaning |
+| --- | --- |
+| `precision` | the precision of the states and kernels on a GPU, `single` (default) or `double`; the CPU, the reference, always computes in double, and the sums of amounts and balances are double on both |
+| `levels_max` | the most time step levels of the multirate transport (a level halves the step), >= 1, default 24; read and checked, but not used in this version, which has no transport yet |
+| `cfl` | the Courant number of the transport's steps, in (0, 1], default 0.45 |
+| `inflow` | the inflow concentration of a field at an inflow tag over time, `[{"tag", "field", "points"}]`: at most one table per tag and field, the field one of the study's, `points` `[time s, concentration mM]` pairs, at least one, the times finite, >= 0 and strictly increasing, the concentrations finite and >= 0; piecewise linear between the points, constant before the first and after the last. Without a table the field's constant `dirichlet` boundary on the tag gives it |
+| `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |
+| `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1 |
+
+This version of the engine solves the steady perfusion alone and writes it
+([result/3](#result3), [voxel-summary/1](#voxel-summary1)); of the study it runs the perfusion,
+the scene and `voxel.precision`, and takes `time.outputs` as the store's output times. The
+transport of the fields, `cells`, `result.raster`, the finite elements' `solver` and `mesh`
+options and the other `voxel` options are not run yet: a run lists those its study names in one
+line on stderr.
 
 ### Cells
 
@@ -596,15 +692,15 @@ never shrinks).
 
 `summary()` is the `summary.json` of the run so far; its `phases` are the wall time of the run in
 each phase (`setup`, `pressure`, `transport`, `exchange`, `cells`, `output`, in s).
-`CreateOptions.pool` (`null` or none: no pool) takes a `KernelPool` of `createKernelPool({workers, spawn, chunk?,
-minPoints?, stallSeconds?})`: the cells of every split step then run on its workers and the
-simulation's thread together, bitwise as on one thread. The pool needs `SharedArrayBuffer` (a
-cross-origin isolated page) and a thread which may block (a worker or Node's main thread; its
-creation rejects otherwise). A simulation holds the pool from `createSimulation` to `free()`, one
-at a time; a pool which holds another simulation, was terminated or is broken (after an error
-of a worker, which `step()` throws as an `Error` naming the worker) is refused, and the
-caller makes a new one. `stats()` counts the calls of `advance` (`pooled + local`), the pooled
-points and seconds; `terminate()` ends the workers.
+`CreateOptions.pool` (`null` or none: no pool) takes a `KernelPool` of
+`createKernelPool({workers, spawn, chunk?, minPoints?, stallSeconds?})`: the cells of every split
+step then run on its workers and the simulation's thread together, bitwise as on one thread. The
+pool needs `SharedArrayBuffer` (a cross-origin isolated page) and a thread which may block (a
+worker or Node's main thread; its creation rejects otherwise). A simulation holds the pool from
+`createSimulation` to `free()`, one at a time; a pool which holds another simulation, was
+terminated or is broken (after an error of a worker, which `step()` throws as an `Error` naming
+the worker) is refused, and the caller makes a new one. `stats()` counts the calls of `advance`
+(`pooled + local`), the pooled points and seconds; `terminate()` ends the workers.
 
 `CreateOptions.memory.maximumPages` caps the wasm memory: the maximum of the memory the host creates
 for the simulation, for a compiled module and bytes alike. Exceeding it is an `Error` naming the
@@ -709,3 +805,102 @@ Units: the amounts (`total_mass`, `cells.exchanged`, `cells.amounts`) are in mM*
 in mM*um in a 2D scene; in a 3D scene, whose measure is a volume, in mM*um^3, um^3/s, mM*um^3/s
 and mM*um^(3/2), and `pressure_islands.area_um2` holds the volume of the islands in um^3 (the
 keys stay).
+
+## result/3
+
+What a viewer reads from a run of the voxel engine: the store `result.zarr`, OME-Zarr 0.5
+multiscale images of the voxel grid on Zarr v3. Its root attributes are `{"slidesim":
+<Result3Meta>}` (schema `schemas/result-3.schema.json` of the object under `slidesim`, checked by
+`Result3Meta::check`): `contract` (`result/3`), the `grid` (`min_um`, the lower corner of the box,
+x y z; `voxel_um`; `dims`, the voxels along x, y and z), the output `times` (s, the indices along
+`t` of every field) and the names of the images of `fields` and `properties`, in order. Units:
+length um, time s, pressure Pa, flow um^3/s.
+
+| Node | dtype | shape | chunks | Meaning |
+| --- | --- | --- | --- | --- |
+| `fields/<name>` (a group) | | | | a multiscale image over time, axes `t, z, y, x` |
+| `fields/<name>/<k>` | f32 | `[T, nz_k, ny_k, nx_k]` | `[1, 64, 64, 64]` in shards of `[1, s_z, s_y, s_x]` | level `k` of the field at each output time; NaN until written |
+| `properties/<name>` (a group) | | | | a multiscale image fixed over the run, axes `z, y, x` |
+| `properties/<name>/<k>` | f32 | `[nz_k, ny_k, nx_k]` | `[64, 64, 64]` in shards of `[s_z, s_y, s_x]` | level `k` of the property |
+| `vessels/start` | f64 | `[n, 3]` | `2^20` rows | the end of each vessel piece towards its tree's root in um |
+| `vessels/end` | f64 | `[n, 3]` | `2^20` rows | the other end of each piece in um |
+| `vessels/radius` | f64 | `[n]` | `2^20` rows | the radius of each piece in um |
+| `vessels/tree` | u8 | `[n]` | `2^20` rows | the tree of each piece, an index into the attribute `trees` of the group `vessels` |
+| `vessels/flow` | f64 | `[n]` | `2^20` rows | the flow into each piece from the side of its tree's root in um^3/s |
+| `totals/time` | f64 | `[c]` | all | the times of the time courses in s |
+| `totals/<name>` | f64 | `[c]` | all | a time course; each name of the attribute `names` of the group `totals` |
+
+The images: level 0 is the voxel grid (`nx_0, ny_0, nz_0` the grid's `dims`), each next level
+halves every axis rounding up, and the last level is the first whose image fits one chunk of 64
+voxels per axis. A coarse voxel is the block of up to 8 voxels of the level before it; its value
+is the mean of the values of level 0 in its block, weighted by a weight per voxel where the image
+has one (a field's blood volume, for instance) and plain otherwise, voxels of NaN left out; NaN
+where no voxel of its block has a weight (or, plain, all are NaN). The sums run in double in a
+fixed order, so a store is the same byte for byte on any number of threads. Each image group has
+the attribute `ome`, `{"version": "0.5", "multiscales": [{"name", "axes", "datasets"}]}`: the
+axes `t` (`time`, `second`; fields only), `z`, `y` and `x` (`space`, `micrometer`), and per level
+the dataset of path `"<k>"` with the `scale` `voxel_um * 2^k` on each space axis and the
+`translation` `min_um + voxel_um * 2^k / 2` (z, y, x: the centre of its first voxel). The time
+axis is in seconds where the output times are uniform (equal steps to a relative 1e-9): its
+scale is the step and its translation the first time; one output time has scale 1 and its time
+as translation; otherwise the axis is the index of the output time (scale 1, translation 0), and
+the times are those of the root attributes. The arrays' `dimension_names` are their axes; they
+hold float32 with the fill value NaN, the codec `sharding_indexed` (the index at the end with
+`crc32c`, the chunks of a shard in C order), each chunk `bytes` (little endian) and `zstd` level
+3; a chunk of NaN alone is not stored. A shard holds up to 4 chunks per space axis, no more than
+the level needs: `s_a = min(256, ceil(n_a / 64) * 64)` voxels along the axis `a` of `n_a` voxels
+of the level, so a small level is not padded to 256^3. Each level has the attribute `range`: of a
+property `[min, max]` of its finite values (`null` without one), of a field a list of those per
+output time, `null` for a time not written.
+
+The properties of a run: `pressure`, the steady pressure of the tissue (Pa, NaN in a voxel that
+holds no tissue or is closed off); `lumen_fraction` and `tissue_fraction`, the share of each voxel
+the vessels' lumen and the tissue fill; and in the beads mode only `bead_tag`, the bead each voxel
+lies in (0 none, 1 arterial, 2 portal, 3 venous). Each coarse level of these is the plain mean.
+
+`vessels` holds the pieces of the trees' graph, the part of a vessel segment inside one voxel
+(slivers merged), tree by tree, each tree from its roots to its leaves; the attribute `trees` of
+the group lists the letters of the trees (`A`, `P`, `V`) in the order of their first piece. Each
+array but `tree` has the attribute `units`. The flow of a piece is negative where the blood flows
+towards its root (the venous tree); in the beads mode, which does not simulate the trees, the
+pieces are those of the same graph and every flow is NaN, and where the trees do not rasterize as
+that graph (a tree that re-enters the box, a segment without a positive radius, a terminal whose
+segment has no piece in the box) the store has no `vessels` and the run says why on stderr: the
+beads need only the terminals. `totals` holds the time courses of the
+run, each with the attributes `units` and `description`; a run of only the perfusion has `time`
+alone, of length 0.
+
+## voxel-summary/1
+
+The summary of a run of the voxel engine: `<out>/summary.json` of `slidesim run` of a voxel study.
+One Rust definition, `contracts::VoxelSummary` (its documentation has every key), and the schema
+`schemas/voxel-summary-1.schema.json`; unknown keys are not part of it.
+
+- `version`: `voxel-summary/1`.
+- `device`: the device asked for (`requested`: `auto`, `cpu` or `cuda`, `slidesim run --device`),
+  the one the run ran on (`used`: `cpu` or `cuda`; `auto` runs on CUDA device 0 where it opens,
+  and falls back to the CPU only where none opens, saying why on stderr: an error of the solve
+  on a device that opened fails the run) and the precision of its states there (`precision`:
+  always `double` on the CPU, the study's `voxel.precision` on CUDA).
+- `threads`: the threads of the run (`count`) and where their number came from (`source`: `cli`,
+  `env` or `default`), as in [summary.json](#summaryjson). The numbers of the run do not depend
+  on it, its timings do.
+- `grid`: the voxel grid, as the root attributes of `result/3`.
+- `perfusion`: the terminal mode (`terminals`), the vessel pieces of the graph (`nodes`, 0 with
+  beads), per root (trees) its tag, root point pressure and flow into the tree (`roots`), per
+  bead tag (beads) its pressure and the flow out of its beads into the tissue (`beads`, negative
+  for the draining `V_terminal`), per terminal of the A, P and V trees (`terminal_flows`, trees;
+  in the order of `T.arrow`, row by row) its `tree`, its `row` of `T.arrow` (its terminal unit,
+  from 0; with the tree it names the terminal), its point `at_um` and the flow from its vessel
+  into the tissue (`flow_um3_per_s`, negative where it drains the tissue), and the solve: the conjugate gradient's `iterations`, the
+  relative `residual`, the flows' `imbalance`, `|inflow - outflow| / inflow`, and the
+  `imbalance_tolerance` it was held to, `max(rtol, eps * S / inflow)` with `S` the sum over the
+  unknowns of `|A| |x| + |b|`: the rounding of the residual, which grows with the grid, puts a
+  floor under the imbalance (about 0.15 of `eps * S / inflow`), and the tolerance stays above
+  it. Flows in um^3/s, pressures in Pa.
+- `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the perfusion
+  problem), `perfusion` (the solve), `output` (the store and, with beads, the trees' graph of its
+  vessels) and `total`; exactly these keys.
+- A run removes the store and the summary of an earlier run in its directory once the study, its
+  scene and the vessel set are read and checked, so a run that fails after that leaves neither
+  behind; a run that fails before leaves them in place.

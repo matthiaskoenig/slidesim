@@ -1,0 +1,678 @@
+//! The voxel grid: the scene variant `format: "voxels"` ([`VoxelSpec`]), the options of the voxel
+//! engine in a study (`voxel`, [`VoxelOptions`]), and the checks of a study against its scene
+//! for the two engines ([`check_voxels`] for the voxel engine, [`check_fem`] for the finite
+//! elements).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion, Scene, Study, TimeSpec,
+};
+
+fn invalid(message: String) -> ContractError {
+    ContractError::Invalid(message)
+}
+
+/// How the terminals of the vessel trees meet the tissue of a voxel grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VoxelTerminals {
+    /// As the finite elements' beads: every voxel whose centre lies in a terminal's bead is held
+    /// at the pressure of its tree's tag (`A_terminal`, `P_terminal`, `V_terminal`) and, for the
+    /// inflow trees, at the inflow concentration. The trees themselves are not simulated.
+    Beads,
+    /// The trees are simulated: their roots carry the tags `A_root`, `P_root` and `V_root`, and
+    /// each terminal exchanges with the blood of the voxels in a ball around it.
+    Trees,
+}
+
+impl VoxelTerminals {
+    /// The tags of the mode, inflow trees first: the arterial, the portal and the venous one.
+    pub fn tags(self) -> [&'static str; 3] {
+        match self {
+            VoxelTerminals::Beads => ["A_terminal", "P_terminal", "V_terminal"],
+            VoxelTerminals::Trees => ["A_root", "P_root", "V_root"],
+        }
+    }
+
+    /// The tags blood enters by, those of the arterial and the portal tree.
+    pub fn inflow_tags(self) -> [&'static str; 2] {
+        let [a, p, _] = self.tags();
+        [a, p]
+    }
+
+    /// The tags whose pressure a study has to give: all three with beads, which have no other
+    /// source of a pressure, and `V_root` alone with trees, whose inflow roots default to the
+    /// pressures of the root nodes of the vessel set.
+    pub fn required_pressures(self) -> &'static [&'static str] {
+        match self {
+            VoxelTerminals::Beads => &["A_terminal", "P_terminal", "V_terminal"],
+            VoxelTerminals::Trees => &["V_root"],
+        }
+    }
+
+    /// The default of [`VoxelSpec::carve_lumen`]: the trees carry the blood of their lumen
+    /// themselves, beads do not simulate it.
+    fn carves_by_default(self) -> bool {
+        matches!(self, VoxelTerminals::Trees)
+    }
+
+    /// The name of the mode in a scene file.
+    fn name(self) -> &'static str {
+        match self {
+            VoxelTerminals::Beads => "beads",
+            VoxelTerminals::Trees => "trees",
+        }
+    }
+}
+
+/// A liver vessel set on a regular grid of cubic voxels, which the voxel engine runs (not the
+/// finite elements). 3D only.
+///
+/// The grid covers the box `bounds_um` with voxels of edge `voxel_um`; each extent of the box is
+/// a whole number of voxels ([`grid_dims`]). Its JSON is checked by [`Scene::load`], and
+/// `carve_lumen` takes its default from `terminals` there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(from = "VoxelSpecRepr", into = "VoxelSpecRepr")]
+#[schemars(with = "VoxelSpecRepr")]
+pub struct VoxelSpec {
+    /// The directory holding the `graphs/` of the vessel set; `Scene::load` stores the absolute
+    /// path.
+    pub path: PathBuf,
+    /// Lower and upper corner of the grid's box in um.
+    pub bounds_um: [[f64; 3]; 2],
+    /// The edge of a voxel in um.
+    pub voxel_um: f64,
+    /// How the terminals meet the tissue.
+    pub terminals: VoxelTerminals,
+    /// With beads: the radius of a bead in um, at least the terminal's own vessel radius (the
+    /// larger of the two is used). Absent, a bead is as wide as its vessel.
+    pub bead_um: Option<f64>,
+    /// With trees: the radius in um of the ball of voxels a terminal exchanges with.
+    pub terminal_ball_um: Option<f64>,
+    /// Whether the vessels' lumen is taken out of the tissue of the voxels it fills. True by
+    /// default with trees; always false with beads.
+    pub carve_lumen: bool,
+}
+
+/// The JSON of [`VoxelSpec`]: `carve_lumen` may be left out, and its default depends on
+/// `terminals`.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct VoxelSpecRepr {
+    /// Path of the directory holding `graphs/` (the Arrow files of the vessel set); relative
+    /// paths resolve against the directory of the scene file (`Scene::load` stores the absolute
+    /// path).
+    path: PathBuf,
+    /// Lower and upper corner of the grid's box in um; each extent must be a whole number of
+    /// voxels.
+    bounds_um: [[f64; 3]; 2],
+    /// The edge of a voxel in um, must be > 0.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    voxel_um: f64,
+    /// How the terminals meet the tissue: `beads`, voxels held at the terminal pressure and
+    /// inflow concentration as the finite elements' beads, or `trees`, the trees simulated and
+    /// each terminal exchanging with a ball of voxels.
+    terminals: VoxelTerminals,
+    /// Beads only: the radius of a bead in um, the larger of it and the terminal's vessel radius
+    /// is used. Absent: the vessel radius.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    bead_um: Option<f64>,
+    /// Trees only, and required there: the radius in um of the ball of voxels a terminal
+    /// exchanges with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    terminal_ball_um: Option<f64>,
+    /// Whether the vessels' lumen is taken out of the tissue of the voxels it fills. Absent: true
+    /// with trees; with beads it must be false (the beads do not simulate the trees).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carve_lumen: Option<bool>,
+}
+
+impl From<VoxelSpecRepr> for VoxelSpec {
+    fn from(r: VoxelSpecRepr) -> VoxelSpec {
+        VoxelSpec {
+            path: r.path,
+            bounds_um: r.bounds_um,
+            voxel_um: r.voxel_um,
+            terminals: r.terminals,
+            bead_um: r.bead_um,
+            terminal_ball_um: r.terminal_ball_um,
+            carve_lumen: r.carve_lumen.unwrap_or(r.terminals.carves_by_default()),
+        }
+    }
+}
+
+impl From<VoxelSpec> for VoxelSpecRepr {
+    fn from(s: VoxelSpec) -> VoxelSpecRepr {
+        VoxelSpecRepr {
+            path: s.path,
+            bounds_um: s.bounds_um,
+            voxel_um: s.voxel_um,
+            terminals: s.terminals,
+            bead_um: s.bead_um,
+            terminal_ball_um: s.terminal_ball_um,
+            // A default is left out again.
+            carve_lumen: (s.carve_lumen != s.terminals.carves_by_default())
+                .then_some(s.carve_lumen),
+        }
+    }
+}
+
+/// The number of voxels of edge `voxel_um` along x, y and z of the box `bounds_um`.
+///
+/// Errors, each message naming the axis and the values: a `voxel_um` that is not finite and > 0;
+/// a bound that is not finite; a lower corner not below the upper one; an extent that is not a
+/// whole number of voxels (to a relative 1e-9, the rounding of the bounds' decimal digits); and a
+/// grid whose voxel count does not fit a `usize`. A grid is never rounded to fit.
+pub fn grid_dims(bounds_um: [[f64; 3]; 2], voxel_um: f64) -> Result<[usize; 3], ContractError> {
+    if !(voxel_um.is_finite() && voxel_um > 0.0) {
+        return Err(invalid(format!(
+            "voxel_um must be finite and > 0, got {voxel_um}"
+        )));
+    }
+    let [lo, hi] = bounds_um;
+    let mut dims = [0; 3];
+    for (k, axis) in ["x", "y", "z"].into_iter().enumerate() {
+        let (lo, hi) = (lo[k], hi[k]);
+        if !(lo.is_finite() && hi.is_finite()) {
+            return Err(invalid(format!(
+                "bounds_um must be finite: on {axis} they run from {lo} to {hi}"
+            )));
+        }
+        if lo >= hi {
+            return Err(invalid(format!(
+                "bounds_um is no box: on {axis} the lower corner {lo} is not below the upper \
+                 corner {hi}"
+            )));
+        }
+        let extent = hi - lo;
+        let voxels = extent / voxel_um;
+        let count = voxels.round();
+        // `count` is finite or infinite, never NaN: the extent and the voxel size are finite and
+        // positive. On 64 bits `usize::MAX as f64` rounds up to 2^64, past every usize.
+        if count >= usize::MAX as f64 {
+            return Err(invalid(format!(
+                "bounds_um on {axis} span {extent} um, {voxels} voxels of voxel_um {voxel_um}, \
+                 more than a voxel index can count"
+            )));
+        }
+        if count < 1.0 || (voxels - count).abs() > 1e-9 * count {
+            return Err(invalid(format!(
+                "bounds_um on {axis} span {extent} um (from {lo} to {hi}), which is not a \
+                 multiple of voxel_um {voxel_um} ({voxels} voxels)"
+            )));
+        }
+        dims[k] = count as usize;
+    }
+    let [nx, ny, nz] = dims;
+    if nx.checked_mul(ny).and_then(|n| n.checked_mul(nz)).is_none() {
+        return Err(invalid(format!(
+            "the grid of {nx} x {ny} x {nz} voxels (voxel_um {voxel_um}) has more voxels than a \
+             voxel index can count"
+        )));
+    }
+    Ok(dims)
+}
+
+impl VoxelSpec {
+    /// Whether the grid is a whole number of voxels and the terminal sizes suit the mode. What
+    /// only the vessel set can tell (a terminal outside the box) is checked when it is read.
+    pub fn validate(&self) -> Result<(), ContractError> {
+        grid_dims(self.bounds_um, self.voxel_um)?;
+        let mode = self.terminals.name();
+        let positive = |what: &str, value: Option<f64>| match value {
+            Some(v) if !(v.is_finite() && v > 0.0) => Err(invalid(format!(
+                "mesh.{what} must be finite and > 0, got {v}"
+            ))),
+            _ => Ok(()),
+        };
+        positive("bead_um", self.bead_um)?;
+        positive("terminal_ball_um", self.terminal_ball_um)?;
+        match self.terminals {
+            VoxelTerminals::Beads => {
+                if self.carve_lumen {
+                    return Err(invalid(format!(
+                        "mesh.carve_lumen must be false with mesh.terminals \"{mode}\": beads do \
+                         not simulate the trees, so their lumen is no blood of the run and stays \
+                         tissue"
+                    )));
+                }
+                if self.terminal_ball_um.is_some() {
+                    return Err(invalid(format!(
+                        "mesh.terminal_ball_um is the exchange ball of a simulated tree, which \
+                         mesh.terminals \"{mode}\" has none of: leave it out, or give bead_um"
+                    )));
+                }
+            }
+            VoxelTerminals::Trees => {
+                if self.bead_um.is_some() {
+                    return Err(invalid(format!(
+                        "mesh.bead_um is the bead of mesh.terminals \"beads\", not of \
+                         \"{mode}\": leave it out, or give terminal_ball_um"
+                    )));
+                }
+                if self.terminal_ball_um.is_none() {
+                    return Err(invalid(format!(
+                        "mesh.terminals \"{mode}\" needs mesh.terminal_ball_um, the radius in um \
+                         of the ball of voxels a terminal exchanges with"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The number of voxels along x, y and z ([`grid_dims`]).
+    pub fn dims(&self) -> Result<[usize; 3], ContractError> {
+        grid_dims(self.bounds_um, self.voxel_um)
+    }
+}
+
+/// The floating point precision of the voxel engine's states and kernels on a GPU
+/// (`voxel.precision`). The CPU reference always computes in double whatever is asked, and the
+/// GPU's single and double precision are checked against it; sums of amounts and balances are
+/// double on both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Precision {
+    /// 32-bit states, the default.
+    #[default]
+    Single,
+    /// 64-bit states.
+    Double,
+}
+
+/// The concentration of a field at an inflow tag over time: piecewise linear between the points,
+/// constant before the first and after the last.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Inflow {
+    /// The inflow tag: `A_terminal` or `P_terminal` with beads, `A_root` or `P_root` with
+    /// trees.
+    pub tag: String,
+    /// Id of a field of the study.
+    pub field: String,
+    /// `[time s, concentration mM]` pairs, at least one, the times >= 0 and strictly increasing,
+    /// the concentrations >= 0.
+    #[schemars(length(min = 1))]
+    pub points: Vec<[f64; 2]>,
+}
+
+fn default_levels_max() -> u32 {
+    24
+}
+
+fn default_cfl() -> f64 {
+    0.45
+}
+
+fn default_curve_dt() -> f64 {
+    1.0
+}
+
+/// The options of the voxel engine (`voxel` of a study), for a scene of `format: "voxels"`
+/// only: the finite elements refuse them ([`check_fem`]).
+///
+/// Where the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by
+/// the tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table
+/// for the tag, or else from the field's constant `dirichlet` boundary on that tag.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelOptions {
+    /// The precision of the states on a GPU, `single` (default) or `double`.
+    #[serde(default)]
+    pub precision: Precision,
+    /// The most time step levels of the multirate transport (a level halves the step), at least
+    /// 1, default 24. Read and checked, not used until the engine has a transport.
+    #[serde(default = "default_levels_max")]
+    #[schemars(range(min = 1))]
+    pub levels_max: u32,
+    /// The Courant number of the transport's steps, in (0, 1], default 0.45.
+    #[serde(default = "default_cfl")]
+    #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 1))]
+    pub cfl: f64,
+    /// Inflow concentrations over time, at most one per tag and field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inflow: Vec<Inflow>,
+    /// The output times at which the two finest levels of the result pyramid are written; each
+    /// one of `time.outputs`. Absent: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_resolution_times: Option<Vec<f64>>,
+    /// The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,
+    /// default 1.
+    #[serde(default = "default_curve_dt")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub curve_dt: f64,
+}
+
+impl Default for VoxelOptions {
+    fn default() -> VoxelOptions {
+        VoxelOptions {
+            precision: Precision::default(),
+            levels_max: default_levels_max(),
+            cfl: default_cfl(),
+            inflow: Vec::new(),
+            full_resolution_times: None,
+            curve_dt: default_curve_dt(),
+        }
+    }
+}
+
+impl VoxelOptions {
+    /// The checks of `voxel` that need the study alone: the numbers, the fields the inflow
+    /// tables name and the output times. Its tags are checked against the scene by
+    /// [`check_voxels`].
+    pub(crate) fn validate(
+        &self,
+        fields: &[FieldSpec],
+        time: &TimeSpec,
+    ) -> Result<(), ContractError> {
+        if self.levels_max < 1 {
+            return Err(invalid("voxel.levels_max must be >= 1, got 0".into()));
+        }
+        if !(self.cfl.is_finite() && self.cfl > 0.0 && self.cfl <= 1.0) {
+            return Err(invalid(format!(
+                "voxel.cfl must be in (0, 1], got {}",
+                self.cfl
+            )));
+        }
+        if !(self.curve_dt.is_finite() && self.curve_dt > 0.0) {
+            return Err(invalid(format!(
+                "voxel.curve_dt must be finite and > 0, got {}",
+                self.curve_dt
+            )));
+        }
+        let mut pairs = HashSet::new();
+        for (n, inflow) in self.inflow.iter().enumerate() {
+            let at = format!(
+                "voxel.inflow[{n}] (tag '{}', field '{}')",
+                inflow.tag, inflow.field
+            );
+            if !fields.iter().any(|f| f.id == inflow.field) {
+                let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
+                return Err(invalid(format!(
+                    "{at}: the study has no field '{}', its fields are [{}]",
+                    inflow.field,
+                    ids.join(", ")
+                )));
+            }
+            if !pairs.insert((inflow.tag.as_str(), inflow.field.as_str())) {
+                return Err(invalid(format!(
+                    "{at}: a second table for the same tag and field"
+                )));
+            }
+            if inflow.points.is_empty() {
+                return Err(invalid(format!("{at}: points must not be empty")));
+            }
+            for &[t, c] in &inflow.points {
+                if !(t.is_finite() && t >= 0.0 && c.is_finite() && c >= 0.0) {
+                    return Err(invalid(format!(
+                        "{at}: a point [{t}, {c}] must have a finite time >= 0 and a finite \
+                         concentration >= 0"
+                    )));
+                }
+            }
+            if let Some(w) = inflow.points.windows(2).find(|w| w[0][0] >= w[1][0]) {
+                return Err(invalid(format!(
+                    "{at}: the times must be strictly increasing, got {} after {}",
+                    w[1][0], w[0][0]
+                )));
+            }
+        }
+        if let Some(times) = &self.full_resolution_times {
+            if let Some(&t) = times.iter().find(|t| !time.outputs.contains(t)) {
+                return Err(invalid(format!(
+                    "voxel.full_resolution_times: {t} is not one of time.outputs {:?}",
+                    time.outputs
+                )));
+            }
+            if let Some(w) = times.windows(2).find(|w| w[0] >= w[1]) {
+                return Err(invalid(format!(
+                    "voxel.full_resolution_times must be strictly increasing, got {} after {}",
+                    w[1], w[0]
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The name of a mesh source in a scene file.
+fn format_name(mesh: &MeshSource) -> &'static str {
+    match mesh {
+        MeshSource::Gmsh { .. } => "gmsh",
+        MeshSource::Polygons { .. } => "polygons",
+        MeshSource::Lobules(_) => "lobules",
+        MeshSource::Vessels(_) => "vessels",
+        MeshSource::Voxels(_) => "voxels",
+    }
+}
+
+/// Checks a study against its scene for the voxel engine: the scene is a voxel grid, the study
+/// gives a perfusion the engine runs on it ([`check_voxel_perfusion`]), and its fields and
+/// `voxel.inflow` name only the scene's inflow tags. It needs neither the vessel set nor the
+/// grid's voxels, so a run checks it before it reads either or touches its outputs.
+///
+/// `perfusion` is required. A field's boundaries are `dirichlet` concentrations on the inflow
+/// tags ([`VoxelTerminals::inflow_tags`]), as are the tags of `voxel.inflow`: the draining tree
+/// takes none.
+pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
+    let MeshSource::Voxels(spec) = &scene.mesh else {
+        return Err(invalid(format!(
+            "the voxel engine runs a scene of mesh.format voxels, and this scene is {}{}",
+            format_name(&scene.mesh),
+            if study.voxel.is_some() {
+                ": the study's voxel options name no voxel grid"
+            } else {
+                ""
+            }
+        )));
+    };
+    let mode = spec.terminals;
+    let inflow_tags = mode.inflow_tags();
+    let Some(perfusion) = &study.perfusion else {
+        return Err(invalid(format!(
+            "a voxels scene is perfused: the study needs a perfusion section with the pressures \
+             of [{}]",
+            mode.required_pressures().join(", ")
+        )));
+    };
+    check_voxel_perfusion(spec, perfusion)?;
+    let inflow_only = |what: &str, tag: &str| {
+        if inflow_tags.contains(&tag) {
+            Ok(())
+        } else {
+            Err(invalid(format!(
+                "{what}: '{tag}' is no inflow tag of a voxels scene with mesh.terminals \"{}\", \
+                 whose inflow tags are [{}]",
+                mode.name(),
+                inflow_tags.join(", ")
+            )))
+        }
+    };
+    for f in &study.fields {
+        for b in &f.boundaries {
+            let what = format!("field '{}': boundary", f.id);
+            inflow_only(&what, &b.tag)?;
+            if let Condition::Flux { .. } = b.condition {
+                return Err(invalid(format!(
+                    "{what} '{}': the voxel engine takes a concentration at an inflow tag \
+                     (dirichlet), not a flux",
+                    b.tag
+                )));
+            }
+        }
+    }
+    for (n, inflow) in study.voxel.iter().flat_map(|v| &v.inflow).enumerate() {
+        inflow_only(&format!("voxel.inflow[{n}]"), &inflow.tag)?;
+    }
+    Ok(())
+}
+
+/// Checks a study's `perfusion` against the voxel grid `spec`: what the voxel engine runs, from
+/// the study and the scene alone. [`check_voxels`] runs it, and so does the assembly of the
+/// perfusion problem, which may be called without.
+///
+/// - The pressure tags are those of the terminal mode ([`VoxelTerminals::tags`]), with the
+///   pressures of [`VoxelTerminals::required_pressures`].
+/// - The tissue is isotropic and uniform: a constant `k_across` and no `k_along` or `direction`
+///   (no permeability by map), the permeability and the viscosity finite and > 0.
+/// - Terminal conductances (`terminal_conductance_um3_per_s_pa`) only with trees: the beads hold
+///   their terminals at their pressures, without wells to put a conductance in series with.
+/// - With trees, a terminal ball (`mesh.terminal_ball_um`) of at least a voxel: a well spreads
+///   over a ball of voxels.
+pub fn check_voxel_perfusion(spec: &VoxelSpec, perfusion: &Perfusion) -> Result<(), ContractError> {
+    let mode = spec.terminals;
+    let tags = mode.tags();
+    for b in &perfusion.boundaries {
+        if !tags.contains(&b.tag.as_str()) {
+            return Err(invalid(format!(
+                "perfusion.boundaries: '{}' is no tag of a voxels scene with mesh.terminals \
+                 \"{}\", whose tags are [{}]",
+                b.tag,
+                mode.name(),
+                tags.join(", ")
+            )));
+        }
+    }
+    for tag in mode.required_pressures() {
+        if !perfusion.boundaries.iter().any(|b| b.tag == *tag) {
+            return Err(invalid(format!(
+                "perfusion.boundaries: mesh.terminals \"{}\" needs the pressure of '{tag}'",
+                mode.name()
+            )));
+        }
+    }
+    let Coefficient::Constant(k) = perfusion.k_across else {
+        return Err(invalid(
+            "perfusion.k_across: the voxel engine takes a constant permeability, not a table \
+             over a map"
+                .into(),
+        ));
+    };
+    if perfusion.direction.is_some() {
+        return Err(invalid(
+            "perfusion.direction: the voxel engine takes an isotropic permeability, k_across, \
+             and no flow direction"
+                .into(),
+        ));
+    }
+    if perfusion.k_along.is_some() {
+        return Err(invalid(
+            "perfusion.k_along: the voxel engine takes an isotropic permeability, k_across, and \
+             no permeability along a flow direction"
+                .into(),
+        ));
+    }
+    for (what, value) in [
+        ("perfusion.k_across", k),
+        ("perfusion.viscosity", perfusion.viscosity),
+    ] {
+        if !(value.is_finite() && value > 0.0) {
+            return Err(invalid(format!(
+                "{what} must be finite and > 0, got {value}"
+            )));
+        }
+    }
+    match mode {
+        VoxelTerminals::Beads => {
+            if !perfusion.terminal_conductance_um3_per_s_pa.is_empty() {
+                return Err(invalid(
+                    "perfusion.terminal_conductance_um3_per_s_pa: mesh.terminals \"beads\" holds \
+                     its terminals at the beads' pressures, without wells for a conductance in \
+                     series with; it is read in the trees mode alone"
+                        .into(),
+                ));
+            }
+        }
+        VoxelTerminals::Trees => {
+            if let Some(ball_um) = spec.terminal_ball_um
+                && ball_um < spec.voxel_um
+            {
+                return Err(invalid(format!(
+                    "mesh.terminal_ball_um {ball_um} um is smaller than mesh.voxel_um {} um: a \
+                     terminal's well spreads over a ball of voxels, so the ball spans at least a \
+                     voxel",
+                    spec.voxel_um
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the study file `study_path` names a scene of `mesh.format` `voxels`: the engine that
+/// runs it, the voxel engine or else the finite elements.
+///
+/// It reads the raw JSON of the study and of its scene and validates neither, so a voxel study
+/// with any mistake still goes to the voxel engine, whose loading reports it; the study's
+/// `scene` resolves against the study's directory as [`Study::load`] resolves it. A study or
+/// scene that cannot be read, is no JSON or names no scene is no voxel study: the finite
+/// elements' loading reports what is wrong with it.
+pub fn names_voxel_scene(study_path: &Path) -> bool {
+    let Ok(study) = crate::read_json(study_path) else {
+        return false;
+    };
+    let Some(scene) = study.get("scene").and_then(|s| s.as_str()) else {
+        return false;
+    };
+    let scene = crate::resolve(&crate::base_dir(study_path), Path::new(scene));
+    crate::read_json(&scene).is_ok_and(|scene| scene["mesh"]["format"] == "voxels")
+}
+
+/// Checks a study against its scene for the finite elements: they run no voxel grid, and the
+/// options of the voxel engine mean nothing to them.
+pub fn check_fem(study: &Study, scene: &Scene) -> Result<(), ContractError> {
+    if let MeshSource::Voxels(_) = scene.mesh {
+        return Err(invalid(
+            "mesh.format voxels is a voxel grid, which the voxel engine runs, not the finite \
+             elements"
+                .into(),
+        ));
+    }
+    if study.voxel.is_some() {
+        return Err(invalid(format!(
+            "the study's voxel options are for the voxel engine, and its scene is mesh.format \
+             {}, which the finite elements run: leave voxel out",
+            format_name(&scene.mesh)
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fields and times of a study the options are checked against.
+    fn study() -> (Vec<FieldSpec>, TimeSpec) {
+        let text = include_str!("../../../testdata/contracts/study-minimal.json");
+        let study: Study = serde_json::from_str(text).unwrap();
+        (study.fields, study.time)
+    }
+
+    #[test]
+    fn an_inflow_concentration_or_time_that_is_not_finite_is_refused() {
+        let (fields, time) = study();
+        let field = fields[0].id.clone();
+        for point in [[0.0, f64::INFINITY], [0.0, f64::NAN], [f64::NAN, 0.5]] {
+            let options = VoxelOptions {
+                inflow: vec![Inflow {
+                    tag: "A_root".into(),
+                    field: field.clone(),
+                    points: vec![point],
+                }],
+                ..VoxelOptions::default()
+            };
+            let error = options.validate(&fields, &time).unwrap_err().to_string();
+            assert!(error.contains("voxel.inflow[0]"), "{point:?}: {error}");
+            assert!(error.contains("finite"), "{point:?}: {error}");
+        }
+    }
+}

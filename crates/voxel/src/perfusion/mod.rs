@@ -1,0 +1,291 @@
+//! The steady perfusion solve: the pressure in the tissue's voxels (Darcy) and in the trees'
+//! nodes (Poiseuille), and the flows they drive.
+//!
+//! The unknowns are the pressures of the free tissue voxels and of every node of the graph. The
+//! voxels of the beads and the roots of the trees are Dirichlet points, eliminated into the
+//! right-hand side; a voxel without any conductance (no tissue, every face closed) is no unknown
+//! and has no pressure. The system is symmetric positive definite and solved by a preconditioned
+//! conjugate gradient in double precision whose preconditioner is a symmetric block Gauss-Seidel
+//! sweep over the two blocks: the exact tree solve ([`tree::TreeSolver`]) with the tissue held,
+//! a multigrid V-cycle on the tissue ([`multigrid::Multigrid`]) with the nodes held, and the tree
+//! solve again.
+
+pub(crate) mod balance;
+mod cpu;
+mod cuda;
+pub mod multigrid;
+pub mod tree;
+
+use std::ops::Range;
+
+use rayon::prelude::*;
+
+use contracts::Precision;
+
+use crate::{Device, PerfusionProblem, VoxelError};
+
+/// The steady pressures and flows of a perfusion problem. Pressures in Pa, flows in um^3/s.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PerfusionSolution {
+    /// The pressure of each voxel in the order of [`crate::Grid::index`]: a free voxel's from the
+    /// solve, a bead voxel's its bead's ([`PerfusionProblem::bead_pa`]), and NaN for a voxel
+    /// that is no unknown (without tissue, or with every face closed and no well).
+    pub tissue_pa: Vec<f64>,
+    /// The pressure of each node of [`PerfusionProblem::graph`].
+    pub node_pa: Vec<f64>,
+    /// The flow through the face between each voxel and its neighbour along `+x`, `+y` and `+z`
+    /// (`face_flux[d]` along axis `d`), positive towards `+d`: the face's conductance times the
+    /// pressure drop, 0 on a closed face.
+    pub face_flux: [Vec<f64>; 3],
+    /// The flow along each edge of the graph, positive from its node `a` (towards the root) to
+    /// its node `b`.
+    pub edge_flow: Vec<f64>,
+    /// The flow of each well, from its node into each voxel of [`crate::Well::voxels`] in their
+    /// order.
+    pub well_flow: Vec<Vec<f64>>,
+    /// The flow out of the beads of each tag 1, 2 and 3 (arterial, portal, venous) into the
+    /// voxels around them, at index `tag - 1`; empty in the trees mode, which has no beads.
+    pub bead_flow: Vec<f64>,
+    /// The flow from each root's Dirichlet point into its node, in the order of
+    /// [`crate::VesselGraph::roots`].
+    pub root_flow: Vec<f64>,
+    /// The flow from each terminal's node into the tissue, the sum of its well's flows, in the
+    /// order of [`crate::VesselGraph::terminals`].
+    pub terminal_flow: Vec<f64>,
+    /// The conjugate gradient's iterations.
+    pub iterations: u32,
+    /// The relative residual `|b - A x| / |b|` of the solution, recomputed from it.
+    pub residual: f64,
+    /// `|inflow - outflow| / inflow` over the roots and the beads, the flows into the domain
+    /// positive and those out of it negative; 0 where nothing flows.
+    pub imbalance: f64,
+    /// The tolerance the imbalance was held to ([`Tolerances`]): `max(imbalance,
+    /// rounding * eps * S / inflow)` with `S = sum_i (|A| |x| + |b|)_i` over the unknowns at the
+    /// solution and `eps` the double precision's machine epsilon. [`solve`] states `rtol` for
+    /// `imbalance` and 1 for `rounding` ([`Tolerances::new`]), [`solve_with`] the fields of its
+    /// [`Tolerances`]. It is the stated `imbalance` where nothing flows in or the solve took no
+    /// iteration.
+    pub imbalance_tolerance: f64,
+}
+
+/// The tolerances of a perfusion solve ([`solve_with`]).
+///
+/// The imbalance cannot fall below the rounding of the residual `b - A x` it is the sum of: the
+/// residual of each unknown is computed from magnitudes of `(|A| |x| + |b|)_i`, and the
+/// conjugate gradient cannot resolve the sum of the residuals below `eps` times their sum `S`
+/// over the inflow (measured on set 10 beads: the imbalance stops at 0.155 of it at 3e6, 2.5e7
+/// and 2e8 voxels, a floor that grows as about `N^0.62`). The imbalance's tolerance is therefore
+/// `max(imbalance, rounding * eps * S / inflow)`, at least the stated one and above the
+/// floor. A floor above [`IMBALANCE_CEILING`] fails the solve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tolerances {
+    /// The relative residual `|b - A x| / |b|` at most.
+    pub residual: f64,
+    /// The imbalance at most, where the rounding floor is below it.
+    pub imbalance: f64,
+    /// The factor of the rounding floor `eps * S / inflow` in the imbalance's tolerance, `>= 0`
+    /// (1 by default; 0 holds the imbalance to `imbalance` alone).
+    pub rounding: f64,
+}
+
+impl Tolerances {
+    /// The tolerances of [`solve`]: `rtol` for the residual and the imbalance, the rounding
+    /// floor at a factor of 1.
+    pub fn new(rtol: f64) -> Tolerances {
+        Tolerances {
+            residual: rtol,
+            imbalance: rtol,
+            rounding: 1.0,
+        }
+    }
+
+    /// The imbalance's tolerance for the inflow `inflow` and the magnitudes `magnitude` (`S`):
+    /// `max(imbalance, rounding * eps * S / inflow)`, `imbalance` where nothing flows in.
+    ///
+    /// Errors: [`VoxelError::ImbalanceFloor`] where the rounding floor `eps * S / inflow`
+    /// exceeds [`IMBALANCE_CEILING`] (whatever `rounding`): the inflow is too small relative to
+    /// the pressures' magnitudes for the flows to balance to any useful tolerance.
+    pub(crate) fn imbalance_for(&self, inflow: f64, magnitude: f64) -> Result<f64, VoxelError> {
+        let floor = if inflow > 0.0 {
+            f64::EPSILON * magnitude / inflow
+        } else {
+            return Ok(self.imbalance);
+        };
+        if floor > IMBALANCE_CEILING {
+            return Err(VoxelError::ImbalanceFloor {
+                floor,
+                ceiling: IMBALANCE_CEILING,
+                inflow,
+                magnitude,
+            });
+        }
+        Ok(self.imbalance.max(self.rounding * floor))
+    }
+}
+
+/// The rounding floor `eps * S / inflow` of the imbalance above which a solve fails
+/// ([`Tolerances`]): there the imbalance's tolerance would no longer check the flows' balance.
+/// The floor of a study grows with a common offset of its pressures, which raises `S` and leaves
+/// the inflow; set 10 at 100 um has 4.9e-10.
+pub const IMBALANCE_CEILING: f64 = 1e-6;
+
+/// The steady perfusion of `problem` on `device`, converged when the relative residual of the
+/// pressure system is at most `rtol` (1e-10 in the design) and the imbalance of the flows
+/// ([`PerfusionSolution::imbalance`]) at most `rtol` or its rounding floor, whichever is larger
+/// ([`Tolerances::new`]).
+///
+/// The CPU ([`Device::Cpu`]) runs in double precision whatever `precision` asks (it is the
+/// reference), on a rayon pool of its threads, and its solution is the same bit for bit on any
+/// number of them.
+///
+/// Errors: [`VoxelError::Contract`] for a CPU of 0 threads or an `rtol` that is not finite and
+/// positive; [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
+/// holds, before the solve allocates; [`VoxelError::Topology`] for a graph that is no forest or
+/// a part of it that neither a root nor a well holds ([`tree::TreeSolver::new`]);
+/// [`VoxelError::Solver`] where
+/// the conjugate gradient does not converge within its iterations, naming the residual and the
+/// imbalance reached; [`VoxelError::Imbalance`] where the imbalance does not reach its
+/// tolerance within its iterations after the residual's convergence;
+/// [`VoxelError::ImbalanceFloor`] where the imbalance's rounding floor exceeds
+/// [`IMBALANCE_CEILING`].
+pub fn solve(
+    problem: &PerfusionProblem,
+    device: &Device,
+    precision: Precision,
+    rtol: f64,
+) -> Result<PerfusionSolution, VoxelError> {
+    solve_with(problem, device, precision, &Tolerances::new(rtol))
+}
+
+/// [`solve`] to the tolerances `tolerances`.
+///
+/// Errors: those of [`solve`], [`VoxelError::Contract`] for a residual or imbalance tolerance
+/// that is not finite and positive and for a rounding factor that is not finite and `>= 0`.
+pub fn solve_with(
+    problem: &PerfusionProblem,
+    device: &Device,
+    precision: Precision,
+    tolerances: &Tolerances,
+) -> Result<PerfusionSolution, VoxelError> {
+    let invalid =
+        |message: String| VoxelError::Contract(contracts::ContractError::Invalid(message));
+    for (what, value) in [
+        ("relative tolerance", tolerances.residual),
+        ("imbalance tolerance", tolerances.imbalance),
+    ] {
+        if !(value.is_finite() && value > 0.0) {
+            return Err(invalid(format!(
+                "the perfusion's {what} must be finite and > 0, got {value}"
+            )));
+        }
+    }
+    let rounding = tolerances.rounding;
+    if !(rounding.is_finite() && rounding >= 0.0) {
+        return Err(invalid(format!(
+            "the factor of the perfusion's rounding floor must be finite and >= 0, got {rounding}"
+        )));
+    }
+    match device {
+        // The CPU reference is double precision whatever is asked.
+        Device::Cpu { .. } => device.run(|| cpu::solve(problem, tolerances))?,
+        Device::Cuda(gpu) => {
+            cuda::solve(problem, gpu, device.precision_used(precision), tolerances)
+        }
+    }
+}
+
+/// The entries a deterministic sum adds up one after the other; the sums of the blocks are added
+/// in their order, so the result does not depend on the threads.
+pub(crate) const BLOCK: usize = 4096;
+
+/// The sum over `0..n` of `f` of each block of [`BLOCK`] indices, the blocks on the threads of
+/// the rayon pool and their sums added in their order.
+pub(crate) fn sum_blocks(n: usize, f: impl Fn(Range<usize>) -> f64 + Sync) -> f64 {
+    let sums: Vec<f64> = (0..n.div_ceil(BLOCK))
+        .into_par_iter()
+        .map(|b| f(b * BLOCK..n.min((b + 1) * BLOCK)))
+        .collect();
+    sums.iter().sum()
+}
+
+/// The coefficients of the tissue block of the pressure system, a value per voxel.
+#[derive(Debug, Clone)]
+pub(crate) struct Tissue {
+    /// The diagonal: the conductances of the voxel's six faces plus those of its wells; 0 for a
+    /// voxel that is no unknown (a bead voxel, or a voxel without any conductance).
+    pub diag: Vec<f64>,
+    /// The part of `diag` from the faces to bead voxels, whose far side is held. Only the
+    /// multigrid's build reads it: the solve empties it after.
+    pub held: Vec<f64>,
+    /// The part of `diag` from the wells: the sum of the conductances of the wells reaching the
+    /// voxel; empty where the problem has no wells, and after the multigrid's build, like
+    /// `held`.
+    pub well: Vec<f64>,
+    /// The flow the beads drive into the voxel with the free voxels at 0: each face to a bead
+    /// voxel's conductance times the bead's pressure.
+    pub rhs: Vec<f64>,
+}
+
+impl Tissue {
+    /// The tissue block of `problem`, with `well` the sum of the well conductances of each voxel
+    /// (empty for none), one layer of voxels at a time on the threads of the rayon pool.
+    pub(crate) fn new(problem: &PerfusionProblem, well: Vec<f64>) -> Tissue {
+        let grid = &problem.grid;
+        let [nx, ny, _] = grid.dims;
+        let layer = nx * ny;
+        let n = grid.len();
+        let mut diag = vec![0.0; n];
+        let mut held = vec![0.0; n];
+        let mut rhs = vec![0.0; n];
+        let bead = |i: usize| problem.bead_tag.get(i).copied().unwrap_or(0);
+        (
+            diag.par_chunks_mut(layer),
+            held.par_chunks_mut(layer),
+            rhs.par_chunks_mut(layer),
+        )
+            .into_par_iter()
+            .enumerate()
+            .for_each(|(k, (diag, held_out, rhs))| {
+                for n in 0..diag.len() {
+                    let i = n + layer * k;
+                    if bead(i) != 0 {
+                        continue;
+                    }
+                    let (mut all, mut held, mut driven) = (0.0, 0.0, 0.0);
+                    for (j, g) in neighbours(grid, &problem.face_g, i) {
+                        all += g;
+                        let tag = bead(j);
+                        if tag != 0 {
+                            held += g;
+                            driven += g * problem.bead_pa[tag as usize];
+                        }
+                    }
+                    diag[n] = all + well.get(i).copied().unwrap_or(0.0);
+                    held_out[n] = held;
+                    rhs[n] = driven;
+                }
+            });
+        Tissue {
+            diag,
+            held,
+            well,
+            rhs,
+        }
+    }
+}
+
+/// The six neighbours of voxel `i` of `grid` that it shares a face with, and the faces'
+/// conductances `face_g`, in the order `-x, +x, -y, +y, -z, +z`.
+pub(crate) fn neighbours<'a>(
+    grid: &'a crate::Grid,
+    face_g: &'a [Vec<f64>; 3],
+    i: usize,
+) -> impl Iterator<Item = (usize, f64)> + 'a {
+    let ijk = grid.ijk(i);
+    let stride = [1, grid.dims[0], grid.dims[0] * grid.dims[1]];
+    (0..3).flat_map(move |d| {
+        let below = (ijk[d] > 0).then(|| (i - stride[d], face_g[d][i - stride[d]]));
+        let above = (ijk[d] + 1 < grid.dims[d]).then(|| (i + stride[d], face_g[d][i]));
+        below.into_iter().chain(above)
+    })
+}

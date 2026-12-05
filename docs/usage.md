@@ -5,7 +5,8 @@ compiles the cell model if the study has one, solves the flow, steps the fields 
 to every output time and writes the results.
 
 ```text
-slidesim run <STUDY> --out <DIR> [--threads <N>] [-- <PETSC OPTIONS>...]
+slidesim run <STUDY> --out <DIR> [--threads <N>] [--device <DEVICE>] [--no-vtu] [--no-zarr]
+             [-- <PETSC OPTIONS>...]
 ```
 
 ```bash
@@ -25,6 +26,9 @@ the cells by up to 1.4e-10, and a cell whose step control decides otherwise by i
 (4e-10 at a cell rtol of 1e-8). The SPT examples solve the linear systems and the cells to 1e-6 for
 speed; how far their runs on different numbers of processes differ is not measured, but it is
 bounded by those errors. `slidesim run --help` describes the outputs.
+
+A study whose scene is a voxel grid (`mesh.format` `voxels`) runs on the voxel engine instead,
+see [The voxel engine](#the-voxel-engine); `--device` is for it alone.
 
 ## What a run does
 
@@ -228,6 +232,43 @@ is an example:
 ```bash
 target/debug/slidesim run testdata/studies/lobule_toy/study.json --out out
 ```
+
+## The voxel engine
+
+A study of a [`voxels` scene](contracts.md#mesh-sources) runs on the voxel engine
+([The voxel simulator](methods/voxel/index.md)): on one process, without PETSc, which it neither
+initializes nor reads options of, on a CUDA GPU or on the CPU.
+
+```text
+slidesim run <STUDY> --out <DIR> [--threads <N>] [--device auto|cpu|cuda]
+```
+
+```bash
+target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json \
+  --out out --device cpu
+```
+
+- `--device`: `auto` (the default) runs on CUDA device 0 where one opens and else on the CPU,
+  saying why on stderr; an error on a device that opened (too little device memory, a kernel
+  NVRTC cannot compile) fails the run, and the run's last line suggests `--device cpu`. `cuda`
+  fails without a device; `cpu` runs the double precision reference. The study's
+  `voxel.precision` (single by default) is the precision on the GPU.
+- `--threads` (else `SLIDESIM_THREADS`, else the CPUs of the process) is the number of host
+  threads: the whole solve on the CPU, the assembly and the store with a GPU. The results do not
+  depend on it.
+- PETSc options, `--no-vtu` and `--no-zarr` are refused, as is a run under `mpiexec` on more than
+  one process; a study of the finite elements refuses `--device`.
+
+The study and its scene are checked first, and their own errors reported before anything else
+([The voxel engine](contracts.md#the-voxel-engine)), then a grid the host has too little memory
+for is refused; only then does the run read the vessel set and replace the outputs of an earlier
+run in `DIR`, `result.zarr` and `summary.json`. It writes the store
+[`result/3`](contracts.md#result3) (the tissue's pressure, the voxels' lumen and tissue
+fractions, with beads the bead of each voxel, and the vessel pieces with their flow) and the
+summary [`voxel-summary/1`](contracts.md#voxel-summary1), and prints the solve's iterations,
+residual and imbalance, the device and the threads in one line. This version solves the steady
+perfusion alone: a line on stderr lists the parts of the study it does not run yet (the
+transport of the fields, cells and others the study names).
 
 ## Cell models
 

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ContractError, base_dir, check_version, read_json, resolve};
+use crate::{ContractError, VoxelSpec, base_dir, check_version, read_json, resolve};
 
 pub const SCENE_VERSION: &str = "scene/1";
 
@@ -120,6 +120,10 @@ pub enum MeshSource {
     /// A liver vessel set, read from its Arrow graphs and meshed by slidesim. 3D only.
     #[serde(rename = "vessels")]
     Vessels(VesselSpec),
+    /// A liver vessel set on a regular voxel grid, run by the voxel engine rather than meshed.
+    /// 3D only.
+    #[serde(rename = "voxels")]
+    Voxels(VoxelSpec),
 }
 
 impl MeshSource {
@@ -129,6 +133,7 @@ impl MeshSource {
             MeshSource::Gmsh { path } | MeshSource::Polygons { path, .. } => Some(path),
             // The directory holding `graphs/`, not a file.
             MeshSource::Vessels(spec) => Some(&spec.path),
+            MeshSource::Voxels(spec) => Some(&spec.path),
             MeshSource::Lobules(_) => None,
         }
     }
@@ -727,6 +732,15 @@ impl Scene {
                 )));
             }
             MeshSource::Vessels(spec) => {
+                spec.path = resolve(&base_dir(origin), &spec.path);
+                spec.validate()?;
+            }
+            MeshSource::Voxels(_) if dimension != 3 => {
+                return Err(invalid(format!(
+                    "mesh.format voxels is 3D: this scene has dimension {dimension}"
+                )));
+            }
+            MeshSource::Voxels(spec) => {
                 spec.path = resolve(&base_dir(origin), &spec.path);
                 spec.validate()?;
             }

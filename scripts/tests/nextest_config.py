@@ -202,7 +202,16 @@ def main() -> int:
     ]
     if with_list:
         run = subprocess.run(
-            ["cargo", "nextest", "list", "--workspace", "--message-format", "oneline"],
+            [
+                "cargo",
+                "nextest",
+                "list",
+                "--workspace",
+                "--run-ignored",
+                "all",
+                "--message-format",
+                "oneline",
+            ],
             cwd=ROOT,
             capture_output=True,
             text=True,

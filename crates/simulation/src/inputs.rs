@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, ensure};
 #[cfg(not(feature = "native"))]
 use cells::KernelLayout;
-use contracts::{Scene, Study, check_cells, check_maps};
+use contracts::{Scene, Study, check_cells, check_fem, check_maps};
 use mesher::GeneratedMesh;
 
 use crate::OnEveryProcess;
@@ -46,8 +46,8 @@ impl Inputs {
     ///
     /// Errors: those of [`Study::load`] and [`Scene::load`] and a cell model which cannot be read
     /// (not [`OnEveryProcess`]: a read of a file can fail on some processes only), and those of
-    /// [`check_maps`] and [`check_cells`] and the fields linked to the cells, with the context
-    /// [`OnEveryProcess`] (every process checks the same study and scene).
+    /// [`check_fem`], [`check_maps`] and [`check_cells`] and the fields linked to the cells, with
+    /// the context [`OnEveryProcess`] (every process checks the same study and scene).
     #[cfg(feature = "native")]
     pub fn load(study_path: &Path) -> Result<Inputs> {
         let study = Study::load(study_path).context("cannot load the study")?;
@@ -138,12 +138,14 @@ pub(crate) fn check_inputs(inputs: &Inputs) -> Result<()> {
     Ok(())
 }
 
-/// Checks the study against its scene before anything is solved: the maps the study names are
-/// in the scene ([`check_maps`]), its `cells` section against the study and the scene
-/// ([`check_cells`]) and the fields linked to the cells ([`linked_fields`]). Every process has
-/// the same inputs, so an error carries the context [`OnEveryProcess`] (`invalid study`).
+/// Checks the study against its scene before anything is solved: they are for the finite
+/// elements, not the voxel engine ([`check_fem`]), the maps the study names are in the scene
+/// ([`check_maps`]), its `cells` section against the study and the scene ([`check_cells`]) and
+/// the fields linked to the cells ([`linked_fields`]). Every process has the same inputs, so an
+/// error carries the context [`OnEveryProcess`] (`invalid study`).
 pub(crate) fn check(study: &Study, scene: &Scene) -> Result<()> {
     let checked = || -> Result<()> {
+        check_fem(study, scene)?;
         check_maps(study, scene)?;
         check_cells(study, scene)?;
         if let Some(spec) = &study.cells {

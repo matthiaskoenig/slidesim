@@ -112,6 +112,11 @@ jobs:
         run: |
           . deps/install/native-check/env.sh
           cargo clippy --workspace --all-targets -- -D warnings
+      - name: Dependencies of the voxel engine
+        # crates/voxel is free of the finite element stack (scripts/tests/voxel_deps.sh).
+        run: |
+          . deps/install/native-check/env.sh
+          bash scripts/tests/voxel_deps.sh
       - name: CPUs of the tests
         # Every test which starts mpiexec or threads is in the lists of .config/nextest.toml
         # (threads-required, alone in the profile ci). Its tomllib needs Python 3.11: Ubuntu 24.04

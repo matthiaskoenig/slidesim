@@ -1,0 +1,642 @@
+//! `result/3`: the store `<out>/result.zarr` of a voxel run ([`Store`]), OME-Zarr 0.5 multiscale
+//! images of the voxel grid on Zarr v3.
+//!
+//! - The root attributes are `{"slidesim": <contracts::Result3Meta>}`: the contract, the grid,
+//!   the output times and the names of the fields and of the properties.
+//! - `fields/<name>` (axes `t, z, y, x`) and `properties/<name>` (`z, y, x`) are multiscale image
+//!   groups (attribute `ome`, version 0.5): level `k` is the array `<k>` of float32, fill NaN,
+//!   whose voxels are `voxel_um * 2^k` wide (the `scale` of the level) and centred `voxel_um *
+//!   2^k / 2` past the grid's corner (its `translation`); the time axis is in seconds where the
+//!   output times are uniform (scale the step, translation the first time), else the index of
+//!   the output time (scale 1, translation 0). The levels halve each axis until one fits a
+//!   chunk ([`multiscale::level_dims`]); a coarse voxel is the weighted mean of its block
+//!   ([`multiscale`]). Each array is in chunks of 64^3 voxels (one time each), in shards of up to
+//!   4 chunks per space axis, the whole chunks the level needs where fewer
+//!   ([`multiscale::shard_dims`]), the chunks of a shard in C order, zstd level 3 within; a
+//!   chunk of NaN alone is not stored. The arrays' dimension names are their axes. Each level's
+//!   attribute `range` is `[min, max]` of its finite values (`null` without one); a field's is
+//!   a list of those per output time, `null` for a time not written.
+//! - `vessels/{start, end, radius, tree, flow}`: per vessel piece of the trees' graph its end
+//!   points (um, `[n, 3]`), its radius (um), its tree (u8, an index into the attribute `trees`
+//!   of the group `vessels`, the letters of the trees in the order of their first piece) and
+//!   the flow through it (um^3/s), each with the attribute `units` but `tree`.
+//! - `totals/<name>`: time courses (f64) over `totals/time` (s), each with the attributes
+//!   `units` and `description`; the attribute `names` of the group lists them but `time`.
+//!
+//! A writer keeps in memory no more of an image than the level it writes and the one before:
+//! level 0 is the caller's, each coarser one is made from the last and written, and the last
+//! dropped. The chunks are encoded on the threads of the rayon pool the writer is called in, and
+//! the store is the same byte for byte on any number of them.
+
+pub mod multiscale;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use contracts::{GridMeta, Result3Meta};
+use serde_json::{Map, Value, json};
+use vessels::TreeId;
+use zarrs::array::codec::{ShardingCodecOptions, SubchunkWriteOrder, ZstdCodec};
+use zarrs::array::{
+    Array, ArrayBuilder, ArrayMetadataOptions, ArraySubset, CodecOptions, CodecSpecificOptions,
+    data_type,
+};
+use zarrs::filesystem::FilesystemStore;
+use zarrs::group::GroupBuilder;
+
+use crate::{Grid, VesselGraph, VoxelError};
+use multiscale::CHUNK;
+
+/// The name of the store in the output directory.
+pub const RESULT_STORE: &str = "result.zarr";
+
+/// The zstd level of every array.
+const ZSTD_LEVEL: i32 = 3;
+
+/// The rows of a chunk of the arrays of `vessels`.
+const VESSEL_ROWS: u64 = 1 << 20;
+
+/// A time course of the run: `totals/<name>`, a value per time of `totals/time`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Total {
+    /// The name, a node of the store (no `/`); `time` is the times of the others.
+    pub name: String,
+    /// The units of the values.
+    pub units: String,
+    /// What the values are.
+    pub description: String,
+    /// The values, one per time.
+    pub values: Vec<f64>,
+}
+
+/// The levels of one image, the arrays `<group>/<k>`.
+#[derive(Debug)]
+struct Image {
+    /// The level arrays, finest first.
+    levels: Vec<Array<FilesystemStore>>,
+    /// The voxels along x, y and z of each level.
+    dims: Vec<[usize; 3]>,
+}
+
+/// A field: its image and, per level, the range of each output time (`None` until written).
+#[derive(Debug)]
+struct Field {
+    name: String,
+    image: Image,
+    ranges: Vec<Vec<Option<[f32; 2]>>>,
+    written: Vec<bool>,
+}
+
+/// The writer of a `result/3` store ([`Store::create`]): its properties, fields, vessels and
+/// totals are written by the calls of their names, and [`Store::finish`] checks that every
+/// property its attributes name has been.
+#[derive(Debug)]
+pub struct Store {
+    dir: PathBuf,
+    storage: Arc<FilesystemStore>,
+    grid: Grid,
+    meta: Result3Meta,
+    fields: Vec<Field>,
+    properties_written: Vec<bool>,
+    vessels_written: bool,
+    totals_written: bool,
+}
+
+/// A [`VoxelError::Store`] of the node `path`.
+fn error(path: &str, e: impl std::fmt::Display) -> VoxelError {
+    VoxelError::Store(format!("{path}: {e}"))
+}
+
+impl Store {
+    /// Makes the store `<out>/result.zarr` of `grid` with the root attributes `meta` (an earlier
+    /// store there removed first, `out` created if missing): the groups `fields` with the levels
+    /// of each field (all NaN) and `properties`.
+    ///
+    /// Errors: [`VoxelError::Contract`] for attributes that are not those of `result/3`
+    /// ([`Result3Meta::check`]); [`VoxelError::Store`] for attributes of another grid than
+    /// `grid`, naming both, and where the store cannot be written.
+    pub fn create(out: &Path, grid: &Grid, meta: &Result3Meta) -> Result<Store, VoxelError> {
+        meta.check()?;
+        let own = GridMeta {
+            min_um: grid.min_um,
+            voxel_um: grid.voxel_um,
+            dims: grid.dims,
+        };
+        if meta.grid != own {
+            return Err(VoxelError::Store(format!(
+                "the attributes name the grid of min_um {:?}, voxel_um {} and dims {:?}, the \
+                 store's grid has min_um {:?}, voxel_um {} and dims {:?}",
+                meta.grid.min_um,
+                meta.grid.voxel_um,
+                meta.grid.dims,
+                own.min_um,
+                own.voxel_um,
+                own.dims
+            )));
+        }
+        let dir = out.join(RESULT_STORE);
+        let shown = dir.display().to_string();
+        if dir.is_dir() {
+            std::fs::remove_dir_all(&dir)
+        } else if dir.exists() {
+            std::fs::remove_file(&dir)
+        } else {
+            Ok(())
+        }
+        .map_err(|e| error(&shown, format!("cannot remove the earlier store: {e}")))?;
+        std::fs::create_dir_all(&dir).map_err(|e| error(&shown, e))?;
+        let storage = Arc::new(FilesystemStore::new(&dir).map_err(|e| error(&shown, e))?);
+        let mut store = Store {
+            dir,
+            storage,
+            grid: *grid,
+            meta: meta.clone(),
+            fields: Vec::new(),
+            properties_written: vec![false; meta.properties.len()],
+            vessels_written: false,
+            totals_written: false,
+        };
+        let mut root = Map::new();
+        root.insert("slidesim".into(), json!(meta));
+        store.group("/", root)?;
+        store.group("/fields", Map::new())?;
+        store.group("/properties", Map::new())?;
+        for name in &meta.fields {
+            let image = store.image(&format!("/fields/{name}"), name, true)?;
+            let times = meta.times.len();
+            let field = Field {
+                name: name.clone(),
+                ranges: vec![vec![None; times]; image.levels.len()],
+                written: vec![false; times],
+                image,
+            };
+            store.fields.push(field);
+        }
+        for f in 0..store.fields.len() {
+            store.write_field_ranges(f)?;
+        }
+        Ok(store)
+    }
+
+    /// Writes the property `name` from its value per voxel `values` (in the order of
+    /// [`Grid::index`], NaN where it has none), level 0 as given and each coarser level the mean
+    /// of its blocks weighted by `weight` (a weight per voxel, finite and >= 0), or the plain
+    /// mean without one.
+    ///
+    /// Errors: [`VoxelError::Store`] for a property the attributes do not name or one written
+    /// before, `values` or `weight` not of a value per voxel, a weight that is negative or not
+    /// finite, and where the store cannot be written.
+    pub fn write_property(
+        &mut self,
+        name: &str,
+        values: &[f32],
+        weight: Option<&[f32]>,
+    ) -> Result<(), VoxelError> {
+        let path = format!("/properties/{name}");
+        let Some(index) = self.meta.properties.iter().position(|p| p == name) else {
+            return Err(VoxelError::Store(format!(
+                "the property '{name}' is not one of the attributes' properties {:?}",
+                self.meta.properties
+            )));
+        };
+        if self.properties_written[index] {
+            return Err(error(&path, "the property is written twice"));
+        }
+        self.check_values(&path, values, weight)?;
+        let mut image = self.image(&path, name, false)?;
+        let ranges = write_levels(&image, None, values, weight, &path)?;
+        for ((array, range), level) in image.levels.iter_mut().zip(ranges).zip(0..) {
+            array
+                .attributes_mut()
+                .insert("range".into(), range_json(range));
+            store_metadata(array).map_err(|e| error(&format!("{path}/{level}"), e))?;
+        }
+        self.properties_written[index] = true;
+        Ok(())
+    }
+
+    /// Writes the field `name` at the output time `time_index` from its value per voxel
+    /// `values`, as [`Store::write_property`] writes a property, and its range at that time.
+    ///
+    /// Errors: those of [`Store::write_property`] (for a field), and a time index past the
+    /// attributes' times or written before.
+    pub fn write_field(
+        &mut self,
+        name: &str,
+        time_index: usize,
+        values: &[f32],
+        weight: Option<&[f32]>,
+    ) -> Result<(), VoxelError> {
+        let path = format!("/fields/{name}");
+        let Some(f) = self.fields.iter().position(|field| field.name == name) else {
+            return Err(VoxelError::Store(format!(
+                "the field '{name}' is not one of the attributes' fields {:?}",
+                self.meta.fields
+            )));
+        };
+        let times = self.meta.times.len();
+        if time_index >= times {
+            return Err(error(
+                &path,
+                format!("time index {time_index}, and the attributes have {times} output times"),
+            ));
+        }
+        if self.fields[f].written[time_index] {
+            return Err(error(
+                &path,
+                format!("the time index {time_index} is written twice"),
+            ));
+        }
+        self.check_values(&path, values, weight)?;
+        let field = &mut self.fields[f];
+        let ranges = write_levels(&field.image, Some(time_index), values, weight, &path)?;
+        for (level, range) in ranges.into_iter().enumerate() {
+            field.ranges[level][time_index] = range;
+        }
+        field.written[time_index] = true;
+        self.write_field_ranges(f)
+    }
+
+    /// Writes the vessel pieces of `graph`, each with its flow `flows` (um^3/s, a value per
+    /// node), as `vessels/*`.
+    ///
+    /// Errors: [`VoxelError::Store`] for `flows` not of a value per node, vessels written
+    /// before, and where the store cannot be written.
+    pub fn write_vessels(&mut self, graph: &VesselGraph, flows: &[f64]) -> Result<(), VoxelError> {
+        let n = graph.nodes.len();
+        if flows.len() != n {
+            return Err(VoxelError::Store(format!(
+                "vessels: {} flows for the {n} nodes of the graph",
+                flows.len()
+            )));
+        }
+        if self.vessels_written {
+            return Err(error("/vessels", "the vessels are written twice"));
+        }
+        let mut trees: Vec<TreeId> = Vec::new();
+        let tree: Vec<u8> = (graph.nodes.iter())
+            .map(|node| {
+                let at = trees
+                    .iter()
+                    .position(|&t| t == node.tree)
+                    .unwrap_or_else(|| {
+                        trees.push(node.tree);
+                        trees.len() - 1
+                    });
+                at as u8
+            })
+            .collect();
+        let letters: Vec<String> = trees.iter().map(|t| t.letter().to_string()).collect();
+        let mut attributes = Map::new();
+        attributes.insert("trees".into(), json!(letters));
+        self.group("/vessels", attributes)?;
+        let start: Vec<f64> = graph.nodes.iter().flat_map(|n| n.start_um).collect();
+        let end: Vec<f64> = graph.nodes.iter().flat_map(|n| n.end_um).collect();
+        let radius: Vec<f64> = graph.nodes.iter().map(|n| n.radius_um).collect();
+        let rows = n as u64;
+        let units = |units: &str| Some(json!({ "units": units }));
+        self.rows("/vessels/start", &[rows, 3], &start, units("um"))?;
+        self.rows("/vessels/end", &[rows, 3], &end, units("um"))?;
+        self.rows("/vessels/radius", &[rows], &radius, units("um"))?;
+        self.rows("/vessels/tree", &[rows], &tree, None)?;
+        self.rows("/vessels/flow", &[rows], flows, units("um^3/s"))?;
+        self.vessels_written = true;
+        Ok(())
+    }
+
+    /// Writes the time courses `totals`, one of them `time` (s) and each of the others a value
+    /// per time, as `totals/*`.
+    ///
+    /// Errors: [`VoxelError::Store`] without a total `time`, for a total of another length than
+    /// `time` or named twice or holding `/`, for totals written before, and where the store
+    /// cannot be written.
+    pub fn write_totals(&mut self, totals: &[Total]) -> Result<(), VoxelError> {
+        let Some(time) = totals.iter().find(|t| t.name == "time") else {
+            return Err(VoxelError::Store(
+                "totals: no total 'time', the times of the others".into(),
+            ));
+        };
+        let len = time.values.len();
+        let mut names: Vec<&str> = Vec::new();
+        for total in totals {
+            if total.name.is_empty() || total.name.contains('/') {
+                return Err(VoxelError::Store(format!(
+                    "totals: '{}' is no name of a node of the store",
+                    total.name
+                )));
+            }
+            if total.values.len() != len {
+                return Err(VoxelError::Store(format!(
+                    "totals: '{}' has {} values for the {len} times",
+                    total.name,
+                    total.values.len()
+                )));
+            }
+            if total.name != "time" {
+                if names.contains(&total.name.as_str()) {
+                    return Err(VoxelError::Store(format!(
+                        "totals: '{}' is named twice",
+                        total.name
+                    )));
+                }
+                names.push(&total.name);
+            }
+        }
+        if self.totals_written {
+            return Err(error("/totals", "the totals are written twice"));
+        }
+        let mut attributes = Map::new();
+        attributes.insert("names".into(), json!(names));
+        self.group("/totals", attributes)?;
+        for total in totals {
+            let attributes = json!({"units": total.units, "description": total.description});
+            let path = format!("/totals/{}", total.name);
+            self.rows(&path, &[len as u64], &total.values, Some(attributes))?;
+        }
+        self.totals_written = true;
+        Ok(())
+    }
+
+    /// Ends the writing.
+    ///
+    /// Errors: [`VoxelError::Store`] naming a property of the attributes not written.
+    pub fn finish(self) -> Result<(), VoxelError> {
+        if let Some(i) = self.properties_written.iter().position(|w| !w) {
+            return Err(VoxelError::Store(format!(
+                "{}: the property '{}' of the attributes is not written",
+                self.dir.display(),
+                self.meta.properties[i]
+            )));
+        }
+        Ok(())
+    }
+
+    /// Checks that `values` and `weight` have a value per voxel, and the weights are finite and
+    /// >= 0.
+    fn check_values(
+        &self,
+        path: &str,
+        values: &[f32],
+        weight: Option<&[f32]>,
+    ) -> Result<(), VoxelError> {
+        let n = self.grid.len();
+        if values.len() != n {
+            return Err(error(
+                path,
+                format!("{} values for {n} voxels", values.len()),
+            ));
+        }
+        if let Some(weight) = weight {
+            if weight.len() != n {
+                return Err(error(
+                    path,
+                    format!("{} weights for {n} voxels", weight.len()),
+                ));
+            }
+            if let Some(i) = weight.iter().position(|w| !(w.is_finite() && *w >= 0.0)) {
+                return Err(error(
+                    path,
+                    format!(
+                        "the weight {} of voxel {:?} is not finite and >= 0",
+                        weight[i],
+                        self.grid.ijk(i)
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the group `path` with the attributes `attributes`.
+    fn group(&self, path: &str, attributes: Map<String, Value>) -> Result<(), VoxelError> {
+        let mut group =
+            (GroupBuilder::new().build(self.storage.clone(), path)).map_err(|e| error(path, e))?;
+        *group.attributes_mut() = attributes;
+        group.store_metadata().map_err(|e| error(path, e))
+    }
+
+    /// Makes the multiscale image group `path` named `name` and the arrays of its levels, with
+    /// the time axis of the output times for a field (`time`).
+    fn image(&self, path: &str, name: &str, time: bool) -> Result<Image, VoxelError> {
+        let dims = multiscale::level_dims(self.grid.dims);
+        let space = [("z", 2), ("y", 1), ("x", 0)];
+        let mut axes = Vec::new();
+        if time {
+            axes.push(json!({"name": "t", "type": "time", "unit": "second"}));
+        }
+        for (axis, _) in space {
+            axes.push(json!({"name": axis, "type": "space", "unit": "micrometer"}));
+        }
+        let datasets: Vec<Value> = (0..dims.len())
+            .map(|k| {
+                let s = self.grid.voxel_um * f64::from(1u32 << k);
+                let mut scale = Vec::new();
+                let mut translation = Vec::new();
+                if time {
+                    let (step, first) = time_axis(&self.meta.times);
+                    scale.push(step);
+                    translation.push(first);
+                }
+                for (_, a) in space {
+                    scale.push(s);
+                    translation.push(self.grid.min_um[a] + s / 2.0);
+                }
+                json!({
+                    "path": k.to_string(),
+                    "coordinateTransformations": [
+                        {"type": "scale", "scale": scale},
+                        {"type": "translation", "translation": translation},
+                    ],
+                })
+            })
+            .collect();
+        let mut attributes = Map::new();
+        attributes.insert(
+            "ome".into(),
+            json!({"version": "0.5", "multiscales": [{
+                "name": name,
+                "axes": axes,
+                "datasets": datasets,
+            }]}),
+        );
+        self.group(path, attributes)?;
+
+        let times = self.meta.times.len() as u64;
+        // The chunks of a shard in C order: by default zarrs places them in the order their
+        // encoding ends, which depends on the threads.
+        let subchunks_in_order = CodecSpecificOptions::default().with_option(
+            ShardingCodecOptions::default().with_subchunk_write_order(SubchunkWriteOrder::C),
+        );
+        let levels = (dims.iter().enumerate())
+            .map(|(k, &[nx, ny, nz])| {
+                let level = format!("{path}/{k}");
+                let mut shape = vec![nz as u64, ny as u64, nx as u64];
+                let [sx, sy, sz] = multiscale::shard_dims([nx, ny, nz]);
+                let mut shard = vec![sz as u64, sy as u64, sx as u64];
+                let mut chunk = vec![CHUNK as u64; 3];
+                let mut names = vec!["z", "y", "x"];
+                if time {
+                    shape.insert(0, times);
+                    shard.insert(0, 1);
+                    chunk.insert(0, 1);
+                    names.insert(0, "t");
+                }
+                let array = ArrayBuilder::new(shape, shard, data_type::float32(), f32::NAN)
+                    .subchunk_shape(chunk)
+                    .bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(ZSTD_LEVEL, false))])
+                    .dimension_names(Some(names))
+                    .codec_specific_options(subchunks_in_order.clone())
+                    .build(self.storage.clone(), &level)
+                    .map_err(|e| error(&level, e))?;
+                store_metadata(&array).map_err(|e| error(&level, e))?;
+                Ok(array)
+            })
+            .collect::<Result<_, VoxelError>>()?;
+        Ok(Image { levels, dims })
+    }
+
+    /// Writes the attribute `range` of each level of the field `f`: its range per output time.
+    fn write_field_ranges(&mut self, f: usize) -> Result<(), VoxelError> {
+        let field = &mut self.fields[f];
+        for (array, ranges) in field.image.levels.iter_mut().zip(&field.ranges) {
+            let ranges: Vec<Value> = ranges.iter().map(|&r| range_json(r)).collect();
+            array.attributes_mut().insert("range".into(), json!(ranges));
+            store_metadata(array).map_err(|e| error(array.path().as_str(), e))?;
+        }
+        Ok(())
+    }
+
+    /// Writes the array `path` of the rows `values` of shape `shape` (`[n]` or `[n, m]`), f64 or
+    /// u8, in chunks of [`VESSEL_ROWS`] rows, with the attributes `attributes` (an object).
+    fn rows<T: Element>(
+        &self,
+        path: &str,
+        shape: &[u64],
+        values: &[T],
+        attributes: Option<Value>,
+    ) -> Result<(), VoxelError> {
+        let mut chunk = shape.to_vec();
+        chunk[0] = chunk[0].clamp(1, VESSEL_ROWS);
+        let mut builder = T::builder(shape.to_vec(), chunk);
+        builder.bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(ZSTD_LEVEL, false))]);
+        if let Some(Value::Object(attributes)) = attributes {
+            builder.attributes(attributes);
+        }
+        let array = (builder.build(self.storage.clone(), path)).map_err(|e| error(path, e))?;
+        store_metadata(&array).map_err(|e| error(path, e))?;
+        if !values.is_empty() {
+            let subset = array.subset_all();
+            (array.store_array_subset_opt(&subset, values, &codec_options()))
+                .map_err(|e| error(path, e))?;
+        }
+        Ok(())
+    }
+}
+
+/// An element of the arrays of `vessels` and `totals`: its data type and fill value.
+trait Element: zarrs::array::Element + Copy {
+    /// A builder of an array of the element of shape `shape` and chunks `chunk`.
+    fn builder(shape: Vec<u64>, chunk: Vec<u64>) -> ArrayBuilder;
+}
+
+impl Element for f64 {
+    fn builder(shape: Vec<u64>, chunk: Vec<u64>) -> ArrayBuilder {
+        ArrayBuilder::new(shape, chunk, data_type::float64(), f64::NAN)
+    }
+}
+
+impl Element for u8 {
+    fn builder(shape: Vec<u64>, chunk: Vec<u64>) -> ArrayBuilder {
+        ArrayBuilder::new(shape, chunk, data_type::uint8(), 0u8)
+    }
+}
+
+/// The options of the codecs: as many chunks at once as the rayon pool it is called in has
+/// threads; chunks of the fill value alone are not stored.
+fn codec_options() -> CodecOptions {
+    CodecOptions::default()
+        .with_store_empty_chunks(false)
+        .with_concurrent_target(rayon::current_num_threads())
+}
+
+/// Writes the metadata of `array`, without the attribute `_zarrs` that zarrs adds by default:
+/// its version would make the bytes of a store depend on the writer's build.
+fn store_metadata(array: &Array<FilesystemStore>) -> Result<(), zarrs::storage::StorageError> {
+    let options = ArrayMetadataOptions::default().with_include_zarrs_metadata(false);
+    array.store_metadata_opt(&options)
+}
+
+/// The scale and the translation of the time axis of a field of the output times `times`: the
+/// step and the first time where the times are uniform (equal steps to a relative 1e-9, the
+/// rounding of their decimal digits), so the axis is in seconds; else 1 and 0, so the axis is
+/// the index of the output time (whose time is the attribute `times` of the root). One output
+/// time is index 0 at its time; none, scale 1 and translation 0.
+fn time_axis(times: &[f64]) -> (f64, f64) {
+    match times {
+        [] => (1.0, 0.0),
+        [t0] => (1.0, *t0),
+        [t0, .., last] => {
+            let step = (last - t0) / (times.len() - 1) as f64;
+            let uniform = (times.windows(2)).all(|w| ((w[1] - w[0]) - step).abs() <= 1e-9 * step);
+            if uniform { (step, *t0) } else { (1.0, 0.0) }
+        }
+    }
+}
+
+/// A range as JSON: `[min, max]`, or `null` for none.
+fn range_json(range: Option<[f32; 2]>) -> Value {
+    range.map_or(Value::Null, |[lo, hi]| {
+        json!([f64::from(lo), f64::from(hi)])
+    })
+}
+
+/// Writes every level of `image` (at the output time `time`, for a field) from level 0
+/// `values`, each coarser level from the one before ([`multiscale::coarsen`]) weighted by
+/// `weight` or plain; the range of each level.
+fn write_levels(
+    image: &Image,
+    time: Option<usize>,
+    values: &[f32],
+    weight: Option<&[f32]>,
+    path: &str,
+) -> Result<Vec<Option<[f32; 2]>>, VoxelError> {
+    let options = codec_options();
+    let store = |k: usize, level: &[f32]| -> Result<Option<[f32; 2]>, VoxelError> {
+        let [nx, ny, nz] = image.dims[k];
+        let mut ranges = vec![0..nz as u64, 0..ny as u64, 0..nx as u64];
+        if let Some(t) = time {
+            ranges.insert(0, t as u64..t as u64 + 1);
+        }
+        let subset = ArraySubset::new_with_ranges(&ranges);
+        (image.levels[k].store_array_subset_opt(&subset, level, &options))
+            .map_err(|e| error(&format!("{path}/{k}"), e))?;
+        Ok(multiscale::range(level))
+    };
+    let mut ranges = vec![store(0, values)?];
+    if image.levels.len() == 1 {
+        return Ok(ranges);
+    }
+    let value = |n: usize| f64::from(values[n]);
+    let mut level = match weight {
+        Some(w) => multiscale::coarsen(image.dims[0], value, |n| {
+            if values[n].is_nan() {
+                0.0
+            } else {
+                f64::from(w[n])
+            }
+        }),
+        None => multiscale::coarsen(image.dims[0], value, |n| {
+            if values[n].is_nan() { 0.0 } else { 1.0 }
+        }),
+    };
+    for k in 1..image.levels.len() {
+        let single: Vec<f32> = level.values.iter().map(|&v| v as f32).collect();
+        ranges.push(store(k, &single)?);
+        drop(single);
+        if k + 1 < image.levels.len() {
+            let (values, weights) = (&level.values, &level.weights);
+            level = multiscale::coarsen(level.dims, |n| values[n], |n| weights[n]);
+        }
+    }
+    Ok(ranges)
+}

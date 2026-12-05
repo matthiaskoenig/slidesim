@@ -1,5 +1,7 @@
 //! Versioned JSON input contracts of slidesim: `scene/1`, `polygons/1` and `study/1`, and the
-//! output contracts `result/2` and `summary.json`.
+//! output contracts `result/2` and `summary.json` of the finite elements and `result/3` and
+//! `voxel-summary/1` of the voxel engine. A scene of `format: "voxels"` and the `voxel` options
+//! of a study are run by the voxel engine, every other scene by the finite elements.
 //!
 //! Units are fixed: length um, time s, concentration mM; diffusion um^2/s,
 //! decay 1/s, source mM/s, flux mM*um/s, pressure Pa, permeability um^2, viscosity Pa*s,
@@ -9,15 +11,19 @@ mod error;
 mod polygons;
 mod reserved;
 mod result;
+mod result3;
 mod run;
 mod scene;
 mod study;
 mod summary;
+mod voxel;
+mod voxel_summary;
 
 pub use error::ContractError;
 pub use polygons::{AreaPolygon, EdgeChain, POLYGONS_VERSION, Polygons, schema_polygons};
 pub use reserved::{RESERVED_TAGS, check_tag_name};
 pub use result::{RESULT_VERSION, RasterMeta, ResultField, ResultMeta, ResultTag, schema_result};
+pub use result3::{GridMeta, RESULT_3_CONTRACT, Result3Meta, schema_result3};
 pub use run::{BuildInfo, RunInfo, schema_run, utc_text, without_directories};
 pub use scene::{
     AxialSpec, HoleSpec, LengthUnit, LobuleSize, LobuleSpec, MAX_LOBULE_RINGS, MapSpec, MeshSource,
@@ -28,12 +34,20 @@ pub use study::{
     BoundarySpec, CellParameter, CellSolverKind, CellsSpec, Coefficient, Condition,
     DEFAULT_LINEAR_RTOL, Direction, FieldSpec, MeshOptions, Perfusion, PressureBoundary,
     RasterOptions, Replace, ResultOptions, STUDY_VERSION, SolverOptions, SpeciesLink, Study, Table,
-    TimeSpec, VolumeLink, check_cells, check_maps, schema_study,
+    TerminalTree, TimeSpec, VolumeLink, check_cells, check_maps, schema_study,
 };
 pub use summary::{
     Attempts, BalanceSummary, BuildsSummary, CellsSummary, FieldSummary, ImbalanceSummary,
     InflowSummary, IslandsSummary, PartitionSummary, Passes, PerfusionSummary, Seconds,
     SolverSummary, Summary, ThreadsSource, ThreadsSummary, schema_summary,
+};
+pub use voxel::{
+    Inflow, Precision, VoxelOptions, VoxelSpec, VoxelTerminals, check_fem, check_voxel_perfusion,
+    check_voxels, grid_dims, names_voxel_scene,
+};
+pub use voxel_summary::{
+    DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION, VoxelDevice,
+    VoxelPerfusionSummary, VoxelPhases, VoxelSummary, schema_voxel_summary,
 };
 
 use std::path::{Path, PathBuf};

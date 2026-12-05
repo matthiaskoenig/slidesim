@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "GridMeta": {
+      "additionalProperties": false,
+      "description": "The voxel grid of a store, as `voxel::Grid` holds it: voxel `(i, j, k)` spans `min_um + [i, i\n+ 1) * voxel_um` along x, and alike along y and z.",
+      "properties": {
+        "dims": {
+          "description": "The number of voxels along x, y and z, each at least 1. The arrays of the store run z, y,\nx: level 0 of an image is `[dims[2], dims[1], dims[0]]`.",
+          "items": {
+            "format": "uint",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "min_um": {
+          "description": "The lower corner of the grid's box in um, x, y and z.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "voxel_um": {
+          "description": "The edge of a voxel in um, > 0.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "min_um",
+        "voxel_um",
+        "dims"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The root attributes of a `result/3` store, under the key `slidesim`.",
+  "properties": {
+    "contract": {
+      "const": "result/3",
+      "description": "The contract, exactly `result/3`.",
+      "type": "string"
+    },
+    "fields": {
+      "description": "The names of the images `fields/<name>`, which change over time, in order.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "grid": {
+      "$ref": "#/$defs/GridMeta",
+      "description": "The voxel grid of every image."
+    },
+    "properties": {
+      "description": "The names of the images `properties/<name>`, fixed over the run, in order.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "times": {
+      "description": "The output times in s, strictly increasing: the indices along `t` of every field.",
+      "items": {
+        "format": "double",
+        "type": "number"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "contract",
+    "grid",
+    "times",
+    "fields",
+    "properties"
+  ],
+  "title": "Result3Meta",
+  "type": "object"
+}

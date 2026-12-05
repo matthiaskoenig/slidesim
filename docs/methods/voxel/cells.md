@@ -1,0 +1,119 @@
+# Cell models on the GPU
+
+!!! info "Integrator released, coupling planned"
+
+    The GPU integrator exists: the `cuda` target of sbmlsim-core, released in 0.69.0, generates
+    the Rodas3 kernel described below from an SBML model. Its coupling to the voxel transport
+    (Strang splitting, the closed voxel, the conservation projection) is planned for after the
+    transport; the sections on the coupling describe how it is meant to work.
+
+Every voxel holds a cell model: the hepatocytes of the voxel and the blood they exchange with.
+The first model is the liver model of gadoxetate (`testdata/models/gdeobdtpa_liver.xml`, five
+states: uptake from the plasma by OATP1B1 and OATP1B3, export back to the plasma by MRP3 and into
+the bile by MRP2), the model the finite element study couples
+([Example studies](../../examples.md#gadoxetate-through-the-tissue)). The finite element engine
+integrates such models per element with CVODE or a Rosenbrock QFunction
+([Cell models](../cells.md)); at 1.5e9 voxels the voxel engine needs one model instance per GPU
+thread instead.
+
+## The ODE per voxel
+
+Each voxel \(v\) integrates its own initial value problem
+
+\[
+\frac{d\mathbf{y}_v}{dt} = \mathbf{f}(t, \mathbf{y}_v, \lambda_v),
+\]
+
+with the states \(\mathbf{y}_v\) of the model and the parameters \(\lambda_v\) of the
+voxel.
+The model's compartments take the voxel's volumes, as the finite element study maps them: the
+plasma volume `Vext` is the voxel's blood volume \(\phi\, \theta\, h^3\), the liver volume `Vli`
+its cell volume \((1 - \phi)\, \theta\, h^3\). The species `ged_ext` of the model is the blood
+concentration of the field `ged`; the bile and the intestinal lumen stay internal states.
+
+## Rodas3
+
+Uptake models are stiff (fast transport across the membrane against slow export), so the
+integrator is implicit: Rodas3, a Rosenbrock method of 4 stages, order 3 with an embedded
+solution of order 2, stiffly accurate, with \(\gamma = \tfrac12\), in the formulation and with the
+coefficients of the Kinetic PreProcessor ([Sandu et al. 1997](#references); Rosenbrock methods in
+[Hairer and Wanner 1996](#references), section IV.7). A Rosenbrock method solves one linear system
+per stage with one matrix per step, and no Newton iteration. A step of length \(\delta\) from
+\(t\) computes
+
+\[
+\left( \frac{1}{\gamma \delta} I - J \right) \mathbf{K}_i
+= \mathbf{f}\!\left( t + \alpha_i \delta,\; \mathbf{y} + \sum_{j<i} a_{ij}\, \mathbf{K}_j \right)
++ \sum_{j<i} \frac{c_{ij}}{\delta}\, \mathbf{K}_j + \delta\, \gamma_i\, \partial_t \mathbf{f},
+\]
+
+\[
+\mathbf{y}_{\text{new}} = \mathbf{y} + \sum_i m_i\, \mathbf{K}_i,
+\]
+
+for the stages \(i = 1, \dots, 4\) with the method's coefficients \(\alpha_i\), \(a_{ij}\),
+\(c_{ij}\), \(\gamma_i\), \(m_i\), with the Jacobian \(J = \partial \mathbf{f} / \partial
+\mathbf{y}\) at the start of the step. The error of a step is the root mean square of the last
+stage scaled by \(\text{atol} + \text{rtol} \max(|y|, |y_{\text{new}}|)\); a step is accepted at
+an error of at most 1, and the next step is \(\delta \cdot 0.9\, \text{err}^{-1/3}\), bounded to
+\([0.2\delta, 6\delta]\). A voxel near steady state takes about one step per coupling interval.
+
+**Sparse LU in straight-line code.** The matrix \(I/(\gamma \delta) - J\) has the sparsity of the
+model's Jacobian, which sbmlsim-core knows exactly from the SBML. The generator orders the states
+by minimum degree on the symmetrized pattern, adds the fill of the elimination in that order and
+writes the factorization and the triangular solves as straight-line code over the nonzero slots:
+no loops over a pattern, no pivoting, no division in the solve (the factorization leaves the
+reciprocals of the pivots). A zero pivot gives a step that is not finite and so a rejected step,
+after which the diagonal \(1/(\gamma \delta)\) grows. Every work array has a size known at compile
+time: no allocation and no shared memory, one thread per voxel.
+
+**Precision.** The kernel is generated once in a floating type `REAL`, compiled at run time in
+`float` or `double`. A throwaway spike on an RTX 4090 found that Rodas3 in `float` at rtol 1e-4
+has the error of `double` at the same tolerance: the tolerance, not the rounding, sets it. CVODE
+on the GPU was ruled out in that spike (3 to 6 times slower than Rodas3, about 94 KB per voxel,
+and wrong in single precision). The release of sbmlsim-core measures a 7-state cell model of its
+own test data at a million points in `float` at 6e-5 s per coupling interval of 5 s on that
+GPU, and a 27-state glucose model at 1.2e-3 s.
+
+## Coupling: Strang splitting
+
+The cells and the transport are coupled by Strang splitting ([Strang 1968](#references)) over a
+split step \(\tau\) (5 s, as in the finite element study): half a step of transport, a whole step
+of the cell models, half a step of transport.
+
+<figure class="vx-figure">
+--8<-- "methods/voxel/strang.svg"
+<figcaption>One split step from t to t + τ. The transport moves the blood over the first half
+step (1); the cell models then run over the whole step in every voxel, closed, from the blood the
+transport left (2); the transport finishes the step (3). The next split step starts from its
+result.</figcaption>
+</figure>
+
+During the cell step each voxel is closed: `ged_ext` is a dynamic state of the model holding the
+voxel's blood, and the exchange with the cells is the change of the blood amount over the step,
+so the mass balance closes by construction. The stiff uptake lives inside the implicit Rosenbrock
+step, which is why the driven coupling of the finite elements (an implicit sink of the cells
+inside the transport solve, [Cell models](../cells.md#driven-coupling)) is not needed here.
+Strang splitting is second order in \(\tau\) for smooth problems and symmetric; the error of the
+split is checked against smaller split steps.
+
+**Conservation in single precision.** In `float` at rtol 1e-4 the conserved pools of a model
+drift (about 3e-4 per hour in the spike). After each split step the float runs project the states
+of each voxel back onto the model's linear conservation laws, the totals the closed voxel keeps
+([Shampine 1999](#references) discusses such projections and when they help); the double runs at
+rtol 1e-6 serve for validation. How the projection weighs the states is still open.
+
+## References
+
+- Hairer E, Wanner G (1996). *Solving Ordinary Differential Equations II: Stiff and
+  Differential-Algebraic Problems*, 2nd ed. Springer Series in Computational Mathematics 14.
+  [doi:10.1007/978-3-642-05221-7](https://doi.org/10.1007/978-3-642-05221-7)
+- Sandu A, Verwer JG, Blom JG, Spee EJ, Carmichael GR, Potra FA (1997). Benchmarking stiff ODE
+  solvers for atmospheric chemistry problems II: Rosenbrock solvers. *Atmos. Environ.*
+  31(20):3459-3472.
+  [doi:10.1016/S1352-2310(97)83212-8](https://doi.org/10.1016/S1352-2310(97)83212-8)
+- Shampine LF (1999). Conservation laws and the numerical solution of ODEs, II. *Comput. Math.
+  Appl.* 38(2):61-72.
+  [doi:10.1016/S0898-1221(99)00183-2](https://doi.org/10.1016/S0898-1221(99)00183-2)
+- Strang G (1968). On the construction and comparison of difference schemes. *SIAM J. Numer.
+  Anal.* 5(3):506-517. [doi:10.1137/0705041](https://doi.org/10.1137/0705041)

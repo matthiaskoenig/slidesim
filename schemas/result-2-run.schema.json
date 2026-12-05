@@ -491,6 +491,40 @@
       },
       "type": "object"
     },
+    "Inflow": {
+      "additionalProperties": false,
+      "description": "The concentration of a field at an inflow tag over time: piecewise linear between the points,\nconstant before the first and after the last.",
+      "properties": {
+        "field": {
+          "description": "Id of a field of the study.",
+          "type": "string"
+        },
+        "points": {
+          "description": "`[time s, concentration mM]` pairs, at least one, the times >= 0 and strictly increasing,\nthe concentrations >= 0.",
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "tag": {
+          "description": "The inflow tag: `A_terminal` or `P_terminal` with beads, `A_root` or `P_root` with\ntrees.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag",
+        "field",
+        "points"
+      ],
+      "type": "object"
+    },
     "LengthUnit": {
       "enum": [
         "um"
@@ -801,6 +835,78 @@
             "size"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A liver vessel set on a regular voxel grid, run by the voxel engine rather than meshed.\n3D only.",
+          "properties": {
+            "bead_um": {
+              "description": "Beads only: the radius of a bead in um, the larger of it and the terminal's vessel radius\nis used. Absent: the vessel radius.",
+              "exclusiveMinimum": 0,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "bounds_um": {
+              "description": "Lower and upper corner of the grid's box in um; each extent must be a whole number of\nvoxels.",
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "carve_lumen": {
+              "description": "Whether the vessels' lumen is taken out of the tissue of the voxels it fills. Absent: true\nwith trees; with beads it must be false (the beads do not simulate the trees).",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "format": {
+              "const": "voxels",
+              "type": "string"
+            },
+            "path": {
+              "description": "Path of the directory holding `graphs/` (the Arrow files of the vessel set); relative\npaths resolve against the directory of the scene file (`Scene::load` stores the absolute\npath).",
+              "type": "string"
+            },
+            "terminal_ball_um": {
+              "description": "Trees only, and required there: the radius in um of the ball of voxels a terminal\nexchanges with.",
+              "exclusiveMinimum": 0,
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "terminals": {
+              "$ref": "#/$defs/VoxelTerminals",
+              "description": "How the terminals meet the tissue: `beads`, voxels held at the terminal pressure and\ninflow concentration as the finite elements' beads, or `trees`, the trees simulated and\neach terminal exchanging with a ball of voxels."
+            },
+            "voxel_um": {
+              "description": "The edge of a voxel in um, must be > 0.",
+              "exclusiveMinimum": 0,
+              "format": "double",
+              "type": "number"
+            }
+          },
+          "required": [
+            "format",
+            "path",
+            "bounds_um",
+            "voxel_um",
+            "terminals"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -929,6 +1035,17 @@
           ],
           "description": "Permeability along the flow direction in um^2, must be > 0. Required with `direction`\nand refused without it, because nothing else reads it."
         },
+        "terminal_conductance_um3_per_s_pa": {
+          "additionalProperties": {
+            "exclusiveMinimum": 0,
+            "type": "number"
+          },
+          "description": "The voxel engine's trees mode: the conductance in um^3/(s Pa) of the vessels below a\nterminal of each tree that the tree does not resolve (the arterioles and inlet venules,\na pre-sinusoidal resistance), in series with each of its terminals' wells, by tree `A`,\n`P` or `V`, each > 0. A tree left out has none: its terminals meet the tissue through\ntheir wells alone. Empty by default; refused by a mesh and by the beads mode, which have\nno wells.",
+          "propertyNames": {
+            "$ref": "#/$defs/TerminalTree"
+          },
+          "type": "object"
+        },
         "viscosity": {
           "description": "Dynamic viscosity in Pa*s, must be > 0.",
           "exclusiveMinimum": 0,
@@ -942,6 +1059,21 @@
         "boundaries"
       ],
       "type": "object"
+    },
+    "Precision": {
+      "description": "The floating point precision of the voxel engine's states and kernels on a GPU\n(`voxel.precision`). The CPU reference always computes in double whatever is asked, and the\nGPU's single and double precision are checked against it; sums of amounts and balances are\ndouble on both.",
+      "oneOf": [
+        {
+          "const": "single",
+          "description": "32-bit states, the default.",
+          "type": "string"
+        },
+        {
+          "const": "double",
+          "description": "64-bit states.",
+          "type": "string"
+        }
+      ]
     },
     "PressureBoundary": {
       "additionalProperties": false,
@@ -1311,6 +1443,17 @@
           "const": "study/1",
           "description": "Contract version, exactly `study/1`.",
           "type": "string"
+        },
+        "voxel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The options of the voxel engine, for a scene of `format: \"voxels\"` only (the finite\nelements refuse them, see [`crate::check_fem`]). Absent: their defaults."
         }
       },
       "required": [
@@ -1332,6 +1475,26 @@
         {
           "const": "points",
           "description": "No geometry at all: the terminal is a row of the terminal table, and the mesh carries no\nface of it.",
+          "type": "string"
+        }
+      ]
+    },
+    "TerminalTree": {
+      "description": "A vessel tree with terminals, which meet the tissue through wells.",
+      "oneOf": [
+        {
+          "const": "A",
+          "description": "Arterial, an inflow tree.",
+          "type": "string"
+        },
+        {
+          "const": "P",
+          "description": "Portal, an inflow tree.",
+          "type": "string"
+        },
+        {
+          "const": "V",
+          "description": "Hepatic vein, the draining tree.",
           "type": "string"
         }
       ]
@@ -1464,6 +1627,73 @@
         "cells"
       ],
       "type": "object"
+    },
+    "VoxelOptions": {
+      "additionalProperties": false,
+      "description": "The options of the voxel engine (`voxel` of a study), for a scene of `format: \"voxels\"`\nonly: the finite elements refuse them ([`check_fem`]).\n\nWhere the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by\nthe tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table\nfor the tag, or else from the field's constant `dirichlet` boundary on that tag.",
+      "properties": {
+        "cfl": {
+          "default": 0.45,
+          "description": "The Courant number of the transport's steps, in (0, 1], default 0.45.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "maximum": 1,
+          "type": "number"
+        },
+        "curve_dt": {
+          "default": 1.0,
+          "description": "The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,\ndefault 1.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "full_resolution_times": {
+          "description": "The output times at which the two finest levels of the result pyramid are written; each\none of `time.outputs`. Absent: all of them.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "inflow": {
+          "description": "Inflow concentrations over time, at most one per tag and field.",
+          "items": {
+            "$ref": "#/$defs/Inflow"
+          },
+          "type": "array"
+        },
+        "levels_max": {
+          "default": 24,
+          "description": "The most time step levels of the multirate transport (a level halves the step), at least\n1, default 24. Read and checked, not used until the engine has a transport.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "precision": {
+          "$ref": "#/$defs/Precision",
+          "default": "single",
+          "description": "The precision of the states on a GPU, `single` (default) or `double`."
+        }
+      },
+      "type": "object"
+    },
+    "VoxelTerminals": {
+      "description": "How the terminals of the vessel trees meet the tissue of a voxel grid.",
+      "oneOf": [
+        {
+          "const": "beads",
+          "description": "As the finite elements' beads: every voxel whose centre lies in a terminal's bead is held\nat the pressure of its tree's tag (`A_terminal`, `P_terminal`, `V_terminal`) and, for the\ninflow trees, at the inflow concentration. The trees themselves are not simulated.",
+          "type": "string"
+        },
+        {
+          "const": "trees",
+          "description": "The trees are simulated: their roots carry the tags `A_root`, `P_root` and `V_root`, and\neach terminal exchanges with the blood of the voxels in a ball around it.",
+          "type": "string"
+        }
+      ]
     },
     "ZonationSpec": {
       "additionalProperties": false,
