@@ -339,8 +339,10 @@ amount the rounding leaves out stays in the cell's register for its next step an
 amounts. Without that, a cell a unit of the last place below its upstream neighbour loses the
 same increment at every step, and the balance of the minute below drifts to some 6e-6. Rounding
 toward zero keeps the sign of the update: a concentration is negative in `float` only where its
-update in double is, and the remainder in the register has the update's sign, so the register
-never holds an amount the cell lacks. The inflow and outflow at the boundaries, the continuity
+update in double is, and the remainder the rounding leaves in the register has the update's
+sign, so that remainder is never an amount the cell lacks. (The register of a cell below a finer
+level also gathers that level's fluxes over its interval, `h sum(+-F)`, of either sign, as on the
+CPU.) The inflow and outflow at the boundaries, the continuity
 amount and the amounts are summed in double in a fixed order. A face computes its flux, and each
 cell then gathers the fluxes of its faces through a list of its faces built on the host, without
 atomics; a cell with more than 64 faces (the terminal nodes of the trees, up to some 400) is
