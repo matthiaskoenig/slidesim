@@ -131,6 +131,31 @@ pub fn three_entries_vessels() -> (Grid, VesselTrees) {
     (grid, raw)
 }
 
+/// The point of the terminal [`with_a_terminal_at_the_face`] adds, 10 um inside the face `x = 0`.
+pub const FACE_TERMINAL: [f64; 3] = [10.0, 600.0, 500.0];
+
+/// Adds to `raw` of [`three_entries_vessels`] an arterial branch from the first bifurcation
+/// outside the box to a terminal 10 um inside it ([`FACE_TERMINAL`]): its part inside the box,
+/// 10.3 um, is a sliver that merges into the last of its pieces outside, so the terminal sits on
+/// a piece without a voxel.
+pub fn with_a_terminal_at_the_face(raw: &mut VesselTrees) {
+    let from = A_SEGMENTS[0].1;
+    raw.trees[0].segments.push(RawSegment {
+        a: mm(from),
+        b: mm(FACE_TERMINAL),
+        volume_l: 0.0,
+        radius_mm: Some(20.0 / 1000.0),
+    });
+    raw.terminals.push(RawTerminal {
+        tree: TreeId::A,
+        row: raw.terminals.len(),
+        at: mm(FACE_TERMINAL),
+        pressure_pa: None,
+        flow_um3_per_s: None,
+        pressure_flow_um3_per_s: None,
+    });
+}
+
 /// The trees scene of the vessel set ([`three_entries_vessels`]), with balls of 250 um, and the
 /// perfusion and the field of the shipped set 10 trees study (`V_root` at 540.4 Pa, the arterial
 /// terminals' conductance, the gadoxetate field held at the arterial and portal roots).

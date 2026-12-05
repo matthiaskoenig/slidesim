@@ -18,7 +18,10 @@ use voxel::{
 
 mod common;
 
-use common::entries::{assert_three_entries_balance, three_entries_problem};
+use common::entries::{
+    FACE_TERMINAL, assert_three_entries_balance, three_entries, three_entries_problem,
+    with_a_terminal_at_the_face,
+};
 use common::{MU, SIGMA, beads_past_32_bit_indices, box_with_bead_faces, empty_graph};
 
 /// The total flow of the finite element study of set 10, 0.20 L/min, in um^3/s.
@@ -529,8 +532,20 @@ fn the_tree_solve_on_the_segments_of_set_10_has_the_generators_node_pressures() 
 
 #[test]
 fn inflow_equals_outflow() {
+    // The imbalance held to 1e-10 itself, without the rounding floor of its tolerance (1.9e-9
+    // here, loose in the trees mode: the trees' rows dominate the magnitudes), which `solve`
+    // would stop at.
     let problem = set_10_problem("trees", 1000.0);
-    let solution = solve_and_report("set 10 trees at 1000 um", &problem, &ONE);
+    let exact = Tolerances {
+        residual: 1e-10,
+        imbalance: 1e-10,
+        rounding: 0.0,
+    };
+    let solution = perfusion::solve_with(&problem, &ONE, Precision::Double, &exact).unwrap();
+    eprintln!(
+        "set 10 trees at 1000 um: {} iterations, residual {:.3e}, imbalance {:.3e}",
+        solution.iterations, solution.residual, solution.imbalance
+    );
     assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
     assert!(solution.residual <= 1e-10, "{}", solution.residual);
     // The terminals' flows are their wells' flows.
@@ -559,6 +574,30 @@ fn a_tree_entering_the_box_three_times_through_a_shared_vessel_balances() {
     let problem = three_entries_problem();
     let solution = solve_and_report("three entries", &problem, &ONE);
     assert_three_entries_balance(&problem, &solution, "three entries, CPU");
+}
+
+#[test]
+fn a_terminal_on_a_piece_without_a_voxel_couples_through_its_well() {
+    // A terminal 10 um inside the box whose segment enters from outside: the sliver inside merges
+    // into the last piece outside, so the terminal's node has no voxel. Its well is built from the
+    // terminal point as any well and couples the node to the tissue of its ball.
+    let (spec, perfusion, _, mut raw) = three_entries();
+    with_a_terminal_at_the_face(&mut raw);
+    let problem = on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap();
+    let t = (problem.graph.terminals.iter())
+        .position(|t| (0..3).all(|i| (t.at_um[i] - FACE_TERMINAL[i]).abs() < 1e-9))
+        .unwrap();
+    let node = problem.graph.terminals[t].node;
+    assert_eq!(problem.graph.nodes[node as usize].voxel, None);
+    let well = &problem.wells[t];
+    assert_eq!(well.node, node);
+    assert!(!well.voxels.is_empty() && well.g.iter().sum::<f64>() > 0.0);
+    let solution = solve_and_report("a terminal at the face", &problem, &ONE);
+    assert_three_entries_balance(&problem, &solution, "a terminal at the face, CPU");
+    let q = solution.terminal_flow[t];
+    let sum: f64 = solution.well_flow[t].iter().sum();
+    assert!(q > 0.0, "the arterial terminal at the face carries {q:e}");
+    assert_close(q, sum, 1e-12, "the terminal's flow, its well's");
 }
 
 /// um^3/s in L/min.

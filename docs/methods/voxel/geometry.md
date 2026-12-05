@@ -46,8 +46,8 @@ gives one, else that of a cylinder of its volume and length.
 --8<-- "methods/voxel/vessel-pieces.svg"
 <figcaption>A segment from a root outside the box branches into two children that end at
 terminals, drawn on a slice of the grid. Each segment is cut into one piece per voxel, and its
-part outside the box is one piece without a voxel; a sliver shorter than h/4 merges into its
-neighbour. Each piece is a node of the graph with a pressure
+part outside the box into pieces no longer than a voxel, without a voxel (here one); a sliver
+shorter than h/4 merges into its neighbour. Each piece is a node of the graph with a pressure
 point at its midpoint, but the last piece of a segment has it at the segment's downstream end:
 the bifurcation, or the terminal. Below: the edges along one path from the root to a terminal,
 each spanning the parts of pieces between two pressure points; together they cover every piece
@@ -82,9 +82,12 @@ A tree's root may lie outside the box (the roots of set 10 lie about 5 mm outsid
 finite element study), and a tree may branch outside it and enter it several times (the arterial
 tree of set 1000 enters its box three times through vessels its entries share). Every segment on
 a path from the root to a part inside the box is kept: its pieces in the box, and each part
-outside the box, before it, after it or the whole segment, as **one piece without a voxel**. Such
-a piece is a node like any other, with its length, radius, lumen volume \(\pi r^2 L\), pressure
-point and edges (below); it exchanges with no tissue and fills no voxel. A segment that leaves the
+outside the box, before it, after it or the whole segment, as **pieces without a voxel**: a part
+of length \(L\) is split into \(\lceil L / h \rceil\) equal pieces, none longer than a voxel,
+so the vessels outside the box are resolved as those inside are, and a bolus front entering
+through a 5 mm inlet is not smeared over one cell of the whole inlet. Such a piece is a node like
+any other, with its length, radius, lumen volume \(\pi r^2 L\), pressure point and edges (below);
+it exchanges with no tissue and fills no voxel. A segment that leaves the
 box and a later one that comes back are pieces outside the box between pieces inside. The trees
 keep their true resistance from the root to every terminal, the shared vessels carrying the
 summed flow of the entries they feed. Segments that lead to no part inside the box are left out,
@@ -100,16 +103,19 @@ its vessel, set the shortest time step of the whole transport (its limit is the 
 flow, [Transport](transport.md#time-step-and-cfl-condition)). A piece shorter than \(h/4\)
 therefore merges into the longer of its neighbours along the same segment, repeatedly, until
 every piece is at least \(h/4\) or the segment is one piece. A part outside the box shorter than
-\(h/4\) merges the same way, and a sliver inside the box may merge into a part outside it. The
+\(h/4\) merges the same way, and a sliver inside the box may merge into a piece outside it. The
 merged piece keeps the summed length, so the segment's length, resistance and volume stay exact;
-it lies in the voxel of its midpoint, or in none where the midpoint lies outside the box. Pieces
+it lies in the voxel of its midpoint, or in none where the midpoint lies outside the box. A
+terminal within \(h/4\) of a face of the box whose segment enters from outside can so sit on a
+node without a voxel: its well is built from the terminal point as every well
+([Perfusion](perfusion.md)), so it couples to the tissue of its ball as any terminal. Pieces
 never merge across the ends of segments, so only a whole segment shorter than \(h/4\) stays a
 short node.
 
 ### Nodes, edges and pressure points
 
-Every piece is a node \(n\) of the graph with its tree, its voxel (none outside the box), its length \(L_n\), the radius
-\(r_n\) of its segment and its lumen volume \(V_n = \pi r_n^2 L_n\). The graph is a forest, one
+Every piece is a node \(n\) of the graph with its tree, its voxel (none outside the box), its
+length \(L_n\), the radius \(r_n\) of its segment and its lumen volume \(V_n = \pi r_n^2 L_n\). The graph is a forest, one
 tree per vessel tree: consecutive pieces of a segment are linked by an edge, and the last piece
 of a segment is linked to the first piece of each segment it branches into. There is no extra
 node at a bifurcation and no node of zero volume.
@@ -195,8 +201,9 @@ where the vessel set states it.
 point, whose pressure point is the terminal point. A terminal outside the box is an error
 naming the tree and the point.
 
-Set 10 measurements: the graph of the three trees has 1,093 nodes at 1000 um and 2,702 at
-400 um, for 33 terminals; 3 of them, the inlet of each tree before the box, lie outside the box.
+Set 10 measurements: the graph of the three trees has 1,119 nodes at 1000 um and 2,769 at
+400 um, for 33 terminals; 29 and 70 of them, the inlets of the trees before the box, lie outside
+the box.
 
 ## Volume fractions
 

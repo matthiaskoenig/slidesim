@@ -41,9 +41,9 @@ pub struct VesselGraph {
     pub terminals: Vec<GraphTerminal>,
 }
 
-/// One vessel piece: the part of a segment's centerline inside one voxel or the part outside the
-/// box, or several such parts merged where one of them is a sliver shorter than
-/// [`MIN_PIECE_OVER_VOXEL`] voxels.
+/// One vessel piece: the part of a segment's centerline inside one voxel or one of the equal
+/// pieces, none longer than a voxel, of a part outside the box, or several such parts merged
+/// where one of them is a sliver shorter than [`MIN_PIECE_OVER_VOXEL`] voxels.
 ///
 /// A piece outside the box has no voxel: it holds the lumen of its vessel and carries its flow
 /// as any piece, but exchanges with no tissue and fills no voxel.
@@ -149,10 +149,11 @@ impl VesselGraph {
     /// Each segment is clipped to the box, and a segment end or a terminal on an upper face of the
     /// box counts as in it (in the voxel its piece ends in). Every segment on a path from the root
     /// to a part inside the box is in the graph: its pieces in the box, and each part outside the
-    /// box (before the box, after it, or the whole segment) as one piece without a voxel
-    /// ([`Node`]), so a tree may branch outside the box and enter it any number of times, as the
-    /// arterial tree of set 1000 does its box. A segment that leaves the box and a later one that
-    /// comes back are pieces outside the box between pieces inside. A part outside the box beyond
+    /// box (before the box, after it, or the whole segment) as `ceil(L / h)` equal pieces without
+    /// a voxel, none longer than the voxel size `h` ([`Node`]), so a tree may branch outside the
+    /// box and enter it any number of times, as the arterial tree of set 1000 does its box. A
+    /// segment that leaves the box and a later one that comes back are pieces outside the box
+    /// between pieces inside. A part outside the box beyond
     /// which no part inside follows, and the segments that lead to no part inside, are left out:
     /// where a segment leaves the box for good the tree in the box ends there, and no flow goes on
     /// beyond the cut. A path that runs along an upper face of the box, which belongs to no voxel,
@@ -504,7 +505,8 @@ impl Builder<'_> {
             let (a_um, b_um) = ends_um(from, to);
             let length_um = distance(a_um, b_um);
             let radius_um = segment_radius_um(tree.id, s, segment, a_um, b_um)?;
-            let parts = merge_slivers(&parts_of(&pieces, beyond), length_um, floor_um);
+            let parts = parts_of(&pieces, beyond, length_um, self.grid.voxel_um);
+            let parts = merge_slivers(&parts, length_um, floor_um);
 
             // Every index of this segment's pieces fits a u32, checked before any is made.
             let count = (self.graph.nodes.len() + parts.len()) as u64;
@@ -647,22 +649,34 @@ struct Part {
     t1: f64,
 }
 
-/// The parts of a segment in the graph, in order along it, with `pieces` its pieces in the box
-/// ([`clip_segment`], contiguous) and `beyond` whether a part inside the box follows its end: the
-/// part before the box, the pieces, and the part after the box where `beyond` holds; the whole
-/// segment as one part outside the box where it has no piece in the box.
-fn parts_of(pieces: &[Piece], beyond: bool) -> Vec<Part> {
-    let outside = |t0: f64, t1: f64| Part {
-        voxel: None,
-        t0,
-        t1,
+/// The parts of a segment of length `length_um` in the graph, in order along it, with `pieces` its
+/// pieces in the box ([`clip_segment`], contiguous) and `beyond` whether a part inside the box
+/// follows its end: the part before the box, the pieces, and the part after the box where
+/// `beyond` holds; the whole segment outside the box where it has no piece in the box. Each part
+/// outside the box is split into `ceil(L / voxel_um)` equal parts, none longer than a voxel, as
+/// the pieces inside resolve the vessel.
+fn parts_of(pieces: &[Piece], beyond: bool, length_um: f64, voxel_um: f64) -> Vec<Part> {
+    let mut parts = Vec::with_capacity(pieces.len() + 2);
+    let outside = |t0: f64, t1: f64| {
+        let n = ((t1 - t0) * length_um / voxel_um).ceil().max(1.0) as usize;
+        let t = move |k: usize| {
+            if k == n {
+                t1
+            } else {
+                t0 + (t1 - t0) * k as f64 / n as f64
+            }
+        };
+        (0..n).map(move |k| Part {
+            voxel: None,
+            t0: t(k),
+            t1: t(k + 1),
+        })
     };
     let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
-        return vec![outside(0.0, 1.0)];
+        return outside(0.0, 1.0).collect();
     };
-    let mut parts = Vec::with_capacity(pieces.len() + 2);
     if first.t0 > 0.0 {
-        parts.push(outside(0.0, first.t0));
+        parts.extend(outside(0.0, first.t0));
     }
     parts.extend(pieces.iter().map(|piece| Part {
         voxel: Some(piece.voxel),
@@ -670,7 +684,7 @@ fn parts_of(pieces: &[Piece], beyond: bool) -> Vec<Part> {
         t1: piece.t1,
     }));
     if beyond && last.t1 < 1.0 {
-        parts.push(outside(last.t1, 1.0));
+        parts.extend(outside(last.t1, 1.0));
     }
     parts
 }

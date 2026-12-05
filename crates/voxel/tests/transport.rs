@@ -9,9 +9,11 @@ use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
 
-use common::entries::{three_entries, three_entries_inflow, three_entries_problem};
+use common::entries::{
+    three_entries, three_entries_inflow, three_entries_problem, with_a_terminal_at_the_face,
+};
 use common::transport::{
-    ONE, balance, field, plan_at_base_step, plan_at_stable_step, set_10_flow, tube,
+    ONE, balance, field, on_one_thread, plan_at_base_step, plan_at_stable_step, set_10_flow, tube,
 };
 use common::{box_with_bead_faces, empty_graph};
 
@@ -164,6 +166,67 @@ fn a_tree_entering_the_box_three_times_carries_its_inflow_through_the_vessels_ou
     assert!(
         tissue.iter().any(|&c| c > 0.0),
         "the field reached no tissue"
+    );
+}
+
+#[test]
+fn the_pieces_outside_the_box_stay_below_the_finest_level() {
+    // The vessels outside the box are split into pieces of at most a voxel, as those inside:
+    // their storage over their throughput stays above the shortest of the trees', so they never
+    // set the finest level of the multirate steps (set 10 at 1000 um, the three-entry set).
+    let entries = three_entries_problem();
+    let entries_flow = perfusion::solve(&entries, &ONE, Precision::Double, 1e-12).unwrap();
+    let (set_10, set_10_flow, field) = set_10_flow("trees");
+    for (what, problem, flow) in [
+        ("set 10 trees at 1000 um", &set_10, &set_10_flow),
+        ("three entries", &entries, &entries_flow),
+    ] {
+        let plan = plan_at_base_step(problem, flow, &field, &VoxelOptions::default());
+        let levels = plan.levels();
+        let tissue = plan.tissue_cells();
+        let outside: Vec<u8> = (problem.graph.nodes.iter().enumerate())
+            .filter(|(_, node)| node.voxel.is_none())
+            .map(|(n, _)| levels.cell[tissue + n])
+            .collect();
+        let highest = outside.iter().copied().max().unwrap();
+        eprintln!(
+            "{what}: {} pieces outside the box on levels up to {highest}, the finest {}",
+            outside.len(),
+            levels.max
+        );
+        assert!(!outside.is_empty(), "{what}: no piece outside the box");
+        assert!(
+            highest < levels.max,
+            "{what}: a piece outside on the finest level"
+        );
+    }
+}
+
+#[test]
+fn a_terminal_on_a_piece_without_a_voxel_passes_the_field_to_the_tissue_and_balances() {
+    // The terminal at the face sits on a piece without a voxel; its well's links carry the field
+    // into the tissue of its ball like any other, and the balance closes to 1e-12.
+    let (spec, perfusion, mut field, mut raw) = three_entries();
+    with_a_terminal_at_the_face(&mut raw);
+    let problem = on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap();
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    field.initial = 0.0;
+    let plan = plan_at_stable_step(&problem, &flow, &field, &three_entries_inflow(&field.id));
+    let dt = plan.dt();
+    let well = problem.wells.last().unwrap().clone();
+    let cells: Vec<usize> = (well.voxels.iter())
+        .map(|&v| plan.cell_of_voxel(v as usize).unwrap())
+        .collect();
+    let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+    transport.advance(200.0 * dt).unwrap();
+    let residual = balance(&transport, 0.0);
+    eprintln!("a terminal at the face, 200 steps of {dt:.3e} s: balance {residual:.3e}");
+    assert!(residual.abs() <= 1e-12, "balance {residual:e}");
+    let state = transport.state().unwrap();
+    assert!(state.iter().all(|c| *c >= 0.0), "a negative concentration");
+    assert!(
+        cells.iter().any(|&c| state[c] > 0.0),
+        "the well passed nothing on"
     );
 }
 
