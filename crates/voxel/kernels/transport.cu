@@ -1,10 +1,12 @@
 // The multirate transport on the device (crates/voxel/src/transport/cuda.rs), the scheme of the
 // CPU (crates/voxel/src/transport/cpu.rs) step for step: the concentrations, the stages, the
 // predictions, the ceilings and the fluxes in REAL; each cell's sum of its fluxes, its register,
-// its continuity residual and its update in double, rounded to REAL once, the amount the
-// rounding leaves out kept in its register for its next step (in float a cell an ulp below its
-// upstream neighbour would otherwise lose the same increment below half an ulp at every step);
-// the amounts that cross the boundary and the compensation's amount summed in double.
+// its continuity residual and its update in double, rounded to REAL once toward zero, the
+// amount the rounding leaves out (never negative for an update that is not) kept in its register
+// for its next step (in float a cell an ulp below its upstream neighbour would otherwise lose the
+// same increment below half an ulp at every step); the amounts that cross the boundary and the
+// compensation's amount summed in double. The module is compiled without fused multiply-adds
+// (--fmad=false), so that each operation rounds as the CPU's does.
 //
 // The cells keep the order of the plan (the tissue cells, then the nodes). The faces are grouped
 // by level, and within a level by kind (tissue faces along x, y and z, edges, well links), the
@@ -34,6 +36,13 @@ __device__ __forceinline__ void neumaier_add(double* acc, double value) {
     const double t = sum + value;
     acc[1] += fabs(sum) >= fabs(value) ? (sum - t) + value : (value - t) + sum;
     acc[0] = t;
+}
+
+// `x` rounded toward zero to REAL (in double `x` itself): the rounded value is no larger in
+// magnitude than `x`, and has its sign, so the remainder `x - rounded` has the sign of `x` too.
+__device__ __forceinline__ REAL toward_zero(double x) {
+    if (sizeof(REAL) == sizeof(float)) return (REAL)__double2float_rz(x);
+    return (REAL)x;
 }
 
 // The lesser and the greater of two values, in either precision.
@@ -257,8 +266,8 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
 // the cells of level `l - 1` with a face of level `l` from `below0` in `below` (`below_short` and
 // `below_long`; their rows of the level above theirs over `fine_links` from `fine_offsets`), with
 // the faces' mean fluxes `flux`: a cell of the level takes `u + (h (sum(+-F) + d (u + u*) / 2) +
-// R) / S` with its stage `u*`, rounded to REAL, and its register keeps the amount the rounding
-// left out; a cell of the level below adds `h sum(+-F)` to its register.
+// R) / S` with its stage `u*`, rounded to REAL toward zero, and its register keeps the amount the
+// rounding left out; a cell of the level below adds `h sum(+-F)` to its register.
 extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
     update_cells(u32 own_short, u32 own_long, u32 own0, u32 below_short, u32 below_long,
                  u32 below0, u32 l, const double* steps, const u32* own, const u64* own_offsets,
@@ -279,10 +288,11 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
         const double s = (double)storage[c];
         const double compensated = residual[c] * (0.5 * (uc + (double)stage[c]));
         const double next = uc + (h * (sum + compensated) + reg[c]) / s;
-        const REAL rounded = (REAL)next;
+        const REAL rounded = toward_zero(next);
         u[c] = rounded;
         // The amount the rounding left out stays in the register, for the cell's next step: 0 in
-        // double, below half a unit of the last place of a float times the storage in single.
+        // double; in single below a unit of the last place of a float times the storage, of the
+        // sign of `next`, so never negative for a cell that is not.
         reg[c] = (next - (double)rounded) * s;
         return;
     }

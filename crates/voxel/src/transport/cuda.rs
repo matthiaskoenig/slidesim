@@ -1,8 +1,9 @@
 //! The multirate transport on a CUDA device: the CPU's scheme ([`super::cpu`]) step for step,
 //! its concentrations, stages, predictions, ceilings and fluxes in the precision's `REAL` on the
 //! device; each cell's sum of its fluxes, its register, continuity residual and update in double,
-//! rounded to `REAL` once (`kernels/transport.cu`), the amount the rounding left out kept in the
-//! cell's register for its next step and counted in the amounts: in single precision no amount
+//! rounded to `REAL` once, toward zero (`kernels/transport.cu`, compiled without fused
+//! multiply-adds), the amount the rounding left out, of the update's sign, kept in the cell's
+//! register for its next step and counted in the amounts: in single precision no amount
 //! is lost to the floats' rounding, which a cell an ulp below its upstream neighbour would
 //! otherwise lose at every step; the amounts that cross the boundary and the compensation's
 //! amount summed in double.
@@ -457,7 +458,8 @@ impl<R: Real> Gpu<R> {
         let counts = TransportCounts::of(plan)?;
         device.ensure_fits(transport_bytes(&counts, R::PRECISION))?;
         let layout = Layout::new(plan)?;
-        let module = device.module("transport", SOURCE, R::PRECISION)?;
+        // Without fused multiply-adds, each operation rounds as on the CPU.
+        let module = device.module("transport", SOURCE, R::PRECISION, &["--fmad=false"])?;
         let k = Kernels {
             faces: module.function("faces")?,
             stage_cells: module.function("stage_cells")?,

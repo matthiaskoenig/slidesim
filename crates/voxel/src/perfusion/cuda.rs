@@ -130,8 +130,8 @@ struct Kernels {
 impl Kernels {
     /// The kernels on `device`, the multigrid's in `precision`.
     fn load(device: &CudaDevice, precision: Precision) -> Result<Kernels, VoxelError> {
-        let vector = device.module("vector", VECTOR, Precision::Double)?;
-        let multigrid = device.module("multigrid", MULTIGRID, precision)?;
+        let vector = device.module("vector", VECTOR, Precision::Double, &[])?;
+        let multigrid = device.module("multigrid", MULTIGRID, precision, &[])?;
         let variants = |name: &str| -> Result<Variants, VoxelError> {
             Ok(Variants {
                 fine: multigrid.function(&format!("{name}_fine"))?,

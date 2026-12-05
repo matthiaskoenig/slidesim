@@ -178,7 +178,10 @@ impl CudaDevice {
         // engine is allocated, used and freed on one stream, the context's default stream
         // (`stream` below, shared by every `CudaDevice` of the context), in the order of its
         // work, so no slice is used on another stream, before its allocation has finished there
-        // or after its free.
+        // or after its free. The one other stream, a capture stream
+        // ([`CudaDevice::capture_stream`]), runs nothing: the launches recorded on it, after the
+        // default stream has been synchronized with every slice allocated, become a graph that
+        // runs on the default stream, in its order, while its slices are alive.
         unsafe { ctx.disable_event_tracking() };
         let name = ctx.name().map_err(|e| cuda_error("the device's name", e))?;
         let capability = (ctx.compute_capability())
@@ -313,8 +316,9 @@ impl CudaDevice {
 
     /// The module `name` of the kernel source `source` (without the common definitions, which
     /// are put before it) compiled for `precision` (`-DREAL=float` or `-DREAL=double`) and the
-    /// device's compute capability, and loaded: compiled with NVRTC on its first use on any
-    /// device of the same capability, then read from the PTX cache, and kept per device.
+    /// device's compute capability with the further NVRTC options `flags` (the same for every
+    /// use of a name), and loaded: compiled with NVRTC on its first use on any device of the
+    /// same capability, then read from the PTX cache, and kept per device.
     ///
     /// Errors: [`VoxelError::Cuda`] where NVRTC fails (with its log) or the driver cannot load
     /// the PTX.
@@ -323,13 +327,14 @@ impl CudaDevice {
         name: &str,
         source: &str,
         precision: Precision,
+        flags: &[&str],
     ) -> Result<Arc<Module>, VoxelError> {
         let key = (name.to_string(), precision);
         let mut modules = (self.inner.modules.lock()).unwrap_or_else(|e| e.into_inner());
         if let Some(module) = modules.get(&key) {
             return Ok(module.clone());
         }
-        let ptx = self.ptx(name, source, precision)?;
+        let ptx = self.ptx(name, source, precision, flags)?;
         let module = (self.inner.ctx.load_module(Ptx::from_src(ptx)))
             .map_err(|e| cuda_error(&format!("cannot load the kernels {name}"), e))?;
         let module = Arc::new(Module {
@@ -340,8 +345,15 @@ impl CudaDevice {
         Ok(module)
     }
 
-    /// The PTX of `source` for `precision`, from the cache or compiled (and then cached).
-    fn ptx(&self, name: &str, source: &str, precision: Precision) -> Result<String, VoxelError> {
+    /// The PTX of `source` for `precision` with the options `flags`, from the cache or compiled
+    /// (and then cached).
+    fn ptx(
+        &self,
+        name: &str,
+        source: &str,
+        precision: Precision,
+        flags: &[&str],
+    ) -> Result<String, VoxelError> {
         let real = match precision {
             Precision::Single => "float",
             Precision::Double => "double",
@@ -350,6 +362,7 @@ impl CudaDevice {
         let mut options = vec![format!("-DREAL={real}")];
         options.extend(defines());
         options.push(format!("--gpu-architecture={arch}"));
+        options.extend(flags.iter().map(|flag| flag.to_string()));
         let full = format!("{COMMON}\n{source}");
         let (major, minor) = nvrtc_version()?;
         let mut hash = Sha256::new();
