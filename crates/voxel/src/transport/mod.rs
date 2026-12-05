@@ -41,8 +41,9 @@
 
 mod cpu;
 mod cuda;
+pub(crate) mod layout;
 pub mod levels;
-mod plan;
+pub(crate) mod plan;
 
 use contracts::{ContractError, Precision};
 use rayon::ThreadPool;
@@ -231,7 +232,10 @@ impl Transport {
     ///
     /// Errors: those of [`Transport::state`].
     pub fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
-        let u = self.state()?;
+        let u = match &self.backend {
+            Backend::Cpu { state, .. } => &state.u,
+            Backend::Cuda(state) => return state.tissue(&self.plan),
+        };
         let plan = &self.plan;
         Ok(self.install(|| {
             (plan.voxel_cell.par_iter())
@@ -250,7 +254,10 @@ impl Transport {
     ///
     /// Errors: those of [`Transport::state`].
     pub fn nodes(&self) -> Result<Vec<f32>, VoxelError> {
-        let u = self.state()?;
+        let u = match &self.backend {
+            Backend::Cpu { state, .. } => &state.u,
+            Backend::Cuda(state) => return state.nodes(),
+        };
         Ok((u[self.plan.tissue_cells..].iter())
             .map(|&u| u as f32)
             .collect())
@@ -263,7 +270,7 @@ impl Transport {
     pub fn state(&self) -> Result<Vec<f64>, VoxelError> {
         match &self.backend {
             Backend::Cpu { state, .. } => Ok(state.u.clone()),
-            Backend::Cuda(state) => state.state(),
+            Backend::Cuda(state) => state.state(&self.plan),
         }
     }
 
@@ -290,7 +297,7 @@ impl Transport {
         }
         match &mut self.backend {
             Backend::Cpu { state, .. } => state.u.copy_from_slice(values),
-            Backend::Cuda(state) => state.set_state(values)?,
+            Backend::Cuda(state) => state.set_state(&self.plan, values)?,
         }
         Ok(())
     }

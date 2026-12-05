@@ -10,7 +10,7 @@ use contracts::{
 };
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::cuda::memory::{
-    TransportCounts, ensure_transport_fits, transport_buffers, transport_bytes,
+    LINK_BUFFERS, TransportCounts, ensure_transport_fits, transport_buffers, transport_bytes,
 };
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::transport::levels::Levels;
@@ -707,17 +707,19 @@ fn the_transport_memory_is_bounded_before_the_perfusion_is_solved() {
         let plan = on_one_thread(|| plan_at_base_step(&problem, &flow, &field, &options));
         assert_eq!(plan.sizes(), sizes, "{mode}");
         let exact = TransportCounts::of(&plan).unwrap();
+        assert!(exact.graph_nodes <= bound.graph_nodes, "{mode}");
         for precision in [Precision::Single, Precision::Double] {
             let (of_plan, of_bound) = (
                 transport_buffers(&exact, precision),
                 transport_buffers(&bound, precision),
             );
             assert_eq!(of_plan.len(), of_bound.len());
-            // The rows of the own level and of the level above, buffers 14 and 15.
-            let rows = |b: &[u64]| b[14] + b[15];
+            // The links of the own level and of the level above, together.
+            let [own, fine] = LINK_BUFFERS;
+            let rows = |b: &[u64]| b[own] + b[fine];
             assert!(rows(&of_plan) <= rows(&of_bound), "{mode} {precision:?}");
             for (n, (p, b)) in of_plan.iter().zip(&of_bound).enumerate() {
-                if n != 14 && n != 15 {
+                if !LINK_BUFFERS.contains(&n) {
                     assert!(p <= b, "{mode} {precision:?}: buffer {n}, {p} > {b}");
                 }
             }
@@ -734,6 +736,53 @@ fn the_transport_memory_is_bounded_before_the_perfusion_is_solved() {
                 of_bound.iter().sum::<u64>()
             );
             assert!(p <= b, "{mode} {precision:?}: {p} > {b}");
+        }
+    }
+}
+
+/// The device memory of the GPU transport of set 10 at 200 um (2.5e7 voxels) in both modes, from
+/// the plan's counts and without a GPU: at most 100 bytes per cell in single precision, and the
+/// bound known before the perfusion is solved at most 2 % above it in either precision, the
+/// levels the solve decides counted at their most.
+#[test]
+fn the_gpu_transport_takes_at_most_100_bytes_per_cell_and_its_early_bound_is_tight() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(8)
+        .build()
+        .unwrap();
+    let cpu = Device::Cpu { threads: 8 };
+    for mode in ["trees", "beads"] {
+        let (spec, perfusion, field, raw) = set_10(mode, 200.0);
+        let options = VoxelOptions::default();
+        let (sizes, exact) = pool.install(|| {
+            let problem = PerfusionProblem::assemble(&spec, &perfusion, &raw).unwrap();
+            let sizes = PlanSizes::of(&problem);
+            let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-10).unwrap();
+            let plan = plan_at_base_step(&problem, &flow, &field, &options);
+            assert_eq!(plan.sizes(), sizes, "{mode}");
+            (sizes, TransportCounts::of(&plan).unwrap())
+        });
+        let bound = TransportCounts::bound(&sizes, options.levels_max);
+        for precision in [Precision::Single, Precision::Double] {
+            let need = transport_bytes(&exact, precision);
+            let most = transport_bytes(&bound, precision);
+            let per_cell = need as f64 / sizes.cells as f64;
+            let above = most as f64 / need as f64 - 1.0;
+            eprintln!(
+                "set 10 {mode} at 200 um, {precision:?}: {} cells of {} voxels, {} levels, need \
+                 {need} bytes ({per_cell:.1} per cell), bound {most} bytes ({:.2} % above)",
+                sizes.cells,
+                sizes.voxels,
+                exact.levels,
+                100.0 * above
+            );
+            if precision == Precision::Single {
+                assert!(per_cell <= 100.0, "{mode}: {per_cell} bytes per cell");
+            }
+            assert!(
+                need <= most && above <= 0.02,
+                "{mode} {precision:?}: need {need}, bound {most}"
+            );
         }
     }
 }

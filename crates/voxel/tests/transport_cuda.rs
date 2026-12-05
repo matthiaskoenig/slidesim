@@ -10,7 +10,9 @@
 use std::time::Instant;
 
 use contracts::{Condition, FieldSpec, Inflow, Precision, VoxelOptions};
-use voxel::cuda::memory::{GRANULE, TransportCounts, transport_buffers, transport_bytes_of};
+use voxel::cuda::memory::{
+    GRANULE, TransportCounts, graph_bytes, transport_buffers, transport_bytes_of,
+};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
 use voxel::transport::{CUDA_LEVELS_LIMIT, Transport, TransportPlan};
@@ -347,38 +349,66 @@ fn set_10_on(dev: &CudaDevice, voxel_um: f64) -> (PerfusionProblem, PerfusionSol
     (problem, flow, field)
 }
 
+/// The transport of `plan` on `dev` in `precision`, with the bytes the driver took from the free
+/// memory for it and those the engine's buffers hold: asserts the buffers hold exactly the
+/// estimate's buffers, each of which the estimate rounds up by less than a granule, and the driver
+/// took no more than the estimate, the graphs of a base step included.
+fn transport_within_its_estimate(dev: &CudaDevice, plan: &TransportPlan, precision: Precision) {
+    let counts = TransportCounts::of(plan).unwrap();
+    let buffers = transport_buffers(&counts, precision);
+    let exact: u64 = buffers.iter().sum();
+    let estimate = transport_bytes_of(plan, precision).unwrap();
+    let graphs = graph_bytes(&counts);
+    let (before, free) = (dev.live_bytes(), dev.free_memory().unwrap());
+    let transport = Transport::new(plan.clone(), &Device::Cuda(dev.clone()), precision).unwrap();
+    let held = dev.live_bytes() - before;
+    let taken = free.saturating_sub(dev.free_memory().unwrap());
+    eprintln!(
+        "{precision:?}, {} levels: {} cells, {held} bytes held in {} buffers, {} graph nodes \
+         ({graphs} bytes), the driver took {taken} bytes, estimate {estimate} bytes",
+        counts.levels,
+        plan.cells(),
+        buffers.len(),
+        counts.graph_nodes
+    );
+    assert_eq!(
+        held, exact,
+        "the bytes held and those of the buffers counted"
+    );
+    let granules = buffers.len() as u64 * GRANULE;
+    assert!(
+        held + graphs <= estimate && estimate <= held + graphs + granules,
+        "estimate {estimate}"
+    );
+    assert!(taken <= estimate, "the driver took {taken} bytes");
+    drop(transport);
+    assert_eq!(dev.live_bytes(), before);
+}
+
 #[test]
 fn the_device_memory_of_a_transport_stays_within_its_estimate() {
-    // Each buffer counted at its size: the transport holds exactly the bytes of the estimate's
-    // buffers, which the estimate rounds each up to the driver's granule.
+    // Each buffer counted at its size, and what the driver takes from the free memory (the first
+    // transport of the process: the pool of freed memory is empty), the graph of the base step
+    // and the module included.
     let Some(dev) = cuda_or_skip() else { return };
     let plan = set_10_bolus("trees");
     for precision in [Precision::Single, Precision::Double] {
-        let buffers = transport_buffers(&TransportCounts::of(&plan).unwrap(), precision);
-        let exact: u64 = buffers.iter().sum();
-        let estimate = transport_bytes_of(&plan, precision).unwrap();
-        let before = dev.live_bytes();
-        let transport =
-            Transport::new(plan.clone(), &Device::Cuda(dev.clone()), precision).unwrap();
-        let held = dev.live_bytes() - before;
-        eprintln!(
-            "{precision:?}: {} cells, {held} bytes held in {} buffers, estimate {estimate} bytes",
-            plan.cells(),
-            buffers.len()
-        );
-        assert_eq!(
-            held, exact,
-            "the bytes held and those of the buffers counted"
-        );
-        // Each buffer is rounded up by less than a granule.
-        let granules = buffers.len() as u64 * GRANULE;
-        assert!(
-            held <= estimate && estimate <= held + granules,
-            "estimate {estimate}"
-        );
-        drop(transport);
-        assert_eq!(dev.live_bytes(), before);
+        transport_within_its_estimate(&dev, &plan, precision);
     }
+}
+
+#[test]
+fn the_graphs_of_a_base_step_of_16_levels_stay_within_the_estimate() {
+    // Set 10 trees at the longest base step of the device's 16 levels: 2^17 - 2 events of a base
+    // step, which a single graph would take some 4.5 GB of device memory for; the graphs of at
+    // most GRAPH_LEVELS levels keep it within the estimate.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (problem, flow, field) = set_10_flow("trees");
+    let plan = TransportPlan::new(&problem, &flow, &field, &bolus("trees")).unwrap();
+    let longest = plan.longest_dt(u32::from(CUDA_LEVELS_LIMIT));
+    let plan = plan.with_dt(longest).unwrap();
+    assert_eq!(plan.levels().max, CUDA_LEVELS_LIMIT);
+    transport_within_its_estimate(&dev, &plan, Precision::Single);
 }
 
 #[test]
