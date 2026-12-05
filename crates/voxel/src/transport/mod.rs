@@ -51,7 +51,7 @@ use rayon::prelude::*;
 use crate::{Device, VoxelError};
 
 pub use cuda::LEVELS_LIMIT as CUDA_LEVELS_LIMIT;
-pub use plan::{Boundary, InflowTable, TransportPlan};
+pub use plan::{Boundary, InflowTable, PlanSizes, TransportPlan};
 
 /// The amounts of the field in the two compartments the blood carries it in, in mM um^3.
 #[derive(Debug, Clone, Copy, PartialEq)]

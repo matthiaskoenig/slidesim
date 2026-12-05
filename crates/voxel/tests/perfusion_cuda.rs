@@ -196,8 +196,13 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     for precision in [Precision::Single, Precision::Double] {
         let needed = perfusion_bytes(grid.dims, 0, 0, precision);
         assert!(needed > free, "{needed} bytes fit in {free}");
-        match dev.ensure_fits(needed) {
-            Err(VoxelError::Memory { needed: n, free: f }) => {
+        match dev.ensure_fits("the perfusion solve", needed) {
+            Err(VoxelError::Memory {
+                part,
+                needed: n,
+                free: f,
+            }) => {
+                assert_eq!(part, "the perfusion solve");
                 assert_eq!(n, needed);
                 assert!(f > 0 && f <= dev.total_memory(), "{f}");
             }
@@ -221,7 +226,8 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     let gpu = Device::Cuda(dev);
     for precision in [Precision::Single, Precision::Double] {
         match perfusion::solve(&problem, &gpu, precision, RTOL) {
-            Err(VoxelError::Memory { needed, free }) => {
+            Err(VoxelError::Memory { part, needed, free }) => {
+                assert_eq!(part, "the perfusion solve");
                 assert_eq!(needed, perfusion_bytes(problem.grid.dims, 0, 0, precision));
                 assert!(needed > free);
             }

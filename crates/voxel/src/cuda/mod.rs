@@ -237,16 +237,13 @@ impl CudaDevice {
         Ok(free as u64)
     }
 
-    /// Checks that `needed` bytes fit in the device's free memory.
+    /// Checks that the `needed` bytes of `part` (`the perfusion solve`, say) fit in the device's
+    /// free memory.
     ///
-    /// Errors: [`VoxelError::Memory`] with `needed` and the free bytes where they do not;
-    /// [`VoxelError::Cuda`] where the driver cannot tell the free bytes.
-    pub fn ensure_fits(&self, needed: u64) -> Result<(), VoxelError> {
-        let free = self.free_memory()?;
-        if needed > free {
-            return Err(VoxelError::Memory { needed, free });
-        }
-        Ok(())
+    /// Errors: [`VoxelError::Memory`] with `part`, `needed` and the free bytes where they do
+    /// not; [`VoxelError::Cuda`] where the driver cannot tell the free bytes.
+    pub fn ensure_fits(&self, part: &str, needed: u64) -> Result<(), VoxelError> {
+        fits(part, needed, self.free_memory()?)
     }
 
     /// The bytes the engine's buffers hold on the device now.
@@ -519,6 +516,20 @@ pub(crate) fn check_launch_dims(dims: [usize; 3]) -> Result<(), VoxelError> {
              {MOST_ALONG_YZ} along y and z",
             u32::MAX
         )));
+    }
+    Ok(())
+}
+
+/// Checks that the `needed` bytes of `part` fit in `free` bytes.
+///
+/// Errors: [`VoxelError::Memory`] with `part`, `needed` and `free` where they do not.
+pub(crate) fn fits(part: &str, needed: u64, free: u64) -> Result<(), VoxelError> {
+    if needed > free {
+        return Err(VoxelError::Memory {
+            part: part.to_string(),
+            needed,
+            free,
+        });
     }
     Ok(())
 }

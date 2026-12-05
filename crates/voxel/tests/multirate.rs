@@ -9,17 +9,20 @@ use contracts::{
     VoxelSpec, VoxelTerminals,
 };
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
+use voxel::cuda::memory::{
+    TransportCounts, ensure_transport_fits, transport_buffers, transport_bytes,
+};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::transport::levels::Levels;
-use voxel::transport::{Transport, TransportPlan};
+use voxel::transport::{PlanSizes, Transport, TransportPlan};
 use voxel::{Device, PerfusionProblem, VoxelError};
 
 mod common;
 
 use common::MU;
 use common::transport::{
-    ONE, balance, field, mm, on_one_thread, plan_at_base_step, plan_at_stable_step, set_10_flow,
-    set_10_flow_at, tube,
+    ONE, balance, field, mm, on_one_thread, plan_at_base_step, plan_at_stable_step, set_10,
+    set_10_flow, set_10_flow_at, tube,
 };
 
 /// The options with the inflow `points` (time in s, concentration in mM) at each of `tags`.
@@ -643,6 +646,78 @@ fn multirate_speed_up_on_set_10() {
                  {:.1}",
                 t_single / t_multi
             );
+        }
+    }
+}
+
+/// The transport's device memory is known from the assembled problem, before its perfusion is
+/// solved and without a GPU: the sizes of every field's plan, and an upper bound of its need over
+/// any levels, which refuses a stated free memory short of it naming the field, in GB too.
+#[test]
+fn the_transport_memory_is_bounded_before_the_perfusion_is_solved() {
+    for mode in ["trees", "beads"] {
+        let (spec, perfusion, field, raw) = set_10(mode, 1000.0);
+        let problem =
+            on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap();
+        let sizes = on_one_thread(|| PlanSizes::of(&problem));
+        let options = VoxelOptions::default();
+        let bound = TransportCounts::bound(&sizes, options.levels_max);
+        let needed = transport_bytes(&bound, Precision::Single);
+        let short = needed - 1;
+        match ensure_transport_fits(&sizes, "ged", options.levels_max, Precision::Single, short) {
+            Err(VoxelError::Memory {
+                part,
+                needed: n,
+                free,
+            }) => {
+                assert_eq!((n, free), (needed, short), "{mode}");
+                assert!(part.starts_with("the transport of field 'ged'"), "{part}");
+                let error = VoxelError::Memory {
+                    part,
+                    needed: n,
+                    free,
+                }
+                .to_string();
+                assert!(error.contains(" GB) of device memory"), "{error}");
+            }
+            other => panic!("{mode}: {other:?}"),
+        }
+        ensure_transport_fits(&sizes, "ged", options.levels_max, Precision::Single, needed)
+            .unwrap();
+
+        // After the solve, the plan has those sizes, and each of its buffers at its levels is
+        // within the bound's (the two rows' together), so its need is too.
+        let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
+        let plan = on_one_thread(|| plan_at_base_step(&problem, &flow, &field, &options));
+        assert_eq!(plan.sizes(), sizes, "{mode}");
+        let exact = TransportCounts::of(&plan).unwrap();
+        for precision in [Precision::Single, Precision::Double] {
+            let (of_plan, of_bound) = (
+                transport_buffers(&exact, precision),
+                transport_buffers(&bound, precision),
+            );
+            assert_eq!(of_plan.len(), of_bound.len());
+            // The rows of the own level and of the level above, buffers 14 and 15.
+            let rows = |b: &[u64]| b[14] + b[15];
+            assert!(rows(&of_plan) <= rows(&of_bound), "{mode} {precision:?}");
+            for (n, (p, b)) in of_plan.iter().zip(&of_bound).enumerate() {
+                if n != 14 && n != 15 {
+                    assert!(p <= b, "{mode} {precision:?}: buffer {n}, {p} > {b}");
+                }
+            }
+            let (p, b) = (
+                transport_bytes(&exact, precision),
+                transport_bytes(&bound, precision),
+            );
+            eprintln!(
+                "set 10 {mode} at 1000 um, {precision:?}: {} levels, {} cells, need {p} bytes, \
+                 bound {b} bytes ({} and {} bytes before the granules)",
+                exact.levels,
+                sizes.cells,
+                of_plan.iter().sum::<u64>(),
+                of_bound.iter().sum::<u64>()
+            );
+            assert!(p <= b, "{mode} {precision:?}: {p} > {b}");
         }
     }
 }

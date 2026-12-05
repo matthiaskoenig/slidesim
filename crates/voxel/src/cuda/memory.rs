@@ -31,11 +31,19 @@
 use contracts::Precision;
 use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
 
-use super::{CudaDevice, DOT_BLOCKS, TRANSPORT_LONG_ROW, TRANSPORT_THREADS, cuda_error};
+use super::{CudaDevice, DOT_BLOCKS, TRANSPORT_LONG_ROW, TRANSPORT_THREADS, cuda_error, fits};
 use crate::perfusion::balance::BeadFaces;
 use crate::perfusion::multigrid::level_dims;
-use crate::transport::TransportPlan;
+use crate::transport::{CUDA_LEVELS_LIMIT, PlanSizes, TransportPlan};
 use crate::{PerfusionProblem, VoxelError};
+
+/// The part of a run a perfusion solve is, as [`VoxelError::Memory`] names it.
+pub const PERFUSION_PART: &str = "the perfusion solve";
+
+/// The part of a run the transport of the field `field` is, as [`VoxelError::Memory`] names it.
+pub fn transport_part(field: &str) -> String {
+    format!("the transport of field '{field}'")
+}
 
 /// The granularity a buffer is counted in: 2 MiB, the GPU's large page, by which the driver
 /// rounds a large allocation. Counting each buffer so bounds what the driver takes from the free
@@ -147,6 +155,39 @@ pub struct TransportCounts {
 }
 
 impl TransportCounts {
+    /// Counts above those of the transport of any field through a problem of `sizes`
+    /// ([`PlanSizes::of`]) with at most `levels_max` levels above level 0 (and at most
+    /// [`CUDA_LEVELS_LIMIT`], beyond which a CUDA device refuses the plan), each buffer of
+    /// [`transport_buffers`] at least as large but the two rows', which are together, so that
+    /// [`transport_bytes`] of them bounds the need of any such transport: from the problem
+    /// alone, before its flows and the transport's levels are known. The sizes fix the cells,
+    /// the faces, the boundary faces, their links and the boundaries; of what the levels decide,
+    /// they count every cell as one with faces of the level above its own (12 bytes per cell
+    /// more than a transport takes where few are), every link in the rows of the own level (the
+    /// other rows at their least, one value, which covers the two rows' rounding to the
+    /// [`GRANULE`] apart), a block per 256 cells, per level and per 65 links (a long row's), and
+    /// the events of the most levels.
+    pub fn bound(sizes: &PlanSizes, levels_max: u32) -> TransportCounts {
+        let links = (sizes.faces.saturating_mul(2)).saturating_add(sizes.boundary_faces);
+        let levels = u64::from(levels_max.min(u32::from(CUDA_LEVELS_LIMIT))) + 1;
+        TransportCounts {
+            cells: sizes.cells,
+            faces: sizes.faces,
+            boundary_faces: sizes.boundary_faces,
+            own_links: links,
+            fine_links: 0,
+            below: sizes.cells,
+            blocks: (sizes.cells.div_ceil(u64::from(TRANSPORT_THREADS)))
+                .saturating_add(levels)
+                .saturating_add(links / (TRANSPORT_LONG_ROW as u64 + 1)),
+            levels,
+            events: 1u64
+                .checked_shl(levels as u32)
+                .map_or(u64::MAX, |n| (n - 1).saturating_mul(2)),
+            boundaries: sizes.boundaries,
+        }
+    }
+
     /// The counts of `plan` with its levels.
     ///
     /// Errors: [`VoxelError::Contract`] for a plan without a step
@@ -250,6 +291,30 @@ pub fn transport_bytes(counts: &TransportCounts, precision: Precision) -> u64 {
         .map(|bytes| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX))
         .fold(0u64, u64::saturating_add)
         .max(POOL_MINIMUM)
+}
+
+/// Checks that the transport of the field `field` through a problem of `sizes` fits in `free`
+/// bytes of device memory, its need bounded by [`transport_bytes`] of
+/// [`TransportCounts::bound`] with at most `levels_max` levels above level 0 in `precision`: as
+/// soon as the problem is assembled, so a transport too large for the device is refused before
+/// the perfusion is solved. The transport checks its exact need ([`transport_bytes_of`]) again
+/// before it allocates.
+///
+/// Errors: [`VoxelError::Memory`] naming the transport of `field` where the bound exceeds
+/// `free`.
+pub fn ensure_transport_fits(
+    sizes: &PlanSizes,
+    field: &str,
+    levels_max: u32,
+    precision: Precision,
+    free: u64,
+) -> Result<(), VoxelError> {
+    let part = format!(
+        "{} (at most, before its time step levels are known)",
+        transport_part(field)
+    );
+    let needed = transport_bytes(&TransportCounts::bound(sizes, levels_max), precision);
+    fits(&part, needed, free)
 }
 
 /// [`transport_bytes`] of the transport of `plan` in `precision`, its counts from the plan.

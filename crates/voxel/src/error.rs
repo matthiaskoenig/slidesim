@@ -61,10 +61,18 @@ pub enum VoxelError {
         /// The cap, `voxel.levels_max`.
         cap: u32,
     },
-    /// The run does not fit the device's memory; computed before anything is allocated.
-    #[error("the run needs {needed} bytes of device memory, and {free} are free")]
+    /// A part of the run does not fit the device's memory; computed before anything of it is
+    /// allocated.
+    #[error(
+        "{part} needs {needed} bytes ({:.1} GB) of device memory, and {free} bytes ({:.1} GB) \
+         are free",
+        gigabytes(*needed),
+        gigabytes(*free)
+    )]
     Memory {
-        /// The bytes the run needs.
+        /// The part: `the perfusion solve`, `the transport of field 'ged'`.
+        part: String,
+        /// The bytes the part needs.
         needed: u64,
         /// The bytes free on the device.
         free: u64,
@@ -138,4 +146,9 @@ pub enum VoxelError {
     /// The study or the scene is invalid.
     #[error(transparent)]
     Contract(#[from] contracts::ContractError),
+}
+
+/// `bytes` in GB (1e9 bytes).
+fn gigabytes(bytes: u64) -> f64 {
+    bytes as f64 / 1e9
 }

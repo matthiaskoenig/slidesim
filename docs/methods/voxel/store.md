@@ -66,10 +66,11 @@ The MRI signal and the HU will take the plain mean as well, so that a coarser MR
 MRI at a coarser resolution.
 
 A field at one output time is a whole pyramid, of which level 0 holds some 7/8 of the voxels and
-level 1 most of the rest. Where a study needs the full resolution at a few times only (the end of an infusion, a
-peak), `voxel.full_resolution_times` lists them: at the other output times the run writes the
-levels from 2 on, made from the same level 0 all the same, and the coarsest level always, so
-every time has some level, and a viewer falls back to the finest level a time has.
+level 1 most of the rest. Where a study needs the full resolution at a few times only (the end
+of an infusion, a peak), `voxel.full_resolution_times` lists them: at the other output times
+the run writes the levels from 2 on, made from the same level 0 all the same, and the coarsest
+level always, so every time has some level, and a viewer falls back to the finest level a time
+has.
 
 ## Chunks and shards
 

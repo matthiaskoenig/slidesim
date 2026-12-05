@@ -29,7 +29,7 @@ use super::cpu::{
 use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
 use super::{PerfusionSolution, Tissue, Tolerances};
-use crate::cuda::memory::{Buffer, perfusion_bytes};
+use crate::cuda::memory::{Buffer, PERFUSION_PART, perfusion_bytes};
 use crate::cuda::{
     COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, Real, check_launch_dims, cuda_error,
     grid3, linear,
@@ -464,7 +464,10 @@ pub(crate) fn solve(
     let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
     let faces = BeadFaces::new(problem)?;
     let beads = faces.voxels.len();
-    device.ensure_fits(perfusion_bytes(problem.grid.dims, wells, beads, precision))?;
+    device.ensure_fits(
+        PERFUSION_PART,
+        perfusion_bytes(problem.grid.dims, wells, beads, precision),
+    )?;
     check_launch_dims(problem.grid.dims)?;
     let start = Instant::now();
     let solution = match precision {

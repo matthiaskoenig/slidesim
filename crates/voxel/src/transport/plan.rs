@@ -197,6 +197,73 @@ pub struct TransportPlan {
     pub(crate) dt: f64,
     /// The levels of the cells and faces for the base step, empty until then.
     pub(crate) levels: Levels,
+    /// The id of the field.
+    pub(crate) field: String,
+}
+
+/// The sizes of the plan of a field through a problem ([`PlanSizes::of`]), which neither the
+/// field nor the flows change: known as soon as the problem is assembled, before its perfusion
+/// is solved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanSizes {
+    /// The cells: the free tissue voxels and the nodes.
+    pub cells: u64,
+    /// The faces between cells: the tissue faces, the edges and the well links.
+    pub faces: u64,
+    /// The boundary faces: the bead links and the roots.
+    pub boundary_faces: u64,
+    /// The boundaries: the bead tags where the problem has beads, and the roots.
+    pub boundaries: u64,
+}
+
+impl PlanSizes {
+    /// The sizes of the plan of any field through `problem` ([`TransportPlan::new`]), counted
+    /// over the voxels on the threads of the rayon pool without building a face.
+    pub fn of(problem: &PerfusionProblem) -> PlanSizes {
+        let grid = &problem.grid;
+        let [nx, ny, nz] = grid.dims;
+        let layer = nx * ny;
+        let stride = [1, nx, layer];
+        let bead = |v: usize| problem.bead_tag.get(v).copied().unwrap_or(0);
+        let (cells, faces, links) = (0..nz)
+            .into_par_iter()
+            .map(|k| {
+                let (mut cells, mut faces, mut links) = (0u64, 0u64, 0u64);
+                for v in k * layer..(k + 1) * layer {
+                    let free_v = free(problem, v);
+                    cells += u64::from(free_v);
+                    let ijk = grid.ijk(v);
+                    for d in 0..3 {
+                        if ijk[d] + 1 == grid.dims[d] {
+                            continue;
+                        }
+                        let w = v + stride[d];
+                        match (free_v, free(problem, w)) {
+                            (true, true) => faces += 1,
+                            (true, false) => links += u64::from(bead(w) != 0),
+                            (false, true) => links += u64::from(bead(v) != 0),
+                            (false, false) => {}
+                        }
+                    }
+                }
+                (cells, faces, links)
+            })
+            .reduce(|| (0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+        let graph = &problem.graph;
+        let count = |n: usize| n as u64;
+        let wells: u64 = problem.wells.iter().map(|w| count(w.voxels.len())).sum();
+        let beads = if problem.bead_tag.is_empty() {
+            0
+        } else {
+            count(VoxelTerminals::Beads.tags().len())
+        };
+        PlanSizes {
+            cells: cells + count(graph.nodes.len()),
+            faces: faces + count(graph.edges.len()) + wells,
+            boundary_faces: links + count(graph.roots.len()),
+            boundaries: beads + count(graph.roots.len()),
+        }
+    }
 }
 
 /// The inflow concentration of `field` at `tag`: its table in `options`, else its constant
@@ -356,6 +423,7 @@ impl TransportPlan {
             cap: options.levels_max,
             dt: f64::NAN,
             levels: Levels::default(),
+            field: field.id.clone(),
         };
         plan.continuity = plan.net_outflows();
         plan.limit = plan.stable();
@@ -421,6 +489,22 @@ impl TransportPlan {
     /// The number of cells: the tissue cells, then the nodes.
     pub fn cells(&self) -> usize {
         self.storage.len()
+    }
+
+    /// The sizes of the plan ([`PlanSizes::of`] of its problem).
+    pub fn sizes(&self) -> PlanSizes {
+        let count = |n: usize| n as u64;
+        PlanSizes {
+            cells: count(self.cells()),
+            faces: count(self.faces.len()),
+            boundary_faces: count(self.boundary_faces.len()),
+            boundaries: count(self.boundaries.len()),
+        }
+    }
+
+    /// The id of the field.
+    pub fn field(&self) -> &str {
+        &self.field
     }
 
     /// The number of tissue cells, the first [`TransportPlan::cells`].
@@ -549,14 +633,18 @@ fn check_flow(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Result<()
     }
 }
 
+/// Whether the voxel `v` of `problem` is a cell: free, some tissue and no bead.
+fn free(problem: &PerfusionProblem, v: usize) -> bool {
+    problem.fractions.tissue[v] > 0.0 && problem.bead_tag.get(v).is_none_or(|&t| t == 0)
+}
+
 /// The cell of each voxel of `problem` ([`NONE`] for a bead voxel or a voxel without tissue)
 /// and the number of tissue cells, counted one layer of voxels at a time on the threads of the
 /// rayon pool.
 fn cells_of_voxels(problem: &PerfusionProblem) -> (Vec<u32>, usize) {
     let grid = &problem.grid;
     let layer = grid.dims[0] * grid.dims[1];
-    let tissue = &problem.fractions.tissue;
-    let free = |v: usize| tissue[v] > 0.0 && problem.bead_tag.get(v).is_none_or(|&t| t == 0);
+    let free = |v: usize| free(problem, v);
     let counts: Vec<usize> = (0..grid.dims[2])
         .into_par_iter()
         .map(|k| (k * layer..(k + 1) * layer).filter(|&v| free(v)).count())

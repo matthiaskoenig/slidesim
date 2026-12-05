@@ -34,7 +34,7 @@ use rayon::prelude::*;
 use super::cpu::capacities;
 use super::plan::{FaceKind, TransportPlan};
 use crate::VoxelError;
-use crate::cuda::memory::{Buffer, TransportCounts, transport_bytes};
+use crate::cuda::memory::{Buffer, TransportCounts, transport_bytes, transport_part};
 use crate::cuda::{
     CudaDevice, DOT_BLOCKS, DOT_THREADS, Real, TRANSPORT_LONG_ROW, TRANSPORT_THREADS, cuda_error,
     linear,
@@ -496,7 +496,10 @@ impl<R: Real> Gpu<R> {
             });
         }
         let counts = TransportCounts::of(plan)?;
-        device.ensure_fits(transport_bytes(&counts, R::PRECISION))?;
+        device.ensure_fits(
+            &transport_part(&plan.field),
+            transport_bytes(&counts, R::PRECISION),
+        )?;
         let layout = Layout::new(plan)?;
         // Without fused multiply-adds, each operation rounds as on the CPU.
         let module = device.module("transport", SOURCE, R::PRECISION, &["--fmad=false"])?;

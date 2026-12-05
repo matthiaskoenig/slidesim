@@ -7,8 +7,8 @@ between them as a porous medium, and the two coupled where the trees end. It is 
 of slidesim, beside the finite elements of the other [Methods](../index.md) pages. It reads the
 same study contract, the same vessel sets and runs from the same `slidesim run`; it needs no mesh
 and no PETSc, and it is built for whole vessel sets at the scale of an organ on GPUs: the
-perfusion solve and the transport of a field run on the CPU and on an NVIDIA GPU today. In its beads mode it reproduces the
-physics of the finite element study `vessels_10_ged` ([Example
+perfusion solve and the transport of a field run on the CPU and on an NVIDIA GPU today. In its
+beads mode it reproduces the physics of the finite element study `vessels_10_ged` ([Example
 studies](../../examples.md#gadoxetate-through-the-tissue)), which is its reference.
 
 This section introduces the method to someone joining the work: the model and its equations,
@@ -102,9 +102,9 @@ thinner than a voxel keeps its exact resistance, volume and transit time.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/run-pipeline.svg"
-<figcaption>The steps of a run. The upper box and the transport run today; the dashed steps
-are planned. Each
-split step couples the transport and the cell models by
+<figcaption>The steps of a run. The upper box and the transport run today, the transport from
+time 0 to the end in one go; the dashed steps are planned. Once the cell models come, each split
+step couples the transport and the cell models by
 <a href="cells/#coupling-strang-splitting">Strang splitting</a>.</figcaption>
 </figure>
 

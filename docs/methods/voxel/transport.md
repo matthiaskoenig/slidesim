@@ -399,9 +399,14 @@ steps), the largest residual and the wall time of the plan, the steps and the ou
 
 On a CUDA device the transport needs about 153 bytes per cell in `float` (217 in double); the
 perfusion's arrays are released when its solve ends, so the transport has the card to itself.
-A 24 GB card so takes some 1.5e8 cells: set 10 at 100 um (2e8 voxels) asks for 30.6 GB and is
-refused before any array of the transport is allocated, naming both numbers. Larger grids are
-the subject of the windows and the multi-GPU runs of a later stage.
+The run checks its need against the free memory twice. Once the perfusion problem is assembled,
+before the solve, it takes an upper bound from the problem's cells and faces, which neither the
+field nor the flows change: of what the levels decide, every cell counted as one beside a finer
+level (some 12 bytes per cell above the need) and the events of `voxel.levels_max` levels. Then,
+before the transport allocates, it checks the exact need of its levels. A 24 GB card so takes
+some 1.5e8 cells: set 10 at 100 um (2e8 voxels) is refused right after the assembly, the error
+naming the transport of the field and the bytes needed and free, in GB too. Larger grids are the
+subject of the windows and the multi-GPU runs of a later stage.
 
 ## References
 
