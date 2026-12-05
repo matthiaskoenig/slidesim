@@ -265,8 +265,8 @@ slidesim: voxel run: properties
 slidesim: voxel run: transport of ged: plan
 slidesim: voxel run: transport of ged: steps
 slidesim: voxel run: transport of ged: 0.000 s of 10.000 s, 0 base steps, 0.0 s elapsed
-slidesim: voxel run: transport of ged: 5.000 s of 10.000 s, 55 base steps, 21.7 s elapsed, about 21.7 s left
-slidesim: voxel run: transport of ged: 10.000 s of 10.000 s, 110 base steps, 43.2 s elapsed, about 0.0 s left
+slidesim: voxel run: transport of ged: 5.000 s of 10.000 s, 55 base steps, 21.2 s elapsed, about 21.2 s left
+slidesim: voxel run: transport of ged: 10.000 s of 10.000 s, 110 base steps, 42.3 s elapsed, about 0.0 s left
 slidesim: voxel run: totals
 ```
 
@@ -301,10 +301,13 @@ Each output time costs a pyramid per field in the store, of which levels 0 and 1
 all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
 levels hold every output time.
 
-The memory a run needs grows with the voxels of its box. On a GPU the transport needs some 80
-bytes per cell in single precision (130 in double), so a 24 GB card holds about 2.8e8 voxels: set
-10 and set 1000 at 100 um (2e8 voxels) fit, and a grid too large is refused right after the
-perfusion problem is assembled, before the solve, the error naming the bytes needed and free. The
+The memory a run needs grows with the voxels of its box and with the voxels the terminals' balls
+reach. On a GPU the transport needs some 80 bytes per cell in single precision (130 in double),
+and 32 bytes per voxel of each terminal's ball in the trees mode, so a 24 GB card holds about
+2.8e8 voxels with few such links: set 10 at 100 um (2e8 voxels) fits, set 1000 in the trees mode
+at 100 um does not (its 3003 balls of 4000 um reach 6.7e8 voxels, 21.5 GB of links). A grid too
+large is refused right after the perfusion problem is assembled, before the solve, the error
+naming the bytes needed and free. The
 host needs at least 392 bytes per voxel on the CPU and 192 with a GPU (the peak of the run's
 phases: the perfusion's problem and solution are dropped before the last field's transport), and
 a grid the host has too little memory for is refused before the vessel set is read. A tree may

@@ -389,12 +389,16 @@ same bits in either precision. Per base step, with the device memory the transpo
 
 | Set 10 trees | Cells | CPU, 32 threads | GPU, double | GPU, `float` | GPU memory estimate, `float` |
 | --- | --- | --- | --- | --- | --- |
-| 1000 um | 194000 | 0.13 s | 0.0093 s | 0.0080 s | 86 MB (30 MB held) |
-| 500 um | 1.5 million | 0.28 s | 0.012 s | 0.0091 s | 268 MB |
-| 200 um | 23.6 million | 2.82 s | 0.088 s | 0.077 s | 3.7 GB (157 bytes per cell) |
+| 1000 um | 194000 | 0.16 s | 0.0106 s | 0.0087 s | 105 MB (15 MB held) |
+| 500 um | 1.5 million | 0.32 s | 0.0141 s | 0.0103 s | 212 MB |
+| 200 um | 23.6 million | 3.16 s | 0.117 s | 0.103 s | 1.93 GB (82 bytes per cell) |
 
 At 1000 um the step is bound by its some 2500 kernels in sequence (2 (2^9 - 1) events of the
-levels), not by the cells.
+levels), not by the cells. With a list of every face instead of the faces found by the grid (157
+bytes per cell at 200 um), the GPU took 0.0080 s, 0.0091 s and 0.0785 s per base step in `float`
+and 0.0097 s, 0.0117 s and 0.0874 s in double on the same machine: the grid's faces cost 9 % to
+33 % of the step's time, most at the finer levels, whose cells are scattered over the grid, for
+half the memory.
 
 ## In a run
 
@@ -425,7 +429,8 @@ residual and the wall time of the plan, the steps and the output.
 On a CUDA device the transport needs some 69 bytes per voxel of the grid and 4 per cell in
 `float` (117 and 4 in double): set 10 at 200 um, 23.6 million cells of 25 million voxels in the
 trees mode and 24.9 million in the beads mode, needs 82 and 77 bytes per cell in `float` (133
-and 126 in double), the graph of the finer levels' events at most 36 MB on top. The perfusion's
+and 126 in double), the graph of the finer levels' events at most 36 MB on top. Each well link
+(a voxel of a terminal's ball) takes 32 bytes besides, an explicit face and its two links. The perfusion's
 arrays are released when its solve ends, so the transport has the card to itself. The run checks
 its need against the free memory twice. Once the perfusion problem is assembled, before the
 solve, it takes an upper bound from the problem's cells and faces, which neither the field nor
@@ -433,8 +438,9 @@ the flows change: of what the levels decide, every linked cell (a node, a voxel 
 beside a bead) counted as one beside a finer level, the events of `voxel.levels_max` levels and
 the graph's most kernels, within 2 % of the need on set 10 at 200 um (1.2 % in the trees mode,
 0.2 % with beads). Then, before the transport allocates, it checks the exact need of its levels.
-A 24 GB card so takes some 2.8e8 voxels: set 10 and set 1000 at 100 um (2e8 voxels) fit; a grid
-too large is refused right after the assembly, the error naming the transport of the field and
+A 24 GB card so takes some 2.8e8 voxels with few well links: set 10 at 100 um (2e8 voxels) fits,
+set 1000 in the trees mode at 100 um, whose 3003 balls of 4000 um reach 6.7e8 voxels, does not
+(38.7 GB, 21.5 GB of them its well links); a grid too large is refused right after the assembly, the error naming the transport of the field and
 the bytes needed and free, in GB too. Larger grids are the subject of the windows and the
 multi-GPU runs of a later stage.
 
