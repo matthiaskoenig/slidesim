@@ -44,7 +44,7 @@ use super::wells::wells_buffers;
 use super::{CudaDevice, DOT_BLOCKS, TRANSPORT_LONG_ROW, TRANSPORT_THREADS, cuda_error, fits};
 use crate::perfusion::balance::BeadFaces;
 use crate::perfusion::multigrid::level_dims;
-use crate::transport::cuda::LevelWells;
+use crate::transport::cuda::{LevelWells, ROW_LANES_MAX};
 use crate::transport::layout::{LevelCounts, graph_nodes, graph_nodes_bound, level_counts};
 use crate::transport::{CUDA_LEVELS_LIMIT, PlanSizes, TransportPlan};
 use crate::{PerfusionProblem, VoxelError, WellSizes};
@@ -244,11 +244,14 @@ impl TransportCounts {
             } else {
                 0
             },
-            // Each well at two levels at most, its rows in blocks of at least 8 rows.
-            well_blocks: (sizes.wells.rows.div_ceil(8))
-                .saturating_add(sizes.wells.wells)
-                .saturating_mul(2)
-                .max(1),
+            // Each well at two levels at most, its rows in blocks of at least a row per warp.
+            well_blocks: (sizes
+                .wells
+                .rows
+                .div_ceil(u64::from(TRANSPORT_THREADS / ROW_LANES_MAX)))
+            .saturating_add(sizes.wells.wells)
+            .saturating_mul(2)
+            .max(1),
         }
     }
 

@@ -693,6 +693,10 @@ impl WellBuffers {
     }
 }
 
+/// The most threads of a row of a well's box: a warp, whose lanes' sums the kernel adds in a
+/// fixed tree.
+pub(crate) const ROW_LANES_MAX: u32 = 32;
+
 /// The wells whose rows each level's events sum for their nodes, and the faces kernel's blocks
 /// of those rows: the wells whose node is of the level, or of the level below with a link to a
 /// voxel of the level ([`crate::transport::levels::Levels::well_above`]), ascending (an entry
@@ -722,7 +726,7 @@ impl LevelWells {
         let all = plan.wells.as_ref().map_or(&[][..], |w| w.wells.wells());
         let level_of = |w: &crate::Well| plan.levels.cell[plan.tissue_cells + w.node as usize];
         let widest = all.iter().map(|w| w.size[0]).max().unwrap_or(1);
-        let lanes = widest.next_power_of_two().clamp(1, 32);
+        let lanes = widest.next_power_of_two().clamp(1, ROW_LANES_MAX);
         let per_block = u64::from(TRANSPORT_THREADS / lanes);
         let (mut start, mut block_start) = (Vec::new(), Vec::new());
         let (mut wells, mut entry_block, mut block_entry) = (Vec::new(), Vec::new(), Vec::new());

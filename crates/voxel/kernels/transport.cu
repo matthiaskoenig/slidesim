@@ -489,10 +489,10 @@ __device__ __forceinline__ void voxel_wells(const Arrays& a, u64 c, const Row& r
 // `l`, as `mode` says at the substep `s`, into `a.well_rows` by `a.row_lanes` threads (the least
 // power of two not below the widest box along x, at most 32): each sums the voxels `x` of the row
 // with `x % row_lanes` its lane in their order, and the lanes' sums are added in a fixed tree,
-// the bits of 32 lanes' (the lanes past the box would add +0, and no lane's sum is -0); the first of the row's two values
-// where the node is of the level, the second where it is of the level below (its links to voxels
-// of the level). Every thread of the warp calls it, those past the box's rows with nothing to
-// add.
+// the bits of 32 lanes' (the lanes past the box would add +0, and no lane's sum is -0); the
+// first of the row's two values where the node is of the level, the second where it is of the
+// level below (its links to voxels of the level). Every thread of the warp calls it, those past
+// the box's rows with nothing to add.
 __device__ __forceinline__ void well_row(const Arrays& a, u32 w, const Ball& b, u64 at, u32 l,
                                          u32 mode, u64 s) {
     const u64 n = a.g.voxels + b.node;

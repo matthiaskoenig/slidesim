@@ -161,10 +161,13 @@ pub fn run(
         let mut problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
         if matches!(on, Device::Cpu { .. }) && !problem.wells.is_empty() {
             // The CPU's transport holds its well links as faces: a grid whose links the host
-            // cannot hold is refused now, before the solve.
+            // cannot hold is refused now, before the solve. The run already holds the vessel set
+            // and the problem, part of its least need: they count as room.
             let links = problem.wells.links_total(&problem.fractions.tissue);
             let fields = study.fields.len();
-            host::ensure_host_fits(voxels, links, fields, &on, host::available_host_memory())?;
+            let room = host::available_host_memory();
+            let room = host::room_with_resident(room, host::resident_host_memory());
+            host::ensure_host_fits(voxels, links, fields, &on, room)?;
         }
         if let Device::Cuda(gpu) = &on {
             // The transport's device memory, bounded from the problem's cells and faces before

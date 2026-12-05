@@ -124,6 +124,27 @@ pub fn available_host_memory() -> Option<u64> {
     }
 }
 
+/// The host memory in bytes this process holds now (`VmRSS` of `/proc/self/status`); `None`
+/// where the host does not tell (not Linux).
+pub fn resident_host_memory() -> Option<u64> {
+    vm_rss(&std::fs::read_to_string("/proc/self/status").ok()?)
+}
+
+/// `VmRSS` of the text of `/proc/self/status`, in bytes.
+fn vm_rss(status: &str) -> Option<u64> {
+    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    kib.checked_mul(1024)
+}
+
+/// The host memory in bytes a run may take in all once it holds `resident` bytes and `available`
+/// more are free ([`available_host_memory`], [`resident_host_memory`]): their sum, since the
+/// least a run takes ([`host_bytes`]) counts what it already holds, saturating; `available` where
+/// the resident memory is not known, `None` where the free memory is not.
+pub fn room_with_resident(available: Option<u64>, resident: Option<u64>) -> Option<u64> {
+    available.map(|a| a.saturating_add(resident.unwrap_or(0)))
+}
+
 /// `MemAvailable` of the text of `/proc/meminfo`, in bytes.
 fn mem_available(meminfo: &str) -> Option<u64> {
     let line = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?;
@@ -255,6 +276,30 @@ mod tests {
         assert!(message.contains("host memory"), "{message}");
         assert_eq!(host_bytes(u64::MAX, 0, 1, &CPU), u64::MAX);
         assert_eq!(host_bytes(1, u64::MAX, 1, &CPU), u64::MAX);
+    }
+
+    #[test]
+    fn a_recheck_counts_the_memory_the_run_already_holds_as_room() {
+        // Once the problem is assembled the run holds part of its least need: a need above the
+        // free memory but within it plus the resident memory fits, one above both is refused.
+        let (voxels, links) = (1_000_000, 3_000_000);
+        let needed = host_bytes(voxels, links, 1, &CPU);
+        let resident = needed / 3;
+        let free = needed - resident;
+        ensure_host_fits(voxels, links, 1, &CPU, Some(free)).unwrap_err();
+        let room = room_with_resident(Some(free), Some(resident));
+        assert_eq!(room, Some(needed));
+        ensure_host_fits(voxels, links, 1, &CPU, room).unwrap();
+        let short = room_with_resident(Some(free - 1), Some(resident));
+        ensure_host_fits(voxels, links, 1, &CPU, short).unwrap_err();
+        // An unknown resident memory counts nothing; an unknown free memory checks nothing.
+        assert_eq!(room_with_resident(Some(free), None), Some(free));
+        assert_eq!(room_with_resident(None, Some(resident)), None);
+        assert_eq!(room_with_resident(Some(u64::MAX), Some(1)), Some(u64::MAX));
+        let status = "Name:\tslidesim\nVmHWM:\t  2048 kB\nVmRSS:\t  1024 kB\n";
+        assert_eq!(vm_rss(status), Some(1024 * 1024));
+        assert_eq!(vm_rss("VmHWM:\t 2048 kB\n"), None);
+        assert!(resident_host_memory().is_none_or(|r| r > 0));
     }
 
     #[test]

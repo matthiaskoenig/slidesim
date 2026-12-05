@@ -304,7 +304,7 @@ levels hold every output time.
 The memory a run needs grows with the voxels of its box. On a GPU the transport needs some 80 to
 90 bytes per cell in single precision (125 to 140 in double); in the trees mode the terminals'
 balls add 8 bytes per voxel for the perfusion's pressures and a few bytes per link of a ball to a
-voxel (2.6 on set 10 at 200 um, 0.8 on set 1000 at 100 um), since the links are found from the
+voxel (3.2 on set 10 at 200 um, 0.85 on set 1000 at 100 um), since the links are found from the
 balls and none is stored. A 24 GB card holds about
 2.5e8 voxels: set 10 at 100 um (2e8 voxels) fits, and so does set 1000 in the trees mode at 100 um
 in single precision (its 3003 balls of 4000 um reach 6.7e8 voxels; the transport is bounded by
@@ -317,7 +317,8 @@ transports of the fields before it keep the 28 bytes per voxel of the faces' flo
 fraction which the later fields' plans need, 444 and 205 in all), and a grid the host has too
 little memory for is refused before the vessel set is read. On the CPU the transport holds the
 well links of the trees mode as faces, 79 bytes per link on top (set 1000 at 100 um has 3.4 links
-per voxel), which a run checks once the problem is assembled, before the solve. A tree may branch
+per voxel), which a run checks once the problem is assembled, before the solve, counting the
+memory it already holds as room. A tree may branch
 outside the box and enter it any number of times (set 1000's arterial tree enters its box
 three times): the vessels outside the box are vessel pieces without a voxel.
 
