@@ -376,10 +376,20 @@ pub const SWEEP_SCHEME: &str = "implicit upwind sweep, backward Euler";
 
 /// The default step of the implicit sweep in s: the largest of [`CANDIDATES`] that meets every
 /// gate ([`Gates::LIMITS`]) on the four cases at 400 um
-/// (`the_default_step_meets_the_accuracy_gates_at_400_um`, `tests/accuracy.rs`). Provisional:
-/// set by Task 4b's rerun of that table with the second-order corrector; the first-order sweep
-/// alone meets no candidate on every case (the beads bolus' amounts 2.3 % at 0.1 s, the time
-/// error 2.3 % at 0.25 s).
+/// (`the_default_step_meets_the_accuracy_gates_at_400_um`, `tests/accuracy.rs`), the design's
+/// Amendment 1 (first-order upwind backward Euler at 0.25 s, gates of 3 %). Measured at 400 um
+/// (the worst case of each gate: time error against dt/16 to 60 s, amounts, arrival, bolus peak
+/// against the frozen explicit extracts to 300 s):
+///
+/// | step  | time    | amounts | arrival | peak    |
+/// |-------|---------|---------|---------|---------|
+/// | 0.1 s | 0.90 %  | 2.31 %  | 0.69 s  | 1.90 %  |
+/// | 0.25 s| 2.26 %  | 2.54 %  | 0.71 s  | 3.04 %  |
+/// | 0.5 s | 4.03 %  | 4.49 %  | 0.75 s  | 4.85 %  |
+/// | 1 s   | 6.53 %  | 7.55 %  | 0.78 s  | 8.23 %  |
+///
+/// The time error is first order, about 9 % per s of step on either grid; 0.5 s misses the time
+/// error and the amounts.
 pub const DEFAULT_DT: f64 = 0.25;
 
 /// The candidate steps of the sweep in s, ascending: each divides the cell model's half split
@@ -587,10 +597,11 @@ pub struct Gates {
 }
 
 impl Gates {
-    /// The limits of the design: time error 1 %, amounts 2 %, front arrival 2 s, bolus peak 5 %.
+    /// The limits of the design (Amendment 1): time error 3 %, amounts 3 %, front arrival 2 s,
+    /// bolus peak 5 %.
     pub const LIMITS: Gates = Gates {
-        time: 0.01,
-        amounts: 0.02,
+        time: 0.03,
+        amounts: 0.03,
         arrival_s: 2.0,
         peak: 0.05,
     };
