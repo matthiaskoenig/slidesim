@@ -120,9 +120,11 @@ impl Result3Meta {
     }
 }
 
-/// The arrays of the vessel pieces in `vessels`, which no field may be named as: a field's
-/// lumen concentrations are `vessels/<field>`.
-const VESSEL_ARRAYS: [&str; 5] = ["start", "end", "radius", "tree", "flow"];
+/// The arrays of the vessel pieces in `vessels` of a `result/3` store, which no field may be
+/// named as: a field's lumen concentrations are `vessels/<field>` beside them. [`Result3Meta`]
+/// refuses such a field, and so does [`crate::check_voxels`], before a run reads the vessel set
+/// or touches its outputs.
+pub const VESSEL_ARRAYS: [&str; 5] = ["start", "end", "radius", "tree", "flow"];
 
 fn invalid(message: String) -> ContractError {
     ContractError::Invalid(format!("result/3 attributes: {message}"))

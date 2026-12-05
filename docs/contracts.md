@@ -404,6 +404,11 @@ study is checked against its scene (`contracts::check_voxels`):
 - A field's `boundaries` are `dirichlet` concentrations on the inflow tags (`A_terminal`,
   `P_terminal`, or `A_root`, `P_root`), as are the tags of `voxel.inflow`: the draining tree and
   the venous tag take none, and a `flux` is refused.
+- No field is named `start`, `end`, `radius`, `tree` or `flow`, the arrays of the store's vessel
+  pieces beside which `vessels/<field>` holds a field's lumen concentrations
+  ([result/3](#result3)).
+- Without `voxel`, the default `curve_dt` of 1 s gives at most a million curve times over
+  `time.end` (with `voxel`, its `curve_dt` is checked as the study loads).
 
 The options of the engine, `voxel`, all optional:
 
@@ -414,7 +419,7 @@ The options of the engine, `voxel`, all optional:
 | `cfl` | the Courant number of the transport's steps, in (0, 0.5], default 0.45; above 0.5 the MUSCL faces, which take up to twice their upwind cell's value out of it, may turn a concentration negative |
 | `inflow` | the inflow concentration of a field at an inflow tag over time, `[{"tag", "field", "points"}]`: at most one table per tag and field, the field one of the study's, `points` `[time s, concentration mM]` pairs, at least one, the times finite, >= 0 and strictly increasing, the concentrations finite and >= 0; piecewise linear between the points, constant before the first and after the last. Without a table the field's constant `dirichlet` boundary on the tag gives it |
 | `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |
-| `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1; the transport's base step is at most this |
+| `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1, giving at most a million curve times over `time.end` (the end among them; the error names the least step); the transport's base step is at most this |
 
 The engine solves the steady perfusion, transports each field of the study through it from
 time 0 to `time.end` and writes both ([result/3](#result3), [voxel-summary/1](#voxel-summary1)):
@@ -894,7 +899,7 @@ field `<id>`, in this order (amounts in mM um^3):
 | --- | --- |
 | `<id>.amount.blood` | the amount of the field in the blood of the tissue |
 | `<id>.amount.lumen` | the amount in the lumen of the trees (0 with beads) |
-| `<id>.inflow.<tag>`, `<id>.outflow.<tag>` | per inflow or outflow tag (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees, the roots of a tree summed), the amount that entered and left through it since time 0 |
+| `<id>.inflow.<tag>`, `<id>.outflow.<tag>` | per tag of the terminal mode (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees, the roots of a tree summed), the amount that entered and left through it since time 0; every tag has its columns, 0 throughout where it has no bead or root (a tree that does not enter the box) |
 | `<id>.continuity` | the amount the compensation of the flows' continuity residual added since time 0 (negative where it removed; [Transport](methods/voxel/transport.md#precision-balance-and-determinism)) |
 | `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), units `1`: rounding alone, about 1e-16 in double |
 

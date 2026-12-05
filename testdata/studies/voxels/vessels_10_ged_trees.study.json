@@ -9,7 +9,7 @@
       "source": 0.0,
       "porosity": 0.15,
       "advection": true,
-      "initial": 0.5,
+      "initial": 0.0,
       "boundaries": [
         {"tag": "A_root", "dirichlet": 0.5},
         {"tag": "P_root", "dirichlet": 0.5}

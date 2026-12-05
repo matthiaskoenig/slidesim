@@ -10,7 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion, Scene, Study, TimeSpec,
+    Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion, Scene, Study,
+    TimeSpec, VESSEL_ARRAYS,
 };
 
 fn invalid(message: String) -> ContractError {
@@ -351,7 +352,8 @@ pub struct VoxelOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_resolution_times: Option<Vec<f64>>,
     /// The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,
-    /// default 1.
+    /// default 1, and give at most a million curve times over `time.end`
+    /// ([`CURVE_TIMES_LIMIT`]).
     #[serde(default = "default_curve_dt")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub curve_dt: f64,
@@ -398,6 +400,7 @@ impl VoxelOptions {
                 self.curve_dt
             )));
         }
+        check_curve_times(self.curve_dt, time.end)?;
         let mut pairs = HashSet::new();
         for (n, inflow) in self.inflow.iter().enumerate() {
             let at = format!(
@@ -466,7 +469,9 @@ fn format_name(mesh: &MeshSource) -> &'static str {
 
 /// Checks a study against its scene for the voxel engine: the scene is a voxel grid, the study
 /// gives a perfusion the engine runs on it ([`check_voxel_perfusion`]), its fields are ones the
-/// transport takes ([`voxel_field`]), and its fields and `voxel.inflow` name only the scene's
+/// transport takes ([`voxel_field`]) and none is named as an array of the store's vessel pieces
+/// ([`VESSEL_ARRAYS`]), the default `voxel.curve_dt` of a study without `voxel` gives at most
+/// [`CURVE_TIMES_LIMIT`] curve times, and its fields and `voxel.inflow` name only the scene's
 /// inflow tags. It needs neither the vessel set nor the grid's voxels, so a run checks it before
 /// it reads either or touches its outputs.
 ///
@@ -508,13 +513,48 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         }
     };
     for f in &study.fields {
+        // A field's lumen concentrations are `vessels/<field>` of the store, beside the pieces'
+        // arrays: refused here, before a run reads the vessel set or removes an earlier run's
+        // outputs, as the store's attributes would refuse it after the perfusion.
+        if VESSEL_ARRAYS.contains(&f.id.as_str()) {
+            return Err(invalid(format!(
+                "field '{}': the name of an array of the vessel pieces in the voxel engine's \
+                 store, {VESSEL_ARRAYS:?}, beside which vessels/<field> holds a field's lumen \
+                 concentrations: name the field otherwise",
+                f.id
+            )));
+        }
         for b in &f.boundaries {
             inflow_only(&format!("field '{}': boundary", f.id), &b.tag)?;
         }
         voxel_field(f)?;
     }
+    if study.voxel.is_none() {
+        // The default `curve_dt` against `time.end`; options the study gives are checked as it
+        // loads.
+        check_curve_times(default_curve_dt(), study.time.end)?;
+    }
     for (n, inflow) in study.voxel.iter().flat_map(|v| &v.inflow).enumerate() {
         inflow_only(&format!("voxel.inflow[{n}]"), &inflow.tag)?;
+    }
+    Ok(())
+}
+
+/// The most curve times of a voxel run's totals, `time.end / voxel.curve_dt` plus the end: a
+/// million, some tens of MB of totals per field, where a `curve_dt` far below the transport's
+/// step would otherwise make the run hold and take every one of them.
+pub const CURVE_TIMES_LIMIT: u64 = 1_000_000;
+
+/// Checks that `curve_dt` gives at most [`CURVE_TIMES_LIMIT`] curve times over `end`: `k
+/// curve_dt` below `end` (by more than `1e-9 curve_dt`, as a run counts them) and `end`.
+fn check_curve_times(curve_dt: f64, end: f64) -> Result<(), ContractError> {
+    let times = (end / curve_dt - 1e-9).ceil() + 1.0;
+    if times > CURVE_TIMES_LIMIT as f64 {
+        return Err(invalid(format!(
+            "voxel.curve_dt {curve_dt} s gives {times:.3e} curve times of the totals over \
+             time.end {end} s, more than {CURVE_TIMES_LIMIT}: make it at least {:e} s",
+            end / (CURVE_TIMES_LIMIT - 1) as f64
+        )));
     }
     Ok(())
 }

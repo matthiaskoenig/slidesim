@@ -2592,10 +2592,8 @@ fn an_invalid_voxel_study_reports_its_own_error_before_petsc() {
 #[test]
 fn voxel_run_writes_fields_at_every_output_time() {
     let dir = scratch("voxel_run_writes_fields_at_every_output_time");
-    // From an empty tissue the beads fill it: the range grows over time.
-    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 15.0, 30.0], |study| {
-        study["fields"][0]["initial"] = Value::from(0.0);
-    });
+    // From the study's empty tissue the beads fill it: the range grows over time.
+    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 15.0, 30.0], |_| {});
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
@@ -2703,7 +2701,6 @@ fn full_resolution_times_limit_the_two_finest_levels() {
 fn totals_close_the_balance() {
     let dir = scratch("totals_close_the_balance");
     let study = voxel_study_over(&dir, "trees", 1000.0, &[0.0, 1.0], |study| {
-        study["fields"][0]["initial"] = Value::from(0.0);
         study["voxel"] = serde_json::json!({"curve_dt": 0.25});
     });
     let out = dir.join("out");
@@ -2756,8 +2753,8 @@ fn totals_close_the_balance() {
 }
 
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after
-/// a beads run leaves no `bead_tag`, and a run that fails leaves neither behind, nor a partial
-/// store of its own.
+/// a beads run leaves no `bead_tag`; a run refused for its study or scene alone leaves them in
+/// place; and a run that fails later leaves neither behind, nor a partial store of its own.
 #[test]
 fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     let dir = scratch("a_voxel_run_replaces_the_outputs_of_an_earlier_one");
@@ -2826,6 +2823,20 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     assert!(!run.stderr.contains("no-such-set"), "{}", run.stderr);
     assert_eq!(summary_json(&out)["perfusion"]["terminals"], "trees");
     assert!(store.join("properties/pressure/0/zarr.json").is_file());
+
+    // So does a field named as an array of the store's vessel pieces (`vessels/flow` holds the
+    // pieces' flows), with the vessel set in place: refused with the study, not by the store
+    // after the perfusion.
+    let flow = voxel_study_over(&dir, "trees", 1000.0, &[0.0, 1.0], |study| {
+        study["fields"][0]["id"] = Value::from("flow");
+    });
+    let run = slidesim(&args(&flow, &out, &[]));
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("field 'flow'"), "{}", run.stderr);
+    assert!(run.stderr.contains("vessel pieces"), "{}", run.stderr);
+    assert_eq!(summary_json(&out)["perfusion"]["terminals"], "trees");
+    assert!(store.join("properties/pressure/0/zarr.json").is_file());
+    assert!(store.join("fields/ged/0/zarr.json").is_file());
 
     // A transport that needs more levels than the study allows fails after the perfusion, the
     // properties and the vessels are written: the run removes its own partial store.

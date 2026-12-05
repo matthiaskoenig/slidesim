@@ -1642,7 +1642,7 @@
         },
         "curve_dt": {
           "default": 1.0,
-          "description": "The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,\ndefault 1.",
+          "description": "The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,\ndefault 1, and give at most a million curve times over `time.end`\n([`CURVE_TIMES_LIMIT`]).",
           "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"

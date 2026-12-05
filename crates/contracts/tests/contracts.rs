@@ -1840,6 +1840,7 @@ fn voxel_spec_of(scene: &Scene) -> &VoxelSpec {
 #[test]
 fn voxel_studies_in_testdata_load() {
     let (beads, beads_scene) = voxel_study("vessels_10_ged_beads.study.json");
+    let (trees, trees_scene) = voxel_study("vessels_10_ged_trees.study.json");
     let spec = voxel_spec_of(&beads_scene);
     assert_eq!(spec.terminals, VoxelTerminals::Beads);
     assert_eq!(spec.bounds_um, [[0.0; 3], [100000.0, 100000.0, 20000.0]]);
@@ -1856,18 +1857,23 @@ fn voxel_studies_in_testdata_load() {
     assert_eq!(beads_scene.mesh.path(), Some(spec.path.as_path()));
     check_voxels(&beads, &beads_scene).unwrap();
 
-    // The beads study is the finite element gadoxetate study without its cells.
+    // The beads study is the finite element gadoxetate study without its cells, and from an
+    // empty tissue: without the cells' uptake the field would stay at its inflow, 0.5 mM, and
+    // show no transport.
     let fem = Study::load(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/studies/vessels/vessels_10_ged.study.json"),
     )
     .unwrap();
-    assert_eq!(beads.fields, fem.fields);
+    let mut fields = fem.fields.clone();
+    assert_eq!(fields[0].initial, 0.5);
+    fields[0].initial = 0.0;
+    assert_eq!(beads.fields, fields);
+    assert_eq!(trees.fields[0].initial, 0.0);
     assert_eq!(beads.perfusion, fem.perfusion);
     assert_eq!(beads.time, fem.time);
     assert!(beads.cells.is_none());
 
-    let (trees, trees_scene) = voxel_study("vessels_10_ged_trees.study.json");
     let spec = voxel_spec_of(&trees_scene);
     assert_eq!(spec.terminals, VoxelTerminals::Trees);
     assert_eq!(spec.terminal_ball_um, Some(4000.0));
@@ -2044,6 +2050,46 @@ fn a_voxel_study_refuses_fields_the_transport_does_not_take() {
         assert!(error.contains("field 'ged'"), "{key}: {error}");
         assert!(error.contains(needle), "{key}: {error}");
     }
+    // A field named as an array of the store's vessel pieces, whose `vessels/<field>` would sit
+    // among them: refused here, the same names the store's attributes refuse.
+    for name in contracts::VESSEL_ARRAYS {
+        let mut doc = serde_json::to_value(&study).unwrap();
+        doc["fields"][0]["id"] = name.into();
+        let changed = Study::from_value(doc, &voxels_dir().join("x.study.json")).unwrap();
+        let error = check_voxels(&changed, &scene).unwrap_err().to_string();
+        assert!(error.contains(&format!("field '{name}'")), "{error}");
+        assert!(error.contains("vessel pieces"), "{error}");
+    }
+}
+
+#[test]
+fn a_voxel_study_caps_the_curve_times_of_its_totals() {
+    // A million curve times at most over `time.end` (300 s), the end among them: the least
+    // step the refusal names passes, 3e-4 s (a million and one) and 2e-4 s are refused as the
+    // study loads.
+    let (study, scene) = voxel_study("vessels_10_ged_trees.study.json");
+    let with = |curve_dt: f64| {
+        let mut doc = serde_json::to_value(&study).unwrap();
+        doc["voxel"] = serde_json::json!({"curve_dt": curve_dt});
+        Study::from_value(doc, &voxels_dir().join("x.study.json"))
+    };
+    check_voxels(&with(300.0 / 999_999.0).unwrap(), &scene).unwrap();
+    assert!(with(3e-4).is_err());
+    let error = with(2e-4).unwrap_err().to_string();
+    assert!(error.contains("voxel.curve_dt 0.0002 s"), "{error}");
+    assert!(
+        error.contains(&contracts::CURVE_TIMES_LIMIT.to_string()),
+        "{error}"
+    );
+    assert!(error.contains("at least 3.00000300000"), "{error}");
+    // Without `voxel` the default step of 1 s, against a `time.end` of 2e6 s.
+    let mut doc = serde_json::to_value(&study).unwrap();
+    doc.as_object_mut().unwrap().remove("voxel");
+    doc["time"]["end"] = 2e6.into();
+    doc["time"]["outputs"] = serde_json::json!([0.0, 2e6]);
+    let long = Study::from_value(doc, &voxels_dir().join("x.study.json")).unwrap();
+    let error = check_voxels(&long, &scene).unwrap_err().to_string();
+    assert!(error.contains("voxel.curve_dt 1 s"), "{error}");
 }
 
 #[test]

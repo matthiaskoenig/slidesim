@@ -224,10 +224,6 @@ fn a_constant_field_stays_constant() {
     // to rounding.
     for c in [0.5, 0.3] {
         for (what, problem, flow, field) in cases {
-            assert_eq!(
-                field.initial, 0.5,
-                "{what}: the study's initial concentration"
-            );
             let mut field = field.clone();
             field.initial = c;
             for b in &mut field.boundaries {
