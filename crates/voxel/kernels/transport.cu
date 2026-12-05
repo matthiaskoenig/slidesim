@@ -14,15 +14,25 @@
 // the grid's strides; a tissue face keeps its signed flow and its flux from its lower voxel to its
 // upper one at its lower voxel, an array of all voxels per axis (`tflow`, `tflux`): its upwind
 // voxel is the sign of its flow. A tissue face computes its diffusive conductance from the tissue
-// fractions of its voxels, a tissue cell its storage from its own. The explicit faces (edges,
-// well links) are grouped by level, and within a level by kind, the boundary faces by level; the
-// explicit flux array holds the explicit faces' fluxes, then the boundary faces'. A linked cell
-// (a node, a tissue cell with a well or bead link) finds its explicit faces through two
-// compressed rows: those of its own level (`own`) and those of the level above its own
-// (`fine`), whose fluxes go to its register. A link is the index of a face in the explicit flux
-// array with the bit SIGN set where the cell is the face's upwind cell; a boundary face's flux
-// enters its cell. A cell sums its tissue faces towards -z, -y, -x, +x, +y, +z, then its explicit
-// links, in the order of the plan's row, as the CPU does.
+// fractions of its voxels, a tissue cell its storage from its own. The explicit faces (the edges)
+// are grouped by level, and within a level by kind, the boundary faces by level; the explicit
+// flux array holds the explicit faces' fluxes, then the boundary faces'. A linked cell (a node, a
+// tissue cell with a bead link) finds its explicit faces through two compressed rows: those of
+// its own level (`own`) and those of the level above its own (`fine`), whose fluxes go to its
+// register. A link is the index of a face in the explicit flux array with the bit SIGN set where
+// the cell is the face's upwind cell; a boundary face's flux enters its cell.
+//
+// The well links of the trees mode are no faces here: a voxel finds its wells in the bins of the
+// balls (`wells.cuh`), a node its wells in `node_wells`, and each end of a link computes its flux
+// where it sums it, from the link's conductance and the pressures of its node (`well_pa`) and its
+// voxel (`tissue_pa`), and the two cells' values: the same reads in the same order, so the two
+// ends' fluxes are the same bits and the link conserves. A link of the level `l` takes its first
+// stage's flux `F0` at the start of the level's interval from the values then (a cell of the
+// level its `u`, which the level's first stage keeps as a copy in `predicted` before the update
+// writes `u`), and the mean `(F0 + F1) / 2` at its end, as an explicit face does. A cell sums its
+// tissue faces towards -z, -y, -x, +x, +y, +z, its edges, its well links (a voxel's in the order
+// of the wells, a node's over its wells in their order and each ball's voxels in theirs), then
+// its boundary faces, in the order of the plan's row, as the CPU does.
 //
 // A level's event launches its faces' kernel (a thread per axis of each cell of the level and
 // below it for its tissue face towards +d, then per explicit face, then per boundary face) and
@@ -316,9 +326,18 @@ struct Arrays {
     u32 bound_at;
     u32 boundaries;
     u32 max;
-    u32 unused;
+    u32 advected;
+    Wells wells;
+    const double* __restrict__ well_pa;
+    const double* __restrict__ tissue_pa;
+    const u32* __restrict__ node_well_start;
+    const u32* __restrict__ node_wells;
+    double* __restrict__ well_rows;
+    const u32* __restrict__ level_well_start;
+    const u32* __restrict__ level_wells;
+    const u32* __restrict__ level_rows_end;
 };
-static_assert(sizeof(Arrays) == 344, "cuda.rs's ArraysArg");
+static_assert(sizeof(Arrays) == 480, "cuda.rs's ArraysArg");
 
 // A launch of a kernel of an event of level `l` (cuda.rs's `StepArg`, field for field): the
 // substep and the event a launch of the graph starts at (`base`, 0 and 0 outside the graph), the
@@ -339,6 +358,24 @@ struct Step {
     u32 block0;
 };
 static_assert(sizeof(Step) == 88, "cuda.rs's StepArg");
+
+// The offsets of the fields of `Arrays` and `Step` that cuda.rs's `ArraysArg` and `StepArg`
+// assert at compile time, written to `out` for cuda.rs to compare once per transport: NVRTC has
+// no `offsetof` for a `static_assert` here. One thread.
+extern "C" __global__ void layout(u64* out) {
+    Arrays a;
+    Step e;
+    const char* at = (const char*)&a;
+    const char* et = (const char*)&e;
+    out[0] = (u64)((const char*)&a.steps - at);
+    out[1] = (u64)((const char*)&a.u - at);
+    out[2] = (u64)((const char*)&a.bound_at - at);
+    out[3] = (u64)((const char*)&a.wells - at);
+    out[4] = (u64)((const char*)&a.node_wells - at);
+    out[5] = (u64)((const char*)&e.r - et);
+    out[6] = (u64)((const char*)&e.l - et);
+    out[7] = (u64)((const char*)&e.block0 - et);
+}
 
 __device__ __forceinline__ u32 blocks_of(u32 n) {
     return (n + TRANSPORT_THREADS - 1) / TRANSPORT_THREADS;
@@ -370,39 +407,176 @@ __device__ __forceinline__ Item item_of(const Cells& r) {
     return Item{1, true, true, false, 0};
 }
 
-// The net flux into the cell in slot `c` of `item` over `row`, in double: summed by the thread
-// in their order for a short row, by the block in a tree of its strided sums for a long row
-// (every thread of the block calls it, with `shared` TRANSPORT_THREADS values).
-__device__ __forceinline__ double row_net(const Item& item, u64 c, const Row& row, const Grid& g,
-                                          const unsigned char* __restrict__ cell,
-                                          const REAL* __restrict__ tflux,
-                                          const u32* __restrict__ links,
-                                          const REAL* __restrict__ flux, double* shared) {
+// What the well links' fluxes are in a cells' kernel: the first stage's `F0` from the values
+// at the event's substep (the predictions at a level's start), `F0` from the values at the start
+// of the level's interval (its first stage, at its end), or the mean of `F0` and `F1` (its update,
+// the values of the level's cells at its start in `predicted`).
+#define WELLS_START 0u
+#define WELLS_STAGE 1u
+#define WELLS_MEAN 2u
+
+// The value of the cell in slot `c` of the level `k` a well link of the level `l` reads at
+// substep `s`, at the start (`end` 0) or the end (`end` 1) of its interval ([`read_of`]); with
+// `snap` a cell of the level at the start reads its copy in `predicted`.
+__device__ __forceinline__ REAL well_read(const Arrays& a, u64 c, u32 k, u32 l, u64 s, u32 end,
+                                          bool snap) {
+    if (snap && k == l && !end) return a.predicted[c];
+    return read_of(c, k, l, s, end, a.max, a.u, a.stage, a.predicted, a.ceiling);
+}
+
+// The flux into the cell in slot `c` of the link of ball `w` of the conductance `g` between the
+// node in slot `n` and the voxel `v`, where it is of the level of `row` (the higher of its cells'
+// levels): oriented with its flow `q = g (p_node - p_voxel)` (0 without advection), the node its
+// upwind cell where `q` is not below 0, first-order upwind and without diffusion, its fluxes as
+// `mode` says at the substep `s`; `false` for a link of another level.
+__device__ __forceinline__ bool well_net(const Arrays& a, u64 c, u64 n, u64 v, u32 w, double g,
+                                         const Row& row, u32 mode, u64 s, double* net) {
+    const u32 kn = level_of(a.cell, n), kv = level_of(a.cell, v);
+    const u32 l = row.level;
+    if ((kn > kv ? kn : kv) != l) return false;
+    const double q = a.advected ? g * (a.well_pa[w] - a.tissue_pa[v]) : 0.0;
+    const bool node_up = !(q < 0.0);
+    const REAL flow = q > 0.0 ? (REAL)q : (q < 0.0 ? (REAL)(-q) : (REAL)0);
+    const u64 up = node_up ? n : v, down = node_up ? v : n;
+    const u32 ku = node_up ? kn : kv, kd = node_up ? kv : kn;
+    const u64 s0 = mode == WELLS_START ? s : s - (1ull << (a.max - l));
+    const bool snap = mode == WELLS_MEAN;
+    REAL flux = face_flux(well_read(a, up, ku, l, s0, 0, snap),
+                          well_read(a, down, kd, l, s0, 0, snap), (REAL)0, false, flow, (REAL)0);
+    if (mode == WELLS_MEAN) {
+        const REAL second = face_flux(well_read(a, up, ku, l, s, 1, false),
+                                      well_read(a, down, kd, l, s, 1, false), (REAL)0, false,
+                                      flow, (REAL)0);
+        flux = (REAL)0.5 * (flux + second);
+    }
+    const double f = (double)flux;
+    *net = (c == up) ? -f : f;
+    return true;
+}
+
+// The flux into the voxel in slot `c` over its well links of the level of `row`, added to `sum`
+// in the order of the balls.
+__device__ __forceinline__ void voxel_wells(const Arrays& a, u64 c, const Row& row, u32 mode,
+                                            u64 s, double* sum) {
+    if (a.wells.count == 0) return;
+    const u64 nx = a.g.nx, ny = a.g.layer / a.g.nx;
+    const u32 i = (u32)(c % nx), j = (u32)(c / nx % ny), k = (u32)(c / a.g.layer);
+    const u32 kv = level_of(a.cell, c);
+    const auto of_row = [&](u32 w) {
+        const u32 kn = level_of(a.cell, a.g.voxels + a.wells.balls[w].node);
+        return (kn > kv ? kn : kv) == row.level;
+    };
+    for_each_covering(a.wells, i, j, k, a.tissue[c], of_row, [&](u32 w, double g) {
+        const u64 n = a.g.voxels + a.wells.balls[w].node;
+        double net;
+        if (well_net(a, c, n, c, w, g, row, mode, s, &net)) *sum += net;
+    });
+}
+
+// The flux into the node of the ball `w`, `b`, over the links of its box's row `at` of the level
+// `l`, as `mode` says at the substep `s`, into `a.well_rows` by the 32 threads of a warp: each
+// sums the voxels `x` of the row with `x % 32` its lane in their order, and the lanes' sums are
+// added in a fixed tree; the first of the row's two values where the node is of the level, the
+// second where it is of the level below (its links to voxels of the level). Every lane of the
+// warp calls it.
+__device__ __forceinline__ void well_row(const Arrays& a, u32 w, const Ball& b, u64 at, u32 l,
+                                         u32 mode, u64 s) {
+    const u64 n = a.g.voxels + b.node;
+    const u32 kn = level_of(a.cell, n);
+    const Row row{l, 0, 0};
+    const auto of_row = [&](u64 v) {
+        const u32 kv = level_of(a.cell, v);
+        return (kn > kv ? kn : kv) == l;
+    };
+    const u32 lane = threadIdx.x % 32;
+    double sum = 0.0;
+    const auto add = [&](u64 v, double g) {
+        double net;
+        if (well_net(a, n, n, v, w, g, row, mode, s, &net)) sum += net;
+    };
+    for_each_link_of_row(a.wells, b, at, a.tissue, of_row, add, lane, 32);
+    for (u32 offset = 16; offset > 0; offset /= 2) {
+        sum += __shfl_down_sync(0xffffffffu, sum, offset);
+    }
+    if (lane == 0) a.well_rows[2 * (b.rows + at) + (l - kn)] = sum;
+}
+
+// The flux into the node in slot `c` over its well links of the level of `row`, added to `sum`:
+// the values of its wells' rows in `a.well_rows` (computed by [`well_row`] in the faces kernel of
+// the event) of the rows `at` with `at % stride == first` of its wells' boxes, its wells in their
+// order and the rows in theirs (every row for a thread alone, with `stride` 1). The first stage
+// at a level's end reads the values the faces kernel of the level's start left: its `F0` reads
+// the cells' values at the start of the interval, which no event between changes, so they have
+// the bits a voxel's `WELLS_STAGE` computes again (a row's slot is written by events of one level
+// only: the node's own level, or the level above it for its second slot).
+__device__ __forceinline__ void node_wells(const Arrays& a, u64 c, const Row& row, u64 first,
+                                           u64 stride, double* sum) {
+    const u64 node = c - a.g.voxels;
+    const u32 slot = row.level - level_of(a.cell, c);
+    const u32 end = a.node_well_start[node + 1];
+    u64 base = 0;
+    for (u32 at = a.node_well_start[node]; at < end; ++at) {
+        const Ball b = a.wells.balls[a.node_wells[at]];
+        const u64 rows = (u64)b.size[1] * b.size[2];
+        for (u64 r = (first + stride - base % stride) % stride; r < rows; r += stride) {
+            *sum += a.well_rows[2 * (b.rows + r) + slot];
+        }
+        base += rows;
+    }
+}
+
+// The net flux into the cell in slot `c` of `item` over `row` with the explicit links `links`,
+// in double, the well links' fluxes as `mode` says at the substep `s`: summed by the thread in
+// the order of the cell's row for a short row; by the block for a long row (a linked cell's), each
+// thread over its share (the tissue faces and the explicit links strided, then its node's rows of
+// its wells' boxes strided), the threads' sums added in a tree (every thread of the block calls
+// it, with `shared` TRANSPORT_THREADS values).
+__device__ __forceinline__ double row_net(const Item& item, u64 c, const Row& row,
+                                          const Arrays& a, const u32* __restrict__ links,
+                                          u32 mode, u64 s, double* shared) {
+    const Grid& g = a.g;
     if (!item.block) {
         double sum = 0.0;
         if (c < g.voxels) {
-            const u32 own = cell[c];
+            const u32 own = a.cell[c];
 #pragma unroll
             for (u32 i = 0; i < 6; ++i) {
-                const Tissue t = tissue_face(c, own, i, g, cell);
+                const Tissue t = tissue_face(c, own, i, g, a.cell);
                 if (t.exists && of_row(own & LEVEL_BITS, t, row)) {
-                    sum += tissue_net(c, t, g, tflux);
+                    sum += tissue_net(c, t, g, a.tflux);
                 }
             }
         }
-        for (u64 k = row.a; k < row.b; ++k) {
+        u64 k = row.a;
+        for (; k < row.b; ++k) {
             const u32 link = links[k];
-            const double q = (double)flux[link & ~SIGN];
+            if ((link & ~SIGN) >= a.bound_at) break;
+            const double q = (double)a.flux[link & ~SIGN];
+            sum += (link & SIGN) ? -q : q;
+        }
+        if (c < g.voxels) {
+            voxel_wells(a, c, row, mode, s, &sum);
+        } else {
+            node_wells(a, c, row, 0, 1, &sum);
+        }
+        for (; k < row.b; ++k) {
+            const u32 link = links[k];
+            const double q = (double)a.flux[link & ~SIGN];
             sum += (link & SIGN) ? -q : q;
         }
         return sum;
     }
     double sum = 0.0;
     if (item.active) {
-        const u32 n = tissue_count(c, row, g, cell);
+        const u32 n = tissue_count(c, row, g, a.cell);
         const u64 total = n + (row.b - row.a);
         for (u64 k = threadIdx.x; k < total; k += TRANSPORT_THREADS) {
-            sum += link_net(c, k, n, row, g, cell, tflux, links, flux);
+            sum += link_net(c, k, n, row, g, a.cell, a.tflux, links, a.flux);
+        }
+        if (c < g.voxels) {
+            if (threadIdx.x == 0) voxel_wells(a, c, row, mode, s, &sum);
+        } else {
+            node_wells(a, c, row, threadIdx.x, TRANSPORT_THREADS, &sum);
         }
     }
     shared[threadIdx.x] = sum;
@@ -508,7 +682,11 @@ __device__ __forceinline__ void tissue_flux(u64 v, u32 d, u32 l, u64 s, u32 end,
 // to its inflow where it is positive and to its outflow where not (a compensated sum each, two
 // doubles). A boundary face's flux is at `a.bound_at + b` in `flux`; its outside concentration
 // is that of its boundary at the event `e.base[1] + e.event`, `outside[event * boundaries +
-// boundary]`; `steps[l]` is the level's step in s.
+// boundary]`; `steps[l]` is the level's step in s. Then a thread per row of the boxes of the
+// balls whose node is of the level or of the level below (`level_wells[level_well_start[l]..]`,
+// their rows' ends from the first in `level_rows_end`): the flux into the node over the row's
+// links of the level ([`well_row`]), the first stage's at the start, the mean at the end, which
+// the cells kernels sum for the node.
 extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
     faces(const Step e, const Arrays a) {
     const Cells& r = e.r;
@@ -554,7 +732,29 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
         a.flux[f] = end ? (REAL)0.5 * (a.flux[f] + q) : q;
         return;
     }
-    if (i >= (u64)e.n_faces + e.n_bound) return;
+    if (i >= (u64)e.n_faces + e.n_bound) {
+        // The rows of the balls of the level's wells, a warp each from the first whole warp.
+        const u64 head = 3 * n_cells + e.n_faces + e.n_bound;
+        const u64 rows0 = (head + 31) / 32 * 32;
+        i += 3 * n_cells;
+        if (i < rows0 || a.wells.count == 0) return;
+        i = (i - rows0) / 32;
+        const u32 first = a.level_well_start[l], last = a.level_well_start[l + 1];
+        u32 lo = first, hi = last;
+        while (lo < hi) {
+            const u32 mid = lo + (hi - lo) / 2;
+            if (i < a.level_rows_end[mid]) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        if (lo == last) return;
+        const u64 before = lo == first ? 0 : a.level_rows_end[lo - 1];
+        const u32 w = a.level_wells[lo];
+        well_row(a, w, a.wells.balls[w], i - before, l, end ? WELLS_MEAN : WELLS_START, s);
+        return;
+    }
     const u32 b = e.bound0 + (u32)(i - e.n_faces);
     // A boundary face's cell is of the level.
     const u32 c = a.bound_cell[b];
@@ -584,12 +784,13 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
 // cell's continuity residual `d`, register `R` and storage `S`, in double and rounded to REAL.
 // The compensation's amount over the stage, `sum_c h d_c (u_c + u*_c) / 2`, is added to the
 // compensated sum of each block, `continuity[2 (e.block0 + block)]`, the block's terms added in a
-// tree in double.
+// tree in double. Each cell keeps its value `u` in `predicted` for the update's well links.
 extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
     stage_cells(const Step e, const Arrays a) {
     __shared__ double shared[TRANSPORT_THREADS];
     __shared__ double terms[TRANSPORT_THREADS];
     const u32 l = e.l;
+    const u64 s = e.s + e.base[0];
     const Item item = item_of(e.r);
     const double h = a.steps[l];
     double term = 0.0;
@@ -597,10 +798,12 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
         const u64 c = item.active ? slot_of(item, a.plain, a.linked, a.linked) : 0;
         const Row row =
             item.active ? row_of(item, l, a.own_offsets, a.own_offsets) : Row{l, 0, 0};
-        const double sum = row_net(item, c, row, a.g, a.cell, a.tflux, a.own_links, a.flux,
-                                   shared);
+        const double sum = row_net(item, c, row, a, a.own_links, WELLS_STAGE, s, shared);
         if (writes(item)) {
             const double uc = (double)a.u[c];
+            // The value at the start of the interval, which the update's well links read: the
+            // cell's prediction is read by no level until the level's next start sets it.
+            a.predicted[c] = a.u[c];
             const double d = a.residual[c];
             const double compensated = d * (0.5 * (uc + uc));
             const double s = (double)storage_of(c, a.g.voxels, a.tissue, a.node_storage,
@@ -630,13 +833,14 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
     update_cells(const Step e, const Arrays a) {
     __shared__ double shared[TRANSPORT_THREADS];
     const u32 l = e.l;
+    const u64 s = e.s + e.base[0];
     const Item item = item_of(e.r);
     if (!item.active && !item.block) return;
     const double h = a.steps[l];
     const u64 c = item.active ? slot_of(item, a.plain, a.linked, a.below) : 0;
     const Row row = item.active ? row_of(item, l, a.own_offsets, a.fine_offsets) : Row{l, 0, 0};
     const u32* links = item.list == 0 ? a.own_links : a.fine_links;
-    const double sum = row_net(item, c, row, a.g, a.cell, a.tflux, links, a.flux, shared);
+    const double sum = row_net(item, c, row, a, links, WELLS_MEAN, s, shared);
     if (!writes(item)) return;
     if (item.list == 0) {
         const double uc = (double)a.u[c];
@@ -676,13 +880,14 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
     predict_cells(const Step e, const Arrays a) {
     __shared__ double shared[TRANSPORT_THREADS];
     const u32 l = e.l;
+    const u64 substep = e.s + e.base[0];
     const Item item = item_of(e.r);
     if (!item.active && !item.block) return;
     const double h = a.steps[l];
     const u64 c = item.active ? slot_of(item, a.plain, a.linked, a.below) : 0;
     const Row row = item.active ? row_of(item, l, a.own_offsets, a.fine_offsets) : Row{l, 0, 0};
     const u32* links = item.list == 0 ? a.own_links : a.fine_links;
-    const double fluxes = row_net(item, c, row, a.g, a.cell, a.tflux, links, a.flux, shared);
+    const double fluxes = row_net(item, c, row, a, links, WELLS_START, substep, shared);
     if (!writes(item)) return;
     const double s =
         (double)storage_of(c, a.g.voxels, a.tissue, a.node_storage, a.porosity, a.volume);

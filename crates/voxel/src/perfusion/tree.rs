@@ -7,7 +7,7 @@
 //! couples it to its parent alone, by the conductance of its subtree to the Dirichlet points in
 //! series with its edge.
 
-use crate::{VesselGraph, VoxelError, Well};
+use crate::{VesselGraph, VoxelError};
 
 /// The parent of a node that has none: the top of its tree's elimination.
 const TOP: u32 = u32::MAX;
@@ -32,14 +32,15 @@ pub struct TreeSolver {
     pivot: Vec<f64>,
     /// Each root's node, conductance and pressure in Pa.
     roots: Vec<(u32, f64, f64)>,
-    /// Each well's node and its conductances to its voxels.
-    wells: Vec<(u32, Vec<f64>)>,
+    /// Each well's node.
+    wells: Vec<u32>,
 }
 
 impl TreeSolver {
     /// The solver of the trees of `graph` with the roots held at `root_pa` (one per
-    /// [`VesselGraph::roots`], each through its [`crate::Root::conductance`]) and the wells of
-    /// `wells` coupling their nodes to voxels at pressures [`TreeSolver::solve`] takes.
+    /// [`VesselGraph::roots`], each through its [`crate::Root::conductance`]) and the wells
+    /// `wells`, each a node and its conductance to voxels at pressures [`TreeSolver::solve`] takes
+    /// (a well's [`crate::Well::node`] and [`crate::Well::total`]).
     ///
     /// Errors: [`VoxelError::Topology`] for a graph that is no forest (an edge closing a cycle),
     /// and naming the tree and a node for a connected part of the graph that neither a root nor
@@ -48,7 +49,7 @@ impl TreeSolver {
     /// Panics if `root_pa` does not hold a pressure per root.
     pub fn new(
         graph: &VesselGraph,
-        wells: &[Well],
+        wells: &[(u32, f64)],
         root_pa: &[f64],
     ) -> Result<TreeSolver, VoxelError> {
         assert_eq!(root_pa.len(), graph.roots.len(), "a pressure per root");
@@ -76,8 +77,8 @@ impl TreeSolver {
         for (root, _) in graph.roots.iter().zip(root_pa) {
             dirichlet[root.node as usize] += root.conductance;
         }
-        for well in wells {
-            dirichlet[well.node as usize] += well.g.iter().sum::<f64>();
+        for &(node, g) in wells {
+            dirichlet[node as usize] += g;
         }
 
         // Breadth first from the roots' nodes, then from any node not reached.
@@ -169,34 +170,26 @@ impl TreeSolver {
             roots: (graph.roots.iter().zip(root_pa))
                 .map(|(root, &pa)| (root.node, root.conductance, pa))
                 .collect(),
-            wells: wells
-                .iter()
-                .map(|well| (well.node, well.g.clone()))
-                .collect(),
+            wells: wells.iter().map(|&(node, _)| node).collect(),
         })
     }
 
     /// The node pressures in Pa of the trees with the sources `rhs_nodes` (um^3/s into each node,
-    /// 0 for the plain flow problem), the roots at their pressures and each well's voxels at
-    /// `tissue_pa_at_wells` (a pressure per voxel of each well, in the order of
-    /// [`Well::voxels`]). Double precision, on the calling thread.
+    /// 0 for the plain flow problem), the roots at their pressures and the voxels of each well at
+    /// their pressures: `held[w]` is the flow into the well's node from its voxels with the node
+    /// at 0, the sum of its links' conductances times their voxels' pressures. Double precision,
+    /// on the calling thread.
     ///
-    /// Panics if `rhs_nodes` does not hold a value per node, or `tissue_pa_at_wells` a pressure
-    /// per voxel of each well.
-    pub fn solve(&self, rhs_nodes: &[f64], tissue_pa_at_wells: &[Vec<f64>]) -> Vec<f64> {
+    /// Panics if `rhs_nodes` does not hold a value per node, or `held` a value per well.
+    pub fn solve(&self, rhs_nodes: &[f64], held: &[f64]) -> Vec<f64> {
         assert_eq!(rhs_nodes.len(), self.order.len(), "a value per node");
-        assert_eq!(
-            tissue_pa_at_wells.len(),
-            self.wells.len(),
-            "pressures per well"
-        );
+        assert_eq!(held.len(), self.wells.len(), "a value per well");
         let mut rhs = rhs_nodes.to_vec();
         for &(node, g, pa) in &self.roots {
             rhs[node as usize] += g * pa;
         }
-        for ((node, g), pa) in self.wells.iter().zip(tissue_pa_at_wells) {
-            assert_eq!(g.len(), pa.len(), "a pressure per voxel of a well");
-            rhs[*node as usize] += g.iter().zip(pa).map(|(g, p)| g * p).sum::<f64>();
+        for (&node, &flow) in self.wells.iter().zip(held) {
+            rhs[node as usize] += flow;
         }
         let mut x = vec![0.0; rhs.len()];
         self.solve_in_place(&mut rhs, &mut x);

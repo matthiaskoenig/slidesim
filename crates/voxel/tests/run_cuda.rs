@@ -191,7 +191,9 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     // Set 10 trees at 1000 um, whose transport needs some 105 MB of device memory, with all the
     // device's memory but 48 MiB taken by a buffer of the test: the run is refused with the
     // transport's need and the free bytes once the problem is assembled, before the perfusion is
-    // solved (no progress line of it), and leaves no output.
+    // solved (no progress line of it), and leaves no output. The free memory is the device's: the
+    // test runs alone (.config/nextest.toml) and needs an idle GPU, which no other process
+    // allocates on meanwhile (`CUDA_VISIBLE_DEVICES`).
     let Some(dev) = cuda_or_skip() else { return };
     log::set_logger(&Lines).unwrap();
     log::set_max_level(log::LevelFilter::Info);

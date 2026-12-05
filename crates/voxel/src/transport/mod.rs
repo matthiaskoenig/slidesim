@@ -44,6 +44,7 @@ mod cuda;
 pub(crate) mod layout;
 pub mod levels;
 pub(crate) mod plan;
+mod wells;
 
 use contracts::{ContractError, Precision};
 use rayon::ThreadPool;
@@ -120,18 +121,20 @@ impl Transport {
     /// arrays sized from the plan's counts and checked against the device's free memory before
     /// any is allocated ([`crate::cuda::memory::transport_bytes_of`]).
     ///
-    /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`])
-    /// and a CPU of 0 threads; [`VoxelError::Solver`] where its pool cannot be built;
-    /// [`VoxelError::Memory`] where the transport does not fit the CUDA device;
+    /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`]) or
+    /// whose faces are released ([`TransportPlan::faces_released`]) and a CPU of 0 threads;
+    /// [`VoxelError::Solver`] where its pool cannot be built; [`VoxelError::Memory`] where the
+    /// transport does not fit the CUDA device;
     /// [`VoxelError::Levels`] for more levels than a CUDA device takes ([`CUDA_LEVELS_LIMIT`]),
     /// naming the longest base step within it; [`VoxelError::Capacity`] for more faces than its
     /// links index (2^31); [`VoxelError::Cuda`] where NVRTC or the driver
     /// fail.
     pub fn new(
-        plan: TransportPlan,
+        mut plan: TransportPlan,
         device: &Device,
         precision: Precision,
     ) -> Result<Transport, VoxelError> {
+        plan.ensure_faces()?;
         if plan.dt.is_nan() {
             return Err(VoxelError::Contract(ContractError::Invalid(
                 "the transport's plan has no step yet: give it one with TransportPlan::with_dt"
@@ -151,10 +154,15 @@ impl Transport {
                 let state = Box::new(cpu::Cpu::new(&plan));
                 Backend::Cpu { pool, state }
             }
-            Device::Cuda(device) => Backend::Cuda(match precision {
-                Precision::Single => Box::new(cuda::Gpu::<f32>::new(&plan, device)?),
-                Precision::Double => Box::new(cuda::Gpu::<f64>::new(&plan, device)?),
-            }),
+            Device::Cuda(device) => {
+                let state: Box<dyn cuda::DeviceTransport> = match precision {
+                    Precision::Single => Box::new(cuda::Gpu::<f32>::new(&plan, device)?),
+                    Precision::Double => Box::new(cuda::Gpu::<f64>::new(&plan, device)?),
+                };
+                // The device holds the faces now: the host keeps what the outputs read.
+                plan.release_faces();
+                Backend::Cuda(state)
+            }
         };
         Ok(Transport {
             plan,
@@ -245,7 +253,8 @@ impl Transport {
         self.longest
     }
 
-    /// The plan.
+    /// The plan; on a CUDA device with its faces released ([`TransportPlan::faces_released`]),
+    /// which the device holds.
     pub fn plan(&self) -> &TransportPlan {
         &self.plan
     }

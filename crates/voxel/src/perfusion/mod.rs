@@ -18,6 +18,8 @@ pub mod tree;
 
 use std::ops::Range;
 
+use std::sync::Arc;
+
 use rayon::prelude::*;
 
 use contracts::Precision;
@@ -29,8 +31,9 @@ use crate::{Device, PerfusionProblem, VoxelError};
 pub struct PerfusionSolution {
     /// The pressure of each voxel in the order of [`crate::Grid::index`]: a free voxel's from the
     /// solve, a bead voxel's its bead's ([`PerfusionProblem::bead_pa`]), and NaN for a voxel
-    /// that is no unknown (without tissue, or with every face closed and no well).
-    pub tissue_pa: Vec<f64>,
+    /// that is no unknown (without tissue, or with every face closed and no well). Shared with the
+    /// transport plans of the trees mode, whose well links' flows read it.
+    pub tissue_pa: Arc<[f64]>,
     /// The pressure of each node of [`PerfusionProblem::graph`].
     pub node_pa: Vec<f64>,
     /// The flow through the face between each voxel and its neighbour along `+x`, `+y` and `+z`
@@ -40,17 +43,16 @@ pub struct PerfusionSolution {
     /// The flow along each edge of the graph, positive from its node `a` (towards the root) to
     /// its node `b`.
     pub edge_flow: Vec<f64>,
-    /// The flow of each well, from its node into each voxel of [`crate::Well::voxels`] in their
-    /// order.
-    pub well_flow: Vec<Vec<f64>>,
     /// The flow out of the beads of each tag 1, 2 and 3 (arterial, portal, venous) into the
     /// voxels around them, at index `tag - 1`; empty in the trees mode, which has no beads.
     pub bead_flow: Vec<f64>,
     /// The flow from each root's Dirichlet point into its node, in the order of
     /// [`crate::VesselGraph::roots`].
     pub root_flow: Vec<f64>,
-    /// The flow from each terminal's node into the tissue, the sum of its well's flows, in the
-    /// order of [`crate::VesselGraph::terminals`].
+    /// The flow from each terminal's node into the tissue, the sum of its well's flows in the
+    /// order of the well's voxels, in the order of [`crate::VesselGraph::terminals`]. The flow of
+    /// a link, from the node into a voxel, is its conductance times the pressure drop
+    /// ([`PerfusionSolution::well_flows`]).
     pub terminal_flow: Vec<f64>,
     /// The conjugate gradient's iterations.
     pub iterations: u32,
@@ -66,6 +68,22 @@ pub struct PerfusionSolution {
     /// [`Tolerances`]. It is the stated `imbalance` where nothing flows in or the solve took no
     /// iteration.
     pub imbalance_tolerance: f64,
+}
+
+impl PerfusionSolution {
+    /// The flows of the well `w` of `problem` (the problem solved), from its node into each of its
+    /// voxels: the voxels in their order and the flows `g (p_node - p_voxel)` of their links
+    /// ([`crate::Wells::for_each_link`]).
+    pub fn well_flows(&self, problem: &PerfusionProblem, w: usize) -> (Vec<u32>, Vec<f64>) {
+        let p = self.node_pa[problem.wells.wells()[w].node as usize];
+        let (mut voxels, mut flows) = (Vec::new(), Vec::new());
+        let tissue = &problem.fractions.tissue;
+        problem.wells.for_each_link(w, tissue, |v, g| {
+            voxels.push(v as u32);
+            flows.push(g * (p - self.tissue_pa[v]));
+        });
+        (voxels, flows)
+    }
 }
 
 /// The tolerances of a perfusion solve ([`solve_with`]).

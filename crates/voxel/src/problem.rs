@@ -8,10 +8,11 @@
 //! the voxels of the beads are Dirichlet voxels at their tree's terminal pressure and there are
 //! no vessel nodes; in the trees mode ([`VoxelTerminals::Trees`]) each root of a tree is a
 //! Dirichlet point at its root pressure and each terminal node is coupled to the voxels of a
-//! ball around it by a well ([`Well`]).
+//! ball around it by a well ([`crate::Well`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use contracts::{
     Coefficient, ContractError, Perfusion, TerminalTree, VoxelSpec, VoxelTerminals,
@@ -20,37 +21,10 @@ use contracts::{
 use rayon::prelude::*;
 use vessels::{Capsule, TreeId, VesselTrees};
 
-use crate::fractions::{SAMPLES, samples_inside, voxel_ranges};
+use crate::fractions::voxel_ranges;
 use crate::graph::{TerminalPoint, lumen_capsules, terminal_points};
-use crate::{Fractions, GraphTerminal, Grid, VesselGraph, VoxelError};
-
-/// The coupling of one terminal node of a tree to the tissue voxels of the ball around its
-/// terminal point (trees mode).
-///
-/// The node exchanges with voxel `voxels[n]` through the conductance `g[n]`, `G w_n` for the
-/// conductance `G` of the terminal and the voxel's weight `w_n`. `G` is the well conductance
-/// ([`well_conductance`]), or, where the study gives the terminals of the tree a conductance
-/// `G_t` (`perfusion.terminal_conductance_um3_per_s_pa`, the vessels below the terminal the tree
-/// does not resolve), the two in series, `1 / (1 / G_well + 1 / G_t)`. The weight `w_n` is the
-/// voxel's overlap with the ball, the share of its [`crate::fractions::SAMPLES_PER_AXIS`] cubed
-/// samples within the ball's radius of the terminal point (as [`Fractions`] samples the lumen),
-/// times its tissue fraction, normalised to sum 1 over the ball. Voxels of weight 0, outside the
-/// ball or wholly lumen, are left out, and the part of a ball beyond the box faces holds no
-/// voxel, so the weights of a ball the box or the lumen cut are renormalised over its tissue
-/// voxels and `g` always sums to `G`. Balls of terminals close to each other overlap: each lists
-/// the voxels they share, and their exchanges add.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Well {
-    /// The terminal, by its index in [`VesselGraph::terminals`].
-    pub terminal: u32,
-    /// The terminal's node, by its index in [`VesselGraph::nodes`].
-    pub node: u32,
-    /// The voxels of the ball the node exchanges with, by their linear index ([`Grid::index`]),
-    /// ascending.
-    pub voxels: Vec<u32>,
-    /// The conductance between the node and each voxel of `voxels`, in um^3/(s Pa).
-    pub g: Vec<f64>,
-}
+use crate::wells::Wells;
+use crate::{Fractions, Grid, VesselGraph, VoxelError};
 
 /// The steady perfusion problem of a voxel scene: the coefficients of the pressure system, built
 /// once per run by [`PerfusionProblem::assemble`].
@@ -81,9 +55,10 @@ pub struct PerfusionProblem {
     /// equals in the order of the terminals. A value per voxel in the beads mode; empty in the
     /// trees mode, where empty means no beads: every voxel is free.
     pub bead_tag: Vec<u8>,
-    /// The well of each terminal of the trees, in the order of [`VesselGraph::terminals`]; none
-    /// in the beads mode.
-    pub wells: Vec<Well>,
+    /// The well of each terminal of the trees, in the order of [`VesselGraph::terminals`], and
+    /// what finds their links ([`Wells`]); none in the beads mode. Shared with the transport's
+    /// plans, which find the links alike.
+    pub wells: Arc<Wells>,
     /// The trees as a graph of vessel pieces. Empty in the beads mode, which does not simulate
     /// the trees.
     pub graph: VesselGraph,
@@ -106,7 +81,7 @@ impl PerfusionProblem {
     /// The trees mode rasterizes the graph of the trees ([`VesselGraph::rasterize`]); the beads
     /// mode places only the terminals on the trees, for the points and the vessel radii of its
     /// beads, with the same checks of the trees and of the terminals and the same radius as the
-    /// graph's terminals ([`GraphTerminal`]). The voxels' fractions, the faces and the wells
+    /// graph's terminals ([`crate::GraphTerminal`]). The voxels' fractions, the faces and the wells
     /// run on the threads of the rayon pool `assemble` is called in (`ThreadPool::install`; the
     /// global pool outside one), and the problem is the same bit for bit on any number of them.
     ///
@@ -167,7 +142,7 @@ impl PerfusionProblem {
                     face_g,
                     bead_pa,
                     bead_tag,
-                    wells: Vec::new(),
+                    wells: Arc::new(Wells::default()),
                     graph,
                     root_pa: Vec::new(),
                     fractions,
@@ -178,14 +153,15 @@ impl PerfusionProblem {
                 let ball_um = (spec.terminal_ball_um)
                     .expect("a trees scene has a terminal ball, VoxelSpec::validate checks");
                 let terminal_g = &perfusion.terminal_conductance_um3_per_s_pa;
-                let wells = wells(&grid, &graph, &fractions.tissue, sigma, ball_um, terminal_g)?;
+                let wells =
+                    Wells::new(&grid, &graph, &fractions.tissue, sigma, ball_um, terminal_g)?;
                 let root_pa = root_pressures(&graph, perfusion)?;
                 PerfusionProblem {
                     grid,
                     face_g,
                     bead_pa: [f64::NAN; 4],
                     bead_tag: Vec::new(),
-                    wells,
+                    wells: Arc::new(wells),
                     graph,
                     root_pa,
                     fractions,
@@ -371,27 +347,6 @@ fn beads(
     Ok(bead_tag)
 }
 
-/// The well of each terminal of `graph` ([`Well`]), with the conductance of its tree's
-/// terminals in series where `terminal_g` gives one, a terminal per task on the threads of the
-/// rayon pool; the error of the first terminal in their order that has one.
-fn wells(
-    grid: &Grid,
-    graph: &VesselGraph,
-    tissue: &[f32],
-    sigma: f64,
-    ball_um: f64,
-    terminal_g: &BTreeMap<TerminalTree, f64>,
-) -> Result<Vec<Well>, VoxelError> {
-    let wells: Vec<Result<Well, VoxelError>> = (graph.terminals.par_iter().enumerate())
-        .map(|(t, terminal)| {
-            let series = terminal_tree(terminal.tree).and_then(|tree| terminal_g.get(&tree));
-            let series = series.copied();
-            well(grid, t as u32, terminal, tissue, sigma, ball_um, series)
-        })
-        .collect();
-    wells.into_iter().collect()
-}
-
 /// The study's name of `tree`, a tree with terminals; `None` for the biliary tree, which has
 /// none.
 pub fn terminal_tree(tree: TreeId) -> Option<TerminalTree> {
@@ -401,76 +356,6 @@ pub fn terminal_tree(tree: TreeId) -> Option<TerminalTree> {
         TreeId::V => Some(TerminalTree::V),
         TreeId::B => None,
     }
-}
-
-/// The well of `terminal`, the terminal `t` of the graph, with the terminal conductance `series`
-/// in series with its well conductance where there is one: the well's conductances sum to `1 /
-/// (1 / G + 1 / series)`, split over its voxels by the same weights.
-fn well(
-    grid: &Grid,
-    t: u32,
-    terminal: &GraphTerminal,
-    tissue: &[f32],
-    sigma: f64,
-    ball_um: f64,
-    series: Option<f64>,
-) -> Result<Well, VoxelError> {
-    let error = |message: String| VoxelError::Terminal {
-        tree: terminal.tree,
-        at_um: terminal.at_um,
-        message,
-    };
-    let g_well =
-        well_conductance(sigma, terminal.radius_um, ball_um).map_err(|e| error(e.to_string()))?;
-    let g_total = match series {
-        Some(g_terminal) => 1.0 / (1.0 / g_well + 1.0 / g_terminal),
-        None => g_well,
-    };
-    let ball = Capsule {
-        a: terminal.at_um,
-        b: terminal.at_um,
-        r: ball_um,
-    };
-    let mut voxels = Vec::new();
-    let mut weights = Vec::new();
-    let mut samples = 0;
-    // The terminal lies in the closed box, so its ball meets the grid.
-    if let Some([along_x, along_y, along_z]) = voxel_ranges(grid, &ball) {
-        for k in along_z {
-            for j in along_y.clone() {
-                for i in along_x.clone() {
-                    let index = grid.index([i, j, k]);
-                    let inside = samples_inside(grid, &ball, [i, j, k]).count_ones();
-                    samples += inside;
-                    let w = f64::from(inside) / SAMPLES as f64 * f64::from(tissue[index]);
-                    if w > 0.0 {
-                        voxels.push(index as u32);
-                        weights.push(w);
-                    }
-                }
-            }
-        }
-    }
-    if samples == 0 {
-        return Err(error(format!(
-            "its ball of {ball_um} um holds no sample point of the {h} um voxels: make \
-             terminal_ball_um at least {h} um, the voxel size",
-            h = grid.voxel_um
-        )));
-    }
-    let sum: f64 = weights.iter().sum();
-    if sum == 0.0 {
-        return Err(error(format!(
-            "its ball of {ball_um} um reaches no tissue: every voxel in it is wholly lumen"
-        )));
-    }
-    let g = weights.iter().map(|w| g_total * w / sum).collect();
-    Ok(Well {
-        terminal: t,
-        node: terminal.node,
-        voxels,
-        g,
-    })
 }
 
 /// The pressure at each root of `graph` ([`PerfusionProblem::root_pa`]).
@@ -490,38 +375,4 @@ fn root_pressures(graph: &VesselGraph, perfusion: &Perfusion) -> Result<Vec<f64>
                 })
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_ball_holding_no_sample_is_an_error_naming_the_terminal() {
-        // A ball of 10 um at a corner of voxels of 100 um, whose nearest samples lie 12.5 um
-        // away along each axis: `assemble` refuses a ball below the voxel size before, so the
-        // well is asked for directly.
-        let grid = Grid::new([[0.0; 3], [400.0; 3]], 100.0).unwrap();
-        let terminal = GraphTerminal {
-            tree: TreeId::P,
-            row: 0,
-            node: 0,
-            at_um: [200.0; 3],
-            radius_um: 4.0,
-            pressure_pa: None,
-            flow_um3_per_s: None,
-        };
-        let tissue = vec![1.0; grid.len()];
-        let error = well(&grid, 0, &terminal, &tissue, 1.0, 10.0, None).unwrap_err();
-        let VoxelError::Terminal { tree, at_um, .. } = &error else {
-            panic!("{error}");
-        };
-        assert_eq!((*tree, *at_um), (TreeId::P, [200.0; 3]));
-        let message = error.to_string();
-        assert!(message.contains("no sample"), "{message}");
-        assert!(
-            message.contains("10 um") && message.contains("100 um"),
-            "{message}"
-        );
-    }
 }

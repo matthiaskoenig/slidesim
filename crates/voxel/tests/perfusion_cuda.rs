@@ -18,6 +18,7 @@ use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
 
+use common::balls::overlapping_wells;
 use common::entries::{assert_three_entries_balance, three_entries_problem};
 use common::{beads_past_32_bit_indices, box_with_bead_faces, empty_graph};
 
@@ -151,6 +152,43 @@ fn gpu_perfusion_of_a_tree_entering_the_box_three_times_balances_and_matches_the
 }
 
 #[test]
+fn gpu_perfusion_of_overlapping_balls_cut_by_the_box_and_the_lumen_balances_and_matches_the_cpu() {
+    // The implicit wells on the device: two arterial balls sharing most of their voxels and cut
+    // by the lumen, a venous ball cut by the box. Each terminal's flow is that of its well's
+    // links, and the roots' flows balance the terminals'.
+    let Some(dev) = cuda_or_skip() else { return };
+    let gpu = Device::Cuda(dev);
+    let problem = overlapping_wells();
+    let cpu = solve("overlapping balls, CPU", &problem, &ONE, Precision::Double);
+    for (precision, rel) in [(Precision::Double, 1e-10), (Precision::Single, 1e-8)] {
+        let what = format!("overlapping balls, GPU {precision:?}");
+        let on_gpu = solve(&what, &problem, &gpu, precision);
+        assert_matches(&on_gpu, &cpu, rel, &what);
+        for w in 0..problem.wells.len() {
+            let terminal = problem.wells.wells()[w].terminal as usize;
+            let links: f64 = on_gpu.well_flows(&problem, w).1.iter().sum();
+            let q = on_gpu.terminal_flow[terminal];
+            assert!(
+                (q - links).abs() <= 1e-12 * q.abs(),
+                "{what}: terminal {terminal} carries {q:e}, its links {links:e}"
+            );
+            let expected = cpu.terminal_flow[terminal];
+            assert!(
+                (q - expected).abs() <= 1e-6 * expected.abs(),
+                "{what}: terminal {terminal} carries {q:e}, on the CPU {expected:e}"
+            );
+        }
+        let roots: f64 = on_gpu.root_flow.iter().sum();
+        let terminals: f64 = on_gpu.terminal_flow.iter().sum();
+        let inflow: f64 = on_gpu.root_flow.iter().filter(|q| **q > 0.0).sum();
+        assert!(
+            (roots - terminals).abs() <= 1e-9 * inflow,
+            "{what}: roots {roots:e}, terminals {terminals:e}"
+        );
+    }
+}
+
+#[test]
 fn gpu_single_perfusion_reaches_the_same_tolerance() {
     let Some(dev) = cuda_or_skip() else { return };
     let gpu = Device::Cuda(dev);
@@ -176,9 +214,6 @@ fn solution_bits(solution: &PerfusionSolution) -> Vec<u64> {
         all.extend(bits(flux));
     }
     all.extend(bits(&solution.edge_flow));
-    for flows in &solution.well_flow {
-        all.extend(bits(flows));
-    }
     all.extend(bits(&solution.bead_flow));
     all.extend(bits(&solution.root_flow));
     all.extend(bits(&solution.terminal_flow));
@@ -209,7 +244,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     let grid = Grid::new([[0.0; 3], [4000.0; 3]], 1.0).unwrap();
     let free = dev.free_memory().unwrap();
     for precision in [Precision::Single, Precision::Double] {
-        let needed = perfusion_bytes(grid.dims, 0, 0, precision);
+        let needed = perfusion_bytes(grid.dims, &Default::default(), 0, precision);
         assert!(needed > free, "{needed} bytes fit in {free}");
         match dev.ensure_fits("the perfusion solve", needed) {
             Err(VoxelError::Memory {
@@ -230,7 +265,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
         face_g: [Vec::new(), Vec::new(), Vec::new()],
         bead_pa: [f64::NAN, 1.0, f64::NAN, 0.0],
         bead_tag: Vec::new(),
-        wells: Vec::new(),
+        wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
         fractions: Fractions {
@@ -243,7 +278,10 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
         match perfusion::solve(&problem, &gpu, precision, RTOL) {
             Err(VoxelError::Memory { part, needed, free }) => {
                 assert_eq!(part, "the perfusion solve");
-                assert_eq!(needed, perfusion_bytes(problem.grid.dims, 0, 0, precision));
+                assert_eq!(
+                    needed,
+                    perfusion_bytes(problem.grid.dims, &Default::default(), 0, precision)
+                );
                 assert!(needed > free);
             }
             other => panic!("{precision:?}: {:?}", other.map(|s| s.iterations)),
@@ -267,7 +305,8 @@ fn the_device_memory_of_a_solve_stays_within_its_estimate() {
     // other processes on a shared GPU move too: the test runs alone (.config/nextest.toml), and
     // what the driver took counts only from a solve after which the free memory is back where it
     // was, within the tolerance; after `ATTEMPTS` solves without, that check is skipped with its
-    // reason printed. The engine's own buffers are always checked.
+    // reason printed. The engine's own buffers are always checked. An idle GPU, which no other
+    // process allocates on meanwhile (`CUDA_VISIBLE_DEVICES`), checks the driver's too.
     let Some(dev) = cuda_or_skip() else { return };
     let gpu = Device::Cuda(dev.clone());
     for mode in ["trees", "beads"] {
@@ -326,8 +365,9 @@ fn single_precision_needs_less_device_memory_than_double() {
         [100, 100, 20],
     ] {
         let voxels = dims.iter().product::<usize>() as f64;
-        let [single, double] = [Precision::Single, Precision::Double]
-            .map(|precision| perfusion_bytes(dims, 0, 0, precision) as f64 / voxels);
+        let [single, double] = [Precision::Single, Precision::Double].map(|precision| {
+            perfusion_bytes(dims, &Default::default(), 0, precision) as f64 / voxels
+        });
         eprintln!("{dims:?}: {single:.1} bytes per voxel in single, {double:.1} in double");
         assert!(single <= double, "{dims:?}");
         if voxels > 1e7 {

@@ -225,7 +225,8 @@ pub(super) fn transport_field(
     let base_steps = transport.steps();
     let levels = transport.plan().levels();
     let counts = levels.histogram();
-    let mut faces = vec![0u64; counts.len()];
+    let mut faces = levels.well_links.clone();
+    faces.resize(counts.len(), 0);
     for &l in &levels.face {
         faces[usize::from(l)] += 1;
     }

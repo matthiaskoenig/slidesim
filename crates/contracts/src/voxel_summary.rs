@@ -189,7 +189,7 @@ pub struct VoxelLevel {
     /// The cells of the level: tissue voxels and vessel pieces.
     pub cells: u64,
     /// The faces of the level (each the finer level of its two cells), the boundary faces (bead
-    /// links, roots) among them.
+    /// links, roots) and the well links among them.
     pub faces: u64,
     /// The steps the level took over the run: `2^l` per base step.
     pub steps: u64,

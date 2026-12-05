@@ -358,14 +358,36 @@ signed flow and its flux at its lower voxel, an array per axis, and its upwind s
 its flow. A tissue cell's storage \(\phi\, \theta_c\, h^3\) and its faces' diffusive conductances
 \(D \phi h\, \bar\theta\) are computed in the kernel from the voxels' tissue fractions (`float`), in
 double and rounded once, as the CPU's plan computes them, so they are the same bits. Only the
-explicit faces (the edges and the wells) and the boundary faces keep their cells in lists, and the
-cells with any (the nodes, the voxels in a well or beside a bead) keep a row of them. A tissue
-face's flux is computed once, by its lower voxel, a cell of the face's level or of the level below
-it, one thread per axis of each; each cell then gathers the fluxes of its tissue faces, then those
-of its row, in the order of the CPU's row and without atomics; a cell with more than 64 faces (the
-terminal nodes of the trees, up to some 400) is summed by a block of threads in a fixed tree. The
-kernels are compiled without fused multiply-adds, so each operation rounds as on the CPU, and the
-concentrations are the same bits as with lists of every face.
+explicit faces (the edges) and the boundary faces keep their cells in lists, and the cells with
+any (the nodes, the voxels beside a bead) keep a row of them. A tissue face's flux is computed
+once, by its lower voxel, a cell of the face's level or of the level below it, one thread per axis
+of each; each cell then gathers the fluxes of its tissue faces, then those of its row, in the order
+of the CPU's row and without atomics; a cell with more than 64 faces (the terminal nodes of the
+trees) is summed by a block of threads in a fixed tree. The kernels are compiled without fused
+multiply-adds, so each operation rounds as on the CPU, and the concentrations are the same bits as
+with lists of every face.
+
+The well links have no list either ([no list of links](perfusion.md#trees-mode-terminals-as-wells)):
+a voxel finds the balls that reach it through its bin, a terminal node's links run over the rows
+of its wells' balls' boxes, and each link's conductance, its flow \(g_{ni} (p_n - p_i)\) from the
+node's pressure and the voxel's (the perfusion's, in double, 8 bytes per voxel) and its upwind flux
+are computed where the flux is used. A voxel adds its links' fluxes in its row after its tissue
+faces and edges, in the order of the terminals, as the CPU does. A node's links are many (some
+25000 per terminal of set 10 at 200 um, 2.7e5 of set 1000 at 100 um), so the faces kernel of an
+event sums them a row of a box at a time, a thread per row in the order of the voxels, into two
+values per row (the links of the node's level and of the level above), and the node adds its rows'
+values in the order of its wells and their rows, by a block of threads that strides over them and
+adds its threads' sums in a fixed tree where it has more than 64 links: an order other than the
+CPU's, so that in double the trees' concentrations agree with the CPU's to some 1e-13 (2.0e-13 on
+set 10, as with the explicit links). Both cells of a link compute its flux from the same values,
+its cells' values at the start and at the end of the link's interval (a cell of the link's level
+keeps its value at the start in its prediction's place once its first stage has read the
+prediction), so the two get the same bits and the link conserves mass without a register of its
+own; a cell below the link's level gathers the link's fluxes over its interval in its register as
+it does an edge's. The wells take some 2.6 bytes per link on set 10 at 200 um and 0.8 on set 1000
+at 100 um (their balls, rows, surface sample counts, bins, the two sums per row and the wells of
+each node and level), and the voxels' pressures 8 bytes per voxel, where a list took 32 bytes per
+link.
 
 The launches of a base step's finer levels are captured once into a CUDA graph of at most 9
 levels, which each base step launches once per interval of the level above them (once for the
@@ -373,12 +395,13 @@ whole base step where it has at most 9 levels), the coarser levels' events launc
 around it, with the substep and the event the graph starts at written to the device before each
 launch. A graph takes some 7 KB of device memory per kernel (6912 bytes measured on an RTX 4090,
 which the memory estimate counts as 8 KiB): a single graph of the 16 levels a CUDA device takes
-at most would hold 655 000 kernels and 4.5 GB; one of 9 levels holds at most 5110 and 36 MB.
+at most would hold 655000 kernels and 4.5 GB; one of 9 levels holds at most 5110 and 36 MB.
 
 Measured on an RTX 4090 against the CPU on set 10 at 1000 um (trees: 194000 cells over 9
 levels; beads: 8 levels), with a bolus of 1 mM for 20 s at the arterial and portal inflow, over
 60 s (653 base steps in the trees mode): in double the concentrations agree to 2.0e-13 of the
-highest in the trees mode (the long rows and the continuity amount are summed in another order)
+highest in the trees mode (the long rows, a terminal node's well links and the continuity amount
+are summed in another order)
 and to the bit in the beads mode, the amounts and the boundaries' inflows and outflows to 3.4e-16;
 in `float` the concentrations agree to 1.5e-6, the amounts to 1.2e-7, the continuity amount to
 7.9e-6 of the amount, the balance closes to 2e-16 of the amount, and no concentration is
@@ -389,16 +412,20 @@ same bits in either precision. Per base step, with the device memory the transpo
 
 | Set 10 trees | Cells | CPU, 32 threads | GPU, double | GPU, `float` | GPU memory estimate, `float` |
 | --- | --- | --- | --- | --- | --- |
-| 1000 um | 194000 | 0.16 s | 0.0106 s | 0.0087 s | 105 MB (15 MB held) |
-| 500 um | 1.5 million | 0.32 s | 0.0141 s | 0.0103 s | 212 MB |
-| 200 um | 23.6 million | 3.16 s | 0.117 s | 0.103 s | 1.93 GB (82 bytes per cell) |
+| 1000 um | 194000 | 0.16 s | 0.0183 s | 0.0141 s | 136 MB (16.5 MB held) |
+| 500 um | 1.5 million | 0.35 s | 0.0202 s | 0.0147 s | 256 MB |
+| 200 um | 23.6 million | 2.87 s | 0.124 s | 0.099 s | 2.14 GB (90 bytes per cell) |
 
 At 1000 um the step is bound by its some 2500 kernels in sequence (2 (2^9 - 1) events of the
 levels), not by the cells. With a list of every face instead of the faces found by the grid (157
 bytes per cell at 200 um), the GPU took 0.0080 s, 0.0091 s and 0.0785 s per base step in `float`
 and 0.0097 s, 0.0117 s and 0.0874 s in double on the same machine: the grid's faces cost 9 % to
 33 % of the step's time, most at the finer levels, whose cells are scattered over the grid, for
-half the memory.
+half the memory. With a list of every well link (32 bytes per link) instead of the links found
+from the balls, the GPU took 0.0089 s, 0.0105 s and 0.104 s per base step in `float` and 0.0104
+s, 0.0143 s and 0.117 s in double: the balls cost the coarse grids most, whose events are many
+and short, each summing the rows of its terminals' boxes, and nothing at 200 um, where the list's
+reads cost as much.
 
 ## In a run
 

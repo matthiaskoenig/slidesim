@@ -12,9 +12,7 @@ use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::perfusion::multigrid::{Multigrid, level_dims};
 use voxel::perfusion::tree::TreeSolver;
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
-use voxel::{
-    Device, Edge, Fractions, Grid, Node, PerfusionProblem, Root, VesselGraph, VoxelError, Well,
-};
+use voxel::{Device, Edge, Fractions, Grid, Node, PerfusionProblem, Root, VesselGraph, VoxelError};
 
 mod common;
 
@@ -250,7 +248,7 @@ fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem 
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
         bead_pa: [f64::NAN; 4],
         bead_tag: Vec::new(),
-        wells: Vec::new(),
+        wells: Default::default(),
         graph,
         root_pa: vec![dp, 0.0],
         fractions: Fractions::new(&grid, &[], false),
@@ -352,25 +350,20 @@ fn tree_flow_shares_match_the_generator() {
             .iter()
             .map(|e| e.conductance)
             .fold(0.0, f64::max);
-    let wells: Vec<Well> = (graph.terminals.iter().enumerate())
-        .map(|(t, terminal)| Well {
-            terminal: t as u32,
-            node: terminal.node,
-            voxels: vec![0],
-            g: vec![held],
-        })
+    let wells: Vec<(u32, f64)> = (graph.terminals.iter())
+        .map(|terminal| (terminal.node, held))
         .collect();
-    let terminal_pa: Vec<Vec<f64>> = (graph.terminals.iter())
+    // Each terminal held at its pressure through the link: the flow into its node with the node
+    // at 0.
+    let terminal_flow: Vec<f64> = (graph.terminals.iter())
         .map(|terminal| {
-            vec![
-                terminal
-                    .pressure_pa
-                    .expect("set 10 states its terminal pressures"),
-            ]
+            held * terminal
+                .pressure_pa
+                .expect("set 10 states its terminal pressures")
         })
         .collect();
     let solver = TreeSolver::new(&graph, &wells, &root_pa).unwrap();
-    let node_pa = solver.solve(&vec![0.0; graph.nodes.len()], &terminal_pa);
+    let node_pa = solver.solve(&vec![0.0; graph.nodes.len()], &terminal_flow);
     // The flow into each terminal node along its one edge: the difference of the held link
     // would lose the digits.
     let flows: Vec<f64> = (graph.terminals.iter())
@@ -504,13 +497,8 @@ fn the_tree_solve_on_the_segments_of_set_10_has_the_generators_node_pressures() 
                         });
                         root_pa.push(pa);
                     } else {
-                        wells.push(Well {
-                            terminal: wells.len() as u32,
-                            node,
-                            voxels: vec![0],
-                            g: vec![g],
-                        });
-                        held_pa.push(vec![pa]);
+                        wells.push((node, g));
+                        held_pa.push(g * pa);
                     }
                 }
                 (Some(_), Some(_)) => panic!("a segment between two held points"),
@@ -558,8 +546,8 @@ fn inflow_equals_outflow() {
     assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
     assert!(solution.residual <= 1e-10, "{}", solution.residual);
     // The terminals' flows are their wells' flows.
-    for (well, flows) in problem.wells.iter().zip(&solution.well_flow) {
-        let sum: f64 = flows.iter().sum();
+    for (w, well) in problem.wells.wells().iter().enumerate() {
+        let sum: f64 = solution.well_flows(&problem, w).1.iter().sum();
         assert_close(
             solution.terminal_flow[well.terminal as usize],
             sum,
@@ -598,13 +586,13 @@ fn a_terminal_on_a_piece_without_a_voxel_couples_through_its_well() {
         .unwrap();
     let node = problem.graph.terminals[t].node;
     assert_eq!(problem.graph.nodes[node as usize].voxel, None);
-    let well = &problem.wells[t];
-    assert_eq!(well.node, node);
-    assert!(!well.voxels.is_empty() && well.g.iter().sum::<f64>() > 0.0);
+    assert_eq!(problem.wells.wells()[t].node, node);
+    let (voxels, g) = problem.wells.links(t, &problem.fractions.tissue);
+    assert!(!voxels.is_empty() && g.iter().sum::<f64>() > 0.0);
     let solution = solve_and_report("a terminal at the face", &problem, &ONE);
     assert_three_entries_balance(&problem, &solution, "a terminal at the face, CPU");
     let q = solution.terminal_flow[t];
-    let sum: f64 = solution.well_flow[t].iter().sum();
+    let sum: f64 = solution.well_flows(&problem, t).1.iter().sum();
     assert!(q > 0.0, "the arterial terminal at the face carries {q:e}");
     assert_close(q, sum, 1e-12, "the terminal's flow, its well's");
 }
@@ -697,9 +685,6 @@ fn solution_bits(solution: &PerfusionSolution) -> Vec<u64> {
         all.extend(bits(flux));
     }
     all.extend(bits(&solution.edge_flow));
-    for flows in &solution.well_flow {
-        all.extend(bits(flows));
-    }
     all.extend(bits(&solution.bead_flow));
     all.extend(bits(&solution.root_flow));
     all.extend(bits(&solution.terminal_flow));

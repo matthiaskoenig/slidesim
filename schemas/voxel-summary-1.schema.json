@@ -242,7 +242,7 @@
           "type": "integer"
         },
         "faces": {
-          "description": "The faces of the level (each the finer level of its two cells), the boundary faces (bead\nlinks, roots) among them.",
+          "description": "The faces of the level (each the finer level of its two cells), the boundary faces (bead\nlinks, roots) and the well links among them.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

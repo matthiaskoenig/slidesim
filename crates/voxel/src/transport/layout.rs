@@ -7,20 +7,23 @@
 //! cell finds its neighbours by the grid's strides, and each tissue face keeps its signed flow
 //! and its flux (from the lower voxel to the upper one) at its lower voxel, one array per axis:
 //! no index of a cell, no row of links; a face's level's cells and the cells below them compute
-//! the fluxes of their faces towards `+d` of the level. The
-//! other faces (the edges and the well links, the explicit faces) and the boundary faces keep
-//! their cells, and the cells with any of them (the linked cells: the nodes and the tissue cells
-//! with a well link or a bead link) a compressed row of links to them.
+//! the fluxes of their faces towards `+d` of the level. The other faces (the edges, the explicit
+//! faces) and the boundary faces keep their cells, and the cells with any of them (the linked
+//! cells: the nodes and the tissue cells with a bead link) a compressed row of links to them. The
+//! well links keep nothing: a voxel finds its wells in the bins of the balls, a node in the wells
+//! of each node ([`super::plan::PlanWells`]), and both compute a link's flux from the balls and
+//! the pressures.
 //!
 //! A cell sums its faces of a level in the order of the plan's row: its tissue faces towards
 //! `-z`, `-y`, `-x`, `+x`, `+y` and `+z` (the order of their lower voxels and axes, the plan's
-//! order), then its explicit links in their order.
+//! order), its edges, its well links, then its boundary faces.
 //!
 //! The cells of each level are listed apart: the plain cells (the tissue cells without an
-//! explicit link) by their voxels, those without a face of the level above first, so the cells
-//! below a level (whose registers its faces fill) are the end of the level below; the linked
-//! cells with their rows, those a thread sums first, then those of more than
-//! [`TRANSPORT_LONG_ROW`] links, a block each; and the linked cells below each level alike.
+//! explicit link or a boundary face) by their voxels, those without a face or well link of the
+//! level above first, so the cells below a level (whose registers its faces fill) are the end of
+//! the level below; the linked cells with their rows, those a thread sums first, then those of
+//! more than [`TRANSPORT_LONG_ROW`] links (well links included), a block each; and the linked
+//! cells below each level alike.
 
 use rayon::prelude::*;
 
@@ -48,17 +51,21 @@ pub(crate) fn face_bit(d: usize) -> u8 {
 pub(crate) const GRAPH_LEVELS: u32 = 9;
 
 /// The links of a cell to its faces of its own level and of the level above, each the number of
-/// its tissue faces and of its explicit links.
+/// its tissue faces, of its explicit links (edges and boundary faces) and of its well links.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Lengths {
     /// The tissue faces of its own level.
     pub(crate) own_tissue: u32,
     /// The explicit links of its own level.
     pub(crate) own_explicit: u32,
+    /// The well links of its own level.
+    pub(crate) own_wells: u64,
     /// The tissue faces of the level above.
     pub(crate) fine_tissue: u32,
     /// The explicit links of the level above.
     pub(crate) fine_explicit: u32,
+    /// The well links of the level above.
+    pub(crate) fine_wells: u64,
 }
 
 impl Lengths {
@@ -79,22 +86,30 @@ impl Lengths {
                 (true, false) => &mut lengths.fine_explicit,
             } += 1;
         }
+        plan.well_links_of(c, |link, node| {
+            if levels.cell[plan.other_cell(&link, node) as usize] > l {
+                lengths.fine_wells += 1;
+            } else {
+                lengths.own_wells += 1;
+            }
+        });
         lengths
     }
 
     /// Whether the cell's row of its own level is long, a block's to sum.
     pub(crate) fn long_own(&self) -> bool {
-        (self.own_tissue + self.own_explicit) as usize > TRANSPORT_LONG_ROW
+        u64::from(self.own_tissue + self.own_explicit) + self.own_wells > TRANSPORT_LONG_ROW as u64
     }
 
     /// Whether the cell's row of the level above is long.
     pub(crate) fn long_fine(&self) -> bool {
-        (self.fine_tissue + self.fine_explicit) as usize > TRANSPORT_LONG_ROW
+        u64::from(self.fine_tissue + self.fine_explicit) + self.fine_wells
+            > TRANSPORT_LONG_ROW as u64
     }
 
-    /// Whether the cell has a face of the level above its own.
+    /// Whether the cell has a face or a well link of the level above its own.
     pub(crate) fn below(&self) -> bool {
-        self.fine_tissue + self.fine_explicit > 0
+        u64::from(self.fine_tissue + self.fine_explicit) + self.fine_wells > 0
     }
 }
 
@@ -394,8 +409,8 @@ impl Slots {
 pub(crate) struct Layout {
     /// The highest level.
     pub(crate) max: u32,
-    /// The plan's index of each explicit face (an edge or a well link), by level, then kind,
-    /// then the plan's order.
+    /// The plan's index of each explicit face (an edge), by level, then kind, then the plan's
+    /// order.
     pub(crate) faces: Vec<u32>,
     /// Where each level's explicit faces start in `faces`, and their end.
     pub(crate) face_start: Vec<u32>,
@@ -455,7 +470,7 @@ impl Layout {
         let explicit = n_faces - tissue_faces + plan.boundary_faces.len();
         if explicit as u64 >= u64::from(SIGN) {
             return Err(VoxelError::Capacity {
-                what: "edges, well links and boundary faces of a transport on a CUDA device",
+                what: "edges and boundary faces of a transport on a CUDA device",
                 count: explicit as u64,
                 limit: u64::from(SIGN),
                 within: "a link holds (a 31-bit index and the sign bit)",
@@ -788,8 +803,17 @@ mod tests {
 
         /// The kernels' net flux into the slot `c` over its tissue faces of level `t` with the
         /// fluxes `tflux` (from the lower voxel to the upper one), then its explicit links `links`
-        /// with the fluxes `flux`, in order.
-        fn net(&self, c: usize, t: u8, tflux: &[f64], links: &[u32], flux: &[f64]) -> f64 {
+        /// with the fluxes `flux` (the boundary faces' from `bound_at`) and its well links' fluxes
+        /// into it `wells`, in order: the edges, the well links, the boundary faces.
+        fn net(
+            &self,
+            c: usize,
+            t: u8,
+            tflux: &[f64],
+            (links, bound_at): (&[u32], u32),
+            flux: &[f64],
+            wells: &[f64],
+        ) -> f64 {
             let mut sum = 0.0;
             if c < self.voxels() {
                 for i in 0..6 {
@@ -803,7 +827,15 @@ mod tests {
                     sum += if c == low { -tflux[at] } else { tflux[at] };
                 }
             }
-            for &link in links {
+            let split = links.partition_point(|&link| link & !SIGN < bound_at);
+            for &link in &links[..split] {
+                let q = flux[(link & !SIGN) as usize];
+                sum += if link & SIGN != 0 { -q } else { q };
+            }
+            for &q in wells {
+                sum += q;
+            }
+            for &link in &links[split..] {
                 let q = flux[(link & !SIGN) as usize];
                 sum += if link & SIGN != 0 { -q } else { q };
             }
@@ -823,8 +855,31 @@ mod tests {
         let device = Device::of(plan);
         let voxels = device.voxels();
         let n_faces = plan.faces.len();
-        let all = n_faces + plan.boundary_faces.len();
+        // The well links in the order of the wells and their voxels, each with its index there.
+        let mut wells = Vec::new();
+        if let Some(w) = &plan.wells {
+            for well in 0..w.wells.len() {
+                w.of_well(well, &plan.tissue, |link| wells.push(link));
+            }
+        }
+        let index: std::collections::HashMap<(u32, u32), usize> = (wells.iter().enumerate())
+            .map(|(k, link)| ((link.well, link.voxel), k))
+            .collect();
+        let n_wells = wells.len();
+        let all = n_faces + n_wells + plan.boundary_faces.len();
         let plan_flux: Vec<f64> = (0..all).map(|f| 2f64.powi(f as i32 % 1000)).collect();
+        // The fluxes into the cell `c` of its well links of level `t`, in the order of its row.
+        let well_nets = |c: usize, t: u8| -> Vec<f64> {
+            let mut nets = Vec::new();
+            plan.well_links_of(c, |link, node| {
+                let other = plan.other_cell(&link, node) as usize;
+                if levels.cell[c].max(levels.cell[other]) == t {
+                    let k = index[&(link.well, link.voxel)];
+                    nets.push(link.flux_into(node, plan_flux[n_faces + k]));
+                }
+            });
+            nets
+        };
         // The voxel of each tissue cell.
         let mut voxel_of = vec![0usize; plan.tissue_cells];
         for (v, &c) in plan.voxel_cell.iter().enumerate() {
@@ -868,22 +923,27 @@ mod tests {
             flux[i] = plan_flux[f as usize];
         }
         for (i, &b) in layout.bounds.iter().enumerate() {
-            flux[n_explicit + i] = plan_flux[n_faces + b as usize];
+            flux[n_explicit + i] = plan_flux[n_faces + n_wells + b as usize];
         }
         let (counts, _) = level_counts(plan);
         for (l, group) in groups(plan, levels).iter().enumerate() {
             let range = |start: &[u32]| start[l] as usize..start[l + 1] as usize;
-            // The group's fluxes: its faces' in the plan's order, then its boundary faces'.
+            // The group's fluxes: its faces' in the plan's order, its well links' in theirs, then
+            // its boundary faces'.
             let mut of_group: Vec<usize> = (0..n_faces)
                 .filter(|&f| usize::from(levels.face[f]) == l)
                 .collect();
-            of_group.sort_unstable();
+            of_group.extend((wells.iter().enumerate()).filter_map(|(k, link)| {
+                let (node, voxel) = plan.link_cells(link);
+                let level = levels.cell[node as usize].max(levels.cell[voxel as usize]);
+                (usize::from(level) == l).then_some(n_faces + k)
+            }));
             let mut fluxes: Vec<f64> = of_group.iter().map(|&f| plan_flux[f]).collect();
             fluxes.extend(
                 group
                     .boundary_index
                     .iter()
-                    .map(|&b| plan_flux[n_faces + b as usize]),
+                    .map(|&b| plan_flux[n_faces + n_wells + b as usize]),
             );
             let nets = group_nets(group, &fluxes);
             let net_of = |c: u32| nets[group.cells.binary_search(&c).unwrap()];
@@ -896,17 +956,20 @@ mod tests {
             };
             let level = l as u8;
             // The plain cells of the level, then those below the level above.
+            let bound_at = n_explicit as u32;
             for &v in &layout.plain[range(&layout.plain_start)] {
                 let c = cell_of(v as usize);
                 assert_eq!(levels.cell[c as usize], level);
-                let net = device.net(v as usize, level, &tflux, &[], &flux);
+                let wells = well_nets(c as usize, level);
+                let net = device.net(v as usize, level, &tflux, (&[], bound_at), &flux, &wells);
                 assert_eq!(net, net_of(c), "level {l}, plain cell {c}");
             }
             if l > 0 {
                 let below = layout.plain_below[l - 1] as usize..layout.plain_start[l] as usize;
                 for &v in &layout.plain[below] {
                     let c = cell_of(v as usize);
-                    let net = device.net(v as usize, level, &tflux, &[], &flux);
+                    let wells = well_nets(c as usize, level);
+                    let net = device.net(v as usize, level, &tflux, (&[], bound_at), &flux, &wells);
                     assert_eq!(net, net_of(c), "level {l}, plain cell {c} below");
                 }
             }
@@ -918,14 +981,16 @@ mod tests {
                 let o = layout.linked_start[l] as usize + o;
                 let links = &layout.own_links
                     [layout.own_offsets[o] as usize..layout.own_offsets[o + 1] as usize];
-                let net = device.net(s as usize, level, &tflux, links, &flux);
+                let wells = well_nets(cell_of(s as usize) as usize, level);
+                let net = device.net(s as usize, level, &tflux, (links, bound_at), &flux, &wells);
                 assert_eq!(net, net_of(cell_of(s as usize)), "level {l}, slot {s}");
             }
             for (j, &s) in layout.below[range(&layout.below_start)].iter().enumerate() {
                 let j = layout.below_start[l] as usize + j;
                 let links = &layout.fine_links
                     [layout.fine_offsets[j] as usize..layout.fine_offsets[j + 1] as usize];
-                let net = device.net(s as usize, level, &tflux, links, &flux);
+                let wells = well_nets(cell_of(s as usize) as usize, level);
+                let net = device.net(s as usize, level, &tflux, (links, bound_at), &flux, &wells);
                 assert_eq!(
                     net,
                     net_of(cell_of(s as usize)),
@@ -1012,8 +1077,8 @@ mod tests {
 
     #[test]
     fn the_explicit_faces_of_a_level_are_grouped_by_kind() {
-        // At 1.8 s: level 2 holds the root's edge and then the two wells, level 3 the edges at
-        // the bifurcation; the tissue faces are no explicit faces.
+        // At 1.8 s: level 2 holds the root's edge, level 3 the edges at the bifurcation; the
+        // tissue faces and the well links are no explicit faces.
         let plan = plan(1.0, 1000.0).with_dt(1.8).unwrap();
         let layout = Layout::new(&plan, &Slots::new(&plan).unwrap()).unwrap();
         let kinds: Vec<_> = (layout.faces.iter())
@@ -1023,7 +1088,7 @@ mod tests {
         sorted.sort();
         assert_eq!(kinds, sorted);
         assert!(kinds.iter().all(|&(_, k)| k >= FaceKind::Edge));
-        assert_eq!(layout.face_start, [0, 0, 0, 3, 6]);
+        assert_eq!(layout.face_start, [0, 0, 0, 1, 4]);
     }
 
     #[test]

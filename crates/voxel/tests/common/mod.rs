@@ -5,8 +5,38 @@
 
 use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph};
 
+pub mod balls;
 pub mod entries;
 pub mod transport;
+
+/// A well of a problem with its links found ([`voxel::Wells::links`]): its terminal, its node,
+/// its voxels in their order and their conductances.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WellLinks {
+    /// The terminal.
+    pub terminal: u32,
+    /// The terminal's node.
+    pub node: u32,
+    /// The voxels of its links, ascending.
+    pub voxels: Vec<u32>,
+    /// The conductance of each link.
+    pub g: Vec<f64>,
+}
+
+/// The wells of `problem` with their links found, in their order.
+pub fn wells_of(problem: &PerfusionProblem) -> Vec<WellLinks> {
+    (problem.wells.wells().iter().enumerate())
+        .map(|(w, well)| {
+            let (voxels, g) = problem.wells.links(w, &problem.fractions.tissue);
+            WellLinks {
+                terminal: well.terminal,
+                node: well.node,
+                voxels,
+                g,
+            }
+        })
+        .collect()
+}
 
 /// The viscosity of blood in Pa s, as the set 10 study.
 pub const MU: f64 = 0.0024;
@@ -44,7 +74,7 @@ pub fn box_with_bead_faces(
         face_g,
         bead_pa: [f64::NAN, p_low, f64::NAN, p_high],
         bead_tag,
-        wells: Vec::new(),
+        wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
         fractions: Fractions::new(&grid, &[], false),
@@ -70,7 +100,7 @@ pub fn beads_past_32_bit_indices() -> PerfusionProblem {
         face_g: [Vec::new(), Vec::new(), Vec::new()],
         bead_pa: [f64::NAN, 1000.0, f64::NAN, 500.0],
         bead_tag: vec![1],
-        wells: Vec::new(),
+        wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
         fractions: Fractions {

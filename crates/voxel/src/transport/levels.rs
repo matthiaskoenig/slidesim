@@ -4,14 +4,14 @@
 //! A cell's level is the least `l >= 0` with `dt / 2^l <= cfl S_c / rate_c`, its own stable
 //! step (the least of which is [`TransportPlan::stable_dt`]), then the levels are raised until
 //! the cells of every face differ by at most one: a cell then has faces of its own level and of
-//! the level above, no finer. A face takes the higher level of its cells, a boundary face its
-//! cell's. The transport steps the cells of each level with the faces of the level and the
-//! registers of their finer faces over each of the level's intervals.
+//! the level above, no finer. A face (and a well link) takes the higher level of its cells, a
+//! boundary face its cell's. The transport steps the cells of each level with the faces of the
+//! level and the registers of their finer faces over each of the level's intervals.
 
 use contracts::{ContractError, LEVELS_MAX_LIMIT};
 use rayon::prelude::*;
 
-use super::plan::{BoundaryFace, Face, NONE, TransportPlan};
+use super::plan::{BoundaryFace, Face, FaceKind, NONE, TransportPlan};
 use crate::VoxelError;
 
 /// The time step levels of the cells and faces of a [`TransportPlan`] for a base step: a cell or
@@ -23,6 +23,9 @@ pub struct Levels {
     /// The level of each face (the higher of its two cells'), then of each boundary face (its
     /// cell's), in the order of the plan's faces and boundary faces.
     pub face: Vec<u8>,
+    /// The number of well links at each level (the higher of the levels of a link's node and
+    /// voxel), from level 0 to [`Levels::max`]: none without wells.
+    pub well_links: Vec<u64>,
     /// The highest level, 0 where every cell is stable at the base step.
     pub max: u8,
 }
@@ -37,8 +40,8 @@ impl Levels {
     /// levels are then raised, from the highest down, until neighbouring cells (the two cells of
     /// a face) differ by at most one: every cell ends at the highest of its own level and
     /// `l_n - k` for each cell `n` `k` faces away, the least such levels, whatever the order of
-    /// the cells. Each face takes the higher level of its two cells, each boundary face its
-    /// cell's.
+    /// the cells (the node and the voxel of a well link are neighbours too). Each face and each
+    /// well link takes the higher level of its two cells, each boundary face its cell's.
     ///
     /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive, a `cfl`
     /// outside `(0, 0.5]` and a cap above [`LEVELS_MAX_LIMIT`]; [`VoxelError::Levels`] where cells
@@ -82,9 +85,22 @@ impl Levels {
             .map(|f| cell[f.up as usize].max(cell[f.down as usize]))
             .collect();
         face.extend((plan.boundary_faces.iter()).map(|f| cell[f.cell as usize]));
+        let count = needed as usize + 1;
+        let well_links = plan.fold_well_links(
+            || vec![0u64; count],
+            |counts, link| {
+                let (node, voxel) = plan.link_cells(&link);
+                counts[usize::from(cell[node as usize].max(cell[voxel as usize]))] += 1;
+            },
+            |mut a, b| {
+                a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+                a
+            },
+        );
         Ok(Levels {
             cell,
             face,
+            well_links,
             max: needed as u8,
         })
     }
@@ -127,10 +143,10 @@ fn level(dt: f64, limit: f64) -> u32 {
     l
 }
 
-/// Raises the levels `cell` of the cells of `plan` until the two cells of every face differ by
-/// at most one: from the highest level `L` down to 1, every cell below `L - 1` beside a cell of
-/// level `L` rises to `L - 1`. A round reads the levels of the round before and writes each
-/// cell's own, so the result does not depend on the threads.
+/// Raises the levels `cell` of the cells of `plan` until the two cells of every face and of every
+/// well link differ by at most one: from the highest level `L` down to 1, every cell below `L - 1`
+/// beside a cell of level `L` rises to `L - 1`. A round reads the levels of the round before and
+/// writes each cell's own, so the result does not depend on the threads.
 fn smooth(plan: &TransportPlan, cell: &mut Vec<u32>) {
     let n_faces = plan.faces.len();
     let max = cell.iter().copied().max().unwrap_or(0);
@@ -141,7 +157,7 @@ fn smooth(plan: &TransportPlan, cell: &mut Vec<u32>) {
             let own = now[c];
             let links = &plan.links[plan.offsets[c]..plan.offsets[c + 1]];
             let beside = || {
-                (links.iter())
+                let mut found = (links.iter())
                     .filter(|&&f| (f as usize) < n_faces)
                     .any(|&f| {
                         let face = &plan.faces[f as usize];
@@ -151,7 +167,13 @@ fn smooth(plan: &TransportPlan, cell: &mut Vec<u32>) {
                             face.up
                         };
                         now[other as usize] == top
-                    })
+                    });
+                if !found {
+                    plan.well_links_of(c, |link, node| {
+                        found |= now[plan.other_cell(&link, node) as usize] == top;
+                    });
+                }
+                found
             };
             *next = if own + 1 < top && beside() {
                 top - 1
@@ -206,9 +228,100 @@ impl Group {
     }
 }
 
-/// The groups of `plan` with `levels`, one per level from 0 to [`Levels::max`].
+/// The faces of a plan with its well links as faces after its own, and each cell's row over them:
+/// what the CPU's groups are cut from. The CPU, the reference for the grids it steps, holds a
+/// face per well link, which a plan does not ([`super::plan::PlanWells`]).
+struct Explicit {
+    /// The plan's faces, then its well links in the order of the wells and their voxels, each
+    /// oriented with its flow, first-order and without diffusion.
+    faces: Vec<Face>,
+    /// The level of each face, then of each boundary face.
+    level: Vec<u8>,
+    /// The faces of each cell in compressed rows over `links`.
+    offsets: Vec<usize>,
+    /// The faces of the cells, each an index into the faces and then the boundary faces
+    /// (`faces.len() + b`), ascending within a cell: its row of the plan, its well links after
+    /// its faces.
+    links: Vec<u32>,
+}
+
+impl Explicit {
+    /// The faces of `plan` with `levels` and its well links.
+    fn of(plan: &TransportPlan, levels: &Levels) -> Explicit {
+        let n_plan = plan.faces.len();
+        let cells = plan.cells();
+        let mut faces = plan.faces.clone();
+        let mut level = levels.face[..n_plan].to_vec();
+        if let Some(wells) = &plan.wells {
+            for w in 0..wells.wells.len() {
+                wells.of_well(w, &plan.tissue, |link| {
+                    let (node, voxel) = plan.link_cells(&link);
+                    let (up, down) = if link.node_up() {
+                        (node, voxel)
+                    } else {
+                        (voxel, node)
+                    };
+                    faces.push(Face {
+                        up,
+                        down,
+                        far: NONE,
+                        flow: link.flow(),
+                        diffusive: 0.0,
+                        kind: FaceKind::Well,
+                    });
+                    level.push(levels.cell[node as usize].max(levels.cell[voxel as usize]));
+                });
+            }
+        }
+        // The well links of each cell, ascending.
+        let mut start = vec![0usize; cells + 1];
+        for face in &faces[n_plan..] {
+            start[face.up as usize + 1] += 1;
+            start[face.down as usize + 1] += 1;
+        }
+        for c in 0..cells {
+            start[c + 1] += start[c];
+        }
+        let mut next = start.clone();
+        let mut of_cell = vec![0u32; start[cells]];
+        for (k, face) in faces.iter().enumerate().skip(n_plan) {
+            for c in [face.up, face.down] {
+                of_cell[next[c as usize]] = k as u32;
+                next[c as usize] += 1;
+            }
+        }
+        let n_all = faces.len() as u32;
+        level.extend_from_slice(&levels.face[n_plan..]);
+        let mut offsets = Vec::with_capacity(cells + 1);
+        let mut links = Vec::with_capacity(plan.links.len() + of_cell.len());
+        offsets.push(0);
+        for c in 0..cells {
+            let (own, bounds) = plan.row(c);
+            links.extend_from_slice(own);
+            links.extend_from_slice(&of_cell[start[c]..start[c + 1]]);
+            links.extend(bounds.iter().map(|&b| b - n_plan as u32 + n_all));
+            offsets.push(links.len());
+        }
+        Explicit {
+            faces,
+            level,
+            offsets,
+            links,
+        }
+    }
+}
+
+/// The groups of `plan` with `levels`, one per level from 0 to [`Levels::max`], its well links
+/// among the faces of their levels.
 pub(crate) fn groups(plan: &TransportPlan, levels: &Levels) -> Vec<Group> {
-    let n_faces = plan.faces.len();
+    let explicit = Explicit::of(plan, levels);
+    let Explicit {
+        faces: all_faces,
+        level: face_level,
+        offsets: all_offsets,
+        links: all_links,
+    } = &explicit;
+    let n_faces = all_faces.len();
     let count = usize::from(levels.max) + 1;
     // The cells of each group, ascending: each cell in its level's, and in the level above's
     // where it has a face of that level.
@@ -216,13 +329,13 @@ pub(crate) fn groups(plan: &TransportPlan, levels: &Levels) -> Vec<Group> {
     for c in 0..plan.cells() {
         let l = levels.cell[c];
         members[usize::from(l)].push(c as u32);
-        let links = &plan.links[plan.offsets[c]..plan.offsets[c + 1]];
-        if links.iter().any(|&f| levels.face[f as usize] > l) {
+        let links = &all_links[all_offsets[c]..all_offsets[c + 1]];
+        if links.iter().any(|&f| face_level[f as usize] > l) {
             members[usize::from(l) + 1].push(c as u32);
         }
     }
     // The far cells of the faces, which the reconstruction reads at their value.
-    for (face, &l) in plan.faces.iter().zip(&levels.face) {
+    for (face, &l) in all_faces.iter().zip(face_level) {
         if face.far != NONE {
             members[usize::from(l)].push(face.far);
         }
@@ -232,9 +345,9 @@ pub(crate) fn groups(plan: &TransportPlan, levels: &Levels) -> Vec<Group> {
         cells.dedup();
     }
     // The index of each face within its group.
-    let mut local_face = vec![NONE; levels.face.len()];
+    let mut local_face = vec![NONE; face_level.len()];
     let mut sizes = vec![(0u32, 0u32); count];
-    for (f, &l) in levels.face.iter().enumerate() {
+    for (f, &l) in face_level.iter().enumerate() {
         let size = &mut sizes[usize::from(l)];
         if f < n_faces {
             local_face[f] = size.0;
@@ -255,7 +368,7 @@ pub(crate) fn groups(plan: &TransportPlan, levels: &Levels) -> Vec<Group> {
                     .expect("a face's cell is in its group") as u32
             };
             let of_level = |c: u32| levels.cell[c as usize] == level;
-            let faces: Vec<Face> = (plan.faces.iter().zip(&levels.face))
+            let faces: Vec<Face> = (all_faces.iter().zip(face_level))
                 .filter(|&(_, &fl)| fl == level)
                 .map(|(face, _)| Face {
                     up: local(face.up),
@@ -270,7 +383,7 @@ pub(crate) fn groups(plan: &TransportPlan, levels: &Levels) -> Vec<Group> {
                 .collect();
             let (mut boundary_faces, mut boundary_index) = (Vec::new(), Vec::new());
             for (b, face) in plan.boundary_faces.iter().enumerate() {
-                if levels.face[n_faces + b] == level {
+                if face_level[n_faces + b] == level {
                     boundary_faces.push(BoundaryFace {
                         cell: local(face.cell),
                         ..*face
@@ -283,9 +396,9 @@ pub(crate) fn groups(plan: &TransportPlan, levels: &Levels) -> Vec<Group> {
             offsets.push(0);
             for &c in &cells {
                 let c = c as usize;
-                for &f in &plan.links[plan.offsets[c]..plan.offsets[c + 1]] {
+                for &f in &all_links[all_offsets[c]..all_offsets[c + 1]] {
                     let f = f as usize;
-                    if levels.face[f] == level {
+                    if face_level[f] == level {
                         let base = if f < n_faces { 0 } else { faces.len() as u32 };
                         links.push(base + local_face[f]);
                     }
@@ -403,11 +516,14 @@ mod tests {
         assert_eq!(groups[1].continuity[..2], [0.0, 0.0]);
         assert_eq!(groups[1].continuity[2], plan.continuity[3]);
         assert_ne!(plan.continuity[3], 0.0);
-        // Each face is in exactly one group, each cell's links split over its groups.
+        // Each face and each well link is in exactly one group, each cell's links split over its
+        // groups (a well link in the rows of its two cells).
         let faces: usize = groups.iter().map(|g| g.faces.len()).sum();
-        assert_eq!(faces, plan.faces.len());
+        assert_eq!(faces, plan.faces.len() + 2);
         let links: usize = groups.iter().map(|g| g.links.len()).sum();
-        assert_eq!(links, plan.links.len());
+        assert_eq!(links, plan.links.len() + 4);
+        // The two well links are of level 2, their nodes'.
+        assert_eq!(levels.well_links, [0, 0, 2, 0]);
     }
 
     #[test]

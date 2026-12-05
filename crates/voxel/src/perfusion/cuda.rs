@@ -4,7 +4,9 @@
 //! The conjugate gradient runs in double: its vectors over the tissue are on the device, a value
 //! per voxel of the grid, as are the operator's diagonal and faces; its vectors over the trees'
 //! nodes are on the host, as is the exact tree solve. Each operator application and each
-//! preconditioner application moves only the values at the wells' voxels between them. The
+//! preconditioner application moves only a value per well between them: the wells' links are
+//! found on the device from the balls (`kernels/wells.cu`), the flows into a voxel from its wells'
+//! nodes and each well's sum over its voxels with the CPU's bits. The
 //! preconditioner's V-cycle runs in the precision's `REAL` with the CPU's rules
 //! (`kernels/multigrid.cu`): the finest level's smoother and residual read the operator's double
 //! coefficients ([`Coeffs::Fine`]), held once on the device in either precision, the coarse
@@ -19,17 +21,20 @@
 use std::time::Instant;
 
 use contracts::Precision;
-use cudarc::driver::{CudaFunction, DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits};
+use cudarc::driver::{
+    CudaFunction, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits,
+};
 use rayon::prelude::*;
 
 use super::balance::{self, BeadFaces};
 use super::cpu::{
-    self, Convergence, MAX_ITERATIONS, Nodes, Pair, Rows, STAGNATION_FACTOR, STAGNATION_WINDOW,
+    self, Convergence, MAX_ITERATIONS, Nodes, Pair, STAGNATION_FACTOR, STAGNATION_WINDOW,
 };
 use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
 use super::{PerfusionSolution, Tissue, Tolerances};
 use crate::cuda::memory::{Buffer, PERFUSION_PART, perfusion_bytes};
+use crate::cuda::wells::{DeviceWells, WELLS};
 use crate::cuda::{
     COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, Real, check_launch_dims, cuda_error,
     grid3, linear,
@@ -101,10 +106,8 @@ struct Kernels {
     sum_partial: CudaFunction,
     /// The magnitudes of the tissue's rows of the residual.
     magnitude_rows: CudaFunction,
-    /// The values at the wells' voxels.
+    /// The values at the bead faces' voxels.
     gather: CudaFunction,
-    /// The wells' values taken from their voxels.
-    scatter_sub: CudaFunction,
     /// The operator's faces closed between unknowns and others.
     mask_faces: CudaFunction,
     /// `multigrid.cu`: the faces, held faces and wells of a coarse level.
@@ -113,8 +116,6 @@ struct Kernels {
     coarse_diag: CudaFunction,
     /// The finest level's right-hand side.
     load_b: CudaFunction,
-    /// The wells' flows into it.
-    load_wells: CudaFunction,
     /// The finest level's iterate out.
     store_x: CudaFunction,
     /// A red-black half sweep.
@@ -147,12 +148,10 @@ impl Kernels {
             sum_partial: vector.function("sum_partial")?,
             magnitude_rows: vector.function("magnitude_rows")?,
             gather: vector.function("gather")?,
-            scatter_sub: vector.function("scatter_sub")?,
             mask_faces: vector.function("mask_faces")?,
             coarsen: variants("coarsen")?,
             coarse_diag: multigrid.function("coarse_diag")?,
             load_b: multigrid.function("load_b")?,
-            load_wells: multigrid.function("load_wells")?,
             store_x: multigrid.function("store_x")?,
             half_sweep: variants("half_sweep")?,
             residual_restrict: variants("residual_restrict")?,
@@ -229,102 +228,140 @@ fn dims32(dims: [usize; 3]) -> [u32; 3] {
     dims.map(|n| n as u32)
 }
 
-/// The wells' voxels on the device and their couplings to the nodes on the host.
+/// The kernels' source of the wells' terms, compiled per precision with `--fmad=false` after
+/// [`WELLS`].
+const WELLS_KERNELS: &str = include_str!("../../kernels/wells.cu");
+
+/// The threads of a block of the wells' sums, a thread per ball: few, so the balls spread over
+/// the device's multiprocessors.
+const BALL_THREADS: u32 = 32;
+
+/// The wells on the device ([`DeviceWells`]) with the voxels' tissue fractions their links'
+/// conductances follow from, and a value per well to and from the host: the links are found by
+/// the kernels of `kernels/wells.cu`, none stored.
 struct Wells {
-    /// Each voxel any well reaches, once, in the order of the voxels.
-    cells: Buffer<u32>,
-    /// A value per cell of `cells`, to and from the host.
-    values: Buffer<f64>,
-    /// The values of `values` on the host.
-    host: Vec<f64>,
-    /// The wells of each cell of `cells`: the node and the conductance, the wells in their order.
-    rows: Rows,
-    /// The position in `cells` of each voxel of each well, in the order of its voxels.
-    positions: Vec<Vec<u32>>,
-    /// A value per well.
-    sums: Vec<f64>,
+    /// The balls, their rows and bins.
+    device: DeviceWells,
+    /// The tissue fraction of each voxel.
+    tissue: Buffer<f32>,
+    /// A value per well from the host: its node's.
+    node: Buffer<f64>,
+    /// A value per well to the host: its sum.
+    sums: Buffer<f64>,
+    /// The values of `node` on the host.
+    host_node: Vec<f64>,
+    /// The values of `sums` on the host.
+    host_sums: Vec<f64>,
+    /// The flows into the voxels from the nodes (`to_voxels`).
+    to_voxels: CudaFunction,
+    /// The sums over each ball (`ball_sums`).
+    ball_sums: CudaFunction,
 }
 
 impl Wells {
-    /// The wells of `problem` on `device`, `None` where it has none.
-    fn new(problem: &PerfusionProblem, device: &CudaDevice) -> Result<Option<Wells>, VoxelError> {
-        if problem.wells.is_empty() {
+    /// The wells of `problem` on `device` with their kernels in `precision`, `None` where it has
+    /// none.
+    fn new(
+        problem: &PerfusionProblem,
+        device: &CudaDevice,
+        precision: Precision,
+    ) -> Result<Option<Wells>, VoxelError> {
+        let Some(on_device) = DeviceWells::new(device, &problem.wells)? else {
             return Ok(None);
-        }
-        let mut voxels: Vec<u32> = (problem.wells.iter())
-            .flat_map(|w| w.voxels.iter().copied())
-            .collect();
-        voxels.sort_unstable();
-        voxels.dedup();
-        let position = |v: u32| voxels.binary_search(&v).expect("a voxel of a well") as u32;
-        let positions: Vec<Vec<u32>> = (problem.wells.iter())
-            .map(|w| w.voxels.iter().map(|&v| position(v)).collect())
-            .collect();
-        let couplings = (problem.wells.iter().zip(&positions)).flat_map(|(well, positions)| {
-            (positions.iter().zip(&well.g)).map(move |(&m, &g)| (m, well.node, g))
-        });
-        let rows = Rows::new(voxels.len(), couplings);
-        // The voxels' indices are 32-bit: a well's voxel indexes the grid as on the CPU.
-        let cells = voxels;
-        let mut on_device = Buffer::zeros(device, cells.len())?;
-        (device.stream().memcpy_htod(&cells, &mut on_device.slice))
-            .map_err(|e| cuda_error("the wells' cells", e))?;
+        };
+        let source = format!("{WELLS}\n{WELLS_KERNELS}");
+        let module = device.module("wells", &source, precision, &["--fmad=false"])?;
+        let n = problem.wells.len();
         Ok(Some(Wells {
-            cells: on_device,
-            values: Buffer::zeros(device, cells.len())?,
-            host: vec![0.0; cells.len()],
-            rows,
-            positions,
-            sums: vec![0.0; problem.wells.len()],
+            device: on_device,
+            tissue: Buffer::from_host(device, &problem.fractions.tissue)?,
+            node: Buffer::zeros(device, n)?,
+            sums: Buffer::zeros(device, n)?,
+            host_node: vec![0.0; n],
+            host_sums: vec![0.0; n],
+            to_voxels: module.function("to_voxels")?,
+            ball_sums: module.function("ball_sums")?,
         }))
     }
 
-    /// The number of cells, as the kernels' argument.
-    fn count(&self) -> u32 {
-        self.host.len() as u32
-    }
-
-    /// The wells' flows into each cell from the nodes at `x_n`, `sum g x_n`, into `values` on
-    /// the host and the device.
-    fn upload_from_nodes(&mut self, device: &CudaDevice, x_n: &[f64]) -> Result<(), VoxelError> {
-        let rows = &self.rows;
-        self.host.par_iter_mut().enumerate().for_each(|(m, w)| {
-            let mut sum = 0.0;
-            for &(node, g) in rows.row(m) {
-                sum += g * x_n[node as usize];
-            }
-            *w = sum;
-        });
+    /// Each well's node's value of `x_n` (its absolute value with `abs`) to the device.
+    fn upload_nodes(
+        &mut self,
+        device: &CudaDevice,
+        problem: &PerfusionProblem,
+        x_n: &[f64],
+        abs: bool,
+    ) -> Result<(), VoxelError> {
+        for (value, well) in self.host_node.iter_mut().zip(problem.wells.wells()) {
+            let x = x_n[well.node as usize];
+            *value = if abs { x.abs() } else { x };
+        }
         (device
             .stream()
-            .memcpy_htod(&self.host, &mut self.values.slice))
+            .memcpy_htod(&self.host_node, &mut self.node.slice))
         .map_err(|e| cuda_error("the wells' values to the device", e))
     }
 
-    /// `values` from the device into `host`, waiting for them.
-    fn download(&mut self, device: &CudaDevice) -> Result<(), VoxelError> {
-        (device
-            .stream()
-            .memcpy_dtoh(&self.values.slice, &mut self.host))
-        .map_err(|e| cuda_error("the wells' values from the device", e))?;
-        device.synchronize()
+    /// The flows into the voxels of a grid of `dims` voxels from the nodes uploaded
+    /// ([`Wells::upload_nodes`]): taken from `y` (the device address of the operator's result),
+    /// or with `load` the multigrid's right-hand side at the address `b` set to them plus `r`.
+    fn to_voxels(
+        &self,
+        device: &CudaDevice,
+        dims: [usize; 3],
+        load: bool,
+        [r, y, b]: [u64; 3],
+    ) -> Result<(), VoxelError> {
+        let [nx, ny, nz] = dims32(dims);
+        let arg = self.device.arg(device.stream());
+        let load = u32::from(load);
+        launch!(
+            device,
+            self.to_voxels,
+            grid3(dims, false),
+            &nx,
+            &ny,
+            &nz,
+            &arg,
+            &self.tissue.slice,
+            &self.node.slice,
+            &load,
+            &r,
+            &y,
+            &b
+        )
     }
 
-    /// Each well's flow `sum g x_t` into its node from the voxels' values `x_t` in `host`, into
-    /// `sums`, each well's voxels in their order (as the CPU's `well_sums`).
-    fn sums(&mut self, problem: &PerfusionProblem) {
-        let host = &self.host;
-        (self
-            .sums
-            .par_iter_mut()
-            .zip(&problem.wells)
-            .zip(&self.positions))
-        .for_each(|((sum, well), positions)| {
-            *sum = (positions.iter().zip(&well.g))
-                .map(|(&m, &g)| g * host[m as usize])
-                .sum();
-        });
+    /// Each well's sum over its links of the voxels' values at the device address `x` into
+    /// `host_sums`, waiting for them: `sum g x_t`, or with `magnitude` `sum g (|x_n| + |x_t|)`
+    /// with the nodes' absolute values uploaded ([`Wells::upload_nodes`]).
+    fn sums(&mut self, device: &CudaDevice, x: u64, magnitude: bool) -> Result<(), VoxelError> {
+        let arg = self.device.arg(device.stream());
+        let magnitude = u32::from(magnitude);
+        let cfg = linear(self.host_sums.len(), BALL_THREADS);
+        launch!(
+            device,
+            self.ball_sums,
+            cfg,
+            &arg,
+            &self.tissue.slice,
+            &x,
+            &self.node.slice,
+            &magnitude,
+            &mut self.sums.slice
+        )?;
+        (device
+            .stream()
+            .memcpy_dtoh(&self.sums.slice, &mut self.host_sums))
+        .map_err(|e| cuda_error("the wells' sums from the device", e))?;
+        device.synchronize()
     }
+}
+
+/// The device address of `buffer`'s values.
+fn address<T>(buffer: &Buffer<T>, device: &CudaDevice) -> u64 {
+    // The context does not track the streams' events (`CudaDevice::open`): the address alone.
+    buffer.slice.device_ptr(device.stream()).0
 }
 
 /// The free voxels beside the beads' faces on the device, whose pressures the imbalance reads:
@@ -461,12 +498,11 @@ pub(crate) fn solve(
     precision: Precision,
     tolerances: &Tolerances,
 ) -> Result<PerfusionSolution, VoxelError> {
-    let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
     let faces = BeadFaces::new(problem)?;
     let beads = faces.voxels.len();
     device.ensure_fits(
         PERFUSION_PART,
-        perfusion_bytes(problem.grid.dims, wells, beads, precision),
+        perfusion_bytes(problem.grid.dims, &problem.wells.sizes(), beads, precision),
     )?;
     check_launch_dims(problem.grid.dims)?;
     let start = Instant::now();
@@ -505,7 +541,7 @@ impl<'a, R: Real> Gpu<'a, R> {
         faces: BeadFaces,
     ) -> Result<Self, VoxelError> {
         let start = Instant::now();
-        let tree = TreeSolver::new(&problem.graph, &problem.wells, &problem.root_pa)?;
+        let tree = TreeSolver::new(&problem.graph, &cpu::held(problem), &problem.root_pa)?;
         let mut tissue = Tissue::new(problem, cpu::well_diagonal(problem));
         let nodes = Nodes::new(problem);
         let k = Kernels::load(device, R::PRECISION)?;
@@ -520,7 +556,7 @@ impl<'a, R: Real> Gpu<'a, R> {
         let coarse = (all[1..].iter())
             .map(|d| Coefficients::zeros(device, d.iter().product()))
             .collect::<Result<Vec<_>, _>>()?;
-        let wells = Wells::new(problem, device)?;
+        let wells = Wells::new(problem, device, R::PRECISION)?;
         let gathered = Gathered::new(device, &faces.voxels)?;
         let nodes_len = problem.graph.nodes.len();
         let mut gpu = Gpu {
@@ -771,7 +807,7 @@ impl<'a, R: Real> Gpu<'a, R> {
     fn apply(&mut self, x: usize, y: usize) -> Result<(), VoxelError> {
         let device = self.device;
         if let Some(wells) = &mut self.wells {
-            wells.upload_from_nodes(device, &self.n[x])?;
+            wells.upload_nodes(device, self.problem, &self.n[x], false)?;
         }
         let dims = self.problem.grid.dims;
         let [nx, ny, nz] = dims32(dims);
@@ -792,26 +828,14 @@ impl<'a, R: Real> Gpu<'a, R> {
             &mut ty.slice,
         )?;
         if let Some(wells) = &mut self.wells {
-            let m = wells.count();
-            let cfg = linear(m as usize, BLOCK);
-            let (cells, values) = (&wells.cells.slice, &mut wells.values.slice);
-            launch!(
-                device,
-                k.scatter_sub,
-                cfg,
-                &m,
-                cells,
-                &*values,
-                &mut ty.slice
-            )?;
-            launch!(device, k.gather, cfg, &m, cells, &tx.slice, values)?;
-            wells.download(device)?;
-            wells.sums(self.problem);
+            let at = [0, address(ty, device), 0];
+            wells.to_voxels(device, dims, false, at)?;
+            wells.sums(device, address(tx, device), false)?;
         }
         let (nx, ny) = two(&mut self.n, x, y);
         self.nodes.apply(nx, ny);
         if let Some(wells) = &self.wells {
-            for (well, sum) in self.problem.wells.iter().zip(&wells.sums) {
+            for (well, sum) in self.problem.wells.wells().iter().zip(&wells.host_sums) {
                 ny[well.node as usize] -= sum;
             }
         }
@@ -839,20 +863,9 @@ impl<'a, R: Real> Gpu<'a, R> {
             &mut level.b.slice
         )?;
         if let Some(wells) = &mut self.wells {
-            wells.upload_from_nodes(device, &self.first_n)?;
-            let m = wells.count();
-            let (cells, values) = (&wells.cells.slice, &wells.values.slice);
-            let cfg = linear(m as usize, BLOCK);
-            launch!(
-                device,
-                k.load_wells,
-                cfg,
-                &m,
-                cells,
-                &tr.slice,
-                values,
-                &mut level.b.slice
-            )?;
+            wells.upload_nodes(device, self.problem, &self.first_n, false)?;
+            let at = [address(tr, device), 0, address(&level.b, device)];
+            wells.to_voxels(device, self.problem.grid.dims, true, at)?;
         }
         level.x.zero()?;
         cycle(device, k, &self.op, &self.coarse, &mut self.levels, 0)?;
@@ -862,13 +875,8 @@ impl<'a, R: Real> Gpu<'a, R> {
         if has_nodes {
             self.rhs_n.copy_from_slice(&self.n[r]);
             if let Some(wells) = &mut self.wells {
-                let m = wells.count();
-                let cfg = linear(m as usize, BLOCK);
-                let (cells, values) = (&wells.cells.slice, &mut wells.values.slice);
-                launch!(device, k.gather, cfg, &m, cells, &tz.slice, values)?;
-                wells.download(device)?;
-                wells.sums(self.problem);
-                for (well, sum) in self.problem.wells.iter().zip(&wells.sums) {
+                wells.sums(device, address(tz, device), false)?;
+                for (well, sum) in self.problem.wells.wells().iter().zip(&wells.host_sums) {
                     self.rhs_n[well.node as usize] += sum;
                 }
             }
@@ -955,23 +963,13 @@ impl<'a, R: Real> Gpu<'a, R> {
         let nodes = self.nodes.magnitude(&self.n[X], &self.n[B]);
         let wells = match &mut self.wells {
             Some(wells) => {
-                let m = wells.count();
-                let (cells, values) = (&wells.cells.slice, &mut wells.values.slice);
-                let cfg = linear(m as usize, BLOCK);
-                launch!(
-                    device,
-                    self.k.gather,
-                    cfg,
-                    &m,
-                    cells,
-                    &self.t[X].slice,
-                    values
-                )?;
-                wells.download(device)?;
-                let (host, positions) = (&wells.host, &wells.positions);
-                cpu::well_magnitude(self.problem, &self.n[X], |w, k| {
-                    host[positions[w][k] as usize]
-                })
+                wells.upload_nodes(device, self.problem, &self.n[X], true)?;
+                wells.sums(device, address(&self.t[X], device), true)?;
+                let mut sum = 0.0;
+                for s in &wells.host_sums {
+                    sum += s;
+                }
+                sum
             }
             None => 0.0,
         };

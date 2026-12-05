@@ -24,7 +24,7 @@
 //! are captured once into a CUDA graph of at most [`super::layout::GRAPH_LEVELS`] levels (the
 //! whole base step where it has no more), which each base step launches once per interval of the
 //! level above its first, the coarser levels' events launched one by one around it: a graph takes
-//! some 7 KB of device memory per kernel, 4.5 GB for the 655 000 of a base step of 17 levels. The
+//! some 7 KB of device memory per kernel, 4.5 GB for the 655000 of a base step of 17 levels. The
 //! step lengths of the levels and the inflow concentrations of the boundaries at each event,
 //! which change from one base step to the next, are read from the device, written before each
 //! base step; each launch of the graph reads the substep and the event it starts at from the
@@ -48,6 +48,7 @@ use super::layout::{
 use super::plan::{NONE, TransportPlan};
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, TransportCounts, transport_bytes, transport_part};
+use crate::cuda::wells::{DeviceWells, WELLS, WellsArg};
 use crate::cuda::{
     CudaDevice, DOT_BLOCKS, DOT_THREADS, Real, TRANSPORT_THREADS, cuda_error, linear,
 };
@@ -241,12 +242,30 @@ struct ArraysArg {
     boundaries: u32,
     /// The highest level.
     max: u32,
-    /// Padding to 8 bytes.
-    unused: u32,
+    /// Whether the well links carry their flows (the field is advected).
+    advected: u32,
+    /// The wells' balls, rows, sample counts and bins (none in the beads mode).
+    wells: WellsArg,
+    well_pa: u64,
+    tissue_pa: u64,
+    node_well_start: u64,
+    node_wells: u64,
+    /// The flux into its node of each row of the wells' boxes, two values per row
+    /// ([`WellBuffers::rows`]).
+    well_rows: u64,
+    level_well_start: u64,
+    level_wells: u64,
+    level_rows_end: u64,
 }
 
-// The kernels' `Arrays` asserts the same size.
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 344);
+// The kernels' `Arrays` asserts the same size, and its kernel `layout` gives the offsets
+// ([`LAYOUT`]).
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 480);
+const _: () = assert!(std::mem::offset_of!(ArraysArg, steps) == 48);
+const _: () = assert!(std::mem::offset_of!(ArraysArg, u) == 248);
+const _: () = assert!(std::mem::offset_of!(ArraysArg, bound_at) == 328);
+const _: () = assert!(std::mem::offset_of!(ArraysArg, wells) == 344);
+const _: () = assert!(std::mem::offset_of!(ArraysArg, node_wells) == 440);
 
 // SAFETY: plain old data of the kernels' `Arrays`, field for field: device addresses as u64.
 unsafe impl DeviceRepr for ArraysArg {}
@@ -280,8 +299,17 @@ struct StepArg {
     block0: u32,
 }
 
-// The kernels' `Step` asserts the same size.
+// The kernels' `Step` asserts the same size, and its kernel `layout` gives the offsets
+// ([`LAYOUT`]).
 const _: () = assert!(std::mem::size_of::<StepArg>() == 88);
+const _: () = assert!(std::mem::offset_of!(StepArg, cells) == 16);
+const _: () = assert!(std::mem::offset_of!(StepArg, level) == 56);
+const _: () = assert!(std::mem::offset_of!(StepArg, block0) == 84);
+
+/// The offsets the kernel `layout` gives of the fields of the kernels' `Arrays` and `Step`,
+/// which NVRTC cannot assert at compile time: those of [`ArraysArg`] and [`StepArg`], asserted
+/// above, which [`Gpu::new`] compares them with.
+const LAYOUT: [u64; 8] = [48, 248, 328, 344, 440, 16, 56, 84];
 
 // SAFETY: plain old data of the kernels' `Step`, field for field.
 unsafe impl DeviceRepr for StepArg {}
@@ -563,6 +591,139 @@ pub(crate) struct Gpu<R: Real> {
     /// The free device memory the capture of the graph took, its instantiation and upload
     /// included.
     graph_memory: u64,
+    /// The wells of the trees mode, `None` without.
+    wells: Option<WellBuffers>,
+}
+
+/// The wells of a transport on the device: their balls ([`DeviceWells`]), the pressures their
+/// links' flows follow from, the wells of each node, the fluxes of the rows of their boxes into
+/// their nodes and the wells of each level.
+struct WellBuffers {
+    /// The balls, rows, sample counts and bins.
+    device: DeviceWells,
+    /// The pressure of each well's node in Pa.
+    well_pa: Buffer<f64>,
+    /// Where each node's wells start in `node_wells`, and their end.
+    node_start: Buffer<u32>,
+    /// The wells of each node.
+    node_wells: Buffer<u32>,
+    /// The flux into its node over the links of each row of the wells' boxes in a level's event,
+    /// in double: of the links of its node's level, then of the level above.
+    rows: Buffer<f64>,
+    /// Where the wells of each level start in `level_wells`, and their end.
+    level_start: Buffer<u32>,
+    /// The wells of each level, those whose node is of the level or of the level below,
+    /// ascending; room for two levels per well.
+    level_wells: Buffer<u32>,
+    /// The end of the rows of each of `level_wells` from its level's first.
+    level_rows: Buffer<u32>,
+    /// The rows of each level's wells' boxes ([`level_rows`]), on the host.
+    rows_of_level: Vec<u32>,
+    /// The pressure of each voxel in Pa, where the field is advected.
+    tissue_pa: Option<Buffer<f64>>,
+}
+
+impl WellBuffers {
+    /// The wells of `plan` on `device`, in the order of [`transport_buffers`]; `None` without.
+    fn new(plan: &TransportPlan, device: &CudaDevice) -> Result<Option<WellBuffers>, VoxelError> {
+        let Some(wells) = &plan.wells else {
+            return Ok(None);
+        };
+        let Some(on_device) = DeviceWells::new(device, &wells.wells)? else {
+            return Ok(None);
+        };
+        let well_pa = if wells.advected {
+            Buffer::from_host(device, &wells.node_pa)?
+        } else {
+            Buffer::zeros(device, wells.wells.len())?
+        };
+        let node_start = Buffer::from_host(device, &wells.node_offsets)?;
+        let node_wells = Buffer::from_host(device, &wells.node_wells)?;
+        let sizes = wells.wells.sizes();
+        let rows = Buffer::zeros(device, 2 * sizes.rows as usize)?;
+        let LevelWells {
+            start,
+            wells: of_level,
+            ends,
+        } = LevelWells::of(plan, wells)?;
+        let rows_of_level = (0..start.len() - 1)
+            .map(|l| level_rows(&start, &ends, l))
+            .collect();
+        Ok(Some(WellBuffers {
+            device: on_device,
+            well_pa,
+            node_start,
+            node_wells,
+            rows,
+            level_start: Buffer::from_host(device, &start)?,
+            level_wells: Buffer::from_host(device, &of_level)?,
+            level_rows: Buffer::from_host(device, &ends)?,
+            rows_of_level,
+            tissue_pa: if wells.advected {
+                Some(Buffer::from_host(device, &wells.tissue_pa)?)
+            } else {
+                None
+            },
+        }))
+    }
+}
+
+/// The wells of each level of a plan: those whose node is of the level or of the level below,
+/// ascending, each with the end of its box's rows from its level's first (the threads of the
+/// faces kernel's rows), padded to two levels per well.
+struct LevelWells {
+    /// Where the wells of each level start in `wells`, and their end (levels + 1 starts).
+    start: Vec<u32>,
+    /// The wells of each level.
+    wells: Vec<u32>,
+    /// The end of the rows of each of `wells` from its level's first.
+    ends: Vec<u32>,
+}
+
+impl LevelWells {
+    /// The wells of each level of `plan` with the wells `wells`.
+    ///
+    /// Errors: [`VoxelError::Capacity`] where a level's rows pass a 32-bit count.
+    fn of(plan: &TransportPlan, wells: &super::wells::PlanWells) -> Result<LevelWells, VoxelError> {
+        let levels = usize::from(plan.levels.max) + 1;
+        let level_of = |w: &crate::Well| plan.levels.cell[plan.tissue_cells + w.node as usize];
+        let all = wells.wells.wells();
+        let mut start = Vec::with_capacity(levels + 1);
+        let (mut of_level, mut ends) = (Vec::new(), Vec::new());
+        for l in 0..levels {
+            start.push(of_level.len() as u32);
+            let mut end = 0u64;
+            for (w, well) in all.iter().enumerate() {
+                let kn = usize::from(level_of(well));
+                if kn == l || kn + 1 == l {
+                    end += u64::from(well.size[1]) * u64::from(well.size[2]);
+                    let end = u32::try_from(end).map_err(|_| VoxelError::Capacity {
+                        what: "rows of the wells' boxes of a level",
+                        count: end,
+                        limit: u64::from(u32::MAX),
+                        within: "a 32-bit index holds",
+                    })?;
+                    of_level.push(w as u32);
+                    ends.push(end);
+                }
+            }
+        }
+        start.push(of_level.len() as u32);
+        of_level.resize(2 * all.len(), 0);
+        ends.resize(2 * all.len(), 0);
+        Ok(LevelWells {
+            start,
+            wells: of_level,
+            ends,
+        })
+    }
+}
+
+/// The rows of the wells' boxes of the level `l` of `start` and `ends` ([`LevelWells`]): the
+/// faces kernel's threads of the level's rows.
+fn level_rows(start: &[u32], ends: &[u32], l: usize) -> u32 {
+    let (first, last) = (start[l] as usize, start[l + 1] as usize);
+    if first == last { 0 } else { ends[last - 1] }
 }
 
 impl<R: Real> std::fmt::Debug for Gpu<R> {
@@ -603,7 +764,8 @@ impl<R: Real> Gpu<R> {
             "the blocks counted"
         );
         // Without fused multiply-adds, each operation rounds as on the CPU.
-        let module = device.module("transport", SOURCE, R::PRECISION, &["--fmad=false"])?;
+        let source = format!("{WELLS}\n{SOURCE}");
+        let module = device.module("transport", &source, R::PRECISION, &["--fmad=false"])?;
         let k = Kernels {
             faces: module.function("faces")?,
             stage_cells: module.function("stage_cells")?,
@@ -734,6 +896,7 @@ impl<R: Real> Gpu<R> {
             arrays: ArraysArg::default(),
             graph: None,
             graph_memory: 0,
+            wells: WellBuffers::new(plan, device)?,
             events,
         };
         drop(layout);
@@ -744,6 +907,7 @@ impl<R: Real> Gpu<R> {
             layer: (nx * ny) as u64,
         };
         gpu.arrays = gpu.arrays_of(grid, plan, n_explicit as u32);
+        gpu.check_layout(&module)?;
         // The transport holds all its buffers now: what the driver has left.
         device.synchronize()?;
         device.note_free_memory()?;
@@ -753,6 +917,33 @@ impl<R: Real> Gpu<R> {
         gpu.graph_memory = free.saturating_sub(device.free_memory()?);
         assert_eq!(captured, counts.graph_nodes, "the graph's kernels counted");
         Ok(gpu)
+    }
+
+    /// Checks that the kernels' `Arrays` and `Step` have the offsets of [`ArraysArg`] and
+    /// [`StepArg`] ([`LAYOUT`]), written by the kernel `layout` to the amount's partial sums,
+    /// which the next amount overwrites.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the launch or the copy fails or the offsets differ.
+    fn check_layout(&self, module: &crate::cuda::Module) -> Result<(), VoxelError> {
+        let layout = module.function("layout")?;
+        let cfg = LaunchConfig {
+            grid_dim: (1, 1, 1),
+            block_dim: (1, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let stream = self.device.stream();
+        let mut scratch = self.scratch.lock().expect("the scratch is not poisoned");
+        launch!(stream, layout, cfg, &mut scratch.partial.slice)?;
+        let offsets: Vec<u64> = (self.download(&scratch.partial, 0..LAYOUT.len(), "the layout")?)
+            .into_iter()
+            .map(f64::to_bits)
+            .collect();
+        if offsets != LAYOUT {
+            return Err(VoxelError::Cuda(format!(
+                "the kernels' Arrays and Step have the offsets {offsets:?}, cuda.rs's {LAYOUT:?}"
+            )));
+        }
+        Ok(())
     }
 
     /// The addresses of the transport's buffers and its constants as the kernels take them, with
@@ -802,7 +993,24 @@ impl<R: Real> Gpu<R> {
             bound_at: n_explicit,
             boundaries: self.boundaries,
             max: self.max,
-            unused: 0,
+            advected: u32::from(plan.wells.as_ref().is_some_and(|w| w.advected)),
+            wells: (self.wells.as_ref()).map_or_else(WellsArg::default, |w| w.device.arg(stream)),
+            well_pa: self
+                .wells
+                .as_ref()
+                .map_or(0, |w| address(&w.well_pa, stream)),
+            tissue_pa: (self.wells.as_ref())
+                .and_then(|w| w.tissue_pa.as_ref())
+                .map_or(0, |b| address(b, stream)),
+            node_well_start: (self.wells.as_ref()).map_or(0, |w| address(&w.node_start, stream)),
+            node_wells: self
+                .wells
+                .as_ref()
+                .map_or(0, |w| address(&w.node_wells, stream)),
+            well_rows: (self.wells.as_ref()).map_or(0, |w| address(&w.rows, stream)),
+            level_well_start: (self.wells.as_ref()).map_or(0, |w| address(&w.level_start, stream)),
+            level_wells: (self.wells.as_ref()).map_or(0, |w| address(&w.level_wells, stream)),
+            level_rows_end: (self.wells.as_ref()).map_or(0, |w| address(&w.level_rows, stream)),
         }
     }
 
@@ -890,11 +1098,18 @@ impl<R: Real> Gpu<R> {
         };
         let arrays = &self.arrays;
         let k = &self.k;
+        let rows = (self.wells.as_ref()).map_or(0, |w| w.rows_of_level[l]);
         let faces = || -> Result<(), VoxelError> {
             // A thread per axis of each cell of the level and below it, then per explicit face and
-            // per boundary face.
+            // per boundary face, then from the next whole warp a warp per row of the boxes of the
+            // level's wells.
             let tissue = n_cells + cells.bplain_n + cells.bshort_n + cells.blong_n;
-            let all = 3 * tissue as usize + step.n_faces as usize + step.n_bound as usize;
+            let head = 3 * tissue as usize + step.n_faces as usize + step.n_bound as usize;
+            let all = if rows == 0 {
+                head
+            } else {
+                head.next_multiple_of(32) + 32 * rows as usize
+            };
             let cfg = linear(all, TRANSPORT_THREADS);
             launch!(stream, k.faces, cfg, &step, arrays)
         };

@@ -4,6 +4,7 @@
 mod transport;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
@@ -193,7 +194,10 @@ pub fn run(
         let pressure: Vec<f32> = solution.tissue_pa.iter().map(|&p| p as f32).collect();
         store.write_property("pressure", &pressure, None)?;
         drop(pressure);
-        solution.tissue_pa = Vec::new();
+        // The plans of the trees mode compute the well links' flows from the voxels' pressures.
+        if problem.wells.is_empty() {
+            solution.tissue_pa = Arc::default();
+        }
         store.write_property("lumen_fraction", &problem.fractions.lumen, None)?;
         // The plans need of the fractions the tissue's alone.
         problem.fractions.lumen = Vec::new();

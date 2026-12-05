@@ -21,6 +21,7 @@ pub mod run;
 pub mod store;
 pub mod testing;
 pub mod transport;
+pub mod wells;
 
 pub use cuda::CudaDevice;
 pub use device::Device;
@@ -28,4 +29,5 @@ pub use error::VoxelError;
 pub use fractions::Fractions;
 pub use graph::{Edge, GraphTerminal, Node, Root, VesselGraph};
 pub use grid::Grid;
-pub use problem::{PerfusionProblem, Well};
+pub use problem::PerfusionProblem;
+pub use wells::{Well, WellSizes, Wells};

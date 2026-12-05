@@ -1,0 +1,132 @@
+// The wells of the trees mode on the device: the balls around the terminal points, each kept as
+// its box of voxels row by row, and the bins that find the balls reaching a voxel (the Rust
+// `crate::wells`, whose layouts these mirror). The engine prepends this file, after
+// `common.cuh`, to the kernel sources that take the wells' links; a source compiled with
+// `--fmad=false` sums them with the CPU's bits.
+//
+// A link of a well joins its node to a voxel of its ball: its conductance `(G w) / W` follows from
+// the ball's conductance `G` and the sum `W` of its weights, and the voxel's weight `w`, the
+// share of its 64 samples inside the ball times its tissue fraction, each in double in this
+// order. A well's links run over its box in the order of the voxels, a voxel's over the balls of
+// its bin in the order of the terminals.
+
+// A ball's box and conductance: the Rust `crate::cuda::wells::BallArg`.
+struct Ball {
+    u32 origin[3];  // the box's first voxel along x, y and z
+    u32 size[3];    // the box's voxels along x, y and z
+    u64 rows;       // the box's first row among the rows, its rows along x by y, then z
+    u64 samples;    // the box's first sample count
+    double conductance;  // G
+    double weight;       // W
+    u32 node;            // the well's node, by its index in the graph's nodes
+    u32 unused;
+};
+static_assert(sizeof(Ball) == 64, "the Rust BallArg");
+
+// A row of a ball's box along x: the Rust `crate::wells::BallRow`. Of its voxels, those from
+// `first` to `end` have a sample inside the ball, of them those from `inner` to `outer` every
+// sample; the counts of the others, from `first` to `inner` and from `outer` to `end`, are at
+// `samples` from the ball's first.
+struct BallRow {
+    unsigned short first, inner, outer, end;
+    u32 samples;
+};
+static_assert(sizeof(BallRow) == 12, "the Rust BallRow");
+
+// The wells of a grid: their balls, rows and sample counts, and the bins of `edge` voxels along
+// each axis, `bins` of them along x, y and z, bin `b`'s balls `bin_wells[bin_offsets[b]..
+// bin_offsets[b + 1]]` ascending. The Rust `crate::cuda::wells::WellsArg`.
+struct Wells {
+    const Ball* balls;
+    const BallRow* rows;
+    const unsigned char* samples;
+    const u32* bin_offsets;
+    const u32* bin_wells;
+    u32 edge;
+    u32 bins[3];
+    u32 dims[3];
+    u32 count;
+};
+static_assert(sizeof(Wells) == 72, "the Rust WellsArg");
+
+// The samples inside the ball of the row `r`'s voxel `x` (from the box's first), the ball's
+// sample counts from the row's at `samples`.
+__device__ __forceinline__ u32 row_inside(BallRow r, u32 x, const unsigned char* samples) {
+    if (x < r.first || x >= r.end) return 0;
+    if (x >= r.inner && x < r.outer) return 64;
+    if (x < r.inner) return samples[x - r.first];
+    return samples[r.inner - r.first + x - r.outer];
+}
+
+// The samples of the voxel (i, j, k) inside the ball `w`: 0 outside its box.
+__device__ __forceinline__ u32 ball_inside(const Wells& wells, u32 w, u32 i, u32 j, u32 k) {
+    const Ball b = wells.balls[w];
+    const u32 x = i - b.origin[0], y = j - b.origin[1], z = k - b.origin[2];
+    // Below the origin the differences wrap past the size.
+    if (x >= b.size[0] || y >= b.size[1] || z >= b.size[2]) return 0;
+    const BallRow r = wells.rows[b.rows + y + (u64)b.size[1] * z];
+    return row_inside(r, x, wells.samples + b.samples + r.samples);
+}
+
+// The weight of a voxel with `inside` samples inside a ball and the tissue fraction `tissue`,
+// before the normalisation: `inside / 64 * tissue`.
+__device__ __forceinline__ double well_weight(u32 inside, float tissue) {
+    return (double)inside / 64.0 * (double)tissue;
+}
+
+// Calls `f(w, g)` with the ball and the conductance of each link of the voxel `v`, (i, j, k), of
+// the tissue fraction `tissue`, the balls in their order: those that hold a sample of it, where
+// its tissue fraction is above 0, and for which `keep(w)` holds (asked first, so the links left
+// out cost no arithmetic).
+template <typename K, typename F>
+__device__ __forceinline__ void for_each_covering(const Wells& wells, u32 i, u32 j, u32 k,
+                                                  float tissue, K keep, F f) {
+    if (wells.count == 0 || !(tissue > 0.0f)) return;
+    const u32 e = wells.edge;
+    const u64 bin = i / e + (u64)wells.bins[0] * (j / e + (u64)wells.bins[1] * (k / e));
+    const u32 end = wells.bin_offsets[bin + 1];
+    for (u32 at = wells.bin_offsets[bin]; at < end; at++) {
+        const u32 w = wells.bin_wells[at];
+        if (!keep(w)) continue;
+        const u32 inside = ball_inside(wells, w, i, j, k);
+        if (inside == 0) continue;
+        const double weight = well_weight(inside, tissue);
+        if (weight > 0.0) {
+            const Ball& b = wells.balls[w];
+            f(w, b.conductance * weight / b.weight);
+        }
+    }
+}
+
+// Calls `f(v, g)` with the voxel (its linear index) and the conductance of each link of the
+// row `at` of the box of the ball `b` (its rows along x by y, then z), the voxels' tissue
+// fractions `tissue`, in the order of the voxels: those for which `keep(v)` holds (asked first),
+// of the voxels `x` of the row with `x % stride == first` (every voxel with `stride` 1).
+template <typename K, typename F>
+__device__ __forceinline__ void for_each_link_of_row(const Wells& wells, const Ball& b, u64 at,
+                                                     const float* tissue, K keep, F f,
+                                                     u32 first = 0, u32 stride = 1) {
+    const u64 nx = wells.dims[0], ny = wells.dims[1];
+    const u64 y = at % b.size[1], z = at / b.size[1];
+    const BallRow r = wells.rows[b.rows + at];
+    const unsigned char* samples = wells.samples + b.samples + r.samples;
+    const u64 base = b.origin[0] + nx * (b.origin[1] + y + ny * (b.origin[2] + z));
+    for (u32 x = r.first + (first + stride - r.first % stride) % stride; x < r.end; x += stride) {
+        const u64 v = base + x;
+        if (!keep(v)) continue;
+        const double weight = well_weight(row_inside(r, x, samples), tissue[v]);
+        if (weight > 0.0) f(v, b.conductance * weight / b.weight);
+    }
+}
+
+// Calls `f(v, g)` with the voxel (its linear index) and the conductance of each link of the
+// ball `w`, the voxels' tissue fractions `tissue`, in the order of the voxels.
+template <typename F>
+__device__ __forceinline__ void for_each_link(const Wells& wells, u32 w, const float* tissue,
+                                              F f) {
+    const Ball b = wells.balls[w];
+    const u64 rows = (u64)b.size[1] * b.size[2];
+    for (u64 at = 0; at < rows; at++) {
+        for_each_link_of_row(wells, b, at, tissue, [](u64) { return true; }, f);
+    }
+}

@@ -4,8 +4,9 @@
 //!
 //! The cells are the free tissue voxels (no bead, some tissue), whose storage is their blood
 //! volume `phi * tissue * h^3`, and then the nodes of the graph, whose storage is their lumen
-//! `volume_um3`. The faces are the tissue faces between two free voxels, the edges of the graph
-//! and the well links from a terminal node to each voxel of its ball; the boundary faces are
+//! `volume_um3`. The faces are the tissue faces between two free voxels and the edges of the
+//! graph, and the well links from a terminal node to each voxel of its ball are found from the
+//! wells' balls ([`PlanWells`]), their flows computed where they are used; the boundary faces are
 //! the bead links (a bead voxel to a free neighbour) and the roots of the trees. Bead voxels are
 //! no cells: an arterial or portal bead holds the inflow concentration of its tag, a venous bead
 //! absorbs what reaches it.
@@ -14,9 +15,10 @@ use contracts::{Condition, ContractError, FieldSpec, VoxelOptions, VoxelTerminal
 use rayon::prelude::*;
 
 use super::levels::{Levels, limit};
+pub(crate) use super::wells::{PlanWells, WellLink};
 use crate::perfusion::PerfusionSolution;
 use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
-use crate::{PerfusionProblem, VoxelError};
+use crate::{PerfusionProblem, VoxelError, WellSizes};
 
 /// The index of no cell: a voxel that is no cell, a face without a second upwind cell.
 pub(crate) const NONE: u32 = u32::MAX;
@@ -92,8 +94,9 @@ pub struct Boundary {
     pub inflow: InflowTable,
 }
 
-/// What a face joins: a tissue face along an axis, an edge of the graph or a well link. A CUDA
-/// device keeps the faces of each level grouped by it, in this order.
+/// What a face joins: a tissue face along an axis or an edge of the graph (a well link is no
+/// face of the plan: [`PlanWells`]). A CUDA device keeps the faces of each level grouped by it,
+/// in this order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FaceKind {
     /// Two voxels along x.
@@ -104,7 +107,8 @@ pub(crate) enum FaceKind {
     TissueZ,
     /// Two nodes of the graph.
     Edge,
-    /// A terminal node and a voxel of its ball.
+    /// A terminal node and a voxel of its ball: no face of the plan, a face of the CPU's
+    /// groups alone.
     Well,
 }
 
@@ -127,12 +131,13 @@ pub(crate) struct Face {
     pub(crate) down: u32,
     /// The cell upwind of `up` along the same line of voxels or chain of nodes, for the MUSCL
     /// reconstruction; [`NONE`] where there is none (at a bifurcation, a well, a bead, a root or
-    /// the box's face, and where nothing flows): the face is first-order upwind there.
+    /// the box's face, and where nothing flows, and on a well link): the face is first-order
+    /// upwind there.
     pub(crate) far: u32,
     /// The volumetric flow from `up` to `down` in um^3/s, `>= 0`.
     pub(crate) flow: f64,
     /// The diffusive conductance in um^3/s, `d * phi * h * hmean(tissue)` on a tissue face, 0
-    /// on an edge and a well link.
+    /// on an edge (and on a well link).
     pub(crate) diffusive: f64,
     /// What the face joins.
     pub(crate) kind: FaceKind,
@@ -185,7 +190,9 @@ impl TissueCoefficients {
 /// from a perfusion problem and its steady flows.
 ///
 /// The cells are the free tissue voxels (no bead and a tissue fraction above 0), in the order of
-/// the voxels, then the nodes of the graph in their order.
+/// the voxels, then the nodes of the graph in their order. The faces are the tissue faces and the
+/// edges; the well links of the trees mode are found from the wells' balls (`PlanWells`), none
+/// kept, and a cell's row runs over its faces, its well links, then its boundary faces.
 #[derive(Debug, Clone)]
 pub struct TransportPlan {
     /// The cell of each voxel, [`NONE`] for a voxel that is no cell.
@@ -203,7 +210,7 @@ pub struct TransportPlan {
     /// The storage of each cell in um^3: a voxel's blood volume, a node's lumen.
     pub(crate) storage: Vec<f64>,
     /// The faces between cells: the tissue faces (the first [`TransportPlan::tissue_faces`]),
-    /// the edges, the well links.
+    /// then the edges.
     pub(crate) faces: Vec<Face>,
     /// The number of tissue faces, the first faces, in the order of the voxel below each face
     /// and then of its axis.
@@ -212,8 +219,10 @@ pub struct TransportPlan {
     pub(crate) boundary_faces: Vec<BoundaryFace>,
     /// The boundaries: the beads of each tag where the problem has beads, then the roots.
     pub(crate) boundaries: Vec<Boundary>,
+    /// The well links of the trees mode, `None` without wells.
+    pub(crate) wells: Option<PlanWells>,
     /// The faces of each cell, in compressed rows over `links`: the cell `c`'s are
-    /// `links[offsets[c]..offsets[c + 1]]`.
+    /// `links[offsets[c]..offsets[c + 1]]` (its well links are not among them).
     pub(crate) offsets: Vec<usize>,
     /// The faces of the cells, each an index into the faces and then the boundary faces
     /// (`faces.len() + b` for the boundary face `b`), ascending within a cell.
@@ -237,6 +246,9 @@ pub struct TransportPlan {
     pub(crate) levels: Levels,
     /// The id of the field.
     pub(crate) field: String,
+    /// Whether the faces, their rows, the continuity residuals and the well links are released
+    /// ([`TransportPlan::release_faces`]): a CUDA transport holds them on its device.
+    pub(crate) released: bool,
 }
 
 /// The sizes of the plan of a field through a problem ([`PlanSizes::of`]), which neither the
@@ -250,13 +262,17 @@ pub struct PlanSizes {
     pub cells: u64,
     /// The nodes of the graph, the last cells.
     pub nodes: u64,
-    /// The cells with a face that is no tissue face (an edge, a well link, a bead link or a
-    /// root): the tissue cells with one, and every node.
+    /// The cells with a face that is no tissue face and no well link (an edge, a bead link or a
+    /// root): the tissue cells with a bead link, and every node.
     pub linked: u64,
-    /// The faces between cells: the tissue faces, the edges and the well links.
+    /// The faces between cells: the tissue faces and the edges.
     pub faces: u64,
-    /// The edges and the well links, the faces that are no tissue faces.
+    /// The edges, the faces that are no tissue faces.
     pub explicit_faces: u64,
+    /// The links of the wells to their voxels, each between a node and a tissue cell.
+    pub well_links: u64,
+    /// The counts of the wells' arrays.
+    pub wells: WellSizes,
     /// The boundary faces: the bead links and the roots.
     pub boundary_faces: u64,
     /// The boundaries: the bead tags where the problem has beads, and the roots.
@@ -272,20 +288,11 @@ impl PlanSizes {
         let layer = nx * ny;
         let stride = [1, nx, layer];
         let bead = |v: usize| problem.bead_tag.get(v).copied().unwrap_or(0);
-        // The voxels the wells reach, each a cell with a well link.
-        let mut in_well = vec![false; grid.len()];
-        for well in &problem.wells {
-            for &v in &well.voxels {
-                in_well[v as usize] = true;
-            }
-        }
         let (cells, faces, links, linked) = (0..nz)
             .into_par_iter()
             .map(|k| {
                 let (mut cells, mut faces, mut links, mut linked) = (0u64, 0u64, 0u64, 0u64);
-                let wells = &in_well[k * layer..(k + 1) * layer];
-                for (n, &well) in wells.iter().enumerate() {
-                    let v = k * layer + n;
+                for v in k * layer..(k + 1) * layer {
                     let free_v = free(problem, v);
                     cells += u64::from(free_v);
                     let ijk = grid.ijk(v);
@@ -310,7 +317,7 @@ impl PlanSizes {
                             (false, false) => {}
                         }
                     }
-                    linked += u64::from(free_v && (beside_bead || well));
+                    linked += u64::from(free_v && beside_bead);
                 }
                 (cells, faces, links, linked)
             })
@@ -320,14 +327,13 @@ impl PlanSizes {
             );
         let graph = &problem.graph;
         let count = |n: usize| n as u64;
-        let wells: u64 = problem.wells.iter().map(|w| count(w.voxels.len())).sum();
         let beads = if problem.bead_tag.is_empty() {
             0
         } else {
             count(VoxelTerminals::Beads.tags().len())
         };
         let nodes = count(graph.nodes.len());
-        let explicit_faces = count(graph.edges.len()) + wells;
+        let explicit_faces = count(graph.edges.len());
         PlanSizes {
             voxels: count(grid.len()),
             cells: cells + nodes,
@@ -337,6 +343,8 @@ impl PlanSizes {
             explicit_faces,
             boundary_faces: links + count(graph.roots.len()),
             boundaries: beads + count(graph.roots.len()),
+            well_links: problem.wells.links_total(&problem.fractions.tissue),
+            wells: problem.wells.sizes(),
         }
     }
 }
@@ -386,9 +394,10 @@ impl TransportPlan {
     /// [`TransportPlan::with_dt`] sets the step a transport takes.
     ///
     /// The faces carry the flows of `flow` as it defines them (a tissue face's from its
-    /// conductance and the pressures, an edge's, a well link's, and a root's), and none where
-    /// the field is not advected. A tissue face (and an arterial or portal bead link) diffuses
-    /// with the conductance `d * phi * A / h * hmean(tissue)` for the field's diffusion
+    /// conductance and the pressures, an edge's and a root's), as do the well links (each
+    /// `g (p_node - p_voxel)` from its conductance and the pressures, `PlanWells`), and none
+    /// where the field is not advected. A tissue face (and an arterial or portal bead link)
+    /// diffuses with the conductance `d * phi * A / h * hmean(tissue)` for the field's diffusion
     /// coefficient `d` and porosity `phi`, the face's area `A = h^2` and the voxel size `h`; the
     /// edges and the wells do not diffuse. The inflow concentration of each boundary is the
     /// table of its tag and the field in `options.inflow`, else the field's `dirichlet`
@@ -404,7 +413,7 @@ impl TransportPlan {
     /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take (a
     /// coefficient by map, a decay or a source, a flux boundary, a porosity outside `(0, 1]`), a
     /// `cfl` outside `(0, 0.5]`, an inflow table that is no table, a `flow` that is not the
-    /// solution of `problem` (its arrays' lengths), a well voxel or a node without storage;
+    /// solution of `problem` (its arrays' lengths), wells beside beads or a node without storage;
     /// [`VoxelError::Capacity`] for more cells or faces than a 32-bit index holds.
     pub fn new(
         problem: &PerfusionProblem,
@@ -461,13 +470,24 @@ impl TransportPlan {
             tissue_faces(problem, flow, field.advection, &voxel_cell, &tissue);
         let tissue_face_count = faces.len();
         faces.extend(edge_faces(problem, flow, field.advection, node_cell));
-        faces.extend(well_faces(
-            problem,
-            flow,
-            field.advection,
-            &voxel_cell,
-            node_cell,
-        )?);
+        if !problem.wells.is_empty() && !problem.bead_tag.is_empty() {
+            return Err(invalid(
+                "a problem with both wells and beads: the transport takes the one or the other"
+                    .into(),
+            ));
+        }
+        let wells = (!problem.wells.is_empty()).then(|| {
+            let pressures = field
+                .advection
+                .then_some((&flow.node_pa[..], &flow.tissue_pa));
+            PlanWells::new(
+                problem.wells.clone(),
+                &voxel_cell,
+                tissue_cells,
+                nodes,
+                pressures,
+            )
+        });
         for (r, root) in problem.graph.roots.iter().enumerate() {
             boundary_faces.push(BoundaryFace {
                 cell: node_cell(root.node),
@@ -501,6 +521,7 @@ impl TransportPlan {
             tissue_faces: tissue_face_count,
             boundary_faces,
             boundaries,
+            wells,
             offsets,
             links,
             continuity: Vec::new(),
@@ -511,6 +532,7 @@ impl TransportPlan {
             dt: f64::NAN,
             levels: Levels::default(),
             field: field.id.clone(),
+            released: false,
         };
         plan.continuity = plan.net_outflows();
         plan.limit = plan.stable();
@@ -522,10 +544,12 @@ impl TransportPlan {
     /// that neighbouring cells differ by at most one level. At or below the stable step every
     /// cell is at level 0 and the transport is single rate.
     ///
-    /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive;
-    /// [`VoxelError::Levels`] where cells need more levels than `voxel.levels_max`, naming
-    /// their number and the longest base step within it ([`TransportPlan::longest_dt`]).
+    /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive and for a plan
+    /// whose faces are released ([`TransportPlan::faces_released`]); [`VoxelError::Levels`] where
+    /// cells need more levels than `voxel.levels_max`, naming their number and the longest base
+    /// step within it ([`TransportPlan::longest_dt`]).
     pub fn with_dt(mut self, dt: f64) -> Result<TransportPlan, VoxelError> {
+        self.ensure_faces()?;
         self.levels = Levels::new(&self, dt, self.cfl, self.cap)?;
         self.dt = dt;
         Ok(self)
@@ -580,15 +604,58 @@ impl TransportPlan {
         self.limit * 2f64.powi(levels.min(1023) as i32)
     }
 
+    /// Drops the faces, their rows, the continuity residuals and the well links, which a CUDA
+    /// transport holds on its device once it has copied them: of the plan the host keeps the
+    /// cells' voxels, tissue fractions and storage, the levels and the boundaries, what the
+    /// transport's outputs and totals read. A plan whose faces are released builds no transport
+    /// and takes no other step ([`TransportPlan::faces_released`]).
+    pub(crate) fn release_faces(&mut self) {
+        self.faces = Vec::new();
+        self.links = Vec::new();
+        self.offsets = Vec::new();
+        self.continuity = Vec::new();
+        self.wells = None;
+        self.released = true;
+    }
+
+    /// Whether the plan's faces, their rows, its continuity residuals and its well links are
+    /// released: a CUDA transport holds them on its device ([`crate::transport::Transport::plan`]
+    /// of a transport on a CUDA device), and the plan's [`TransportPlan::continuity`] is empty.
+    pub fn faces_released(&self) -> bool {
+        self.released
+    }
+
+    /// Errors: [`VoxelError::Contract`] where the plan's faces are released
+    /// ([`TransportPlan::faces_released`]).
+    pub(crate) fn ensure_faces(&self) -> Result<(), VoxelError> {
+        if self.released {
+            return Err(VoxelError::Contract(contracts::ContractError::Invalid(
+                "the transport's plan has released its faces to a CUDA transport: build the plan \
+                 again"
+                    .into(),
+            )));
+        }
+        Ok(())
+    }
+
     /// The number of cells: the tissue cells, then the nodes.
     pub fn cells(&self) -> usize {
         self.storage.len()
     }
 
     /// The sizes of the plan ([`PlanSizes::of`] of its problem).
+    ///
+    /// # Panics
+    ///
+    /// Where the plan's faces are released ([`TransportPlan::faces_released`]).
     pub fn sizes(&self) -> PlanSizes {
+        assert!(!self.released, "the plan's faces are released");
         let count = |n: usize| n as u64;
         let nodes = self.cells() - self.tissue_cells;
+        let (well_links, wells) = match &self.wells {
+            Some(w) => (w.wells.links_total(&self.tissue), w.wells.sizes()),
+            None => (0, WellSizes::default()),
+        };
         PlanSizes {
             voxels: count(self.voxel_cell.len()),
             cells: count(self.cells()),
@@ -598,11 +665,68 @@ impl TransportPlan {
             explicit_faces: count(self.faces.len() - self.tissue_faces),
             boundary_faces: count(self.boundary_faces.len()),
             boundaries: count(self.boundaries.len()),
+            well_links,
+            wells,
         }
     }
 
-    /// Whether the cell `c` has a face that is no tissue face: an edge, a well link, a bead link
-    /// or a root (its links are ascending, the tissue faces first).
+    /// The faces of the cell `c` before its well links (its tissue faces and edges) and after
+    /// them (its boundary faces), each an index as in [`TransportPlan::links`].
+    pub(crate) fn row(&self, c: usize) -> (&[u32], &[u32]) {
+        let row = &self.links[self.offsets[c]..self.offsets[c + 1]];
+        let n_faces = self.faces.len() as u32;
+        row.split_at(row.partition_point(|&f| f < n_faces))
+    }
+
+    /// Calls `f` with each well link of the cell `c` in the order of its row, and whether the
+    /// cell is its node; none without wells.
+    pub(crate) fn well_links_of(&self, c: usize, f: impl FnMut(WellLink, bool)) {
+        if let Some(wells) = &self.wells {
+            wells.of_cell(c, &self.tissue, f);
+        }
+    }
+
+    /// The cell at the other end of the well link `link` of a cell that is its node (`node`) or
+    /// its voxel.
+    pub(crate) fn other_cell(&self, link: &WellLink, node: bool) -> u32 {
+        if node {
+            self.voxel_cell[link.voxel as usize]
+        } else {
+            self.tissue_cells as u32 + link.node
+        }
+    }
+
+    /// The cells of the well link `link`: its node's and its voxel's.
+    pub(crate) fn link_cells(&self, link: &WellLink) -> (u32, u32) {
+        (
+            self.tissue_cells as u32 + link.node,
+            self.voxel_cell[link.voxel as usize],
+        )
+    }
+
+    /// Calls `f` with each well link of the plan in the order of the wells and of their voxels,
+    /// the wells on the threads of the rayon pool, each folded into a value of `init` that
+    /// `reduce` joins.
+    pub(crate) fn fold_well_links<T: Send>(
+        &self,
+        init: impl Fn() -> T + Sync + Send,
+        f: impl Fn(&mut T, WellLink) + Sync + Send,
+        reduce: impl Fn(T, T) -> T + Sync + Send,
+    ) -> T {
+        let Some(wells) = &self.wells else {
+            return init();
+        };
+        (0..wells.wells.len())
+            .into_par_iter()
+            .fold(&init, |mut acc, w| {
+                wells.of_well(w, &self.tissue, |link| f(&mut acc, link));
+                acc
+            })
+            .reduce(&init, reduce)
+    }
+
+    /// Whether the cell `c` has a face that is no tissue face and no well link: an edge, a bead
+    /// link or a root (its links are ascending, the tissue faces first).
     pub(crate) fn linked(&self, c: usize) -> bool {
         let end = self.offsets[c + 1];
         end > self.offsets[c] && self.links[end - 1] as usize >= self.tissue_faces
@@ -642,6 +766,7 @@ impl TransportPlan {
     /// out of it less the flows into it over its faces and boundary faces. It would be 0 for
     /// steady flows that conserve volume exactly; the perfusion's flows do so per cell only to
     /// its residual and their rounding. The transport compensates it ([`crate::transport`]).
+    /// Empty where the plan's faces are released ([`TransportPlan::faces_released`]).
     pub fn continuity(&self) -> &[f64] {
         &self.continuity
     }
@@ -673,18 +798,20 @@ impl TransportPlan {
             .into_par_iter()
             .map(|c| {
                 let mut inflow = 0.0;
-                for &f in &self.links[self.offsets[c]..self.offsets[c + 1]] {
-                    let f = f as usize;
-                    inflow += if f < n_faces {
-                        let face = &self.faces[f];
-                        if face.down as usize == c {
-                            held(face.flow)
-                        } else {
-                            -held(face.flow)
-                        }
+                let (faces, bounds) = self.row(c);
+                for &f in faces {
+                    let face = &self.faces[f as usize];
+                    inflow += if face.down as usize == c {
+                        held(face.flow)
                     } else {
-                        held(self.boundary_faces[f - n_faces].flow)
+                        -held(face.flow)
                     };
+                }
+                self.well_links_of(c, |link, node| {
+                    inflow += link.flux_into(node, held(link.flow()))
+                });
+                for &f in bounds {
+                    inflow += held(self.boundary_faces[f as usize - n_faces].flow);
                 }
                 -inflow
             })
@@ -700,18 +827,23 @@ impl TransportPlan {
             .into_par_iter()
             .map(|c| {
                 let mut rate = 0.0;
-                for &f in &self.links[self.offsets[c]..self.offsets[c + 1]] {
-                    let f = f as usize;
-                    if f < n_faces {
-                        let face = &self.faces[f];
-                        if face.up as usize == c {
-                            rate += face.flow;
-                        }
-                        rate += face.diffusive;
-                    } else {
-                        let face = &self.boundary_faces[f - n_faces];
-                        rate += (-face.flow).max(0.0) + face.diffusive;
+                let (faces, bounds) = self.row(c);
+                for &f in faces {
+                    let face = &self.faces[f as usize];
+                    if face.up as usize == c {
+                        rate += face.flow;
                     }
+                    rate += face.diffusive;
+                }
+                // A well link does not diffuse.
+                self.well_links_of(c, |link, node| {
+                    if node == link.node_up() {
+                        rate += link.flow();
+                    }
+                });
+                for &f in bounds {
+                    let face = &self.boundary_faces[f as usize - n_faces];
+                    rate += (-face.flow).max(0.0) + face.diffusive;
                 }
                 rate + (-self.continuity[c]).max(0.0)
             })
@@ -730,8 +862,8 @@ impl TransportPlan {
 /// Checks that `flow` has the arrays of the solution of `problem`.
 fn check_flow(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Result<(), VoxelError> {
     let n = problem.grid.len();
-    let wells = problem.wells.len() == flow.well_flow.len()
-        && (problem.wells.iter().zip(&flow.well_flow)).all(|(w, q)| w.voxels.len() == q.len());
+    let wells = problem.wells.is_empty()
+        || (flow.tissue_pa.len() == n && flow.node_pa.len() == problem.graph.nodes.len());
     let alike = flow.face_flux.iter().all(|q| q.len() == n)
         && flow.edge_flow.len() == problem.graph.edges.len()
         && flow.root_flow.len() == problem.graph.roots.len()
@@ -741,8 +873,8 @@ fn check_flow(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Result<()
     } else {
         Err(invalid(
             "the perfusion solution is not that of the transport's problem: the lengths of its \
-             face fluxes, edge, well or root flows differ from the problem's voxels, edges, \
-             wells or roots"
+             face fluxes, edge or root flows, or of the pressures of the wells' voxels and nodes, \
+             differ from the problem's voxels, edges, roots or nodes"
                 .into(),
         ))
     }
@@ -957,7 +1089,7 @@ fn edge_faces(
         at[edge.b as usize].push(e as u32);
     }
     let mut ends = vec![false; n];
-    for well in &problem.wells {
+    for well in problem.wells.wells() {
         ends[well.node as usize] = true;
     }
     for root in &graph.roots {
@@ -985,34 +1117,6 @@ fn edge_faces(
             oriented(FaceKind::Edge, cells, q, (far_a, far_b), 0.0)
         })
         .collect()
-}
-
-/// The faces of the wells, from each terminal node to each voxel of its ball, in the order of
-/// the wells and their voxels. Errors for a well voxel that is no cell.
-fn well_faces(
-    problem: &PerfusionProblem,
-    flow: &PerfusionSolution,
-    advection: bool,
-    voxel_cell: &[u32],
-    node_cell: impl Fn(u32) -> u32,
-) -> Result<Vec<Face>, VoxelError> {
-    let mut faces = Vec::new();
-    for (w, well) in problem.wells.iter().enumerate() {
-        for (k, &voxel) in well.voxels.iter().enumerate() {
-            let cell = voxel_cell[voxel as usize];
-            if cell == NONE {
-                return Err(invalid(format!(
-                    "the well of terminal {} reaches the voxel {voxel}, which has no tissue or \
-                     lies in a bead: no cell of the transport",
-                    well.terminal
-                )));
-            }
-            let q = if advection { flow.well_flow[w][k] } else { 0.0 };
-            let cells = (node_cell(well.node), cell);
-            faces.push(oriented(FaceKind::Well, cells, q, (NONE, NONE), 0.0));
-        }
-    }
-    Ok(faces)
 }
 
 /// The faces of each of `cells` cells in compressed rows: the faces in their order, then the
@@ -1051,7 +1155,9 @@ pub(crate) mod tests {
     use vessels::TreeId;
 
     use super::*;
-    use crate::{Edge, Fractions, Grid, Node, Root, VesselGraph, Well};
+    use std::sync::Arc;
+
+    use crate::{Edge, Fractions, Grid, Node, Root, VesselGraph, Wells};
 
     /// A block of 4 x 3 x 3 tissue voxels of 100 um with flows along every axis of either sign
     /// and of magnitudes over five decades (none at the box's upper faces), some 0, without
@@ -1081,7 +1187,7 @@ pub(crate) mod tests {
             face_g: std::array::from_fn(|_| vec![0.0; n]),
             bead_pa: [f64::NAN; 4],
             bead_tag: Vec::new(),
-            wells: Vec::new(),
+            wells: Arc::new(Wells::default()),
             graph: VesselGraph {
                 nodes: Vec::new(),
                 edges: Vec::new(),
@@ -1092,11 +1198,10 @@ pub(crate) mod tests {
             fractions: Fractions::new(&grid, &[], false),
         };
         let flow = PerfusionSolution {
-            tissue_pa: vec![0.0; n],
+            tissue_pa: vec![0.0; n].into(),
             node_pa: Vec::new(),
             face_flux: [flux(0), flux(1), flux(2)],
             edge_flow: Vec::new(),
-            well_flow: Vec::new(),
             bead_flow: Vec::new(),
             root_flow: Vec::new(),
             terminal_flow: Vec::new(),
@@ -1110,8 +1215,10 @@ pub(crate) mod tests {
 
     /// A line of 5 tissue voxels of 100 um along x and a tree of 5 nodes over them: a root on
     /// node 0, the chain 0-1-2, the bifurcation of node 2 into the terminal nodes 3 and 4, each
-    /// with a well to one voxel; the flows `x` along the 4 tissue faces (positive towards +x) and
-    /// `e` along the 4 edges (positive from `a` to `b`).
+    /// with a well to one voxel (a ball of 30 um at the voxel's centre, which holds 8 of its
+    /// samples and no other voxel's, of the conductance 1); the flows `x` along the 4 tissue faces
+    /// (positive towards +x), `e` along the 4 edges (positive from `a` to `b`) and the wells
+    /// (their nodes at `e` Pa, the voxels at 0).
     pub(crate) fn plan(x: f64, e: f64) -> TransportPlan {
         let grid = Grid::new([[0.0; 3], [500.0, 100.0, 100.0]], 100.0).unwrap();
         let node = |voxel: u32| Node {
@@ -1140,31 +1247,28 @@ pub(crate) mod tests {
             }],
             terminals: Vec::new(),
         };
-        let well = |terminal: u32, node: u32, voxel: u32| Well {
-            terminal,
-            node,
-            voxels: vec![voxel],
-            g: vec![1.0],
-        };
         let n = grid.len();
+        let fractions = Fractions::new(&grid, &[], false);
+        let centre = |v: usize| grid.centre_um(grid.ijk(v));
+        let balls = [(3, centre(3), 1.0), (4, centre(4), 1.0)];
+        let wells = Wells::of_balls(&grid, &fractions.tissue, 30.0, &balls);
         let problem = PerfusionProblem {
             grid,
             face_g: std::array::from_fn(|_| vec![0.0; n]),
             bead_pa: [f64::NAN; 4],
             bead_tag: Vec::new(),
-            wells: vec![well(0, 3, 3), well(1, 4, 4)],
+            wells: Arc::new(wells),
             graph,
             root_pa: vec![0.0],
-            fractions: Fractions::new(&grid, &[], false),
+            fractions,
         };
         let mut face_x = vec![x; n];
         face_x[n - 1] = 0.0;
         let flow = PerfusionSolution {
-            tissue_pa: vec![0.0; n],
-            node_pa: vec![0.0; 5],
+            tissue_pa: vec![0.0; n].into(),
+            node_pa: vec![0.0, 0.0, 0.0, e, e],
             face_flux: [face_x, vec![0.0; n], vec![0.0; n]],
             edge_flow: vec![e; 4],
-            well_flow: vec![vec![e]; 2],
             bead_flow: Vec::new(),
             root_flow: vec![e],
             terminal_flow: vec![e; 2],
@@ -1215,9 +1319,24 @@ pub(crate) mod tests {
             &up[4..8],
             [(6, 5, 7), (7, 6, NONE), (8, 7, NONE), (9, 7, NONE)]
         );
-        // The well links, from each terminal node to its voxel, are first order.
-        assert_eq!(&down[8..], [(8, 3, NONE), (9, 4, NONE)]);
-        assert_eq!(&up[8..], [(3, 8, NONE), (4, 9, NONE)]);
+        // The well links are no faces of the plan: each terminal node's to its voxel, with the
+        // flow from the node (`e`, whose sign orients it) and a cell at each end.
+        assert_eq!(down.len(), 8);
+        for (e, node_up) in [(1.0, true), (-1.0, false)] {
+            let plan = plan(1.0, e);
+            for (node, voxel) in [(8, 3), (9, 4)] {
+                let mut links = Vec::new();
+                plan.well_links_of(node, |link, at_node| links.push((link, at_node)));
+                assert_eq!(links.len(), 1);
+                let (link, at_node) = links[0];
+                assert!(at_node);
+                assert_eq!((link.q, link.flow(), link.node_up()), (e, 1.0, node_up));
+                assert_eq!(plan.other_cell(&link, true) as usize, voxel);
+                let mut back = Vec::new();
+                plan.well_links_of(voxel, |link, at_node| back.push((link, at_node)));
+                assert_eq!(back, [(link, false)]);
+            }
+        }
         // The root is a boundary face of node 0.
         let root = plan(1.0, 1.0).boundary_faces;
         assert_eq!((root.len(), root[0].cell, root[0].flow), (1, 5, 1.0));

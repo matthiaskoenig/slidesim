@@ -444,11 +444,12 @@ fn ceiling(u: f64, a: f64, own: f64, fine: f64) -> f64 {
 }
 
 /// `K / S` of each cell of `plan`, over its faces of its own level with its boundary faces and
-/// its continuity residual, and over its faces of the level above its own, in 1/s: `K` bounds
-/// the cell's outflow by `K u`, a face's `2 q + D` where the cell is its upwind cell (the MUSCL
-/// face value is at most twice the cell's), `D` where it is the downwind one, a boundary face's
-/// outflow `max(0, -q) + D` and the continuity's `max(0, -d)`. Their sum is at most twice the
-/// cell's rate, so `h K / S <= 2 cfl <= 1` within its level's step `h`.
+/// its continuity residual, and over its faces of the level above its own, in 1/s (its well links
+/// among its faces, each cell's in the order of its row): `K` bounds the cell's outflow by `K u`,
+/// a face's `2 q + D` where the cell is its upwind cell (the MUSCL face value is at most twice the
+/// cell's), `D` where it is the downwind one, a boundary face's outflow `max(0, -q) + D` and the
+/// continuity's `max(0, -d)`. Their sum is at most twice the cell's rate, so `h K / S <= 2 cfl <=
+/// 1` within its level's step `h`.
 pub(crate) fn capacities(plan: &TransportPlan) -> (Vec<f64>, Vec<f64>) {
     let levels = &plan.levels;
     let mut own: Vec<f64> = (plan.continuity.iter()).map(|&d| (-d).max(0.0)).collect();
@@ -464,6 +465,26 @@ pub(crate) fn capacities(plan: &TransportPlan) -> (Vec<f64>, Vec<f64>) {
                 own[c] += k;
             }
         }
+    }
+    // The well links after the faces, each cell's in the order of its row, as faces without
+    // diffusion.
+    if plan.wells.is_some() {
+        (own.par_iter_mut().zip(&mut fine).enumerate()).for_each(|(c, (own, fine))| {
+            let level = levels.cell[c];
+            plan.well_links_of(c, |link, node| {
+                let other = plan.other_cell(&link, node) as usize;
+                let k = if node == link.node_up() {
+                    2.0 * link.flow() + 0.0
+                } else {
+                    0.0
+                };
+                if levels.cell[other] > level {
+                    *fine += k;
+                } else {
+                    *own += k;
+                }
+            });
+        });
     }
     for face in &plan.boundary_faces {
         own[face.cell as usize] += (-face.flow).max(0.0) + face.diffusive;

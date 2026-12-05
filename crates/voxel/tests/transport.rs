@@ -220,11 +220,12 @@ fn a_terminal_on_a_piece_without_a_voxel_passes_the_field_to_the_tissue_and_bala
     let t = (problem.graph.terminals.iter())
         .position(|t| (0..3).all(|i| (t.at_um[i] - FACE_TERMINAL[i]).abs() < 1e-9))
         .unwrap();
-    let well = problem.wells[t].clone();
+    let well = problem.wells.wells()[t].clone();
     assert_eq!(well.terminal as usize, t);
     assert_eq!(well.node, problem.graph.terminals[t].node);
     assert_eq!(problem.graph.nodes[well.node as usize].voxel, None);
-    let cells: Vec<usize> = (well.voxels.iter())
+    let (voxels, _) = problem.wells.links(t, &problem.fractions.tissue);
+    let cells: Vec<usize> = (voxels.iter())
         .map(|&v| plan.cell_of_voxel(v as usize).unwrap())
         .collect();
     let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
@@ -384,7 +385,7 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
         bead_pa: [f64::NAN; 4],
         bead_tag: Vec::new(),
-        wells: Vec::new(),
+        wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
         fractions: Fractions::new(&grid, &[], false),
@@ -437,11 +438,10 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
 fn no_flow(problem: &PerfusionProblem) -> PerfusionSolution {
     let n = problem.grid.len();
     PerfusionSolution {
-        tissue_pa: vec![0.0; n],
+        tissue_pa: vec![0.0; n].into(),
         node_pa: Vec::new(),
         face_flux: std::array::from_fn(|_| vec![0.0; n]),
         edge_flow: Vec::new(),
-        well_flow: Vec::new(),
         bead_flow: Vec::new(),
         root_flow: Vec::new(),
         terminal_flow: Vec::new(),
@@ -465,7 +465,7 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
         face_g: std::array::from_fn(|_| vec![0.0; 2]),
         bead_pa: [f64::NAN; 4],
         bead_tag: Vec::new(),
-        wells: Vec::new(),
+        wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
         fractions,

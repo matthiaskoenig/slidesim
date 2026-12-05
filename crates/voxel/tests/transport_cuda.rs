@@ -20,8 +20,9 @@ use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 mod common;
 
+use common::balls::overlapping_wells;
 use common::entries::{three_entries, three_entries_inflow, three_entries_problem};
-use common::transport::{ONE, balance, plan_at_base_step, set_10, set_10_flow};
+use common::transport::{ONE, balance, field, plan_at_base_step, set_10, set_10_flow};
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
 /// end of the minute.
@@ -346,6 +347,78 @@ fn gpu_transport_of_a_tree_entering_the_box_three_times_matches_the_cpu_and_bala
 }
 
 #[test]
+fn gpu_transport_of_overlapping_balls_cut_by_the_box_and_the_lumen_matches_the_cpu_and_balances() {
+    // The implicit well links on the device: two arterial balls sharing most of their voxels
+    // (a shared voxel gathers both links, each node its ball's), cut by the lumen, a venous ball
+    // cut by the box. Double precision within 3e-13 of the CPU, single within 1e-5; the balance
+    // of either closed (1e-12 in double, 1e-6 in single by its double sums).
+    let Some(dev) = cuda_or_skip() else { return };
+    let problem = overlapping_wells();
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let field = field(0.0, true, &["A_root"], 1.0);
+    let plan = plan_at_base_step(&problem, &flow, &field, &VoxelOptions::default());
+    assert!(plan.levels().max >= 2, "{} levels", plan.levels().max);
+    let times = [20.0, 60.0];
+    let (expected, _) = run(&plan, &ONE, Precision::Double, &times);
+    let gpu = Device::Cuda(dev);
+    for (precision, bound, closed) in [
+        (Precision::Double, 3e-13, 1e-12),
+        (Precision::Single, 1e-5, 1e-6),
+    ] {
+        let (actual, transport) = run(&plan, &gpu, precision, &times);
+        for ((t, a), e) in times.iter().zip(&actual).zip(&expected) {
+            let state = max_relative_difference(&a.state, &e.state);
+            eprintln!(
+                "overlapping balls, {precision:?} at {t} s: concentrations within {state:.3e}"
+            );
+            assert!(
+                state <= bound,
+                "{precision:?} at {t} s: concentrations {state:e}"
+            );
+        }
+        let balance = balance(&transport, 0.0);
+        eprintln!("overlapping balls, {precision:?}: balance {balance:.3e}");
+        assert!(
+            balance.abs() <= closed,
+            "{precision:?}: balance {balance:e}"
+        );
+    }
+}
+
+#[test]
+fn a_gpu_transport_releases_its_plans_faces_and_that_plan_builds_no_other_transport() {
+    // The device holds the faces once they are copied: the host keeps the cells, the levels and
+    // the boundaries the outputs read, and a plan without its faces builds no transport.
+    let Some(dev) = cuda_or_skip() else { return };
+    let plan = set_10_bolus("trees");
+    let cpu = Transport::new(plan.clone(), &ONE, Precision::Double).unwrap();
+    assert!(!cpu.plan().faces_released());
+    let mut gpu = Transport::new(plan.clone(), &Device::Cuda(dev), Precision::Single).unwrap();
+    let held = gpu.plan();
+    assert!(held.faces_released());
+    assert!(held.continuity().is_empty());
+    assert_eq!(held.cells(), plan.cells());
+    assert_eq!(held.levels().histogram(), plan.levels().histogram());
+    assert_eq!(held.boundaries().len(), plan.boundaries().len());
+    for error in [
+        Transport::new(held.clone(), &ONE, Precision::Double).map(|_| ()),
+        held.clone().with_dt(plan.dt()).map(|_| ()),
+        TransportCounts::of(held).map(|_| ()),
+    ] {
+        match error {
+            Err(VoxelError::Contract(e)) => {
+                assert!(e.to_string().contains("released its faces"), "{e}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // The run goes on without them: its steps, state and totals.
+    gpu.advance(1.0).unwrap();
+    assert_eq!(gpu.state().unwrap().len(), plan.cells());
+    assert!(balance(&gpu, 0.0).abs() <= 1e-6);
+}
+
+#[test]
 fn gpu_transport_is_bitwise_reproducible() {
     let Some(dev) = cuda_or_skip() else { return };
     let plan = set_10_bolus("trees");
@@ -380,7 +453,9 @@ fn set_10_on(dev: &CudaDevice, voxel_um: f64) -> (PerfusionProblem, PerfusionSol
 /// estimate's buffers, each of which the estimate rounds up by less than a granule, the graph of a
 /// base step took from the free memory no more than its share of the estimate
 /// ([`graph_bytes`]), measured around its capture alone, and the driver took no more than the
-/// estimate in all.
+/// estimate in all. The free memory is the device's: the tests that call it run alone
+/// (.config/nextest.toml) and need a GPU no other process allocates on meanwhile, an idle one
+/// (`CUDA_VISIBLE_DEVICES`).
 fn transport_within_its_estimate(dev: &CudaDevice, plan: &TransportPlan, precision: Precision) {
     let counts = TransportCounts::of(plan).unwrap();
     let buffers = transport_buffers(&counts, precision);
