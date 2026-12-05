@@ -31,7 +31,8 @@
 // finer levels' events are captured into a CUDA graph once; a base step's step lengths (one per
 // level) and the inflow concentrations at each event are read from the device (`steps`,
 // `outside`), written before each base step, and a launch of the graph reads the substep and the
-// event it starts at from `base`.
+// event it starts at from `base`. Each kernel takes the transport's arrays and constants as one
+// struct (`Arrays`), the same for every launch, and what its launch is of as another (`Step`).
 
 // The index of no cell.
 #define NONE 0xffffffffu
@@ -267,6 +268,78 @@ struct Cells {
     u32 below0;
 };
 
+// The arrays of a transport on the device and its constants, the same for each launch (cuda.rs's
+// `ArraysArg`, field for field): the grid, what a tissue cell's storage (`porosity * t *
+// volume`) and a tissue face's diffusive conductance (`open * hmean(t, t')`) are of the tissue
+// fractions, the arrays read, then those written, where the boundary faces' fluxes start in
+// `flux` (`bound_at`), the number of boundaries and the highest level.
+struct Arrays {
+    Grid g;
+    double porosity;
+    double volume;
+    double open;
+    const double* __restrict__ steps;
+    const REAL* __restrict__ outside;
+    const unsigned char* __restrict__ cell;
+    const float* __restrict__ tissue;
+    const REAL* __restrict__ node_storage;
+    const u32* __restrict__ plain;
+    const u32* __restrict__ linked;
+    const u32* __restrict__ below;
+    const u32* __restrict__ own_offsets;
+    const u32* __restrict__ own_links;
+    const u32* __restrict__ fine_offsets;
+    const u32* __restrict__ fine_links;
+    const double* __restrict__ residual;
+    const REAL* __restrict__ own_rate;
+    const REAL* __restrict__ fine_rate;
+    const REAL* __restrict__ tflow;
+    const u32* __restrict__ up;
+    const u32* __restrict__ down;
+    const u32* __restrict__ far;
+    const REAL* __restrict__ flow;
+    const REAL* __restrict__ diffusive;
+    const u32* __restrict__ bound_cell;
+    const u32* __restrict__ bound_of;
+    const REAL* __restrict__ bound_flow;
+    const REAL* __restrict__ bound_diffusive;
+    REAL* __restrict__ u;
+    REAL* __restrict__ stage;
+    double* __restrict__ reg;
+    REAL* __restrict__ predicted;
+    REAL* __restrict__ ceiling;
+    REAL* __restrict__ tflux;
+    REAL* __restrict__ flux;
+    double* __restrict__ inflow;
+    double* __restrict__ outflow;
+    double* __restrict__ continuity;
+    u32 bound_at;
+    u32 boundaries;
+    u32 max;
+    u32 unused;
+};
+static_assert(sizeof(Arrays) == 344, "cuda.rs's ArraysArg");
+
+// A launch of a kernel of an event of level `l` (cuda.rs's `StepArg`, field for field): the
+// substep and the event a launch of the graph starts at (`base`, 0 and 0 outside the graph), the
+// event's substep `s` from them, the cells it runs over, whether it ends the level's interval
+// (`end`), its index from `base[1]` (`event`), the level's explicit faces from `face0` and its
+// boundary faces from `bound0`, and its first block of the compensation's amounts.
+struct Step {
+    const u64* __restrict__ base;
+    u64 s;
+    Cells r;
+    u32 l;
+    u32 end;
+    u32 event;
+    u32 face0;
+    u32 n_faces;
+    u32 bound0;
+    u32 n_bound;
+    u32 block0;
+};
+static_assert(sizeof(Step) == 88, "cuda.rs's StepArg");
+
 __device__ __forceinline__ u32 blocks_of(u32 n) {
     return (n + TRANSPORT_THREADS - 1) / TRANSPORT_THREADS;
 }
@@ -426,128 +499,114 @@ __device__ __forceinline__ void tissue_flux(u64 v, u32 d, u32 l, u64 s, u32 end,
     tflux[at] = end ? (REAL)0.5 * (tflux[at] + oriented) : oriented;
 }
 
-// The fluxes of the faces of level `l` at substep `base[0] + s` of the base step of `max`
-// levels: the tissue faces towards +x, +y and +z of its cells and of the cells below it (its
-// plain cells from `plain0` in `plain`, its linked cells from `linked0` in `linked`, the plain
-// cells below it from `bplain0` in `plain` and the linked ones from `below0` in `below`), a
+// The fluxes of the faces of the level `e.l` at the substep `e.base[0] + e.s` of the base step:
+// the tissue faces towards +x, +y and +z of its cells and of the cells below it (`e.r`), a
 // thread per axis of each, all the cells' of one axis after another ([`tissue_flux`]), its
-// `n_faces` explicit faces from `face0` and its `n_bound` boundary faces from `bound0` (a
-// thread each, in this order): at the start of the level's interval (`end` 0) the first stage's
-// fluxes, at its end (`end` 1) the mean of the two stages' fluxes in place of the first's, each
-// boundary face's amount `h (F0 + F1) / 2` added to its inflow where it is positive and to its
-// outflow where not (a compensated sum each, two doubles). A boundary face's flux is at `bound_at
-// + b` in `flux`; its outside concentration is that of its boundary at the event `base[1] +
-// event`, `outside[event * boundaries + boundary]`; `steps[l]` is the level's step in s.
+// explicit faces and its boundary faces (a thread each, in this order): at the start of the
+// level's interval (`e.end` 0) the first stage's fluxes, at its end (`e.end` 1) the mean of the
+// two stages' fluxes in place of the first's, each boundary face's amount `h (F0 + F1) / 2` added
+// to its inflow where it is positive and to its outflow where not (a compensated sum each, two
+// doubles). A boundary face's flux is at `a.bound_at + b` in `flux`; its outside concentration
+// is that of its boundary at the event `e.base[1] + e.event`, `outside[event * boundaries +
+// boundary]`; `steps[l]` is the level's step in s.
 extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
-    faces(u32 n_plain, u32 plain0, u32 n_linked, u32 linked0, u32 n_bplain, u32 bplain0,
-          u32 n_blinked, u32 below0, u32 n_faces, u32 face0,
-          u32 n_bound, u32 bound0, u32 bound_at, u32 l, u64 s, u32 end, u32 max, u32 event,
-          u32 boundaries, Grid g, double open, const u64* __restrict__ base,
-          const double* __restrict__ steps, const REAL* __restrict__ outside,
-          const unsigned char* __restrict__ cell, const float* __restrict__ tissue,
-          const u32* __restrict__ plain, const u32* __restrict__ linked,
-          const u32* __restrict__ below, const REAL* __restrict__ u,
-          const REAL* __restrict__ stage, const REAL* __restrict__ predicted,
-          const REAL* __restrict__ ceiling, const REAL* __restrict__ tflow, REAL* tflux,
-          const u32* __restrict__ up,
-          const u32* __restrict__ down, const u32* __restrict__ far,
-          const REAL* __restrict__ flow, const REAL* __restrict__ diffusive,
-          const u32* __restrict__ bound_cell, const u32* __restrict__ bound_of,
-          const REAL* __restrict__ bound_flow, const REAL* __restrict__ bound_diffusive,
-          REAL* flux, double* inflow, double* outflow) {
+    faces(const Step e, const Arrays a) {
+    const Cells& r = e.r;
+    const u32 l = e.l;
+    const u32 end = e.end;
+    const u64 s = e.s + e.base[0];
+    const u32 n_linked = r.short_n + r.long_n;
+    const u32 n_blinked = r.bshort_n + r.blong_n;
     u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
-    s += base[0];
-    const u64 n_cells = (u64)n_plain + n_linked + n_bplain + n_blinked;
+    const u64 n_cells = (u64)r.plain_n + n_linked + r.bplain_n + n_blinked;
     if (i < 3 * n_cells) {
         const u32 d = (u32)(i / n_cells);
         u64 k = i - d * n_cells;
         u64 v;
-        if (k < n_plain) {
-            v = plain[plain0 + k];
-        } else if ((k -= n_plain) < n_linked) {
-            v = linked[linked0 + k];
-        } else if ((k -= n_linked) < n_bplain) {
-            v = plain[bplain0 + k];
+        if (k < r.plain_n) {
+            v = a.plain[r.plain0 + k];
+        } else if ((k -= r.plain_n) < n_linked) {
+            v = a.linked[r.linked0 + k];
+        } else if ((k -= n_linked) < r.bplain_n) {
+            v = a.plain[r.bplain0 + k];
         } else {
-            v = below[below0 + (k - n_bplain)];
+            v = a.below[r.below0 + (k - r.bplain_n)];
         }
-        if (v < g.voxels) {
-            tissue_flux(v, d, l, s, end, max, g, open, cell, tissue, u, stage, predicted,
-                        ceiling, tflow, tflux);
+        if (v < a.g.voxels) {
+            tissue_flux(v, d, l, s, end, a.max, a.g, a.open, a.cell, a.tissue, a.u, a.stage,
+                        a.predicted, a.ceiling, a.tflow, a.tflux);
         }
         return;
     }
     i -= 3 * n_cells;
-    if (i < n_faces) {
-        const u32 f = face0 + (u32)i;
-        const REAL a = read(up[f], l, s, end, max, cell, u, stage, predicted, ceiling);
-        const REAL b = read(down[f], l, s, end, max, cell, u, stage, predicted, ceiling);
-        const u32 behind = far[f];
-        const REAL c = behind == NONE
-                           ? (REAL)0
-                           : read(behind, l, s, end, max, cell, u, stage, predicted, ceiling);
-        const REAL q = face_flux(a, b, c, behind != NONE, flow[f], diffusive[f]);
-        flux[f] = end ? (REAL)0.5 * (flux[f] + q) : q;
+    if (i < e.n_faces) {
+        const u32 f = e.face0 + (u32)i;
+        const REAL upwind = read(a.up[f], l, s, end, a.max, a.cell, a.u, a.stage, a.predicted,
+                                 a.ceiling);
+        const REAL downwind = read(a.down[f], l, s, end, a.max, a.cell, a.u, a.stage,
+                                   a.predicted, a.ceiling);
+        const u32 behind = a.far[f];
+        const REAL c = behind == NONE ? (REAL)0
+                                      : read(behind, l, s, end, a.max, a.cell, a.u, a.stage,
+                                             a.predicted, a.ceiling);
+        const REAL q =
+            face_flux(upwind, downwind, c, behind != NONE, a.flow[f], a.diffusive[f]);
+        a.flux[f] = end ? (REAL)0.5 * (a.flux[f] + q) : q;
         return;
     }
-    if (i >= (u64)n_faces + n_bound) return;
-    const u32 b = bound0 + (u32)(i - n_faces);
+    if (i >= (u64)e.n_faces + e.n_bound) return;
+    const u32 b = e.bound0 + (u32)(i - e.n_faces);
     // A boundary face's cell is of the level.
-    const u32 c = bound_cell[b];
-    const REAL inside = end ? stage[c] : u[c];
-    const u64 at_event = base[1] + event;
-    const REAL there = outside[at_event * boundaries + bound_of[b]];
-    const REAL q_in = bound_flow[b];
+    const u32 c = a.bound_cell[b];
+    const REAL inside = end ? a.stage[c] : a.u[c];
+    const u64 at_event = e.base[1] + e.event;
+    const REAL there = a.outside[at_event * a.boundaries + a.bound_of[b]];
+    const REAL q_in = a.bound_flow[b];
     const REAL carried = q_in > (REAL)0 ? there : inside;
-    const REAL q = q_in * carried + bound_diffusive[b] * (there - inside);
-    const u64 at = (u64)bound_at + b;
+    const REAL q = q_in * carried + a.bound_diffusive[b] * (there - inside);
+    const u64 at = (u64)a.bound_at + b;
     if (!end) {
-        flux[at] = q;
+        a.flux[at] = q;
         return;
     }
-    const REAL mean = (REAL)0.5 * (flux[at] + q);
-    flux[at] = mean;
-    const double amount = steps[l] * (double)mean;
+    const REAL mean = (REAL)0.5 * (a.flux[at] + q);
+    a.flux[at] = mean;
+    const double amount = a.steps[l] * (double)mean;
     if (amount >= 0.0) {
-        neumaier_add(inflow + 2 * (u64)b, amount);
+        neumaier_add(a.inflow + 2 * (u64)b, amount);
     } else {
-        neumaier_add(outflow + 2 * (u64)b, -amount);
+        neumaier_add(a.outflow + 2 * (u64)b, -amount);
     }
 }
 
-// The first stage of the cells of level `l` (the own cells of `r`; their rows of their level):
-// `u* = u + (h (sum(+-F0) + d u) + R) / S` into `stage`, with the level's step `h`, the cell's
-// continuity residual `d`, register `R` and storage `S`, in double and rounded to REAL. The
-// compensation's amount over the stage, `sum_c h d_c (u_c + u*_c) / 2`, is added to the
-// compensated sum of each block, `continuity[2 (block0 + block)]`, the block's terms added in a
+// The first stage of the cells of the level `e.l` (the own cells of `e.r`; their rows of their
+// level): `u* = u + (h (sum(+-F0) + d u) + R) / S` into `stage`, with the level's step `h`, the
+// cell's continuity residual `d`, register `R` and storage `S`, in double and rounded to REAL.
+// The compensation's amount over the stage, `sum_c h d_c (u_c + u*_c) / 2`, is added to the
+// compensated sum of each block, `continuity[2 (e.block0 + block)]`, the block's terms added in a
 // tree in double.
 extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
-    stage_cells(Cells r, u32 l, u32 block0, Grid g, double porosity, double volume,
-                const double* __restrict__ steps, const unsigned char* __restrict__ cell,
-                const float* __restrict__ tissue, const REAL* __restrict__ node_storage,
-                const REAL* __restrict__ tflux, const u32* __restrict__ plain,
-                const u32* __restrict__ linked, const u32* __restrict__ own_offsets,
-                const u32* __restrict__ own_links, const REAL* __restrict__ flux,
-                const REAL* __restrict__ u, const double* __restrict__ reg,
-                const double* __restrict__ residual, REAL* stage, double* continuity) {
+    stage_cells(const Step e, const Arrays a) {
     __shared__ double shared[TRANSPORT_THREADS];
     __shared__ double terms[TRANSPORT_THREADS];
-    const Item item = item_of(r);
-    const double h = steps[l];
+    const u32 l = e.l;
+    const Item item = item_of(e.r);
+    const double h = a.steps[l];
     double term = 0.0;
     if (item.active || item.block) {
-        const u64 c = item.active ? slot_of(item, plain, linked, linked) : 0;
-        const Row row = item.active ? row_of(item, l, own_offsets, own_offsets) : Row{l, 0, 0};
-        const double sum =
-            row_net(item, c, row, g, cell, tflux, own_links, flux, shared);
+        const u64 c = item.active ? slot_of(item, a.plain, a.linked, a.linked) : 0;
+        const Row row =
+            item.active ? row_of(item, l, a.own_offsets, a.own_offsets) : Row{l, 0, 0};
+        const double sum = row_net(item, c, row, a.g, a.cell, a.tflux, a.own_links, a.flux,
+                                   shared);
         if (writes(item)) {
-            const double uc = (double)u[c];
-            const double d = residual[c];
+            const double uc = (double)a.u[c];
+            const double d = a.residual[c];
             const double compensated = d * (0.5 * (uc + uc));
-            const double s = (double)storage_of(c, g.voxels, tissue, node_storage, porosity,
-                                                volume);
-            const REAL next = (REAL)(uc + (h * (sum + compensated) + reg[c]) / s);
-            stage[c] = next;
+            const double s = (double)storage_of(c, a.g.voxels, a.tissue, a.node_storage,
+                                                a.porosity, a.volume);
+            const REAL next = (REAL)(uc + (h * (sum + compensated) + a.reg[c]) / s);
+            a.stage[c] = next;
             term = h * (d * (0.5 * (uc + (double)next)));
         }
     }
@@ -557,48 +616,43 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
         if (threadIdx.x < w) terms[threadIdx.x] += terms[threadIdx.x + w];
         __syncthreads();
     }
-    if (threadIdx.x == 0) neumaier_add(continuity + 2 * ((u64)block0 + blockIdx.x), terms[0]);
+    if (threadIdx.x == 0) {
+        neumaier_add(a.continuity + 2 * ((u64)e.block0 + blockIdx.x), terms[0]);
+    }
 }
 
-// The end of the step of the cells of level `l` and of the cells of level `l - 1` with a face of
-// level `l` (the own and the below cells of `r`), with the faces' mean fluxes: a cell of the
-// level takes `u + (h (sum(+-F) + d (u + u*) / 2) + R) / S` with its stage `u*`, rounded to REAL
-// toward zero, and its register keeps the amount the rounding left out; a cell of the level
-// below adds `h sum(+-F)` of its faces of level `l` to its register.
+// The end of the step of the cells of the level `e.l` and of the cells of the level below with a
+// face of the level (the own and the below cells of `e.r`), with the faces' mean fluxes: a cell
+// of the level takes `u + (h (sum(+-F) + d (u + u*) / 2) + R) / S` with its stage `u*`, rounded
+// to REAL toward zero, and its register keeps the amount the rounding left out; a cell of the
+// level below adds `h sum(+-F)` of its faces of the level to its register.
 extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
-    update_cells(Cells r, u32 l, Grid g, double porosity, double volume,
-                 const double* __restrict__ steps, const unsigned char* __restrict__ cell,
-                 const float* __restrict__ tissue, const REAL* __restrict__ node_storage,
-                 const REAL* __restrict__ tflux, const u32* __restrict__ plain,
-                 const u32* __restrict__ linked, const u32* __restrict__ own_offsets,
-                 const u32* __restrict__ own_links, const u32* __restrict__ below,
-                 const u32* __restrict__ fine_offsets, const u32* __restrict__ fine_links,
-                 const REAL* __restrict__ flux, const REAL* __restrict__ stage,
-                 const double* __restrict__ residual, REAL* u, double* reg) {
+    update_cells(const Step e, const Arrays a) {
     __shared__ double shared[TRANSPORT_THREADS];
-    const Item item = item_of(r);
+    const u32 l = e.l;
+    const Item item = item_of(e.r);
     if (!item.active && !item.block) return;
-    const double h = steps[l];
-    const u64 c = item.active ? slot_of(item, plain, linked, below) : 0;
-    const Row row = item.active ? row_of(item, l, own_offsets, fine_offsets) : Row{l, 0, 0};
-    const u32* links = item.list == 0 ? own_links : fine_links;
-    const double sum = row_net(item, c, row, g, cell, tflux, links, flux, shared);
+    const double h = a.steps[l];
+    const u64 c = item.active ? slot_of(item, a.plain, a.linked, a.below) : 0;
+    const Row row = item.active ? row_of(item, l, a.own_offsets, a.fine_offsets) : Row{l, 0, 0};
+    const u32* links = item.list == 0 ? a.own_links : a.fine_links;
+    const double sum = row_net(item, c, row, a.g, a.cell, a.tflux, links, a.flux, shared);
     if (!writes(item)) return;
     if (item.list == 0) {
-        const double uc = (double)u[c];
-        const double s =
-            (double)storage_of(c, g.voxels, tissue, node_storage, porosity, volume);
-        const double compensated = residual[c] * (0.5 * (uc + (double)stage[c]));
-        const double next = uc + (h * (sum + compensated) + reg[c]) / s;
+        const double uc = (double)a.u[c];
+        const double s = (double)storage_of(c, a.g.voxels, a.tissue, a.node_storage, a.porosity,
+                                            a.volume);
+        const double compensated = a.residual[c] * (0.5 * (uc + (double)a.stage[c]));
+        const double next = uc + (h * (sum + compensated) + a.reg[c]) / s;
         const REAL rounded = toward_zero(next);
-        u[c] = rounded;
+        a.u[c] = rounded;
         // The amount the rounding left out stays in the register, for the cell's next step: 0 in
         // double; in single below a unit of the last place of a float times the storage, of the
         // sign of `next`, so never negative for a cell that is not.
-        reg[c] = (next - (double)rounded) * s;
+        a.reg[c] = (next - (double)rounded) * s;
         return;
     }
-    reg[c] = reg[c] + h * sum;
+    a.reg[c] = a.reg[c] + h * sum;
 }
 
 // The highest concentration the finer level may read for a cell with the concentration `u` and
@@ -611,45 +665,38 @@ __device__ __forceinline__ double ceiling_of(double u, double a, double own, dou
     return fmax(u, fmin(a, (u + rho * a) / (1.0 + rho)) / fine);
 }
 
-// The predictions at the start of the interval of level `l`, with the first stage's fluxes: each
-// cell of the level (the own cells of `r`; none at the finest level) sets its prediction to `a =
-// u + h (sum(+-F0) + d u) / S` and its ceiling; each cell of level `l - 1` with a face of level
-// `l` (the below cells of `r`, where its interval starts here too) adds `2 h sum(+-F0) / S` of
-// its faces of level `l`, its prediction then a forward Euler step over its interval with all
-// its faces. `own_rate` and `fine_rate` are `K / S` over a cell's faces of its own level and of
-// the level above.
+// The predictions at the start of the interval of the level `e.l`, with the first stage's
+// fluxes: each cell of the level (the own cells of `e.r`; none at the finest level) sets its
+// prediction to `a = u + h (sum(+-F0) + d u) / S` and its ceiling; each cell of the level below
+// with a face of the level (the below cells of `e.r`, where its interval starts here too) adds `2
+// h sum(+-F0) / S` of its faces of the level, its prediction then a forward Euler step over its
+// interval with all its faces. `own_rate` and `fine_rate` are `K / S` over a cell's faces of its
+// own level and of the level above.
 extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
-    predict_cells(Cells r, u32 l, Grid g, double porosity, double volume,
-                  const double* __restrict__ steps, const unsigned char* __restrict__ cell,
-                  const float* __restrict__ tissue, const REAL* __restrict__ node_storage,
-                  const REAL* __restrict__ tflux, const u32* __restrict__ plain,
-                  const u32* __restrict__ linked, const u32* __restrict__ own_offsets,
-                  const u32* __restrict__ own_links, const u32* __restrict__ below,
-                  const u32* __restrict__ fine_offsets, const u32* __restrict__ fine_links,
-                  const REAL* __restrict__ flux, const REAL* __restrict__ u,
-                  const double* __restrict__ residual, const REAL* __restrict__ own_rate,
-                  const REAL* __restrict__ fine_rate, REAL* predicted, REAL* ceiling) {
+    predict_cells(const Step e, const Arrays a) {
     __shared__ double shared[TRANSPORT_THREADS];
-    const Item item = item_of(r);
+    const u32 l = e.l;
+    const Item item = item_of(e.r);
     if (!item.active && !item.block) return;
-    const double h = steps[l];
-    const u64 c = item.active ? slot_of(item, plain, linked, below) : 0;
-    const Row row = item.active ? row_of(item, l, own_offsets, fine_offsets) : Row{l, 0, 0};
-    const u32* links = item.list == 0 ? own_links : fine_links;
-    const double fluxes = row_net(item, c, row, g, cell, tflux, links, flux, shared);
+    const double h = a.steps[l];
+    const u64 c = item.active ? slot_of(item, a.plain, a.linked, a.below) : 0;
+    const Row row = item.active ? row_of(item, l, a.own_offsets, a.fine_offsets) : Row{l, 0, 0};
+    const u32* links = item.list == 0 ? a.own_links : a.fine_links;
+    const double fluxes = row_net(item, c, row, a.g, a.cell, a.tflux, links, a.flux, shared);
     if (!writes(item)) return;
-    const double s = (double)storage_of(c, g.voxels, tissue, node_storage, porosity, volume);
+    const double s =
+        (double)storage_of(c, a.g.voxels, a.tissue, a.node_storage, a.porosity, a.volume);
     if (item.list == 0) {
-        const double u0 = (double)u[c];
-        const double sum = fluxes + residual[c] * u0;
-        const double a = u0 + h * sum / s;
-        predicted[c] = (REAL)a;
-        const double own_share = h * (double)own_rate[c];
-        const double fine_share = h * (double)fine_rate[c];
-        ceiling[c] = (REAL)ceiling_of(u0, a, own_share, fine_share);
+        const double u0 = (double)a.u[c];
+        const double sum = fluxes + a.residual[c] * u0;
+        const double next = u0 + h * sum / s;
+        a.predicted[c] = (REAL)next;
+        const double own_share = h * (double)a.own_rate[c];
+        const double fine_share = h * (double)a.fine_rate[c];
+        a.ceiling[c] = (REAL)ceiling_of(u0, next, own_share, fine_share);
         return;
     }
-    predicted[c] = (REAL)((double)predicted[c] + 2.0 * h * fluxes / s);
+    a.predicted[c] = (REAL)((double)a.predicted[c] + 2.0 * h * fluxes / s);
 }
 
 // The first pass of the amount `sum_c (S_c u_c + R_c)` over the slots `begin..end` between base
@@ -657,16 +704,14 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
 // double (an empty slot adds 0): a partial sum per block into `partial` (DOT_BLOCKS values), the
 // shape of the perfusion's dot product.
 extern "C" __global__ void __launch_bounds__(DOT_THREADS)
-    amount_partial(u64 begin, u64 end, u64 voxels, double porosity, double volume,
-                   const float* tissue, const REAL* node_storage, const REAL* u,
-                   const double* reg, double* partial) {
+    amount_partial(u64 begin, u64 end, const Arrays a, double* partial) {
     __shared__ double s[DOT_THREADS];
     double sum = 0.0;
     for (u64 i = begin + (u64)blockIdx.x * DOT_THREADS + threadIdx.x; i < end;
          i += (u64)DOT_BLOCKS * DOT_THREADS) {
         const double storage =
-            (double)storage_of(i, voxels, tissue, node_storage, porosity, volume);
-        sum += storage * (double)u[i] + reg[i];
+            (double)storage_of(i, a.g.voxels, a.tissue, a.node_storage, a.porosity, a.volume);
+        sum += storage * (double)a.u[i] + a.reg[i];
     }
     s[threadIdx.x] = sum;
     __syncthreads();

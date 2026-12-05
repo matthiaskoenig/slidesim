@@ -29,12 +29,14 @@
 //! which change from one base step to the next, are read from the device, written before each
 //! base step; each launch of the graph reads the substep and the event it starts at from the
 //! device. The boundary faces' inflow and outflow and the compensation's amount (per block of
-//! cells) stay on the device as compensated sums, read when asked for.
+//! cells) stay on the device as compensated sums, read when asked for. Each kernel takes the
+//! transport's device arrays and constants as one struct ([`ArraysArg`]) and what a launch is
+//! of as another ([`StepArg`]), so no list of arguments can drift from the kernels' parameters.
 
 use std::sync::{Arc, Mutex};
 
 use cudarc::driver::{
-    CudaFunction, CudaGraph, CudaStream, DeviceRepr, LaunchConfig, PushKernelArg, sys,
+    CudaFunction, CudaGraph, CudaStream, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, sys,
 };
 
 use rayon::prelude::*;
@@ -81,9 +83,11 @@ macro_rules! launch {
     ($stream:expr, $f:expr, $cfg:expr, $($arg:expr),+ $(,)?) => {{
         let mut builder = $stream.launch_builder(&$f);
         $(builder.arg($arg);)+
-        // SAFETY: the arguments match the kernel's parameters in number, type and order, and its
-        // buffers hold every value it reads and writes: the counts passed are within the
-        // layout's ranges, which index the buffers allocated from the same counts.
+        // SAFETY: the arguments match the kernel's parameters in number, type and order (the
+        // structs [`ArraysArg`] and [`StepArg`] those of the kernels, field for field, their sizes
+        // asserted on both sides), and its buffers hold every value it reads and writes: the
+        // counts passed are within the layout's ranges, which index the buffers allocated from
+        // the same counts, and the pointers are of the transport's buffers, alive while it is.
         unsafe { builder.launch($cfg) }
             .map(|_| ())
             .map_err(|e| cuda_error(concat!("the kernel ", stringify!($f)), e))
@@ -93,7 +97,7 @@ macro_rules! launch {
 /// The grid of the voxels as the kernels take it (`kernels/transport.cu`'s `Grid`): their
 /// number, the stride along y and along z.
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct GridArg {
     /// The voxels.
     voxels: u64,
@@ -176,6 +180,111 @@ impl CellsArg {
         }
     }
 }
+
+/// The device address of `buffer`'s values.
+fn address<T>(buffer: &Buffer<T>, stream: &CudaStream) -> u64 {
+    // The context does not track the streams' events (`CudaDevice::open`): the address alone.
+    buffer.slice.device_ptr(stream).0
+}
+
+/// The device arrays of a transport and its constants, the same for every launch: the kernels'
+/// `Arrays`, field for field (the fields' docs on [`Gpu`]'s buffers of the same names).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct ArraysArg {
+    /// The grid of the voxels.
+    grid: GridArg,
+    /// What a tissue cell's storage and a tissue face's diffusive conductance are of the tissue
+    /// fractions: the porosity, the volume of a voxel in um^3, and `d * porosity * h` in
+    /// um^3/s.
+    porosity: f64,
+    volume: f64,
+    open: f64,
+    steps: u64,
+    outside: u64,
+    cell: u64,
+    tissue: u64,
+    node_storage: u64,
+    plain: u64,
+    linked: u64,
+    below: u64,
+    own_offsets: u64,
+    own_links: u64,
+    fine_offsets: u64,
+    fine_links: u64,
+    residual: u64,
+    own_rate: u64,
+    fine_rate: u64,
+    tflow: u64,
+    up: u64,
+    down: u64,
+    far: u64,
+    flow: u64,
+    diffusive: u64,
+    bound_cell: u64,
+    bound_of: u64,
+    bound_flow: u64,
+    bound_diffusive: u64,
+    u: u64,
+    stage: u64,
+    register: u64,
+    predicted: u64,
+    ceiling: u64,
+    tflux: u64,
+    flux: u64,
+    inflow: u64,
+    outflow: u64,
+    continuity: u64,
+    /// Where the boundary faces' fluxes start in `flux`: the number of explicit faces.
+    bound_at: u32,
+    /// The number of boundaries.
+    boundaries: u32,
+    /// The highest level.
+    max: u32,
+    /// Padding to 8 bytes.
+    unused: u32,
+}
+
+// The kernels' `Arrays` asserts the same size.
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 344);
+
+// SAFETY: plain old data of the kernels' `Arrays`, field for field: device addresses as u64.
+unsafe impl DeviceRepr for ArraysArg {}
+
+/// What a launch of a kernel of an event is of: the kernels' `Step`, field for field.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct StepArg {
+    /// The address of the substep and the event the launch starts at: the graph's base, or 0 and
+    /// 0 outside the graph.
+    base: u64,
+    /// The event's substep from the base's.
+    s: u64,
+    /// The cells the kernel runs over.
+    cells: CellsArg,
+    /// The level.
+    level: u32,
+    /// Whether the event ends the level's interval.
+    end: u32,
+    /// The event's index from the base's.
+    event: u32,
+    /// Where the level's explicit faces start.
+    face0: u32,
+    /// The level's explicit faces.
+    n_faces: u32,
+    /// Where the level's boundary faces start.
+    bound0: u32,
+    /// The level's boundary faces.
+    n_bound: u32,
+    /// The level's first block of the compensation's amounts.
+    block0: u32,
+}
+
+// The kernels' `Step` asserts the same size.
+const _: () = assert!(std::mem::size_of::<StepArg>() == 88);
+
+// SAFETY: plain old data of the kernels' `Step`, field for field.
+unsafe impl DeviceRepr for StepArg {}
 
 /// Where each level's cells and faces are in the device's lists ([`Layout`]'s ranges), which the
 /// launches take.
@@ -349,27 +458,16 @@ pub(crate) struct Gpu<R: Real> {
     k: Kernels,
     /// The highest level.
     max: u32,
-    /// The grid of the voxels.
-    grid: GridArg,
     /// The voxels, the first slots.
     voxels: usize,
     /// The nodes, the slots after the voxels.
     nodes: usize,
-    /// What a tissue cell's storage and a tissue face's diffusive conductance are of the tissue
-    /// fractions.
-    porosity: f64,
-    /// The volume of a voxel in um^3.
-    volume: f64,
-    /// `d * porosity * h` in um^3/s.
-    open: f64,
     /// Where each level's cells and faces are in the device's lists.
     ranges: Ranges,
     /// The plan's index of each boundary face in the device's order ([`Layout::bounds`]).
     bounds: Vec<u32>,
     /// The number of blocks whose compensation's amounts are summed apart.
     blocks: usize,
-    /// The number of explicit faces, where the boundary faces' fluxes start in `flux`.
-    n_explicit: u32,
     /// The events of a base step, in order.
     events: Vec<Event>,
     /// What a base step launches.
@@ -458,6 +556,8 @@ pub(crate) struct Gpu<R: Real> {
     zero_base: Buffer<u64>,
     /// The buffers of the amount's reduction.
     scratch: Mutex<Scratch>,
+    /// The addresses of the buffers and the constants, as the kernels take them.
+    arrays: ArraysArg,
     /// The graph of the finer levels' events.
     graph: Option<Graph>,
     /// The free device memory the capture of the graph took, its instantiation and upload
@@ -581,20 +681,11 @@ impl<R: Real> Gpu<R> {
             device: device.clone(),
             k,
             max: layout.max,
-            grid: GridArg {
-                voxels: voxels as u64,
-                nx: nx as u64,
-                layer: (nx * ny) as u64,
-            },
             voxels,
             nodes,
-            porosity: plan.coefficients.porosity,
-            volume: plan.coefficients.volume,
-            open: plan.coefficients.open,
             ranges: Ranges::of(&layout),
             bounds: layout.bounds.clone(),
             blocks,
-            n_explicit: n_explicit as u32,
             launches: launches_of(&events, layout.max),
             boundaries: boundaries as u32,
             bounded,
@@ -640,11 +731,19 @@ impl<R: Real> Gpu<R> {
                 partial: Buffer::zeros(device, DOT_BLOCKS as usize)?,
                 out: Buffer::zeros(device, 1)?,
             }),
+            arrays: ArraysArg::default(),
             graph: None,
             graph_memory: 0,
             events,
         };
         drop(layout);
+        // The addresses of the buffers, which stay where they are while the transport is.
+        let grid = GridArg {
+            voxels: voxels as u64,
+            nx: nx as u64,
+            layer: (nx * ny) as u64,
+        };
+        gpu.arrays = gpu.arrays_of(grid, plan, n_explicit as u32);
         // The transport holds all its buffers now: what the driver has left.
         device.synchronize()?;
         device.note_free_memory()?;
@@ -654,6 +753,57 @@ impl<R: Real> Gpu<R> {
         gpu.graph_memory = free.saturating_sub(device.free_memory()?);
         assert_eq!(captured, counts.graph_nodes, "the graph's kernels counted");
         Ok(gpu)
+    }
+
+    /// The addresses of the transport's buffers and its constants as the kernels take them, with
+    /// the grid `grid`, the coefficients of `plan` and the `n_explicit` explicit faces.
+    fn arrays_of(&self, grid: GridArg, plan: &TransportPlan, n_explicit: u32) -> ArraysArg {
+        let stream = self.device.stream();
+        ArraysArg {
+            grid,
+            porosity: plan.coefficients.porosity,
+            volume: plan.coefficients.volume,
+            open: plan.coefficients.open,
+            steps: address(&self.steps, stream),
+            outside: address(&self.outside, stream),
+            cell: address(&self.cell, stream),
+            tissue: address(&self.tissue, stream),
+            node_storage: address(&self.node_storage, stream),
+            plain: address(&self.plain, stream),
+            linked: address(&self.linked, stream),
+            below: address(&self.below, stream),
+            own_offsets: address(&self.own_offsets, stream),
+            own_links: address(&self.own_links, stream),
+            fine_offsets: address(&self.fine_offsets, stream),
+            fine_links: address(&self.fine_links, stream),
+            residual: address(&self.residual, stream),
+            own_rate: address(&self.own_rate, stream),
+            fine_rate: address(&self.fine_rate, stream),
+            tflow: address(&self.tflow, stream),
+            up: address(&self.up, stream),
+            down: address(&self.down, stream),
+            far: address(&self.far, stream),
+            flow: address(&self.flow, stream),
+            diffusive: address(&self.diffusive, stream),
+            bound_cell: address(&self.bound_cell, stream),
+            bound_of: address(&self.bound_of, stream),
+            bound_flow: address(&self.bound_flow, stream),
+            bound_diffusive: address(&self.bound_diffusive, stream),
+            u: address(&self.u, stream),
+            stage: address(&self.stage, stream),
+            register: address(&self.register, stream),
+            predicted: address(&self.predicted, stream),
+            ceiling: address(&self.ceiling, stream),
+            tflux: address(&self.tflux, stream),
+            flux: address(&self.flux, stream),
+            inflow: address(&self.inflow, stream),
+            outflow: address(&self.outflow, stream),
+            continuity: address(&self.continuity, stream),
+            bound_at: n_explicit,
+            boundaries: self.boundaries,
+            max: self.max,
+            unused: 0,
+        }
     }
 
     /// Captures the launches of the graph's events into its graph, and the number of kernels.
@@ -696,14 +846,13 @@ impl<R: Real> Gpu<R> {
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch fails.
     fn record(
-        &mut self,
+        &self,
         e: usize,
         first: usize,
         in_graph: bool,
         stream: &Arc<CudaStream>,
     ) -> Result<u64, VoxelError> {
-        let (max, boundaries, open, grid) = (self.max, self.boundaries, self.open, self.grid);
-        let (porosity, volume, n_explicit) = (self.porosity, self.volume, self.n_explicit);
+        let max = self.max;
         let event = self.events[e];
         let l = event.level as usize;
         let level = event.level;
@@ -721,82 +870,39 @@ impl<R: Real> Gpu<R> {
             // The level has no cell: no face and no cell below it either.
             return Ok(0);
         }
-        let face0 = r.face_start[l];
-        let n_faces = Layout::count(&r.face_start, l);
-        let bound0 = r.bound_start[l];
-        let n_bound = Layout::count(&r.bound_start, l);
-        let block0 = r.block_start[l];
-        let end = u32::from(event.end);
-        let faces = |stream: &Arc<CudaStream>, gpu: &mut Self| -> Result<(), VoxelError> {
-            // A thread per axis of each cell of the level and below it.
-            let n_linked = cells.short_n + cells.long_n;
-            let n_blinked = cells.bshort_n + cells.blong_n;
-            let tissue = n_cells + cells.bplain_n + n_blinked;
-            let all = 3 * tissue as usize + n_faces as usize + n_bound as usize;
+        let base = if in_graph {
+            &self.graph_base
+        } else {
+            &self.zero_base
+        };
+        let step = StepArg {
+            base: address(base, stream),
+            s,
+            cells,
+            level,
+            end: u32::from(event.end),
+            event: event_index,
+            face0: r.face_start[l],
+            n_faces: Layout::count(&r.face_start, l),
+            bound0: r.bound_start[l],
+            n_bound: Layout::count(&r.bound_start, l),
+            block0: r.block_start[l],
+        };
+        let arrays = &self.arrays;
+        let k = &self.k;
+        let faces = || -> Result<(), VoxelError> {
+            // A thread per axis of each cell of the level and below it, then per explicit face and
+            // per boundary face.
+            let tissue = n_cells + cells.bplain_n + cells.bshort_n + cells.blong_n;
+            let all = 3 * tissue as usize + step.n_faces as usize + step.n_bound as usize;
             let cfg = linear(all, TRANSPORT_THREADS);
-            let base = if in_graph {
-                &gpu.graph_base
-            } else {
-                &gpu.zero_base
-            };
-            launch!(
-                stream,
-                gpu.k.faces,
-                cfg,
-                &cells.plain_n,
-                &cells.plain0,
-                &n_linked,
-                &cells.linked0,
-                &cells.bplain_n,
-                &cells.bplain0,
-                &n_blinked,
-                &cells.below0,
-                &n_faces,
-                &face0,
-                &n_bound,
-                &bound0,
-                &n_explicit,
-                &level,
-                &s,
-                &end,
-                &max,
-                &event_index,
-                &boundaries,
-                &grid,
-                &open,
-                &base.slice,
-                &gpu.steps.slice,
-                &gpu.outside.slice,
-                &gpu.cell.slice,
-                &gpu.tissue.slice,
-                &gpu.plain.slice,
-                &gpu.linked.slice,
-                &gpu.below.slice,
-                &gpu.u.slice,
-                &gpu.stage.slice,
-                &gpu.predicted.slice,
-                &gpu.ceiling.slice,
-                &gpu.tflow.slice,
-                &mut gpu.tflux.slice,
-                &gpu.up.slice,
-                &gpu.down.slice,
-                &gpu.far.slice,
-                &gpu.flow.slice,
-                &gpu.diffusive.slice,
-                &gpu.bound_cell.slice,
-                &gpu.bound_of.slice,
-                &gpu.bound_flow.slice,
-                &gpu.bound_diffusive.slice,
-                &mut gpu.flux.slice,
-                &mut gpu.inflow.slice,
-                &mut gpu.outflow.slice,
-            )
+            launch!(stream, k.faces, cfg, &step, arrays)
         };
         if !event.end {
             // The first stage's fluxes, then the predictions: of the level's cells below the
             // finest level, and the share of the level's faces of the cells below it where
             // their interval starts here too.
-            faces(stream, self)?;
+            faces()?;
             let mut predicted = if level < max { cells } else { cells.below() };
             let starts = level > 0 && event.s.is_multiple_of(1u64 << (max - level + 1));
             if !starts {
@@ -805,97 +911,23 @@ impl<R: Real> Gpu<R> {
             let Some(cfg) = predicted.launch() else {
                 return Ok(1);
             };
-            let gpu = &mut *self;
-            launch!(
-                stream,
-                gpu.k.predict_cells,
-                cfg,
-                &predicted,
-                &level,
-                &grid,
-                &porosity,
-                &volume,
-                &gpu.steps.slice,
-                &gpu.cell.slice,
-                &gpu.tissue.slice,
-                &gpu.node_storage.slice,
-                &gpu.tflux.slice,
-                &gpu.plain.slice,
-                &gpu.linked.slice,
-                &gpu.own_offsets.slice,
-                &gpu.own_links.slice,
-                &gpu.below.slice,
-                &gpu.fine_offsets.slice,
-                &gpu.fine_links.slice,
-                &gpu.flux.slice,
-                &gpu.u.slice,
-                &gpu.residual.slice,
-                &gpu.own_rate.slice,
-                &gpu.fine_rate.slice,
-                &mut gpu.predicted.slice,
-                &mut gpu.ceiling.slice,
-            )?;
+            let step = StepArg {
+                cells: predicted,
+                ..step
+            };
+            launch!(stream, k.predict_cells, cfg, &step, arrays)?;
             return Ok(2);
         }
         // The end: the first stage, the mean fluxes, the new concentrations and registers.
-        let gpu = &mut *self;
-        let own = cells.own();
-        let cfg = own.launch().expect("the level has cells");
-        launch!(
-            stream,
-            gpu.k.stage_cells,
-            cfg,
-            &own,
-            &level,
-            &block0,
-            &grid,
-            &porosity,
-            &volume,
-            &gpu.steps.slice,
-            &gpu.cell.slice,
-            &gpu.tissue.slice,
-            &gpu.node_storage.slice,
-            &gpu.tflux.slice,
-            &gpu.plain.slice,
-            &gpu.linked.slice,
-            &gpu.own_offsets.slice,
-            &gpu.own_links.slice,
-            &gpu.flux.slice,
-            &gpu.u.slice,
-            &gpu.register.slice,
-            &gpu.residual.slice,
-            &mut gpu.stage.slice,
-            &mut gpu.continuity.slice,
-        )?;
-        faces(stream, gpu)?;
+        let own = StepArg {
+            cells: cells.own(),
+            ..step
+        };
+        let cfg = own.cells.launch().expect("the level has cells");
+        launch!(stream, k.stage_cells, cfg, &own, arrays)?;
+        faces()?;
         let cfg = cells.launch().expect("the level has cells");
-        launch!(
-            stream,
-            gpu.k.update_cells,
-            cfg,
-            &cells,
-            &level,
-            &grid,
-            &porosity,
-            &volume,
-            &gpu.steps.slice,
-            &gpu.cell.slice,
-            &gpu.tissue.slice,
-            &gpu.node_storage.slice,
-            &gpu.tflux.slice,
-            &gpu.plain.slice,
-            &gpu.linked.slice,
-            &gpu.own_offsets.slice,
-            &gpu.own_links.slice,
-            &gpu.below.slice,
-            &gpu.fine_offsets.slice,
-            &gpu.fine_links.slice,
-            &gpu.flux.slice,
-            &gpu.stage.slice,
-            &gpu.residual.slice,
-            &mut gpu.u.slice,
-            &mut gpu.register.slice,
-        )?;
+        launch!(stream, k.update_cells, cfg, &step, arrays)?;
         Ok(3)
     }
 
@@ -927,7 +959,7 @@ impl<R: Real> Gpu<R> {
         let mut scratch = (self.scratch.lock()).unwrap_or_else(|e| e.into_inner());
         let scratch = &mut *scratch;
         let stream = self.device.stream();
-        let (begin, end, voxels) = (range.start as u64, range.end as u64, self.voxels as u64);
+        let (begin, end) = (range.start as u64, range.end as u64);
         let first = LaunchConfig {
             grid_dim: (DOT_BLOCKS, 1, 1),
             block_dim: (DOT_THREADS, 1, 1),
@@ -939,13 +971,7 @@ impl<R: Real> Gpu<R> {
             first,
             &begin,
             &end,
-            &voxels,
-            &self.porosity,
-            &self.volume,
-            &self.tissue.slice,
-            &self.node_storage.slice,
-            &self.u.slice,
-            &self.register.slice,
+            &self.arrays,
             &mut scratch.partial.slice,
         )?;
         let last = LaunchConfig {
