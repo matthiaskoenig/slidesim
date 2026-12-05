@@ -610,7 +610,7 @@ fn compensation(group: &Group, u: &[f64], v: &[f64], h: f64) -> Neumaier {
 
 /// `sum_c S_c u_c`, a compensated sum over blocks of [`BLOCK`] cells, the blocks' sums merged in
 /// their order.
-fn amount(storage: &[f64], u: &[f64]) -> f64 {
+pub(super) fn amount(storage: &[f64], u: &[f64]) -> f64 {
     let blocks: Vec<Neumaier> = (storage.par_chunks(BLOCK).zip(u.par_chunks(BLOCK)))
         .map(|(s, u)| {
             let mut sum = Neumaier::default();

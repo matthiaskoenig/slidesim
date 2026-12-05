@@ -4,9 +4,9 @@
 //! Usage: `sweep_depth --study PATH [--voxel-um UM] [--device cpu|cuda] [--threads N]`. Assembles
 //! the study's problem (its scene's voxels at `UM` um where given), solves its perfusion on the
 //! device (the CPU's threads `N`, all by default), builds the transport plan of its first field
-//! and the sweep order on the host, and prints the cells, `D`, the largest and the median
-//! wavefront, the time the order took (its sort and its depth pass), and the longest upwind path
-//! into a deepest cell: its tissue cells and nodes, and its runs of either.
+//! with its sweep order on the host, and prints the cells, `D`, the largest and the median
+//! wavefront, the time the order took within the plan's (its sort and its depth pass), and the
+//! longest upwind path into a deepest cell: its tissue cells and nodes, and its runs of either.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -119,11 +119,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
         let flow = perfusion::solve(&problem, &device, options.precision, RTOL).map_err(error)?;
         let solved = solving.elapsed().as_secs_f64();
         let planning = Instant::now();
+        // The plan builds the order at its end.
         let plan = TransportPlan::new(&problem, &flow, field, &options).map_err(error)?;
         let planned = planning.elapsed().as_secs_f64();
-        let ordering = Instant::now();
-        let order = SweepOrder::new(&plan, &flow).map_err(error)?;
-        let ordered = ordering.elapsed().as_secs_f64();
+        let order = plan.order();
         let times = order.times();
         let [nx, ny, nz] = problem.grid.dims;
         println!(
@@ -144,14 +143,15 @@ fn run(args: Vec<String>) -> Result<(), String> {
         let median = sizes.get(sizes.len() / 2).copied().unwrap_or(0);
         println!(
             "cells {}, D {}, largest wavefront {}, median wavefront {median}, order built in \
-             {ordered:.2} s (sort {:.2} s, depth {:.2} s)",
+             {:.2} s (sort {:.2} s, depth {:.2} s)",
             plan.cells(),
             order.depth(),
             order.largest_wavefront(),
+            times.sort + times.depth,
             times.sort,
             times.depth
         );
-        let path = longest_path(&problem, &flow, &plan, &order);
+        let path = longest_path(&problem, &flow, &plan, order);
         let tissue = path.iter().filter(|&&c| c < plan.tissue_cells()).count();
         let runs = runs(&path, plan.tissue_cells());
         let shown: Vec<String> = (runs.iter().take(40))

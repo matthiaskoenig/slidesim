@@ -3,7 +3,7 @@
 
 use contracts::{Precision, VoxelOptions};
 use voxel::perfusion::{self, PerfusionSolution};
-use voxel::transport::{SweepOrder, TransportPlan};
+use voxel::transport::TransportPlan;
 use voxel::{PerfusionProblem, VoxelError};
 
 mod common;
@@ -72,12 +72,10 @@ fn voxel_name(problem: &PerfusionProblem, v: usize) -> String {
 fn every_upwind_cell_lies_in_an_earlier_wavefront() {
     for mode in ["trees", "beads"] {
         let (problem, flow, field) = set_10_flow(mode);
-        let (plan, order) = on_one_thread(|| {
-            let plan =
-                TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap();
-            let order = SweepOrder::new(&plan, &flow).unwrap();
-            (plan, order)
+        let plan = on_one_thread(|| {
+            TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap()
         });
+        let order = plan.order();
         let pairs = upwind_pairs(&problem, &flow, &plan);
         let wells = problem.wells.wells().len();
         assert!(
@@ -156,11 +154,9 @@ fn a_flow_against_its_pressures_is_refused_naming_both_cells() {
     let (low, high) = if q > 0.0 { (w, v) } else { (v, w) };
     assert!(flow.tissue_pa[low] < flow.tissue_pa[high]);
 
-    let error = on_one_thread(|| {
-        let plan = TransportPlan::new(&problem, &flow, &field, &options).unwrap();
-        SweepOrder::new(&plan, &flow)
-    })
-    .expect_err("a flow against its pressures");
+    // The plan builds its order and refuses the flow.
+    let error = on_one_thread(|| TransportPlan::new(&problem, &flow, &field, &options))
+        .expect_err("a flow against its pressures");
     let message = error.to_string();
     eprintln!("{message}");
     let VoxelError::Cycle {
@@ -188,11 +184,10 @@ fn a_flow_against_its_pressures_is_refused_naming_both_cells() {
 fn a_field_without_advection_is_one_wavefront() {
     let (problem, flow, mut field) = set_10_flow("trees");
     field.advection = false;
-    let (plan, order) = on_one_thread(|| {
-        let plan = TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap();
-        let order = SweepOrder::new(&plan, &flow).unwrap();
-        (plan, order)
+    let plan = on_one_thread(|| {
+        TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap()
     });
+    let order = plan.order();
     assert_eq!(order.depth(), 1);
     assert_eq!(order.largest_wavefront(), plan.cells());
     let all: Vec<u32> = (0..plan.cells() as u32).collect();
@@ -204,11 +199,10 @@ fn the_nodes_of_a_tube_follow_the_flow() {
     let problem = tube(30.0, 1000.0);
     let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
     let field = field(0.0, true, &["A_root"], 1.0);
-    let (plan, order) = on_one_thread(|| {
-        let plan = TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap();
-        let order = SweepOrder::new(&plan, &flow).unwrap();
-        (plan, order)
+    let plan = on_one_thread(|| {
+        TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap()
     });
+    let order = plan.order();
     assert_eq!(plan.tissue_cells(), 0, "a tube without tissue");
     // The nodes from the inlet (at x = 100 um) to the outlet (at x = 4100 um).
     let mut nodes: Vec<usize> = (0..problem.graph.nodes.len()).collect();

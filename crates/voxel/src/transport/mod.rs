@@ -38,6 +38,15 @@
 //! by kind, a launch per level's faces and per level's cells, the launches of a base step
 //! captured once into a CUDA graph; the amounts, the boundary's inflow and outflow and the
 //! compensation's amount summed in double in a fixed order.
+//!
+//! A plan given its step by [`TransportPlan::with_step`] runs the implicit scheme that replaces
+//! the explicit one, on the CPU so far: first-order upwind backward Euler, `S_c (u_c' - u_c) =
+//! dt sum_in Q_f (u_up' - u_c') + dt sum_f D_f (u_nb - u_c)` with the blood entering at a
+//! boundary at its inflow concentration at the step's end, solved exactly by one sweep over the
+//! wavefronts of the plan's order ([`SweepOrder`]), each cell after the cells upwind of it. The
+//! advection takes any step; the explicit diffusion bounds it ([`TransportPlan::bound_dt`]). The
+//! cell drops its continuity residual's term at its new value, which the compensation's amount
+//! books, and a constant field stays constant.
 
 mod cpu;
 pub(crate) mod cuda;
@@ -45,6 +54,7 @@ pub(crate) mod layout;
 pub mod levels;
 pub mod order;
 pub(crate) mod plan;
+mod sweep;
 mod wells;
 
 use contracts::{ContractError, Precision};
@@ -55,7 +65,9 @@ use crate::{Device, VoxelError};
 
 pub use cuda::LEVELS_LIMIT as CUDA_LEVELS_LIMIT;
 pub use order::{OrderTimes, SweepOrder};
-pub use plan::{Boundary, InflowTable, PlanSizes, TransportPlan};
+pub use plan::{Boundary, DIFFUSION_SAFETY, InflowTable, PlanSizes, TransportPlan};
+
+use plan::Scheme;
 
 /// The amounts of the field in the two compartments the blood carries it in, in mM um^3.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -89,14 +101,72 @@ enum Backend {
         /// The pool.
         pool: ThreadPool,
         /// The state.
-        state: Box<cpu::Cpu>,
+        state: CpuState,
     },
     /// A CUDA device, in the precision asked.
     Cuda(Box<dyn cuda::DeviceTransport>),
 }
 
-/// A transport of a field over its [`TransportPlan`], advanced in base steps of the plan's step,
-/// each over the plan's levels.
+/// The state of a transport on the CPU, of the scheme its plan's step is for.
+#[derive(Debug)]
+enum CpuState {
+    /// The explicit multirate scheme.
+    Multirate(Box<cpu::Cpu>),
+    /// The implicit sweep.
+    Sweep(Box<sweep::Sweep>),
+}
+
+impl CpuState {
+    /// The concentration of each cell in mM.
+    fn u(&self) -> &[f64] {
+        match self {
+            CpuState::Multirate(state) => &state.u,
+            CpuState::Sweep(state) => &state.u,
+        }
+    }
+
+    /// The concentration of each cell in mM, to set.
+    fn u_mut(&mut self) -> &mut [f64] {
+        match self {
+            CpuState::Multirate(state) => &mut state.u,
+            CpuState::Sweep(state) => &mut state.u,
+        }
+    }
+
+    /// One step of `plan` from `t` by `h` s.
+    fn step(&mut self, plan: &TransportPlan, t: f64, h: f64) {
+        match self {
+            CpuState::Multirate(state) => state.step(plan, t, h),
+            CpuState::Sweep(state) => state.step(plan, t, h),
+        }
+    }
+
+    /// The amounts in the tissue's blood and in the lumen.
+    fn amounts(&self, plan: &TransportPlan) -> (f64, f64) {
+        match self {
+            CpuState::Multirate(state) => state.amounts(plan),
+            CpuState::Sweep(state) => state.amounts(plan),
+        }
+    }
+
+    /// The inflow and the outflow of each boundary and the compensation's amount.
+    fn totals(&self, plan: &TransportPlan) -> (Vec<f64>, Vec<f64>, f64) {
+        match self {
+            CpuState::Multirate(state) => {
+                let (inflow, outflow) = state.totals(plan);
+                (inflow, outflow, state.continuity())
+            }
+            CpuState::Sweep(state) => {
+                let (inflow, outflow) = state.totals(plan);
+                (inflow, outflow, state.continuity())
+            }
+        }
+    }
+}
+
+/// A transport of a field over its [`TransportPlan`], advanced in base steps of the plan's step:
+/// each one sweep ([`TransportPlan::with_step`]) or a step over the plan's levels
+/// ([`TransportPlan::with_dt`]).
 ///
 /// On the CPU the concentrations are doubles and every result is the same bit for bit on any
 /// number of threads. On a CUDA device they are in the precision asked, `float` or `double`, and
@@ -127,8 +197,10 @@ impl Transport {
     /// arrays sized from the plan's counts and checked against the device's free memory before
     /// any is allocated ([`crate::cuda::memory::transport_bytes_of`]).
     ///
-    /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`]) or
-    /// whose faces are released ([`TransportPlan::faces_released`]) and a CPU of 0 threads;
+    /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_step`],
+    /// [`TransportPlan::with_dt`]) or whose faces are released
+    /// ([`TransportPlan::faces_released`]), a plan of the sweep on a CUDA device and a CPU of 0
+    /// threads;
     /// [`VoxelError::Solver`] where its pool cannot be built; [`VoxelError::Memory`] where the
     /// transport does not fit the CUDA device;
     /// [`VoxelError::Levels`] for more levels than a CUDA device takes ([`CUDA_LEVELS_LIMIT`]),
@@ -141,12 +213,13 @@ impl Transport {
         precision: Precision,
     ) -> Result<Transport, VoxelError> {
         plan.ensure_faces()?;
-        if plan.dt.is_nan() {
+        let Some(scheme) = plan.scheme else {
             return Err(VoxelError::Contract(ContractError::Invalid(
-                "the transport's plan has no step yet: give it one with TransportPlan::with_dt"
+                "the transport's plan has no step yet: give it one with TransportPlan::with_step \
+                 (or TransportPlan::with_dt)"
                     .into(),
             )));
-        }
+        };
         let backend = match device {
             Device::Cpu { threads } => {
                 let threads = *threads;
@@ -157,8 +230,18 @@ impl Transport {
                 }
                 let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
                     .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
-                let state = Box::new(cpu::Cpu::new(&plan)?);
+                let state = match scheme {
+                    Scheme::Multirate => CpuState::Multirate(Box::new(cpu::Cpu::new(&plan)?)),
+                    Scheme::Sweep => CpuState::Sweep(Box::new(sweep::Sweep::new(&plan))),
+                };
                 Backend::Cpu { pool, state }
+            }
+            Device::Cuda(_) if scheme == Scheme::Sweep => {
+                return Err(VoxelError::Contract(ContractError::Invalid(
+                    "the implicit sweep runs on the CPU alone so far: a CUDA device steps a plan \
+                     of TransportPlan::with_dt"
+                        .into(),
+                )));
             }
             Device::Cuda(device) => {
                 let state: Box<dyn cuda::DeviceTransport> = match precision {
@@ -271,7 +354,7 @@ impl Transport {
     /// Errors: those of [`Transport::state`].
     pub fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
         let u = match &self.backend {
-            Backend::Cpu { state, .. } => &state.u,
+            Backend::Cpu { state, .. } => state.u(),
             Backend::Cuda(state) => return state.tissue(&self.plan),
         };
         let plan = &self.plan;
@@ -293,7 +376,7 @@ impl Transport {
     /// Errors: those of [`Transport::state`].
     pub fn nodes(&self) -> Result<Vec<f32>, VoxelError> {
         let u = match &self.backend {
-            Backend::Cpu { state, .. } => &state.u,
+            Backend::Cpu { state, .. } => state.u(),
             Backend::Cuda(state) => return state.nodes(),
         };
         Ok((u[self.plan.tissue_cells..].iter())
@@ -307,7 +390,7 @@ impl Transport {
     /// Errors: [`VoxelError::Cuda`] where the copy from a CUDA device fails.
     pub fn state(&self) -> Result<Vec<f64>, VoxelError> {
         match &self.backend {
-            Backend::Cpu { state, .. } => Ok(state.u.clone()),
+            Backend::Cpu { state, .. } => Ok(state.u().to_vec()),
             Backend::Cuda(state) => state.state(&self.plan),
         }
     }
@@ -334,7 +417,7 @@ impl Transport {
             )));
         }
         match &mut self.backend {
-            Backend::Cpu { state, .. } => state.u.copy_from_slice(values),
+            Backend::Cpu { state, .. } => state.u_mut().copy_from_slice(values),
             Backend::Cuda(state) => state.set_state(&self.plan, values)?,
         }
         Ok(())
@@ -360,16 +443,16 @@ impl Transport {
     /// bead links also diffuse towards the inflow concentration (a Dirichlet boundary, as the
     /// finite elements' beads); venous bead links do not (an outflow, the finite elements'
     /// natural condition), and roots do not. Each boundary face's amount of a step, `h (F0 +
-    /// F1) / 2`, counts as inflow where it is positive and as outflow where it is negative: a
-    /// field diffusing back into an arterial bead leaves through it.
+    /// F1) / 2` of the multirate scheme, counts as inflow where it is positive and as outflow
+    /// where it is negative: a field diffusing back into an arterial bead leaves through it. The
+    /// sweep books a face's blood, entering at the inflow concentration at the step's end or
+    /// leaving at the cell's new value, and its diffusion, from the values at the step's start,
+    /// each by its own sign.
     ///
     /// Errors: [`VoxelError::Cuda`] where a copy from a CUDA device fails.
     pub fn boundary(&self) -> Result<BoundaryTotals, VoxelError> {
         let (inflow, outflow, continuity) = match &self.backend {
-            Backend::Cpu { state, .. } => {
-                let (inflow, outflow) = state.totals(&self.plan);
-                (inflow, outflow, state.continuity())
-            }
+            Backend::Cpu { state, .. } => state.totals(&self.plan),
             Backend::Cuda(state) => state.totals(&self.plan)?,
         };
         Ok(BoundaryTotals {

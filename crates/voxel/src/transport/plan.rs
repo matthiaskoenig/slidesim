@@ -15,6 +15,7 @@ use contracts::{Condition, ContractError, FieldSpec, VoxelOptions, VoxelTerminal
 use rayon::prelude::*;
 
 use super::levels::{Levels, limit};
+use super::order::SweepOrder;
 pub(crate) use super::wells::{PlanWells, WellLink};
 use crate::perfusion::PerfusionSolution;
 use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
@@ -22,6 +23,20 @@ use crate::{PerfusionProblem, VoxelError, WellSizes};
 
 /// The index of no cell: a voxel that is no cell, a face without a second upwind cell.
 pub(crate) const NONE: u32 = u32::MAX;
+
+/// The share of a cell's diffusive time `S_c / sum_f D_f` the implicit sweep's step may take at
+/// most ([`TransportPlan::bound_dt`]): its explicit diffusion keeps every value within its
+/// neighbours' then, and none goes negative.
+pub const DIFFUSION_SAFETY: f64 = 0.45;
+
+/// The scheme a transport plan's step is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Scheme {
+    /// The explicit multirate scheme ([`TransportPlan::with_dt`]).
+    Multirate,
+    /// The implicit upwind sweep ([`TransportPlan::with_step`]).
+    Sweep,
+}
 
 /// A [`VoxelError::Contract`] error with `message`.
 fn invalid(message: String) -> VoxelError {
@@ -240,8 +255,14 @@ pub struct TransportPlan {
     pub(crate) cfl: f64,
     /// The most levels above level 0, `voxel.levels_max`.
     pub(crate) cap: u32,
-    /// The base step in s, NaN until [`TransportPlan::with_dt`] sets it.
+    /// The step in s, NaN until [`TransportPlan::with_step`] or [`TransportPlan::with_dt`] sets
+    /// it.
     pub(crate) dt: f64,
+    /// The scheme the step is for, `None` until it is set.
+    pub(crate) scheme: Option<Scheme>,
+    /// The cells in the wavefronts of the upwind graph of the flows, the order of the implicit
+    /// sweep.
+    pub(crate) order: SweepOrder,
     /// The levels of the cells and faces for the base step, empty until then.
     pub(crate) levels: Levels,
     /// The id of the field.
@@ -390,8 +411,11 @@ fn bead_boundary(tag: u8) -> u32 {
 impl TransportPlan {
     /// The plan of the transport of `field` through `problem` with its steady perfusion `flow`
     /// ([`crate::perfusion::solve`]), without a step yet: its stable and base steps
-    /// ([`TransportPlan::stable_dt`], [`TransportPlan::base_dt`]) are known, and
-    /// [`TransportPlan::with_dt`] sets the step a transport takes.
+    /// ([`TransportPlan::stable_dt`], [`TransportPlan::base_dt`]) and its diffusion bound
+    /// ([`TransportPlan::bound_dt`]) are known, and [`TransportPlan::with_step`] (the implicit
+    /// sweep) or [`TransportPlan::with_dt`] (the multirate scheme) sets the step a transport
+    /// takes. Its last pass builds the order of the sweep from the pressures of `flow`
+    /// ([`TransportPlan::order`]).
     ///
     /// The faces carry the flows of `flow` as it defines them (a tissue face's from its
     /// conductance and the pressures, an edge's and a root's), as do the well links (each
@@ -414,7 +438,8 @@ impl TransportPlan {
     /// coefficient by map, a decay or a source, a flux boundary, a porosity outside `(0, 1]`), a
     /// `cfl` outside `(0, 0.5]`, an inflow table that is no table, a `flow` that is not the
     /// solution of `problem` (its arrays' lengths), wells beside beads or a node without storage;
-    /// [`VoxelError::Capacity`] for more cells or faces than a 32-bit index holds.
+    /// [`VoxelError::Capacity`] for more cells or faces than a 32-bit index holds;
+    /// [`VoxelError::Cycle`] for a flow against the pressures of `flow` ([`SweepOrder`]).
     pub fn new(
         problem: &PerfusionProblem,
         flow: &PerfusionSolution,
@@ -530,12 +555,15 @@ impl TransportPlan {
             cfl,
             cap: options.levels_max,
             dt: f64::NAN,
+            scheme: None,
+            order: SweepOrder::empty(),
             levels: Levels::default(),
             field: field.id.clone(),
             released: false,
         };
         plan.continuity = plan.net_outflows();
         plan.limit = plan.stable();
+        plan.order = SweepOrder::new(&plan, flow)?;
         Ok(plan)
     }
 
@@ -552,11 +580,168 @@ impl TransportPlan {
         self.ensure_faces()?;
         self.levels = Levels::new(&self, dt, self.cfl, self.cap)?;
         self.dt = dt;
+        self.scheme = Some(Scheme::Multirate);
         Ok(self)
     }
 
-    /// The base step in s: the step of the cells and faces of level 0; NaN before
-    /// [`TransportPlan::with_dt`].
+    /// The plan with the step `dt` in s of the implicit sweep ([`crate::transport`]): first-order
+    /// upwind backward Euler, solved exactly by one pass over the wavefronts of its order
+    /// ([`TransportPlan::order`]), the diffusion explicit. Any step solves the advection; the
+    /// diffusion bounds it ([`TransportPlan::bound_dt`]).
+    ///
+    /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive and for a plan
+    /// whose faces are released ([`TransportPlan::faces_released`]); [`VoxelError::Step`] for a
+    /// step above the diffusion bound, naming the field, the bound and the voxel of its worst
+    /// cell.
+    pub fn with_step(mut self, dt: f64) -> Result<TransportPlan, VoxelError> {
+        self.ensure_faces()?;
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(invalid(format!(
+                "the transport step of field '{}' must be finite and > 0, got {dt} s",
+                self.field
+            )));
+        }
+        let (bound, worst) = self.diffusion_bound();
+        if dt > bound {
+            let v = (self.voxel_cell.iter())
+                .position(|&c| c as usize == worst)
+                .expect("the worst cell diffuses: a tissue cell");
+            let [nx, ny, _] = self.dims;
+            return Err(VoxelError::Step {
+                field: self.field.clone(),
+                dt,
+                bound,
+                voxel: [v % nx, v / nx % ny, v / (nx * ny)],
+            });
+        }
+        self.levels = Levels::default();
+        self.dt = dt;
+        self.scheme = Some(Scheme::Sweep);
+        Ok(self)
+    }
+
+    /// The longest step of the implicit sweep in s, at which the explicit diffusion of every cell
+    /// stays stable and keeps the values within their neighbours': `DIFFUSION_SAFETY * min_c S_c
+    /// / sum_f D_f` over the cells, with the storage `S_c` and the diffusive conductances of its
+    /// tissue faces and bead links ([`TransportPlan::diffusive_conductances`]); infinite where
+    /// nothing diffuses. In a partial tissue voxel the harmonic means of its faces' tissue
+    /// fractions let `sum D / S` reach `12 d / h^2` for the diffusion coefficient `d` and the voxel
+    /// size `h`, twice a full voxel's.
+    ///
+    /// # Panics
+    ///
+    /// Where the plan's faces are released ([`TransportPlan::faces_released`]).
+    pub fn bound_dt(&self) -> f64 {
+        self.diffusion_bound().0
+    }
+
+    /// The diffusion bound ([`TransportPlan::bound_dt`]) and its cell, the first of the least
+    /// bound (0 where nothing diffuses).
+    fn diffusion_bound(&self) -> (f64, usize) {
+        let diffusive = self.diffusive_conductances();
+        (diffusive.par_iter().zip(&self.storage).enumerate())
+            .map(|(c, (&d, &s))| {
+                let bound = if d > 0.0 {
+                    DIFFUSION_SAFETY * s / d
+                } else {
+                    f64::INFINITY
+                };
+                (bound, c)
+            })
+            .reduce(
+                || (f64::INFINITY, 0),
+                |a, b| {
+                    if b.0 < a.0 || (b.0 == a.0 && b.1 < a.1) {
+                        b
+                    } else {
+                        a
+                    }
+                },
+            )
+    }
+
+    /// The Courant number of the step `dt` s, `dt max_c in_c / S_c` over the cells with the sum
+    /// of the flows into each ([`TransportPlan::in_flows`]): how many times its own blood volume
+    /// the fastest cell takes in during a step, which the implicit sweep allows at any value.
+    ///
+    /// # Panics
+    ///
+    /// Where the plan's faces are released ([`TransportPlan::faces_released`]).
+    pub fn courant(&self, dt: f64) -> f64 {
+        let rate = (self.in_flows().par_iter().zip(&self.storage))
+            .map(|(&q, &s)| q / s)
+            .reduce(|| 0.0, f64::max);
+        dt * rate
+    }
+
+    /// The sum of the flows into each cell in um^3/s over its faces, its well links and its
+    /// boundary faces, each in the order of the cell's row.
+    ///
+    /// # Panics
+    ///
+    /// Where the plan's faces are released ([`TransportPlan::faces_released`]).
+    pub fn in_flows(&self) -> Vec<f64> {
+        assert!(!self.released, "the plan's faces are released");
+        let n_faces = self.faces.len();
+        (0..self.cells())
+            .into_par_iter()
+            .map(|c| {
+                let mut q_in = 0.0;
+                let (faces, bounds) = self.row(c);
+                for &f in faces {
+                    let face = &self.faces[f as usize];
+                    if face.down as usize == c && face.flow > 0.0 {
+                        q_in += face.flow;
+                    }
+                }
+                self.well_links_of(c, |link, node| {
+                    if (node && link.q < 0.0) || (!node && link.q > 0.0) {
+                        q_in += link.flow();
+                    }
+                });
+                for &f in bounds {
+                    q_in += self.boundary_faces[f as usize - n_faces].flow.max(0.0);
+                }
+                q_in
+            })
+            .collect()
+    }
+
+    /// The sum of the diffusive conductances of each cell in um^3/s over its tissue faces and
+    /// its arterial and portal bead links, in the order of the cell's row (0 for a node: the
+    /// edges, the wells and the roots do not diffuse).
+    ///
+    /// # Panics
+    ///
+    /// Where the plan's faces are released ([`TransportPlan::faces_released`]).
+    pub fn diffusive_conductances(&self) -> Vec<f64> {
+        assert!(!self.released, "the plan's faces are released");
+        let n_faces = self.faces.len();
+        (0..self.cells())
+            .into_par_iter()
+            .map(|c| {
+                let mut sum = 0.0;
+                let (faces, bounds) = self.row(c);
+                for &f in faces {
+                    sum += self.faces[f as usize].diffusive;
+                }
+                for &f in bounds {
+                    sum += self.boundary_faces[f as usize - n_faces].diffusive;
+                }
+                sum
+            })
+            .collect()
+    }
+
+    /// The order of the implicit sweep: the cells in the wavefronts of the upwind graph of the
+    /// plan's flows, which [`TransportPlan::new`] builds.
+    pub fn order(&self) -> &SweepOrder {
+        &self.order
+    }
+
+    /// The step in s: the sweep's ([`TransportPlan::with_step`]), or the multirate scheme's base
+    /// step, that of the cells and faces of level 0 ([`TransportPlan::with_dt`]); NaN before
+    /// either.
     pub fn dt(&self) -> f64 {
         self.dt
     }
@@ -1140,10 +1325,15 @@ pub(crate) mod tests {
 
     /// A block of 4 x 3 x 3 tissue voxels of 100 um with flows along every axis of either sign
     /// and of magnitudes over five decades (none at the box's upper faces), some 0, without
-    /// vessels: its cells span several levels, its faces every orientation.
+    /// vessels: its cells span several levels, its faces every orientation. Each flow runs down
+    /// the pressures, which take 13 values over the voxels, and none runs between two voxels of
+    /// one pressure.
     pub(crate) fn block() -> (PerfusionProblem, PerfusionSolution) {
         let grid = Grid::new([[0.0; 3], [400.0, 300.0, 300.0]], 100.0).unwrap();
         let n = grid.len();
+        let [nx, ny, _] = grid.dims;
+        let stride = [1, nx, nx * ny];
+        let pressure = |v: usize| ((v * 7919) % 13) as f64;
         let flux = |d: usize| -> Vec<f64> {
             (0..n)
                 .map(|v| {
@@ -1152,11 +1342,11 @@ pub(crate) mod tests {
                         return 0.0;
                     }
                     let k = (v * 7 + d * 3) % 11;
-                    let sign = if (v + d).is_multiple_of(3) { -1.0 } else { 1.0 };
-                    if k == 5 {
+                    let drop = pressure(v) - pressure(v + stride[d]);
+                    if k == 5 || drop == 0.0 {
                         0.0
                     } else {
-                        sign * 10f64.powi((k % 6) as i32)
+                        drop.signum() * 10f64.powi((k % 6) as i32)
                     }
                 })
                 .collect()
@@ -1177,7 +1367,7 @@ pub(crate) mod tests {
             fractions: Fractions::new(&grid, &[], false),
         };
         let flow = PerfusionSolution {
-            tissue_pa: vec![0.0; n].into(),
+            tissue_pa: (0..n).map(pressure).collect(),
             node_pa: Vec::new(),
             face_flux: [flux(0), flux(1), flux(2)],
             edge_flow: Vec::new(),
@@ -1197,7 +1387,9 @@ pub(crate) mod tests {
     /// with a well to one voxel (a ball of 30 um at the voxel's centre, which holds 8 of its
     /// samples and no other voxel's, of the conductance 1); the flows `x` along the 4 tissue faces
     /// (positive towards +x), `e` along the 4 edges (positive from `a` to `b`) and the wells
-    /// (their nodes at `e` Pa, the voxels at 0).
+    /// (`e`): the voxel `v` at [`voxel_pa`]`(x, v)` Pa, a little pressure falling along the flows
+    /// `x`, the nodes 0 to 2 at `4 e`, `3 e` and `2 e` Pa and the wells' nodes `e` Pa above their
+    /// voxels, every flow running down the pressures.
     pub(crate) fn plan(x: f64, e: f64) -> TransportPlan {
         let grid = Grid::new([[0.0; 3], [500.0, 100.0, 100.0]], 100.0).unwrap();
         let node = |voxel: u32| Node {
@@ -1244,8 +1436,14 @@ pub(crate) mod tests {
         let mut face_x = vec![x; n];
         face_x[n - 1] = 0.0;
         let flow = PerfusionSolution {
-            tissue_pa: vec![0.0; n].into(),
-            node_pa: vec![0.0, 0.0, 0.0, e, e],
+            tissue_pa: (0..n).map(|v| voxel_pa(x, v)).collect(),
+            node_pa: vec![
+                4.0 * e,
+                3.0 * e,
+                2.0 * e,
+                e + voxel_pa(x, 3),
+                e + voxel_pa(x, 4),
+            ],
             face_flux: [face_x, vec![0.0; n], vec![0.0; n]],
             edge_flow: vec![e; 4],
             bead_flow: Vec::new(),
@@ -1261,6 +1459,13 @@ pub(crate) mod tests {
         )
         .unwrap();
         TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap()
+    }
+
+    /// The pressure in Pa of the voxel `v` of [`plan`] with the flows `x` along its line,
+    /// `-x v / 1024`: for `x` and `e` of [`plan`] of `+-1` and 1000, `e + voxel_pa(x, v)` and
+    /// `voxel_pa(x, v)` differ by `e` exactly.
+    fn voxel_pa(x: f64, v: usize) -> f64 {
+        -x * v as f64 / 1024.0
     }
 
     /// The `(up, down, far)` of each face of `plan`.

@@ -294,20 +294,38 @@ impl Wells {
     /// link of the well `w` with the voxels' tissue fractions `tissue`, in the order of the
     /// voxels: those of its ball of a weight above 0.
     pub fn for_each_link(&self, w: usize, tissue: &[f32], mut f: impl FnMut(usize, f64)) {
+        self.for_each_link_in_rows(w, tissue, |_, v, g| f(v, g));
+    }
+
+    /// The number of rows along x of the box of the well `w`'s ball, `size[1] * size[2]`.
+    pub(crate) fn box_rows(&self, w: usize) -> usize {
+        let [_, sy, sz] = self.wells[w].size;
+        sy as usize * sz as usize
+    }
+
+    /// [`Wells::for_each_link`], calling `f` with the row of each link's voxel in the box of the
+    /// ball besides (`y + size[1] z` of its place in the box, below [`Wells::box_rows`]).
+    pub(crate) fn for_each_link_in_rows(
+        &self,
+        w: usize,
+        tissue: &[f32],
+        mut f: impl FnMut(usize, usize, f64),
+    ) {
         let well = &self.wells[w];
         let [_, sy, sz] = well.size.map(|n| n as usize);
         let [ox, oy, oz] = well.origin.map(|n| n as usize);
         let [nx, ny, _] = self.dims;
         for z in 0..sz {
             for y in 0..sy {
-                let row = &self.rows[well.rows as usize + y + sy * z];
+                let at = y + sy * z;
+                let row = &self.rows[well.rows as usize + at];
                 let samples = &self.samples[well.samples as usize + row.samples as usize..];
                 let base = ox + nx * (oy + y + ny * (oz + z));
                 for x in usize::from(row.first)..usize::from(row.end) {
                     let v = base + x;
                     let w_v = weight(row.inside(x, samples), tissue[v]);
                     if w_v > 0.0 {
-                        f(v, well.conductance * w_v / well.weight);
+                        f(at, v, well.conductance * w_v / well.weight);
                     }
                 }
             }

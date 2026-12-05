@@ -4,7 +4,6 @@
 mod transport;
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
@@ -193,7 +192,7 @@ pub fn run(
 
         log::info!("voxel run: perfusion");
         let solving = Instant::now();
-        let mut solution = perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?;
+        let solution = perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?;
         let solve = solving.elapsed().as_secs_f64();
         // The conductances are the solve's alone.
         problem.face_g = Default::default();
@@ -218,10 +217,8 @@ pub fn run(
         let pressure: Vec<f32> = solution.tissue_pa.iter().map(|&p| p as f32).collect();
         store.write_property("pressure", &pressure, None)?;
         drop(pressure);
-        // The plans of the trees mode compute the well links' flows from the voxels' pressures.
-        if problem.wells.is_empty() {
-            solution.tissue_pa = Arc::default();
-        }
+        // The plans keep the voxels' pressures until the last is built: each builds its sweep
+        // order from them, and in the trees mode its well links' flows.
         store.write_property("lumen_fraction", &problem.fractions.lumen, None)?;
         // The plans need of the fractions the tissue's alone.
         problem.fractions.lumen = Vec::new();

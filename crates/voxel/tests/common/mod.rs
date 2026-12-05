@@ -8,6 +8,7 @@ use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph};
 pub mod balls;
 pub mod entries;
 pub mod reference;
+pub mod sweep;
 pub mod transport;
 
 /// A well of a problem with its links found ([`voxel::Wells::links`]): its terminal, its node,

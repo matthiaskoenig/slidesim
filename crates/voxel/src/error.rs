@@ -89,6 +89,23 @@ pub enum VoxelError {
         /// The pressure of `down` in Pa.
         down_pa: f64,
     },
+    /// The step of a field's transport is above its diffusion bound, the step at which the
+    /// explicit diffusion of the worst cell stays stable
+    /// ([`crate::transport::TransportPlan::bound_dt`]).
+    #[error(
+        "the transport step {dt} s of field '{field}' is above its diffusion bound {bound} s \
+         (0.45 S / sum D at voxel {voxel:?})"
+    )]
+    Step {
+        /// The id of the field.
+        field: String,
+        /// The step in s.
+        dt: f64,
+        /// The diffusion bound in s.
+        bound: f64,
+        /// The voxel of the worst cell along x, y and z.
+        voxel: [usize; 3],
+    },
     /// A part of the run does not fit the device's memory; computed before anything of it is
     /// allocated.
     #[error(
