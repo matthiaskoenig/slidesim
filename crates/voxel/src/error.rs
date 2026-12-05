@@ -71,6 +71,24 @@ pub enum VoxelError {
         /// The longest base step within the cap: the stable step times `2^cap`.
         dt_max: f64,
     },
+    /// A flow of the transport runs from a cell to one of a pressure at least as high: the
+    /// upwind graph of the flows, acyclic where every flow follows the pressure drop of one
+    /// pressure field, would have a cycle ([`crate::transport::SweepOrder`]). A cell is named
+    /// `voxel [i, j, k]` or `node n`.
+    #[error(
+        "the flow from {up} ({up_pa} Pa) to {down} ({down_pa} Pa) runs against their pressures: \
+         the upwind graph would have a cycle"
+    )]
+    Cycle {
+        /// The cell the flow comes from.
+        up: String,
+        /// The cell the flow goes to.
+        down: String,
+        /// The pressure of `up` in Pa.
+        up_pa: f64,
+        /// The pressure of `down` in Pa.
+        down_pa: f64,
+    },
     /// A part of the run does not fit the device's memory; computed before anything of it is
     /// allocated.
     #[error(
