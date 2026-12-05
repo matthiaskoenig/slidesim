@@ -2570,6 +2570,72 @@ fn terminals_on_the_lower_faces_reached_from_outside_end_their_vessels_there() {
     assert!(flow(1) > 0.0 && flow(2) < 0.0, "{summary}");
 }
 
+/// A beads run needs only the terminals: trees whose leaf no terminal names has a radius that is
+/// no radius are no graph, so the store has no vessels for a viewer's tubes, which the run notes
+/// once, and the run goes on with its beads.
+#[test]
+fn a_beads_run_goes_on_without_the_vessels_its_trees_cannot_give() {
+    let dir = scratch("a_beads_run_goes_on_without_the_vessels_its_trees_cannot_give");
+    // Star trees of two segments: the hub of tree t at [100 t, 0, 0] mm, the terminal at
+    // [100 t + 10, 20, 3] mm on the box's lower corner in y and z, the leaf of radius 0 at
+    // [100 t + 20, 21, 4] mm inside the box.
+    let set = dir.join("set");
+    vessels::fixture::write_fixture_with_a_leaf(&set, 0.0).unwrap();
+    let scene = serde_json::json!({
+        "version": "scene/1",
+        "dimension": 3,
+        "units": {"length": "um"},
+        "mesh": {
+            "format": "voxels",
+            "path": set.display().to_string(),
+            "bounds_um": [[10000, 20000, 3000], [210000, 30000, 13000]],
+            "voxel_um": 2000.0,
+            "terminals": "beads",
+            "bead_um": 4000.0
+        }
+    });
+    std::fs::write(dir.join("leaf.scene.json"), scene.to_string()).unwrap();
+    let voxels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
+    let mut study: Value = serde_json::from_str(
+        &std::fs::read_to_string(voxels.join("vessels_10_ged_beads.study.json")).unwrap(),
+    )
+    .unwrap();
+    study["scene"] = Value::from("leaf.scene.json");
+    let path = dir.join("leaf.study.json");
+    std::fs::write(&path, study.to_string()).unwrap();
+
+    let out = dir.join("out");
+    let mut run_args = args(&path, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim(&run_args);
+    assert_success(&run);
+    let lines: Vec<&str> = (run.stderr.lines())
+        .filter(|line| line.contains("no vessels"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{}", run.stderr);
+    assert!(
+        lines[0].starts_with("slidesim: the store has no vessels for a viewer's tubes"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        lines[0].contains("segment 1") && lines[0].contains("radius 0 um"),
+        "{}",
+        run.stderr
+    );
+    let store = out.join("result.zarr");
+    assert!(store.join("properties/bead_tag/0/zarr.json").is_file());
+    assert!(!store.join("vessels").exists());
+    // The portal beads, at the highest pressure, feed the venous ones.
+    let summary = summary_json(&out);
+    let flow = |n: usize| {
+        summary["perfusion"]["beads"][n]["flow_um3_per_s"]
+            .as_f64()
+            .unwrap()
+    };
+    assert!(flow(1) > 0.0 && flow(2) < 0.0, "{summary}");
+}
+
 /// A voxel study with a mistake of its own reports it, as the voxel engine loads it, whatever
 /// `--device` asks for and before PETSc: not a refusal of `--device` that blames the finite
 /// elements, not CUDA's missing device, not PETSc's options. A study that does not load at all

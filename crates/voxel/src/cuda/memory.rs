@@ -35,7 +35,7 @@
 //! inflow and outflow as compensated sums in double (32 bytes). The well links keep nothing:
 //! their wells' balls, rows, sample counts and bins, two sums per row of a ball's box and the
 //! voxels' pressures (8 bytes per voxel) do ([`well_bytes`]). The CUDA graph of the finer
-//! levels' events comes on top ([`graph_bytes`], at most 36 MB).
+//! levels' events comes on top ([`graph_bytes`]: bounded by 44 MB, 36 MB measured).
 
 use contracts::Precision;
 use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};

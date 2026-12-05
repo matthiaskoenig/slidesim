@@ -90,15 +90,17 @@ pub enum VoxelError {
     /// The run does not fit the host's memory: the least it takes ([`crate::host::host_bytes`])
     /// exceeds what the host has available for it; computed before anything large is allocated.
     #[error(
-        "the run needs at least {needed} bytes of host memory for its {voxels} voxels and {links} \
-         well links, and {available} are available"
+        "the run needs at least {needed} bytes of host memory for its {voxels} voxels{}, and \
+         {available} are available",
+        well_links(*.links)
     )]
     HostMemory {
         /// The least bytes the run takes.
         needed: u64,
         /// The voxels of the grid.
         voxels: u64,
-        /// The well links of the trees mode counted (0 before the problem is assembled).
+        /// The well links of the trees mode counted (0 before the problem is assembled, and with
+        /// beads; the message names them where there are some).
         links: u64,
         /// The bytes available ([`crate::host::available_host_memory`]).
         available: u64,
@@ -164,4 +166,13 @@ pub enum VoxelError {
 /// `bytes` in GB (1e9 bytes).
 fn gigabytes(bytes: u64) -> f64 {
     bytes as f64 / 1e9
+}
+
+/// " and `links` well links" where there are some, else nothing.
+fn well_links(links: u64) -> String {
+    if links > 0 {
+        format!(" and {links} well links")
+    } else {
+        String::new()
+    }
 }

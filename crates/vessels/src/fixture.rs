@@ -67,18 +67,38 @@ pub fn write_fixture(
     })?;
     for (t, id) in TreeId::ALL.into_iter().enumerate() {
         let path = graphs.join(format!("{}.arrow", id.letter()));
-        write_tree(&path, t, id, segments_per_tree, schema)?;
+        write_tree(&path, t, id, segments_per_tree, schema, &radius_mm)?;
     }
     write_terminals(&graphs.join("T.arrow"), segments_per_tree, schema)
 }
 
-/// One tree file.
+/// Writes the vessel set of [`write_fixture`] with two segments per tree in the regenerated
+/// schema, of which only the first ends at a terminal unit of `T.arrow`: the second ends at a
+/// leaf no unit names, of the radius `leaf_radius_mm` (a radius that is no radius stops the
+/// trees from being a graph, but not their terminals from being found).
+pub fn write_fixture_with_a_leaf(dir: &Path, leaf_radius_mm: f64) -> Result<(), VesselError> {
+    let graphs = dir.join("graphs");
+    std::fs::create_dir_all(&graphs).map_err(|source| VesselError::Io {
+        path: graphs.clone(),
+        source,
+    })?;
+    let radius = |i: usize| if i == 1 { leaf_radius_mm } else { radius_mm(i) };
+    let schema = FixtureSchema::Regenerated;
+    for (t, id) in TreeId::ALL.into_iter().enumerate() {
+        let path = graphs.join(format!("{}.arrow", id.letter()));
+        write_tree(&path, t, id, 2, schema, &radius)?;
+    }
+    write_terminals(&graphs.join("T.arrow"), 1, schema)
+}
+
+/// One tree file, segment `i` of the radius `radius(i)` in mm.
 fn write_tree(
     path: &Path,
     t: usize,
     id: TreeId,
     n: usize,
     schema: FixtureSchema,
+    radius: &dyn Fn(usize) -> f64,
 ) -> Result<(), VesselError> {
     // The inlet edge, then one edge per segment, then one self-loop per terminal.
     let rows = 2 * n + 1;
@@ -137,10 +157,7 @@ fn write_tree(
     }
     match schema {
         FixtureSchema::Regenerated => {
-            columns.push((
-                "radius_mm".to_string(),
-                float64(rows, per_edge(&|i| radius_mm(i))),
-            ));
+            columns.push(("radius_mm".to_string(), float64(rows, per_edge(radius))));
             columns.push((
                 "flows_L_per_min".to_string(),
                 float64(rows, per_edge(&|i| 0.1 * (i as f64 + 1.0))),

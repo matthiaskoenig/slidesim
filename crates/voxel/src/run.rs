@@ -17,6 +17,7 @@ use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
 use self::transport::{Transported, ensure_fields_fit, plan_field, stops, transport_field};
+use crate::host::HostRun;
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
 use crate::store::{RESULT_STORE, Store, Total};
@@ -145,13 +146,13 @@ pub fn run(
     };
     // The host memory the run takes at least, before it reads or allocates anything large.
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
-    host::ensure_host_fits(
+    let host_run = HostRun {
         voxels,
-        0,
-        study.fields.len(),
-        &on,
-        host::available_host_memory(),
-    )?;
+        links: 0,
+        fields: study.fields.len(),
+        terminals: spec.terminals,
+    };
+    host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
@@ -164,10 +165,9 @@ pub fn run(
             // cannot hold is refused now, before the solve. The run already holds the vessel set
             // and the problem, part of its least need: they count as room.
             let links = problem.wells.links_total(&problem.fractions.tissue);
-            let fields = study.fields.len();
             let room = host::available_host_memory();
             let room = host::room_with_resident(room, host::resident_host_memory());
-            host::ensure_host_fits(voxels, links, fields, &on, room)?;
+            host::ensure_host_fits(&HostRun { links, ..host_run }, &on, room)?;
         }
         if let Device::Cuda(gpu) = &on {
             // The transport's device memory, bounded from the problem's cells and faces before
@@ -225,9 +225,9 @@ pub fn run(
             // run goes on (the beads need only the terminals).
             match VesselGraph::rasterize(trees, &grid, perfusion.viscosity) {
                 Ok(graph) => store.write_vessels(&graph, &vec![f64::NAN; graph.nodes.len()])?,
-                Err(e) => eprintln!(
-                    "slidesim: the store has no vessels for a viewer's tubes: the trees do not \
-                     rasterize as a graph: {e}"
+                Err(e) => log::warn!(
+                    "the store has no vessels for a viewer's tubes: the trees do not rasterize \
+                     as a graph: {e}"
                 ),
             }
         } else {
