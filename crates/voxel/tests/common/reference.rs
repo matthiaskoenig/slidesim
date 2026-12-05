@@ -121,6 +121,14 @@ impl Case {
         Case::new("beads", 400.0, false),
     ];
 
+    /// The cases at the production resolution: set 10 beads at 100 um, with a bolus and an
+    /// infusion. Apart from [`Case::ALL`]: their extracts are written on CUDA in single precision
+    /// ([`Case::precision`]), and the sweep reaches them on CUDA alone.
+    pub const PRODUCTION: [Case; 2] = [
+        Case::new("beads", 100.0, true),
+        Case::new("beads", 100.0, false),
+    ];
+
     /// The case of `mode` at `voxel_um` with a bolus or an infusion.
     const fn new(mode: &'static str, voxel_um: f64, bolus: bool) -> Case {
         Case {
@@ -130,13 +138,13 @@ impl Case {
         }
     }
 
-    /// The case of [`Case::ALL`] named `name` ([`Case::name`]).
+    /// The case of [`Case::ALL`] or [`Case::PRODUCTION`] named `name` ([`Case::name`]).
     ///
     /// # Panics
     ///
     /// Where no case has the name.
     pub fn named(name: &str) -> Case {
-        (Case::ALL.into_iter())
+        (Case::ALL.into_iter().chain(Case::PRODUCTION))
             .find(|case| case.name() == name)
             .unwrap_or_else(|| panic!("no case {name}"))
     }
@@ -179,6 +187,16 @@ impl Case {
         };
         assert_eq!(options.curve_dt, CURVE_DT_S, "curve times every second");
         options
+    }
+
+    /// The precision of the case's frozen extract: single at 100 um, where the explicit
+    /// transport in double does not fit the 24 GB of a CUDA device, else double.
+    pub fn precision(&self) -> Precision {
+        if self.voxel_um < 400.0 {
+            Precision::Single
+        } else {
+            Precision::Double
+        }
     }
 
     /// Whether the case has the lumen region: the trees mode.

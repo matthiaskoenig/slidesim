@@ -13,7 +13,7 @@ mod common;
 use common::reference::{
     CURVE_DT_S, Case, DIGITS, END_S, Extract, Regions, clean_commit, region_amounts, region_names,
 };
-use common::transport::{balance, plan_at_base_step, set_10_flow_at};
+use common::transport::{balance, plan_at_base_step, set_10_flow_on};
 
 #[test]
 fn the_frozen_extracts_cover_300_s_at_every_second() {
@@ -85,6 +85,16 @@ fn write_the_frozen_explicit_reference_extracts() {
     // SLIDESIM_REFERENCE_CASES (names, comma separated) keeps some cases, SLIDESIM_REFERENCE_END
     // (s) ends the runs early, SLIDESIM_REFERENCE_DIGITS writes more digits (17 keep the bits) and
     // SLIDESIM_REFERENCE_DIR writes elsewhere: the CPU's and the GPU's runs were compared so.
+    //
+    // The production cases (Case::PRODUCTION, set 10 beads at 100 um) run when
+    // SLIDESIM_REFERENCE_CASES names them, on CUDA alone, in single precision (Case::precision:
+    // double does not fit 24 GB), their balance to 1e-6; their perfusion on the CPU's 32 threads
+    // (the same bits as on one). They were written so, on one free GPU of hu-gpu:
+    //
+    //   SLIDESIM_WRITE_REFERENCE=1 SLIDESIM_REFERENCE_DEVICE=cuda CUDA_VISIBLE_DEVICES=<free> \
+    //     SLIDESIM_REFERENCE_CASES=set10_beads_100um_bolus,set10_beads_100um_infusion \
+    //     nice -n 10 taskset -c 0-31 cargo test -p voxel --release --test reference -- --ignored \
+    //     --exact write_the_frozen_explicit_reference_extracts --nocapture
     if std::env::var("SLIDESIM_WRITE_REFERENCE").as_deref() != Ok("1") {
         eprintln!("SKIP: SLIDESIM_WRITE_REFERENCE is not 1");
         return;
@@ -106,13 +116,21 @@ fn write_the_frozen_explicit_reference_extracts() {
         .num_threads(THREADS)
         .build()
         .unwrap();
-    for case in Case::ALL {
+    for case in Case::ALL.into_iter().chain(Case::PRODUCTION) {
         let name = case.name();
-        if keep.as_ref().is_some_and(|k| !k.contains(&name)) {
+        let production = Case::PRODUCTION.contains(&case);
+        let kept = keep.as_ref().map(|k| k.contains(&name));
+        if kept == Some(false) || (production && kept.is_none()) {
             continue;
         }
+        let precision = case.precision();
+        assert!(
+            precision == Precision::Double || cuda.is_some(),
+            "{name}: single precision on CUDA alone (SLIDESIM_REFERENCE_DEVICE=cuda)"
+        );
         let start = Instant::now();
-        let (problem, flow, field) = set_10_flow_at(case.mode, case.voxel_um);
+        let threads = if production { THREADS } else { 1 };
+        let (problem, flow, field) = set_10_flow_on(case.mode, case.voxel_um, threads);
         assert_eq!(field.initial, 0.0, "{name}: the field at 0 at time 0");
         let plan = pool.install(|| plan_at_base_step(&problem, &flow, &field, &case.options()));
         let regions = Regions::columns(&problem.grid, case.lumen());
@@ -128,7 +146,7 @@ fn write_the_frozen_explicit_reference_extracts() {
                 format!("CPU, {THREADS} threads"),
             ),
         };
-        let mut transport = Transport::new(plan, &device, Precision::Double).unwrap();
+        let mut transport = Transport::new(plan, &device, precision).unwrap();
         let steps = (end / CURVE_DT_S) as u32;
         let mut amounts = vec![Vec::new(); regions.names.len()];
         let mut times = Vec::new();
@@ -143,13 +161,22 @@ fn write_the_frozen_explicit_reference_extracts() {
             times.push(t);
         }
         let balance = balance(&transport, 0.0);
-        assert!(balance.abs() <= 1e-12, "{name}: balance {balance:e}");
+        let closes = if precision == Precision::Double {
+            1e-12
+        } else {
+            1e-6
+        };
+        assert!(balance.abs() <= closes, "{name}: balance {balance:e}");
+        let precision = match precision {
+            Precision::Double => "double",
+            Precision::Single => "single",
+        };
         let extract = Extract {
             scheme: "explicit multirate MUSCL, Heun".into(),
             commit: commit.clone(),
             case: name.clone(),
             device: label.clone(),
-            precision: "double".into(),
+            precision: precision.into(),
             base_dt_s,
             levels,
             times,
@@ -162,7 +189,7 @@ fn write_the_frozen_explicit_reference_extracts() {
         };
         extract.write_to_digits(&path, digits);
         eprintln!(
-            "{name}: {label} in double, base step {base_dt_s:.4e} s, {levels} levels, {} base \
+            "{name}: {label} in {precision}, base step {base_dt_s:.4e} s, {levels} levels, {} base \
              steps, setup {setup:.1} s, transport {:.1} s, balance {balance:.2e}: {}",
             transport.steps(),
             start.elapsed().as_secs_f64() - setup,
