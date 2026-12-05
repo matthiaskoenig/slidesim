@@ -10,7 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion, Scene, Study, TimeSpec,
+    Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion, Scene, Study,
+    TimeSpec, VESSEL_ARRAYS,
 };
 
 fn invalid(message: String) -> ContractError {
@@ -304,6 +305,10 @@ pub struct Inflow {
     pub points: Vec<[f64; 2]>,
 }
 
+/// The highest `voxel.levels_max`: a base step of the multirate transport splits into `2^63`
+/// substeps at most, which a 64-bit counter still holds.
+pub const LEVELS_MAX_LIMIT: u32 = 63;
+
 fn default_levels_max() -> u32 {
     24
 }
@@ -328,14 +333,18 @@ pub struct VoxelOptions {
     /// The precision of the states on a GPU, `single` (default) or `double`.
     #[serde(default)]
     pub precision: Precision,
-    /// The most time step levels of the multirate transport (a level halves the step), at least
-    /// 1, default 24. Read and checked, not used until the engine has a transport.
+    /// The most time step levels of the multirate transport above level 0 (a level halves the
+    /// step), in [1, 63], default 24. Where the fastest cell would need more at the base step,
+    /// the run shortens the base step to its stable step times `2^levels_max` (on a CUDA device
+    /// times at most `2^16`).
     #[serde(default = "default_levels_max")]
-    #[schemars(range(min = 1))]
+    #[schemars(range(min = 1, max = 63))]
     pub levels_max: u32,
-    /// The Courant number of the transport's steps, in (0, 1], default 0.45.
+    /// The Courant number of the transport's steps, in (0, 0.5], default 0.45: above 0.5 the
+    /// MUSCL faces (which take up to twice their upwind cell's value out of it) may turn a
+    /// concentration negative.
     #[serde(default = "default_cfl")]
-    #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 1))]
+    #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 0.5))]
     pub cfl: f64,
     /// Inflow concentrations over time, at most one per tag and field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -345,7 +354,8 @@ pub struct VoxelOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_resolution_times: Option<Vec<f64>>,
     /// The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,
-    /// default 1.
+    /// default 1, and give at most a million curve times over `time.end`
+    /// ([`CURVE_TIMES_LIMIT`]).
     #[serde(default = "default_curve_dt")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub curve_dt: f64,
@@ -373,12 +383,16 @@ impl VoxelOptions {
         fields: &[FieldSpec],
         time: &TimeSpec,
     ) -> Result<(), ContractError> {
-        if self.levels_max < 1 {
-            return Err(invalid("voxel.levels_max must be >= 1, got 0".into()));
-        }
-        if !(self.cfl.is_finite() && self.cfl > 0.0 && self.cfl <= 1.0) {
+        if !(1..=LEVELS_MAX_LIMIT).contains(&self.levels_max) {
             return Err(invalid(format!(
-                "voxel.cfl must be in (0, 1], got {}",
+                "voxel.levels_max must be in [1, {LEVELS_MAX_LIMIT}] (a base step splits into at \
+                 most 2^{LEVELS_MAX_LIMIT} substeps), got {}",
+                self.levels_max
+            )));
+        }
+        if !(self.cfl.is_finite() && self.cfl > 0.0 && self.cfl <= 0.5) {
+            return Err(invalid(format!(
+                "voxel.cfl must be in (0, 0.5] (MUSCL positivity), got {}",
                 self.cfl
             )));
         }
@@ -388,6 +402,7 @@ impl VoxelOptions {
                 self.curve_dt
             )));
         }
+        check_curve_times(self.curve_dt, time.end)?;
         let mut pairs = HashSet::new();
         for (n, inflow) in self.inflow.iter().enumerate() {
             let at = format!(
@@ -455,9 +470,12 @@ fn format_name(mesh: &MeshSource) -> &'static str {
 }
 
 /// Checks a study against its scene for the voxel engine: the scene is a voxel grid, the study
-/// gives a perfusion the engine runs on it ([`check_voxel_perfusion`]), and its fields and
-/// `voxel.inflow` name only the scene's inflow tags. It needs neither the vessel set nor the
-/// grid's voxels, so a run checks it before it reads either or touches its outputs.
+/// gives a perfusion the engine runs on it ([`check_voxel_perfusion`]), its fields are ones the
+/// transport takes ([`voxel_field`]) and none is named as an array of the store's vessel pieces
+/// ([`VESSEL_ARRAYS`]), the default `voxel.curve_dt` of a study without `voxel` gives at most
+/// [`CURVE_TIMES_LIMIT`] curve times, and its fields and `voxel.inflow` name only the scene's
+/// inflow tags. It needs neither the vessel set nor the grid's voxels, so a run checks it before
+/// it reads either or touches its outputs.
 ///
 /// `perfusion` is required. A field's boundaries are `dirichlet` concentrations on the inflow
 /// tags ([`VoxelTerminals::inflow_tags`]), as are the tags of `voxel.inflow`: the draining tree
@@ -497,22 +515,119 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         }
     };
     for f in &study.fields {
-        for b in &f.boundaries {
-            let what = format!("field '{}': boundary", f.id);
-            inflow_only(&what, &b.tag)?;
-            if let Condition::Flux { .. } = b.condition {
-                return Err(invalid(format!(
-                    "{what} '{}': the voxel engine takes a concentration at an inflow tag \
-                     (dirichlet), not a flux",
-                    b.tag
-                )));
-            }
+        // A field's lumen concentrations are `vessels/<field>` of the store, beside the pieces'
+        // arrays: refused here, before a run reads the vessel set or removes an earlier run's
+        // outputs, as the store's attributes would refuse it after the perfusion.
+        if VESSEL_ARRAYS.contains(&f.id.as_str()) {
+            return Err(invalid(format!(
+                "field '{}': the name of an array of the vessel pieces in the voxel engine's \
+                 store, {VESSEL_ARRAYS:?}, beside which vessels/<field> holds a field's lumen \
+                 concentrations: name the field otherwise",
+                f.id
+            )));
         }
+        for b in &f.boundaries {
+            inflow_only(&format!("field '{}': boundary", f.id), &b.tag)?;
+        }
+        voxel_field(f)?;
+    }
+    if study.voxel.is_none() {
+        // The default `curve_dt` against `time.end`; options the study gives are checked as it
+        // loads.
+        check_curve_times(default_curve_dt(), study.time.end)?;
     }
     for (n, inflow) in study.voxel.iter().flat_map(|v| &v.inflow).enumerate() {
         inflow_only(&format!("voxel.inflow[{n}]"), &inflow.tag)?;
     }
     Ok(())
+}
+
+/// The most curve times of a voxel run's totals, `time.end / voxel.curve_dt` plus the end: a
+/// million, some tens of MB of totals per field, where a `curve_dt` far below the transport's
+/// step would otherwise make the run hold and take every one of them.
+pub const CURVE_TIMES_LIMIT: u64 = 1_000_000;
+
+/// Checks that `curve_dt` gives at most [`CURVE_TIMES_LIMIT`] curve times over `end`: `k
+/// curve_dt` below `end` (by more than `1e-9 curve_dt`, as a run counts them) and `end`.
+fn check_curve_times(curve_dt: f64, end: f64) -> Result<(), ContractError> {
+    let times = (end / curve_dt - 1e-9).ceil() + 1.0;
+    if times > CURVE_TIMES_LIMIT as f64 {
+        return Err(invalid(format!(
+            "voxel.curve_dt {curve_dt} s gives {times:.3e} curve times of the totals over \
+             time.end {end} s, more than {CURVE_TIMES_LIMIT}: make it at least {:e} s",
+            end / (CURVE_TIMES_LIMIT - 1) as f64
+        )));
+    }
+    Ok(())
+}
+
+/// The coefficients of a field the voxel engine's transport takes ([`voxel_field`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VoxelField {
+    /// The diffusion coefficient in um^2/s.
+    pub diffusion: f64,
+    /// The blood's share of the tissue.
+    pub porosity: f64,
+}
+
+/// The coefficients of `field` for the voxel engine's transport, which carries a field in the
+/// blood alone: constant coefficients (no table over a map), a diffusion coefficient finite and
+/// `>= 0`, a porosity (the blood's share of the tissue) in `(0, 1]`, no decay and no source (a
+/// cell's uptake belongs to the cell models), an initial concentration finite and `>= 0`, and
+/// `dirichlet` boundaries alone (no flux). [`check_voxels`] checks each field of a study with
+/// it, before a run reads its vessel set.
+///
+/// Errors: [`ContractError::Invalid`] naming the field and what it holds that the transport does
+/// not take.
+pub fn voxel_field(field: &FieldSpec) -> Result<VoxelField, ContractError> {
+    let id = &field.id;
+    let constant = |what: &str, c: &Coefficient| match c {
+        Coefficient::Constant(value) => Ok(*value),
+        Coefficient::Table(_) => Err(invalid(format!(
+            "field '{id}': {what}: the voxel engine takes a constant, not a table over a map"
+        ))),
+    };
+    let diffusion = constant("diffusion", &field.diffusion)?;
+    if !(diffusion.is_finite() && diffusion >= 0.0) {
+        return Err(invalid(format!(
+            "field '{id}': diffusion must be finite and >= 0, got {diffusion}"
+        )));
+    }
+    let porosity = constant("porosity", &field.porosity)?;
+    if !(porosity.is_finite() && porosity > 0.0 && porosity <= 1.0) {
+        return Err(invalid(format!(
+            "field '{id}': porosity, the blood's share of the tissue, must be in (0, 1], got \
+             {porosity}"
+        )));
+    }
+    for (what, c) in [("decay", &field.decay), ("source", &field.source)] {
+        let value = constant(what, c)?;
+        if value != 0.0 {
+            return Err(invalid(format!(
+                "field '{id}': {what} {value}: the voxel transport carries the field without a \
+                 {what}, its cells belong to the cell models"
+            )));
+        }
+    }
+    let initial = field.initial;
+    if !(initial.is_finite() && initial >= 0.0) {
+        return Err(invalid(format!(
+            "field '{id}': initial must be finite and >= 0, got {initial}"
+        )));
+    }
+    if let Some(b) =
+        (field.boundaries.iter()).find(|b| matches!(b.condition, Condition::Flux { .. }))
+    {
+        return Err(invalid(format!(
+            "field '{id}': boundary '{}': the voxel engine takes a concentration at an inflow tag \
+             (dirichlet), not a flux",
+            b.tag
+        )));
+    }
+    Ok(VoxelField {
+        diffusion,
+        porosity,
+    })
 }
 
 /// Checks a study's `perfusion` against the voxel grid `spec`: what the voxel engine runs, from

@@ -1,12 +1,14 @@
 # Result store: result/3
 
-!!! success "Implemented for the static fields"
+!!! success "Implemented for the perfusion and the transport"
 
     `result/3` is written today with the properties of a run (pressure, lumen and tissue
-    fractions, bead tags), the vessel pieces with their flows and the totals
-    (`crates/voxel/src/store/`). The fields over time follow with the transport, the MRI and CT
-    volumes with the observation operators, and a 3D viewer that reads the pyramids after them.
-    The contract itself, key by key, is on the page [Contracts](../../contracts.md#result3).
+    fractions, bead tags), each field's concentration in the blood at every output time, the
+    vessel pieces with their flows and the fields' lumen concentrations, and the totals at
+    every curve time (`crates/voxel/src/store/`). The cell species follow with the coupling of
+    the cell models, the MRI and CT volumes with the observation operators, and a 3D viewer
+    that reads the pyramids after them. The contract itself, key by key, is on the page
+    [Contracts](../../contracts.md#result3).
 
 A voxel run writes `<out>/result.zarr` and `<out>/summary.json`. One field at one time is large
 (about 6 GB in single precision for a liver at 20 um), so neither the writer nor a reader holds a
@@ -28,7 +30,12 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
   voxel); the time axis is in seconds with the output times' step where the times are uniform, and
   otherwise the index of the output time (scale 1, translation 0);
 - `vessels/` holds the pieces of the trees' graph (end points, radius, tree, flow) for a viewer's
-  tubes, `totals/` the time courses (amounts, flows, balance residual).
+  tubes and, per field, `vessels/<field>`: the concentration in each piece's lumen at every
+  output time (`[T, n]`, NaN in the beads mode, which does not transport the trees);
+- `totals/` holds the time courses at the curve times `totals/time` (every `voxel.curve_dt`
+  and `time.end`): per field the amounts in the blood and in the lumen, the amount that entered
+  and left through each tag, the continuity amount and the balance residual
+  ([Transport](transport.md#in-a-run)).
 
 ## The pyramids
 
@@ -57,6 +64,13 @@ quantity's compartment in voxel \(i\): for the concentration of the blood the bl
 the amount is preserved across levels; the properties (pressure, fractions) take the plain mean.
 The MRI signal and the HU will take the plain mean as well, so that a coarser MRI level is the
 MRI at a coarser resolution.
+
+A field at one output time is a whole pyramid, of which level 0 holds some 7/8 of the voxels and
+level 1 most of the rest. Where a study needs the full resolution at a few times only (the end
+of an infusion, a peak), `voxel.full_resolution_times` lists them: at the other output times
+the run writes the levels from 2 on, made from the same level 0 all the same, and the coarsest
+level always, so every time has some level, and a viewer falls back to the finest level a time
+has.
 
 ## Chunks and shards
 

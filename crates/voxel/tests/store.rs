@@ -9,7 +9,7 @@ use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta};
 use rayon::ThreadPoolBuilder;
 use serde_json::{Value, json};
 use vessels::TreeId;
-use voxel::store::{RESULT_STORE, Store, Total, multiscale};
+use voxel::store::{FieldLevels, RESULT_STORE, Store, Total, multiscale};
 use voxel::{Edge, Grid, Node, VesselGraph, VoxelError};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
@@ -138,7 +138,9 @@ fn coarse_level_is_the_weighted_mean_and_nan_without_weight() {
         let mut store =
             Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["plain"])).unwrap();
         store.write_property("plain", &values, None).unwrap();
-        store.write_field("c", 0, &values, Some(&weights)).unwrap();
+        store
+            .write_field("c", 0, &values, Some(&weights), FieldLevels::All)
+            .unwrap();
         store.finish().unwrap();
     });
 
@@ -218,7 +220,9 @@ fn ome_metadata_has_scale_and_translation_per_level() {
         let mut store =
             Store::create(&out, &grid, &meta(&grid, &[0.0, 2.5], &["c"], &["p"])).unwrap();
         store.write_property("p", &values, None).unwrap();
-        store.write_field("c", 1, &values, None).unwrap();
+        store
+            .write_field("c", 1, &values, None, FieldLevels::All)
+            .unwrap();
         store.finish().unwrap();
     });
 
@@ -343,7 +347,9 @@ fn shards_hold_up_to_four_chunks_per_axis_clamped_to_the_level() {
     on_threads(1, || {
         let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"])).unwrap();
         store.write_property("p", &values, None).unwrap();
-        store.write_field("c", 0, &values, None).unwrap();
+        store
+            .write_field("c", 0, &values, None, FieldLevels::All)
+            .unwrap();
         store.finish().unwrap();
     });
     assert_eq!(multiscale::level_dims(grid.dims).len(), 4);
@@ -397,7 +403,9 @@ fn a_store_is_the_same_bit_for_bit_on_one_and_eight_threads() {
             let mut store =
                 Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"])).unwrap();
             store.write_property("p", &values, None).unwrap();
-            store.write_field("c", 0, &values, Some(&weights)).unwrap();
+            store
+                .write_field("c", 0, &values, Some(&weights), FieldLevels::All)
+                .unwrap();
             store.finish().unwrap();
         });
         files(&out.join(RESULT_STORE))
@@ -492,6 +500,113 @@ fn vessels_hold_each_piece_with_its_tree_and_flow() {
 }
 
 #[test]
+fn coarse_output_times_leave_out_the_two_finest_levels() {
+    // 131 x 3 x 2 voxels: three levels. At time 1 levels 0 and 1 are left out: no chunk, NaN
+    // where read, range null; level 2 holds both times, made from the values all the same.
+    let out = scratch("coarse-times");
+    let grid = grid([131, 3, 2]);
+    let values = per_voxel(&grid, |[i, j, k]| (1 + i + j + k) as f32);
+    on_threads(1, || {
+        let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0, 1.0], &["c"], &[])).unwrap();
+        store
+            .write_field("c", 0, &values, None, FieldLevels::All)
+            .unwrap();
+        store
+            .write_field("c", 1, &values, None, FieldLevels::Coarse)
+            .unwrap();
+        store.finish().unwrap();
+    });
+    for level in 0..3 {
+        let (shape, read) = read::<f32>(&out, &format!("/fields/c/{level}"));
+        let per_time = (shape[1..].iter().product::<u64>()) as usize;
+        let (first, second) = read.split_at(per_time);
+        assert!(first.iter().all(|v| v.is_finite()), "level {level}, time 0");
+        let range = &zarr_json(&out, &format!("fields/c/{level}"))["attributes"]["range"];
+        assert!(range[0].is_array(), "level {level}: {range}");
+        if level < 2 {
+            assert!(second.iter().all(|v| v.is_nan()), "level {level}, time 1");
+            assert!(range[1].is_null(), "level {level}: {range}");
+            let chunks = out.join(RESULT_STORE).join(format!("fields/c/{level}/c/1"));
+            assert!(!chunks.exists(), "{chunks:?}");
+        } else {
+            assert_eq!(first, second, "level {level}");
+            assert_eq!(range[0], range[1], "level {level}");
+        }
+    }
+
+    // An image of two levels: the coarsest, level 1, holds every time.
+    let out = scratch("coarse-times-two");
+    let grid = self::grid([65, 1, 3]);
+    let values = per_voxel(&grid, |[i, _, _]| i as f32);
+    on_threads(1, || {
+        let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &[])).unwrap();
+        store
+            .write_field("c", 0, &values, None, FieldLevels::Coarse)
+            .unwrap();
+        store.finish().unwrap();
+    });
+    assert!(
+        read::<f32>(&out, "/fields/c/0")
+            .1
+            .iter()
+            .all(|v| v.is_nan())
+    );
+    assert!(
+        read::<f32>(&out, "/fields/c/1")
+            .1
+            .iter()
+            .all(|v| v.is_finite())
+    );
+}
+
+#[test]
+fn vessel_fields_hold_the_lumen_concentration_per_output_time() {
+    let out = scratch("vessel-fields");
+    let grid = grid([4, 4, 4]);
+    let node = |start_um: [f64; 3]| Node {
+        tree: TreeId::A,
+        voxel: 0,
+        centre_um: start_um,
+        start_um,
+        end_um: start_um,
+        length_um: 10.0,
+        radius_um: 1.0,
+        volume_um3: 1.0,
+    };
+    let graph = VesselGraph {
+        nodes: vec![node([0.0; 3]), node([1.0; 3])],
+        edges: Vec::new(),
+        roots: Vec::new(),
+        terminals: Vec::new(),
+    };
+    on_threads(1, || {
+        let mut store =
+            Store::create(&out, &grid, &meta(&grid, &[0.0, 5.0], &["ged"], &[])).unwrap();
+        let e = store.write_vessel_field("ged", 0, &[1.0, 2.0]).unwrap_err();
+        assert!(e.to_string().contains("not written yet"), "{e}");
+        store.write_vessels(&graph, &[1.0, 1.0]).unwrap();
+        store.write_vessel_field("ged", 1, &[0.25, 0.5]).unwrap();
+        for (name, time, values, needle) in [
+            ("ged", 1, &[1.0, 2.0][..], "twice"),
+            ("ged", 2, &[1.0, 2.0], "time index 2"),
+            ("ged", 0, &[1.0], "2 vessel pieces"),
+            ("other", 0, &[1.0, 2.0], "'other'"),
+        ] {
+            let e = store.write_vessel_field(name, time, values).unwrap_err();
+            assert!(e.to_string().contains(needle), "{needle}: {e}");
+        }
+        store.finish().unwrap();
+    });
+    let (shape, values) = read::<f32>(&out, "/vessels/ged");
+    assert_eq!(shape, [2, 2]);
+    assert!(values[..2].iter().all(|v| v.is_nan()), "{values:?}");
+    assert_eq!(values[2..], [0.25, 0.5]);
+    let metadata = zarr_json(&out, "vessels/ged");
+    assert_eq!(metadata["attributes"]["units"], "mM");
+    assert_eq!(metadata["dimension_names"], json!(["t", "piece"]));
+}
+
+#[test]
 fn totals_are_time_courses_over_their_time() {
     let out = scratch("totals");
     let grid = grid([2, 2, 2]);
@@ -565,9 +680,13 @@ fn a_store_refuses_what_its_attributes_do_not_name() {
             assert!(e.contains(&format!("weight {bad}")), "{bad}: {e}");
             assert!(e.contains("[2, 1, 0]"), "{bad}: {e}");
         }
-        let e = store.write_field("c", 1, &values, None).unwrap_err();
+        let e = store
+            .write_field("c", 1, &values, None, FieldLevels::All)
+            .unwrap_err();
         assert!(e.to_string().contains("time index 1"), "{e}");
-        let e = store.write_field("d", 0, &values, None).unwrap_err();
+        let e = store
+            .write_field("d", 0, &values, None, FieldLevels::All)
+            .unwrap_err();
         assert!(e.to_string().contains("'d'"), "{e}");
         store.write_property("p", &values, None).unwrap();
         let e = store.write_property("p", &values, None).unwrap_err();

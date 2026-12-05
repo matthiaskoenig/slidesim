@@ -1,5 +1,7 @@
-//! A voxel study end to end ([`run`]): the steady perfusion, the store `result/3` and the summary
-//! `voxel-summary/1`, without PETSc.
+//! A voxel study end to end ([`run`]): the steady perfusion, the transport of the fields, the
+//! store `result/3` and the summary `voxel-summary/1`, without PETSc.
+
+mod transport;
 
 use std::path::Path;
 use std::time::Instant;
@@ -7,12 +9,13 @@ use std::time::Instant;
 use contracts::{
     ContractError, GridMeta, MeshOptions, MeshSource, RESULT_3_CONTRACT, Result3Meta, Scene,
     SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource, ThreadsSummary,
-    VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelOptions, VoxelPerfusionSummary, VoxelPhases,
-    VoxelSummary, VoxelTerminals, check_voxels,
+    VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelPerfusionSummary, VoxelPhases, VoxelSummary,
+    VoxelTerminals, check_voxels,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
+use self::transport::{Transported, ensure_fields_fit, stops, transport_field};
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
 use crate::store::{RESULT_STORE, Store, Total};
@@ -36,7 +39,8 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// Runs the voxel study of the file `study_path` and writes `<out>/result.zarr` (`result/3`) and
 /// `<out>/summary.json` (`voxel-summary/1`, also returned), `out` created if missing and the
 /// store and the summary of an earlier run there removed once the study, its scene and the
-/// vessel set are read and checked (a run that fails before leaves them in place).
+/// vessel set are read and checked (a run that fails before leaves them in place; one that
+/// fails after removes what it wrote of its own store).
 ///
 /// The run takes the study and its scene (`format: "voxels"`, checked against the study by
 /// [`check_voxels`]) first, before it opens a device, so their errors are the run's whatever
@@ -44,27 +48,49 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// `device` ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where it
 /// opens and else the CPU, with a line on stderr saying why) with `threads` host threads (else
 /// [`THREADS_ENV`], else the CPUs the process may use), in the study's `voxel.precision` on CUDA
-/// and in double on the CPU, then writes the store:
+/// and in double on the CPU. Then it transports each field of the study, one after the other,
+/// on the same device and in the same precision, from time 0 to `time.end` (its base step the
+/// step at which the median tissue cell is stable, at most `voxel.curve_dt`, `time.end` and the
+/// longest step within the levels it takes, `voxel.levels_max` and on a CUDA device at most
+/// 16, so that it never refuses for its levels; stopping at every output and curve time), and
+/// writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
 ///   voxel lies in: 0 none, 1 arterial, 2 portal, 3 venous), every coarse level the plain mean;
+/// - each field's concentration in the blood at every output time (mM, NaN in a voxel outside
+///   the blood: a bead, no tissue), every coarse level the mean weighted by the blood volume
+///   `porosity * tissue_fraction`; at an output time not in `voxel.full_resolution_times` (where
+///   the study lists them) without levels 0 and 1 ([`crate::store::FieldLevels::Coarse`]);
 /// - the vessel pieces of the trees with the flow into each from the side of its tree's root (in
-///   um^3/s, negative where the blood flows towards the root, as in the venous tree); with
-///   beads, which do not simulate the trees, the pieces of the same graph with the flow NaN,
+///   um^3/s, negative where the blood flows towards the root, as in the venous tree) and each
+///   field's concentration in their lumen at every output time; with beads, which do not
+///   simulate the trees, the pieces of the same graph with the flow and the concentrations NaN,
 ///   rasterized as the store is written, and none where the trees do not rasterize as that
 ///   graph (a line on stderr says why; the beads need only the terminals);
-/// - the totals: `time` alone, no time courses yet.
+/// - the totals at every output time and every curve time (`voxel.curve_dt` from 0, and
+///   `time.end`), merged in one ascending time course: per field the
+///   amounts in the blood and in the lumen, the amounts that entered and left through each tag
+///   of the terminal mode (the beads of a tag, the roots of a tree; 0 for a tree that does not
+///   enter the box), the amount the compensation of the flows'
+///   continuity residual added, and the balance residual `amount - amount(0) - inflow +
+///   outflow - continuity` relative to `amount(0) + inflow`.
 ///
 /// Every step but the summary's file runs on a rayon pool of the run's threads; the store and
-/// the numbers of the summary (but its timings) are the same on any number of them.
+/// the numbers of the summary (but its timings) are the same on any number of them, and on a
+/// CUDA device the same on every run of the same build.
 ///
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// and for a study or scene that cannot be read or is not a voxel study;
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
-/// ([`host::ensure_host_fits`]), before the vessel set is read; and every error of
-/// [`PerfusionProblem::assemble`], [`perfusion::solve`] and [`Store`].
+/// ([`host::ensure_host_fits`]), before the vessel set is read; [`VoxelError::Memory`] on a CUDA
+/// device for a transport its free memory cannot hold, from an upper bound of its need
+/// ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is assembled and before the
+/// perfusion is solved, else from its exact need before it allocates; and every error of
+/// [`PerfusionProblem::assemble`], [`perfusion::solve`],
+/// [`crate::transport::TransportPlan::new`], [`crate::transport::TransportPlan::with_dt`],
+/// [`crate::transport::Transport`] and [`Store`].
 pub fn run(
     study_path: &Path,
     out: &Path,
@@ -83,14 +109,12 @@ pub fn run(
     let Some(perfusion) = &study.perfusion else {
         unreachable!("check_voxels refuses a study without perfusion");
     };
-    let precision = (study.voxel.as_ref())
-        .map(|v| v.precision)
-        .unwrap_or_default();
+    let options = study.voxel.clone().unwrap_or_default();
+    let precision = options.precision;
     let not_run = parts_not_run(&study);
     if !not_run.is_empty() {
         eprintln!(
-            "slidesim: this version of the voxel engine runs the steady perfusion alone, not the \
-             study's {}",
+            "slidesim: the voxel engine does not run the study's {}",
             not_run.join(", ")
         );
     }
@@ -122,8 +146,14 @@ pub fn run(
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
         .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
-    pool.install(|| {
+    let ran = pool.install(|| {
         let problem = PerfusionProblem::assemble(spec, perfusion, &raw)?;
+        if let Device::Cuda(gpu) = &on {
+            // The transport's device memory, bounded from the problem's cells and faces before
+            // the perfusion is solved: a grid whose transport cannot fit is refused now, not
+            // after the solve and the properties.
+            ensure_fields_fit(&problem, &study.fields, &options, precision, gpu)?;
+        }
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
         let setup = started.elapsed().as_secs_f64();
@@ -144,7 +174,7 @@ pub fn run(
                 dims: grid.dims,
             },
             times: study.time.outputs.clone(),
-            fields: Vec::new(),
+            fields: study.fields.iter().map(|f| f.id.clone()).collect(),
             properties,
         };
         let mut store = Store::create(out, &grid, &meta)?;
@@ -171,14 +201,41 @@ pub fn run(
         } else {
             store.write_vessels(&problem.graph, &node_flows(&problem.graph, &solution))?;
         }
-        store.write_totals(&[Total {
+        let mut output = writing.elapsed().as_secs_f64();
+
+        let stops = stops(&study.time.outputs, study.time.end, options.curve_dt);
+        let mut totals = vec![Total {
             name: "time".into(),
             units: "s".into(),
-            description: "the times of the time courses".into(),
-            values: Vec::new(),
-        }])?;
+            description: "the times of the time courses: the output and the curve times".into(),
+            values: stops.iter().map(|s| s.t).collect(),
+        }];
+        let mut transport = Vec::new();
+        let mut transport_time = 0.0;
+        for field in &study.fields {
+            let run = Transported {
+                problem: &problem,
+                flow: &solution,
+                field,
+                options: &options,
+                device: &on,
+                precision,
+                end: study.time.end,
+                stops: &stops,
+                terminals: spec.terminals,
+                lumen: !beads,
+            };
+            let (summary, courses) = transport_field(&run, &mut store)?;
+            transport_time += summary.timings.plan + summary.timings.steps;
+            output += summary.timings.output;
+            totals.extend(courses);
+            transport.push(summary);
+        }
+
+        let writing = Instant::now();
+        store.write_totals(&totals)?;
         store.finish()?;
-        let output = writing.elapsed().as_secs_f64();
+        output += writing.elapsed().as_secs_f64();
 
         let summary = VoxelSummary {
             version: VOXEL_SUMMARY_VERSION.to_string(),
@@ -190,9 +247,11 @@ pub fn run(
             threads,
             grid: meta.grid,
             perfusion: perfusion_summary(spec.terminals, &problem, &solution),
+            transport,
             phases: VoxelPhases {
                 setup,
                 perfusion: solve,
+                transport: transport_time,
                 output,
                 total: started.elapsed().as_secs_f64(),
             },
@@ -202,22 +261,24 @@ pub fn run(
         std::fs::write(&path, text)
             .map_err(|e| VoxelError::Store(format!("cannot write {}: {e}", path.display())))?;
         Ok(summary)
-    })
+    });
+    if ran.is_err() {
+        // A run that fails leaves no partial store behind (the properties of a perfusion whose
+        // transport failed, say): the store and the summary are a finished run's alone. The
+        // run's own error is the one returned; a removal that fails says so on stderr, so that
+        // what it left behind is explained.
+        if let Err(e) = prepare_out(out) {
+            eprintln!("slidesim: the failed voxel run's outputs remain: {e}");
+        }
+    }
+    ran
 }
 
-/// The parts of `study` this version of the engine does not run, as the study names them: its
-/// fields (their transport over the time), `cells`, `result.raster`, the finite elements'
-/// `solver` and `mesh` options where the study sets them, and every option of `voxel` but
-/// `precision` the study sets to other than its default. The run prints them in one line on
-/// stderr; a study has at least one field, so the line is there until the engine transports
-/// fields.
+/// The parts of `study` the voxel engine does not run, as the study names them: `cells`,
+/// `result.raster`, and the finite elements' `solver` and `mesh` options where the study sets
+/// them. The run prints them in one line on stderr.
 pub fn parts_not_run(study: &Study) -> Vec<String> {
-    let ids: Vec<&str> = study.fields.iter().map(|f| f.id.as_str()).collect();
-    let mut parts = vec![format!(
-        "fields [{}] (their transport to time.end {} s)",
-        ids.join(", "),
-        study.time.end
-    )];
+    let mut parts = Vec::new();
     if study.cells.is_some() {
         parts.push("cells".into());
     }
@@ -229,23 +290,6 @@ pub fn parts_not_run(study: &Study) -> Vec<String> {
     }
     if study.mesh != MeshOptions::default() {
         parts.push("mesh.refinements".into());
-    }
-    if let Some(voxel) = &study.voxel {
-        let default = VoxelOptions::default();
-        for (name, set) in [
-            ("levels_max", voxel.levels_max != default.levels_max),
-            ("cfl", voxel.cfl != default.cfl),
-            ("inflow", voxel.inflow != default.inflow),
-            (
-                "full_resolution_times",
-                voxel.full_resolution_times != default.full_resolution_times,
-            ),
-            ("curve_dt", voxel.curve_dt != default.curve_dt),
-        ] {
-            if set {
-                parts.push(format!("voxel.{name}"));
-            }
-        }
     }
     parts
 }
@@ -379,7 +423,7 @@ fn prepare_out(out: &Path) -> Result<(), VoxelError> {
 mod tests {
     use std::path::Path;
 
-    use contracts::{Inflow, Study, VoxelOptions};
+    use contracts::Study;
 
     use super::parts_not_run;
 
@@ -392,34 +436,10 @@ mod tests {
     #[test]
     fn the_parts_not_run_are_those_the_study_names() {
         let mut study = study();
-        let end = study.time.end;
-        assert_eq!(
-            parts_not_run(&study),
-            [format!(
-                "fields [ged] (their transport to time.end {end} s)"
-            )]
-        );
-        // The precision is run, and options at their defaults name nothing.
-        study.voxel = Some(VoxelOptions {
-            precision: contracts::Precision::Double,
-            ..VoxelOptions::default()
-        });
-        assert_eq!(parts_not_run(&study).len(), 1);
-        study.voxel = Some(VoxelOptions {
-            cfl: 0.3,
-            inflow: vec![Inflow {
-                tag: "A_root".into(),
-                field: "ged".into(),
-                points: vec![[0.0, 1.0]],
-            }],
-            ..VoxelOptions::default()
-        });
+        // The fields, the time and every voxel option are run.
+        assert!(parts_not_run(&study).is_empty());
         study.mesh.refinements = 1;
         study.solver.linear_rtol = 1e-8;
-        let parts = parts_not_run(&study);
-        assert_eq!(
-            parts[1..],
-            ["solver", "mesh.refinements", "voxel.cfl", "voxel.inflow"]
-        );
+        assert_eq!(parts_not_run(&study), ["solver", "mesh.refinements"]);
     }
 }

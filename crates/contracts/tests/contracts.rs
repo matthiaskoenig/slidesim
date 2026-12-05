@@ -1840,6 +1840,7 @@ fn voxel_spec_of(scene: &Scene) -> &VoxelSpec {
 #[test]
 fn voxel_studies_in_testdata_load() {
     let (beads, beads_scene) = voxel_study("vessels_10_ged_beads.study.json");
+    let (trees, trees_scene) = voxel_study("vessels_10_ged_trees.study.json");
     let spec = voxel_spec_of(&beads_scene);
     assert_eq!(spec.terminals, VoxelTerminals::Beads);
     assert_eq!(spec.bounds_um, [[0.0; 3], [100000.0, 100000.0, 20000.0]]);
@@ -1856,18 +1857,23 @@ fn voxel_studies_in_testdata_load() {
     assert_eq!(beads_scene.mesh.path(), Some(spec.path.as_path()));
     check_voxels(&beads, &beads_scene).unwrap();
 
-    // The beads study is the finite element gadoxetate study without its cells.
+    // The beads study is the finite element gadoxetate study without its cells, and from an
+    // empty tissue: without the cells' uptake the field would stay at its inflow, 0.5 mM, and
+    // show no transport.
     let fem = Study::load(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/studies/vessels/vessels_10_ged.study.json"),
     )
     .unwrap();
-    assert_eq!(beads.fields, fem.fields);
+    let mut fields = fem.fields.clone();
+    assert_eq!(fields[0].initial, 0.5);
+    fields[0].initial = 0.0;
+    assert_eq!(beads.fields, fields);
+    assert_eq!(trees.fields[0].initial, 0.0);
     assert_eq!(beads.perfusion, fem.perfusion);
     assert_eq!(beads.time, fem.time);
     assert!(beads.cells.is_none());
 
-    let (trees, trees_scene) = voxel_study("vessels_10_ged_trees.study.json");
     let spec = voxel_spec_of(&trees_scene);
     assert_eq!(spec.terminals, VoxelTerminals::Trees);
     assert_eq!(spec.terminal_ball_um, Some(4000.0));
@@ -1882,8 +1888,23 @@ fn voxel_studies_in_testdata_load() {
         .collect();
     assert_eq!(pressures, [("V_root", 540.4)]);
 
+    // The quick example is the beads study over its first 10 s.
+    let (quick, quick_scene) = voxel_study("vessels_10_ged_beads_10s.study.json");
+    check_voxels(&quick, &quick_scene).unwrap();
+    assert_eq!(quick.fields, beads.fields);
+    assert_eq!(quick.perfusion, beads.perfusion);
+    assert_eq!(quick.scene, beads.scene);
+    assert_eq!(
+        (quick.time.end, &quick.time.outputs[..]),
+        (10.0, &[0.0, 5.0, 10.0][..])
+    );
+
     // The schemas take what `load` takes.
     for (schema, file) in [
+        (
+            contracts::schema_study(),
+            "vessels_10_ged_beads_10s.study.json",
+        ),
         (contracts::schema_study(), "vessels_10_ged_beads.study.json"),
         (contracts::schema_scene(), "vessels_10_ged_beads.scene.json"),
         (contracts::schema_study(), "vessels_10_ged_trees.study.json"),
@@ -2002,6 +2023,91 @@ fn a_voxel_study_names_only_the_tags_of_its_terminal_mode() {
 }
 
 #[test]
+fn a_voxel_study_refuses_fields_the_transport_does_not_take() {
+    // The transport carries a field in the blood alone, of constant coefficients: the study is
+    // refused before a run reads its vessel set.
+    let (study, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels(&study, &scene).unwrap();
+    let table = serde_json::json!({"map": "x", "points": [[0.0, 0.1], [1.0, 0.2]]});
+    let cases: [(&str, serde_json::Value, &str); 6] = [
+        (
+            "decay",
+            0.1.into(),
+            "decay 0.1: the voxel transport carries the field without",
+        ),
+        (
+            "source",
+            1.0.into(),
+            "source 1: the voxel transport carries the field without",
+        ),
+        ("porosity", 1.5.into(), "must be in (0, 1], got 1.5"),
+        (
+            "porosity",
+            table,
+            "porosity: the voxel engine takes a constant, not a table",
+        ),
+        (
+            "initial",
+            (-1.0).into(),
+            "initial must be finite and >= 0, got -1",
+        ),
+        (
+            "boundaries",
+            serde_json::json!([{"tag": "A_terminal", "flux": 1.0}]),
+            "not a flux",
+        ),
+    ];
+    for (key, value, needle) in cases {
+        let mut doc = serde_json::to_value(&study).unwrap();
+        doc["fields"][0][key] = value;
+        let changed = Study::from_value(doc, &voxels_dir().join("x.study.json")).unwrap();
+        let error = check_voxels(&changed, &scene).unwrap_err().to_string();
+        assert!(error.contains("field 'ged'"), "{key}: {error}");
+        assert!(error.contains(needle), "{key}: {error}");
+    }
+    // A field named as an array of the store's vessel pieces, whose `vessels/<field>` would sit
+    // among them: refused here, the same names the store's attributes refuse.
+    for name in contracts::VESSEL_ARRAYS {
+        let mut doc = serde_json::to_value(&study).unwrap();
+        doc["fields"][0]["id"] = name.into();
+        let changed = Study::from_value(doc, &voxels_dir().join("x.study.json")).unwrap();
+        let error = check_voxels(&changed, &scene).unwrap_err().to_string();
+        assert!(error.contains(&format!("field '{name}'")), "{error}");
+        assert!(error.contains("vessel pieces"), "{error}");
+    }
+}
+
+#[test]
+fn a_voxel_study_caps_the_curve_times_of_its_totals() {
+    // A million curve times at most over `time.end` (300 s), the end among them: the least
+    // step the refusal names passes, 3e-4 s (a million and one) and 2e-4 s are refused as the
+    // study loads.
+    let (study, scene) = voxel_study("vessels_10_ged_trees.study.json");
+    let with = |curve_dt: f64| {
+        let mut doc = serde_json::to_value(&study).unwrap();
+        doc["voxel"] = serde_json::json!({"curve_dt": curve_dt});
+        Study::from_value(doc, &voxels_dir().join("x.study.json"))
+    };
+    check_voxels(&with(300.0 / 999_999.0).unwrap(), &scene).unwrap();
+    assert!(with(3e-4).is_err());
+    let error = with(2e-4).unwrap_err().to_string();
+    assert!(error.contains("voxel.curve_dt 0.0002 s"), "{error}");
+    assert!(
+        error.contains(&contracts::CURVE_TIMES_LIMIT.to_string()),
+        "{error}"
+    );
+    assert!(error.contains("at least 3.00000300000"), "{error}");
+    // Without `voxel` the default step of 1 s, against a `time.end` of 2e6 s.
+    let mut doc = serde_json::to_value(&study).unwrap();
+    doc.as_object_mut().unwrap().remove("voxel");
+    doc["time"]["end"] = 2e6.into();
+    doc["time"]["outputs"] = serde_json::json!([0.0, 2e6]);
+    let long = Study::from_value(doc, &voxels_dir().join("x.study.json")).unwrap();
+    let error = check_voxels(&long, &scene).unwrap_err().to_string();
+    assert!(error.contains("voxel.curve_dt 1 s"), "{error}");
+}
+
+#[test]
 fn an_inflow_table_names_a_field_and_an_inflow_tag() {
     let (mut study, scene) = voxel_study("vessels_10_ged_trees.study.json");
     let options = study.voxel.get_or_insert_with(VoxelOptions::default);
@@ -2060,7 +2166,9 @@ fn voxel_options_are_checked_at_load() {
     for (options, named) in [
         (serde_json::json!({"cfl": 0}), "voxel.cfl"),
         (serde_json::json!({"cfl": 1.5}), "voxel.cfl"),
+        (serde_json::json!({"cfl": 0.6}), "voxel.cfl"),
         (serde_json::json!({"levels_max": 0}), "voxel.levels_max"),
+        (serde_json::json!({"levels_max": 64}), "voxel.levels_max"),
         (serde_json::json!({"curve_dt": 0}), "voxel.curve_dt"),
         (
             serde_json::json!({"full_resolution_times": [0, 7]}),

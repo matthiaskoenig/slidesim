@@ -2235,6 +2235,7 @@ dependencies = [
  "test-support",
  "vessels",
  "voxel",
+ "zarrs",
 ]
 
 [[package]]

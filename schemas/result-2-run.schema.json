@@ -1634,15 +1634,15 @@
       "properties": {
         "cfl": {
           "default": 0.45,
-          "description": "The Courant number of the transport's steps, in (0, 1], default 0.45.",
+          "description": "The Courant number of the transport's steps, in (0, 0.5], default 0.45: above 0.5 the\nMUSCL faces (which take up to twice their upwind cell's value out of it) may turn a\nconcentration negative.",
           "exclusiveMinimum": 0,
           "format": "double",
-          "maximum": 1,
+          "maximum": 0.5,
           "type": "number"
         },
         "curve_dt": {
           "default": 1.0,
-          "description": "The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,\ndefault 1.",
+          "description": "The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,\ndefault 1, and give at most a million curve times over `time.end`\n([`CURVE_TIMES_LIMIT`]).",
           "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
@@ -1667,8 +1667,9 @@
         },
         "levels_max": {
           "default": 24,
-          "description": "The most time step levels of the multirate transport (a level halves the step), at least\n1, default 24. Read and checked, not used until the engine has a transport.",
+          "description": "The most time step levels of the multirate transport above level 0 (a level halves the\nstep), in [1, 63], default 24. Where the fastest cell would need more at the base step,\nthe run shortens the base step to its stable step times `2^levels_max` (on a CUDA device\ntimes at most `2^16`).",
           "format": "uint32",
+          "maximum": 63,
           "minimum": 1,
           "type": "integer"
         },

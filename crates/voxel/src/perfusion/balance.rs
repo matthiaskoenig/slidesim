@@ -45,6 +45,12 @@ impl Neumaier {
         self.add(other.compensation);
     }
 
+    /// The sum of the running sum `sum` and the rounding errors `compensation` of its additions,
+    /// as a device keeps them.
+    pub(crate) fn from_parts(sum: f64, compensation: f64) -> Neumaier {
+        Neumaier { sum, compensation }
+    }
+
     /// The compensated sum.
     pub(crate) fn value(self) -> f64 {
         self.sum + self.compensation
@@ -104,6 +110,7 @@ impl BeadFaces {
                 what: "voxels of a grid with beads",
                 count: grid.len() as u64,
                 limit: INDEX_LIMIT,
+                within: "a 32-bit index holds",
             });
         }
         let [nx, ny, nz] = grid.dims;

@@ -404,24 +404,35 @@ study is checked against its scene (`contracts::check_voxels`):
 - A field's `boundaries` are `dirichlet` concentrations on the inflow tags (`A_terminal`,
   `P_terminal`, or `A_root`, `P_root`), as are the tags of `voxel.inflow`: the draining tree and
   the venous tag take none, and a `flux` is refused.
+- No field is named `start`, `end`, `radius`, `tree` or `flow`, the arrays of the store's vessel
+  pieces beside which `vessels/<field>` holds a field's lumen concentrations
+  ([result/3](#result3)).
+- Without `voxel`, the default `curve_dt` of 1 s gives at most a million curve times over
+  `time.end` (with `voxel`, its `curve_dt` is checked as the study loads).
 
 The options of the engine, `voxel`, all optional:
 
 | Key | Meaning |
 | --- | --- |
 | `precision` | the precision of the states and kernels on a GPU, `single` (default) or `double`; the CPU, the reference, always computes in double, and the sums of amounts and balances are double on both |
-| `levels_max` | the most time step levels of the multirate transport (a level halves the step), >= 1, default 24; read and checked, but not used in this version, which has no transport yet |
-| `cfl` | the Courant number of the transport's steps, in (0, 1], default 0.45 |
+| `levels_max` | the most time step levels of the multirate transport above level 0 (a level halves the step), in [1, 63], default 24. A run never refuses for its levels: where the fastest cell would need more at the base step, the run shortens the base step to that cell's stable step times `2^L`, `L` the levels it takes: `levels_max`, and on a CUDA device at most 16 (its graph of a base step doubles with each level). The summary's `base_dt` and `stable_dt` show it; set 10 needs 9 to 11 levels, so the default shortens nothing there |
+| `cfl` | the Courant number of the transport's steps, in (0, 0.5], default 0.45; above 0.5 the MUSCL faces, which take up to twice their upwind cell's value out of it, may turn a concentration negative |
 | `inflow` | the inflow concentration of a field at an inflow tag over time, `[{"tag", "field", "points"}]`: at most one table per tag and field, the field one of the study's, `points` `[time s, concentration mM]` pairs, at least one, the times finite, >= 0 and strictly increasing, the concentrations finite and >= 0; piecewise linear between the points, constant before the first and after the last. Without a table the field's constant `dirichlet` boundary on the tag gives it |
 | `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |
-| `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1 |
+| `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1, giving at most a million curve times over `time.end` (the end among them; the error names the least step); the transport's base step is at most this |
 
-This version of the engine solves the steady perfusion alone and writes it
-([result/3](#result3), [voxel-summary/1](#voxel-summary1)); of the study it runs the perfusion,
-the scene and `voxel.precision`, and takes `time.outputs` as the store's output times. The
-transport of the fields, `cells`, `result.raster`, the finite elements' `solver` and `mesh`
-options and the other `voxel` options are not run yet: a run lists those its study names in one
-line on stderr.
+The engine solves the steady perfusion, transports each field of the study through it from
+time 0 to `time.end` and writes both ([result/3](#result3), [voxel-summary/1](#voxel-summary1)):
+of the study it runs the scene, the perfusion, the fields, `time.end` and `time.outputs` (the
+store's output times) and every `voxel` option. It chooses its own time steps from the flows
+(the multirate levels, [Transport](methods/voxel/transport.md#in-a-run)), so `time.dt` and
+`time.adaptive`, which the finite elements step with, take no part. A field is carried by the
+blood alone: its coefficients are constants (no table over a map), with a diffusion coefficient
+>= 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
+cell's uptake belongs to the cell models), an `initial` concentration >= 0 and `dirichlet`
+boundaries alone; a study of another is refused before the vessel set is read. `cells`,
+`result.raster` and the finite elements' `solver` and `mesh` options are not run: a run lists
+those its study names in one line on stderr.
 
 ### Cells
 
@@ -819,7 +830,7 @@ length um, time s, pressure Pa, flow um^3/s.
 | Node | dtype | shape | chunks | Meaning |
 | --- | --- | --- | --- | --- |
 | `fields/<name>` (a group) | | | | a multiscale image over time, axes `t, z, y, x` |
-| `fields/<name>/<k>` | f32 | `[T, nz_k, ny_k, nx_k]` | `[1, 64, 64, 64]` in shards of `[1, s_z, s_y, s_x]` | level `k` of the field at each output time; NaN until written |
+| `fields/<name>/<k>` | f32 | `[T, nz_k, ny_k, nx_k]` | `[1, 64, 64, 64]` in shards of `[1, s_z, s_y, s_x]` | level `k` of the field at each output time; NaN until written, and at the output times `voxel.full_resolution_times` leaves out for levels 0 and 1 |
 | `properties/<name>` (a group) | | | | a multiscale image fixed over the run, axes `z, y, x` |
 | `properties/<name>/<k>` | f32 | `[nz_k, ny_k, nx_k]` | `[64, 64, 64]` in shards of `[s_z, s_y, s_x]` | level `k` of the property |
 | `vessels/start` | f64 | `[n, 3]` | `2^20` rows | the end of each vessel piece towards its tree's root in um |
@@ -827,8 +838,9 @@ length um, time s, pressure Pa, flow um^3/s.
 | `vessels/radius` | f64 | `[n]` | `2^20` rows | the radius of each piece in um |
 | `vessels/tree` | u8 | `[n]` | `2^20` rows | the tree of each piece, an index into the attribute `trees` of the group `vessels` |
 | `vessels/flow` | f64 | `[n]` | `2^20` rows | the flow into each piece from the side of its tree's root in um^3/s |
+| `vessels/<field>` | f32 | `[T, n]` | `[1, 2^20]` | the concentration of the field in the lumen of each piece at each output time in mM; NaN until written |
 | `totals/time` | f64 | `[c]` | all | the times of the time courses in s |
-| `totals/<name>` | f64 | `[c]` | all | a time course; each name of the attribute `names` of the group `totals` |
+| `totals/<name>` | f64 | `[c]` | all | a time course at the times of `totals/time`; each name of the attribute `names` of the group `totals` |
 
 The images: level 0 is the voxel grid (`nx_0, ny_0, nz_0` the grid's `dims`), each next level
 halves every axis rounding up, and the last level is the first whose image fits one chunk of 64
@@ -858,6 +870,15 @@ holds no tissue or is closed off); `lumen_fraction` and `tissue_fraction`, the s
 the vessels' lumen and the tissue fill; and in the beads mode only `bead_tag`, the bead each voxel
 lies in (0 none, 1 arterial, 2 portal, 3 venous). Each coarse level of these is the plain mean.
 
+The fields of a run are the study's, by their `id` (none may be named `start`, `end`, `radius`,
+`tree` or `flow`, the arrays of `vessels` beside which `vessels/<field>` lies): the concentration
+of each in the blood of the tissue at every output time, in mM, NaN in a voxel outside the blood
+(a bead, a voxel without tissue). A coarse level is the mean weighted by the blood volume of the
+voxels, `porosity * tissue_fraction`, so a coarse voxel holds the concentration of the blood of
+its block. Where the study lists `voxel.full_resolution_times`, levels 0 and 1 hold only those
+output times (at the others no chunk is stored, the values read NaN and the range is `null`);
+the levels from 2 on, and the coarsest level always, hold every output time.
+
 `vessels` holds the pieces of the trees' graph, the part of a vessel segment inside one voxel
 (slivers merged), tree by tree, each tree from its roots to its leaves; the attribute `trees` of
 the group lists the letters of the trees (`A`, `P`, `V`) in the order of their first piece. Each
@@ -866,9 +887,22 @@ towards its root (the venous tree); in the beads mode, which does not simulate t
 pieces are those of the same graph and every flow is NaN, and where the trees do not rasterize as
 that graph (a tree that re-enters the box, a segment without a positive radius, a terminal whose
 segment has no piece in the box) the store has no `vessels` and the run says why on stderr: the
-beads need only the terminals. `totals` holds the time courses of the
-run, each with the attributes `units` and `description`; a run of only the perfusion has `time`
-alone, of length 0.
+beads need only the terminals. `vessels/<field>` holds the concentration of each field in the
+lumen of each piece at every output time; NaN in the beads mode, which does not transport the
+trees.
+
+`totals` holds the time courses of the run at the output times and the curve times (every
+`voxel.curve_dt` from 0, and `time.end`), merged in ascending order, each time once,
+`totals/time`; each with the attributes `units` and `description`. Per
+field `<id>`, in this order (amounts in mM um^3):
+
+| Name | Meaning |
+| --- | --- |
+| `<id>.amount.blood` | the amount of the field in the blood of the tissue |
+| `<id>.amount.lumen` | the amount in the lumen of the trees (0 with beads) |
+| `<id>.inflow.<tag>`, `<id>.outflow.<tag>` | per tag of the terminal mode (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees, the roots of a tree summed), the amount that entered and left through it since time 0; every tag has its columns, 0 throughout where it has no bead or root (a tree that does not enter the box) |
+| `<id>.continuity` | the amount the compensation of the flows' continuity residual added since time 0 (negative where it removed; [Transport](methods/voxel/transport.md#precision-balance-and-determinism)) |
+| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), units `1`: rounding alone, below 1e-13 in double in the runs measured (4.2e-14 on set 10 trees at 200 um over 10 s), growing with the cells and the steps |
 
 ## voxel-summary/1
 
@@ -898,9 +932,22 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   unknowns of `|A| |x| + |b|`: the rounding of the residual, which grows with the grid, puts a
   floor under the imbalance (about 0.15 of `eps * S / inflow`), and the tolerance stays above
   it. Flows in um^3/s, pressures in Pa.
+- `transport`: per field, in the order of the study's fields, its `field` (the `id`), the base
+  step `base_dt` (s: the step at which the median tissue cell is stable, at most
+  `voxel.curve_dt`, `time.end` and `stable_dt` times `2^L` for the levels the run takes,
+  `voxel.levels_max` and on a CUDA device at most 16; a base step that ends past an output or
+  curve time is shortened to it), the `stable_dt` of a single rate transport (s, the fastest cell's), the
+  `base_steps` taken, per multirate level from 0 (`levels`) its `level`, its `cells`, its `faces`
+  (the boundary faces among them), its `steps` (`2^level` per base step) and its `face_events`
+  (faces times steps), the largest balance `residual` over the output and curve times (the totals'
+  `<id>.residual`) and its `timings` in s: `plan` (the finite volumes, the levels, the transport
+  on its device), `steps` (the steps with the totals) and `output` (the field and its lumen
+  concentrations read and written at the output times).
 - `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the perfusion
-  problem), `perfusion` (the solve), `output` (the store and, with beads, the trees' graph of its
-  vessels) and `total`; exactly these keys.
+  problem), `perfusion` (the solve), `transport` (the fields' plans and steps), `output` (the
+  store: the properties, the vessels with, in the beads mode, the trees' graph, the fields at the
+  output times and the totals) and `total`; exactly these keys.
 - A run removes the store and the summary of an earlier run in its directory once the study, its
   scene and the vessel set are read and checked, so a run that fails after that leaves neither
-  behind; a run that fails before leaves them in place.
+  behind, and it removes what it wrote of its own store (the properties of a perfusion whose
+  transport failed, say); a run that fails before leaves them in place.

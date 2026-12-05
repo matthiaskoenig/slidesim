@@ -2,8 +2,9 @@
 //!
 //! The device the run asked for and the one it ran on, its threads, the voxel grid, the steady
 //! perfusion (the flows by the roots, the beads and the terminals, the solver's iterations,
-//! residual and imbalance) and the wall time of each phase. Units: flows um^3/s, pressures Pa,
-//! times s.
+//! residual and imbalance), the transport of each field (its steps, the multirate levels with
+//! their cells, faces, steps and face events, its balance and timings) and the wall time of each
+//! phase. Units: flows um^3/s, pressures Pa, times s.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,8 @@ pub struct VoxelSummary {
     pub grid: GridMeta,
     /// The steady perfusion.
     pub perfusion: VoxelPerfusionSummary,
+    /// The transport of each field, in the order of the study's fields.
+    pub transport: Vec<VoxelTransportSummary>,
     /// The wall time of each phase.
     pub phases: VoxelPhases,
 }
@@ -64,7 +67,11 @@ pub struct VoxelPhases {
     pub setup: f64,
     /// The steady perfusion solve.
     pub perfusion: f64,
-    /// The store, in the beads mode with the trees' graph of its vessels.
+    /// The transport of the fields: their plans, their steps and their totals.
+    pub transport: f64,
+    /// The store: the properties, the vessels (in the beads mode with the trees' graph), the
+    /// fields at the output times (their concentrations read from the device and their levels
+    /// written) and the totals.
     pub output: f64,
     /// The whole run, up to the summary.
     pub total: f64,
@@ -142,6 +149,66 @@ pub struct TagFlow {
     pub pressure_pa: f64,
     /// The flow in um^3/s, positive into the domain.
     pub flow_um3_per_s: f64,
+}
+
+/// The transport of one field of a voxel run: its steps, its multirate levels, its balance and
+/// its timings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelTransportSummary {
+    /// The field, its `id` in the study.
+    pub field: String,
+    /// The base step in s, the step of level 0: the step at which the median tissue cell is
+    /// stable, at most `voxel.curve_dt`, `time.end` and `stable_dt * 2^L` for the levels the run
+    /// takes, `L` = `voxel.levels_max` (on a CUDA device at most 16). A base step that ends at
+    /// an output or a curve time is shortened to it.
+    pub base_dt: f64,
+    /// The largest stable step of a single rate transport in s: that of the fastest cell, the
+    /// step of the finest level at most.
+    pub stable_dt: f64,
+    /// The base steps taken from time 0 to `time.end`.
+    pub base_steps: u64,
+    /// Each level from level 0 up to the highest a cell needs (a cell of level `l` steps with
+    /// `base_dt / 2^l`).
+    pub levels: Vec<VoxelLevel>,
+    /// The largest balance residual over the curve times, in magnitude: `|amount(t) -
+    /// amount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'
+    /// `<field>.residual`.
+    pub residual: f64,
+    /// The wall time of the transport of the field.
+    pub timings: VoxelTransportTimings,
+}
+
+/// A time step level of the multirate transport of a field: its cells and faces and the work
+/// of the run on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelLevel {
+    /// The level `l`, from 0: its step is the base step over `2^l`.
+    pub level: u32,
+    /// The cells of the level: tissue voxels and vessel pieces.
+    pub cells: u64,
+    /// The faces of the level (each the finer level of its two cells), the boundary faces (bead
+    /// links, roots) among them.
+    pub faces: u64,
+    /// The steps the level took over the run: `2^l` per base step.
+    pub steps: u64,
+    /// The face events of the level over the run, its faces times its steps: the fluxes the
+    /// transport computed on the level, each a two-stage step of a face.
+    pub face_events: u64,
+}
+
+/// The wall time in s of the transport of one field.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelTransportTimings {
+    /// The plan (the finite volumes, the levels) and the transport on its device.
+    pub plan: f64,
+    /// The steps from time 0 to `time.end`, with the totals at the curve times.
+    pub steps: f64,
+    /// The field and its lumen concentrations at the output times, read from the device and
+    /// written to the store (also counted in the phase `output`).
+    pub output: f64,
 }
 
 /// The JSON schema of [`VoxelSummary`].

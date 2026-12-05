@@ -70,7 +70,10 @@ At a dense curve step (default 1 s) the engine reports, per named region (boxes 
 and the whole domain): the amounts per compartment, the mean concentrations, the MRI signal and
 the HU, reduced on the GPU in a fixed order so that a run gives the same bits. At every output
 time it writes MRI and CT volumes at the imaging resolution (a multiple of the voxel size) to the
-[result store](store.md).
+[result store](store.md). The totals of the whole domain at the curve step (the amounts in the
+blood and in the lumen, the inflow and outflow per tag, the balance) are written today
+([Transport](transport.md#in-a-run)); the regions, the signals and the volumes come with the
+observation operators.
 
 ## References
 

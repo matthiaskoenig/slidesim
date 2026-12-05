@@ -200,9 +200,13 @@ comparison) extend.
 - Multirate: each cell (voxel compartment or node) gets a level `l` from its own CFL limit, with
   step `dt / 2^l` for the base step `dt`; fluxes across levels are accumulated in flux registers
   so the coarse side applies the time integral of the fine side's flux and the mass balance
-  stays exact. First-order upwind across level interfaces keeps positivity there. The number of
-  levels is capped (study input, default 24); cells that would need more stop the run with an
-  error naming them.
+  stays exact. Each cell steps once per interval of its level, at the interval's end, with its
+  own level's faces and its register (R22). MUSCL is kept across level interfaces (R23). The
+  coupling is second order in time (R24): a level's first stage is taken at the start of its
+  interval, and within its interval a coarser cell is read linearly in time towards a forward
+  Euler prediction of its value at the interval's end, bounded so that its own step stays
+  non-negative. The number of levels is capped (study input `levels_max`, default 24, at most 63,
+  R25); cells that would need more stop the run with an error naming their number.
 - Inflow: concentration at the tree roots (trees mode) or in A and P beads (beads mode) as a
   piecewise-linear table of time per root, which covers the FEM's constant 0.5 mM infusion and a
   bolus.

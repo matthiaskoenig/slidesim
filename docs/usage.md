@@ -244,9 +244,17 @@ slidesim run <STUDY> --out <DIR> [--threads <N>] [--device auto|cpu|cuda]
 ```
 
 ```bash
+# The first 10 s of set 10 in the beads mode: about 50 s on 8 CPU threads, 3 s on an RTX 4090.
+target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json \
+  --out out --device cpu
+# The whole 300 s: about 22 min on 8 CPU threads, 40 s on an RTX 4090 (--device cuda).
 target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json \
   --out out --device cpu
 ```
+
+The run prints nothing until it ends: the times above, measured with a release build on 8 threads of
+an AMD EPYC 7763 and on an RTX 4090 (set 10 at 400 um, 3.1e6 voxels), say how long to wait. The
+trees study takes about 60 min on the CPU and 100 s on the GPU.
 
 - `--device`: `auto` (the default) runs on CUDA device 0 where one opens and else on the CPU,
   saying why on stderr; an error on a device that opened (too little device memory, a kernel
@@ -259,16 +267,33 @@ target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.j
 - PETSc options, `--no-vtu` and `--no-zarr` are refused, as is a run under `mpiexec` on more than
   one process; a study of the finite elements refuses `--device`.
 
-The study and its scene are checked first, and their own errors reported before anything else
-([The voxel engine](contracts.md#the-voxel-engine)), then a grid the host has too little memory
-for is refused; only then does the run read the vessel set and replace the outputs of an earlier
-run in `DIR`, `result.zarr` and `summary.json`. It writes the store
-[`result/3`](contracts.md#result3) (the tissue's pressure, the voxels' lumen and tissue
-fractions, with beads the bead of each voxel, and the vessel pieces with their flow) and the
-summary [`voxel-summary/1`](contracts.md#voxel-summary1), and prints the solve's iterations,
-residual and imbalance, the device and the threads in one line. This version solves the steady
-perfusion alone: a line on stderr lists the parts of the study it does not run yet (the
-transport of the fields, cells and others the study names).
+The study and its scene are checked first, and their own errors reported before anything else ([The
+voxel engine](contracts.md#the-voxel-engine)), then a grid the host has too little memory for is
+refused; only then does the run read the vessel set and replace the outputs of an earlier run in
+`DIR`, `result.zarr` and `summary.json`. It solves the steady perfusion, then transports each field
+of the study through it from time 0 to `time.end` on the same device, with its own multirate time
+steps ([Transport](methods/voxel/transport.md#in-a-run); `time.dt` takes no part). It writes the
+store [`result/3`](contracts.md#result3) (the tissue's pressure, the voxels' lumen and tissue
+fractions, with beads the bead of each voxel, each field's concentration in the blood at every
+output time, the vessel pieces with their flow and the fields' lumen concentrations, and the totals
+at every output time and every `voxel.curve_dt`: the amounts, the inflow and outflow per tag and the
+balance) and the summary [`voxel-summary/1`](contracts.md#voxel-summary1). It prints the solve's
+iterations, residual and imbalance, the device and the threads in one line, and a line per field
+with its base steps, levels and balance residual. A line on stderr lists the parts of the study the
+engine does not run (`cells`, `result.raster`, the finite elements' `solver` and `mesh` options)
+where the study names them.
+
+Each output time costs a pyramid per field in the store, of which levels 0 and 1 are nearly
+all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
+levels hold every output time.
+
+Two limits keep the engine from the 100 um grids of whole vessel sets for now; both are being
+lifted. A GPU's memory holds the transport of about 1.5e8 cells on a 24 GB card in single
+precision (about 153 bytes per cell): set 10 in the beads mode at 100 um (2e8 voxels) is
+refused right after the perfusion problem is assembled, before the solve, the error naming the
+bytes needed and free. And a tree that enters the box more than once (set 1000's arterial tree
+branches outside it) is refused as the vessel set is rasterized, the error naming the tree and
+the points.
 
 ## Cell models
 

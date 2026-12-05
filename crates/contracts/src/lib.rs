@@ -23,7 +23,7 @@ pub use error::ContractError;
 pub use polygons::{AreaPolygon, EdgeChain, POLYGONS_VERSION, Polygons, schema_polygons};
 pub use reserved::{RESERVED_TAGS, check_tag_name};
 pub use result::{RESULT_VERSION, RasterMeta, ResultField, ResultMeta, ResultTag, schema_result};
-pub use result3::{GridMeta, RESULT_3_CONTRACT, Result3Meta, schema_result3};
+pub use result3::{GridMeta, RESULT_3_CONTRACT, Result3Meta, VESSEL_ARRAYS, schema_result3};
 pub use run::{BuildInfo, RunInfo, schema_run, utc_text, without_directories};
 pub use scene::{
     AxialSpec, HoleSpec, LengthUnit, LobuleSize, LobuleSpec, MAX_LOBULE_RINGS, MapSpec, MeshSource,
@@ -42,12 +42,14 @@ pub use summary::{
     SolverSummary, Summary, ThreadsSource, ThreadsSummary, schema_summary,
 };
 pub use voxel::{
-    Inflow, Precision, VoxelOptions, VoxelSpec, VoxelTerminals, check_fem, check_voxel_perfusion,
-    check_voxels, grid_dims, names_voxel_scene,
+    CURVE_TIMES_LIMIT, Inflow, LEVELS_MAX_LIMIT, Precision, VoxelField, VoxelOptions, VoxelSpec,
+    VoxelTerminals, check_fem, check_voxel_perfusion, check_voxels, grid_dims, names_voxel_scene,
+    voxel_field,
 };
 pub use voxel_summary::{
     DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION, VoxelDevice,
-    VoxelPerfusionSummary, VoxelPhases, VoxelSummary, schema_voxel_summary,
+    VoxelLevel, VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTransportSummary,
+    VoxelTransportTimings, schema_voxel_summary,
 };
 
 use std::path::{Path, PathBuf};

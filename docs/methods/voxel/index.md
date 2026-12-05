@@ -7,8 +7,8 @@ between them as a porous medium, and the two coupled where the trees end. It is 
 of slidesim, beside the finite elements of the other [Methods](../index.md) pages. It reads the
 same study contract, the same vessel sets and runs from the same `slidesim run`; it needs no mesh
 and no PETSc, and it is built for whole vessel sets at the scale of an organ on GPUs: the
-perfusion solve runs on the CPU and on an NVIDIA GPU today. In its beads mode it reproduces the
-physics of the finite element study `vessels_10_ged` ([Example
+perfusion solve and the transport of a field run on the CPU and on an NVIDIA GPU today. In its
+beads mode it reproduces the physics of the finite element study `vessels_10_ged` ([Example
 studies](../../examples.md#gadoxetate-through-the-tissue)), which is its reference.
 
 This section introduces the method to someone joining the work: the model and its equations,
@@ -102,8 +102,9 @@ thinner than a voxel keeps its exact resistance, volume and transit time.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/run-pipeline.svg"
-<figcaption>The steps of a run. The upper box runs today; the dashed steps are planned. Each
-split step couples the transport and the cell models by
+<figcaption>The steps of a run. The upper box and the transport run today, the transport from
+time 0 to the end in one go; the dashed steps are planned. Once the cell models come, each split
+step couples the transport and the cell models by
 <a href="cells/#coupling-strang-splitting">Strang splitting</a>.</figcaption>
 </figure>
 
@@ -120,8 +121,8 @@ The flows of the steady perfusion then drive the transport over every split step
 | Perfusion problem: faces, beads, wells, roots | [Perfusion](perfusion.md) | implemented |
 | Perfusion solve on the CPU (double precision, the reference) | [Linear solver](solver.md) | implemented |
 | Perfusion solve on an NVIDIA GPU (CUDA; conjugate gradient in double, multigrid in single or double) | [Linear solver](solver.md#on-the-gpu) | implemented |
-| `result/3` with the static properties and the vessels; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
-| Transport: explicit finite volumes, multirate, CPU and GPU | [Transport](transport.md) | planned |
+| `result/3` with the properties, the fields over time, the vessels with their lumen concentrations and the totals; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
+| Transport: explicit finite volumes, multirate, CPU and GPU, in `slidesim run` | [Transport](transport.md) | implemented |
 | Cell models on the GPU and their coupling | [Cell models](cells.md) | integrator released (sbmlsim-core 0.69.0), coupling planned |
 | MRI and CT signal, region curves | [Observation](observation.md) | planned |
 | 3D viewer of the pyramids | [Result store](store.md#reading-the-pyramids) | planned |
@@ -182,6 +183,7 @@ face of the transport, and \(\chi\) a compartment of a voxel.
 | \(\mathbf{w}\) | Darcy flux of the perfusion | um/s |
 | \(S_c\) | storage of a cell: blood volume \(\phi\,\theta\,h^3\) or lumen \(V_n\) | um^3 |
 | \(Q_f\), \(D_f\), \(F_f\) | flow, diffusive conductance and flux of a face \(f\) | um^3/s, um^3/s, mM um^3/s |
+| \(d_c\) | continuity residual of a cell: the net outflow of its faces' flows | um^3/s |
 | \(\psi\) | van Leer limiter | 1 |
 | \(\Delta t\) | base time step of the transport | s |
 | \(\ell\) | a level: of the time step (\(\Delta t / 2^\ell\)) or of a pyramid (voxels of \(2^\ell h\)) | 1 |
@@ -212,11 +214,21 @@ A voxel study names a scene of `mesh.format` `voxels`: the vessel set (`path`), 
 (`terminals`: `beads` or `trees`) and its radius (`bead_um` or `terminal_ball_um`), and whether
 the lumen is carved from the tissue (`carve_lumen`). The study's `voxel.precision` (`single` by
 default, or `double`) sets the precision on a GPU; the CPU always computes in double. The two
-studies of `testdata/studies/voxels` run set 10 in each mode:
+studies of `testdata/studies/voxels` run set 10 at 400 um for 300 s in each mode, a third the
+beads mode for its first 10 s:
 
 ```bash
+# About 100 s on an RTX 4090; about 60 min on 8 CPU threads (--device auto falls back to
+# the CPU without a GPU).
 slidesim run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
+# About 40 s on an RTX 4090; about 22 min on 8 CPU threads.
+slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json --out out
+# About 3 s on an RTX 4090; about 50 s on 8 CPU threads.
+slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json --out out --device cpu
 ```
+
+A run prints nothing until it ends; the times are those of a release build on 8 threads of an
+AMD EPYC 7763 and on an RTX 4090.
 
 `--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU, with
 one line on stderr that says why; `--device cpu` and `--device cuda` choose. Once a device has
@@ -226,15 +238,16 @@ keys, the study's `voxel` options and the checks of a study are in
 [the contracts](../../contracts.md#the-voxel-engine), the command line in
 [Usage](../../usage.md#the-voxel-engine).
 
-The tests of the engine run with `cargo test -p voxel`. The tests of the GPU pass with a
-message where no CUDA device opens; on a machine with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p
-voxel --test perfusion_cuda` makes a missing device an error.
+The tests of the engine run with `cargo test -p voxel`. The tests of the GPU (`perfusion_cuda`,
+`transport_cuda` and `run_cuda`) pass with a message where no CUDA device opens; on a machine
+with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p voxel` makes a missing device an error.
 
 | Page | Code (`crates/voxel/`) | Tests (`crates/voxel/tests/`) |
 | --- | --- | --- |
 | [Grid and geometry](geometry.md) | `src/grid.rs`, `src/clip.rs`, `src/graph.rs`, `src/fractions.rs` | `grid.rs`, `graph.rs`, `fractions.rs` |
 | [Perfusion](perfusion.md) | `src/problem.rs` | `problem.rs`, `perfusion.rs` |
 | [Linear solver](solver.md) | `src/perfusion/` (`cpu.rs`, `tree.rs`, `multigrid.rs`, `cuda.rs`), `src/cuda/`, `kernels/`, `src/device.rs` (the device and precision of a solve) | `perfusion.rs`, `perfusion_cuda.rs` |
+| [Transport](transport.md) | `src/transport/` (`plan.rs`, `levels.rs`, `cpu.rs`, `cuda.rs`), `kernels/transport.cu`, `src/run/transport.rs` | `transport.rs`, `multirate.rs`, `transport_cuda.rs`, `run_cuda.rs` |
 | [Result store](store.md) | `src/store/`, `src/run.rs` | `store.rs` |
 
 ## The pages

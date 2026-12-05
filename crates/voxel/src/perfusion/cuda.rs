@@ -29,10 +29,10 @@ use super::cpu::{
 use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
 use super::{PerfusionSolution, Tissue, Tolerances};
-use crate::cuda::memory::{Buffer, perfusion_bytes};
+use crate::cuda::memory::{Buffer, PERFUSION_PART, perfusion_bytes};
 use crate::cuda::{
-    COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, check_launch_dims, cuda_error, grid3,
-    linear,
+    COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, Real, check_launch_dims, cuda_error,
+    grid3, linear,
 };
 use crate::{PerfusionProblem, VoxelError};
 
@@ -44,20 +44,6 @@ const MULTIGRID: &str = include_str!("../../kernels/multigrid.cu");
 
 /// The threads of a block of the kernels over a vector.
 const BLOCK: u32 = 256;
-
-/// The floating point type of a precision's multigrid on the device.
-trait Real: DeviceRepr + ValidAsZeroBits + Copy + Send + Sync + 'static {
-    /// The precision.
-    const PRECISION: Precision;
-}
-
-impl Real for f32 {
-    const PRECISION: Precision = Precision::Single;
-}
-
-impl Real for f64 {
-    const PRECISION: Precision = Precision::Double;
-}
 
 /// Launches the kernel `$f` with the launch configuration `$cfg` and the arguments `$arg`.
 macro_rules! launch {
@@ -144,8 +130,8 @@ struct Kernels {
 impl Kernels {
     /// The kernels on `device`, the multigrid's in `precision`.
     fn load(device: &CudaDevice, precision: Precision) -> Result<Kernels, VoxelError> {
-        let vector = device.module("vector", VECTOR, Precision::Double)?;
-        let multigrid = device.module("multigrid", MULTIGRID, precision)?;
+        let vector = device.module("vector", VECTOR, Precision::Double, &[])?;
+        let multigrid = device.module("multigrid", MULTIGRID, precision, &[])?;
         let variants = |name: &str| -> Result<Variants, VoxelError> {
             Ok(Variants {
                 fine: multigrid.function(&format!("{name}_fine"))?,
@@ -478,7 +464,10 @@ pub(crate) fn solve(
     let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
     let faces = BeadFaces::new(problem)?;
     let beads = faces.voxels.len();
-    device.ensure_fits(perfusion_bytes(problem.grid.dims, wells, beads, precision))?;
+    device.ensure_fits(
+        PERFUSION_PART,
+        perfusion_bytes(problem.grid.dims, wells, beads, precision),
+    )?;
     check_launch_dims(problem.grid.dims)?;
     let start = Instant::now();
     let solution = match precision {

@@ -36,18 +36,73 @@ pub(crate) const DOT_BLOCKS: u32 = 1024;
 /// The threads of the block of the multigrid's coarsest level, a thread per cell.
 pub(crate) const COARSEST_THREADS: u32 = 512;
 
+/// The threads of a block of the transport's kernels, and the terms of a block's sum of the
+/// compensation's amount.
+pub(crate) const TRANSPORT_THREADS: u32 = 256;
+
+/// The most links of a row a thread of the transport sums alone: a cell with a longer row (a
+/// terminal node with the well links to its ball) has a block of [`TRANSPORT_THREADS`] threads
+/// sum it in a tree.
+pub(crate) const TRANSPORT_LONG_ROW: usize = 64;
+
 // The coarsest level has at most COARSEST cells along each axis, a thread each.
 const _: () = assert!(COARSEST.pow(3) <= COARSEST_THREADS as usize);
 
 /// The constants every kernel source is compiled with (`-D<name>=<value>`), so the kernels and
 /// the launches agree and the constants enter the PTX cache's key.
-fn defines() -> [String; 4] {
+fn defines() -> [String; 5] {
     [
         format!("-DDOT_THREADS={DOT_THREADS}"),
         format!("-DDOT_BLOCKS={DOT_BLOCKS}"),
         format!("-DCOARSEST={COARSEST}"),
         format!("-DCOARSEST_THREADS={COARSEST_THREADS}"),
+        format!("-DTRANSPORT_THREADS={TRANSPORT_THREADS}"),
     ]
+}
+
+/// The floating point type `REAL` of a precision's fields on the device.
+pub(crate) trait Real:
+    cudarc::driver::DeviceRepr
+    + cudarc::driver::ValidAsZeroBits
+    + Copy
+    + Default
+    + Send
+    + Sync
+    + std::fmt::Debug
+    + 'static
+{
+    /// The precision.
+    const PRECISION: Precision;
+
+    /// `x` rounded to the type.
+    fn from_f64(x: f64) -> Self;
+
+    /// The value in double, exact.
+    fn to_f64(self) -> f64;
+}
+
+impl Real for f32 {
+    const PRECISION: Precision = Precision::Single;
+
+    fn from_f64(x: f64) -> f32 {
+        x as f32
+    }
+
+    fn to_f64(self) -> f64 {
+        f64::from(self)
+    }
+}
+
+impl Real for f64 {
+    const PRECISION: Precision = Precision::Double;
+
+    fn from_f64(x: f64) -> f64 {
+        x
+    }
+
+    fn to_f64(self) -> f64 {
+        self
+    }
 }
 
 /// A GPU the engine runs on: the primary context of a CUDA device and a stream of it, the
@@ -57,6 +112,9 @@ pub struct CudaDevice {
     /// What the clones share.
     inner: Arc<Inner>,
 }
+
+/// The key of a module kept by a device: its name, its precision and its further NVRTC flags.
+type ModuleKey = (String, Precision, Vec<String>);
 
 /// The state of a [`CudaDevice`].
 struct Inner {
@@ -70,8 +128,8 @@ struct Inner {
     ctx: Arc<CudaContext>,
     /// The stream every copy and launch of the engine runs on, in order.
     stream: Arc<CudaStream>,
-    /// The modules compiled and loaded, by name and precision.
-    modules: Mutex<HashMap<(String, Precision), Arc<Module>>>,
+    /// The modules compiled and loaded, by name, precision and NVRTC flags.
+    modules: Mutex<HashMap<ModuleKey, Arc<Module>>>,
     /// The bytes of the engine's buffers on the device now.
     live: AtomicU64,
     /// The most bytes they held at once since the device was opened or
@@ -123,7 +181,10 @@ impl CudaDevice {
         // engine is allocated, used and freed on one stream, the context's default stream
         // (`stream` below, shared by every `CudaDevice` of the context), in the order of its
         // work, so no slice is used on another stream, before its allocation has finished there
-        // or after its free.
+        // or after its free. The one other stream, a capture stream
+        // ([`CudaDevice::capture_stream`]), runs nothing: the launches recorded on it, after the
+        // default stream has been synchronized with every slice allocated, become a graph that
+        // runs on the default stream, in its order, while its slices are alive.
         unsafe { ctx.disable_event_tracking() };
         let name = ctx.name().map_err(|e| cuda_error("the device's name", e))?;
         let capability = (ctx.compute_capability())
@@ -176,16 +237,13 @@ impl CudaDevice {
         Ok(free as u64)
     }
 
-    /// Checks that `needed` bytes fit in the device's free memory.
+    /// Checks that the `needed` bytes of `part` (`the perfusion solve`, say) fit in the device's
+    /// free memory.
     ///
-    /// Errors: [`VoxelError::Memory`] with `needed` and the free bytes where they do not;
-    /// [`VoxelError::Cuda`] where the driver cannot tell the free bytes.
-    pub fn ensure_fits(&self, needed: u64) -> Result<(), VoxelError> {
-        let free = self.free_memory()?;
-        if needed > free {
-            return Err(VoxelError::Memory { needed, free });
-        }
-        Ok(())
+    /// Errors: [`VoxelError::Memory`] with `part`, `needed` and the free bytes where they do
+    /// not; [`VoxelError::Cuda`] where the driver cannot tell the free bytes.
+    pub fn ensure_fits(&self, part: &str, needed: u64) -> Result<(), VoxelError> {
+        fits(part, needed, self.free_memory()?)
     }
 
     /// The bytes the engine's buffers hold on the device now.
@@ -229,6 +287,15 @@ impl CudaDevice {
         &self.inner.stream
     }
 
+    /// A new stream of the device's context, on which work is captured into a CUDA graph (the
+    /// engine's stream, the context's default stream, cannot be captured); the graph is then
+    /// launched on the engine's stream.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver fails.
+    pub(crate) fn capture_stream(&self) -> Result<Arc<CudaStream>, VoxelError> {
+        (self.inner.ctx.new_stream()).map_err(|e| cuda_error("a stream to capture a graph on", e))
+    }
+
     /// Counts `bytes` more held by the engine's buffers.
     fn hold(&self, bytes: u64) {
         let live = self.inner.live.fetch_add(bytes, Ordering::SeqCst) + bytes;
@@ -249,8 +316,10 @@ impl CudaDevice {
 
     /// The module `name` of the kernel source `source` (without the common definitions, which
     /// are put before it) compiled for `precision` (`-DREAL=float` or `-DREAL=double`) and the
-    /// device's compute capability, and loaded: compiled with NVRTC on its first use on any
-    /// device of the same capability, then read from the PTX cache, and kept per device.
+    /// device's compute capability with the further NVRTC options `flags`, and loaded: compiled
+    /// with NVRTC on its first use on any device of the same capability, then read from the PTX
+    /// cache, and kept per device by its name, precision and flags (a module of other flags is
+    /// another module).
     ///
     /// Errors: [`VoxelError::Cuda`] where NVRTC fails (with its log) or the driver cannot load
     /// the PTX.
@@ -259,13 +328,18 @@ impl CudaDevice {
         name: &str,
         source: &str,
         precision: Precision,
+        flags: &[&str],
     ) -> Result<Arc<Module>, VoxelError> {
-        let key = (name.to_string(), precision);
+        let key = (
+            name.to_string(),
+            precision,
+            flags.iter().map(|flag| flag.to_string()).collect(),
+        );
         let mut modules = (self.inner.modules.lock()).unwrap_or_else(|e| e.into_inner());
         if let Some(module) = modules.get(&key) {
             return Ok(module.clone());
         }
-        let ptx = self.ptx(name, source, precision)?;
+        let ptx = self.ptx(name, source, precision, flags)?;
         let module = (self.inner.ctx.load_module(Ptx::from_src(ptx)))
             .map_err(|e| cuda_error(&format!("cannot load the kernels {name}"), e))?;
         let module = Arc::new(Module {
@@ -276,8 +350,15 @@ impl CudaDevice {
         Ok(module)
     }
 
-    /// The PTX of `source` for `precision`, from the cache or compiled (and then cached).
-    fn ptx(&self, name: &str, source: &str, precision: Precision) -> Result<String, VoxelError> {
+    /// The PTX of `source` for `precision` with the options `flags`, from the cache or compiled
+    /// (and then cached).
+    fn ptx(
+        &self,
+        name: &str,
+        source: &str,
+        precision: Precision,
+        flags: &[&str],
+    ) -> Result<String, VoxelError> {
         let real = match precision {
             Precision::Single => "float",
             Precision::Double => "double",
@@ -286,6 +367,7 @@ impl CudaDevice {
         let mut options = vec![format!("-DREAL={real}")];
         options.extend(defines());
         options.push(format!("--gpu-architecture={arch}"));
+        options.extend(flags.iter().map(|flag| flag.to_string()));
         let full = format!("{COMMON}\n{source}");
         let (major, minor) = nvrtc_version()?;
         let mut hash = Sha256::new();
@@ -438,9 +520,50 @@ pub(crate) fn check_launch_dims(dims: [usize; 3]) -> Result<(), VoxelError> {
     Ok(())
 }
 
+/// Checks that the `needed` bytes of `part` fit in `free` bytes.
+///
+/// Errors: [`VoxelError::Memory`] with `part`, `needed` and `free` where they do not.
+pub(crate) fn fits(part: &str, needed: u64, free: u64) -> Result<(), VoxelError> {
+    if needed > free {
+        return Err(VoxelError::Memory {
+            part: part.to_string(),
+            needed,
+            free,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use contracts::Precision;
+
     use super::write_atomically;
+    use crate::testing::cuda_or_skip;
+
+    #[test]
+    fn a_module_of_other_flags_is_compiled_apart() {
+        // The same name and precision with other NVRTC flags is another module; the same flags
+        // find the module kept.
+        let Some(dev) = cuda_or_skip() else { return };
+        let source =
+            r#"extern "C" __global__ void scale(REAL* x) { x[0] = x[0] * (REAL)2 + x[0]; }"#;
+        let plain = dev.module("flags", source, Precision::Single, &[]).unwrap();
+        let exact = dev
+            .module("flags", source, Precision::Single, &["--fmad=false"])
+            .unwrap();
+        assert!(!Arc::ptr_eq(&plain, &exact));
+        let again = dev
+            .module("flags", source, Precision::Single, &["--fmad=false"])
+            .unwrap();
+        assert!(Arc::ptr_eq(&exact, &again));
+        assert!(Arc::ptr_eq(
+            &plain,
+            &dev.module("flags", source, Precision::Single, &[]).unwrap()
+        ));
+    }
 
     #[test]
     fn a_failed_cache_write_leaves_no_file_behind() {

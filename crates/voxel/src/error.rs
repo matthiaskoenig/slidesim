@@ -10,9 +10,10 @@ pub enum VoxelError {
     /// The vessel set cannot be read.
     #[error("vessel set: {0}")]
     Vessels(#[from] vessels::VesselError),
-    /// A count past what the engine's 32-bit indices hold: the voxels of a grid that carries a
-    /// vessel graph, or the vessel pieces of the graph.
-    #[error("at least {count} {what}, more than the {limit} a 32-bit index holds")]
+    /// A count past what the engine holds: past its 32-bit indices (the voxels of a grid that
+    /// carries a vessel graph, the vessel pieces of the graph, the cells and faces of the
+    /// transport), or the levels of a transport past what a CUDA device takes.
+    #[error("at least {count} {what}, more than the {limit} {within}")]
     Capacity {
         /// What is counted.
         what: &'static str,
@@ -20,6 +21,8 @@ pub enum VoxelError {
         count: u64,
         /// The most there may be.
         limit: u64,
+        /// What sets the limit, after the limit: "a 32-bit index holds".
+        within: &'static str,
     },
     /// A tree's graph is not a tree the engine can simulate; the message names the nodes or
     /// segments.
@@ -47,10 +50,39 @@ pub enum VoxelError {
         /// What is wrong.
         message: String,
     },
-    /// The run does not fit the device's memory; computed before anything is allocated.
-    #[error("the run needs {needed} bytes of device memory, and {free} are free")]
+    /// Cells of the multirate transport need more time step levels above level 0 at the plan's
+    /// base step than `limit` allows (`voxel.levels_max`, or a CUDA device's 16). A run never
+    /// meets it: it shortens its base step to keep within both ([`crate::run::run`]); a caller of
+    /// [`crate::transport::TransportPlan::with_dt`] or [`crate::transport::Transport::new`]
+    /// does with a base step of at most `dt_max`.
+    #[error(
+        "{cells} cells need {needed} time step levels above level 0, more than the {cap} of \
+         {limit}: a base step of at most {dt_max:.6e} s keeps them within it"
+    )]
+    Levels {
+        /// The number of cells beyond the cap.
+        cells: usize,
+        /// The levels the fastest of them needs.
+        needed: u32,
+        /// The cap.
+        cap: u32,
+        /// What sets the cap: `voxel.levels_max`, or a CUDA device.
+        limit: &'static str,
+        /// The longest base step within the cap: the stable step times `2^cap`.
+        dt_max: f64,
+    },
+    /// A part of the run does not fit the device's memory; computed before anything of it is
+    /// allocated.
+    #[error(
+        "{part} needs {needed} bytes ({:.1} GB) of device memory, and {free} bytes ({:.1} GB) \
+         are free",
+        gigabytes(*needed),
+        gigabytes(*free)
+    )]
     Memory {
-        /// The bytes the run needs.
+        /// The part: `the perfusion solve`, `the transport of field 'ged'`.
+        part: String,
+        /// The bytes the part needs.
         needed: u64,
         /// The bytes free on the device.
         free: u64,
@@ -124,4 +156,9 @@ pub enum VoxelError {
     /// The study or the scene is invalid.
     #[error(transparent)]
     Contract(#[from] contracts::ContractError),
+}
+
+/// `bytes` in GB (1e9 bytes).
+fn gigabytes(bytes: u64) -> f64 {
+    bytes as f64 / 1e9
 }

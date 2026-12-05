@@ -20,6 +20,7 @@ pub mod problem;
 pub mod run;
 pub mod store;
 pub mod testing;
+pub mod transport;
 
 pub use cuda::CudaDevice;
 pub use device::Device;

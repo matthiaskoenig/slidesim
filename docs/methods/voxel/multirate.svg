@@ -1,4 +1,4 @@
-<svg class="vx-fig" viewBox="0 0 790 450" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A row of seven cells: three tissue voxels at level 0, one voxel at level 1 and three vessel nodes at level 2. Each face takes the higher level of its two cells. Below, time runs down over one base step: a face of level 0 is updated once, of level 1 twice with half the step, of level 2 four times with a quarter of the step. Every update applies the face's flux to both of its cells, so the amount is conserved exactly.">
+<svg class="vx-fig" viewBox="0 0 790 450" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A row of seven cells: three tissue voxels at level 0, one voxel at level 1 and three vessel nodes at level 2. Each face takes the higher level of its two cells. Below, time runs down over one base step: a cell of level 0 steps once by the base step, of level 1 twice by half of it, of level 2 four times by a quarter, each step's first stage taken at the start of its interval and the step completed at its end. At every step of a finer level the flux of its faces to a coarser cell goes into that cell's register, which the coarser cell adds at its own step, so the amount is conserved exactly. Mid-interval the finer level reads a coarser cell linearly in time between its value and its prediction.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
     .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
@@ -61,38 +61,49 @@
   <text class="s c-acc" x="400" y="124">2</text>
   <text class="s c-acc" x="480" y="124">2</text>
   <text class="s c-acc" x="560" y="124">2</text>
-  <rect class="t-ball" x="153" y="142" width="14" height="236" rx="3"/>
-  <circle class="f-acc" cx="160" cy="142" r="3.5"/>
-  <rect class="t-ball" x="233" y="142" width="14" height="236" rx="3"/>
-  <circle class="f-acc" cx="240" cy="142" r="3.5"/>
-  <rect class="t-ball" x="313" y="142" width="14" height="116" rx="3"/>
-  <circle class="f-acc" cx="320" cy="142" r="3.5"/>
-  <rect class="t-ball" x="313" y="262" width="14" height="116" rx="3"/>
-  <circle class="f-acc" cx="320" cy="262" r="3.5"/>
-  <rect class="t-ball" x="393" y="142" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="400" cy="142" r="3.5"/>
-  <rect class="t-ball" x="393" y="202" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="400" cy="202" r="3.5"/>
-  <rect class="t-ball" x="393" y="262" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="400" cy="262" r="3.5"/>
-  <rect class="t-ball" x="393" y="322" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="400" cy="322" r="3.5"/>
-  <rect class="t-ball" x="473" y="142" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="480" cy="142" r="3.5"/>
-  <rect class="t-ball" x="473" y="202" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="480" cy="202" r="3.5"/>
-  <rect class="t-ball" x="473" y="262" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="480" cy="262" r="3.5"/>
-  <rect class="t-ball" x="473" y="322" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="480" cy="322" r="3.5"/>
-  <rect class="t-ball" x="553" y="142" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="560" cy="142" r="3.5"/>
-  <rect class="t-ball" x="553" y="202" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="560" cy="202" r="3.5"/>
-  <rect class="t-ball" x="553" y="262" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="560" cy="262" r="3.5"/>
-  <rect class="t-ball" x="553" y="322" width="14" height="56" rx="3"/>
-  <circle class="f-acc" cx="560" cy="322" r="3.5"/>
+  <rect class="t-ball" x="113" y="142" width="14" height="236" rx="3"/>
+  <circle class="f-acc" cx="120" cy="378" r="3.5"/>
+  <rect class="t-ball" x="193" y="142" width="14" height="236" rx="3"/>
+  <circle class="f-acc" cx="200" cy="378" r="3.5"/>
+  <rect class="t-ball" x="273" y="142" width="14" height="236" rx="3"/>
+  <circle class="f-acc" cx="280" cy="378" r="3.5"/>
+  <rect class="t-ball" x="353" y="142" width="14" height="116" rx="3"/>
+  <circle class="f-acc" cx="360" cy="258" r="3.5"/>
+  <rect class="t-ball" x="353" y="262" width="14" height="116" rx="3"/>
+  <circle class="f-acc" cx="360" cy="378" r="3.5"/>
+  <rect class="t-ball" x="433" y="142" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="440" cy="198" r="3.5"/>
+  <rect class="t-ball" x="433" y="202" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="440" cy="258" r="3.5"/>
+  <rect class="t-ball" x="433" y="262" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="440" cy="318" r="3.5"/>
+  <rect class="t-ball" x="433" y="322" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="440" cy="378" r="3.5"/>
+  <rect class="t-ball" x="513" y="142" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="520" cy="198" r="3.5"/>
+  <rect class="t-ball" x="513" y="202" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="520" cy="258" r="3.5"/>
+  <rect class="t-ball" x="513" y="262" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="520" cy="318" r="3.5"/>
+  <rect class="t-ball" x="513" y="322" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="520" cy="378" r="3.5"/>
+  <rect class="t-ball" x="593" y="142" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="600" cy="198" r="3.5"/>
+  <rect class="t-ball" x="593" y="202" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="600" cy="258" r="3.5"/>
+  <rect class="t-ball" x="593" y="262" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="600" cy="318" r="3.5"/>
+  <rect class="t-ball" x="593" y="322" width="14" height="56" rx="3"/>
+  <circle class="f-acc" cx="600" cy="378" r="3.5"/>
+  <path class="soft thin" d="M431 188H369M375 184L369 188L375 192"/>
+  <path class="soft thin" d="M431 248H369M375 244L369 248L375 252"/>
+  <path class="soft thin" d="M431 308H369M375 304L369 308L375 312"/>
+  <path class="soft thin" d="M431 368H369M375 364L369 368L375 372"/>
+  <path class="soft thin" d="M351 248H289M295 244L289 248L295 252"/>
+  <path class="soft thin" d="M351 368H289M295 364L289 368L295 372"/>
+  <circle class="ring" cx="360" cy="200" r="4.5"/>
+  <circle class="ring" cx="360" cy="320" r="4.5"/>
+  <circle class="ring" cx="280" cy="260" r="4.5"/>
   <text class="s l" x="80" y="50">tissue voxels: large storage, slow</text>
   <text class="s r" x="640" y="50">vessel nodes: small storage, fast flow</text>
   <text class="s r" x="72" y="89">cell level</text>
@@ -101,15 +112,20 @@
   <path class="soft thin" d="M47 140H57M47 200H57M47 260H57M47 320H57M47 380H57"/>
   <text class="m r" x="42" y="146">t</text>
   <text class="m r" x="42" y="386">t + &#916;t</text>
-  <text class="s l" x="660" y="150">level 0: one update</text>
+  <text class="s l" x="660" y="150">level 0: one step</text>
   <text class="s l" x="660" y="166">of &#916;t</text>
   <text class="s l" x="660" y="195">level 1: two of &#916;t/2</text>
   <text class="s l" x="660" y="225">level 2: four of &#916;t/4</text>
-  <text class="s l" x="660" y="270">level &#8467;: 2<tspan dy="-5" font-size="9">&#8467;</tspan><tspan dy="5"> updates</tspan></text>
-  <text class="s l" x="660" y="286">of &#916;t/2<tspan dy="-5" font-size="9">&#8467;</tspan></text>
-  <circle class="f-acc" cx="666" cy="326" r="3.5"/>
-  <text class="s l" x="676" y="330">a Heun update</text>
-  <text class="s l" x="676" y="346">of the face</text>
-  <text class="s" x="360" y="410">every update of a face moves its flux from one cell to the other:</text>
+  <circle class="f-acc" cx="666" cy="262" r="3.5"/>
+  <text class="s l" x="676" y="266">a step completes</text>
+  <text class="s l" x="660" y="282">at the interval's end</text>
+  <path class="soft thin" d="M680 302H658M664 298L658 302L664 306"/>
+  <text class="s l" x="686" y="306">a finer face</text>
+  <text class="s l" x="660" y="322">into the register</text>
+  <circle class="ring" cx="666" cy="344" r="4.5"/>
+  <text class="s l" x="676" y="348">a read of the</text>
+  <text class="s l" x="660" y="364">coarser cell, linear</text>
+  <text class="s l" x="660" y="380">to its prediction</text>
+  <text class="s" x="360" y="410">each cell steps once per interval, with its level's faces and its register:</text>
   <text class="s" x="360" y="426">the amount is conserved exactly, whatever the levels</text>
 </svg>

@@ -267,7 +267,7 @@ fn tag_pressure(perfusion: &Perfusion, tag: &str) -> Option<f64> {
 }
 
 /// The harmonic mean of two tissue fractions, 0 where either is 0.
-fn harmonic_mean(a: f64, b: f64) -> f64 {
+pub(crate) fn harmonic_mean(a: f64, b: f64) -> f64 {
     if a > 0.0 && b > 0.0 {
         2.0 * a * b / (a + b)
     } else {
@@ -300,12 +300,21 @@ fn faces(grid: &Grid, tissue: &[f32], sigma: f64) -> [Vec<f64>; 3] {
     })
 }
 
+/// The value of [`PerfusionProblem::bead_tag`] of a voxel in an arterial bead.
+pub const ARTERIAL_BEAD: u8 = 1;
+
+/// The value of [`PerfusionProblem::bead_tag`] of a voxel in a portal bead.
+pub const PORTAL_BEAD: u8 = 2;
+
+/// The value of [`PerfusionProblem::bead_tag`] of a voxel in a venous bead.
+pub const VENOUS_BEAD: u8 = 3;
+
 /// The code of a tree in [`PerfusionProblem::bead_tag`].
 fn bead_code(tree: TreeId) -> u8 {
     match tree {
-        TreeId::A => 1,
-        TreeId::P => 2,
-        TreeId::V => 3,
+        TreeId::A => ARTERIAL_BEAD,
+        TreeId::P => PORTAL_BEAD,
+        TreeId::V => VENOUS_BEAD,
         TreeId::B => unreachable!("the biliary tree has no terminals in the graph"),
     }
 }
