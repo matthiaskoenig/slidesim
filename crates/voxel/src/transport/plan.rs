@@ -964,7 +964,7 @@ pub(crate) mod tests {
         let grid = Grid::new([[0.0; 3], [500.0, 100.0, 100.0]], 100.0).unwrap();
         let node = |voxel: u32| Node {
             tree: TreeId::A,
-            voxel,
+            voxel: Some(voxel),
             centre_um: [0.0; 3],
             start_um: [0.0; 3],
             end_um: [0.0; 3],

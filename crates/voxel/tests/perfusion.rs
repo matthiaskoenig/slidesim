@@ -18,6 +18,7 @@ use voxel::{
 
 mod common;
 
+use common::entries::{assert_three_entries_balance, three_entries_problem};
 use common::{MU, SIGMA, beads_past_32_bit_indices, box_with_bead_faces, empty_graph};
 
 /// The total flow of the finite element study of set 10, 0.20 L/min, in um^3/s.
@@ -452,7 +453,7 @@ fn the_tree_solve_on_the_segments_of_set_10_has_the_generators_node_pressures() 
             *index.entry(key(p)).or_insert_with(|| {
                 graph.nodes.push(Node {
                     tree: tree.id,
-                    voxel: 0,
+                    voxel: Some(0),
                     centre_um: p.map(|x| x * 1000.0),
                     start_um: p.map(|x| x * 1000.0),
                     end_um: p.map(|x| x * 1000.0),
@@ -549,6 +550,15 @@ fn inflow_equals_outflow() {
         (roots - terminals).abs() <= 1e-9 * inflow,
         "{roots} against {terminals}"
     );
+}
+
+#[test]
+fn a_tree_entering_the_box_three_times_through_a_shared_vessel_balances() {
+    // The arterial tree branches outside the box and enters it three times; its vessels outside
+    // are nodes without a voxel and take part in the tree solve as any other.
+    let problem = three_entries_problem();
+    let solution = solve_and_report("three entries", &problem, &ONE);
+    assert_three_entries_balance(&problem, &solution, "three entries, CPU");
 }
 
 /// um^3/s in L/min.
@@ -823,7 +833,7 @@ fn an_unreachable_tolerance_stops_on_stagnation() {
 fn node(tree: TreeId, x_um: f64) -> Node {
     Node {
         tree,
-        voxel: 0,
+        voxel: Some(0),
         centre_um: [x_um, 0.0, 0.0],
         start_um: [x_um - 50.0, 0.0, 0.0],
         end_um: [x_um + 50.0, 0.0, 0.0],

@@ -2523,7 +2523,7 @@ fn a_beads_run_goes_on_without_the_vessels_its_trees_cannot_give() {
         .filter(|line| line.contains("no vessels"))
         .collect();
     assert_eq!(lines.len(), 1, "{}", run.stderr);
-    assert!(lines[0].contains("no piece in the box"), "{}", run.stderr);
+    assert!(lines[0].contains("no part in the box"), "{}", run.stderr);
     let store = out.join("result.zarr");
     assert!(store.join("properties/bead_tag/0/zarr.json").is_file());
     assert!(!store.join("vessels").exists());

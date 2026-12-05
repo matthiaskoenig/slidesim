@@ -2,13 +2,17 @@
 //! tissue's blood and the trees, Heun's method with MUSCL faces and the van Leer limiter.
 
 use contracts::{Condition, Inflow, Precision, VoxelOptions};
+use vessels::TreeId;
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::transport::{InflowTable, Transport, TransportPlan};
 use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
 
-use common::transport::{ONE, balance, field, plan_at_stable_step, set_10_flow, tube};
+use common::entries::{three_entries, three_entries_inflow, three_entries_problem};
+use common::transport::{
+    ONE, balance, field, plan_at_base_step, plan_at_stable_step, set_10_flow, tube,
+};
 use common::{box_with_bead_faces, empty_graph};
 
 /// The bound on the 10-90 % rise of `a_front_stays_sharp_along_a_chain`, over `V / Q`.
@@ -124,6 +128,43 @@ fn mass_balance_closes_to_1e_12() {
         );
         assert!(residual.abs() <= 1e-12, "{what}: balance {residual:e}");
     }
+}
+
+#[test]
+fn a_tree_entering_the_box_three_times_carries_its_inflow_through_the_vessels_outside() {
+    // The arterial tree reaches the box through vessels outside it, nodes without a voxel: the
+    // field held at the arterial and portal roots runs through them into the box, every cell at
+    // its own level, and the balance closes to 1e-12.
+    let problem = three_entries_problem();
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let (_, _, mut field, _) = three_entries();
+    field.initial = 0.0;
+    let options = three_entries_inflow(&field.id);
+    let plan = plan_at_base_step(&problem, &flow, &field, &options);
+    let (dt, histogram) = (plan.dt(), plan.levels().histogram());
+    let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+    transport.advance(2.0).unwrap();
+    let residual = balance(&transport, 0.0);
+    let totals = transport.boundary().unwrap();
+    let inflow: f64 = totals.inflow.iter().sum();
+    eprintln!(
+        "three entries, 2 s at a base step of {dt:.3e} s over the levels {histogram:?}: inflow \
+         {inflow:.6e} mM um^3, balance {residual:.3e}"
+    );
+    assert!(inflow > 0.0, "nothing flowed in");
+    assert!(residual.abs() <= 1e-12, "balance {residual:e}");
+    // Every arterial node has the field by then, those outside the box and those inside.
+    let nodes = transport.nodes().unwrap();
+    for (node, &c) in problem.graph.nodes.iter().zip(&nodes) {
+        if node.tree == TreeId::A {
+            assert!(c > 0.0, "{node:?}: {c}");
+        }
+    }
+    let tissue = transport.tissue().unwrap();
+    assert!(
+        tissue.iter().any(|&c| c > 0.0),
+        "the field reached no tissue"
+    );
 }
 
 #[test]

@@ -18,7 +18,8 @@ use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 mod common;
 
-use common::transport::{balance, plan_at_base_step, set_10, set_10_flow};
+use common::entries::{three_entries, three_entries_inflow, three_entries_problem};
+use common::transport::{ONE, balance, plan_at_base_step, set_10, set_10_flow};
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
 /// end of the minute.
@@ -286,6 +287,34 @@ fn gpu_single_balance_residual_below_1e_6() {
     eprintln!("single precision over 60 s: balance {balance:.3e}, lowest {lowest:e} mM");
     assert!(balance.abs() <= 1e-6, "balance {balance:e}");
     assert!(lowest >= 0.0, "a negative concentration {lowest:e}");
+}
+
+#[test]
+fn gpu_transport_of_a_tree_entering_the_box_three_times_matches_the_cpu_and_balances() {
+    // The vessels outside the box, nodes without a voxel, are cells of the trees on the device as
+    // on the CPU: double precision within 1e-12 of the CPU, the balance of either precision
+    // closed (1e-12 in double, 1e-6 in single by its double sums).
+    let Some(dev) = cuda_or_skip() else { return };
+    let problem = three_entries_problem();
+    let cpu = ONE;
+    let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-12).unwrap();
+    let (_, _, mut field, _) = three_entries();
+    field.initial = 0.0;
+    let plan = plan_at_base_step(&problem, &flow, &field, &three_entries_inflow(&field.id));
+    let times = [0.5, 1.0, 2.0];
+    let (expected, _) = run(&plan, &cpu, Precision::Double, &times);
+    let gpu = Device::Cuda(dev);
+    let (actual, transport) = run(&plan, &gpu, Precision::Double, &times);
+    for ((t, a), e) in times.iter().zip(&actual).zip(&expected) {
+        let state = max_relative_difference(&a.state, &e.state);
+        assert!(state <= 1e-12, "double at {t} s: concentrations {state:e}");
+    }
+    let double = balance(&transport, 0.0);
+    let (_, transport) = run(&plan, &gpu, Precision::Single, &times);
+    let single = balance(&transport, 0.0);
+    eprintln!("three entries over 2 s: balance {double:.3e} in double, {single:.3e} in single");
+    assert!(double.abs() <= 1e-12, "double balance {double:e}");
+    assert!(single.abs() <= 1e-6, "single balance {single:e}");
 }
 
 #[test]

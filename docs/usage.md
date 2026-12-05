@@ -287,13 +287,13 @@ Each output time costs a pyramid per field in the store, of which levels 0 and 1
 all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
 levels hold every output time.
 
-Two limits keep the engine from the 100 um grids of whole vessel sets for now; both are being
-lifted. A GPU's memory holds the transport of about 1.5e8 cells on a 24 GB card in single
-precision (about 153 bytes per cell): set 10 in the beads mode at 100 um (2e8 voxels) is
+One limit keeps the engine from the 100 um grids of whole vessel sets for now, and is being
+lifted: a GPU's memory holds the transport of about 1.5e8 cells on a 24 GB card in single
+precision (about 153 bytes per cell). Set 10 in the beads mode at 100 um (2e8 voxels) is
 refused right after the perfusion problem is assembled, before the solve, the error naming the
-bytes needed and free. And a tree that enters the box more than once (set 1000's arterial tree
-branches outside it) is refused as the vessel set is rasterized, the error naming the tree and
-the points.
+bytes needed and free. A tree may branch outside the box and enter it any number of times (set
+1000's arterial tree enters its box three times): the vessels outside the box are vessel pieces
+without a voxel.
 
 ## Cell models
 

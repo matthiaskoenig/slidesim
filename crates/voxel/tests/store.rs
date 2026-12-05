@@ -446,7 +446,7 @@ fn vessels_hold_each_piece_with_its_tree_and_flow() {
     let grid = grid([4, 4, 4]);
     let node = |tree, start_um: [f64; 3], end_um: [f64; 3], radius_um| Node {
         tree,
-        voxel: 0,
+        voxel: Some(0),
         centre_um: std::array::from_fn(|a| 0.5 * (start_um[a] + end_um[a])),
         start_um,
         end_um,
@@ -565,7 +565,7 @@ fn vessel_fields_hold_the_lumen_concentration_per_output_time() {
     let grid = grid([4, 4, 4]);
     let node = |start_um: [f64; 3]| Node {
         tree: TreeId::A,
-        voxel: 0,
+        voxel: Some(0),
         centre_um: start_um,
         start_um,
         end_um: start_um,

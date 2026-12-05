@@ -1,10 +1,11 @@
-//! Helpers of the perfusion tests on the CPU and on CUDA: the constants of the set 10 study and
-//! the problems built by hand.
+//! Helpers of the perfusion tests on the CPU and on CUDA: the constants of the set 10 study, the
+//! problems built by hand and a vessel set entering its box three times.
 
 #![allow(dead_code)]
 
 use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph};
 
+pub mod entries;
 pub mod transport;
 
 /// The viscosity of blood in Pa s, as the set 10 study.

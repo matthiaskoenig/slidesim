@@ -18,6 +18,7 @@ use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
 
+use common::entries::{assert_three_entries_balance, three_entries_problem};
 use common::{beads_past_32_bit_indices, box_with_bead_faces, empty_graph};
 
 /// The tolerance of every solve, that of the design.
@@ -132,6 +133,20 @@ fn gpu_double_perfusion_matches_the_cpu() {
         let cpu = solve(&format!("{what}, CPU"), &problem, &ONE, Precision::Double);
         let on_gpu = solve(&format!("{what}, GPU"), &problem, &gpu, Precision::Double);
         assert_matches(&on_gpu, &cpu, 1e-10, &what);
+    }
+}
+
+#[test]
+fn gpu_perfusion_of_a_tree_entering_the_box_three_times_balances_and_matches_the_cpu() {
+    let Some(dev) = cuda_or_skip() else { return };
+    let gpu = Device::Cuda(dev);
+    let problem = three_entries_problem();
+    let cpu = solve("three entries, CPU", &problem, &ONE, Precision::Double);
+    for (precision, rel) in [(Precision::Double, 1e-10), (Precision::Single, 1e-8)] {
+        let what = format!("three entries, GPU {precision:?}");
+        let on_gpu = solve(&what, &problem, &gpu, precision);
+        assert_three_entries_balance(&problem, &on_gpu, &what);
+        assert_matches(&on_gpu, &cpu, rel, &what);
     }
 }
 
