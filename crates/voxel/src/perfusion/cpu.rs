@@ -16,19 +16,43 @@ use crate::{PerfusionProblem, VoxelError};
 /// The most iterations of the conjugate gradient.
 pub(crate) const MAX_ITERATIONS: u32 = 2000;
 
-/// The sum of the well conductances of each voxel of `problem`, the wells added in their order;
-/// empty where the problem has no wells.
+/// The sum of the well conductances of each voxel of `problem`, the wells of a voxel added in
+/// their order ([`crate::Wells::for_each_covering`]), one layer of voxels at a time on the threads
+/// of the rayon pool; empty where the problem has no wells.
 pub(crate) fn well_diagonal(problem: &PerfusionProblem) -> Vec<f64> {
     if problem.wells.is_empty() {
         return Vec::new();
     }
+    let [nx, ny, _] = problem.grid.dims;
+    let layer = nx * ny;
+    let tissue = &problem.fractions.tissue;
     let mut g_sum = vec![0.0; problem.grid.len()];
-    for well in &problem.wells {
-        for (&v, &g) in well.voxels.iter().zip(&well.g) {
-            g_sum[v as usize] += g;
-        }
-    }
     g_sum
+        .par_chunks_mut(layer)
+        .enumerate()
+        .for_each(|(k, out)| {
+            for (n, sum) in out.iter_mut().enumerate() {
+                let v = n + layer * k;
+                problem
+                    .wells
+                    .for_each_covering(v, tissue[v], |_, g| *sum += g);
+            }
+        });
+    g_sum
+}
+
+/// The flow into each well's node from the voxels at `x_t`, `sum g x_t` over the well's links in
+/// the order of its voxels, into `sums` (a value per well), the wells on the threads of the rayon
+/// pool: each sum starts as [`Iterator::sum`] does, at `-0.0`.
+pub(crate) fn well_sums(problem: &PerfusionProblem, x_t: &[f64], sums: &mut [f64]) {
+    let tissue = &problem.fractions.tissue;
+    sums.par_iter_mut().enumerate().for_each(|(w, sum)| {
+        let mut total = -0.0;
+        problem
+            .wells
+            .for_each_link(w, tissue, |v, g| total += g * x_t[v]);
+        *sum = total;
+    });
 }
 
 /// Rows of couplings in compressed form: row `i` holds `entries[offsets[i]..offsets[i + 1]]`,
@@ -73,9 +97,6 @@ struct System<'a> {
     problem: &'a PerfusionProblem,
     /// The tissue block's diagonal and the beads' right-hand side.
     tissue: Tissue,
-    /// The wells of each voxel: the node and the conductance, the wells in their order; `None`
-    /// where the problem has no wells.
-    voxel_wells: Option<Rows>,
     /// The nodes' block.
     nodes: Nodes,
 }
@@ -105,8 +126,8 @@ impl Nodes {
             diag[root.node as usize] += root.conductance;
             rhs[root.node as usize] += root.conductance * pa;
         }
-        for well in &problem.wells {
-            diag[well.node as usize] += well.g.iter().sum::<f64>();
+        for well in problem.wells.wells() {
+            diag[well.node as usize] += well.total;
         }
         Nodes { edges, diag, rhs }
     }
@@ -184,20 +205,24 @@ impl Pair {
 }
 
 /// The magnitudes of the wells' couplings in the residual: `sum g (|x_n| + |x_t|)` over every
-/// voxel of every well, its conductance `g` once in the voxel's row (times the node's value) and
-/// once in the node's (times the voxel's), the wells and their voxels in their order; `x_t(w,
-/// k)` the value of voxel `k` of well `w`.
-pub(crate) fn well_magnitude(
-    problem: &PerfusionProblem,
-    x_n: &[f64],
-    x_t: impl Fn(usize, usize) -> f64,
-) -> f64 {
+/// link of every well, its conductance `g` once in the voxel's row (times the node's value) and
+/// once in the node's (times the voxel's): each well's sum over its links in the order of its
+/// voxels (the wells on the threads of the rayon pool), then the wells' in their order.
+pub(crate) fn well_magnitude(problem: &PerfusionProblem, x_n: &[f64], x_t: &[f64]) -> f64 {
+    let tissue = &problem.fractions.tissue;
+    let wells = problem.wells.wells();
+    let sums: Vec<f64> = (0..wells.len())
+        .into_par_iter()
+        .map(|w| {
+            let node = x_n[wells[w].node as usize].abs();
+            let mut sum = 0.0;
+            (problem.wells).for_each_link(w, tissue, |v, g| sum += g * (node + x_t[v].abs()));
+            sum
+        })
+        .collect();
     let mut sum = 0.0;
-    for (w, well) in problem.wells.iter().enumerate() {
-        let node = x_n[well.node as usize].abs();
-        for (k, &g) in well.g.iter().enumerate() {
-            sum += g * (node + x_t(w, k).abs());
-        }
+    for s in sums {
+        sum += s;
     }
     sum
 }
@@ -217,16 +242,9 @@ impl<'a> System<'a> {
     /// The system of `problem`.
     fn new(problem: &'a PerfusionProblem) -> System<'a> {
         let tissue = Tissue::new(problem, well_diagonal(problem));
-        let voxel_wells = (!problem.wells.is_empty()).then(|| {
-            let couplings = (problem.wells.iter()).flat_map(|well| {
-                (well.voxels.iter().zip(&well.g)).map(move |(&v, &g)| (v, well.node, g))
-            });
-            Rows::new(problem.grid.len(), couplings)
-        });
         System {
             problem,
             tissue,
-            voxel_wells,
             nodes: Nodes::new(problem),
         }
     }
@@ -242,24 +260,19 @@ impl<'a> System<'a> {
     /// Adds to each voxel's `out` the flow into it from the nodes at `x_n` through its wells,
     /// `-A_tn x_n`, the wells of a voxel in their order; nothing without wells.
     fn add_wells_into_voxels(&self, x_n: &[f64], out: &mut [f64]) {
-        if let Some(rows) = &self.voxel_wells {
-            out.par_chunks_mut(BLOCK).enumerate().for_each(|(b, out)| {
-                for (n, out) in out.iter_mut().enumerate() {
-                    for &(node, g) in rows.row(b * BLOCK + n) {
-                        *out += g * x_n[node as usize];
-                    }
-                }
-            });
+        let problem = self.problem;
+        if problem.wells.is_empty() {
+            return;
         }
-    }
-
-    /// Each well's flow `sum g x_t` from the voxels at `x_t` into its node, into `sums` (a value
-    /// per well), the wells on the threads of the rayon pool.
-    fn well_sums(&self, x_t: &[f64], sums: &mut [f64]) {
-        (sums.par_iter_mut().zip(&self.problem.wells)).for_each(|(sum, well)| {
-            *sum = (well.voxels.iter().zip(&well.g))
-                .map(|(&v, &g)| g * x_t[v as usize])
-                .sum();
+        let tissue = &problem.fractions.tissue;
+        let wells = problem.wells.wells();
+        out.par_chunks_mut(BLOCK).enumerate().for_each(|(b, out)| {
+            for (n, out) in out.iter_mut().enumerate() {
+                let v = b * BLOCK + n;
+                (problem.wells).for_each_covering(v, tissue[v], |w, g| {
+                    *out += g * x_n[wells[w].node as usize];
+                });
+            }
         });
     }
 
@@ -291,10 +304,7 @@ impl<'a> System<'a> {
             }
             sum
         });
-        let wells = &self.problem.wells;
-        tissue
-            + self.nodes.magnitude(&x.n, &b.n)
-            + well_magnitude(self.problem, &x.n, |w, k| x.t[wells[w].voxels[k] as usize])
+        tissue + self.nodes.magnitude(&x.n, &b.n) + well_magnitude(self.problem, &x.n, &x.t)
     }
 
     /// `A x` into `y`, with `sums` a work array of a value per well: a voxel that is no unknown
@@ -306,7 +316,7 @@ impl<'a> System<'a> {
         let stride = [1, nx, layer];
         let face_g = &self.problem.face_g;
         let diag = &self.tissue.diag;
-        let wells = self.voxel_wells.as_ref();
+        let (wells, tissue) = (&self.problem.wells, &self.problem.fractions.tissue);
         y.t.par_chunks_mut(layer).enumerate().for_each(|(k, y)| {
             for j in 0..ny {
                 for i in 0..nx {
@@ -333,17 +343,17 @@ impl<'a> System<'a> {
                     }
                     // The wells' flows into the voxel, `-A_tn x_n`.
                     let mut from_wells = 0.0;
-                    for &(node, g) in wells.map_or(&[][..], |rows| rows.row(at)) {
-                        from_wells += g * x.n[node as usize];
-                    }
+                    wells.for_each_covering(at, tissue[at], |w, g| {
+                        from_wells += g * x.n[wells.wells()[w].node as usize];
+                    });
                     y[i + nx * j] = d * x.t[at] - off - from_wells;
                 }
             }
         });
         self.nodes.apply(&x.n, &mut y.n);
         // The wells' flows into the nodes, `-A_nt x_t`, in the wells' order.
-        self.well_sums(&x.t, sums);
-        for (well, sum) in self.problem.wells.iter().zip(&*sums) {
+        well_sums(self.problem, &x.t, sums);
+        for (well, sum) in self.problem.wells.wells().iter().zip(&*sums) {
             y.n[well.node as usize] -= sum;
         }
     }
@@ -371,7 +381,7 @@ impl Preconditioner {
     /// `z = M^-1 r` for the system `system`.
     fn apply(&mut self, system: &System, r: &Pair, z: &mut Pair) {
         let has_nodes = !r.n.is_empty();
-        let has_wells = system.voxel_wells.is_some();
+        let has_wells = !system.problem.wells.is_empty();
         if has_nodes {
             self.rhs_n.copy_from_slice(&r.n);
             self.tree.solve_in_place(&mut self.rhs_n, &mut self.first_n);
@@ -385,8 +395,8 @@ impl Preconditioner {
         self.multigrid.vcycle(rhs_t, &mut z.t);
         if has_nodes {
             self.rhs_n.copy_from_slice(&r.n);
-            system.well_sums(&z.t, &mut self.sums);
-            for (well, sum) in system.problem.wells.iter().zip(&self.sums) {
+            well_sums(system.problem, &z.t, &mut self.sums);
+            for (well, sum) in system.problem.wells.wells().iter().zip(&self.sums) {
                 self.rhs_n[well.node as usize] += sum;
             }
             self.tree.solve_in_place(&mut self.rhs_n, &mut z.n);
@@ -502,7 +512,7 @@ pub(crate) fn solve(
     // First: it refuses a grid its indices do not hold before the system is allocated.
     let faces = BeadFaces::new(problem)?;
     let mut system = System::new(problem);
-    let tree = TreeSolver::new(&problem.graph, &problem.wells, &problem.root_pa)?;
+    let tree = TreeSolver::new(&problem.graph, &held(problem), &problem.root_pa)?;
     let multigrid = Multigrid::of(problem, &system.tissue);
     // Only the multigrid restricts the parts of the diagonal.
     system.tissue.held = Vec::new();
@@ -512,14 +522,7 @@ pub(crate) fn solve(
     let mut preconditioner = Preconditioner {
         tree,
         multigrid,
-        rhs_t: vec![
-            0.0;
-            if system.voxel_wells.is_some() {
-                voxels
-            } else {
-                0
-            }
-        ],
+        rhs_t: vec![0.0; if problem.wells.is_empty() { 0 } else { voxels }],
         rhs_n: vec![0.0; nodes],
         first_n: vec![0.0; nodes],
         sums: vec![0.0; wells],
@@ -703,27 +706,15 @@ pub(crate) fn solution(
     let edge_flow = (graph.edges.iter())
         .map(|e| e.conductance * (x.n[e.a as usize] - x.n[e.b as usize]))
         .collect();
-    let well_flow: Vec<Vec<f64>> = (problem.wells.iter())
-        .map(|well| {
-            let p = x.n[well.node as usize];
-            (well.voxels.iter().zip(&well.g))
-                .map(|(&v, &g)| g * (p - tissue_pa[v as usize]))
-                .collect()
-        })
-        .collect();
-    let mut terminal_flow = vec![0.0; graph.terminals.len()];
-    for (well, flows) in problem.wells.iter().zip(&well_flow) {
-        terminal_flow[well.terminal as usize] += flows.iter().sum::<f64>();
-    }
+    let terminal_flow = terminal_flows(problem, &x.n, &tissue_pa);
     let root_flow = root_flows(problem, &x.n);
     let bead_flow = faces.flows(&faces.gather(&x.t));
     let imbalance = balance::balance_of(root_flow.iter().chain(&bead_flow).copied()).imbalance;
     PerfusionSolution {
-        tissue_pa,
+        tissue_pa: tissue_pa.into(),
         node_pa: x.n,
         face_flux,
         edge_flow,
-        well_flow,
         bead_flow,
         root_flow,
         terminal_flow,
@@ -732,4 +723,39 @@ pub(crate) fn solution(
         imbalance,
         imbalance_tolerance,
     }
+}
+
+/// Each well's node and the sum of its links' conductances ([`crate::Well::total`]), which the
+/// tree solve holds its node by ([`TreeSolver::new`]).
+pub(crate) fn held(problem: &PerfusionProblem) -> Vec<(u32, f64)> {
+    (problem.wells.wells().iter())
+        .map(|well| (well.node, well.total))
+        .collect()
+}
+
+/// The flow from each terminal's node into the tissue with the nodes at `node_pa` and the voxels
+/// at `tissue_pa`: its well's flows `g (p_node - p_voxel)` summed in the order of its voxels (from
+/// `-0.0`, as [`Iterator::sum`]), the wells on the threads of the rayon pool, in the order of
+/// [`crate::VesselGraph::terminals`].
+pub(crate) fn terminal_flows(
+    problem: &PerfusionProblem,
+    node_pa: &[f64],
+    tissue_pa: &[f64],
+) -> Vec<f64> {
+    let tissue = &problem.fractions.tissue;
+    let wells = problem.wells.wells();
+    let sums: Vec<f64> = (0..wells.len())
+        .into_par_iter()
+        .map(|w| {
+            let p = node_pa[wells[w].node as usize];
+            let mut sum = -0.0;
+            (problem.wells).for_each_link(w, tissue, |v, g| sum += g * (p - tissue_pa[v]));
+            sum
+        })
+        .collect();
+    let mut terminal_flow = vec![0.0; problem.graph.terminals.len()];
+    for (well, sum) in wells.iter().zip(sums) {
+        terminal_flow[well.terminal as usize] += sum;
+    }
+    terminal_flow
 }

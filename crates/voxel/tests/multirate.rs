@@ -1,16 +1,14 @@
 //! The multirate transport on the CPU: each cell steps at the level of its own stability limit
 //! (a level halves the base step), each face at the finer level of its two cells.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::time::Instant;
 
-use contracts::{
-    Coefficient, Condition, Inflow, Perfusion, Precision, PressureBoundary, VoxelOptions,
-    VoxelSpec, VoxelTerminals,
-};
-use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
+use contracts::{Condition, Inflow, Precision, VoxelOptions};
+use rayon::prelude::*;
 use voxel::cuda::memory::{
-    TransportCounts, ensure_transport_fits, transport_buffers, transport_bytes,
+    LINK_BUFFERS, TransportCounts, ensure_transport_fits, transport_buffers, transport_bytes,
+    well_bytes,
 };
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::transport::levels::Levels;
@@ -19,9 +17,9 @@ use voxel::{Device, PerfusionProblem, VoxelError};
 
 mod common;
 
-use common::MU;
+use common::balls::overlapping_wells;
 use common::transport::{
-    ONE, balance, field, mm, on_one_thread, plan_at_base_step, plan_at_stable_step, set_10,
+    ONE, balance, field, on_one_thread, plan_at_base_step, plan_at_stable_step, set_10,
     set_10_flow, set_10_flow_at, tube,
 };
 
@@ -126,8 +124,8 @@ fn multirate_against_single_rate(times: &[f64], threads: usize, bounds: (f64, f6
 
 #[test]
 fn multirate_equals_single_rate_at_the_finest_step() {
-    // The bolus front in the trees and the first tissue, measured: largest 8.4e-3, summed
-    // 7.2e-4. With the coarser cells held at their value through their interval the largest
+    // The bolus front in the trees and the first tissue, measured: largest 8.9e-3, summed
+    // 6.3e-4. With the coarser cells held at their value through their interval the largest
     // difference was 9.9e-2 and the summed 6.2e-3; with the faces between levels first order (no
     // MUSCL there) the summed one 1.3e-1; with each face updated alone at the start of its
     // interval the field overshot the inflow.
@@ -137,8 +135,8 @@ fn multirate_equals_single_rate_at_the_finest_step() {
 #[test]
 #[ignore = "tens of minutes of single-rate steps, for the report"]
 fn multirate_equals_single_rate_at_the_finest_step_over_60_s() {
-    // Measured: largest 2.3e-2 at 1 s, 1.4e-2 at 5 s (fronts), 2.8e-3 at 20 s, 1.0e-2 at 30 s
-    // (the washout front), 2.3e-4 at 60 s; summed at most 2.3e-3.
+    // Measured: largest 2.2e-2 at 1 s, 1.4e-2 at 5 s (fronts), 2.5e-3 at 20 s, 1.0e-2 at 30 s
+    // (the washout front), 2.4e-4 at 60 s; summed at most 2.3e-3.
     multirate_against_single_rate(&[1.0, 5.0, 10.0, 20.0, 30.0, 40.0, 60.0], 8, (5e-2, 5e-3));
 }
 
@@ -200,8 +198,8 @@ fn orders(row: &[(f64, f64)]) -> Vec<(f64, f64)> {
 #[test]
 fn multirate_converges_at_second_order_in_time() {
     // The coupling of the levels is second order in time: halving the Courant number divides the
-    // difference to the single-rate run by about 4. Measured at 1 s: orders 2.33 (largest) and
-    // 2.15 (summed); 1.0 with the coarser cells held at their value through their interval.
+    // difference to the single-rate run by about 4. Measured at 1 s: orders 2.32 (largest) and
+    // 2.16 (summed); 1.0 with the coarser cells held at their value through their interval.
     let table = multirate_convergence(&[0.45, 0.225], &[1.0], 4);
     let [(largest, summed)] = orders(&table[0])[..] else {
         unreachable!()
@@ -246,8 +244,8 @@ fn neighbours(problem: &PerfusionProblem, plan: &TransportPlan) -> Vec<(usize, u
     for edge in &problem.graph.edges {
         pairs.push((node(edge.a), node(edge.b)));
     }
-    for well in &problem.wells {
-        for &voxel in &well.voxels {
+    for (w, well) in problem.wells.wells().iter().enumerate() {
+        for voxel in problem.wells.links(w, &problem.fractions.tissue).0 {
             pairs.push((node(well.node), plan.cell_of_voxel(voxel as usize).unwrap()));
         }
     }
@@ -467,102 +465,27 @@ fn a_constant_field_stays_constant_over_the_levels() {
     }
 }
 
-/// A segment between two points given in um, of the radius `r_um`.
-fn segment(a_um: [f64; 3], b_um: [f64; 3], r_um: f64) -> RawSegment {
-    RawSegment {
-        a: mm(a_um),
-        b: mm(b_um),
-        volume_l: 0.0,
-        radius_mm: Some(r_um / 1000.0),
-    }
-}
-
-/// An arterial tree whose two terminals lie one voxel apart, with balls of 300 um that share
-/// most of their voxels, and a venous tree 700 um away, in a box of 2 mm of 100 um voxels; the
-/// arterial root at 1000 Pa, the venous at 500 Pa.
-fn overlapping_wells() -> PerfusionProblem {
-    let fork = [1000.0, 1000.0, 800.0];
-    let (left, right) = ([950.0, 1000.0, 1000.0], [1050.0, 1000.0, 1000.0]);
-    let (v_root, v_end) = ([1000.0, 1950.0, 1000.0], [1000.0, 1700.0, 1000.0]);
-    let tree = |id: TreeId, root: [f64; 3], segments: Vec<RawSegment>| RawTree {
-        id,
-        is_inflow: id != TreeId::V,
-        root: Some(mm(root)),
-        segments,
-    };
-    let terminal = |tree: TreeId, row: usize, at: [f64; 3]| RawTerminal {
-        tree,
-        row,
-        at: mm(at),
-        pressure_pa: None,
-        flow_um3_per_s: None,
-        pressure_flow_um3_per_s: None,
-    };
-    let raw = VesselTrees {
-        trees: vec![
-            tree(
-                TreeId::A,
-                [1000.0, 1000.0, 200.0],
-                vec![
-                    segment([1000.0, 1000.0, 200.0], fork, 30.0),
-                    segment(fork, left, 20.0),
-                    segment(fork, right, 20.0),
-                ],
-            ),
-            tree(TreeId::V, v_root, vec![segment(v_root, v_end, 30.0)]),
-        ],
-        terminals: vec![
-            terminal(TreeId::A, 0, left),
-            terminal(TreeId::A, 1, right),
-            terminal(TreeId::V, 0, v_end),
-        ],
-        node_pressures_pa: HashMap::new(),
-    };
-    let spec = VoxelSpec {
-        path: Default::default(),
-        bounds_um: [[0.0; 3], [2000.0; 3]],
-        voxel_um: 100.0,
-        terminals: VoxelTerminals::Trees,
-        bead_um: None,
-        terminal_ball_um: Some(300.0),
-        carve_lumen: true,
-    };
-    let perfusion = Perfusion {
-        viscosity: MU,
-        k_along: None,
-        k_across: Coefficient::Constant(107.4),
-        direction: None,
-        terminal_conductance_um3_per_s_pa: Default::default(),
-        boundaries: [("A_root", 1000.0), ("V_root", 500.0)]
-            .map(|(tag, pressure)| PressureBoundary {
-                tag: tag.into(),
-                pressure,
-            })
-            .into(),
-    };
-    on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap()
-}
-
 #[test]
 fn overlapping_wells_conserve_mass() {
     // Both arterial terminals feed the voxels their balls share (a voxel's inflow is the sum of
     // its two well links); the field enters at the arterial root and leaves at the venous one.
     let problem = overlapping_wells();
     assert_eq!(problem.wells.len(), 3);
-    let shared: BTreeSet<u32> = (problem.wells[0].voxels.iter())
-        .filter(|v| problem.wells[1].voxels.contains(v))
-        .copied()
+    let voxels = |w: usize| problem.wells.links(w, &problem.fractions.tissue).0;
+    let shared: BTreeSet<u32> = (voxels(0).into_iter())
+        .filter(|v| voxels(1).contains(v))
         .collect();
     assert!(
-        shared.len() > problem.wells[0].voxels.len() / 2,
+        shared.len() > voxels(0).len() / 2,
         "{} shared voxels of {}",
         shared.len(),
-        problem.wells[0].voxels.len()
+        voxels(0).len()
     );
     let flow: PerfusionSolution =
         perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
     let into_shared = |w: usize| -> f64 {
-        (problem.wells[w].voxels.iter().zip(&flow.well_flow[w]))
+        let (voxels, flows) = flow.well_flows(&problem, w);
+        (voxels.iter().zip(&flows))
             .filter(|(v, _)| shared.contains(v))
             .map(|(_, q)| q)
             .sum()
@@ -707,17 +630,19 @@ fn the_transport_memory_is_bounded_before_the_perfusion_is_solved() {
         let plan = on_one_thread(|| plan_at_base_step(&problem, &flow, &field, &options));
         assert_eq!(plan.sizes(), sizes, "{mode}");
         let exact = TransportCounts::of(&plan).unwrap();
+        assert!(exact.graph_nodes <= bound.graph_nodes, "{mode}");
         for precision in [Precision::Single, Precision::Double] {
             let (of_plan, of_bound) = (
                 transport_buffers(&exact, precision),
                 transport_buffers(&bound, precision),
             );
             assert_eq!(of_plan.len(), of_bound.len());
-            // The rows of the own level and of the level above, buffers 14 and 15.
-            let rows = |b: &[u64]| b[14] + b[15];
+            // The links of the own level and of the level above, together.
+            let [own, fine] = LINK_BUFFERS;
+            let rows = |b: &[u64]| b[own] + b[fine];
             assert!(rows(&of_plan) <= rows(&of_bound), "{mode} {precision:?}");
             for (n, (p, b)) in of_plan.iter().zip(&of_bound).enumerate() {
-                if n != 14 && n != 15 {
+                if !LINK_BUFFERS.contains(&n) {
                     assert!(p <= b, "{mode} {precision:?}: buffer {n}, {p} > {b}");
                 }
             }
@@ -734,6 +659,76 @@ fn the_transport_memory_is_bounded_before_the_perfusion_is_solved() {
                 of_bound.iter().sum::<u64>()
             );
             assert!(p <= b, "{mode} {precision:?}: {p} > {b}");
+        }
+    }
+}
+
+/// The device memory of the GPU transport of set 10 at 200 um (2.5e7 voxels) in both modes, from
+/// the plan's counts and without a GPU: at most 100 bytes per cell in single precision, in the
+/// trees mode, whose balls of 4000 um overlap and are cut by the box, at most 6 bytes per well
+/// link for the wells' arrays, and the bound known before the perfusion is solved at most 2 %
+/// above it in either precision, the levels the solve decides counted at their most.
+#[test]
+fn the_gpu_transport_takes_at_most_100_bytes_per_cell_and_6_per_link_and_its_early_bound_is_tight()
+{
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(8)
+        .build()
+        .unwrap();
+    let cpu = Device::Cpu { threads: 8 };
+    for mode in ["trees", "beads"] {
+        let (spec, perfusion, field, raw) = set_10(mode, 200.0);
+        let options = VoxelOptions::default();
+        let (sizes, exact, shared) = pool.install(|| {
+            let problem = PerfusionProblem::assemble(&spec, &perfusion, &raw).unwrap();
+            let sizes = PlanSizes::of(&problem);
+            // The voxels in several balls.
+            let tissue = &problem.fractions.tissue;
+            let shared = (0..problem.grid.len())
+                .into_par_iter()
+                .filter(|&v| {
+                    let mut n = 0;
+                    problem.wells.for_each_covering(v, tissue[v], |_, _| n += 1);
+                    n > 1
+                })
+                .count();
+            let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-10).unwrap();
+            let plan = plan_at_base_step(&problem, &flow, &field, &options);
+            assert_eq!(plan.sizes(), sizes, "{mode}");
+            (sizes, TransportCounts::of(&plan).unwrap(), shared)
+        });
+        let bound = TransportCounts::bound(&sizes, options.levels_max);
+        if mode == "trees" {
+            assert!(shared > 0, "no ball of set 10 overlaps another");
+            let wells = well_bytes(&exact);
+            let per_link = wells as f64 / sizes.well_links as f64;
+            eprintln!(
+                "set 10 trees at 200 um: {} wells, {} links, {shared} voxels in several balls, \
+                 the wells' arrays {wells} bytes ({per_link:.3} per link)",
+                sizes.wells.wells, sizes.well_links
+            );
+            assert!(per_link <= 6.0, "{per_link} bytes per link");
+        }
+        for precision in [Precision::Single, Precision::Double] {
+            let need = transport_bytes(&exact, precision);
+            let most = transport_bytes(&bound, precision);
+            let per_cell = need as f64 / sizes.cells as f64;
+            let above = most as f64 / need as f64 - 1.0;
+            eprintln!(
+                "set 10 {mode} at 200 um, {precision:?}: {} cells of {} voxels, {} levels, need \
+                 {need} bytes ({per_cell:.1} per cell), bound {most} bytes ({:.2} % above)",
+                sizes.cells,
+                sizes.voxels,
+                exact.levels,
+                100.0 * above
+            );
+            if precision == Precision::Single {
+                assert!(per_cell <= 100.0, "{mode}: {per_cell} bytes per cell");
+            }
+            assert!(
+                need <= most && above <= 0.02,
+                "{mode} {precision:?}: need {need}, bound {most}"
+            );
         }
     }
 }

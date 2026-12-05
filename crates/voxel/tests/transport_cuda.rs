@@ -1,8 +1,8 @@
 //! The multirate transport on a CUDA device against the CPU reference, on set 10 in its trees and
-//! its beads mode: the same concentrations in double precision to 1e-12 and in single precision
-//! to 1e-5, the balance of a single precision run closed to 1e-6 by its double sums, a constant
-//! field kept, the same bits on every run, the refusal of more levels than the device takes, and
-//! the device memory within its estimate.
+//! its beads mode: the same concentrations in double precision (the CPU's bits with beads, 3e-13
+//! with trees) and in single precision to 1e-5, the balance of a single precision run closed to
+//! 1e-6 by its double sums, a constant field kept, the same bits on every run, the refusal of more
+//! levels than the device takes, and the device memory within its estimate.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -10,7 +10,9 @@
 use std::time::Instant;
 
 use contracts::{Condition, FieldSpec, Inflow, Precision, VoxelOptions};
-use voxel::cuda::memory::{GRANULE, TransportCounts, transport_buffers, transport_bytes_of};
+use voxel::cuda::memory::{
+    GRANULE, TransportCounts, graph_bytes, transport_buffers, transport_bytes_of,
+};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
 use voxel::transport::{CUDA_LEVELS_LIMIT, Transport, TransportPlan};
@@ -18,7 +20,9 @@ use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 mod common;
 
-use common::transport::{balance, plan_at_base_step, set_10, set_10_flow};
+use common::balls::overlapping_wells;
+use common::entries::{three_entries, three_entries_inflow, three_entries_problem};
+use common::transport::{ONE, balance, field, plan_at_base_step, set_10, set_10_flow};
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
 /// end of the minute.
@@ -131,18 +135,35 @@ fn run(
     (snapshots, transport)
 }
 
+/// How far a GPU transport may be from the CPU's: its concentrations relative to the highest, its
+/// amounts and boundaries' inflows and outflows each relative to itself, and its continuity
+/// amount relative to the amounts.
+struct Bounds {
+    /// The concentrations' bound.
+    state: f64,
+    /// The amounts' and the boundaries' bound.
+    sums: f64,
+    /// The continuity amount's bound.
+    continuity: f64,
+}
+
 /// Set 10 in `mode` with the bolus on `device` in `precision` against the CPU at each of
 /// [`TIMES`]: asserts the concentrations, the amounts and the boundaries' inflows and outflows
-/// within `bound` of the CPU's, and the continuity amount within `continuity_bound` of the
-/// amount.
-fn transport_matches_the_cpu(
-    dev: CudaDevice,
-    mode: &str,
-    precision: Precision,
-    bound: f64,
-    continuity_bound: f64,
-) {
+/// and the continuity amount within `bounds` of the CPU's.
+fn transport_matches_the_cpu(dev: CudaDevice, mode: &str, precision: Precision, bounds: Bounds) {
     let plan = set_10_bolus(mode);
+    if mode == "trees" {
+        // A link one level above its node's (to a voxel of the node's level plus one) is summed
+        // in the events of that level into its row's second value, which the node's register
+        // gathers: the case occurs here (4 of the 33 wells), the other wells leave that value 0.
+        let above = &plan.levels().well_above;
+        let count = above.iter().filter(|&&a| a).count();
+        eprintln!(
+            "{mode}: {count} of {} wells link above their node's level",
+            above.len()
+        );
+        assert!(count > 0, "no well links above its node's level");
+    }
     let cpu = Device::Cpu { threads: THREADS };
     let (expected, _) = run(&plan, &cpu, Precision::Double, &TIMES);
     let (actual, _) = run(&plan, &Device::Cuda(dev), precision, &TIMES);
@@ -164,40 +185,61 @@ fn transport_matches_the_cpu(
              {continuity:.3e} of the CPU's"
         );
         assert!(
-            state <= bound,
+            state <= bounds.state,
             "{precision:?} at {t} s: concentrations {state:e}"
         );
-        assert!(sums <= bound, "{precision:?} at {t} s: sums {sums:e}");
+        assert!(sums <= bounds.sums, "{precision:?} at {t} s: sums {sums:e}");
         assert!(
-            continuity <= continuity_bound,
+            continuity <= bounds.continuity,
             "{precision:?} at {t} s: continuity {continuity:e} of the amount"
         );
     }
 }
 
+/// The bounds of a single precision transport: 1e-5, the continuity [`SINGLE_CONTINUITY`].
+const SINGLE: Bounds = Bounds {
+    state: 1e-5,
+    sums: 1e-5,
+    continuity: SINGLE_CONTINUITY,
+};
+
 #[test]
 fn gpu_double_transport_matches_the_cpu() {
+    // The concentrations agree to 2.0e-13 of the highest, the amounts to 2.2e-16 of themselves,
+    // the continuity amount to 2.6e-21 of the amounts.
     let Some(dev) = cuda_or_skip() else { return };
-    transport_matches_the_cpu(dev, "trees", Precision::Double, 1e-12, 1e-12);
+    let bounds = Bounds {
+        state: 3e-13,
+        sums: 1e-15,
+        continuity: 1e-20,
+    };
+    transport_matches_the_cpu(dev, "trees", Precision::Double, bounds);
 }
 
 #[test]
 fn gpu_double_transport_of_the_beads_matches_the_cpu() {
-    // The bead links as boundary faces, with their diffusive term, and no trees.
+    // The bead links as boundary faces, with their diffusive term, and no trees: the
+    // concentrations, the amounts and the boundaries are the CPU's bits, the continuity amount
+    // within 4.8e-26 of the amounts.
     let Some(dev) = cuda_or_skip() else { return };
-    transport_matches_the_cpu(dev, "beads", Precision::Double, 1e-12, 1e-12);
+    let bounds = Bounds {
+        state: 0.0,
+        sums: 0.0,
+        continuity: 1e-24,
+    };
+    transport_matches_the_cpu(dev, "beads", Precision::Double, bounds);
 }
 
 #[test]
 fn gpu_single_transport_within_1e_5() {
     let Some(dev) = cuda_or_skip() else { return };
-    transport_matches_the_cpu(dev, "trees", Precision::Single, 1e-5, SINGLE_CONTINUITY);
+    transport_matches_the_cpu(dev, "trees", Precision::Single, SINGLE);
 }
 
 #[test]
 fn gpu_single_transport_of_the_beads_within_1e_5() {
     let Some(dev) = cuda_or_skip() else { return };
-    transport_matches_the_cpu(dev, "beads", Precision::Single, 1e-5, SINGLE_CONTINUITY);
+    transport_matches_the_cpu(dev, "beads", Precision::Single, SINGLE);
 }
 
 #[test]
@@ -289,6 +331,106 @@ fn gpu_single_balance_residual_below_1e_6() {
 }
 
 #[test]
+fn gpu_transport_of_a_tree_entering_the_box_three_times_matches_the_cpu_and_balances() {
+    // The vessels outside the box, nodes without a voxel, are cells of the trees on the device as
+    // on the CPU: double precision within 1e-12 of the CPU, the balance of either precision
+    // closed (1e-12 in double, 1e-6 in single by its double sums).
+    let Some(dev) = cuda_or_skip() else { return };
+    let problem = three_entries_problem();
+    let cpu = ONE;
+    let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-12).unwrap();
+    let (_, _, mut field, _) = three_entries();
+    field.initial = 0.0;
+    let plan = plan_at_base_step(&problem, &flow, &field, &three_entries_inflow(&field.id));
+    let times = [0.5, 1.0, 2.0];
+    let (expected, _) = run(&plan, &cpu, Precision::Double, &times);
+    let gpu = Device::Cuda(dev);
+    let (actual, transport) = run(&plan, &gpu, Precision::Double, &times);
+    for ((t, a), e) in times.iter().zip(&actual).zip(&expected) {
+        let state = max_relative_difference(&a.state, &e.state);
+        assert!(state <= 1e-12, "double at {t} s: concentrations {state:e}");
+    }
+    let double = balance(&transport, 0.0);
+    let (_, transport) = run(&plan, &gpu, Precision::Single, &times);
+    let single = balance(&transport, 0.0);
+    eprintln!("three entries over 2 s: balance {double:.3e} in double, {single:.3e} in single");
+    assert!(double.abs() <= 1e-12, "double balance {double:e}");
+    assert!(single.abs() <= 1e-6, "single balance {single:e}");
+}
+
+#[test]
+fn gpu_transport_of_overlapping_balls_cut_by_the_box_and_the_lumen_matches_the_cpu_and_balances() {
+    // The implicit well links on the device: two arterial balls sharing most of their voxels
+    // (a shared voxel gathers both links, each node its ball's), cut by the lumen, a venous ball
+    // cut by the box. Double precision within 3e-13 of the CPU, single within 1e-5; the balance
+    // of either closed (1e-12 in double, 1e-6 in single by its double sums).
+    let Some(dev) = cuda_or_skip() else { return };
+    let problem = overlapping_wells();
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let field = field(0.0, true, &["A_root"], 1.0);
+    let plan = plan_at_base_step(&problem, &flow, &field, &VoxelOptions::default());
+    assert!(plan.levels().max >= 2, "{} levels", plan.levels().max);
+    let times = [20.0, 60.0];
+    let (expected, _) = run(&plan, &ONE, Precision::Double, &times);
+    let gpu = Device::Cuda(dev);
+    for (precision, bound, closed) in [
+        (Precision::Double, 3e-13, 1e-12),
+        (Precision::Single, 1e-5, 1e-6),
+    ] {
+        let (actual, transport) = run(&plan, &gpu, precision, &times);
+        for ((t, a), e) in times.iter().zip(&actual).zip(&expected) {
+            let state = max_relative_difference(&a.state, &e.state);
+            eprintln!(
+                "overlapping balls, {precision:?} at {t} s: concentrations within {state:.3e}"
+            );
+            assert!(
+                state <= bound,
+                "{precision:?} at {t} s: concentrations {state:e}"
+            );
+        }
+        let balance = balance(&transport, 0.0);
+        eprintln!("overlapping balls, {precision:?}: balance {balance:.3e}");
+        assert!(
+            balance.abs() <= closed,
+            "{precision:?}: balance {balance:e}"
+        );
+    }
+}
+
+#[test]
+fn a_gpu_transport_releases_its_plans_faces_and_that_plan_builds_no_other_transport() {
+    // The device holds the faces once they are copied: the host keeps the cells, the levels and
+    // the boundaries the outputs read, and a plan without its faces builds no transport.
+    let Some(dev) = cuda_or_skip() else { return };
+    let plan = set_10_bolus("trees");
+    let cpu = Transport::new(plan.clone(), &ONE, Precision::Double).unwrap();
+    assert!(!cpu.plan().faces_released());
+    let mut gpu = Transport::new(plan.clone(), &Device::Cuda(dev), Precision::Single).unwrap();
+    let held = gpu.plan();
+    assert!(held.faces_released());
+    assert!(held.continuity().is_empty());
+    assert_eq!(held.cells(), plan.cells());
+    assert_eq!(held.levels().histogram(), plan.levels().histogram());
+    assert_eq!(held.boundaries().len(), plan.boundaries().len());
+    for error in [
+        Transport::new(held.clone(), &ONE, Precision::Double).map(|_| ()),
+        held.clone().with_dt(plan.dt()).map(|_| ()),
+        TransportCounts::of(held).map(|_| ()),
+    ] {
+        match error {
+            Err(VoxelError::Contract(e)) => {
+                assert!(e.to_string().contains("released its faces"), "{e}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // The run goes on without them: its steps, state and totals.
+    gpu.advance(1.0).unwrap();
+    assert_eq!(gpu.state().unwrap().len(), plan.cells());
+    assert!(balance(&gpu, 0.0).abs() <= 1e-6);
+}
+
+#[test]
 fn gpu_transport_is_bitwise_reproducible() {
     let Some(dev) = cuda_or_skip() else { return };
     let plan = set_10_bolus("trees");
@@ -318,38 +460,82 @@ fn set_10_on(dev: &CudaDevice, voxel_um: f64) -> (PerfusionProblem, PerfusionSol
     (problem, flow, field)
 }
 
+/// The transport of `plan` on `dev` in `precision`, with the bytes the driver took from the free
+/// memory for it and those the engine's buffers hold: asserts the buffers hold exactly the
+/// estimate's buffers, each of which the estimate rounds up by less than a granule, the graph of a
+/// base step took from the free memory no more than its share of the estimate
+/// ([`graph_bytes`]), measured around its capture alone, and the driver took no more than the
+/// estimate in all. The free memory is the device's: the tests that call it run alone
+/// (.config/nextest.toml) and need a GPU no other process allocates on meanwhile, an idle one
+/// (`CUDA_VISIBLE_DEVICES`).
+fn transport_within_its_estimate(dev: &CudaDevice, plan: &TransportPlan, precision: Precision) {
+    let counts = TransportCounts::of(plan).unwrap();
+    let buffers = transport_buffers(&counts, precision);
+    let exact: u64 = buffers.iter().sum();
+    let estimate = transport_bytes_of(plan, precision).unwrap();
+    let graphs = graph_bytes(&counts);
+    let (before, free) = (dev.live_bytes(), dev.free_memory().unwrap());
+    let transport = Transport::new(plan.clone(), &Device::Cuda(dev.clone()), precision).unwrap();
+    let held = dev.live_bytes() - before;
+    let taken = free.saturating_sub(dev.free_memory().unwrap());
+    let graph = transport.graph_memory().unwrap();
+    eprintln!(
+        "{precision:?}, {} levels: {} cells, {held} bytes held in {} buffers, {} graph nodes \
+         took {graph} bytes ({:.0} per node, estimate {graphs} bytes), the driver took {taken} \
+         bytes, estimate {estimate} bytes",
+        counts.levels,
+        plan.cells(),
+        buffers.len(),
+        counts.graph_nodes,
+        graph as f64 / counts.graph_nodes as f64,
+    );
+    assert!(
+        0 < graph && graph <= graphs,
+        "the graph of {} kernels took {graph} bytes, its estimate {graphs}",
+        counts.graph_nodes
+    );
+    assert_eq!(
+        held, exact,
+        "the bytes held and those of the buffers counted"
+    );
+    let granules = buffers.len() as u64 * GRANULE;
+    assert!(
+        held + graphs <= estimate && estimate <= held + graphs + granules,
+        "estimate {estimate}"
+    );
+    assert!(taken <= estimate, "the driver took {taken} bytes");
+    drop(transport);
+    assert_eq!(dev.live_bytes(), before);
+}
+
 #[test]
-fn the_device_memory_of_a_transport_stays_within_its_estimate() {
-    // Each buffer counted at its size: the transport holds exactly the bytes of the estimate's
-    // buffers, which the estimate rounds each up to the driver's granule.
+fn the_device_memory_of_a_single_transport_stays_within_its_estimate() {
+    // Each buffer counted at its size, and what the driver takes from the free memory, the graph
+    // of the base step and the module included: the first transport of the process, as the
+    // driver keeps the memory of a graph freed for the next (a second would take nothing).
     let Some(dev) = cuda_or_skip() else { return };
-    let plan = set_10_bolus("trees");
-    for precision in [Precision::Single, Precision::Double] {
-        let buffers = transport_buffers(&TransportCounts::of(&plan).unwrap(), precision);
-        let exact: u64 = buffers.iter().sum();
-        let estimate = transport_bytes_of(&plan, precision).unwrap();
-        let before = dev.live_bytes();
-        let transport =
-            Transport::new(plan.clone(), &Device::Cuda(dev.clone()), precision).unwrap();
-        let held = dev.live_bytes() - before;
-        eprintln!(
-            "{precision:?}: {} cells, {held} bytes held in {} buffers, estimate {estimate} bytes",
-            plan.cells(),
-            buffers.len()
-        );
-        assert_eq!(
-            held, exact,
-            "the bytes held and those of the buffers counted"
-        );
-        // Each buffer is rounded up by less than a granule.
-        let granules = buffers.len() as u64 * GRANULE;
-        assert!(
-            held <= estimate && estimate <= held + granules,
-            "estimate {estimate}"
-        );
-        drop(transport);
-        assert_eq!(dev.live_bytes(), before);
-    }
+    transport_within_its_estimate(&dev, &set_10_bolus("trees"), Precision::Single);
+}
+
+#[test]
+fn the_device_memory_of_a_double_transport_stays_within_its_estimate() {
+    // As in single precision, in a process of its own.
+    let Some(dev) = cuda_or_skip() else { return };
+    transport_within_its_estimate(&dev, &set_10_bolus("trees"), Precision::Double);
+}
+
+#[test]
+fn the_graphs_of_a_base_step_of_16_levels_stay_within_the_estimate() {
+    // Set 10 trees at the longest base step of the device's 16 levels: 2^17 - 2 events of a base
+    // step, which a single graph would take some 4.5 GB of device memory for; the graphs of at
+    // most GRAPH_LEVELS levels keep it within the estimate.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (problem, flow, field) = set_10_flow("trees");
+    let plan = TransportPlan::new(&problem, &flow, &field, &bolus("trees")).unwrap();
+    let longest = plan.longest_dt(u32::from(CUDA_LEVELS_LIMIT));
+    let plan = plan.with_dt(longest).unwrap();
+    assert_eq!(plan.levels().max, CUDA_LEVELS_LIMIT);
+    transport_within_its_estimate(&dev, &plan, Precision::Single);
 }
 
 #[test]
@@ -357,12 +543,21 @@ fn the_device_memory_of_a_transport_stays_within_its_estimate() {
 fn gpu_transport_timings_on_set_10() {
     // Set 10 trees at 1000, 500 and 200 um with the bolus: a few base steps on the CPU (32
     // threads) and on the GPU in both precisions, each after one step that compiles and warms.
+    // `SLIDESIM_TIMINGS_UM` (say `1000,200`) keeps some grids, `SLIDESIM_TIMINGS_GPU_ONLY=1`
+    // leaves out the CPU (for a profile).
     let Some(dev) = cuda_or_skip() else { return };
+    let grids: Option<Vec<f64>> = std::env::var("SLIDESIM_TIMINGS_UM")
+        .ok()
+        .map(|g| g.split(',').map(|um| um.trim().parse().unwrap()).collect());
+    let gpu_only = std::env::var("SLIDESIM_TIMINGS_GPU_ONLY").is_ok_and(|v| v == "1");
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(32)
         .build()
         .unwrap();
     for (voxel_um, steps) in [(1000.0, 20u32), (500.0, 10), (200.0, 4)] {
+        if grids.as_ref().is_some_and(|g| !g.contains(&voxel_um)) {
+            continue;
+        }
         let (problem, flow, field) = pool.install(|| set_10_on(&dev, voxel_um));
         let plan = pool.install(|| {
             let plan = TransportPlan::new(&problem, &flow, &field, &bolus("trees")).unwrap();
@@ -383,6 +578,9 @@ fn gpu_transport_timings_on_set_10() {
             (Device::Cuda(dev.clone()), Precision::Single),
         ];
         for (device, precision) in devices {
+            if gpu_only && matches!(device, Device::Cpu { .. }) {
+                continue;
+            }
             let copy = plan.clone();
             let built = Instant::now();
             let mut transport = Transport::new(copy, &device, precision).unwrap();

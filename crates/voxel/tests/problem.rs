@@ -13,7 +13,11 @@ use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::fractions::SAMPLES_PER_AXIS;
 use voxel::problem::{terminal_tree, well_conductance};
-use voxel::{Grid, PerfusionProblem, VoxelError, Well};
+use voxel::{Grid, PerfusionProblem, VoxelError};
+
+mod common;
+
+use common::{WellLinks, wells_of};
 
 /// The viscosity of blood in Pa s, as the set 10 study.
 const MU: f64 = 0.0024;
@@ -239,7 +243,8 @@ fn ball_weights_sum_to_one_and_skip_lumen_voxels() {
     let (spec, perfusion, raw) = thick_vessel(ball_um);
     let problem = assemble(&spec, &perfusion, &raw).unwrap();
     assert_eq!(problem.wells.len(), 1);
-    let well = &problem.wells[0];
+    let wells = wells_of(&problem);
+    let well = &wells[0];
     let terminal = &problem.graph.terminals[0];
     assert_eq!(well.terminal, 0);
     assert_eq!(well.node, terminal.node);
@@ -289,7 +294,7 @@ fn a_ball_reaching_the_box_face_renormalises_its_weights() {
     inner.bounds_um[0][0] = -1000.0;
     let clipped = assemble(&face, &perfusion, &raw).unwrap();
     let whole = assemble(&inner, &perfusion, &raw).unwrap();
-    let (clipped, whole) = (&clipped.wells[0], &whole.wells[0]);
+    let (clipped, whole) = (&wells_of(&clipped)[0], &wells_of(&whole)[0]);
 
     let g = well_conductance(SIGMA, 20.0, ball_um).unwrap();
     assert_close(clipped.g.iter().sum(), g, 1e-12, "the clipped well");
@@ -516,10 +521,11 @@ fn overlapping_balls_both_couple() {
     let problem = assemble(&spec, &perfusion, &raw).unwrap();
     assert_eq!(problem.wells.len(), 2);
     let g = well_conductance(SIGMA, 20.0, ball_um).unwrap();
-    let sets: Vec<BTreeSet<u32>> = (problem.wells.iter())
-        .map(|w: &Well| w.voxels.iter().copied().collect())
+    let wells = wells_of(&problem);
+    let sets: Vec<BTreeSet<u32>> = (wells.iter())
+        .map(|w: &WellLinks| w.voxels.iter().copied().collect())
         .collect();
-    for (n, (well, at)) in problem.wells.iter().zip([left, right]).enumerate() {
+    for (n, (well, at)) in wells.iter().zip([left, right]).enumerate() {
         assert_eq!(well.terminal, n as u32);
         assert_close(well.g.iter().sum(), g, 1e-12, "a well");
         let expected: Vec<u32> = (reference_weights(&problem, at, ball_um).into_iter())
@@ -527,7 +533,7 @@ fn overlapping_balls_both_couple() {
             .collect();
         assert_eq!(well.voxels, expected);
     }
-    assert_ne!(problem.wells[0].node, problem.wells[1].node);
+    assert_ne!(wells[0].node, wells[1].node);
     let shared = sets[0].intersection(&sets[1]).count();
     assert!(shared > sets[0].len() / 2, "{shared} of {}", sets[0].len());
 }
@@ -630,7 +636,7 @@ fn a_terminal_conductance_lies_in_series_with_its_trees_wells() {
         .terminal_conductance_um3_per_s_pa
         .insert(TerminalTree::A, g_terminal);
     let series = assemble(&spec, &perfusion, &raw).unwrap();
-    let (alone, series) = (&alone.wells[0], &series.wells[0]);
+    let (alone, series) = (&wells_of(&alone)[0], &wells_of(&series)[0]);
     assert_eq!(alone.voxels, series.voxels);
     assert_close(
         series.g.iter().sum(),
@@ -647,7 +653,7 @@ fn a_terminal_conductance_lies_in_series_with_its_trees_wells() {
         .terminal_conductance_um3_per_s_pa
         .insert(TerminalTree::P, g_terminal);
     let other = assemble(&spec, &perfusion, &raw).unwrap();
-    assert_eq!(other.wells[0], *alone);
+    assert_eq!(wells_of(&other)[0], *alone);
 }
 
 #[test]
@@ -772,7 +778,7 @@ fn set_10_assembles_in_both_modes() {
     // The study gives the arterial terminals a conductance in series with their wells.
     let series = &perfusion.terminal_conductance_um3_per_s_pa;
     assert_eq!(series.keys().collect::<Vec<_>>(), [&TerminalTree::A]);
-    for well in &trees.wells {
+    for well in &wells_of(&trees) {
         let terminal = &trees.graph.terminals[well.terminal as usize];
         let mut g = well_conductance(SIGMA, terminal.radius_um, ball_um).unwrap();
         if let Some(g_terminal) = terminal_tree(terminal.tree).and_then(|t| series.get(&t)) {

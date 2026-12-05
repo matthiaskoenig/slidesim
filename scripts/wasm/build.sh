@@ -12,9 +12,10 @@
 #   page compiles it;
 # - wasm/js/sbmlsim-core/: compile.mjs and kernel.mjs beside the JavaScript glue
 #   wasm/js/slidesim.mjs, which imports them from there (ignored by git);
-# - the native slidesim (target/release/slidesim, with deps/install/$NATIVE_DEPS, default
-#   native-check), which the agreement tests of wasm/host run beside the wasm build, and the
-#   example cells_probe of crates/slidesim (the cells alone along prescribed paths, natively);
+# - the native slidesim (release/slidesim of the caller's CARGO_TARGET_DIR, else of target/, with
+#   deps/install/$NATIVE_DEPS, default native-check), which the agreement tests of wasm/host run
+#   beside the wasm build, and the example cells_probe of crates/slidesim (the cells alone along
+#   prescribed paths, natively);
 # - target/wasm/slidesim-probe.wasm: slidesim.wasm with the feature probe (the exports
 #   slidesim_cells_probe, the same cells on the kernel, for the agreement test of the kernel path,
 #   and slidesim_mmg_memory_limit, the memory Mmg allows itself);
@@ -53,6 +54,9 @@ export WASI_SDK_PATH="${WASI_SDK_PATH:-$HOME/opt/wasi-sdk}"
 CORE="$ROOT/deps/src/sbmlsim-core"
 JS="$ROOT/deps/install/sbmlsim-js"
 OUT="$ROOT/target/wasm"
+# The target directory of the native builds, which run in $ROOT: the caller's CARGO_TARGET_DIR
+# where it sets one, else target/.
+NATIVE_TARGET="$(cd "$ROOT" && realpath -m "${CARGO_TARGET_DIR:-target}")"
 mkdir -p "$ROOT/deps/src" "$OUT"
 
 # compiler.wasm and mathlib.wasm as sbmlsim-core's crates/host/build.rs builds them, from a
@@ -156,9 +160,9 @@ if [[ "$BROWSER" == 0 ]]; then
   cat > "$OUT/artifacts.env" <<EOF
 # Written by scripts/wasm/build.sh: the artifacts the tests of wasm/host and wasm/js use.
 SLIDESIM_WASM=$OUT/slidesim.wasm
-SLIDESIM_NATIVE=$ROOT/target/release/slidesim
+SLIDESIM_NATIVE=$NATIVE_TARGET/release/slidesim
 SLIDESIM_PROBE_WASM=$OUT/slidesim-probe.wasm
-CELLS_PROBE_NATIVE=$ROOT/target/release/examples/cells_probe
+CELLS_PROBE_NATIVE=$NATIVE_TARGET/release/examples/cells_probe
 SLIDESIM_HOST=$OUT/host/debug/dump
 SBMLSIM_COMPILER=$JS/compiler.wasm
 SBMLSIM_MATHLIB=$JS/mathlib.wasm

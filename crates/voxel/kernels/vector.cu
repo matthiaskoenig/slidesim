@@ -1,6 +1,6 @@
 // The double precision vectors of the perfusion's conjugate gradient on the device, a value per
 // voxel of the grid: the operator of the tissue block, the vector updates, the dot product and
-// the moves of values between the grid and the wells' voxels; compiled in double alone.
+// the gather of the bead faces' voxels; compiled in double alone.
 //
 // The dot product has a fixed shape: DOT_BLOCKS blocks of DOT_THREADS threads, each thread
 // summing the entries i, i + DOT_BLOCKS * DOT_THREADS, ... in turn, then each block's sums in a
@@ -128,14 +128,8 @@ extern "C" __global__ void __launch_bounds__(DOT_BLOCKS)
     if (threadIdx.x == 0) out[0] = s[0];
 }
 
-// `out[m] = x[cells[m]]` for the `m` voxels of the wells or of the bead faces.
+// `out[m] = x[cells[m]]` for the `m` voxels of the bead faces.
 extern "C" __global__ void gather(u32 m, const u32* cells, const double* x, double* out) {
     const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
     if (i < m) out[i] = x[cells[i]];
-}
-
-// `y[cells[m]] -= w[m]` for the `m` voxels of the wells, each voxel once.
-extern "C" __global__ void scatter_sub(u32 m, const u32* cells, const double* w, double* y) {
-    const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < m) y[cells[i]] -= w[i];
 }

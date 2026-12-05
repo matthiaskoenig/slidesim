@@ -117,6 +117,16 @@ pub fn clip_segment(grid: &Grid, a_um: [f64; 3], b_um: [f64; 3]) -> Vec<Piece> {
     pieces
 }
 
+/// Whether the segment from `a_um` to `b_um` has a part in the grid's box: whether
+/// [`clip_segment`] gives it a piece, without clipping it.
+pub fn meets_box(grid: &Grid, a_um: [f64; 3], b_um: [f64; 3]) -> bool {
+    let d: [f64; 3] = std::array::from_fn(|axis| b_um[axis] - a_um[axis]);
+    if d == [0.0; 3] {
+        return grid.voxel_of(a_um).is_some();
+    }
+    span_in_box(grid, a_um, b_um, d).is_some()
+}
+
 /// The part of the segment `a + t d`, `t` in `[0, 1]`, inside the grid's box, as `(t_in, t_out)`;
 /// `None` when it has no length there. An end in the box or on its faces is the end of the span
 /// exactly, so that the segments meeting at a node there agree on it to the bit.

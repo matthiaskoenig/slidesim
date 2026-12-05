@@ -45,7 +45,8 @@ gives one, else that of a cylinder of its volume and length.
 <figure class="vx-figure">
 --8<-- "methods/voxel/vessel-pieces.svg"
 <figcaption>A segment from a root outside the box branches into two children that end at
-terminals, drawn on a slice of the grid. Each segment is cut into one piece per voxel; a sliver
+terminals, drawn on a slice of the grid. Each segment is cut into one piece per voxel, and its
+part outside the box into pieces no longer than a voxel, without a voxel (here one); a sliver
 shorter than h/4 merges into its neighbour. Each piece is a node of the graph with a pressure
 point at its midpoint, but the last piece of a segment has it at the segment's downstream end:
 the bifurcation, or the terminal. Below: the edges along one path from the root to a terminal,
@@ -73,12 +74,28 @@ voxel crossed gives a piece (its voxel, \(t_0\), \(t_1\)) of length \((t_1 - t_0
 \mathbf{a}|\); consecutive pieces share their ends, so the lengths add up to the length of the
 segment in the box exactly (to rounding), and a crossing through an edge or a corner of a voxel,
 where two or three planes are reached at once, gives no piece of length zero. The cost is one step
-per voxel crossed, a few floating point operations each. The part of a segment outside the box is
-dropped. Where a tree enters the box from a root outside it (the roots of set 10 lie about 5 mm
-outside the box of the finite element study), the vessels between the root and the box are kept as
-a resistance of the root (below); where a segment leaves the box elsewhere, the tree in the box
-ends there, a dead end. The 20 um windows of a later stage will feed such cut ends from a coarser
-run.
+per voxel crossed, a few floating point operations each.
+
+### Vessels outside the box
+
+A tree's root may lie outside the box (the roots of set 10 lie about 5 mm outside the box of the
+finite element study), and a tree may branch outside it and enter it several times (the arterial
+tree of set 1000 enters its box three times through vessels its entries share). Every segment on a
+path from the root to a part inside the box or to a terminal is kept: its pieces in the box, and
+each part outside the box, before it, after it or the whole segment, as **pieces without a
+voxel**: a part of length \(L\) is split into \(\lceil L / h \rceil\) equal pieces, none longer
+than a voxel, so the vessels outside the box are resolved as those inside are, and a bolus front
+entering through a 5 mm inlet is not smeared over one cell of the whole inlet. Such a piece is a
+node like any other, with its length, radius, lumen volume \(\pi r^2 L\), pressure point and edges
+(below); it exchanges with no tissue and fills no voxel. A segment that leaves the box and a later
+one that comes back are pieces outside the box between pieces inside. The trees keep their true
+resistance from the root to every terminal, the shared vessels carrying the summed flow of the
+entries they feed. A terminal lies in the closed box, its faces included, so a terminal on a face
+reached from outside the box (or along an upper face, which holds no voxel) ends pieces without a
+voxel, and its well couples it to the tissue of its ball as any terminal. Segments that lead to no
+part inside the box and to no terminal are left out, and so is the part of a segment beyond which
+none follows: where a segment leaves the box for good, the tree in the box ends there, a dead end.
+The 20 um windows of a later stage will feed such cut ends from a coarser run.
 
 ### Slivers
 
@@ -87,17 +104,23 @@ its own such a sliver would hold a tiny lumen volume \(\pi r^2 L\) and, carrying
 its vessel, set the shortest time step of the whole transport (its limit is the volume over the
 flow, [Transport](transport.md#time-step-and-cfl-condition)). A piece shorter than \(h/4\)
 therefore merges into the longer of its neighbours along the same segment, repeatedly, until
-every piece is at least \(h/4\) or the segment is one piece. The merged piece keeps the summed
-length, so the segment's length, resistance and volume stay exact; it lies in the voxel of its
-midpoint. Only a whole segment shorter than \(h/4\) stays a short node.
+every piece is at least \(h/4\) or the segment is one piece. A part outside the box shorter than
+\(h/4\) merges the same way, and a sliver inside the box may merge into a piece outside it. The
+merged piece keeps the summed length, so the segment's length, resistance and volume stay exact;
+it lies in the voxel of its midpoint, or in none where the midpoint lies outside the box. A
+terminal within \(h/4\) of a face of the box whose segment enters from outside can so sit on a
+node without a voxel: its well is built from the terminal point as every well
+([Perfusion](perfusion.md)), so it couples to the tissue of its ball as any terminal. Pieces
+never merge across the ends of segments, so only a whole segment shorter than \(h/4\) stays a
+short node.
 
 ### Nodes, edges and pressure points
 
-Every piece is a node \(n\) of the graph with its tree, its voxel, its length \(L_n\), the radius
-\(r_n\) of its segment and its lumen volume \(V_n = \pi r_n^2 L_n\). The graph is a forest, one
-tree per vessel tree: consecutive pieces of a segment are linked by an edge, and the last piece
-of a segment is linked to the first piece of each segment it branches into. There is no extra
-node at a bifurcation and no node of zero volume.
+Every piece is a node \(n\) of the graph with its tree, its voxel (none outside the box), its
+length \(L_n\), the radius \(r_n\) of its segment and its lumen volume \(V_n = \pi r_n^2 L_n\).
+The graph is a forest, one tree per root (below): consecutive pieces of a segment are linked by an
+edge, and the last piece of a segment is linked to the first piece of each segment it branches
+into. There is no extra node at a bifurcation and no node of zero volume.
 
 The flow along a vessel is Poiseuille's ([Sutera and Skalak 1993](#references)): a cylinder of
 radius \(r\) and length \(L\) carries
@@ -160,27 +183,32 @@ terminal held at the pressure the vessel set stores for it and the tissue left o
 terminal's share of its tree's flow equals the share of the generator's own graph solution to
 1e-12.
 
-**Roots.** Each tree's root is a Dirichlet point at the true root of the Arrow file, at the
-root pressure (the study's `A_root`, `P_root`, `V_root`, or the root node pressure of the file).
-It connects to the first piece in the box, its node, through the vessels in between:
+**Roots.** A root is a Dirichlet point at the true root of the Arrow file, at the root pressure
+(the study's `A_root`, `P_root`, `V_root`, or the root node pressure of the file). Each segment
+leaving the root point has a root of its own: one per tree in the real sets, whose roots are
+leaves, and one per branch where several segments leave the root point (the star trees of the
+test fixture), so no branch's path runs through another's first piece. A root connects to the
+first piece of its segment, its node, inside the box or outside it, through the part of that
+piece up to its pressure point:
 
 \[
-\frac{1}{G_{\text{root}}} = \frac{8\mu}{\pi} \left( \sum_{\text{outside}} \frac{L_s}{r_s^4}
-+ \frac{L^{\mathrm{u}}_n}{r_n^4} \right),
+\frac{1}{G_{\text{root}}} = \frac{8\mu}{\pi} \frac{L^{\mathrm{u}}_n}{r_n^4},
 \]
 
-the sum over the whole segments outside the box and the part of the entering segment before the
-box, and \(L^{\mathrm{u}}_n\) the part of the node's piece up to its pressure point (its half, or
-all of it where it is also the last piece of its segment). For a root inside the box only the last
-term remains. The pressure is never interpolated: the root pressure applies where the vessel set
-states it.
+its half, or all of it where it is also the last piece of its segment. The vessels outside the box
+are nodes of their own, so the paths from the root are exact as everywhere. On set 10, whose trees
+enter the box once each, the root's conductance and the edges up to the first piece inside the box
+in series are the conductance the root had when it held the vessels outside the box itself, to
+rounding: its flows are unchanged. The pressure is never interpolated: the root pressure applies
+where the vessel set states it.
 
 **Terminals.** A terminal of `T.arrow` sits on the last piece of the segment ending at its
 point, whose pressure point is the terminal point. A terminal outside the box is an error
 naming the tree and the point.
 
-Set 10 measurements: the graph of the three trees has 1,090 nodes at 1000 um and 2,699 at
-400 um, for 33 terminals.
+Set 10 measurements: the graph of the three trees has 1,119 nodes at 1000 um and 2,769 at
+400 um, for 33 terminals; 29 and 70 of them, the inlets of the trees before the box, lie outside
+the box.
 
 ## Volume fractions
 

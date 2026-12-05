@@ -40,9 +40,11 @@
 //! compensation's amount summed in double in a fixed order.
 
 mod cpu;
-mod cuda;
+pub(crate) mod cuda;
+pub(crate) mod layout;
 pub mod levels;
-mod plan;
+pub(crate) mod plan;
+mod wells;
 
 use contracts::{ContractError, Precision};
 use rayon::ThreadPool;
@@ -112,6 +114,10 @@ pub struct Transport {
     longest: f64,
 }
 
+/// A wait until the device has run the launches queued, which [`Transport::advance_with`] passes
+/// to its callback.
+pub type Wait<'a> = dyn Fn() -> Result<(), VoxelError> + 'a;
+
 impl Transport {
     /// The transport of `plan` on `device` at time 0, every cell at the field's initial
     /// concentration. The CPU ([`Device::Cpu`]) runs in double precision whatever `precision`
@@ -119,18 +125,20 @@ impl Transport {
     /// arrays sized from the plan's counts and checked against the device's free memory before
     /// any is allocated ([`crate::cuda::memory::transport_bytes_of`]).
     ///
-    /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`])
-    /// and a CPU of 0 threads; [`VoxelError::Solver`] where its pool cannot be built;
-    /// [`VoxelError::Memory`] where the transport does not fit the CUDA device;
+    /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`]) or
+    /// whose faces are released ([`TransportPlan::faces_released`]) and a CPU of 0 threads;
+    /// [`VoxelError::Solver`] where its pool cannot be built; [`VoxelError::Memory`] where the
+    /// transport does not fit the CUDA device;
     /// [`VoxelError::Levels`] for more levels than a CUDA device takes ([`CUDA_LEVELS_LIMIT`]),
     /// naming the longest base step within it; [`VoxelError::Capacity`] for more faces than its
     /// links index (2^31); [`VoxelError::Cuda`] where NVRTC or the driver
     /// fail.
     pub fn new(
-        plan: TransportPlan,
+        mut plan: TransportPlan,
         device: &Device,
         precision: Precision,
     ) -> Result<Transport, VoxelError> {
+        plan.ensure_faces()?;
         if plan.dt.is_nan() {
             return Err(VoxelError::Contract(ContractError::Invalid(
                 "the transport's plan has no step yet: give it one with TransportPlan::with_dt"
@@ -147,13 +155,18 @@ impl Transport {
                 }
                 let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
                     .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
-                let state = Box::new(cpu::Cpu::new(&plan));
+                let state = Box::new(cpu::Cpu::new(&plan)?);
                 Backend::Cpu { pool, state }
             }
-            Device::Cuda(device) => Backend::Cuda(match precision {
-                Precision::Single => Box::new(cuda::Gpu::<f32>::new(&plan, device)?),
-                Precision::Double => Box::new(cuda::Gpu::<f64>::new(&plan, device)?),
-            }),
+            Device::Cuda(device) => {
+                let state: Box<dyn cuda::DeviceTransport> = match precision {
+                    Precision::Single => Box::new(cuda::Gpu::<f32>::new(&plan, device)?),
+                    Precision::Double => Box::new(cuda::Gpu::<f64>::new(&plan, device)?),
+                };
+                // The device holds the faces now: the host keeps what the outputs read.
+                plan.release_faces();
+                Backend::Cuda(state)
+            }
         };
         Ok(Transport {
             plan,
@@ -173,6 +186,21 @@ impl Transport {
     /// [`VoxelError::Cuda`] where a copy or a launch on a CUDA device fails (the time then stays
     /// where it was, the state is undefined).
     pub fn advance(&mut self, t_end: f64) -> Result<(), VoxelError> {
+        self.advance_with(t_end, |_, _, _| Ok(()))
+    }
+
+    /// [`Transport::advance`], calling `each` after each base step with the time it reached in s,
+    /// the base steps taken since time 0 and a function that waits until the device has run
+    /// them. On a CUDA device `each` comes once the step's launches are queued, which the device
+    /// runs a few base steps behind at most; a caller that reports the wall time a step took
+    /// waits first (on the CPU the step has run).
+    ///
+    /// Errors: those of [`Transport::advance`], and those of `each` and of the wait.
+    pub fn advance_with(
+        &mut self,
+        t_end: f64,
+        mut each: impl FnMut(f64, u64, &Wait<'_>) -> Result<(), VoxelError> + Send,
+    ) -> Result<(), VoxelError> {
         if !(t_end.is_finite() && t_end >= self.time) {
             return Err(VoxelError::Contract(ContractError::Invalid(format!(
                 "the transport advances to a finite time not before its time {} s, got {t_end} s",
@@ -183,22 +211,21 @@ impl Transport {
         let start = self.time;
         let plan = &self.plan;
         let (steps, longest) = (&mut self.steps, &mut self.longest);
-        let mut count = |h: f64| {
+        let mut count = |t: f64, h: f64, wait: &Wait<'_>| {
             *steps += 1;
             *longest = longest.max(h);
+            each(t + h, *steps, wait)
         };
         match &mut self.backend {
             Backend::Cpu { pool, state } => pool.install(|| {
                 base_steps(start, t_end, dt, |t, h| {
                     state.step(plan, t, h);
-                    count(h);
-                    Ok(())
+                    count(t, h, &|| Ok(()))
                 })
             })?,
             Backend::Cuda(state) => base_steps(start, t_end, dt, |t, h| {
                 state.step(plan, t, h)?;
-                count(h);
-                Ok(())
+                count(t, h, &|| state.synchronize())
             })?,
         }
         self.time = t_end;
@@ -215,13 +242,23 @@ impl Transport {
         self.steps
     }
 
+    /// The free device memory in bytes the driver gave up for the graph of the base step (its
+    /// capture, instantiation and upload), measured as it was built; `None` on the CPU.
+    pub fn graph_memory(&self) -> Option<u64> {
+        match &self.backend {
+            Backend::Cpu { .. } => None,
+            Backend::Cuda(state) => Some(state.graph_memory()),
+        }
+    }
+
     /// The longest base step taken since time 0 in s, at most the plan's step; 0 before the
     /// first.
     pub fn longest_step(&self) -> f64 {
         self.longest
     }
 
-    /// The plan.
+    /// The plan; on a CUDA device with its faces released ([`TransportPlan::faces_released`]),
+    /// which the device holds.
     pub fn plan(&self) -> &TransportPlan {
         &self.plan
     }
@@ -231,7 +268,10 @@ impl Transport {
     ///
     /// Errors: those of [`Transport::state`].
     pub fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
-        let u = self.state()?;
+        let u = match &self.backend {
+            Backend::Cpu { state, .. } => &state.u,
+            Backend::Cuda(state) => return state.tissue(&self.plan),
+        };
         let plan = &self.plan;
         Ok(self.install(|| {
             (plan.voxel_cell.par_iter())
@@ -250,7 +290,10 @@ impl Transport {
     ///
     /// Errors: those of [`Transport::state`].
     pub fn nodes(&self) -> Result<Vec<f32>, VoxelError> {
-        let u = self.state()?;
+        let u = match &self.backend {
+            Backend::Cpu { state, .. } => &state.u,
+            Backend::Cuda(state) => return state.nodes(),
+        };
         Ok((u[self.plan.tissue_cells..].iter())
             .map(|&u| u as f32)
             .collect())
@@ -263,7 +306,7 @@ impl Transport {
     pub fn state(&self) -> Result<Vec<f64>, VoxelError> {
         match &self.backend {
             Backend::Cpu { state, .. } => Ok(state.u.clone()),
-            Backend::Cuda(state) => state.state(),
+            Backend::Cuda(state) => state.state(&self.plan),
         }
     }
 
@@ -290,7 +333,7 @@ impl Transport {
         }
         match &mut self.backend {
             Backend::Cpu { state, .. } => state.u.copy_from_slice(values),
-            Backend::Cuda(state) => state.set_state(values)?,
+            Backend::Cuda(state) => state.set_state(&self.plan, values)?,
         }
         Ok(())
     }

@@ -310,7 +310,7 @@ mod tests {
             face_g,
             bead_pa: [f64::NAN, 2000.0, 1500.0, 100.0],
             bead_tag,
-            wells: Vec::new(),
+            wells: std::sync::Arc::new(crate::Wells::default()),
             graph: VesselGraph {
                 nodes: Vec::new(),
                 edges: Vec::new(),

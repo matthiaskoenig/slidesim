@@ -60,8 +60,8 @@ as under a large pressure offset common to all boundaries, which the flows do no
 of 1e10 Pa fails. \(\mathcal{M}\) is computed only where the imbalance is checked; on the GPU its
 tissue part is a reduction on the device. In the trees mode the rows of the trees, with edge
 conductances of 1e11 to 1e12 um^3/(s Pa) at pressures of about 1e4 Pa, dominate \(\mathcal{M}\),
-and the bound is loose: on set 10 at 1000 um the tolerance is 1.7e-9 and the imbalance reached
-7.9e-11.
+and the bound is loose: on set 10 at 1000 um the tolerance is 1.9e-9 and the imbalance reached
+1.8e-9, where one more iteration takes it to 8.2e-11.
 
 **The flows of the imbalance.** The flows out of the beads are those through the faces of a bead
 voxel to a free voxel or to a voxel of another bead; the pressures of the beads are held, so the
@@ -224,7 +224,11 @@ when a device is opened, so no CUDA toolkit is needed to build slidesim. On the 
   CPU's rules: the finest level's smoother and residual read the operator's double coefficients
   in either precision, the coarse levels their own in `REAL`;
 - the tree solve stays on the host in double precision; each application of the operator or of
-  the preconditioner moves only the values of the wells' voxels between the device and the host;
+  the preconditioner moves a value per well between the device and the host: the pressure of the
+  well's node to the device, where each voxel gathers the links of the balls that reach it, and the
+  sum of the well's links over its ball to the host, a thread per ball in the order of its
+  voxels (the wells' links are computed on the device from the balls,
+  [no list of links](perfusion.md#trees-mode-terminals-as-wells));
 - every reduction has a fixed shape (a first pass of 1024 blocks of 256 threads, then one
   block), so a run gives the same bits on the same build and device;
 - the memory a solve needs is computed from the grid before anything is allocated, about 92
@@ -244,7 +248,7 @@ the command line tool, the CPU on 32 threads; the solve is the perfusion phase o
 summary, on the GPU including the setup, the uploads and the downloads; the device memory is the
 peak use, sampled every 50 ms, including the CUDA context of about 0.4 GiB. The grids hold 25 M
 voxels at 200 um, 200 M at 100 um and 200,000 at 1000 um, and the imbalance's tolerances are
-1.4e-10, 4.9e-10 and 1.7e-9:
+1.4e-10, 4.9e-10 and 1.9e-9:
 
 | Case | Solver | Iterations | Residual | Imbalance | Solve | Memory |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -254,12 +258,12 @@ voxels at 200 um, 200 M at 100 um and 200,000 at 1000 um, and the imbalance's to
 | beads,&nbsp;100&nbsp;um | CPU | 15 | 3.3e-11 | 1.3e-10 | 46.95 s | - |
 | | GPU, double | 15 | 3.3e-11 | 2.5e-10 | 6.40 s | 19.6 GiB |
 | | GPU, single | 16 | 2.1e-11 | 7.9e-11 | 5.81 s | 17.4 GiB |
-| trees,&nbsp;1000&nbsp;um | CPU | 9 | 2.0e-13 | 7.9e-11 | 0.093 s | - |
-| | GPU, double | 9 | 2.0e-13 | 5.3e-11 | 0.037 s | - |
+| trees,&nbsp;1000&nbsp;um | CPU | 8 | 1.1e-13 | 1.8e-9 | 0.080 s | - |
+| | GPU, double | 8 | 1.1e-13 | 1.8e-9 | 0.035 s | - |
 
 On the beads grids the GPU solves 7.5 (200 um) and 7.3 times (100 um) faster than the 32 CPU
 threads in double precision and 8.1 times in single; the trees grid at 1000 um is too small to
-fill the GPU (2.5 times). From 200 to 100 um, 8 times the voxels, the solve in double takes 8.0
+fill the GPU (2.3 times). From 200 to 100 um, 8 times the voxels, the solve in double takes 8.0
 times as long, so it scales with the voxel count, and both precisions fit 200 M voxels on the
 24 GiB of the card. The GPU in double takes the iterations of the CPU in every case; single takes
 one more on the beads grids.

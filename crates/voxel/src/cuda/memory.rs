@@ -15,27 +15,39 @@
 //!   side in `REAL`: 24 or 48 bytes per cell, the coarse levels together about 1/7 of the grid's
 //!   cells.
 //!
-//! So about 91.5 bytes per voxel in single and 103 in double; and the wells' voxels and the free
-//! voxels beside the beads' faces (an index and a value each), and the dot product's partial
-//! sums. The trees' nodes stay on the host.
+//! So about 91.5 bytes per voxel in single and 103 in double; with wells the voxels' tissue
+//! fractions (4 bytes per voxel) and the wells' balls, rows, surface sample counts and bins
+//! ([`crate::Wells`], no record per link); the free voxels beside the beads' faces (an index and
+//! a value each), and the dot product's partial sums. The trees' nodes stay on the host.
 //!
-//! The transport keeps on the device ([`transport_buffers`]), per cell (a free tissue voxel or a
-//! node): its concentration, first stage, prediction and ceiling, its storage and the two rates
-//! of its ceiling in `REAL`, its register and continuity residual in double (44 bytes in single,
-//! 72 in double); its level (a byte); its place in the cells by level and the start of its row
-//! (12 bytes). Per face: its three cells (12 bytes), its flow, diffusive conductance and flux in
-//! `REAL`, and its two links from its cells (8 bytes); per boundary face besides, its inflow and
-//! outflow as compensated sums in double (32 bytes). With about three faces per cell, some 153
-//! bytes per cell in single and 217 in double.
+//! The transport keeps on the device ([`transport_buffers`], [`crate::transport`]'s layout) a
+//! slot per voxel of the grid and per node: its concentration, first stage, prediction, ceiling
+//! and the two rates of its ceiling in `REAL`, its register and continuity residual in double,
+//! the byte of its level and its voxel's tissue faces (41 bytes in single, 65 in double). Per
+//! voxel: its tissue fraction (`float`), whose storage and diffusive conductances the kernels
+//! compute, and the signed flows and the fluxes of its three tissue faces towards `+x`, `+y`,
+//! `+z` in `REAL` (28 bytes in single, 52 in double); per plain cell (a tissue cell without
+//! another face) its place in the cells by level (4 bytes). So some 69 bytes per voxel and 4 per
+//! cell in single, 117 and 4 in double: 77 to 82 bytes per cell of set 10 at 200 um in single,
+//! 126 to 133 in double. Per linked cell (a node, a tissue cell beside a bead) its place and the
+//! starts of its rows; per explicit face (an edge, a bead link) its three slots, its flow,
+//! diffusive conductance and flux in `REAL` and its two links; per boundary face besides its
+//! inflow and outflow as compensated sums in double (32 bytes). The well links keep nothing:
+//! their wells' balls, rows, sample counts and bins, two sums per row of a ball's box and the
+//! voxels' pressures (8 bytes per voxel) do ([`well_bytes`]). The CUDA graph of the finer
+//! levels' events comes on top ([`graph_bytes`], at most 36 MB).
 
 use contracts::Precision;
 use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
 
+use super::wells::wells_buffers;
 use super::{CudaDevice, DOT_BLOCKS, TRANSPORT_LONG_ROW, TRANSPORT_THREADS, cuda_error, fits};
 use crate::perfusion::balance::BeadFaces;
 use crate::perfusion::multigrid::level_dims;
+use crate::transport::cuda::{LevelWells, ROW_LANES_MAX};
+use crate::transport::layout::{LevelCounts, graph_nodes, graph_nodes_bound, level_counts};
 use crate::transport::{CUDA_LEVELS_LIMIT, PlanSizes, TransportPlan};
-use crate::{PerfusionProblem, VoxelError};
+use crate::{PerfusionProblem, VoxelError, WellSizes};
 
 /// The part of a run a perfusion solve is, as [`VoxelError::Memory`] names it.
 pub const PERFUSION_PART: &str = "the perfusion solve";
@@ -56,13 +68,13 @@ pub const GRANULE: u64 = 2 << 20;
 /// small: 32 MiB.
 pub const POOL_MINIMUM: u64 = 32 << 20;
 
-/// The bytes of each buffer of a perfusion solve of a grid of `dims` voxels whose wells reach
-/// at most `well_voxels` voxels (the sum of the wells' voxels, each voxel counted per well) and
-/// whose beads' faces have `bead_voxels` free voxels beside them, in `precision`, in the order
-/// the solve allocates them; saturating at `u64::MAX`.
+/// The bytes of each buffer of a perfusion solve of a grid of `dims` voxels whose wells' arrays
+/// have the counts `wells` ([`crate::Wells::sizes`]) and whose beads' faces have `bead_voxels`
+/// free voxels beside them, in `precision`, in the order the solve allocates them; saturating at
+/// `u64::MAX`.
 pub(crate) fn perfusion_buffers(
     dims: [usize; 3],
-    well_voxels: usize,
+    wells: &WellSizes,
     bead_voxels: usize,
     precision: Precision,
 ) -> Vec<u64> {
@@ -84,30 +96,35 @@ pub(crate) fn perfusion_buffers(
     for &level in &levels[1..] {
         buffers.extend([cells(level).saturating_mul(real); 4]);
     }
-    // The wells' voxels and the bead faces' voxels: an index and a value each.
-    for m in [well_voxels, bead_voxels] {
-        if m > 0 {
-            let m = m as u64;
-            buffers.extend([m.saturating_mul(4), m.saturating_mul(8)]);
-        }
+    // The wells' balls, rows, sample counts and bins, the voxels' tissue fractions their links'
+    // conductances follow from, and a value per well each way.
+    if wells.wells > 0 {
+        buffers.extend(wells_buffers(wells));
+        buffers.push(voxels.saturating_mul(4));
+        buffers.extend([wells.wells.saturating_mul(8); 2]);
+    }
+    // The bead faces' voxels: an index and a value each.
+    if bead_voxels > 0 {
+        let m = bead_voxels as u64;
+        buffers.extend([m.saturating_mul(4), m.saturating_mul(8)]);
     }
     buffers.extend([8 * u64::from(DOT_BLOCKS), 8]);
     buffers
 }
 
 /// The device memory in bytes a perfusion solve of a grid of `dims` voxels needs in
-/// `precision`, its wells reaching at most `well_voxels` voxels (the sum over the wells of
-/// their voxels) and its beads' faces `bead_voxels` free voxels: each of its buffers rounded up
-/// to the [`GRANULE`], at least the [`POOL_MINIMUM`], saturating at `u64::MAX`. From the dims
-/// and the counts alone, so a grid too large for the device is refused before any array of it
-/// exists on the device.
+/// `precision`, its wells' arrays of the counts `wells` ([`crate::Wells::sizes`],
+/// [`WellSizes::default`] without wells) and its beads' faces `bead_voxels` free voxels: each of
+/// its buffers rounded up to the [`GRANULE`], at least the [`POOL_MINIMUM`], saturating at
+/// `u64::MAX`. From the dims and the counts alone, so a grid too large for the device is refused
+/// before any array of it exists on the device.
 pub fn perfusion_bytes(
     dims: [usize; 3],
-    well_voxels: usize,
+    wells: &WellSizes,
     bead_voxels: usize,
     precision: Precision,
 ) -> u64 {
-    (perfusion_buffers(dims, well_voxels, bead_voxels, precision).into_iter())
+    (perfusion_buffers(dims, wells, bead_voxels, precision).into_iter())
         .map(|bytes| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX))
         .fold(0u64, u64::saturating_add)
         .max(POOL_MINIMUM)
@@ -121,29 +138,40 @@ pub fn perfusion_bytes_of(
     problem: &PerfusionProblem,
     precision: Precision,
 ) -> Result<u64, VoxelError> {
-    let wells = problem.wells.iter().map(|w| w.voxels.len()).sum();
     let beads = BeadFaces::new(problem)?.voxels.len();
-    Ok(perfusion_bytes(problem.grid.dims, wells, beads, precision))
+    Ok(perfusion_bytes(
+        problem.grid.dims,
+        &problem.wells.sizes(),
+        beads,
+        precision,
+    ))
 }
 
 /// The counts the device arrays of a transport are sized by ([`transport_bytes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransportCounts {
-    /// The cells: the free tissue voxels and the nodes.
-    pub cells: u64,
-    /// The faces between cells.
+    /// The voxels of the grid, a slot each.
+    pub voxels: u64,
+    /// The nodes, a slot each after the voxels.
+    pub nodes: u64,
+    /// The plain cells: the tissue cells without a face that is no tissue face.
+    pub plain: u64,
+    /// The linked cells: the nodes and the tissue cells with a bead link.
+    pub linked: u64,
+    /// The linked cells with a face of the level above their own.
+    pub below: u64,
+    /// The explicit faces: the edges.
     pub faces: u64,
     /// The boundary faces: the bead links and the roots.
     pub boundary_faces: u64,
-    /// The links of the cells to their faces of their own level.
+    /// The links of the linked cells to their explicit faces and boundary faces of their own
+    /// level.
     pub own_links: u64,
-    /// The links of the cells to their faces of the level above their own.
+    /// The links of the linked cells to their explicit faces of the level above their own.
     pub fine_links: u64,
-    /// The cells with a face of the level above their own.
-    pub below: u64,
-    /// The blocks of the transport's first stage: per level one per 256 cells of at most 64
-    /// links of their level, and one per cell of more; the compensation's amounts of each are
-    /// summed apart.
+    /// The blocks of the transport's first stage: per level one per 256 plain cells and per 256
+    /// linked cells of at most 64 links of their level, and one per linked cell of more; the
+    /// compensation's amounts of each are summed apart.
     pub blocks: u64,
     /// The levels, the highest plus one.
     pub levels: u64,
@@ -152,88 +180,127 @@ pub struct TransportCounts {
     pub events: u64,
     /// The boundaries: the bead tags and the roots.
     pub boundaries: u64,
+    /// The kernels of the graph of the finer levels' events ([`graph_bytes`]).
+    pub graph_nodes: u64,
+    /// The counts of the wells' arrays (none in the beads mode).
+    pub wells: WellSizes,
+    /// The voxels whose pressures the well links' flows read: every voxel where the field is
+    /// advected through wells, else none.
+    pub well_pressures: u64,
+    /// The faces kernel's blocks of the rows of the wells' boxes over the levels
+    /// ([`crate::transport`]'s wells of each level), at least one where there are wells.
+    pub well_blocks: u64,
+}
+
+/// The events of a base step of `levels` levels, `2 (2^levels - 1)`, saturating at `u64::MAX`.
+fn events_of(levels: u64) -> u64 {
+    1u64.checked_shl(levels as u32)
+        .map_or(u64::MAX, |n| (n - 1).saturating_mul(2))
 }
 
 impl TransportCounts {
     /// Counts above those of the transport of any field through a problem of `sizes`
     /// ([`PlanSizes::of`]) with at most `levels_max` levels above level 0 (and at most
     /// [`CUDA_LEVELS_LIMIT`], beyond which a CUDA device refuses the plan), each buffer of
-    /// [`transport_buffers`] at least as large but the two rows', which are together, so that
-    /// [`transport_bytes`] of them bounds the need of any such transport: from the problem
-    /// alone, before its flows and the transport's levels are known. The sizes fix the cells,
-    /// the faces, the boundary faces, their links and the boundaries; of what the levels decide,
-    /// they count every cell as one with faces of the level above its own (12 bytes per cell
-    /// more than a transport takes where few are), every link in the rows of the own level (the
+    /// [`transport_buffers`] at least as large but the two rows' links, which are together, so
+    /// that [`transport_bytes`] of them bounds the need of any such transport: from the problem
+    /// alone, before its flows and the transport's levels are known. The sizes fix the slots,
+    /// the plain and the linked cells, the explicit and the boundary faces, their links and the
+    /// boundaries, nearly all of the need; of what the levels decide, they count every linked cell
+    /// as one with faces of the level above its own, every link in the rows of the own level (the
     /// other rows at their least, one value, which covers the two rows' rounding to the
-    /// [`GRANULE`] apart), a block per 256 cells, per level and per 65 links (a long row's), and
-    /// the events of the most levels.
+    /// [`GRANULE`] apart), the blocks of the most levels and of the most long rows (a row of more
+    /// than 64 links has more than 58 explicit links and well links), the events of the most
+    /// levels, the graph's most kernels ([`crate::transport`]'s graphs of at most 9 levels) and
+    /// the voxels' pressures of an advected field.
     pub fn bound(sizes: &PlanSizes, levels_max: u32) -> TransportCounts {
-        let links = (sizes.faces.saturating_mul(2)).saturating_add(sizes.boundary_faces);
-        let levels = u64::from(levels_max.min(u32::from(CUDA_LEVELS_LIMIT))) + 1;
+        let links = (sizes.explicit_faces.saturating_mul(2)).saturating_add(sizes.boundary_faces);
+        let max = levels_max.min(u32::from(CUDA_LEVELS_LIMIT));
+        let levels = u64::from(max) + 1;
+        let tissue = sizes.cells - sizes.nodes;
+        let plain = tissue - (sizes.linked - sizes.nodes);
+        let threads = u64::from(TRANSPORT_THREADS);
+        let long = links.saturating_add(sizes.well_links) / (TRANSPORT_LONG_ROW as u64 + 1 - 6);
         TransportCounts {
-            cells: sizes.cells,
-            faces: sizes.faces,
+            voxels: sizes.voxels,
+            nodes: sizes.nodes,
+            plain,
+            linked: sizes.linked,
+            below: sizes.linked,
+            faces: sizes.explicit_faces,
             boundary_faces: sizes.boundary_faces,
             own_links: links,
             fine_links: 0,
-            below: sizes.cells,
-            blocks: (sizes.cells.div_ceil(u64::from(TRANSPORT_THREADS)))
-                .saturating_add(levels)
-                .saturating_add(links / (TRANSPORT_LONG_ROW as u64 + 1)),
+            blocks: (plain.div_ceil(threads) + sizes.linked.div_ceil(threads))
+                .saturating_add(2 * levels)
+                .saturating_add(long),
             levels,
-            events: 1u64
-                .checked_shl(levels as u32)
-                .map_or(u64::MAX, |n| (n - 1).saturating_mul(2)),
+            events: events_of(levels),
             boundaries: sizes.boundaries,
+            graph_nodes: graph_nodes_bound(max),
+            wells: sizes.wells,
+            well_pressures: if sizes.wells.wells > 0 {
+                sizes.voxels
+            } else {
+                0
+            },
+            // Each well at two levels at most, its rows in blocks of at least a row per warp.
+            well_blocks: (sizes
+                .wells
+                .rows
+                .div_ceil(u64::from(TRANSPORT_THREADS / ROW_LANES_MAX)))
+            .saturating_add(sizes.wells.wells)
+            .saturating_mul(2)
+            .max(1),
         }
     }
 
     /// The counts of `plan` with its levels.
     ///
     /// Errors: [`VoxelError::Contract`] for a plan without a step
-    /// ([`TransportPlan::with_dt`]).
+    /// ([`TransportPlan::with_dt`]) or whose faces are released
+    /// ([`TransportPlan::faces_released`]).
     pub fn of(plan: &TransportPlan) -> Result<TransportCounts, VoxelError> {
+        plan.ensure_faces()?;
         if plan.dt.is_nan() {
             return Err(VoxelError::Contract(contracts::ContractError::Invalid(
                 "the transport's plan has no step yet: give it one with TransportPlan::with_dt"
                     .into(),
             )));
         }
-        let levels = &plan.levels;
-        // The short and the long rows of each level.
-        let mut rows = vec![[0u64; 2]; usize::from(levels.max) + 1];
-        let (mut fine_links, mut below) = (0u64, 0u64);
-        for (c, &l) in levels.cell.iter().enumerate() {
-            let links = &plan.links[plan.offsets[c]..plan.offsets[c + 1]];
-            let fine = (links.iter())
-                .filter(|&&f| levels.face[f as usize] > l)
-                .count();
-            rows[usize::from(l)][usize::from(links.len() - fine > TRANSPORT_LONG_ROW)] += 1;
-            fine_links += fine as u64;
-            below += u64::from(fine > 0);
-        }
-        let threads = u64::from(TRANSPORT_THREADS);
+        let (levels, [own_links, fine_links]) = level_counts(plan);
         let count = |n: usize| n as u64;
-        let levels_count = u64::from(levels.max) + 1;
+        let sum = |f: fn(&LevelCounts) -> u64| levels.iter().map(f).sum::<u64>();
+        let max = u32::from(plan.levels.max);
+        let levels_count = u64::from(max) + 1;
         Ok(TransportCounts {
-            cells: count(plan.cells()),
-            faces: count(plan.faces.len()),
+            voxels: count(plan.voxel_cell.len()),
+            nodes: count(plan.cells() - plan.tissue_cells),
+            plain: sum(|l| l.plain),
+            linked: sum(|l| l.linked_short + l.linked_long),
+            below: sum(|l| l.below_short + l.below_long),
+            faces: count(plan.faces.len() - plan.tissue_faces),
             boundary_faces: count(plan.boundary_faces.len()),
-            own_links: count(plan.links.len()) - fine_links,
+            own_links,
             fine_links,
-            below,
-            blocks: rows
-                .iter()
-                .map(|[short, long]| short.div_ceil(threads) + long)
-                .sum(),
+            blocks: sum(LevelCounts::blocks),
             levels: levels_count,
-            events: 1u64
-                .checked_shl(levels_count as u32)
-                .map_or(u64::MAX, |n| (n - 1).saturating_mul(2)),
+            events: events_of(levels_count),
             boundaries: count(plan.boundaries.len()),
+            graph_nodes: graph_nodes(max, &levels),
+            wells: (plan.wells.as_ref()).map_or_else(WellSizes::default, |w| w.wells.sizes()),
+            well_pressures: match &plan.wells {
+                Some(w) if w.advected => count(plan.voxel_cell.len()),
+                _ => 0,
+            },
+            well_blocks: count(LevelWells::of(plan)?.block_entry.len()),
         })
     }
 }
+
+/// The indices in [`transport_buffers`] of the two rows' links, of the linked cells' own levels
+/// and of the levels above, which [`TransportCounts::bound`] bounds together.
+pub const LINK_BUFFERS: [usize; 2] = [18, 19];
 
 /// The bytes of each buffer of a transport of `counts` on a device in `precision`, in the order
 /// the transport allocates them (each at least one value), saturating at `u64::MAX`.
@@ -244,26 +311,33 @@ pub fn transport_buffers(counts: &TransportCounts, precision: Precision) -> Vec<
     };
     let c = counts;
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
-    // Per cell: the concentration, the first stage, the register (double), the prediction, the
-    // ceiling, the storage, the continuity residual (double) and the two rates; the level; the
-    // cells by level and the starts of their rows.
-    let mut buffers = vec![bytes(c.cells, real); 9];
-    buffers[2] = bytes(c.cells, 8);
-    buffers[6] = bytes(c.cells, 8);
+    let slots = c.voxels.saturating_add(c.nodes);
+    // Per slot: the concentration, the first stage, the register (double), the prediction, the
+    // ceiling, the continuity residual (double), the two rates, the byte of the level and the
+    // tissue faces; per voxel its tissue fraction, per node its storage; per voxel the flows and
+    // the fluxes of its three tissue faces.
+    let mut buffers = vec![bytes(slots, real); 8];
+    buffers[2] = bytes(slots, 8);
+    buffers[5] = bytes(slots, 8);
     buffers.extend([
-        bytes(c.cells, 1),
-        bytes(c.cells, 4),
-        bytes(c.cells.saturating_add(1), 8),
+        bytes(slots, 1),
+        bytes(c.voxels, 4),
+        bytes(c.nodes, real),
+        bytes(c.voxels.saturating_mul(3), real),
+        bytes(c.voxels.saturating_mul(3), real),
     ]);
-    // The cells with faces of the level above theirs and the starts of their rows of them; the
-    // rows.
+    // The plain cells, the linked cells and the starts of their rows, the linked cells below and
+    // the starts of their rows; the rows ([`LINK_BUFFERS`]).
     buffers.extend([
+        bytes(c.plain, 4),
+        bytes(c.linked, 4),
+        bytes(c.linked.saturating_add(1), 4),
         bytes(c.below, 4),
-        bytes(c.below.saturating_add(1), 8),
+        bytes(c.below.saturating_add(1), 4),
         bytes(c.own_links, 4),
         bytes(c.fine_links, 4),
     ]);
-    // The faces' cells, flows and diffusive conductances; the boundary faces' cells,
+    // The explicit faces' cells, flows and diffusive conductances; the boundary faces' cells,
     // boundaries, flows, diffusive conductances, inflows and outflows.
     buffers.extend([bytes(c.faces, 4); 3]);
     buffers.extend([bytes(c.faces, real); 2]);
@@ -271,25 +345,101 @@ pub fn transport_buffers(counts: &TransportCounts, precision: Precision) -> Vec<
     buffers.extend([bytes(c.boundary_faces, real); 2]);
     buffers.extend([bytes(c.boundary_faces.saturating_mul(2), 8); 2]);
     // The fluxes; the compensation's sums; the steps of the levels and the inflow
-    // concentrations of each event; the amount's partial sums.
+    // concentrations of each event; the bases of the graph's launches and of the others; the
+    // amount's partial sums.
     buffers.extend([
         bytes(c.faces.saturating_add(c.boundary_faces), real),
         bytes(c.blocks.saturating_mul(2), 8),
         bytes(c.levels, 8),
         bytes(c.events.saturating_mul(c.boundaries), real),
+        bytes(2, 8),
+        bytes(2, 8),
         bytes(u64::from(DOT_BLOCKS), 8),
         bytes(1, 8),
     ]);
+    // The wells' balls, rows, sample counts and bins, their nodes' pressures, the wells of each
+    // node, the two fluxes of each row of their boxes, the wells of each level and their first
+    // blocks (room for two levels per well), the blocks of each level and their wells, the levels
+    // of each bin's wells, the level of each well's node and, where the field is advected, the
+    // voxels' pressures.
+    if c.wells.wells > 0 {
+        buffers.extend(wells_buffers(&c.wells));
+        buffers.extend(well_extras(c).into_iter().map(|(n, size)| bytes(n, size)));
+        if c.well_pressures > 0 {
+            buffers.push(bytes(c.well_pressures, 8));
+        }
+    }
     buffers
 }
 
+/// The bytes of the device arrays of a transport of `counts` that the wells' balls size, in
+/// either precision: their balls, rows, surface sample counts and bins, their nodes' pressures,
+/// the wells of each node, the two fluxes of each row of their boxes, the wells and blocks of each
+/// level and the levels of each bin's wells and of each well's node ([`transport_buffers`]' last
+/// arrays but the per node starts and the voxels' pressures, which
+/// the bytes per cell count). No array has an entry per link: the links' share of the memory is
+/// these bytes over the links ([`PlanSizes::well_links`]).
+pub fn well_bytes(counts: &TransportCounts) -> u64 {
+    if counts.wells.wells == 0 {
+        return 0;
+    }
+    // All but the wells' starts of each node (the second), a value per node.
+    (wells_buffers(&counts.wells).into_iter())
+        .chain(
+            (well_extras(counts).into_iter().enumerate())
+                .filter(|&(i, _)| i != 1)
+                .map(|(_, (n, size))| n.max(1).saturating_mul(size)),
+        )
+        .fold(0, u64::saturating_add)
+}
+
+/// The values and their bytes of the transport's arrays of the wells after their balls, in the
+/// order of [`transport_buffers`], but the voxels' pressures: the nodes' pressures, the wells'
+/// starts of each node, the wells of each node, the two fluxes of each row, the entries of each
+/// level, their wells and first blocks, the blocks of each level, their entries, the levels of
+/// each bin's wells and the level of each well's node.
+fn well_extras(c: &TransportCounts) -> [(u64, u64); 11] {
+    let w = &c.wells;
+    let levels = c.levels.saturating_add(1);
+    [
+        (w.wells, 8),
+        (c.nodes.saturating_add(1), 4),
+        (w.wells, 4),
+        (w.rows.saturating_mul(2), 8),
+        (levels, 4),
+        (w.wells.saturating_mul(2), 4),
+        (w.wells.saturating_mul(2), 4),
+        (levels, 4),
+        (c.well_blocks, 4),
+        (w.bins, 4),
+        (w.wells, 1),
+    ]
+}
+
+/// The device memory in bytes a graph of a transport takes per kernel, an upper bound with some
+/// 18 % to spare: measured on an RTX 4090 (driver 580, CUDA 13) as the free memory the capture,
+/// the instantiation and the upload of a graph took, 6912 bytes per kernel between graphs of
+/// 2427 and 4854 kernels, and some 6.8 KB per kernel for a graph of 655000; the spare is for a
+/// driver which takes more.
+pub const GRAPH_NODE_BYTES: u64 = 8 << 10;
+
+/// The device memory in bytes the graph of a transport of `counts` takes: [`GRAPH_NODE_BYTES`]
+/// per kernel and a [`GRANULE`] for the graph itself (measured as 2 MiB beside its kernels),
+/// rounded up to the [`GRANULE`], saturating at `u64::MAX`.
+pub fn graph_bytes(counts: &TransportCounts) -> u64 {
+    (counts.graph_nodes.saturating_mul(GRAPH_NODE_BYTES))
+        .saturating_add(GRANULE)
+        .checked_next_multiple_of(GRANULE)
+        .unwrap_or(u64::MAX)
+}
+
 /// The device memory in bytes a transport of `counts` needs in `precision`: each of its buffers
-/// rounded up to the [`GRANULE`], at least the [`POOL_MINIMUM`], saturating at `u64::MAX`. The
-/// CUDA graph of its base step is the driver's, beside it.
+/// rounded up to the [`GRANULE`], and its graph ([`graph_bytes`]), at least the [`POOL_MINIMUM`],
+/// saturating at `u64::MAX`.
 pub fn transport_bytes(counts: &TransportCounts, precision: Precision) -> u64 {
     (transport_buffers(counts, precision).into_iter())
         .map(|bytes| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX))
-        .fold(0u64, u64::saturating_add)
+        .fold(graph_bytes(counts), u64::saturating_add)
         .max(POOL_MINIMUM)
 }
 
@@ -319,7 +469,8 @@ pub fn ensure_transport_fits(
 
 /// [`transport_bytes`] of the transport of `plan` in `precision`, its counts from the plan.
 ///
-/// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`]).
+/// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`]) or
+/// whose faces are released ([`TransportPlan::faces_released`]).
 pub fn transport_bytes_of(plan: &TransportPlan, precision: Precision) -> Result<u64, VoxelError> {
     Ok(transport_bytes(&TransportCounts::of(plan)?, precision))
 }

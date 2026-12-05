@@ -12,12 +12,14 @@ use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::perfusion::multigrid::{Multigrid, level_dims};
 use voxel::perfusion::tree::TreeSolver;
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
-use voxel::{
-    Device, Edge, Fractions, Grid, Node, PerfusionProblem, Root, VesselGraph, VoxelError, Well,
-};
+use voxel::{Device, Edge, Fractions, Grid, Node, PerfusionProblem, Root, VesselGraph, VoxelError};
 
 mod common;
 
+use common::entries::{
+    FACE_TERMINAL, assert_three_entries_balance, three_entries, three_entries_problem,
+    with_a_terminal_at_the_face,
+};
 use common::{MU, SIGMA, beads_past_32_bit_indices, box_with_bead_faces, empty_graph};
 
 /// The total flow of the finite element study of set 10, 0.20 L/min, in um^3/s.
@@ -246,7 +248,7 @@ fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem 
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
         bead_pa: [f64::NAN; 4],
         bead_tag: Vec::new(),
-        wells: Vec::new(),
+        wells: Default::default(),
         graph,
         root_pa: vec![dp, 0.0],
         fractions: Fractions::new(&grid, &[], false),
@@ -348,25 +350,20 @@ fn tree_flow_shares_match_the_generator() {
             .iter()
             .map(|e| e.conductance)
             .fold(0.0, f64::max);
-    let wells: Vec<Well> = (graph.terminals.iter().enumerate())
-        .map(|(t, terminal)| Well {
-            terminal: t as u32,
-            node: terminal.node,
-            voxels: vec![0],
-            g: vec![held],
-        })
+    let wells: Vec<(u32, f64)> = (graph.terminals.iter())
+        .map(|terminal| (terminal.node, held))
         .collect();
-    let terminal_pa: Vec<Vec<f64>> = (graph.terminals.iter())
+    // Each terminal held at its pressure through the link: the flow into its node with the node
+    // at 0.
+    let terminal_flow: Vec<f64> = (graph.terminals.iter())
         .map(|terminal| {
-            vec![
-                terminal
-                    .pressure_pa
-                    .expect("set 10 states its terminal pressures"),
-            ]
+            held * terminal
+                .pressure_pa
+                .expect("set 10 states its terminal pressures")
         })
         .collect();
     let solver = TreeSolver::new(&graph, &wells, &root_pa).unwrap();
-    let node_pa = solver.solve(&vec![0.0; graph.nodes.len()], &terminal_pa);
+    let node_pa = solver.solve(&vec![0.0; graph.nodes.len()], &terminal_flow);
     // The flow into each terminal node along its one edge: the difference of the held link
     // would lose the digits.
     let flows: Vec<f64> = (graph.terminals.iter())
@@ -452,7 +449,7 @@ fn the_tree_solve_on_the_segments_of_set_10_has_the_generators_node_pressures() 
             *index.entry(key(p)).or_insert_with(|| {
                 graph.nodes.push(Node {
                     tree: tree.id,
-                    voxel: 0,
+                    voxel: Some(0),
                     centre_um: p.map(|x| x * 1000.0),
                     start_um: p.map(|x| x * 1000.0),
                     end_um: p.map(|x| x * 1000.0),
@@ -500,13 +497,8 @@ fn the_tree_solve_on_the_segments_of_set_10_has_the_generators_node_pressures() 
                         });
                         root_pa.push(pa);
                     } else {
-                        wells.push(Well {
-                            terminal: wells.len() as u32,
-                            node,
-                            voxels: vec![0],
-                            g: vec![g],
-                        });
-                        held_pa.push(vec![pa]);
+                        wells.push((node, g));
+                        held_pa.push(g * pa);
                     }
                 }
                 (Some(_), Some(_)) => panic!("a segment between two held points"),
@@ -529,12 +521,33 @@ fn the_tree_solve_on_the_segments_of_set_10_has_the_generators_node_pressures() 
 #[test]
 fn inflow_equals_outflow() {
     let problem = set_10_problem("trees", 1000.0);
-    let solution = solve_and_report("set 10 trees at 1000 um", &problem, &ONE);
+    // The default solve holds the imbalance to its tolerance: 1e-10, or the rounding floor where
+    // that is above it (1.9e-9 here, loose in the trees mode: the trees' rows dominate the
+    // magnitudes).
+    let default = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
+    assert!(
+        default.imbalance <= default.imbalance_tolerance,
+        "{} > {}",
+        default.imbalance,
+        default.imbalance_tolerance
+    );
+    assert!(default.imbalance_tolerance >= 1e-10);
+    // Held to 1e-10 itself, without the rounding floor.
+    let exact = Tolerances {
+        residual: 1e-10,
+        imbalance: 1e-10,
+        rounding: 0.0,
+    };
+    let solution = perfusion::solve_with(&problem, &ONE, Precision::Double, &exact).unwrap();
+    eprintln!(
+        "set 10 trees at 1000 um: {} iterations, residual {:.3e}, imbalance {:.3e}",
+        solution.iterations, solution.residual, solution.imbalance
+    );
     assert!(solution.imbalance < 1e-10, "{}", solution.imbalance);
     assert!(solution.residual <= 1e-10, "{}", solution.residual);
     // The terminals' flows are their wells' flows.
-    for (well, flows) in problem.wells.iter().zip(&solution.well_flow) {
-        let sum: f64 = flows.iter().sum();
+    for (w, well) in problem.wells.wells().iter().enumerate() {
+        let sum: f64 = solution.well_flows(&problem, w).1.iter().sum();
         assert_close(
             solution.terminal_flow[well.terminal as usize],
             sum,
@@ -549,6 +562,39 @@ fn inflow_equals_outflow() {
         (roots - terminals).abs() <= 1e-9 * inflow,
         "{roots} against {terminals}"
     );
+}
+
+#[test]
+fn a_tree_entering_the_box_three_times_through_a_shared_vessel_balances() {
+    // The arterial tree branches outside the box and enters it three times; its vessels outside
+    // are nodes without a voxel and take part in the tree solve as any other.
+    let problem = three_entries_problem();
+    let solution = solve_and_report("three entries", &problem, &ONE);
+    assert_three_entries_balance(&problem, &solution, "three entries, CPU");
+}
+
+#[test]
+fn a_terminal_on_a_piece_without_a_voxel_couples_through_its_well() {
+    // A terminal 10 um inside the box whose segment enters from outside: the sliver inside merges
+    // into the last piece outside, so the terminal's node has no voxel. Its well is built from the
+    // terminal point as any well and couples the node to the tissue of its ball.
+    let (spec, perfusion, _, mut raw) = three_entries();
+    with_a_terminal_at_the_face(&mut raw);
+    let problem = on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap();
+    let t = (problem.graph.terminals.iter())
+        .position(|t| (0..3).all(|i| (t.at_um[i] - FACE_TERMINAL[i]).abs() < 1e-9))
+        .unwrap();
+    let node = problem.graph.terminals[t].node;
+    assert_eq!(problem.graph.nodes[node as usize].voxel, None);
+    assert_eq!(problem.wells.wells()[t].node, node);
+    let (voxels, g) = problem.wells.links(t, &problem.fractions.tissue);
+    assert!(!voxels.is_empty() && g.iter().sum::<f64>() > 0.0);
+    let solution = solve_and_report("a terminal at the face", &problem, &ONE);
+    assert_three_entries_balance(&problem, &solution, "a terminal at the face, CPU");
+    let q = solution.terminal_flow[t];
+    let sum: f64 = solution.well_flows(&problem, t).1.iter().sum();
+    assert!(q > 0.0, "the arterial terminal at the face carries {q:e}");
+    assert_close(q, sum, 1e-12, "the terminal's flow, its well's");
 }
 
 /// um^3/s in L/min.
@@ -639,9 +685,6 @@ fn solution_bits(solution: &PerfusionSolution) -> Vec<u64> {
         all.extend(bits(flux));
     }
     all.extend(bits(&solution.edge_flow));
-    for flows in &solution.well_flow {
-        all.extend(bits(flows));
-    }
     all.extend(bits(&solution.bead_flow));
     all.extend(bits(&solution.root_flow));
     all.extend(bits(&solution.terminal_flow));
@@ -823,7 +866,7 @@ fn an_unreachable_tolerance_stops_on_stagnation() {
 fn node(tree: TreeId, x_um: f64) -> Node {
     Node {
         tree,
-        voxel: 0,
+        voxel: Some(0),
         centre_um: [x_um, 0.0, 0.0],
         start_um: [x_um - 50.0, 0.0, 0.0],
         end_um: [x_um + 50.0, 0.0, 0.0],

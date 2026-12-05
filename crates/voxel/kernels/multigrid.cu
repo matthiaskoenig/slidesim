@@ -236,13 +236,6 @@ extern "C" __global__ void load_b(u64 n, const double* r, REAL* b) {
     if (i < n) b[i] = (REAL)r[i];
 }
 
-// At the `m` voxels of the wells, `b = r + w`: the wells' flows `w` from the trees' nodes.
-extern "C" __global__ void load_wells(u32 m, const u32* cells, const double* r, const double* w,
-                                      REAL* b) {
-    const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < m) b[cells[i]] = (REAL)(r[cells[i]] + w[i]);
-}
-
 // The finest level's iterate into the conjugate gradient's `z`.
 extern "C" __global__ void store_x(u64 n, const REAL* x, double* z) {
     const u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;

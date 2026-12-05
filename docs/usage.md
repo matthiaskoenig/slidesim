@@ -252,9 +252,23 @@ target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.j
   --out out --device cpu
 ```
 
-The run prints nothing until it ends: the times above, measured with a release build on 8 threads of
-an AMD EPYC 7763 and on an RTX 4090 (set 10 at 400 um, 3.1e6 voxels), say how long to wait. The
-trees study takes about 60 min on the CPU and 100 s on the GPU.
+The times above were measured with a release build on 8 threads of an AMD EPYC 7763 and on an RTX
+4090 (set 10 at 400 um, 3.1e6 voxels); the trees study takes about 60 min on the CPU and 100 s on
+the GPU. The run tells its progress on stderr, a line at the start of each phase and, during a
+field's transport, at each output time and at most every 30 s between them: the simulated time,
+the base steps, the wall time of the steps and, from their rate so far, the wall time left.
+
+```text
+slidesim: voxel run: setup
+slidesim: voxel run: perfusion
+slidesim: voxel run: properties
+slidesim: voxel run: transport of ged: plan
+slidesim: voxel run: transport of ged: steps
+slidesim: voxel run: transport of ged: 0.000 s of 10.000 s, 0 base steps, 0.0 s elapsed
+slidesim: voxel run: transport of ged: 5.000 s of 10.000 s, 55 base steps, 21.2 s elapsed, about 21.2 s left
+slidesim: voxel run: transport of ged: 10.000 s of 10.000 s, 110 base steps, 42.3 s elapsed, about 0.0 s left
+slidesim: voxel run: totals
+```
 
 - `--device`: `auto` (the default) runs on CUDA device 0 where one opens and else on the CPU,
   saying why on stderr; an error on a device that opened (too little device memory, a kernel
@@ -287,13 +301,26 @@ Each output time costs a pyramid per field in the store, of which levels 0 and 1
 all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
 levels hold every output time.
 
-Two limits keep the engine from the 100 um grids of whole vessel sets for now; both are being
-lifted. A GPU's memory holds the transport of about 1.5e8 cells on a 24 GB card in single
-precision (about 153 bytes per cell): set 10 in the beads mode at 100 um (2e8 voxels) is
-refused right after the perfusion problem is assembled, before the solve, the error naming the
-bytes needed and free. And a tree that enters the box more than once (set 1000's arterial tree
-branches outside it) is refused as the vessel set is rasterized, the error naming the tree and
-the points.
+The memory a run needs grows with the voxels of its box. On a GPU the transport needs some 80 to
+90 bytes per cell in single precision (125 to 140 in double); in the trees mode the terminals'
+balls add 8 bytes per voxel for the perfusion's pressures and a few bytes per link of a ball to a
+voxel (3.2 on set 10 at 200 um, 0.85 on set 1000 at 100 um), since the links are found from the
+balls and none is stored. A 24 GB card holds about
+2.5e8 voxels: set 10 at 100 um (2e8 voxels) fits, and so does set 1000 in the trees mode at 100 um
+in single precision (its 3003 balls of 4000 um reach 6.7e8 voxels; the transport is bounded by
+17.0 GB), but not in double (26.6 GB). A grid too large is refused right after the perfusion
+problem is assembled, before the solve, the error naming the bytes needed and free. The host needs
+at least 416 bytes per voxel on the CPU and 179 with a GPU (the peak of the run's phases: the
+perfusion's problem and solution are dropped before the last field's transport, and a GPU
+transport drops its plan's faces once they are on the device; in a study of several fields the
+transports of the fields before it keep the 28 bytes per voxel of the faces' flows and the tissue
+fraction which the later fields' plans need, 444 and 205 in all), and a grid the host has too
+little memory for is refused before the vessel set is read. On the CPU the transport holds the
+well links of the trees mode as faces, 79 bytes per link on top (set 1000 at 100 um has 3.4 links
+per voxel), which a run checks once the problem is assembled, before the solve, counting the
+memory it already holds as room. A tree may branch
+outside the box and enter it any number of times (set 1000's arterial tree enters its box
+three times): the vessels outside the box are vessel pieces without a voxel.
 
 ## Cell models
 

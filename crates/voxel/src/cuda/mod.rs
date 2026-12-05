@@ -10,6 +10,7 @@
 //! in memory per device.
 
 pub mod memory;
+pub(crate) mod wells;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

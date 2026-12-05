@@ -8,9 +8,10 @@
 //! A study whose scene is a voxel grid (`mesh.format` `voxels`, read from the raw JSON of the
 //! study and its scene, `contracts::names_voxel_scene`) runs on the voxel engine instead
 //! (`voxel::run::run`, `--device auto|cpu|cuda`), before and without PETSc, on one process: it
-//! writes `result/3` and the summary `voxel-summary/1`; its loading reports a mistake of the
-//! study. It takes no PETSc options, `--no-vtu` or `--no-zarr`, and a study of the finite
-//! elements takes no `--device` (a study that does not load reports its own error first).
+//! writes `result/3` and the summary `voxel-summary/1`, and tells its progress on stderr
+//! ([`progress`]); its loading reports a mistake of the study. It takes no PETSc options,
+//! `--no-vtu` or `--no-zarr`, and a study of the finite elements takes no `--device` (a study
+//! that does not load reports its own error first).
 //!
 //! Exit code 0 on success. Otherwise 1, with the error (and its causes) on stderr. On several
 //! processes an error ends every process (`MPI_Abort`, exit code 1), since the others may wait
@@ -24,6 +25,7 @@
 //! prints it prefixed with its rank and exits with 1, without `MPI_Abort`.
 
 mod mesh_command;
+mod progress;
 pub mod run;
 
 use std::num::NonZeroUsize;
@@ -289,6 +291,7 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
     }
     let device = args.device.map_or(DeviceChoice::Auto, DeviceChoice::from);
     let threads = args.threads.map(NonZeroUsize::get);
+    progress::install();
     match voxel::run::run(&args.study, &args.out, device, threads) {
         Ok(summary) => {
             let p = &summary.perfusion;

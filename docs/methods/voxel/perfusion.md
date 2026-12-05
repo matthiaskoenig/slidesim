@@ -238,6 +238,17 @@ little. The part of a ball beyond the box holds no voxel, so the weights of a ba
 or by the lumen are renormalized over its tissue voxels and the conductances always sum to
 \(G_{\text{eff}}\). The balls of terminals close to each other overlap and their exchanges add.
 
+**No list of links.** A link \(g_{ni}\) is computed where it is used, from what the ball keeps:
+its box of voxels, row by row along \(x\) the voxels with a sample inside and of those the run of
+voxels wholly inside, the sample counts \(64\, s_i\) of the other voxels of the row (a byte each, the
+voxels of the ball's surface), \(G_{\text{eff}}\) and the sum of the unnormalized weights
+\(W = \sum_j s_j \theta_j\). Then \(g_{ni} = (G_{\text{eff}}\, s_i \theta_i) / W\), each operation
+in double in this order, the same bits wherever it is computed. A terminal runs over the voxels of
+its box in their order, a voxel over the balls that reach it in the order of the terminals: a grid
+of bins, each of the size of the largest box over 8, lists the balls whose box meets it. On set
+1000 at 100 um the 3003 balls of 4000 um reach 6.7e8 voxels; a list of their links would hold
+6.7e8 entries, the balls keep 1.7e7 rows and 5.9e7 sample counts.
+
 **Limits.** The ball must be at least twice the lumen radius, \(R \ge 2 r_w\): at
 \(R = \tfrac65 r_w\) the conductance is infinite, and below \(2 r_w\) the lumen fills a large
 share of the ball. A smaller ball is an error naming the terminal and the radius it needs; the
@@ -298,9 +309,12 @@ elements.
 
 ## Roots and boundary conditions
 
-The root of each tree is a Dirichlet point at the root pressure, connected to the first node in
-the box by the Poiseuille conductance of the vessels between them
-([Roots](geometry.md#nodes-edges-and-pressure-points)). The A and P roots take the root node
+The root of each tree is a Dirichlet point at the root pressure, connected to the tree's first
+node by the Poiseuille conductance of the part of its piece up to its pressure point
+([Roots](geometry.md#nodes-edges-and-pressure-points)). The vessels between a root outside the
+box and the box are nodes without a voxel ([Vessels outside the
+box](geometry.md#vessels-outside-the-box)): they take part in the tree solve as any node, with no
+well. The A and P roots take the root node
 pressures of the vessel set unless the study gives `A_root` or `P_root`; the venous tree states
 none, so the study gives `V_root`. Blood enters the domain at the A and P roots and leaves at the
 V root (trees mode), or enters at the A and P beads and leaves at the V beads (beads mode). The
@@ -345,7 +359,7 @@ perfusion phase of the run's summary, the median of three runs; the GPU on the p
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | beads, 1000 um | 200,000 | 0 | 12 | 7.0e-11 | 4.3e-12 | 1e-10 | 0.08 s |
 | beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 1e-10 | 1.6 s |
-| trees, 1000 um | 200,000 | 1,090 | 9 | 2.0e-13 | 7.9e-11 | 1.7e-9 | 0.06 s |
+| trees, 1000 um | 200,000 | 1,119 | 8 | 1.1e-13 | 1.8e-9 | 1.9e-9 | 0.04 s |
 
 ## Verification
 

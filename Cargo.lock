@@ -2227,6 +2227,7 @@ dependencies = [
  "clap",
  "contracts",
  "jsonschema",
+ "log",
  "mesh",
  "mesher",
  "petsc",

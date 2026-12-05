@@ -1,4 +1,4 @@
-<svg class="vx-fig" viewBox="0 0 780 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A vessel segment from a root outside the box crosses the voxels of the grid and splits at a bifurcation into two children that end at terminals. Each segment is cut into pieces, one per voxel it crosses; a sliver shorter than a quarter voxel merges into its neighbour. Each piece has a pressure point at its midpoint, but the last piece of a segment has it at the segment's downstream end: the bifurcation or the terminal. Below, the edges between the pressure points along a path from the root to a terminal cover every piece exactly once.">
+<svg class="vx-fig" viewBox="0 0 780 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A vessel segment from a root outside the box crosses the voxels of the grid and splits at a bifurcation into two children that end at terminals. Each segment is cut into pieces, one per voxel it crosses, and its part outside the box into pieces no longer than a voxel, without a voxel; a sliver shorter than a quarter voxel merges into its neighbour. Each piece has a pressure point at its midpoint, but the last piece of a segment has it at the segment's downstream end: the bifurcation or the terminal. Below, the edges between the pressure points along a path from the root to a terminal cover every piece exactly once.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
     .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
@@ -45,11 +45,12 @@
     <path class="soft" style="stroke-width:2" d="M120 40V360"/>
     <text class="s" x="120" y="30">box face</text>
     <text class="s l" x="-28" y="58">outside the box</text>
-    <path class="band-a dash" style="stroke-width:12" d="M30 330L120 287.9"/>
+    <path class="band-a dash" style="stroke-width:12" d="M60 316L120 287.9"/>
     <path class="band-a" style="stroke-width:12" d="M120 287.9L383 165L556 88M383 165L545 318"/>
-    <path class="va" style="stroke-width:1.5" d="M30 330L120 287.9M120 287.9L383 165L556 88M383 165L545 318"/>
+    <path class="va" style="stroke-width:1.5" d="M60 316L120 287.9M120 287.9L383 165L556 88M383 165L545 318"/>
     <path class="ink" d="M196.2 242.3L203.8 258.7M276.2 204.9L283.8 221.3M304.3 191.8L311.9 208.2M356.2 167.6L363.8 184.0M436.3 131.4L443.7 147.8M480.4 111.8L487.8 128.2M516.3 95.8L523.7 112.2M426.3 193.5L413.9 206.5M446.2 212.3L433.8 225.3M511.0 273.5L498.6 286.5M526.2 287.9L513.8 300.9"/>
     <path class="soft dot" d="M133.2 271.8L140.8 288.2"/>
+    <circle class="f-ink" cx="90" cy="301.9" r="4"/>
     <circle class="f-ink" cx="160" cy="269.2" r="4"/>
     <circle class="f-ink" cx="240" cy="231.8" r="4"/>
     <circle class="f-ink" cx="294.1" cy="206.6" r="4"/>
@@ -64,12 +65,12 @@
     <circle class="ring" cx="383" cy="165" r="6"/>
     <circle class="ring" cx="556" cy="88" r="6"/>
     <circle class="ring" cx="545" cy="318" r="6"/>
-    <rect class="f-acc" x="24" y="324" width="12" height="12"/>
+    <rect class="f-acc" x="54" y="310" width="12" height="12"/>
     <text class="s l" x="-28" y="356">root point: Dirichlet</text>
     <text class="s l" x="-28" y="372">at the root pressure</text>
-    <text class="s l" x="-28" y="236">path outside the box,</text>
-    <text class="s l" x="-28" y="252">in the conductance</text>
-    <text class="s l" x="-28" y="268">of the root</text>
+    <text class="s l" x="-28" y="236">part outside the box:</text>
+    <text class="s l" x="-28" y="252">a piece without</text>
+    <text class="s l" x="-28" y="268">a voxel</text>
     <path class="soft thin" d="M126 322L136 292"/>
     <rect class="f-bg" style="opacity:0.9" x="124" y="323" width="92" height="35" rx="3"/>
     <text class="s l h" x="128" y="336">sliver &lt; h/4,</text>
@@ -96,23 +97,26 @@
   <path class="va" style="stroke-width:1.5" d="M40 470H640"/>
   <path class="ink" d="M120 462V478M220 462V478M320 462V478M500 462V478"/>
   <rect class="f-acc" x="34" y="464" width="12" height="12"/>
+  <circle class="f-ink" cx="80" cy="470" r="4"/>
   <circle class="f-ink" cx="170" cy="470" r="4"/>
   <circle class="f-ink" cx="270" cy="470" r="4"/>
   <circle class="ring" cx="400" cy="470" r="6"/>
   <circle class="f-ink" cx="450" cy="470" r="4"/>
   <circle class="ring" cx="600" cy="470" r="6"/>
-  <text class="s" x="80" y="458">outside</text>
+  <text class="s" x="80" y="452">outside</text>
   <text class="s" x="170" y="452">piece 1</text>
   <text class="s" x="270" y="452">piece 2</text>
   <text class="s" x="360" y="452">last piece</text>
   <text class="s" x="450" y="452">child piece</text>
   <text class="s" x="550" y="452">last piece</text>
-  <path class="acc" style="stroke-width:1.5" d="M40 494V500H170V494"/>
+  <path class="acc" style="stroke-width:1.5" d="M40 510V516H80V510"/>
+  <path class="acc" style="stroke-width:1.5" d="M80 494V500H170V494"/>
   <path class="acc" style="stroke-width:1.5" d="M170 510V516H270V510"/>
   <path class="acc" style="stroke-width:1.5" d="M270 494V500H400V494"/>
   <path class="acc" style="stroke-width:1.5" d="M400 510V516H450V510"/>
   <path class="acc" style="stroke-width:1.5" d="M450 494V500H600V494"/>
-  <text class="s c-acc" x="105" y="514">root: outside + L/2</text>
+  <text class="s c-acc" x="60" y="530">root: L/2</text>
+  <text class="s c-acc" x="125" y="514">L/2 + L/2</text>
   <text class="s c-acc" x="220" y="530">L/2 + L/2</text>
   <text class="s c-acc" x="335" y="514">L/2 + whole L</text>
   <text class="s c-acc" x="425" y="530">L/2</text>

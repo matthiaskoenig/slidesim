@@ -93,7 +93,7 @@ pub fn tube(r_um: f64, dp: f64) -> PerfusionProblem {
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
         bead_pa: [f64::NAN; 4],
         bead_tag: Vec::new(),
-        wells: Vec::new(),
+        wells: Default::default(),
         graph,
         root_pa: vec![dp, 0.0],
         fractions,

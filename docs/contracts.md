@@ -244,9 +244,10 @@ The tags of a `voxels` scene are those of its terminal mode: with `beads` `A_ter
 `P_root` and `V_root`, the roots of the trees. The arterial and portal tags are the inflow tags.
 Every terminal of the A, P and V trees must lie in the closed box (an error naming it when the
 vessel set is read); the biliary tree is left out (no lumen, no terminals). With `trees` a root
-outside the box
-holds its pressure at the true root point, its path to the box a conductance in series
-([Perfusion](methods/voxel/perfusion.md)).
+outside the box holds its pressure at the true root point, and the vessels between it and the box
+are vessel pieces without a voxel, in the trees' flow and transport but in no voxel; a tree may
+branch outside the box and enter it any number of times
+([Geometry](methods/voxel/geometry.md#vessels-outside-the-box)).
 
 A **map** is a 2D Zarr v3 array (rows along y, columns along x, float32 or float64), sampled
 bilinearly by slidesim at the quadrature points of every mesh level that needs it. Each process
@@ -879,14 +880,16 @@ its block. Where the study lists `voxel.full_resolution_times`, levels 0 and 1 h
 output times (at the others no chunk is stored, the values read NaN and the range is `null`);
 the levels from 2 on, and the coarsest level always, hold every output time.
 
-`vessels` holds the pieces of the trees' graph, the part of a vessel segment inside one voxel
-(slivers merged), tree by tree, each tree from its roots to its leaves; the attribute `trees` of
+`vessels` holds the pieces of the trees' graph, the part of a vessel segment inside one voxel or
+the part outside the box on the way from a root to the box (slivers merged), tree by tree, each
+tree from its root to its leaves; a piece outside the box has its `start` and `end` outside it,
+and its flow and concentrations as any piece. The attribute `trees` of
 the group lists the letters of the trees (`A`, `P`, `V`) in the order of their first piece. Each
 array but `tree` has the attribute `units`. The flow of a piece is negative where the blood flows
 towards its root (the venous tree); in the beads mode, which does not simulate the trees, the
 pieces are those of the same graph and every flow is NaN, and where the trees do not rasterize as
-that graph (a tree that re-enters the box, a segment without a positive radius, a terminal whose
-segment has no piece in the box) the store has no `vessels` and the run says why on stderr: the
+that graph (a segment away from the terminals without a positive radius)
+the store has no `vessels` and the run says why on stderr: the
 beads need only the terminals. `vessels/<field>` holds the concentration of each field in the
 lumen of each piece at every output time; NaN in the beads mode, which does not transport the
 trees.
