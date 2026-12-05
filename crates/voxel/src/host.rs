@@ -44,31 +44,31 @@ impl HostPhases {
     }
 }
 
-/// The phases of a run on the CPU, each some 10 % below the peak resident memory measured in
-/// runs of set 10 on 8 threads at 200 um (2.5e7 voxels, one field), per voxel with beads and
-/// with trees: the perfusion 156 and 178, the plan 203 and 200, the transport 453 and 435 (so a
-/// run's peak 453 and 435, 514 and 508 while the perfusion stayed for the transport). The vessel
-/// set and the graph come on top.
+/// The phases of a run on the CPU, each about 10 % below the lower of the peak resident memories
+/// measured in two runs of set 10 on 8 threads at 200 um (2.5e7 voxels, one field, 2 s), one with
+/// beads and one with trees, per voxel: the perfusion 164 and 177, the plan 205 and 215, the
+/// transport 468 and 463 (each phase's peak from its start to the next's, read from `VmHWM`).
+/// The vessel set and the graph come on top.
 pub const CPU_PHASES: HostPhases = HostPhases {
-    perfusion: 140,
-    plan: 180,
-    transport: 392,
+    perfusion: 148,
+    plan: 184,
+    transport: 416,
     kept: 28,
 };
 
 /// The phases of a run on a CUDA device, whose solve and transport keep their state on the
-/// device, each some 10 % below the peak resident memory measured in runs of set 10 on an RTX
-/// 4090 at 200 um (2.5e7 voxels, one field, single precision), per voxel with beads and with
-/// trees: the perfusion 89 and 96, the plan 213 and 213, the transport 207 and 202 (so a run's
-/// peak 213, 375 and 361 while the perfusion stayed for the transport).
+/// device, each about 10 % below the lower of the peak resident memories measured in two runs of
+/// set 10 on an RTX 4090 at 200 um (2.5e7 voxels, one field, 2 s, single precision), one with
+/// beads and one with trees, per voxel: the perfusion 97 and 103, the plan 225 and 222, the
+/// transport 224 and 221 (its arrays copied to the device while the plan still holds its faces,
+/// which it then drops: its steps take 68 and 62).
 pub const CUDA_PHASES: HostPhases = HostPhases {
-    perfusion: 80,
-    plan: 192,
-    transport: 182,
+    perfusion: 86,
+    plan: 199,
+    transport: 199,
     kept: 28,
 };
 
-/// The least host memory in bytes a run of `voxels` voxels and `fields` fields takes on
 /// `device`: the peak of its phases ([`CPU_PHASES`], [`CUDA_PHASES`]) per voxel, saturating.
 pub fn host_bytes(voxels: u64, fields: usize, device: &Device) -> u64 {
     let phases = match device {

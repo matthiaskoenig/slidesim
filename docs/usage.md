@@ -301,17 +301,21 @@ Each output time costs a pyramid per field in the store, of which levels 0 and 1
 all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
 levels hold every output time.
 
-The memory a run needs grows with the voxels of its box and with the voxels the terminals' balls
-reach. On a GPU the transport needs some 80 bytes per cell in single precision (130 in double), and
-32 bytes per voxel of each terminal's ball in the trees mode, so a 24 GB card holds about 2.8e8
-voxels with few such links: set 10 at 100 um (2e8 voxels) fits, set 1000 in the trees mode at 100 um
-does not (its 3003 balls of 4000 um reach 6.7e8 voxels, 21.5 GB of links). A grid too large is
-refused right after the perfusion problem is assembled, before the solve, the error naming the bytes
-needed and free. The host needs at least 392 bytes per voxel on the CPU and 192 with a GPU (the peak
-of the run's phases: the perfusion's problem and solution are dropped before the last field's
-transport; in a study of several fields the transports of the fields before it keep the 28 bytes per
-voxel of the faces' flows and the tissue fraction which the later fields' plans need, 420 and 210 in
-all), and a grid the host has too little memory for is refused before the vessel set is read. A tree
+The memory a run needs grows with the voxels of its box. On a GPU the transport needs some 80 to
+90 bytes per cell in single precision (125 to 140 in double); in the trees mode the terminals'
+balls add 8 bytes per voxel for the perfusion's pressures and a few bytes per link of a ball to a
+voxel (2.6 on set 10 at 200 um, 0.8 on set 1000 at 100 um), since the links are found from the
+balls and none is stored. A 24 GB card holds about
+2.5e8 voxels: set 10 at 100 um (2e8 voxels) fits, and so does set 1000 in the trees mode at 100 um
+in single precision (its 3003 balls of 4000 um reach 6.7e8 voxels; the transport is bounded by
+17.0 GB), but not in double (26.6 GB). A grid too large is refused right after the perfusion
+problem is assembled, before the solve, the error naming the bytes needed and free. The host needs
+at least 416 bytes per voxel on the CPU and 199 with a GPU (the peak of the run's phases: the
+perfusion's problem and solution are dropped before the last field's transport, and a GPU
+transport drops its plan's faces once they are on the device; in a study of several fields the
+transports of the fields before it keep the 28 bytes per voxel of the faces' flows and the tissue
+fraction which the later fields' plans need, 444 and 227 in all), and a grid the host has too
+little memory for is refused before the vessel set is read. A tree
 may branch outside the box and enter it any number of times (set 1000's arterial tree enters its box
 three times): the vessels outside the box are vessel pieces without a voxel.
 
