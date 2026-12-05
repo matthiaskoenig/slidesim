@@ -2002,6 +2002,51 @@ fn a_voxel_study_names_only_the_tags_of_its_terminal_mode() {
 }
 
 #[test]
+fn a_voxel_study_refuses_fields_the_transport_does_not_take() {
+    // The transport carries a field in the blood alone, of constant coefficients: the study is
+    // refused before a run reads its vessel set.
+    let (study, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels(&study, &scene).unwrap();
+    let table = serde_json::json!({"map": "x", "points": [[0.0, 0.1], [1.0, 0.2]]});
+    let cases: [(&str, serde_json::Value, &str); 6] = [
+        (
+            "decay",
+            0.1.into(),
+            "decay 0.1: the voxel transport carries the field without",
+        ),
+        (
+            "source",
+            1.0.into(),
+            "source 1: the voxel transport carries the field without",
+        ),
+        ("porosity", 1.5.into(), "must be in (0, 1], got 1.5"),
+        (
+            "porosity",
+            table,
+            "porosity: the voxel engine takes a constant, not a table",
+        ),
+        (
+            "initial",
+            (-1.0).into(),
+            "initial must be finite and >= 0, got -1",
+        ),
+        (
+            "boundaries",
+            serde_json::json!([{"tag": "A_terminal", "flux": 1.0}]),
+            "not a flux",
+        ),
+    ];
+    for (key, value, needle) in cases {
+        let mut doc = serde_json::to_value(&study).unwrap();
+        doc["fields"][0][key] = value;
+        let changed = Study::from_value(doc, &voxels_dir().join("x.study.json")).unwrap();
+        let error = check_voxels(&changed, &scene).unwrap_err().to_string();
+        assert!(error.contains("field 'ged'"), "{key}: {error}");
+        assert!(error.contains(needle), "{key}: {error}");
+    }
+}
+
+#[test]
 fn an_inflow_table_names_a_field_and_an_inflow_tag() {
     let (mut study, scene) = voxel_study("vessels_10_ged_trees.study.json");
     let options = study.voxel.get_or_insert_with(VoxelOptions::default);

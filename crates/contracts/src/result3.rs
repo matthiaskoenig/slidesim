@@ -53,7 +53,9 @@ impl Result3Meta {
     /// Whether the attributes are those of a `result/3` store: the contract, a grid of positive
     /// voxel size and dims and a finite corner, finite output times strictly increasing, and the
     /// names of the fields and of the properties each unique among them, none empty and none
-    /// holding `/` (a name is a node of the store).
+    /// holding `/` (a name is a node of the store), and no field named as an array of the
+    /// vessel pieces (`start`, `end`, `radius`, `tree`, `flow`), beside which `vessels/<field>`
+    /// holds its lumen concentrations.
     ///
     /// Errors: [`ContractError::UnsupportedVersion`] for another contract,
     /// [`ContractError::Invalid`] naming what is wrong otherwise.
@@ -107,9 +109,20 @@ impl Result3Meta {
                 }
             }
         }
+        // A field's lumen concentrations are `vessels/<field>`, beside the pieces' arrays.
+        if let Some(name) = (self.fields.iter()).find(|f| VESSEL_ARRAYS.contains(&f.as_str())) {
+            return Err(invalid(format!(
+                "fields: '{name}' is the name of an array of the vessel pieces, {VESSEL_ARRAYS:?}, \
+                 beside which vessels/<field> holds a field's lumen concentrations"
+            )));
+        }
         Ok(())
     }
 }
+
+/// The arrays of the vessel pieces in `vessels`, which no field may be named as: a field's
+/// lumen concentrations are `vessels/<field>`.
+const VESSEL_ARRAYS: [&str; 5] = ["start", "end", "radius", "tree", "flow"];
 
 fn invalid(message: String) -> ContractError {
     ContractError::Invalid(format!("result/3 attributes: {message}"))
@@ -144,7 +157,7 @@ mod tests {
     #[test]
     fn attributes_of_another_contract_or_with_bad_values_are_refused() {
         meta().check().unwrap();
-        let cases: [(&str, Change); 7] = [
+        let cases: [(&str, Change); 8] = [
             ("result/2", |m| m.contract = "result/2".into()),
             ("voxel_um", |m| m.grid.voxel_um = 0.0),
             ("min_um", |m| m.grid.min_um[1] = f64::NAN),
@@ -152,6 +165,9 @@ mod tests {
             ("strictly increasing", |m| m.times = vec![1.0, 1.0]),
             ("'a/b'", |m| m.fields = vec!["a/b".into()]),
             ("named twice", |m| m.properties.push("pressure".into())),
+            ("an array of the vessel pieces", |m| {
+                m.fields.push("flow".into())
+            }),
         ];
         for (needle, change) in cases {
             let mut m = meta();

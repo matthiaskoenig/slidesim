@@ -42,12 +42,13 @@ pub use summary::{
     SolverSummary, Summary, ThreadsSource, ThreadsSummary, schema_summary,
 };
 pub use voxel::{
-    Inflow, LEVELS_MAX_LIMIT, Precision, VoxelOptions, VoxelSpec, VoxelTerminals, check_fem,
-    check_voxel_perfusion, check_voxels, grid_dims, names_voxel_scene,
+    Inflow, LEVELS_MAX_LIMIT, Precision, VoxelField, VoxelOptions, VoxelSpec, VoxelTerminals,
+    check_fem, check_voxel_perfusion, check_voxels, grid_dims, names_voxel_scene, voxel_field,
 };
 pub use voxel_summary::{
     DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION, VoxelDevice,
-    VoxelPerfusionSummary, VoxelPhases, VoxelSummary, schema_voxel_summary,
+    VoxelLevel, VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTransportSummary,
+    VoxelTransportTimings, schema_voxel_summary,
 };
 
 use std::path::{Path, PathBuf};

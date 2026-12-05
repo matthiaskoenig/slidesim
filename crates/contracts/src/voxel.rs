@@ -465,9 +465,10 @@ fn format_name(mesh: &MeshSource) -> &'static str {
 }
 
 /// Checks a study against its scene for the voxel engine: the scene is a voxel grid, the study
-/// gives a perfusion the engine runs on it ([`check_voxel_perfusion`]), and its fields and
-/// `voxel.inflow` name only the scene's inflow tags. It needs neither the vessel set nor the
-/// grid's voxels, so a run checks it before it reads either or touches its outputs.
+/// gives a perfusion the engine runs on it ([`check_voxel_perfusion`]), its fields are ones the
+/// transport takes ([`voxel_field`]), and its fields and `voxel.inflow` name only the scene's
+/// inflow tags. It needs neither the vessel set nor the grid's voxels, so a run checks it before
+/// it reads either or touches its outputs.
 ///
 /// `perfusion` is required. A field's boundaries are `dirichlet` concentrations on the inflow
 /// tags ([`VoxelTerminals::inflow_tags`]), as are the tags of `voxel.inflow`: the draining tree
@@ -508,21 +509,83 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     };
     for f in &study.fields {
         for b in &f.boundaries {
-            let what = format!("field '{}': boundary", f.id);
-            inflow_only(&what, &b.tag)?;
-            if let Condition::Flux { .. } = b.condition {
-                return Err(invalid(format!(
-                    "{what} '{}': the voxel engine takes a concentration at an inflow tag \
-                     (dirichlet), not a flux",
-                    b.tag
-                )));
-            }
+            inflow_only(&format!("field '{}': boundary", f.id), &b.tag)?;
         }
+        voxel_field(f)?;
     }
     for (n, inflow) in study.voxel.iter().flat_map(|v| &v.inflow).enumerate() {
         inflow_only(&format!("voxel.inflow[{n}]"), &inflow.tag)?;
     }
     Ok(())
+}
+
+/// The coefficients of a field the voxel engine's transport takes ([`voxel_field`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VoxelField {
+    /// The diffusion coefficient in um^2/s.
+    pub diffusion: f64,
+    /// The blood's share of the tissue.
+    pub porosity: f64,
+}
+
+/// The coefficients of `field` for the voxel engine's transport, which carries a field in the
+/// blood alone: constant coefficients (no table over a map), a diffusion coefficient finite and
+/// `>= 0`, a porosity (the blood's share of the tissue) in `(0, 1]`, no decay and no source (a
+/// cell's uptake belongs to the cell models), an initial concentration finite and `>= 0`, and
+/// `dirichlet` boundaries alone (no flux). [`check_voxels`] checks each field of a study with
+/// it, before a run reads its vessel set.
+///
+/// Errors: [`ContractError::Invalid`] naming the field and what it holds that the transport does
+/// not take.
+pub fn voxel_field(field: &FieldSpec) -> Result<VoxelField, ContractError> {
+    let id = &field.id;
+    let constant = |what: &str, c: &Coefficient| match c {
+        Coefficient::Constant(value) => Ok(*value),
+        Coefficient::Table(_) => Err(invalid(format!(
+            "field '{id}': {what}: the voxel engine takes a constant, not a table over a map"
+        ))),
+    };
+    let diffusion = constant("diffusion", &field.diffusion)?;
+    if !(diffusion.is_finite() && diffusion >= 0.0) {
+        return Err(invalid(format!(
+            "field '{id}': diffusion must be finite and >= 0, got {diffusion}"
+        )));
+    }
+    let porosity = constant("porosity", &field.porosity)?;
+    if !(porosity.is_finite() && porosity > 0.0 && porosity <= 1.0) {
+        return Err(invalid(format!(
+            "field '{id}': porosity, the blood's share of the tissue, must be in (0, 1], got \
+             {porosity}"
+        )));
+    }
+    for (what, c) in [("decay", &field.decay), ("source", &field.source)] {
+        let value = constant(what, c)?;
+        if value != 0.0 {
+            return Err(invalid(format!(
+                "field '{id}': {what} {value}: the voxel transport carries the field without a \
+                 {what}, its cells belong to the cell models"
+            )));
+        }
+    }
+    let initial = field.initial;
+    if !(initial.is_finite() && initial >= 0.0) {
+        return Err(invalid(format!(
+            "field '{id}': initial must be finite and >= 0, got {initial}"
+        )));
+    }
+    if let Some(b) =
+        (field.boundaries.iter()).find(|b| matches!(b.condition, Condition::Flux { .. }))
+    {
+        return Err(invalid(format!(
+            "field '{id}': boundary '{}': the voxel engine takes a concentration at an inflow tag \
+             (dirichlet), not a flux",
+            b.tag
+        )));
+    }
+    Ok(VoxelField {
+        diffusion,
+        porosity,
+    })
 }
 
 /// Checks a study's `perfusion` against the voxel grid `spec`: what the voxel engine runs, from

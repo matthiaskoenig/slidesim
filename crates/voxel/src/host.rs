@@ -7,16 +7,19 @@ use std::path::{Path, PathBuf};
 use crate::{Device, VoxelError};
 
 /// The least host memory in bytes per voxel a run on the CPU takes at its peak: the perfusion
-/// problem, the solve's vectors and multigrid levels, and the solution. Measured as the peak
-/// resident memory of runs of set 10 on 8 threads at 200 um (2.5e7 voxels): 153 bytes per voxel
-/// with beads, 174 with trees; the vessel set and the graph come on top.
-pub const CPU_BYTES_PER_VOXEL: u64 = 128;
+/// problem and its solution, which stay for the transport, and the transport of a field (its
+/// plan, the faces with their flows and the cells' links, and the state of its multirate
+/// steps). Measured as the peak resident memory of runs of set 10 on 8 threads at 200 um (2.5e7
+/// voxels, one field): 514 bytes per voxel with beads, 508 with trees; the vessel set and the
+/// graph come on top.
+pub const CPU_BYTES_PER_VOXEL: u64 = 448;
 
 /// The least host memory in bytes per voxel a run on a CUDA device takes at its peak, whose
-/// solve keeps its vectors on the device: the perfusion problem and the solution. Measured as the
-/// peak resident memory of a run of set 10 with beads at 100 um (2e8 voxels) on an RTX 4090:
-/// 82.5 bytes per voxel.
-pub const CUDA_BYTES_PER_VOXEL: u64 = 64;
+/// solve and transport keep their state on the device: the perfusion problem and its solution,
+/// and the transport's plan and the layout it copies to the device. Measured as the peak
+/// resident memory of runs of set 10 on an RTX 4090 at 200 um (2.5e7 voxels, one field, single
+/// precision): 375 bytes per voxel with beads, 361 with trees.
+pub const CUDA_BYTES_PER_VOXEL: u64 = 320;
 
 /// The least host memory in bytes a run of `voxels` voxels takes on `device`
 /// ([`CPU_BYTES_PER_VOXEL`], [`CUDA_BYTES_PER_VOXEL`]), saturating.

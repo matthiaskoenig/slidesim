@@ -306,6 +306,20 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                 p.imbalance_tolerance,
                 if threads == 1 { "" } else { "s" }
             );
+            for t in &summary.transport {
+                let levels = t.levels.len() - 1;
+                println!(
+                    "transport of {}: {} base steps of {:.3e} s on {} level{} (stable step \
+                     {:.3e} s), balance residual {:.3e}",
+                    t.field,
+                    t.base_steps,
+                    t.base_dt,
+                    levels + 1,
+                    if levels == 0 { "" } else { "s" },
+                    t.stable_dt,
+                    t.residual
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

@@ -7,7 +7,7 @@ between them as a porous medium, and the two coupled where the trees end. It is 
 of slidesim, beside the finite elements of the other [Methods](../index.md) pages. It reads the
 same study contract, the same vessel sets and runs from the same `slidesim run`; it needs no mesh
 and no PETSc, and it is built for whole vessel sets at the scale of an organ on GPUs: the
-perfusion solve runs on the CPU and on an NVIDIA GPU today. In its beads mode it reproduces the
+perfusion solve and the transport of a field run on the CPU and on an NVIDIA GPU today. In its beads mode it reproduces the
 physics of the finite element study `vessels_10_ged` ([Example
 studies](../../examples.md#gadoxetate-through-the-tissue)), which is its reference.
 
@@ -102,7 +102,8 @@ thinner than a voxel keeps its exact resistance, volume and transit time.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/run-pipeline.svg"
-<figcaption>The steps of a run. The upper box runs today; the dashed steps are planned. Each
+<figcaption>The steps of a run. The upper box and the transport run today; the dashed steps
+are planned. Each
 split step couples the transport and the cell models by
 <a href="cells/#coupling-strang-splitting">Strang splitting</a>.</figcaption>
 </figure>
@@ -120,8 +121,8 @@ The flows of the steady perfusion then drive the transport over every split step
 | Perfusion problem: faces, beads, wells, roots | [Perfusion](perfusion.md) | implemented |
 | Perfusion solve on the CPU (double precision, the reference) | [Linear solver](solver.md) | implemented |
 | Perfusion solve on an NVIDIA GPU (CUDA; conjugate gradient in double, multigrid in single or double) | [Linear solver](solver.md#on-the-gpu) | implemented |
-| `result/3` with the static properties and the vessels; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
-| Transport: explicit finite volumes, multirate, CPU and GPU | [Transport](transport.md) | implemented, its fields in `result/3` planned |
+| `result/3` with the properties, the fields over time, the vessels with their lumen concentrations and the totals; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
+| Transport: explicit finite volumes, multirate, CPU and GPU, in `slidesim run` | [Transport](transport.md) | implemented |
 | Cell models on the GPU and their coupling | [Cell models](cells.md) | integrator released (sbmlsim-core 0.69.0), coupling planned |
 | MRI and CT signal, region curves | [Observation](observation.md) | planned |
 | 3D viewer of the pyramids | [Result store](store.md#reading-the-pyramids) | planned |

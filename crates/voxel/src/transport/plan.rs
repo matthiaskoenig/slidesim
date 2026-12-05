@@ -10,7 +10,9 @@
 //! no cells: an arterial or portal bead holds the inflow concentration of its tag, a venous bead
 //! absorbs what reaches it.
 
-use contracts::{Coefficient, Condition, ContractError, FieldSpec, VoxelOptions, VoxelTerminals};
+use contracts::{
+    Condition, ContractError, FieldSpec, VoxelField, VoxelOptions, VoxelTerminals, voxel_field,
+};
 use rayon::prelude::*;
 
 use super::levels::{Levels, limit};
@@ -197,70 +199,6 @@ pub struct TransportPlan {
     pub(crate) levels: Levels,
 }
 
-/// The field's coefficients the transport takes.
-struct Coefficients {
-    /// The diffusion coefficient in um^2/s.
-    diffusion: f64,
-    /// The blood's share of the tissue.
-    porosity: f64,
-}
-
-impl Coefficients {
-    /// The coefficients of `field`. Errors for coefficients by map, a diffusion coefficient that
-    /// is not finite and `>= 0`, a porosity outside `(0, 1]`, a decay or a source, an initial
-    /// concentration that is not finite and `>= 0`, and a flux boundary.
-    fn of(field: &FieldSpec) -> Result<Coefficients, VoxelError> {
-        let id = &field.id;
-        let constant = |what: &str, c: &Coefficient| match c {
-            Coefficient::Constant(value) => Ok(*value),
-            Coefficient::Table(_) => Err(invalid(format!(
-                "field '{id}': {what}: the voxel engine takes a constant, not a table over a map"
-            ))),
-        };
-        let diffusion = constant("diffusion", &field.diffusion)?;
-        if !(diffusion.is_finite() && diffusion >= 0.0) {
-            return Err(invalid(format!(
-                "field '{id}': diffusion must be finite and >= 0, got {diffusion}"
-            )));
-        }
-        let porosity = constant("porosity", &field.porosity)?;
-        if !(porosity.is_finite() && porosity > 0.0 && porosity <= 1.0) {
-            return Err(invalid(format!(
-                "field '{id}': porosity, the blood's share of the tissue, must be in (0, 1], got \
-                 {porosity}"
-            )));
-        }
-        for (what, c) in [("decay", &field.decay), ("source", &field.source)] {
-            let value = constant(what, c)?;
-            if value != 0.0 {
-                return Err(invalid(format!(
-                    "field '{id}': {what} {value}: the voxel transport carries the field without \
-                     a {what}, its cells belong to the cell models"
-                )));
-            }
-        }
-        let initial = field.initial;
-        if !(initial.is_finite() && initial >= 0.0) {
-            return Err(invalid(format!(
-                "field '{id}': initial must be finite and >= 0, got {initial}"
-            )));
-        }
-        if let Some(b) =
-            (field.boundaries.iter()).find(|b| matches!(b.condition, Condition::Flux { .. }))
-        {
-            return Err(invalid(format!(
-                "field '{id}': boundary '{}': the voxel engine takes a concentration at an inflow \
-                 tag (dirichlet), not a flux",
-                b.tag
-            )));
-        }
-        Ok(Coefficients {
-            diffusion,
-            porosity,
-        })
-    }
-}
-
 /// The inflow concentration of `field` at `tag`: its table in `options`, else its constant
 /// `dirichlet` boundary on the tag, else 0 (blood that brings none of the field).
 fn inflow(field: &FieldSpec, options: &VoxelOptions, tag: &str) -> Result<InflowTable, VoxelError> {
@@ -332,7 +270,7 @@ impl TransportPlan {
         field: &FieldSpec,
         options: &VoxelOptions,
     ) -> Result<TransportPlan, VoxelError> {
-        let coefficients = Coefficients::of(field)?;
+        let coefficients = voxel_field(field)?;
         let cfl = options.cfl;
         if !(cfl.is_finite() && cfl > 0.0 && cfl <= 0.5) {
             return Err(invalid(format!("voxel.cfl must be in (0, 0.5], got {cfl}")));
@@ -724,7 +662,7 @@ fn tissue_faces(
     flow: &PerfusionSolution,
     advection: bool,
     voxel_cell: &[u32],
-    coefficients: &Coefficients,
+    coefficients: &VoxelField,
 ) -> (Vec<Face>, Vec<BoundaryFace>) {
     let grid = &problem.grid;
     let [nx, ny, nz] = grid.dims;

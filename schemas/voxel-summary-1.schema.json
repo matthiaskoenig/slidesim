@@ -225,6 +225,50 @@
         }
       ]
     },
+    "VoxelLevel": {
+      "additionalProperties": false,
+      "description": "A time step level of the multirate transport of a field: its cells and faces and the work\nof the run on it.",
+      "properties": {
+        "cells": {
+          "description": "The cells of the level: tissue voxels and vessel pieces.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "face_events": {
+          "description": "The face events of the level over the run, its faces times its steps: the fluxes the\ntransport computed on the level, each a two-stage step of a face.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "faces": {
+          "description": "The faces of the level (each the finer level of its two cells), the boundary faces (bead\nlinks, roots) among them.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level": {
+          "description": "The level `l`, from 0: its step is the base step over `2^l`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "steps": {
+          "description": "The steps the level took over the run: `2^l` per base step.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "level",
+        "cells",
+        "faces",
+        "steps",
+        "face_events"
+      ],
+      "type": "object"
+    },
     "VoxelPerfusionSummary": {
       "additionalProperties": false,
       "description": "The steady perfusion of a voxel run. Flows in um^3/s, positive into the tissue and the trees\nfrom outside the domain.",
@@ -300,7 +344,7 @@
       "description": "The wall time in s of each phase of a voxel run.",
       "properties": {
         "output": {
-          "description": "The store, in the beads mode with the trees' graph of its vessels.",
+          "description": "The store: the properties, the vessels (in the beads mode with the trees' graph), the\nfields at the output times (their concentrations read from the device and their levels\nwritten) and the totals.",
           "format": "double",
           "type": "number"
         },
@@ -318,11 +362,17 @@
           "description": "The whole run, up to the summary.",
           "format": "double",
           "type": "number"
+        },
+        "transport": {
+          "description": "The transport of the fields: their plans, their steps and their totals.",
+          "format": "double",
+          "type": "number"
         }
       },
       "required": [
         "setup",
         "perfusion",
+        "transport",
         "output",
         "total"
       ],
@@ -342,6 +392,85 @@
           "type": "string"
         }
       ]
+    },
+    "VoxelTransportSummary": {
+      "additionalProperties": false,
+      "description": "The transport of one field of a voxel run: its steps, its multirate levels, its balance and\nits timings.",
+      "properties": {
+        "base_dt": {
+          "description": "The base step in s, the step of level 0: the step at which the median tissue cell is\nstable, at most `voxel.curve_dt` and `time.end`. A base step that ends at an output or a\ncurve time is shortened to it.",
+          "format": "double",
+          "type": "number"
+        },
+        "base_steps": {
+          "description": "The base steps taken from time 0 to `time.end`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "field": {
+          "description": "The field, its `id` in the study.",
+          "type": "string"
+        },
+        "levels": {
+          "description": "Each level from level 0 up to the highest a cell needs (a cell of level `l` steps with\n`base_dt / 2^l`).",
+          "items": {
+            "$ref": "#/$defs/VoxelLevel"
+          },
+          "type": "array"
+        },
+        "residual": {
+          "description": "The largest balance residual over the curve times, in magnitude: `|amount(t) -\namount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'\n`<field>.residual`.",
+          "format": "double",
+          "type": "number"
+        },
+        "stable_dt": {
+          "description": "The largest stable step of a single rate transport in s: that of the fastest cell, the\nstep of the finest level at most.",
+          "format": "double",
+          "type": "number"
+        },
+        "timings": {
+          "$ref": "#/$defs/VoxelTransportTimings",
+          "description": "The wall time of the transport of the field."
+        }
+      },
+      "required": [
+        "field",
+        "base_dt",
+        "stable_dt",
+        "base_steps",
+        "levels",
+        "residual",
+        "timings"
+      ],
+      "type": "object"
+    },
+    "VoxelTransportTimings": {
+      "additionalProperties": false,
+      "description": "The wall time in s of the transport of one field.",
+      "properties": {
+        "output": {
+          "description": "The field and its lumen concentrations at the output times, read from the device and\nwritten to the store (also counted in the phase `output`).",
+          "format": "double",
+          "type": "number"
+        },
+        "plan": {
+          "description": "The plan (the finite volumes, the levels) and the transport on its device.",
+          "format": "double",
+          "type": "number"
+        },
+        "steps": {
+          "description": "The steps from time 0 to `time.end`, with the totals at the curve times.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "plan",
+        "steps",
+        "output"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -368,6 +497,13 @@
       "$ref": "#/$defs/ThreadsSummary",
       "description": "The threads of the run on the CPU, and where their number came from."
     },
+    "transport": {
+      "description": "The transport of each field, in the order of the study's fields.",
+      "items": {
+        "$ref": "#/$defs/VoxelTransportSummary"
+      },
+      "type": "array"
+    },
     "version": {
       "const": "voxel-summary/1",
       "description": "The version, exactly `voxel-summary/1`.",
@@ -380,6 +516,7 @@
     "threads",
     "grid",
     "perfusion",
+    "transport",
     "phases"
   ],
   "title": "VoxelSummary",

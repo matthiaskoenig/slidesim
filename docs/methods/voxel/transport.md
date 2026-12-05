@@ -1,11 +1,12 @@
 # Transport
 
-!!! info "Being built"
+!!! success "Implemented"
 
     The multirate scheme runs on the CPU and on an NVIDIA GPU (`voxel::transport`, the levels
-    in `voxel::transport::levels`, the kernels in `crates/voxel/kernels/transport.cu`); the
-    fields over time in `result/3` are still to be built. The page describes the scheme as it
-    runs on the CPU; the GPU runs the same scheme step for step.
+    in `voxel::transport::levels`, the kernels in `crates/voxel/kernels/transport.cu`), and
+    `slidesim run` transports the fields of a voxel study and writes them over time to
+    `result/3` ([In a run](#in-a-run)). The page describes the scheme as it runs on the CPU; the
+    GPU runs the same scheme step for step.
 
 One field is carried by the blood: a contrast agent such as gadoxetate, with a concentration per
 tissue voxel (in its sinusoidal blood) and per vessel node (in its lumen). The hepatocytes do
@@ -370,6 +371,37 @@ same bits in either precision. Per base step, with the device memory the transpo
 
 At 1000 um the step is bound by its some 2500 kernels in sequence (2 (2^9 - 1) events of the
 levels), not by the cells.
+
+## In a run
+
+`slidesim run` transports each field of a voxel study after the steady perfusion, on the same
+device and in the same precision, one field after the other: a field's plan and its state exist
+while it runs. The base step \(\Delta t\) is the step at which the median tissue cell is stable
+(the lower median of \(\text{cfl}\, S_c / \text{rate}_c\) over the tissue cells), at most the
+curve step `voxel.curve_dt` and `time.end`; the levels follow from it, so the slow tissue takes
+one step per base step and the vessels and the voxels beside the beads take theirs on finer
+levels.
+
+The transport stops at every output time and every curve time (every `voxel.curve_dt` from 0,
+and `time.end`; a curve time within \(10^{-9}\) curve steps of an output time is that time). It
+advances from stop to stop in base steps, the rest before a stop in one step where it is at most
+a base step and in two equal steps where it is longer, so no stop takes a sliver of a step; a
+shorter step keeps the levels and shortens each level's step alike, which keeps every cell
+stable. At an output time the run writes the concentration in the blood of each voxel and, in
+the trees mode, in the lumen of each vessel piece ([Result store](store.md)); at a curve time it
+takes the totals: the amounts in the blood and in the lumen, the amount that entered and left
+through each tag since time 0 (the roots of a tree summed), the continuity amount and the
+balance residual \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
+\text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\). The summary
+records per field the base step, the stable step of a single rate scheme, the base steps taken,
+per level its cells, faces, steps (\(2^\ell\) per base step) and face events (faces times
+steps), the largest residual and the wall time of the plan, the steps and the output.
+
+On a CUDA device the transport needs about 153 bytes per cell in `float` (217 in double); the
+perfusion's arrays are released when its solve ends, so the transport has the card to itself.
+A 24 GB card so takes some 1.5e8 cells: set 10 at 100 um (2e8 voxels) asks for 30.6 GB and is
+refused before any array of the transport is allocated, naming both numbers. Larger grids are
+the subject of the windows and the multi-GPU runs of a later stage.
 
 ## References
 

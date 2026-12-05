@@ -2251,9 +2251,24 @@ fn result_carries_the_slide() {
 }
 
 /// The study of vessel set 10 (`testdata/studies/voxels`) in the terminal mode `mode` (`beads`
-/// or `trees`) at `voxel_um`, written into `dir` with its scene as `<mode>_<voxel_um>.study.json`
-/// and `.scene.json`: the scene's vessel set by its absolute path.
+/// or `trees`) at `voxel_um` over 1 s, its output times 0 and 1 s ([`voxel_study_over`]).
 fn voxel_study(dir: &Path, mode: &str, voxel_um: f64) -> PathBuf {
+    voxel_study_over(dir, mode, voxel_um, &[0.0, 1.0], |_| {})
+}
+
+/// The study of vessel set 10 (`testdata/studies/voxels`) in the terminal mode `mode` (`beads`
+/// or `trees`) at `voxel_um` with the output times `outputs` (to `time.end`, the last), changed
+/// by `change`, written into `dir` with its scene as `<mode>_<voxel_um>.study.json` and
+/// `.scene.json`: the scene's vessel set by its absolute path. The shipped studies run 300 s,
+/// too long for the debug build: the transport of set 10 at 1000 um takes about a second of
+/// the debug build per second of the run with beads, more with trees.
+fn voxel_study_over(
+    dir: &Path,
+    mode: &str,
+    voxel_um: f64,
+    outputs: &[f64],
+    change: impl FnOnce(&mut Value),
+) -> PathBuf {
     let voxels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
     let read = |name: &str| -> Value {
         serde_json::from_str(&std::fs::read_to_string(voxels.join(name)).unwrap()).unwrap()
@@ -2265,10 +2280,29 @@ fn voxel_study(dir: &Path, mode: &str, voxel_um: f64) -> PathBuf {
     let mut study = read(&format!("vessels_10_ged_{mode}.study.json"));
     let name = format!("{mode}_{voxel_um}");
     study["scene"] = Value::from(format!("{name}.scene.json"));
+    study["time"]["end"] = Value::from(*outputs.last().unwrap());
+    study["time"]["outputs"] = Value::from(outputs);
+    change(&mut study);
     std::fs::write(dir.join(format!("{name}.scene.json")), scene.to_string()).unwrap();
     let path = dir.join(format!("{name}.study.json"));
     std::fs::write(&path, study.to_string()).unwrap();
     path
+}
+
+/// The array `path` (`/a/b`) of the store `result.zarr` in `out`: its shape and its values.
+fn zarr_array<T: zarrs::array::ElementOwned>(out: &Path, path: &str) -> (Vec<u64>, Vec<T>) {
+    let storage = std::sync::Arc::new(
+        zarrs::filesystem::FilesystemStore::new(out.join("result.zarr")).unwrap(),
+    );
+    let array = zarrs::array::Array::open(storage, path).unwrap();
+    let values: Vec<T> = array.retrieve_array_subset(&array.subset_all()).unwrap();
+    (array.shape().to_vec(), values)
+}
+
+/// The JSON of the metadata `zarr.json` of the node `path` (`a/b`) of the store in `out`.
+fn zarr_metadata(out: &Path, path: &str) -> Value {
+    let file = out.join("result.zarr").join(path).join("zarr.json");
+    serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap()
 }
 
 /// The beads study of vessel set 10 at `voxel_um` ([`voxel_study`]).
@@ -2300,16 +2334,10 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
         "{}",
         run.stdout
     );
-    // The engine says which parts of the study it does not run yet, in one line.
-    let not_run: Vec<&str> = (run.stderr.lines())
-        .filter(|line| line.contains("runs the steady perfusion alone"))
-        .collect();
-    assert_eq!(not_run.len(), 1, "{}", run.stderr);
-    assert!(
-        not_run[0].contains("fields [ged] (their transport to time.end 300 s)"),
-        "{}",
-        run.stderr
-    );
+    // The engine runs the whole study: no line names parts it does not run; a line per field
+    // tells of its transport.
+    assert!(!run.stderr.contains("does not run"), "{}", run.stderr);
+    assert!(run.stdout.contains("transport of ged: "), "{}", run.stdout);
     // The same options stop a run of the finite elements, in PETSc's initialization.
     let fem = slidesim_with_env(
         &args(&lobule_study(), &dir.join("fem"), &[]),
@@ -2351,7 +2379,12 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
         parsed.perfusion.imbalance
     );
     let phases = parsed.phases;
-    for phase in [phases.setup, phases.perfusion, phases.output] {
+    for phase in [
+        phases.setup,
+        phases.perfusion,
+        phases.transport,
+        phases.output,
+    ] {
         assert!(phase > 0.0 && phase <= phases.total, "{phases:?}");
     }
 
@@ -2551,6 +2584,175 @@ fn an_invalid_voxel_study_reports_its_own_error_before_petsc() {
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(run.stderr.contains("absent.study.json"), "{}", run.stderr);
     assert!(!run.stderr.contains("--device"), "{}", run.stderr);
+}
+
+/// A voxel run transports the study's fields and writes each at every output time: level 0 of
+/// `fields/ged` is `[T, nz, ny, nx]`, every level has a range per output time, a voxel outside
+/// the blood (a bead) is NaN, and the summary has the transport's levels.
+#[test]
+fn voxel_run_writes_fields_at_every_output_time() {
+    let dir = scratch("voxel_run_writes_fields_at_every_output_time");
+    // From an empty tissue the beads fill it: the range grows over time.
+    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 15.0, 30.0], |study| {
+        study["fields"][0]["initial"] = Value::from(0.0);
+    });
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim(&run_args);
+    assert_success(&run);
+    assert!(run.stdout.contains("transport of ged: "), "{}", run.stdout);
+
+    let (shape, values) = zarr_array::<f32>(&out, "/fields/ged/0");
+    assert_eq!(shape, [3, 20, 100, 100]);
+    let (_, bead) = zarr_array::<f32>(&out, "/properties/bead_tag/0");
+    let voxels = bead.len();
+    for (t, at) in values.chunks(voxels).enumerate() {
+        for (n, (&u, &tag)) in at.iter().zip(&bead).enumerate() {
+            assert_eq!(
+                u.is_nan(),
+                tag > 0.0,
+                "time {t}, voxel {n}: {u} with bead {tag}"
+            );
+            assert!(u.is_nan() || u >= 0.0, "time {t}, voxel {n}: {u}");
+        }
+    }
+    let levels =
+        zarr_metadata(&out, "fields/ged")["attributes"]["ome"]["multiscales"][0]["datasets"]
+            .as_array()
+            .unwrap()
+            .len();
+    assert_eq!(levels, 2);
+    for level in 0..levels {
+        let range = &zarr_metadata(&out, &format!("fields/ged/{level}"))["attributes"]["range"];
+        let ranges: Vec<Vec<f64>> = (range.as_array().unwrap().iter()).map(numbers).collect();
+        assert_eq!(ranges.len(), 3, "level {level}: {range}");
+        assert_eq!(ranges[0], [0.0, 0.0], "level {level}");
+        assert!(
+            ranges[1][1] > 0.0 && ranges[2][1] >= ranges[1][1] && ranges[2][1] <= 0.5 + 1e-6,
+            "level {level}: {range}"
+        );
+    }
+    // The vessels of the beads mode are the trees' graph, not transported: NaN at each time.
+    let (shape, lumen) = zarr_array::<f32>(&out, "/vessels/ged");
+    assert_eq!(shape[0], 3);
+    assert!(lumen.iter().all(|u| u.is_nan()));
+
+    let summary: contracts::VoxelSummary =
+        serde_json::from_str(&std::fs::read_to_string(out.join("summary.json")).unwrap()).unwrap();
+    let [transport] = summary.transport.as_slice() else {
+        panic!("one field: {:?}", summary.transport);
+    };
+    assert_eq!(transport.field, "ged");
+    assert!(transport.base_steps > 0 && transport.base_dt <= 1.0);
+    assert!(transport.stable_dt <= transport.base_dt);
+    let cells: u64 = transport.levels.iter().map(|l| l.cells).sum();
+    let free = bead.iter().filter(|&&t| t == 0.0).count() as u64;
+    assert_eq!(cells, free, "a cell per voxel outside the beads");
+    for (l, level) in transport.levels.iter().enumerate() {
+        assert_eq!(level.level, l as u32);
+        assert_eq!(level.steps, transport.base_steps << l);
+        assert_eq!(level.face_events, level.faces * level.steps);
+    }
+    assert!(summary.phases.transport > 0.0);
+}
+
+/// `voxel.full_resolution_times` limits the two finest levels of a field to the output times it
+/// lists: at another output time level 0 has no chunk (NaN where read, its range null), and the
+/// coarsest level (here level 1, the grid of 1000 um has two) holds every time.
+#[test]
+fn full_resolution_times_limit_the_two_finest_levels() {
+    let dir = scratch("full_resolution_times_limit_the_two_finest_levels");
+    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 1.0, 2.0], |study| {
+        study["voxel"] = serde_json::json!({"full_resolution_times": [0.0, 2.0]});
+    });
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    assert_success(&slidesim(&run_args));
+
+    let level_0 = out.join("result.zarr/fields/ged/0/c");
+    assert!(level_0.join("0").is_dir() && level_0.join("2").is_dir());
+    assert!(
+        !level_0.join("1").exists(),
+        "level 0 at time 1 is not written"
+    );
+    let (shape, values) = zarr_array::<f32>(&out, "/fields/ged/0");
+    let voxels = (shape[1] * shape[2] * shape[3]) as usize;
+    let finite = |at: &[f32]| at.iter().filter(|u| u.is_finite()).count();
+    let times: Vec<&[f32]> = values.chunks(voxels).collect();
+    assert!(finite(times[0]) > 0 && finite(times[2]) == finite(times[0]));
+    assert_eq!(finite(times[1]), 0);
+    let range = &zarr_metadata(&out, "fields/ged/0")["attributes"]["range"];
+    assert!(
+        range[0].is_array() && range[1].is_null() && range[2].is_array(),
+        "{range}"
+    );
+
+    let (shape, values) = zarr_array::<f32>(&out, "/fields/ged/1");
+    let voxels = (shape[1] * shape[2] * shape[3]) as usize;
+    for (t, at) in values.chunks(voxels).enumerate() {
+        assert!(finite(at) > 0, "level 1 at time {t}");
+    }
+}
+
+/// The totals of a trees run, read from the store: per field the amounts in the blood and in
+/// the lumen, the inflow and outflow per root tag and the continuity amount at every curve time,
+/// and the balance residual, which closes to rounding on the CPU.
+#[test]
+fn totals_close_the_balance() {
+    let dir = scratch("totals_close_the_balance");
+    let study = voxel_study_over(&dir, "trees", 1000.0, &[0.0, 1.0], |study| {
+        study["fields"][0]["initial"] = Value::from(0.0);
+        study["voxel"] = serde_json::json!({"curve_dt": 0.25});
+    });
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    assert_success(&slidesim(&run_args));
+
+    let names = zarr_metadata(&out, "totals")["attributes"]["names"].clone();
+    let mut expected = vec![
+        "ged.amount.blood".to_string(),
+        "ged.amount.lumen".to_string(),
+    ];
+    for tag in ["A_root", "P_root", "V_root"] {
+        expected.push(format!("ged.inflow.{tag}"));
+        expected.push(format!("ged.outflow.{tag}"));
+    }
+    expected.extend(["ged.continuity".to_string(), "ged.residual".to_string()]);
+    assert_eq!(names, serde_json::json!(expected));
+    let total = |name: &str| zarr_array::<f64>(&out, &format!("/totals/{name}")).1;
+    assert_eq!(total("time"), [0.0, 0.25, 0.5, 0.75, 1.0]);
+    let residual = total("ged.residual");
+    assert!(
+        residual.iter().all(|r| r.abs() <= 1e-12),
+        "the balance {residual:?}"
+    );
+    // The roots of the arterial and portal trees bring the field in, the lumen fills first.
+    let inflow = total("ged.inflow.A_root");
+    assert!(inflow[0] == 0.0 && inflow[4] > 0.0, "{inflow:?}");
+    let lumen = total("ged.amount.lumen");
+    let blood = total("ged.amount.blood");
+    assert!(lumen[0] == 0.0 && lumen[4] > 0.0, "{lumen:?}");
+    let amount = lumen[4] + blood[4];
+    let entered: f64 = ["A_root", "P_root", "V_root"]
+        .iter()
+        .map(|tag| total(&format!("ged.inflow.{tag}"))[4] - total(&format!("ged.outflow.{tag}"))[4])
+        .sum();
+    let balance = (amount - entered - total("ged.continuity")[4]) / inflow[4];
+    assert!(balance.abs() <= 1e-12, "{balance:e}");
+    let summary = summary_json(&out);
+    assert!(
+        summary["transport"][0]["residual"].as_f64().unwrap() <= 1e-12,
+        "{summary}"
+    );
+    // The lumen concentrations of the vessel pieces at each output time.
+    let (shape, lumen) = zarr_array::<f32>(&out, "/vessels/ged");
+    let pieces = summary["perfusion"]["nodes"].as_u64().unwrap();
+    assert_eq!(shape, [2, pieces]);
+    assert!(lumen.iter().all(|u| u.is_finite() && *u >= 0.0));
+    assert!(lumen[pieces as usize..].iter().any(|&u| u > 0.0));
 }
 
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after

@@ -262,13 +262,22 @@ target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.j
 The study and its scene are checked first, and their own errors reported before anything else
 ([The voxel engine](contracts.md#the-voxel-engine)), then a grid the host has too little memory
 for is refused; only then does the run read the vessel set and replace the outputs of an earlier
-run in `DIR`, `result.zarr` and `summary.json`. It writes the store
-[`result/3`](contracts.md#result3) (the tissue's pressure, the voxels' lumen and tissue
-fractions, with beads the bead of each voxel, and the vessel pieces with their flow) and the
-summary [`voxel-summary/1`](contracts.md#voxel-summary1), and prints the solve's iterations,
-residual and imbalance, the device and the threads in one line. This version solves the steady
-perfusion alone: a line on stderr lists the parts of the study it does not run yet (the
-transport of the fields, cells and others the study names).
+run in `DIR`, `result.zarr` and `summary.json`. It solves the steady perfusion, then transports
+each field of the study through it from time 0 to `time.end` on the same device, with its own
+multirate time steps ([Transport](methods/voxel/transport.md#in-a-run); `time.dt` takes no
+part). It writes the store [`result/3`](contracts.md#result3) (the tissue's pressure, the voxels'
+lumen and tissue fractions, with beads the bead of each voxel, each field's concentration in the
+blood at every output time, the vessel pieces with their flow and the fields' lumen
+concentrations, and the totals at every `voxel.curve_dt`: the amounts, the inflow and outflow
+per tag and the balance) and the summary [`voxel-summary/1`](contracts.md#voxel-summary1). It
+prints the solve's iterations, residual and imbalance, the device and the threads in one line,
+and a line per field with its base steps, levels and balance residual. A line on stderr lists
+the parts of the study the engine does not run (`cells`, `result.raster`, the finite elements'
+`solver` and `mesh` options) where the study names them.
+
+The study's output times cost a field's pyramid each: a 300 s run of set 10 at 100 um writes
+some 0.8 GB per output time and field. `voxel.full_resolution_times` keeps levels 0 and 1 to
+the times it lists.
 
 ## Cell models
 

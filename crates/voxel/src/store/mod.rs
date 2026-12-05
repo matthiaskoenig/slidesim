@@ -15,11 +15,15 @@
 //!   ([`multiscale::shard_dims`]), the chunks of a shard in C order, zstd level 3 within; a
 //!   chunk of NaN alone is not stored. The arrays' dimension names are their axes. Each level's
 //!   attribute `range` is `[min, max]` of its finite values (`null` without one); a field's is
-//!   a list of those per output time, `null` for a time not written.
+//!   a list of those per output time, `null` for a time not written. A field's levels 0 and 1
+//!   may be left out at an output time ([`FieldLevels::Coarse`]); its coarsest level holds every
+//!   time written.
 //! - `vessels/{start, end, radius, tree, flow}`: per vessel piece of the trees' graph its end
 //!   points (um, `[n, 3]`), its radius (um), its tree (u8, an index into the attribute `trees`
 //!   of the group `vessels`, the letters of the trees in the order of their first piece) and
-//!   the flow through it (um^3/s), each with the attribute `units` but `tree`.
+//!   the flow through it (um^3/s), each with the attribute `units` but `tree`; and per field
+//!   `vessels/<field>` (f32, `[T, n]`, chunks of a time), the concentration in each piece's lumen
+//!   at each output time (mM), NaN until written.
 //! - `totals/<name>`: time courses (f64) over `totals/time` (s), each with the attributes
 //!   `units` and `description`; the attribute `names` of the group lists them but `time`.
 //!
@@ -55,6 +59,30 @@ const ZSTD_LEVEL: i32 = 3;
 
 /// The rows of a chunk of the arrays of `vessels`.
 const VESSEL_ROWS: u64 = 1 << 20;
+
+/// The finest levels of a field an output time may leave out ([`FieldLevels::Coarse`]): levels
+/// 0 and 1.
+pub const FULL_RESOLUTION_LEVELS: usize = 2;
+
+/// The levels of a field written at an output time ([`Store::write_field`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldLevels {
+    /// Every level.
+    All,
+    /// The levels from [`FULL_RESOLUTION_LEVELS`] on, and the coarsest level always: levels 0
+    /// and 1 below the coarsest stay NaN at the time (no chunk stored), their range `null`.
+    Coarse,
+}
+
+impl FieldLevels {
+    /// The first level written of an image of `levels` levels.
+    fn first(self, levels: usize) -> usize {
+        match self {
+            FieldLevels::All => 0,
+            FieldLevels::Coarse => FULL_RESOLUTION_LEVELS.min(levels - 1),
+        }
+    }
+}
 
 /// A time course of the run: `totals/<name>`, a value per time of `totals/time`.
 #[derive(Debug, Clone, PartialEq)]
@@ -98,8 +126,20 @@ pub struct Store {
     meta: Result3Meta,
     fields: Vec<Field>,
     properties_written: Vec<bool>,
-    vessels_written: bool,
+    /// The vessel pieces once the vessels are written, and per field the output times of its
+    /// lumen concentrations written.
+    vessels: Option<Vessels>,
     totals_written: bool,
+}
+
+/// The vessels of a store once written: the number of pieces and the lumen concentrations of
+/// each field written per output time.
+#[derive(Debug)]
+struct Vessels {
+    /// The pieces.
+    nodes: usize,
+    /// Per field (in the order of the attributes' fields), each output time written.
+    written: Vec<Vec<bool>>,
 }
 
 /// A [`VoxelError::Store`] of the node `path`.
@@ -153,7 +193,7 @@ impl Store {
             meta: meta.clone(),
             fields: Vec::new(),
             properties_written: vec![false; meta.properties.len()],
-            vessels_written: false,
+            vessels: None,
             totals_written: false,
         };
         let mut root = Map::new();
@@ -204,7 +244,7 @@ impl Store {
         }
         self.check_values(&path, values, weight)?;
         let mut image = self.image(&path, name, false)?;
-        let ranges = write_levels(&image, None, values, weight, &path)?;
+        let ranges = write_levels(&image, None, 0, values, weight, &path)?;
         for ((array, range), level) in image.levels.iter_mut().zip(ranges).zip(0..) {
             array
                 .attributes_mut()
@@ -216,7 +256,9 @@ impl Store {
     }
 
     /// Writes the field `name` at the output time `time_index` from its value per voxel
-    /// `values`, as [`Store::write_property`] writes a property, and its range at that time.
+    /// `values`, as [`Store::write_property`] writes a property, and its range at that time:
+    /// every level, or with [`FieldLevels::Coarse`] the levels from [`FULL_RESOLUTION_LEVELS`]
+    /// on and the coarsest (the coarse levels made from `values` all the same).
     ///
     /// Errors: those of [`Store::write_property`] (for a field), and a time index past the
     /// attributes' times or written before.
@@ -226,6 +268,7 @@ impl Store {
         time_index: usize,
         values: &[f32],
         weight: Option<&[f32]>,
+        levels: FieldLevels,
     ) -> Result<(), VoxelError> {
         let path = format!("/fields/{name}");
         let Some(f) = self.fields.iter().position(|field| field.name == name) else {
@@ -249,7 +292,8 @@ impl Store {
         }
         self.check_values(&path, values, weight)?;
         let field = &mut self.fields[f];
-        let ranges = write_levels(&field.image, Some(time_index), values, weight, &path)?;
+        let first = levels.first(field.image.levels.len());
+        let ranges = write_levels(&field.image, Some(time_index), first, values, weight, &path)?;
         for (level, range) in ranges.into_iter().enumerate() {
             field.ranges[level][time_index] = range;
         }
@@ -258,7 +302,8 @@ impl Store {
     }
 
     /// Writes the vessel pieces of `graph`, each with its flow `flows` (um^3/s, a value per
-    /// node), as `vessels/*`.
+    /// node), as `vessels/*`, and makes the array `vessels/<field>` of each field's lumen
+    /// concentrations (all NaN until [`Store::write_vessel_field`]).
     ///
     /// Errors: [`VoxelError::Store`] for `flows` not of a value per node, vessels written
     /// before, and where the store cannot be written.
@@ -270,7 +315,7 @@ impl Store {
                 flows.len()
             )));
         }
-        if self.vessels_written {
+        if self.vessels.is_some() {
             return Err(error("/vessels", "the vessels are written twice"));
         }
         let mut trees: Vec<TreeId> = Vec::new();
@@ -300,7 +345,81 @@ impl Store {
         self.rows("/vessels/radius", &[rows], &radius, units("um"))?;
         self.rows("/vessels/tree", &[rows], &tree, None)?;
         self.rows("/vessels/flow", &[rows], flows, units("um^3/s"))?;
-        self.vessels_written = true;
+        let times = self.meta.times.len() as u64;
+        for field in &self.meta.fields {
+            let path = format!("/vessels/{field}");
+            let chunk = vec![1, rows.clamp(1, VESSEL_ROWS)];
+            let mut builder = <f32 as Element>::builder(vec![times, rows], chunk);
+            builder.bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(ZSTD_LEVEL, false))]);
+            if let Some(Value::Object(attributes)) = units("mM") {
+                builder.attributes(attributes);
+            }
+            builder.dimension_names(Some(["t", "piece"]));
+            let array =
+                (builder.build(self.storage.clone(), &path)).map_err(|e| error(&path, e))?;
+            store_metadata(&array).map_err(|e| error(&path, e))?;
+        }
+        self.vessels = Some(Vessels {
+            nodes: n,
+            written: vec![vec![false; self.meta.times.len()]; self.meta.fields.len()],
+        });
+        Ok(())
+    }
+
+    /// Writes the concentration of the field `name` in the lumen of each vessel piece at the
+    /// output time `time_index`, `values` in mM (a value per piece, in the order of the graph
+    /// [`Store::write_vessels`] wrote), into `vessels/<name>`.
+    ///
+    /// Errors: [`VoxelError::Store`] before the vessels are written, for a field the attributes
+    /// do not name, a time index past their times or written before, `values` not of a value
+    /// per piece, and where the store cannot be written.
+    pub fn write_vessel_field(
+        &mut self,
+        name: &str,
+        time_index: usize,
+        values: &[f32],
+    ) -> Result<(), VoxelError> {
+        let path = format!("/vessels/{name}");
+        let Some(vessels) = &mut self.vessels else {
+            return Err(error(&path, "the vessels are not written yet"));
+        };
+        let Some(f) = self.meta.fields.iter().position(|field| field == name) else {
+            return Err(VoxelError::Store(format!(
+                "the field '{name}' is not one of the attributes' fields {:?}",
+                self.meta.fields
+            )));
+        };
+        let times = self.meta.times.len();
+        if time_index >= times {
+            return Err(error(
+                &path,
+                format!("time index {time_index}, and the attributes have {times} output times"),
+            ));
+        }
+        if vessels.written[f][time_index] {
+            return Err(error(
+                &path,
+                format!("the time index {time_index} is written twice"),
+            ));
+        }
+        if values.len() != vessels.nodes {
+            return Err(error(
+                &path,
+                format!(
+                    "{} values for the {} vessel pieces",
+                    values.len(),
+                    vessels.nodes
+                ),
+            ));
+        }
+        if !values.is_empty() {
+            let array = Array::open(self.storage.clone(), &path).map_err(|e| error(&path, e))?;
+            let t = time_index as u64;
+            let subset = ArraySubset::new_with_ranges(&[t..t + 1, 0..values.len() as u64]);
+            (array.store_array_subset_opt(&subset, values, &codec_options()))
+                .map_err(|e| error(&path, e))?;
+        }
+        vessels.written[f][time_index] = true;
         Ok(())
     }
 
@@ -539,6 +658,12 @@ trait Element: zarrs::array::Element + Copy {
     fn builder(shape: Vec<u64>, chunk: Vec<u64>) -> ArrayBuilder;
 }
 
+impl Element for f32 {
+    fn builder(shape: Vec<u64>, chunk: Vec<u64>) -> ArrayBuilder {
+        ArrayBuilder::new(shape, chunk, data_type::float32(), f32::NAN)
+    }
+}
+
 impl Element for f64 {
     fn builder(shape: Vec<u64>, chunk: Vec<u64>) -> ArrayBuilder {
         ArrayBuilder::new(shape, chunk, data_type::float64(), f64::NAN)
@@ -590,12 +715,13 @@ fn range_json(range: Option<[f32; 2]>) -> Value {
     })
 }
 
-/// Writes every level of `image` (at the output time `time`, for a field) from level 0
-/// `values`, each coarser level from the one before ([`multiscale::coarsen`]) weighted by
-/// `weight` or plain; the range of each level.
+/// Writes the levels of `image` from `first` on (at the output time `time`, for a field) from
+/// level 0 `values`, each coarser level from the one before ([`multiscale::coarsen`]) weighted
+/// by `weight` or plain; the range of each level, `None` for a level not written.
 fn write_levels(
     image: &Image,
     time: Option<usize>,
+    first: usize,
     values: &[f32],
     weight: Option<&[f32]>,
     path: &str,
@@ -612,7 +738,7 @@ fn write_levels(
             .map_err(|e| error(&format!("{path}/{k}"), e))?;
         Ok(multiscale::range(level))
     };
-    let mut ranges = vec![store(0, values)?];
+    let mut ranges = vec![if first == 0 { store(0, values)? } else { None }];
     if image.levels.len() == 1 {
         return Ok(ranges);
     }
@@ -630,9 +756,12 @@ fn write_levels(
         }),
     };
     for k in 1..image.levels.len() {
-        let single: Vec<f32> = level.values.iter().map(|&v| v as f32).collect();
-        ranges.push(store(k, &single)?);
-        drop(single);
+        if k >= first {
+            let single: Vec<f32> = level.values.iter().map(|&v| v as f32).collect();
+            ranges.push(store(k, &single)?);
+        } else {
+            ranges.push(None);
+        }
         if k + 1 < image.levels.len() {
             let (values, weights) = (&level.values, &level.weights);
             level = multiscale::coarsen(level.dims, |n| values[n], |n| weights[n]);
