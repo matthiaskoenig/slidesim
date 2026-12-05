@@ -142,7 +142,12 @@ pub fn run(
     };
     // The host memory the run takes at least, before it reads or allocates anything large.
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
-    host::ensure_host_fits(voxels, &on, host::available_host_memory())?;
+    host::ensure_host_fits(
+        voxels,
+        study.fields.len(),
+        &on,
+        host::available_host_memory(),
+    )?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
@@ -190,6 +195,8 @@ pub fn run(
         drop(pressure);
         solution.tissue_pa = Vec::new();
         store.write_property("lumen_fraction", &problem.fractions.lumen, None)?;
+        // The plans need of the fractions the tissue's alone.
+        problem.fractions.lumen = Vec::new();
         store.write_property("tissue_fraction", &problem.fractions.tissue, None)?;
         if beads {
             let tag: Vec<f32> = problem.bead_tag.iter().map(|&t| f32::from(t)).collect();
@@ -223,7 +230,9 @@ pub fn run(
         let mut transport = Vec::new();
         let mut transport_time = 0.0;
         // The perfusion's problem and solution until the last field's plan: its transport runs
-        // without them, its host memory the transport's alone (`host`'s phases).
+        // without them, its host memory the transport's alone; the transports of the fields
+        // before it keep what the later plans need, the faces' flows and the tissue fraction
+        // above all (`host`'s phases).
         let mut perfused = Some((problem, solution));
         for (i, field) in study.fields.iter().enumerate() {
             log::info!("voxel run: transport of {}: plan", field.id);

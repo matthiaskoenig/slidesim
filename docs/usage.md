@@ -302,16 +302,17 @@ all: `voxel.full_resolution_times` keeps those two levels to the times it lists,
 levels hold every output time.
 
 The memory a run needs grows with the voxels of its box and with the voxels the terminals' balls
-reach. On a GPU the transport needs some 80 bytes per cell in single precision (130 in double),
-and 32 bytes per voxel of each terminal's ball in the trees mode, so a 24 GB card holds about
-2.8e8 voxels with few such links: set 10 at 100 um (2e8 voxels) fits, set 1000 in the trees mode
-at 100 um does not (its 3003 balls of 4000 um reach 6.7e8 voxels, 21.5 GB of links). A grid too
-large is refused right after the perfusion problem is assembled, before the solve, the error
-naming the bytes needed and free. The
-host needs at least 392 bytes per voxel on the CPU and 192 with a GPU (the peak of the run's
-phases: the perfusion's problem and solution are dropped before the last field's transport), and
-a grid the host has too little memory for is refused before the vessel set is read. A tree may
-branch outside the box and enter it any number of times (set 1000's arterial tree enters its box
+reach. On a GPU the transport needs some 80 bytes per cell in single precision (130 in double), and
+32 bytes per voxel of each terminal's ball in the trees mode, so a 24 GB card holds about 2.8e8
+voxels with few such links: set 10 at 100 um (2e8 voxels) fits, set 1000 in the trees mode at 100 um
+does not (its 3003 balls of 4000 um reach 6.7e8 voxels, 21.5 GB of links). A grid too large is
+refused right after the perfusion problem is assembled, before the solve, the error naming the bytes
+needed and free. The host needs at least 392 bytes per voxel on the CPU and 192 with a GPU (the peak
+of the run's phases: the perfusion's problem and solution are dropped before the last field's
+transport; in a study of several fields the transports of the fields before it keep the 28 bytes per
+voxel of the faces' flows and the tissue fraction which the later fields' plans need, 420 and 210 in
+all), and a grid the host has too little memory for is refused before the vessel set is read. A tree
+may branch outside the box and enter it any number of times (set 1000's arterial tree enters its box
 three times): the vessels outside the box are vessel pieces without a voxel.
 
 ## Cell models
