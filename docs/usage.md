@@ -314,13 +314,14 @@ at least 416 bytes per voxel on the CPU and 179 with a GPU (the peak of the run'
 perfusion's problem and solution are dropped before the last field's transport, and a GPU
 transport drops its plan's faces once they are on the device; in a study of several fields the
 transports of the fields before it keep the 28 bytes per voxel of the faces' flows and the tissue
-fraction which the later fields' plans need, 444 and 205 in all), and a grid the host has too
-little memory for is refused before the vessel set is read. On the CPU the transport holds the
-well links of the trees mode as faces, 79 bytes per link on top (set 1000 at 100 um has 3.4 links
-per voxel), which a run checks once the problem is assembled, before the solve, counting the
-memory it already holds as room. A tree may branch
-outside the box and enter it any number of times (set 1000's arterial tree enters its box
-three times): the vessels outside the box are vessel pieces without a voxel.
+fraction which the later fields' plans need, and the voxels' pressures in the trees mode (8) or
+their bead tags with beads (1): 452 and 213 in all in the trees mode, 445 and 206 with beads), and
+a grid the host has too little memory for is refused before the vessel set is read. On the CPU
+the transport holds the well links of the trees mode as faces, 79 bytes per link on top (set 1000
+at 100 um has 3.4 links per voxel), which a run checks once the problem is assembled, before the
+solve, counting the memory it already holds as room. A tree may branch outside the box and enter
+it any number of times (set 1000's arterial tree enters its box three times): the vessels outside
+the box are vessel pieces without a voxel.
 
 ## Cell models
 

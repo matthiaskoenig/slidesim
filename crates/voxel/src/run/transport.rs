@@ -146,15 +146,18 @@ fn progress(id: &str, t: f64, end: f64, steps: u64, elapsed: Duration) {
     );
 }
 
-/// The wall time `seconds` as `1.2 s`, `3 min 4 s` or `5 h 6 min`.
+/// The wall time `seconds` as `1.2 s`, `3 min 4 s` or `5 h 6 min`, rounded to the last digit
+/// shown before the unit is chosen (59.96 s is `1 min 0 s`, 3599.6 s `1 h 0 min`).
 fn wall(seconds: f64) -> String {
+    let tenths = (seconds * 10.0).round() as u64;
     let whole = seconds.round() as u64;
-    if seconds < 60.0 {
-        format!("{seconds:.1} s")
+    let minutes = (seconds / 60.0).round() as u64;
+    if tenths < 600 {
+        format!("{}.{} s", tenths / 10, tenths % 10)
     } else if whole < 3600 {
         format!("{} min {} s", whole / 60, whole % 60)
     } else {
-        format!("{} h {} min", whole / 3600, whole % 3600 / 60)
+        format!("{} h {} min", minutes / 60, minutes % 60)
     }
 }
 
@@ -441,6 +444,12 @@ mod tests {
         assert_eq!(wall(59.94), "59.9 s");
         assert_eq!(wall(184.4), "3 min 4 s");
         assert_eq!(wall(5.0 * 3600.0 + 6.0 * 60.0 + 29.0), "5 h 6 min");
+        // Rounded before the unit is chosen: no "60.0 s", "60 s" or "60 min".
+        assert_eq!(wall(59.95), "1 min 0 s");
+        assert_eq!(wall(59.96), "1 min 0 s");
+        assert_eq!(wall(119.6), "2 min 0 s");
+        assert_eq!(wall(3599.6), "1 h 0 min");
+        assert_eq!(wall(2.0 * 3600.0 + 59.0 * 60.0 + 45.0), "3 h 0 min");
     }
 
     #[test]
