@@ -361,6 +361,7 @@ impl TransportPlan {
                 what: "transport cells",
                 count: cells,
                 limit: u64::from(NONE),
+                within: "a 32-bit index holds",
             });
         }
         let node_cell = |n: u32| (tissue_cells as u32) + n;
@@ -394,6 +395,7 @@ impl TransportPlan {
                 what: "transport faces",
                 count: all,
                 limit: u64::from(NONE),
+                within: "a 32-bit index holds",
             });
         }
         let (offsets, links) = links(cells as usize, &faces, &boundary_faces);

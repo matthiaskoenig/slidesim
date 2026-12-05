@@ -110,6 +110,7 @@ impl BeadFaces {
                 what: "voxels of a grid with beads",
                 count: grid.len() as u64,
                 limit: INDEX_LIMIT,
+                within: "a 32-bit index holds",
             });
         }
         let [nx, ny, nz] = grid.dims;

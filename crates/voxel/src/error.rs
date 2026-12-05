@@ -10,9 +10,10 @@ pub enum VoxelError {
     /// The vessel set cannot be read.
     #[error("vessel set: {0}")]
     Vessels(#[from] vessels::VesselError),
-    /// A count past what the engine's 32-bit indices hold: the voxels of a grid that carries a
-    /// vessel graph, or the vessel pieces of the graph.
-    #[error("at least {count} {what}, more than the {limit} a 32-bit index holds")]
+    /// A count past what the engine holds: past its 32-bit indices (the voxels of a grid that
+    /// carries a vessel graph, the vessel pieces of the graph, the cells and faces of the
+    /// transport), or the levels of a transport past what a CUDA device takes.
+    #[error("at least {count} {what}, more than the {limit} {within}")]
     Capacity {
         /// What is counted.
         what: &'static str,
@@ -20,6 +21,8 @@ pub enum VoxelError {
         count: u64,
         /// The most there may be.
         limit: u64,
+        /// What sets the limit, after the limit: "a 32-bit index holds".
+        within: &'static str,
     },
     /// A tree's graph is not a tree the engine can simulate; the message names the nodes or
     /// segments.

@@ -190,6 +190,7 @@ impl VesselGraph {
                 what: "voxels",
                 count: grid.len() as u64,
                 limit: INDEX_LIMIT,
+                within: "a 32-bit index holds",
             });
         }
         let mut builder = Builder {
@@ -502,6 +503,7 @@ impl Builder<'_> {
                     what: "vessel pieces",
                     count,
                     limit: INDEX_LIMIT,
+                    within: "a 32-bit index holds",
                 });
             }
             let start = self.graph.nodes.len() as u32;

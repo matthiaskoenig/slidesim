@@ -138,6 +138,7 @@ impl Layout {
                 what: "transport faces on a CUDA device",
                 count: all as u64,
                 limit: u64::from(SIGN),
+                within: "a link holds (a 31-bit index and the sign bit)",
             });
         }
         let mut faces: Vec<u32> = (0..n_faces as u32).collect();
@@ -450,9 +451,11 @@ impl<R: Real> Gpu<R> {
     pub(crate) fn new(plan: &TransportPlan, device: &CudaDevice) -> Result<Gpu<R>, VoxelError> {
         if plan.levels.max > LEVELS_LIMIT {
             return Err(VoxelError::Capacity {
-                what: "levels of a transport on a CUDA device",
+                what: "levels above level 0 of a transport on a CUDA device",
                 count: u64::from(plan.levels.max),
                 limit: u64::from(LEVELS_LIMIT),
+                within: "it takes (its graph of a base step doubles with each level): lower \
+                         levels_max or run on the CPU",
             });
         }
         let counts = TransportCounts::of(plan)?;
