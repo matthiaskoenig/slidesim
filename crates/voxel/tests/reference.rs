@@ -11,7 +11,7 @@ use voxel::transport::Transport;
 mod common;
 
 use common::reference::{
-    CURVE_DT_S, Case, DIGITS, END_S, Extract, Regions, region_amounts, region_names,
+    CURVE_DT_S, Case, DIGITS, END_S, Extract, Regions, clean_commit, region_amounts, region_names,
 };
 use common::transport::{balance, plan_at_base_step, set_10_flow_at};
 
@@ -61,38 +61,6 @@ fn the_frozen_extracts_cover_300_s_at_every_second() {
 
 /// The CPU threads of the generator's runs.
 const THREADS: usize = 32;
-
-/// The commit of the checkout, after asserting that the code of the transport (the voxel engine's
-/// sources and kernels, and the contracts) has no change against it: the extracts are those of
-/// the commit.
-fn clean_commit() -> String {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    };
-    let changes = git(&[
-        "status",
-        "--porcelain",
-        "--",
-        "crates/voxel/src",
-        "crates/voxel/kernels",
-        "crates/contracts",
-        "testdata/studies/voxels",
-        "testdata/vessels",
-    ]);
-    assert!(
-        changes.is_empty(),
-        "the transport differs from its commit:\n{changes}"
-    );
-    git(&["rev-parse", "HEAD"])
-}
 
 #[test]
 #[ignore = "writes testdata: run on hu-gpu with SLIDESIM_WRITE_REFERENCE=1"]

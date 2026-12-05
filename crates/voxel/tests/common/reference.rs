@@ -2,14 +2,19 @@
 //! method): the amounts of set 10 per region of the box every second of 300 s, in the trees and
 //! the beads mode, at 1000 and 400 um, with a bolus and with a constant infusion. They are written
 //! once, while the explicit scheme still runs (`tests/reference.rs`), and kept under
-//! `testdata/voxels/explicit` as the reference of the agreement gates of its successor.
+//! `testdata/voxels/explicit` as the reference of the agreement gates of its successor, the
+//! implicit sweep: its runs ([`run_case`]), their measures against a reference ([`compare`]), the
+//! gates ([`Gates`]) and the default step they choose ([`DEFAULT_DT`]).
 
 use std::path::{Path, PathBuf};
 
-use contracts::{Inflow, VoxelOptions};
+use contracts::{FieldSpec, Inflow, Precision, VoxelOptions};
 use serde_json::{Value, json};
-use voxel::Grid;
-use voxel::transport::TransportPlan;
+use voxel::perfusion::PerfusionSolution;
+use voxel::transport::{Transport, TransportPlan};
+use voxel::{Device, Grid, PerfusionProblem};
+
+use super::transport::{balance, set_10_flow_at};
 
 /// The columns of the box along x and along y.
 pub const COLUMNS: usize = 4;
@@ -125,6 +130,17 @@ impl Case {
         }
     }
 
+    /// The case of [`Case::ALL`] named `name` ([`Case::name`]).
+    ///
+    /// # Panics
+    ///
+    /// Where no case has the name.
+    pub fn named(name: &str) -> Case {
+        (Case::ALL.into_iter())
+            .find(|case| case.name() == name)
+            .unwrap_or_else(|| panic!("no case {name}"))
+    }
+
     /// The name of the case, `set10_{mode}_{voxel_um}um_{bolus|infusion}`.
     pub fn name(&self) -> String {
         let input = if self.bolus { "bolus" } else { "infusion" };
@@ -205,6 +221,14 @@ impl Extract {
             .join(format!("{}.json", case.name()))
     }
 
+    /// The file of the implicit sweep's extract of `case` at [`DEFAULT_DT`], the regression pin
+    /// of its amounts, `testdata/voxels/sweep/{name}.json`.
+    pub fn sweep_path(case: &Case) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/voxels/sweep")
+            .join(format!("{}.json", case.name()))
+    }
+
     /// The extract in the file `path`.
     pub fn load(path: impl AsRef<Path>) -> Extract {
         let path = path.as_ref();
@@ -238,6 +262,16 @@ impl Extract {
             amounts: (value["amounts"].as_array().unwrap().iter())
                 .map(numbers)
                 .collect(),
+        }
+    }
+
+    /// The extract up to the time `end` s.
+    pub fn until(&self, end: f64) -> Extract {
+        let n = self.times.iter().take_while(|&&t| t <= end).count();
+        Extract {
+            times: self.times[..n].to_vec(),
+            amounts: self.amounts.iter().map(|row| row[..n].to_vec()).collect(),
+            ..self.clone()
         }
     }
 
@@ -285,4 +319,287 @@ impl Extract {
 /// `x` rounded to `digits` significant digits.
 pub fn significant(x: f64, digits: usize) -> f64 {
     format!("{x:.*e}", digits - 1).parse().unwrap()
+}
+
+/// The commit of the checkout, after asserting that the code of the transport (the voxel engine's
+/// sources and kernels, and the contracts) has no change against it: the extracts are those of
+/// the commit.
+pub fn clean_commit() -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let changes = git(&[
+        "status",
+        "--porcelain",
+        "--",
+        "crates/voxel/src",
+        "crates/voxel/kernels",
+        "crates/contracts",
+        "testdata/studies/voxels",
+        "testdata/vessels",
+    ]);
+    assert!(
+        changes.is_empty(),
+        "the transport differs from its commit:\n{changes}"
+    );
+    git(&["rev-parse", "HEAD"])
+}
+
+/// The scheme of the implicit sweep's extracts.
+pub const SWEEP_SCHEME: &str = "implicit upwind sweep, backward Euler";
+
+/// The default step of the implicit sweep in s: the largest of [`CANDIDATES`] that meets every
+/// gate ([`Gates::LIMITS`]) on the four cases at 400 um
+/// (`the_default_step_meets_the_accuracy_gates_at_400_um`, `tests/accuracy.rs`). Provisional:
+/// set by Task 4b's rerun of that table with the second-order corrector; the first-order sweep
+/// alone meets no candidate on every case (the beads bolus' amounts 2.3 % at 0.1 s, the time
+/// error 2.3 % at 0.25 s).
+pub const DEFAULT_DT: f64 = 0.25;
+
+/// The candidate steps of the sweep in s, ascending: each divides the cell model's half split
+/// step of 2.5 s.
+pub const CANDIDATES: [f64; 4] = [0.1, 0.25, 0.5, 1.0];
+
+/// The output times of the gates in s.
+pub const OUTPUTS: [f64; 7] = [0.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0];
+
+/// The output times ([`OUTPUTS`]) up to `end` s.
+pub fn outputs_to(end: f64) -> Vec<f64> {
+    OUTPUTS.into_iter().filter(|&t| t <= end).collect()
+}
+
+/// A case with its perfusion: the problem, its flow, the study's field and the regions, from
+/// which the sweep runs at any step ([`Perfused::run`]).
+pub struct Perfused {
+    /// The case.
+    pub case: Case,
+    /// Set 10 in the case's mode at its voxel size.
+    pub problem: PerfusionProblem,
+    /// The perfusion of the problem, on the CPU in double to 1e-10.
+    pub flow: PerfusionSolution,
+    /// The study's field.
+    pub field: FieldSpec,
+    /// The regions of the box.
+    pub regions: Regions,
+}
+
+impl Perfused {
+    /// The perfusion of `case` ([`set_10_flow_at`]) and its regions.
+    pub fn new(case: &Case) -> Perfused {
+        let (problem, flow, field) = set_10_flow_at(case.mode, case.voxel_um);
+        assert_eq!(
+            field.initial,
+            0.0,
+            "{}: the field at 0 at time 0",
+            case.name()
+        );
+        let regions = Regions::columns(&problem.grid, case.lumen());
+        Perfused {
+            case: *case,
+            problem,
+            flow,
+            field,
+            regions,
+        }
+    }
+
+    /// The implicit sweep at the step `dt` s on the CPU in double, on the threads of the rayon
+    /// pool it is called in, from time 0 to `end` s: the amounts per region at every second
+    /// ([`CURVE_DT_S`]). Asserts the balance within 1e-12.
+    pub fn run(&self, dt: f64, end: f64) -> Extract {
+        let name = self.case.name();
+        let plan = TransportPlan::new(&self.problem, &self.flow, &self.field, &self.case.options())
+            .unwrap()
+            .with_step(dt)
+            .unwrap();
+        let threads = rayon::current_num_threads();
+        let device = Device::Cpu { threads };
+        let mut transport = Transport::new(plan, &device, Precision::Double).unwrap();
+        let seconds = (end / CURVE_DT_S).round() as u32;
+        assert_eq!(
+            f64::from(seconds) * CURVE_DT_S,
+            end,
+            "{name}: whole seconds"
+        );
+        let mut amounts = vec![Vec::new(); self.regions.names.len()];
+        let mut times = Vec::new();
+        for k in 0..=seconds {
+            let t = f64::from(k) * CURVE_DT_S;
+            transport.advance(t).unwrap();
+            let state = transport.state().unwrap();
+            let row = region_amounts(&self.regions, transport.plan(), &state);
+            for (r, a) in amounts.iter_mut().zip(row) {
+                r.push(a);
+            }
+            times.push(t);
+        }
+        let balance = balance(&transport, 0.0);
+        assert!(
+            balance.abs() <= 1e-12,
+            "{name} at {dt} s: balance {balance:e}"
+        );
+        Extract {
+            scheme: SWEEP_SCHEME.into(),
+            commit: String::new(),
+            case: name,
+            device: format!("CPU, {threads} threads"),
+            precision: "double".into(),
+            base_dt_s: dt,
+            levels: 0,
+            times,
+            regions: self.regions.names.clone(),
+            amounts,
+        }
+    }
+}
+
+/// The implicit sweep of `case` at the step `dt` s from time 0 to `end` s ([`Perfused::run`]).
+pub fn run_case(case: &Case, dt: f64, end: f64) -> Extract {
+    Perfused::new(case).run(dt, end)
+}
+
+/// The measures of a run against a reference of the same case and times ([`compare`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Measures {
+    /// The largest error of a region's amount at an output time over the region's peak.
+    pub amounts: f64,
+    /// The largest difference of a region's front arrival in s, with the infusion (0 with the
+    /// bolus).
+    pub arrival_s: f64,
+    /// The largest difference of a region's peak over its reference peak, with the bolus (0 with
+    /// the infusion).
+    pub peak: f64,
+}
+
+/// The measures of `run` against `reference`, of the same case at the same times, over the
+/// regions whose reference peak `P_r = max_t a_ref_r(t)` is at least 1e-3 of the largest:
+///
+/// - amounts: `max_r max_t |a_r(t) - a_ref_r(t)| / P_r` over the times `outputs`;
+/// - arrival (the infusion): `max_r |t_r - t_ref_r|` of the first time a region reaches half its
+///   amount at the last time, on each run its own, linear between the seconds;
+/// - peak (the bolus): `max_r |max_t a_r - max_t a_ref_r| / P_r`.
+///
+/// # Panics
+///
+/// Where the cases, the regions or the times differ, or an output time is not among the times.
+pub fn compare(run: &Extract, reference: &Extract, outputs: &[f64]) -> Measures {
+    assert_eq!(run.case, reference.case, "the cases");
+    assert_eq!(run.regions, reference.regions, "{}: the regions", run.case);
+    assert_eq!(run.times, reference.times, "{}: the times", run.case);
+    let case = Case::named(&reference.case);
+    let at: Vec<usize> = (outputs.iter())
+        .map(|t| {
+            (run.times.iter())
+                .position(|s| s == t)
+                .unwrap_or_else(|| panic!("{}: no time {t} s", run.case))
+        })
+        .collect();
+    let peaks = peaks(reference);
+    let mut measures = Measures {
+        amounts: 0.0,
+        arrival_s: 0.0,
+        peak: 0.0,
+    };
+    for r in significant_regions(&peaks) {
+        let (a, a_ref, p) = (&run.amounts[r], &reference.amounts[r], peaks[r]);
+        for &k in &at {
+            measures.amounts = measures.amounts.max((a[k] - a_ref[k]).abs() / p);
+        }
+        if case.bolus {
+            let peak = a.iter().copied().fold(0.0, f64::max);
+            measures.peak = measures.peak.max((peak - p).abs() / p);
+        } else {
+            let arrival = (arrival(&run.times, a) - arrival(&reference.times, a_ref)).abs();
+            measures.arrival_s = measures.arrival_s.max(arrival);
+        }
+    }
+    measures
+}
+
+/// The peak of each region of `extract`, `max_t a_r(t)`.
+pub fn peaks(extract: &Extract) -> Vec<f64> {
+    (extract.amounts.iter())
+        .map(|row| row.iter().copied().fold(0.0, f64::max))
+        .collect()
+}
+
+/// The regions whose peak of `peaks` is at least 1e-3 of the largest.
+pub fn significant_regions(peaks: &[f64]) -> Vec<usize> {
+    let largest = peaks.iter().copied().fold(0.0, f64::max);
+    assert!(largest > 0.0, "no region has an amount");
+    (0..peaks.len())
+        .filter(|&r| peaks[r] >= 1e-3 * largest)
+        .collect()
+}
+
+/// The first time `amounts` at `times` reaches half its last value, linear between the times.
+fn arrival(times: &[f64], amounts: &[f64]) -> f64 {
+    let half = 0.5 * amounts[amounts.len() - 1];
+    assert!(half > 0.0, "an amount at the last time");
+    let k = (amounts.iter())
+        .position(|&a| a >= half)
+        .expect("the last time reaches half");
+    if k == 0 {
+        return times[0];
+    }
+    let (a0, a1) = (amounts[k - 1], amounts[k]);
+    times[k - 1] + (half - a0) / (a1 - a0) * (times[k] - times[k - 1])
+}
+
+/// The errors of a step: its time error against a run at a 16th of the step and its measures
+/// against the frozen explicit extract.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gates {
+    /// The amounts' error against the run at a 16th of the step ([`Measures::amounts`]).
+    pub time: f64,
+    /// The amounts' error against the frozen extract.
+    pub amounts: f64,
+    /// The front arrival's difference to the frozen extract in s.
+    pub arrival_s: f64,
+    /// The bolus peak's error against the frozen extract.
+    pub peak: f64,
+}
+
+impl Gates {
+    /// The limits of the design: time error 1 %, amounts 2 %, front arrival 2 s, bolus peak 5 %.
+    pub const LIMITS: Gates = Gates {
+        time: 0.01,
+        amounts: 0.02,
+        arrival_s: 2.0,
+        peak: 0.05,
+    };
+
+    /// The gates of the measures `time` against the run at a 16th of the step and `agreement`
+    /// against the frozen extract.
+    pub fn of(time: &Measures, agreement: &Measures) -> Gates {
+        Gates {
+            time: time.amounts,
+            amounts: agreement.amounts,
+            arrival_s: agreement.arrival_s,
+            peak: agreement.peak,
+        }
+    }
+
+    /// The names of the gates above their [`Gates::LIMITS`], empty where every gate is met.
+    pub fn misses(&self) -> Vec<&'static str> {
+        let limits = Gates::LIMITS;
+        let checks = [
+            ("time", self.time, limits.time),
+            ("amounts", self.amounts, limits.amounts),
+            ("arrival", self.arrival_s, limits.arrival_s),
+            ("peak", self.peak, limits.peak),
+        ];
+        (checks.into_iter())
+            .filter(|(_, value, limit)| value.is_nan() || value > limit)
+            .map(|(name, _, _)| name)
+            .collect()
+    }
 }
