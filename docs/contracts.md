@@ -942,4 +942,5 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   output times and the totals) and `total`; exactly these keys.
 - A run removes the store and the summary of an earlier run in its directory once the study, its
   scene and the vessel set are read and checked, so a run that fails after that leaves neither
-  behind; a run that fails before leaves them in place.
+  behind, and it removes what it wrote of its own store (the properties of a perfusion whose
+  transport failed, say); a run that fails before leaves them in place.

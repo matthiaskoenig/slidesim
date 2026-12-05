@@ -2756,7 +2756,8 @@ fn totals_close_the_balance() {
 }
 
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after
-/// a beads run leaves no `bead_tag`, and a run that fails leaves neither behind.
+/// a beads run leaves no `bead_tag`, and a run that fails leaves neither behind, nor a partial
+/// store of its own.
 #[test]
 fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     let dir = scratch("a_voxel_run_replaces_the_outputs_of_an_earlier_one");
@@ -2825,6 +2826,17 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     assert!(!run.stderr.contains("no-such-set"), "{}", run.stderr);
     assert_eq!(summary_json(&out)["perfusion"]["terminals"], "trees");
     assert!(store.join("properties/pressure/0/zarr.json").is_file());
+
+    // A transport that needs more levels than the study allows fails after the perfusion, the
+    // properties and the vessels are written: the run removes its own partial store.
+    let capped = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 1.0], |study| {
+        study["voxel"] = serde_json::json!({"levels_max": 1});
+    });
+    let run = slidesim(&args(&capped, &out, &[]));
+    assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
+    assert!(run.stderr.contains("voxel.levels_max 1"), "{}", run.stderr);
+    assert!(!out.join("summary.json").exists());
+    assert!(!store.exists(), "a failed run leaves no partial store");
 
     // At 4000 um a bead of 1200 um holds no voxel centre: the run fails after it has removed the
     // earlier outputs, and names the terminal.

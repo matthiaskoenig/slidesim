@@ -39,7 +39,8 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// Runs the voxel study of the file `study_path` and writes `<out>/result.zarr` (`result/3`) and
 /// `<out>/summary.json` (`voxel-summary/1`, also returned), `out` created if missing and the
 /// store and the summary of an earlier run there removed once the study, its scene and the
-/// vessel set are read and checked (a run that fails before leaves them in place).
+/// vessel set are read and checked (a run that fails before leaves them in place; one that
+/// fails after removes what it wrote of its own store).
 ///
 /// The run takes the study and its scene (`format: "voxels"`, checked against the study by
 /// [`check_voxels`]) first, before it opens a device, so their errors are the run's whatever
@@ -137,7 +138,7 @@ pub fn run(
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
         .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
-    pool.install(|| {
+    let ran = pool.install(|| {
         let problem = PerfusionProblem::assemble(spec, perfusion, &raw)?;
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
@@ -245,7 +246,14 @@ pub fn run(
         std::fs::write(&path, text)
             .map_err(|e| VoxelError::Store(format!("cannot write {}: {e}", path.display())))?;
         Ok(summary)
-    })
+    });
+    if ran.is_err() {
+        // A run that fails leaves no partial store behind (the properties of a perfusion whose
+        // transport failed, say): the store and the summary are a finished run's alone. The
+        // run's own error is the one reported, whatever the removal meets.
+        let _ = prepare_out(out);
+    }
+    ran
 }
 
 /// A time the transport of a run stops at: an output time, a curve time of the totals, or both.
