@@ -351,8 +351,10 @@ fn set_10_on(dev: &CudaDevice, voxel_um: f64) -> (PerfusionProblem, PerfusionSol
 
 /// The transport of `plan` on `dev` in `precision`, with the bytes the driver took from the free
 /// memory for it and those the engine's buffers hold: asserts the buffers hold exactly the
-/// estimate's buffers, each of which the estimate rounds up by less than a granule, and the driver
-/// took no more than the estimate, the graphs of a base step included.
+/// estimate's buffers, each of which the estimate rounds up by less than a granule, the graph of a
+/// base step took from the free memory no more than its share of the estimate
+/// ([`graph_bytes`]), measured around its capture alone, and the driver took no more than the
+/// estimate in all.
 fn transport_within_its_estimate(dev: &CudaDevice, plan: &TransportPlan, precision: Precision) {
     let counts = TransportCounts::of(plan).unwrap();
     let buffers = transport_buffers(&counts, precision);
@@ -363,12 +365,20 @@ fn transport_within_its_estimate(dev: &CudaDevice, plan: &TransportPlan, precisi
     let transport = Transport::new(plan.clone(), &Device::Cuda(dev.clone()), precision).unwrap();
     let held = dev.live_bytes() - before;
     let taken = free.saturating_sub(dev.free_memory().unwrap());
+    let graph = transport.graph_memory().unwrap();
     eprintln!(
         "{precision:?}, {} levels: {} cells, {held} bytes held in {} buffers, {} graph nodes \
-         ({graphs} bytes), the driver took {taken} bytes, estimate {estimate} bytes",
+         took {graph} bytes ({:.0} per node, estimate {graphs} bytes), the driver took {taken} \
+         bytes, estimate {estimate} bytes",
         counts.levels,
         plan.cells(),
         buffers.len(),
+        counts.graph_nodes,
+        graph as f64 / counts.graph_nodes as f64,
+    );
+    assert!(
+        0 < graph && graph <= graphs,
+        "the graph of {} kernels took {graph} bytes, its estimate {graphs}",
         counts.graph_nodes
     );
     assert_eq!(
@@ -386,15 +396,19 @@ fn transport_within_its_estimate(dev: &CudaDevice, plan: &TransportPlan, precisi
 }
 
 #[test]
-fn the_device_memory_of_a_transport_stays_within_its_estimate() {
-    // Each buffer counted at its size, and what the driver takes from the free memory (the first
-    // transport of the process: the pool of freed memory is empty), the graph of the base step
-    // and the module included.
+fn the_device_memory_of_a_single_transport_stays_within_its_estimate() {
+    // Each buffer counted at its size, and what the driver takes from the free memory, the graph
+    // of the base step and the module included: the first transport of the process, as the
+    // driver keeps the memory of a graph freed for the next (a second would take nothing).
     let Some(dev) = cuda_or_skip() else { return };
-    let plan = set_10_bolus("trees");
-    for precision in [Precision::Single, Precision::Double] {
-        transport_within_its_estimate(&dev, &plan, precision);
-    }
+    transport_within_its_estimate(&dev, &set_10_bolus("trees"), Precision::Single);
+}
+
+#[test]
+fn the_device_memory_of_a_double_transport_stays_within_its_estimate() {
+    // As in single precision, in a process of its own.
+    let Some(dev) = cuda_or_skip() else { return };
+    transport_within_its_estimate(&dev, &set_10_bolus("trees"), Precision::Double);
 }
 
 #[test]

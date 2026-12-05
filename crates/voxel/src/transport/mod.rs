@@ -230,6 +230,15 @@ impl Transport {
         self.steps
     }
 
+    /// The free device memory in bytes the driver gave up for the graph of the base step (its
+    /// capture, instantiation and upload), measured as it was built; `None` on the CPU.
+    pub fn graph_memory(&self) -> Option<u64> {
+        match &self.backend {
+            Backend::Cpu { .. } => None,
+            Backend::Cuda(state) => Some(state.graph_memory()),
+        }
+    }
+
     /// The longest base step taken since time 0 in s, at most the plan's step; 0 before the
     /// first.
     pub fn longest_step(&self) -> f64 {

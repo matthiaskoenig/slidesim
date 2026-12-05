@@ -24,7 +24,7 @@
 //! are captured once into a CUDA graph of at most [`super::layout::GRAPH_LEVELS`] levels (the
 //! whole base step where it has no more), which each base step launches once per interval of the
 //! level above its first, the coarser levels' events launched one by one around it: a graph takes
-//! some 6 KB of device memory per kernel, 4.5 GB for the 655 000 of a base step of 17 levels. The
+//! some 7 KB of device memory per kernel, 4.5 GB for the 655 000 of a base step of 17 levels. The
 //! step lengths of the levels and the inflow concentrations of the boundaries at each event,
 //! which change from one base step to the next, are read from the device, written before each
 //! base step; each launch of the graph reads the substep and the event it starts at from the
@@ -460,6 +460,9 @@ pub(crate) struct Gpu<R: Real> {
     scratch: Mutex<Scratch>,
     /// The graph of the finer levels' events.
     graph: Option<Graph>,
+    /// The free device memory the capture of the graph took, its instantiation and upload
+    /// included.
+    graph_memory: u64,
 }
 
 impl<R: Real> std::fmt::Debug for Gpu<R> {
@@ -636,13 +639,17 @@ impl<R: Real> Gpu<R> {
                 out: Buffer::zeros(device, 1)?,
             }),
             graph: None,
+            graph_memory: 0,
             events,
         };
         drop(layout);
         // The transport holds all its buffers now: what the driver has left.
         device.synchronize()?;
         device.note_free_memory()?;
+        let free = device.free_memory()?;
         let captured = gpu.capture()?;
+        device.synchronize()?;
+        gpu.graph_memory = free.saturating_sub(device.free_memory()?);
         debug_assert_eq!(captured, counts.graph_nodes);
         Ok(gpu)
     }
@@ -992,6 +999,9 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     ///
     /// Errors: [`VoxelError::Cuda`] where a copy fails.
     fn totals(&self, plan: &TransportPlan) -> Result<(Vec<f64>, Vec<f64>, f64), VoxelError>;
+
+    /// The free device memory in bytes the capture of the graph took from the driver.
+    fn graph_memory(&self) -> u64;
 }
 
 impl<R: Real> DeviceTransport for Gpu<R> {
@@ -1116,6 +1126,10 @@ impl<R: Real> DeviceTransport for Gpu<R> {
         let blood = self.amount(0..self.voxels)?;
         let lumen = self.amount(self.voxels..self.voxels + self.nodes)?;
         Ok((blood, lumen))
+    }
+
+    fn graph_memory(&self) -> u64 {
+        self.graph_memory
     }
 
     fn totals(&self, plan: &TransportPlan) -> Result<(Vec<f64>, Vec<f64>, f64), VoxelError> {

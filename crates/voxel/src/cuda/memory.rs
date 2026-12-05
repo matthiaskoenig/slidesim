@@ -315,15 +315,19 @@ pub fn transport_buffers(counts: &TransportCounts, precision: Precision) -> Vec<
     buffers
 }
 
-/// The device memory in bytes a graph of a transport takes per kernel, an upper bound: measured
-/// on an RTX 4090 (CUDA 12) as the free memory the instantiation and the upload of graphs of
-/// 2 555 to 655 000 kernels took, some 6.8 KB each.
-pub const GRAPH_NODE_BYTES: u64 = 7 << 10;
+/// The device memory in bytes a graph of a transport takes per kernel, an upper bound with some
+/// 18 % to spare: measured on an RTX 4090 (driver 580, CUDA 13) as the free memory the capture,
+/// the instantiation and the upload of a graph took, 6912 bytes per kernel between graphs of
+/// 2427 and 4854 kernels, and some 6.8 KB per kernel for a graph of 655 000; the spare is for a
+/// driver which takes more.
+pub const GRAPH_NODE_BYTES: u64 = 8 << 10;
 
-/// The device memory in bytes the graph of a transport of `counts` takes:
-/// [`GRAPH_NODE_BYTES`] per kernel, rounded up to the [`GRANULE`], saturating at `u64::MAX`.
+/// The device memory in bytes the graph of a transport of `counts` takes: [`GRAPH_NODE_BYTES`]
+/// per kernel and a [`GRANULE`] for the graph itself (measured as 2 MiB beside its kernels),
+/// rounded up to the [`GRANULE`], saturating at `u64::MAX`.
 pub fn graph_bytes(counts: &TransportCounts) -> u64 {
     (counts.graph_nodes.saturating_mul(GRAPH_NODE_BYTES))
+        .saturating_add(GRANULE)
         .checked_next_multiple_of(GRANULE)
         .unwrap_or(u64::MAX)
 }

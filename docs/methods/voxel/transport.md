@@ -351,29 +351,29 @@ level also gathers that level's fluxes over its interval, `h sum(+-F)`, of eithe
 CPU.) The inflow and outflow at the boundaries, the continuity
 amount and the amounts are summed in double in a fixed order.
 
-The device holds a slot per voxel of the grid and one per node, and a tissue cell finds its
-tissue faces from the grid's strides instead of a list. One byte per slot holds the cell's level
-and whether its voxel has a tissue face towards \(+x\), \(+y\) and \(+z\); each tissue face
-keeps its signed flow and its flux at its lower voxel, an array per axis, and its upwind side is
-the sign of its flow. A tissue cell's storage \(\phi\, \theta_c\, h^3\) and its faces' diffusive
-conductances \(D \phi h\, \bar\theta\) are computed in the kernel from the voxels' tissue
-fractions (`float`), in double and rounded once, as the CPU's plan computes them, so they are
-the same bits. Only the explicit faces (the edges and the wells) and the boundary faces keep
-their cells in lists, and the cells with any (the nodes, the voxels in a well or beside a bead)
-keep a row of them. A tissue face's flux is computed once, by its lower voxel, a cell of the
-face's level or of the level below it, one thread per axis of each; each cell then gathers the fluxes of its tissue faces, then
-those of its row, in the order of the CPU's row and without atomics; a cell with more than 64
-faces (the terminal nodes of the trees, up to some 400) is summed by a block of threads in a
-fixed tree. The kernels are compiled without fused multiply-adds, so each operation rounds as on
-the CPU, and the concentrations are the same bits as with lists of every face.
+The device holds a slot per voxel of the grid and one per node, and a tissue cell finds its tissue
+faces from the grid's strides instead of a list. One byte per slot holds the cell's level and
+whether its voxel has a tissue face towards \(+x\), \(+y\) and \(+z\); each tissue face keeps its
+signed flow and its flux at its lower voxel, an array per axis, and its upwind side is the sign of
+its flow. A tissue cell's storage \(\phi\, \theta_c\, h^3\) and its faces' diffusive conductances
+\(D \phi h\, \bar\theta\) are computed in the kernel from the voxels' tissue fractions (`float`), in
+double and rounded once, as the CPU's plan computes them, so they are the same bits. Only the
+explicit faces (the edges and the wells) and the boundary faces keep their cells in lists, and the
+cells with any (the nodes, the voxels in a well or beside a bead) keep a row of them. A tissue
+face's flux is computed once, by its lower voxel, a cell of the face's level or of the level below
+it, one thread per axis of each; each cell then gathers the fluxes of its tissue faces, then those
+of its row, in the order of the CPU's row and without atomics; a cell with more than 64 faces (the
+terminal nodes of the trees, up to some 400) is summed by a block of threads in a fixed tree. The
+kernels are compiled without fused multiply-adds, so each operation rounds as on the CPU, and the
+concentrations are the same bits as with lists of every face.
 
 The launches of a base step's finer levels are captured once into a CUDA graph of at most 9
 levels, which each base step launches once per interval of the level above them (once for the
 whole base step where it has at most 9 levels), the coarser levels' events launched one by one
 around it, with the substep and the event the graph starts at written to the device before each
-launch. A graph takes some 6 KB of device memory per kernel: a single graph of the 16 levels a
-CUDA device takes at most would hold 655 000 kernels and 4.5 GB; one of 9 levels holds at most
-5110 and 36 MB.
+launch. A graph takes some 7 KB of device memory per kernel (6912 bytes measured on an RTX 4090,
+which the memory estimate counts as 8 KiB): a single graph of the 16 levels a CUDA device takes
+at most would hold 655 000 kernels and 4.5 GB; one of 9 levels holds at most 5110 and 36 MB.
 
 Measured on an RTX 4090 against the CPU on set 10 at 1000 um (trees: 194000 cells over 9
 levels; beads: 8 levels), with a bolus of 1 mM for 20 s at the arterial and portal inflow, over
@@ -426,22 +426,22 @@ field the base step, the stable step of a single rate scheme, the base steps tak
 cells, faces, steps (\(2^\ell\) per base step) and face events (faces times steps), the largest
 residual and the wall time of the plan, the steps and the output.
 
-On a CUDA device the transport needs some 69 bytes per voxel of the grid and 4 per cell in
-`float` (117 and 4 in double): set 10 at 200 um, 23.6 million cells of 25 million voxels in the
-trees mode and 24.9 million in the beads mode, needs 82 and 77 bytes per cell in `float` (133
-and 126 in double), the graph of the finer levels' events at most 36 MB on top. Each well link
-(a voxel of a terminal's ball) takes 32 bytes besides, an explicit face and its two links. The perfusion's
-arrays are released when its solve ends, so the transport has the card to itself. The run checks
-its need against the free memory twice. Once the perfusion problem is assembled, before the
-solve, it takes an upper bound from the problem's cells and faces, which neither the field nor
-the flows change: of what the levels decide, every linked cell (a node, a voxel in a well or
-beside a bead) counted as one beside a finer level, the events of `voxel.levels_max` levels and
-the graph's most kernels, within 2 % of the need on set 10 at 200 um (1.2 % in the trees mode,
-0.2 % with beads). Then, before the transport allocates, it checks the exact need of its levels.
-A 24 GB card so takes some 2.8e8 voxels with few well links: set 10 at 100 um (2e8 voxels) fits,
-set 1000 in the trees mode at 100 um, whose 3003 balls of 4000 um reach 6.7e8 voxels, does not
-(38.7 GB, 21.5 GB of them its well links); a grid too large is refused right after the assembly, the error naming the transport of the field and
-the bytes needed and free, in GB too. Larger grids are the subject of the windows and the
+On a CUDA device the transport needs some 69 bytes per voxel of the grid and 4 per cell in `float`
+(117 and 4 in double): set 10 at 200 um, 23.6 million cells of 25 million voxels in the trees mode
+and 24.9 million in the beads mode, needs 82 and 78 bytes per cell in `float` (133 and 126 in
+double), the graph of the finer levels' events at most 44 MB on top. Each well link (a voxel of a
+terminal's ball) takes 32 bytes besides, an explicit face and its two links. The perfusion's arrays
+are released when its solve ends, so the transport has the card to itself. The run checks its need
+against the free memory twice. Once the perfusion problem is assembled, before the solve, it takes
+an upper bound from the problem's cells and faces, which neither the field nor the flows change: of
+what the levels decide, every linked cell (a node, a voxel in a well or beside a bead) counted as
+one beside a finer level, the events of `voxel.levels_max` levels and the graph's most kernels,
+within 2 % of the need on set 10 at 200 um (1.3 % in the trees mode, 0.2 % with beads). Then, before
+the transport allocates, it checks the exact need of its levels. A 24 GB card so takes some 2.8e8
+voxels with few well links: set 10 at 100 um (2e8 voxels) fits, set 1000 in the trees mode at 100
+um, whose 3003 balls of 4000 um reach 6.7e8 voxels, does not (38.7 GB, 21.5 GB of them its well
+links); a grid too large is refused right after the assembly, the error naming the transport of the
+field and the bytes needed and free, in GB too. Larger grids are the subject of the windows and the
 multi-GPU runs of a later stage.
 
 ## References
