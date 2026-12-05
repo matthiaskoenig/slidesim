@@ -19,7 +19,7 @@
 //! voxels beside the beads' faces (an index and a value each), and the dot product's partial
 //! sums. The trees' nodes stay on the host.
 //!
-//! The transport keeps on the device (`transport_buffers`), per cell (a free tissue voxel or a
+//! The transport keeps on the device ([`transport_buffers`]), per cell (a free tissue voxel or a
 //! node): its concentration, first stage, prediction and ceiling, its storage and the two rates
 //! of its ceiling in `REAL`, its register and continuity residual in double (44 bytes in single,
 //! 72 in double); its level (a byte); its place in the cells by level and the start of its row
@@ -196,7 +196,7 @@ impl TransportCounts {
 
 /// The bytes of each buffer of a transport of `counts` on a device in `precision`, in the order
 /// the transport allocates them (each at least one value), saturating at `u64::MAX`.
-pub(crate) fn transport_buffers(counts: &TransportCounts, precision: Precision) -> Vec<u64> {
+pub fn transport_buffers(counts: &TransportCounts, precision: Precision) -> Vec<u64> {
     let real: u64 = match precision {
         Precision::Single => 4,
         Precision::Double => 8,

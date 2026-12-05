@@ -161,7 +161,11 @@ level \(\ell\) thus has faces of the levels \(\ell\) and \(\ell + 1\). The base 
 \(\Delta t\) is the stable step of the median tissue cell (its own level is 0; the smoothing
 may raise it where it lies near a fast cell), and at most the time to the next output or split
 step. The number of levels above 0 is capped (`levels_max`, 24 by default, at most 63); cells
-that would need more stop the run with an error naming their number. On set 10 at 1000 um the
+that would need more stop the run with an error naming their number. On a CUDA device the cap is
+16 whatever `levels_max` says: a plan of more levels is refused before anything is put on the
+device, with the error "at least 17 levels above level 0 of a transport on a CUDA device, more
+than the 16 it takes (its graph of a base step doubles with each level): lower levels_max or
+run on the CPU" (the GPU section below). On set 10 at 1000 um the
 base step is 0.092 s in the trees mode and 0.26 s in the beads mode, levels 0 to 8 and 0 to 7,
 and a few cells (the fastest vessel nodes) at the finest level. The smoothing lowers the share
 of the tissue at level 0 below the median's half: 48.5 % of the tissue voxels in the trees mode
@@ -330,27 +334,37 @@ same bits on any number of threads.
 
 On the GPU the concentrations, the fluxes and the predictions are `float` by default (`double`
 on request). Each cell sums the fluxes of its faces in double, in the order of its row, and
-updates its concentration in double before it rounds it to `float` once; the amount the
-rounding leaves out stays in the cell's register for its next step and counts in the amounts.
-Without that, a cell a unit of the last place below its upstream neighbour loses the same
-increment at every step, and the balance of the minute below drifts to some 6e-6. The inflow and
-outflow at the boundaries, the continuity amount and the amounts are summed in double in a
-fixed order. A face computes its flux, and each cell then gathers the fluxes of its faces
-through a list of its faces built on the host, without atomics; a cell with more than 64 faces
-(the terminal nodes of the trees, up to some 400) is summed by a block of threads in a fixed
-tree. One base step, every level's substeps, is one CUDA graph, captured once.
+updates its concentration in double before it rounds it to `float` once, toward zero; the
+amount the rounding leaves out stays in the cell's register for its next step and counts in the
+amounts. Without that, a cell a unit of the last place below its upstream neighbour loses the
+same increment at every step, and the balance of the minute below drifts to some 6e-6. Rounding
+toward zero keeps the sign of the update: a concentration is negative in `float` only where its
+update in double is, and the remainder in the register has the update's sign, so the register
+never holds an amount the cell lacks. The inflow and outflow at the boundaries, the continuity
+amount and the amounts are summed in double in a fixed order. A face computes its flux, and each
+cell then gathers the fluxes of its faces through a list of its faces built on the host, without
+atomics; a cell with more than 64 faces (the terminal nodes of the trees, up to some 400) is
+summed by a block of threads in a fixed tree. The kernels are compiled without fused
+multiply-adds, so each operation rounds as on the CPU. One base step, every level's substeps, is
+one CUDA graph, captured once; a CUDA device takes at most 16 levels above level 0.
 
-Measured on an RTX 4090 against the CPU on set 10 trees at 1000 um (194000 cells over 9 levels),
-with a bolus of 1 mM for 20 s at the arterial and portal roots, over 60 s (653 base steps): in
-double the concentrations agree to 1e-13 of the highest and the amounts to 4e-15; in `float` the
-concentrations agree to 1.3e-6, the balance closes to 1e-16 of the amount, and no concentration
-is negative; two runs give the same bits in either precision. Per base step:
+Measured on an RTX 4090 against the CPU on set 10 at 1000 um (trees: 194000 cells over 9
+levels; beads: 8 levels), with a bolus of 1 mM for 20 s at the arterial and portal inflow, over
+60 s (653 base steps in the trees mode): in double the concentrations agree to 7.9e-14 of the
+highest in the trees mode (the long rows and the continuity amount are summed in another order)
+and to the bit in the beads mode, the amounts and the boundaries' inflows and outflows to 3.4e-16;
+in `float` the concentrations agree to 1.1e-6, the amounts to 1.2e-7, the continuity amount to
+8.8e-6 of the amount, the balance closes to 2e-16 of the amount, and no concentration is
+negative. A constant field of 1 mM with an inflow of 1 mM stays within 1.4e-15 in double and
+2.4e-7 (two units of the last place of a float) in `float` over the minute. Two runs give the
+same bits in either precision. Per base step, with the device memory the transport estimates
+(each buffer rounded up to the driver's 2 MiB granule, so small problems are overstated):
 
-| Set 10 trees | Cells | CPU, 32 threads | GPU, double | GPU, `float` | GPU memory, `float` |
+| Set 10 trees | Cells | CPU, 32 threads | GPU, double | GPU, `float` | GPU memory estimate, `float` |
 | --- | --- | --- | --- | --- | --- |
-| 1000 um | 194000 | 0.17 s | 0.0096 s | 0.0079 s | 86 MB |
-| 500 um | 1.5 million | 0.34 s | 0.013 s | 0.0099 s | 268 MB |
-| 200 um | 23.6 million | 2.33 s | 0.070 s | 0.062 s | 3.7 GB (157 bytes per cell) |
+| 1000 um | 194000 | 0.16 s | 0.0094 s | 0.0080 s | 86 MB (30 MB held) |
+| 500 um | 1.5 million | 0.35 s | 0.013 s | 0.010 s | 268 MB |
+| 200 um | 23.6 million | 2.34 s | 0.071 s | 0.062 s | 3.7 GB (157 bytes per cell) |
 
 At 1000 um the step is bound by its some 2500 kernels in sequence (2 (2^9 - 1) events of the
 levels), not by the cells.
