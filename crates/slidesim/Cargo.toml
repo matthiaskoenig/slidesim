@@ -10,6 +10,8 @@ publish = false
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 contracts = { path = "../contracts" }
+# The voxel engine's progress on stderr (`progress`).
+log = "0.4"
 mesh = { path = "../mesh" }
 mesher = { path = "../mesher" }
 petsc = { path = "../petsc" }

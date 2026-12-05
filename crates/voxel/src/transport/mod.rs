@@ -174,6 +174,19 @@ impl Transport {
     /// [`VoxelError::Cuda`] where a copy or a launch on a CUDA device fails (the time then stays
     /// where it was, the state is undefined).
     pub fn advance(&mut self, t_end: f64) -> Result<(), VoxelError> {
+        self.advance_with(t_end, |_, _| {})
+    }
+
+    /// [`Transport::advance`], calling `each` after each base step with the time it reached in s
+    /// and the base steps taken since time 0; on a CUDA device once its launches are queued,
+    /// which the device runs a few base steps behind at most.
+    ///
+    /// Errors: those of [`Transport::advance`].
+    pub fn advance_with(
+        &mut self,
+        t_end: f64,
+        mut each: impl FnMut(f64, u64) + Send,
+    ) -> Result<(), VoxelError> {
         if !(t_end.is_finite() && t_end >= self.time) {
             return Err(VoxelError::Contract(ContractError::Invalid(format!(
                 "the transport advances to a finite time not before its time {} s, got {t_end} s",
@@ -184,21 +197,22 @@ impl Transport {
         let start = self.time;
         let plan = &self.plan;
         let (steps, longest) = (&mut self.steps, &mut self.longest);
-        let mut count = |h: f64| {
+        let mut count = |t: f64, h: f64| {
             *steps += 1;
             *longest = longest.max(h);
+            each(t + h, *steps);
         };
         match &mut self.backend {
             Backend::Cpu { pool, state } => pool.install(|| {
                 base_steps(start, t_end, dt, |t, h| {
                     state.step(plan, t, h);
-                    count(h);
+                    count(t, h);
                     Ok(())
                 })
             })?,
             Backend::Cuda(state) => base_steps(start, t_end, dt, |t, h| {
                 state.step(plan, t, h)?;
-                count(h);
+                count(t, h);
                 Ok(())
             })?,
         }

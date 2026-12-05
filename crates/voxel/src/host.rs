@@ -6,29 +6,67 @@ use std::path::{Path, PathBuf};
 
 use crate::{Device, VoxelError};
 
-/// The least host memory in bytes per voxel a run on the CPU takes at its peak: the perfusion
-/// problem and its solution, which stay for the transport, and the transport of a field (its
-/// plan, the faces with their flows and the cells' links, and the state of its multirate
-/// steps). Measured as the peak resident memory of runs of set 10 on 8 threads at 200 um (2.5e7
-/// voxels, one field): 514 bytes per voxel with beads, 508 with trees; the vessel set and the
-/// graph come on top.
-pub const CPU_BYTES_PER_VOXEL: u64 = 448;
+/// The least host memory in bytes per voxel each phase of a run takes at its peak; the run
+/// takes the highest ([`HostPhases::peak`]), since each phase drops what the next does not need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostPhases {
+    /// The perfusion: the problem (its conductances dropped after the solve) and the solve, then
+    /// its solution, and the store's properties.
+    pub perfusion: u64,
+    /// The plan of a field's transport, built from the problem and the solution, which the last
+    /// field's plan drops once built.
+    pub plan: u64,
+    /// The transport of a field: its plan and its state (on the CPU the multirate steps', on a
+    /// CUDA device the arrays it copies to the device), and the store's buffers.
+    pub transport: u64,
+}
 
-/// The least host memory in bytes per voxel a run on a CUDA device takes at its peak, whose
-/// solve and transport keep their state on the device: the perfusion problem and its solution,
-/// and the transport's plan and the layout it copies to the device. Measured as the peak
-/// resident memory of runs of set 10 on an RTX 4090 at 200 um (2.5e7 voxels, one field, single
-/// precision): 375 bytes per voxel with beads, 361 with trees.
-pub const CUDA_BYTES_PER_VOXEL: u64 = 320;
+impl HostPhases {
+    /// The highest of the phases.
+    pub const fn peak(&self) -> u64 {
+        let first = if self.perfusion > self.plan {
+            self.perfusion
+        } else {
+            self.plan
+        };
+        if first > self.transport {
+            first
+        } else {
+            self.transport
+        }
+    }
+}
 
-/// The least host memory in bytes a run of `voxels` voxels takes on `device`
-/// ([`CPU_BYTES_PER_VOXEL`], [`CUDA_BYTES_PER_VOXEL`]), saturating.
+/// The phases of a run on the CPU, each some 10 % below the peak resident memory measured in
+/// runs of set 10 on 8 threads at 200 um (2.5e7 voxels, one field), per voxel with beads and
+/// with trees: the perfusion 156 and 178, the plan 203 and 200, the transport 453 and 435 (so a
+/// run's peak 453 and 435, 514 and 508 while the perfusion stayed for the transport). The vessel
+/// set and the graph come on top.
+pub const CPU_PHASES: HostPhases = HostPhases {
+    perfusion: 140,
+    plan: 180,
+    transport: 392,
+};
+
+/// The phases of a run on a CUDA device, whose solve and transport keep their state on the
+/// device, each some 10 % below the peak resident memory measured in runs of set 10 on an RTX
+/// 4090 at 200 um (2.5e7 voxels, one field, single precision), per voxel with beads and with
+/// trees: the perfusion 89 and 96, the plan 213 and 213, the transport 207 and 202 (so a run's
+/// peak 213, 375 and 361 while the perfusion stayed for the transport).
+pub const CUDA_PHASES: HostPhases = HostPhases {
+    perfusion: 80,
+    plan: 192,
+    transport: 182,
+};
+
+/// The least host memory in bytes a run of `voxels` voxels takes on `device`: the peak of its
+/// phases ([`CPU_PHASES`], [`CUDA_PHASES`]) per voxel, saturating.
 pub fn host_bytes(voxels: u64, device: &Device) -> u64 {
-    let per_voxel = match device {
-        Device::Cpu { .. } => CPU_BYTES_PER_VOXEL,
-        Device::Cuda(_) => CUDA_BYTES_PER_VOXEL,
+    let phases = match device {
+        Device::Cpu { .. } => CPU_PHASES,
+        Device::Cuda(_) => CUDA_PHASES,
     };
-    voxels.saturating_mul(per_voxel)
+    voxels.saturating_mul(phases.peak())
 }
 
 /// The host memory in bytes this process may still take: the kernel's estimate of the memory
@@ -128,9 +166,24 @@ mod tests {
     const CPU: Device = Device::Cpu { threads: 1 };
 
     #[test]
+    fn a_run_takes_the_peak_of_its_phases_not_their_sum() {
+        // The perfusion's problem and solution are dropped before a field's transport, so the
+        // phases' peaks do not add up.
+        for (device, phases) in [(CPU, CPU_PHASES), (Device::Cpu { threads: 8 }, CPU_PHASES)] {
+            let peak = phases.perfusion.max(phases.plan).max(phases.transport);
+            assert_eq!(phases.peak(), peak);
+            assert!(peak < phases.perfusion + phases.plan + phases.transport);
+            assert_eq!(host_bytes(1_000, &device), 1_000 * peak);
+        }
+        // A CUDA device keeps the solve's and the transport's state: less on the host.
+        assert!(CUDA_PHASES.peak() < CPU_PHASES.peak());
+        assert!(CUDA_PHASES.perfusion < CPU_PHASES.perfusion);
+    }
+
+    #[test]
     fn a_run_past_the_available_memory_is_refused() {
         let voxels = 1_000_000;
-        let needed = voxels * CPU_BYTES_PER_VOXEL;
+        let needed = voxels * CPU_PHASES.peak();
         ensure_host_fits(voxels, &CPU, Some(needed)).unwrap();
         ensure_host_fits(voxels, &CPU, None).unwrap();
         let error = ensure_host_fits(voxels, &CPU, Some(needed - 1)).unwrap_err();

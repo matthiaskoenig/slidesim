@@ -252,9 +252,23 @@ target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.j
   --out out --device cpu
 ```
 
-The run prints nothing until it ends: the times above, measured with a release build on 8 threads of
-an AMD EPYC 7763 and on an RTX 4090 (set 10 at 400 um, 3.1e6 voxels), say how long to wait. The
-trees study takes about 60 min on the CPU and 100 s on the GPU.
+The times above were measured with a release build on 8 threads of an AMD EPYC 7763 and on an RTX
+4090 (set 10 at 400 um, 3.1e6 voxels); the trees study takes about 60 min on the CPU and 100 s on
+the GPU. The run tells its progress on stderr, a line at the start of each phase and, during a
+field's transport, at each output time and at most every 30 s between them: the simulated time,
+the base steps, the wall time of the steps and, from their rate so far, the wall time left.
+
+```text
+slidesim: voxel run: setup
+slidesim: voxel run: perfusion
+slidesim: voxel run: properties
+slidesim: voxel run: transport of ged: plan
+slidesim: voxel run: transport of ged: steps
+slidesim: voxel run: transport of ged: 0.000 s of 10.000 s, 0 base steps, 0.0 s elapsed
+slidesim: voxel run: transport of ged: 5.000 s of 10.000 s, 55 base steps, 21.7 s elapsed, about 21.7 s left
+slidesim: voxel run: transport of ged: 10.000 s of 10.000 s, 110 base steps, 43.2 s elapsed, about 0.0 s left
+slidesim: voxel run: totals
+```
 
 - `--device`: `auto` (the default) runs on CUDA device 0 where one opens and else on the CPU,
   saying why on stderr; an error on a device that opened (too little device memory, a kernel
@@ -287,13 +301,15 @@ Each output time costs a pyramid per field in the store, of which levels 0 and 1
 all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
 levels hold every output time.
 
-One limit keeps the engine from the 100 um grids of whole vessel sets for now, and is being
-lifted: a GPU's memory holds the transport of about 1.5e8 cells on a 24 GB card in single
-precision (about 153 bytes per cell). Set 10 in the beads mode at 100 um (2e8 voxels) is
-refused right after the perfusion problem is assembled, before the solve, the error naming the
-bytes needed and free. A tree may branch outside the box and enter it any number of times (set
-1000's arterial tree enters its box three times): the vessels outside the box are vessel pieces
-without a voxel.
+The memory a run needs grows with the voxels of its box. On a GPU the transport needs some 80
+bytes per cell in single precision (130 in double), so a 24 GB card holds about 2.8e8 voxels: set
+10 and set 1000 at 100 um (2e8 voxels) fit, and a grid too large is refused right after the
+perfusion problem is assembled, before the solve, the error naming the bytes needed and free. The
+host needs at least 392 bytes per voxel on the CPU and 192 with a GPU (the peak of the run's
+phases: the perfusion's problem and solution are dropped before the last field's transport), and
+a grid the host has too little memory for is refused before the vessel set is read. A tree may
+branch outside the box and enter it any number of times (set 1000's arterial tree enters its box
+three times): the vessels outside the box are vessel pieces without a voxel.
 
 ## Cell models
 

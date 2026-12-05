@@ -15,7 +15,7 @@ use contracts::{
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
-use self::transport::{Transported, ensure_fields_fit, stops, transport_field};
+use self::transport::{Transported, ensure_fields_fit, plan_field, stops, transport_field};
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
 use crate::store::{RESULT_STORE, Store, Total};
@@ -98,6 +98,7 @@ pub fn run(
     threads: Option<usize>,
 ) -> Result<VoxelSummary, VoxelError> {
     let started = Instant::now();
+    log::info!("voxel run: setup");
     let threads = run_threads(threads)?;
     // The study first: its own error comes before any of the device.
     let study = Study::load(study_path)?;
@@ -142,26 +143,32 @@ pub fn run(
     // The host memory the run takes at least, before it reads or allocates anything large.
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
     host::ensure_host_fits(voxels, &on, host::available_host_memory())?;
-    let raw = VesselTrees::load(&spec.path)?;
+    let mut raw = Some(VesselTrees::load(&spec.path)?);
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
         .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
     let ran = pool.install(|| {
-        let problem = PerfusionProblem::assemble(spec, perfusion, &raw)?;
+        let trees = raw.as_ref().expect("the trees are read");
+        let mut problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
         if let Device::Cuda(gpu) = &on {
             // The transport's device memory, bounded from the problem's cells and faces before
             // the perfusion is solved: a grid whose transport cannot fit is refused now, not
             // after the solve and the properties.
-            ensure_fields_fit(&problem, &study.fields, &options, precision, gpu)?;
+            let free = gpu.free_memory()?;
+            ensure_fields_fit(&problem, &study.fields, &options, precision, free)?;
         }
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
         let setup = started.elapsed().as_secs_f64();
 
+        log::info!("voxel run: perfusion");
         let solving = Instant::now();
-        let solution = perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?;
+        let mut solution = perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?;
         let solve = solving.elapsed().as_secs_f64();
+        // The conductances are the solve's alone.
+        problem.face_g = Default::default();
 
+        log::info!("voxel run: properties");
         let writing = Instant::now();
         let properties: Vec<String> = (PROPERTIES[..if beads { 4 } else { 3 }].iter())
             .map(|p| p.to_string())
@@ -181,6 +188,7 @@ pub fn run(
         let pressure: Vec<f32> = solution.tissue_pa.iter().map(|&p| p as f32).collect();
         store.write_property("pressure", &pressure, None)?;
         drop(pressure);
+        solution.tissue_pa = Vec::new();
         store.write_property("lumen_fraction", &problem.fractions.lumen, None)?;
         store.write_property("tissue_fraction", &problem.fractions.tissue, None)?;
         if beads {
@@ -191,7 +199,7 @@ pub fn run(
             // The pieces of the trees, which the beads do not simulate, for a viewer's tubes:
             // where the trees are no graph the run can rasterize, the store has none, and the
             // run goes on (the beads need only the terminals).
-            match VesselGraph::rasterize(&raw, &grid, perfusion.viscosity) {
+            match VesselGraph::rasterize(trees, &grid, perfusion.viscosity) {
                 Ok(graph) => store.write_vessels(&graph, &vec![f64::NAN; graph.nodes.len()])?,
                 Err(e) => eprintln!(
                     "slidesim: the store has no vessels for a viewer's tubes: the trees do not \
@@ -201,7 +209,9 @@ pub fn run(
         } else {
             store.write_vessels(&problem.graph, &node_flows(&problem.graph, &solution))?;
         }
+        drop(raw.take());
         let mut output = writing.elapsed().as_secs_f64();
+        let perfusion_summary = perfusion_summary(spec.terminals, &problem, &solution);
 
         let stops = stops(&study.time.outputs, study.time.end, options.curve_dt);
         let mut totals = vec![Total {
@@ -212,10 +222,18 @@ pub fn run(
         }];
         let mut transport = Vec::new();
         let mut transport_time = 0.0;
-        for field in &study.fields {
+        // The perfusion's problem and solution until the last field's plan: its transport runs
+        // without them, its host memory the transport's alone (`host`'s phases).
+        let mut perfused = Some((problem, solution));
+        for (i, field) in study.fields.iter().enumerate() {
+            log::info!("voxel run: transport of {}: plan", field.id);
+            let planning = Instant::now();
+            let (problem, solution) = perfused.as_ref().expect("the last field drops them");
+            let plan = plan_field(problem, solution, field, &options, &on, study.time.end)?;
+            if i + 1 == study.fields.len() {
+                perfused = None;
+            }
             let run = Transported {
-                problem: &problem,
-                flow: &solution,
                 field,
                 options: &options,
                 device: &on,
@@ -225,13 +243,14 @@ pub fn run(
                 terminals: spec.terminals,
                 lumen: !beads,
             };
-            let (summary, courses) = transport_field(&run, &mut store)?;
+            let (summary, courses) = transport_field(&run, plan, planning, &mut store)?;
             transport_time += summary.timings.plan + summary.timings.steps;
             output += summary.timings.output;
             totals.extend(courses);
             transport.push(summary);
         }
 
+        log::info!("voxel run: totals");
         let writing = Instant::now();
         store.write_totals(&totals)?;
         store.finish()?;
@@ -246,7 +265,7 @@ pub fn run(
             },
             threads,
             grid: meta.grid,
-            perfusion: perfusion_summary(spec.terminals, &problem, &solution),
+            perfusion: perfusion_summary,
             transport,
             phases: VoxelPhases {
                 setup,

@@ -2338,6 +2338,32 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     // tells of its transport.
     assert!(!run.stderr.contains("does not run"), "{}", run.stderr);
     assert!(run.stdout.contains("transport of ged: "), "{}", run.stdout);
+    // A line on stderr at the start of each phase, and from the transport at each output time,
+    // in their order: where the run is, and how long it has left.
+    let progress: Vec<&str> = (run.stderr.lines())
+        .filter_map(|l| l.strip_prefix("slidesim: voxel run: "))
+        .collect();
+    let at = |start: &str| {
+        (progress.iter())
+            .position(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("no line '{start}' in {progress:?}"))
+    };
+    let phases = [
+        "setup",
+        "perfusion",
+        "properties",
+        "transport of ged: plan",
+        "transport of ged: steps",
+        "transport of ged: 0.000 s of 1.000 s",
+        "transport of ged: 1.000 s of 1.000 s",
+        "totals",
+    ];
+    let order: Vec<usize> = phases.iter().map(|p| at(p)).collect();
+    assert!(order.is_sorted(), "{progress:?}");
+    assert!(
+        progress[at("transport of ged: 1.000 s")].contains(" left"),
+        "{progress:?}"
+    );
     // The same options stop a run of the finite elements, in PETSc's initialization.
     let fem = slidesim_with_env(
         &args(&lobule_study(), &dir.join("fem"), &[]),
