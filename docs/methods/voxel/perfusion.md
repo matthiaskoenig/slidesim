@@ -245,7 +245,7 @@ the voxels of the ball's surface), \(G_{\text{eff}}\) and the sum of the unnorma
 \(W = \sum_j s_j \theta_j\). Then \(g_{ni} = (G_{\text{eff}}\, s_i \theta_i) / W\), each operation
 in double in this order, the same bits wherever it is computed. A terminal runs over the voxels of
 its box in their order, a voxel over the balls that reach it in the order of the terminals: a grid
-of bins, each of the size of the largest box over 8 and at least 4 voxels wide (a bin per 64
+of bins, each of the size of the largest box over 8 and at least 2 voxels wide (a bin per 8
 voxels at most, however small the balls), lists the balls whose box meets it. On set 1000 at
 100 um the 3003 balls of 4000 um reach 6.7e8 voxels; a list of their links would hold 6.7e8
 entries, the balls keep 1.7e7 rows and 5.9e7 sample counts.
