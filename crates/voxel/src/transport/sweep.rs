@@ -162,10 +162,11 @@ impl Step<'_> {
         let value = uc + h * (adv + dif - q_in * uc) / (plan.storage[c] + h * q_in);
         // Within the diffusion bound the new value is a convex combination of values at least
         // 0, which only the rounding of a value of exactly 0 takes below it, by a few ulp of the
-        // cell's value: the floor removes that rounding, and a value further below or NaN is a
-        // step above the bound or a broken plan, not to pass silently.
+        // cell's value (a sum of many terms up to 5 to 8): the floor removes that rounding, and a
+        // value further below or NaN is a step above the bound or a broken plan, not to pass
+        // silently.
         debug_assert!(
-            value >= -4.0 * f64::EPSILON * uc,
+            value >= -8.0 * f64::EPSILON * uc,
             "cell {c}: the new value {value} from {uc} is below 0 beyond rounding"
         );
         if value < 0.0 { 0.0 } else { value }
