@@ -113,6 +113,9 @@ pub struct CudaDevice {
     inner: Arc<Inner>,
 }
 
+/// The key of a module kept by a device: its name, its precision and its further NVRTC flags.
+type ModuleKey = (String, Precision, Vec<String>);
+
 /// The state of a [`CudaDevice`].
 struct Inner {
     /// The device's name, as the driver gives it.
@@ -125,8 +128,8 @@ struct Inner {
     ctx: Arc<CudaContext>,
     /// The stream every copy and launch of the engine runs on, in order.
     stream: Arc<CudaStream>,
-    /// The modules compiled and loaded, by name and precision.
-    modules: Mutex<HashMap<(String, Precision), Arc<Module>>>,
+    /// The modules compiled and loaded, by name, precision and NVRTC flags.
+    modules: Mutex<HashMap<ModuleKey, Arc<Module>>>,
     /// The bytes of the engine's buffers on the device now.
     live: AtomicU64,
     /// The most bytes they held at once since the device was opened or
@@ -316,9 +319,10 @@ impl CudaDevice {
 
     /// The module `name` of the kernel source `source` (without the common definitions, which
     /// are put before it) compiled for `precision` (`-DREAL=float` or `-DREAL=double`) and the
-    /// device's compute capability with the further NVRTC options `flags` (the same for every
-    /// use of a name), and loaded: compiled with NVRTC on its first use on any device of the
-    /// same capability, then read from the PTX cache, and kept per device.
+    /// device's compute capability with the further NVRTC options `flags`, and loaded: compiled
+    /// with NVRTC on its first use on any device of the same capability, then read from the PTX
+    /// cache, and kept per device by its name, precision and flags (a module of other flags is
+    /// another module).
     ///
     /// Errors: [`VoxelError::Cuda`] where NVRTC fails (with its log) or the driver cannot load
     /// the PTX.
@@ -329,7 +333,11 @@ impl CudaDevice {
         precision: Precision,
         flags: &[&str],
     ) -> Result<Arc<Module>, VoxelError> {
-        let key = (name.to_string(), precision);
+        let key = (
+            name.to_string(),
+            precision,
+            flags.iter().map(|flag| flag.to_string()).collect(),
+        );
         let mut modules = (self.inner.modules.lock()).unwrap_or_else(|e| e.into_inner());
         if let Some(module) = modules.get(&key) {
             return Ok(module.clone());
@@ -517,7 +525,34 @@ pub(crate) fn check_launch_dims(dims: [usize; 3]) -> Result<(), VoxelError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use contracts::Precision;
+
     use super::write_atomically;
+    use crate::testing::cuda_or_skip;
+
+    #[test]
+    fn a_module_of_other_flags_is_compiled_apart() {
+        // The same name and precision with other NVRTC flags is another module; the same flags
+        // find the module kept.
+        let Some(dev) = cuda_or_skip() else { return };
+        let source =
+            r#"extern "C" __global__ void scale(REAL* x) { x[0] = x[0] * (REAL)2 + x[0]; }"#;
+        let plain = dev.module("flags", source, Precision::Single, &[]).unwrap();
+        let exact = dev
+            .module("flags", source, Precision::Single, &["--fmad=false"])
+            .unwrap();
+        assert!(!Arc::ptr_eq(&plain, &exact));
+        let again = dev
+            .module("flags", source, Precision::Single, &["--fmad=false"])
+            .unwrap();
+        assert!(Arc::ptr_eq(&exact, &again));
+        assert!(Arc::ptr_eq(
+            &plain,
+            &dev.module("flags", source, Precision::Single, &[]).unwrap()
+        ));
+    }
 
     #[test]
     fn a_failed_cache_write_leaves_no_file_behind() {
