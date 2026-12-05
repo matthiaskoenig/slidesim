@@ -109,6 +109,9 @@ pub(crate) enum FaceKind {
 }
 
 impl FaceKind {
+    /// The number of kinds.
+    pub(crate) const COUNT: usize = FaceKind::Well as usize + 1;
+
     /// The kind of the tissue faces along the axis `d` (0, 1 or 2 for x, y or z).
     fn tissue(d: usize) -> FaceKind {
         [FaceKind::TissueX, FaceKind::TissueY, FaceKind::TissueZ][d]

@@ -29,8 +29,10 @@ use std::sync::{Arc, Mutex};
 
 use cudarc::driver::{CudaFunction, CudaGraph, CudaStream, LaunchConfig, PushKernelArg, sys};
 
+use rayon::prelude::*;
+
 use super::cpu::capacities;
-use super::plan::TransportPlan;
+use super::plan::{FaceKind, TransportPlan};
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, TransportCounts, transport_bytes};
 use crate::cuda::{
@@ -110,21 +112,60 @@ pub(crate) struct Layout {
     pub(crate) block_start: Vec<u32>,
 }
 
-/// The starts of the ranges of each of `levels + 1` levels of the values whose levels are
-/// `keys`, and their end.
-fn starts(levels: usize, keys: impl Iterator<Item = u8>) -> Vec<u32> {
-    let mut start = vec![0u32; levels + 2];
-    for key in keys {
+/// The indices of `keys` ordered by their keys, each below `buckets`, those of a key in their
+/// order (a counting sort), and where each key's indices start, and their end.
+fn by_key(keys: &[u8], buckets: usize) -> (Vec<u32>, Vec<u32>) {
+    let mut start = vec![0u32; buckets + 1];
+    for &key in keys {
         start[usize::from(key) + 1] += 1;
     }
-    for l in 0..=levels {
-        start[l + 1] += start[l];
+    for k in 0..buckets {
+        start[k + 1] += start[k];
     }
-    start
+    let mut next = start.clone();
+    let mut order = vec![0u32; keys.len()];
+    for (i, &key) in keys.iter().enumerate() {
+        let at = &mut next[usize::from(key)];
+        order[*at as usize] = i as u32;
+        *at += 1;
+    }
+    (order, start)
+}
+
+/// The cells of the chunks the rows are built in, on the threads of the rayon pool.
+const ROW_CHUNK: usize = 1 << 16;
+
+/// The rows of `cells` over their links, `row(c, links)` pushing the links of cell `c`: the
+/// offsets of each row and the links, built by chunks of cells on the threads of the rayon pool
+/// and joined in their order.
+fn rows(cells: &[u32], row: impl Fn(usize, &mut Vec<u32>) + Sync) -> (Vec<u64>, Vec<u32>) {
+    let parts: Vec<(Vec<u64>, Vec<u32>)> = (cells.par_chunks(ROW_CHUNK))
+        .map(|chunk| {
+            let (mut ends, mut links) = (Vec::with_capacity(chunk.len()), Vec::new());
+            for &c in chunk {
+                row(c as usize, &mut links);
+                ends.push(links.len() as u64);
+            }
+            (ends, links)
+        })
+        .collect();
+    let total = parts.iter().map(|(_, links)| links.len()).sum();
+    let (mut offsets, mut links) = (
+        Vec::with_capacity(cells.len() + 1),
+        Vec::with_capacity(total),
+    );
+    offsets.push(0u64);
+    for (ends, part) in parts {
+        let base = links.len() as u64;
+        offsets.extend(ends.into_iter().map(|end| base + end));
+        links.extend(part);
+    }
+    (offsets, links)
 }
 
 impl Layout {
-    /// The layout of `plan` with its levels.
+    /// The layout of `plan` with its levels, its orders by counting sorts and its rows built on
+    /// the threads of the rayon pool, the same whatever their number.
     ///
     /// Errors: [`VoxelError::Capacity`] for more faces and boundary faces than a link holds
     /// (2^31).
@@ -141,15 +182,15 @@ impl Layout {
                 within: "a link holds (a 31-bit index and the sign bit)",
             });
         }
-        let mut faces: Vec<u32> = (0..n_faces as u32).collect();
-        faces.sort_by_key(|&f| (levels.face[f as usize], plan.faces[f as usize].kind));
-        let face_start = starts(max, faces.iter().map(|&f| levels.face[f as usize]));
-        let mut bounds: Vec<u32> = (0..plan.boundary_faces.len() as u32).collect();
-        bounds.sort_by_key(|&b| levels.face[n_faces + b as usize]);
-        let bound_start = starts(
-            max,
-            bounds.iter().map(|&b| levels.face[n_faces + b as usize]),
-        );
+        // The faces by level, then kind; the boundary faces by level.
+        let keys: Vec<u8> = (plan.faces.par_iter().enumerate())
+            .map(|(f, face)| levels.face[f] * FaceKind::COUNT as u8 + face.kind as u8)
+            .collect();
+        let (faces, kind_start) = by_key(&keys, (max + 1) * FaceKind::COUNT);
+        let face_start: Vec<u32> = (0..=max + 1)
+            .map(|l| kind_start[l * FaceKind::COUNT])
+            .collect();
+        let (bounds, bound_start) = by_key(&levels.face[n_faces..], max + 1);
         // The index of each face of the plan (then each boundary face) in the flux array.
         let mut at = vec![0u32; all];
         for (i, &f) in faces.iter().enumerate() {
@@ -160,6 +201,7 @@ impl Layout {
         }
         // The number of links of each cell of its own level and of the level above.
         let lengths: Vec<[usize; 2]> = (0..plan.cells())
+            .into_par_iter()
             .map(|c| {
                 let l = levels.cell[c];
                 let links = &plan.links[plan.offsets[c]..plan.offsets[c + 1]];
@@ -169,26 +211,25 @@ impl Layout {
                 [links.len() - fine, fine]
             })
             .collect();
-        let long = |c: u32, k: usize| lengths[c as usize][k] > TRANSPORT_LONG_ROW;
-        let own_start = starts(max, levels.cell.iter().copied());
-        let mut own: Vec<u32> = (0..plan.cells() as u32).collect();
-        own.sort_by_key(|&c| (levels.cell[c as usize], long(c, 0)));
-        let mut below: Vec<u32> = (0..plan.cells() as u32)
+        let long = |c: usize, k: usize| u8::from(lengths[c][k] > TRANSPORT_LONG_ROW);
+        // The cells by level, then short rows before long ones; the cells with faces of the level
+        // above theirs alike, by that level (none above the highest level).
+        let keys: Vec<u8> = (0..plan.cells())
+            .map(|c| 2 * levels.cell[c] + long(c, 0))
+            .collect();
+        let (own, own_ranges) = by_key(&keys, 2 * (max + 1));
+        let below_cells: Vec<u32> = (0..plan.cells() as u32)
             .filter(|&c| lengths[c as usize][1] > 0)
             .collect();
-        below.sort_by_key(|&c| (levels.cell[c as usize], long(c, 1)));
-        let below_start = starts(max, below.iter().map(|&c| levels.cell[c as usize] + 1));
-        // The first cell of a long row of each level.
-        let first_long = |cells: &[u32], start: &[u32], k: usize| -> Vec<u32> {
-            (0..=max)
-                .map(|l| {
-                    let range = &cells[start[l] as usize..start[l + 1] as usize];
-                    start[l] + range.partition_point(|&c| !long(c, k)) as u32
-                })
-                .collect()
-        };
-        let own_long = first_long(&own, &own_start, 0);
-        let below_long = first_long(&below, &below_start, 1);
+        let keys: Vec<u8> = (below_cells.iter())
+            .map(|&c| 2 * (levels.cell[c as usize] + 1) + long(c as usize, 1))
+            .collect();
+        let (order, below_ranges) = by_key(&keys, 2 * (max + 1));
+        let below: Vec<u32> = order.iter().map(|&i| below_cells[i as usize]).collect();
+        let even = |ranges: &[u32]| (0..=max + 1).map(|l| ranges[2 * l]).collect::<Vec<u32>>();
+        let odd = |ranges: &[u32]| (0..=max).map(|l| ranges[2 * l + 1]).collect::<Vec<u32>>();
+        let (own_start, own_long) = (even(&own_ranges), odd(&own_ranges));
+        let (below_start, below_long) = (even(&below_ranges), odd(&below_ranges));
         // The links of cell `c` to its faces of level `l`, in the order of its row.
         let row = |c: usize, l: u8, links: &mut Vec<u32>| {
             for &f in &plan.links[plan.offsets[c]..plan.offsets[c + 1]] {
@@ -200,18 +241,8 @@ impl Layout {
                 links.push(at[f] | if upwind { SIGN } else { 0 });
             }
         };
-        let (mut own_offsets, mut own_links) = (vec![0u64], Vec::new());
-        for &c in &own {
-            let c = c as usize;
-            row(c, levels.cell[c], &mut own_links);
-            own_offsets.push(own_links.len() as u64);
-        }
-        let (mut fine_offsets, mut fine_links) = (vec![0u64], Vec::new());
-        for &c in &below {
-            let c = c as usize;
-            row(c, levels.cell[c] + 1, &mut fine_links);
-            fine_offsets.push(fine_links.len() as u64);
-        }
+        let (own_offsets, own_links) = rows(&own, |c, links| row(c, levels.cell[c], links));
+        let (fine_offsets, fine_links) = rows(&below, |c, links| row(c, levels.cell[c] + 1, links));
         // Each link is of the cell's level or of the level above (the levels of neighbours
         // differ by at most one).
         debug_assert_eq!(own_links.len() + fine_links.len(), plan.links.len());
@@ -339,8 +370,14 @@ pub(crate) struct Gpu<R: Real> {
     device: CudaDevice,
     /// The kernels.
     k: Kernels,
-    /// The ranges of the levels and the order of the faces, the boundary faces and the cells.
-    layout: Layout,
+    /// The highest level.
+    max: u32,
+    /// The number of cells.
+    cells: usize,
+    /// The plan's index of each boundary face in the device's order ([`Layout::bounds`]).
+    bounds: Vec<u32>,
+    /// The number of blocks whose compensation's amounts are summed apart.
+    blocks: usize,
     /// The number of tissue cells, the first cells.
     tissue_cells: usize,
     /// The number of faces, where the boundary faces' fluxes start in `flux`.
@@ -427,9 +464,9 @@ impl<R: Real> std::fmt::Debug for Gpu<R> {
         f.debug_struct("Gpu")
             .field("device", &self.device)
             .field("precision", &R::PRECISION)
-            .field("cells", &self.layout.own.len())
+            .field("cells", &self.cells)
             .field("faces", &self.n_faces)
-            .field("levels", &(self.layout.max + 1))
+            .field("levels", &(self.max + 1))
             .field("events", &self.events.len())
             .finish()
     }
@@ -478,6 +515,7 @@ impl<R: Real> Gpu<R> {
         // rounded flows, so a constant field stays constant to the sums' rounding.
         let round = |q: f64| R::from_f64(q).to_f64();
         let residual: Vec<f64> = (0..cells)
+            .into_par_iter()
             .map(|c| {
                 let mut inflow = 0.0;
                 for &f in &plan.links[plan.offsets[c]..plan.offsets[c + 1]] {
@@ -502,14 +540,14 @@ impl<R: Real> Gpu<R> {
         let initial = vec![R::from_f64(plan.initial); cells];
         let infinite = vec![R::from_f64(f64::INFINITY); cells];
         let faces = |of: fn(&super::plan::Face) -> u32| -> Vec<u32> {
-            layout
-                .faces
-                .iter()
+            (layout.faces.par_iter())
                 .map(|&f| of(&plan.faces[f as usize]))
                 .collect()
         };
         let face_values = |of: fn(&super::plan::Face) -> f64| -> Vec<R> {
-            rounded(layout.faces.iter().map(|&f| of(&plan.faces[f as usize])))
+            (layout.faces.par_iter())
+                .map(|&f| R::from_f64(of(&plan.faces[f as usize])))
+                .collect()
         };
         let bound = |b: u32| &plan.boundary_faces[b as usize];
         let bound_u32 = |of: fn(&super::plan::BoundaryFace) -> u32| -> Vec<u32> {
@@ -571,24 +609,28 @@ impl<R: Real> Gpu<R> {
                 out: Buffer::zeros(device, 1)?,
             }),
             graph: None,
-            layout,
+            max: layout.max,
+            cells,
+            bounds: layout.bounds.clone(),
+            blocks: layout.block_start[layout.max as usize + 1] as usize,
             events,
         };
         // The transport holds all its buffers now: what the driver has left.
         device.synchronize()?;
         device.note_free_memory()?;
-        gpu.capture()?;
+        // The layout's orders and rows are on the device now; the host keeps what it reads.
+        gpu.capture(&layout)?;
         Ok(gpu)
     }
 
-    /// Captures the launches of a base step into its graph.
+    /// Captures the launches of a base step of `layout` into its graph.
     ///
     /// Errors: [`VoxelError::Cuda`] where the driver fails.
-    fn capture(&mut self) -> Result<(), VoxelError> {
+    fn capture(&mut self, layout: &Layout) -> Result<(), VoxelError> {
         let stream = self.device.capture_stream()?;
         let mode = sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL;
         (stream.begin_capture(mode)).map_err(|e| cuda_error("the capture of a base step", e))?;
-        let recorded = self.record(&stream);
+        let recorded = self.record(layout, &stream);
         // The capture ends whatever the recording did, so the stream is usable again.
         let graph = stream.end_capture(sys::CUgraphInstantiate_flags(0));
         recorded?;
@@ -602,11 +644,10 @@ impl<R: Real> Gpu<R> {
         Ok(())
     }
 
-    /// Launches the kernels of a base step on `stream`, event by event.
+    /// Launches the kernels of a base step of `layout` on `stream`, event by event.
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch fails.
-    fn record(&mut self, stream: &Arc<CudaStream>) -> Result<(), VoxelError> {
-        let layout = self.layout.clone();
+    fn record(&mut self, layout: &Layout, stream: &Arc<CudaStream>) -> Result<(), VoxelError> {
         let (max, n_faces, boundaries) = (layout.max, self.n_faces, self.boundaries);
         for (e, event) in self.events.clone().into_iter().enumerate() {
             let l = event.level as usize;
@@ -868,7 +909,7 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
 
 impl<R: Real> DeviceTransport for Gpu<R> {
     fn step(&mut self, plan: &TransportPlan, t: f64, h: f64) -> Result<(), VoxelError> {
-        let max = self.layout.max;
+        let max = self.max;
         // The steps and the times of the CPU's step, computed alike.
         let level_step = |l: u32| h * 0.5f64.powi(l as i32);
         let steps: Vec<f64> = (0..=max).map(level_step).collect();
@@ -916,8 +957,7 @@ impl<R: Real> DeviceTransport for Gpu<R> {
     }
 
     fn state(&self) -> Result<Vec<f64>, VoxelError> {
-        let cells = self.layout.own.len();
-        let u = self.download(&self.u, cells, "the concentrations from the device")?;
+        let u = self.download(&self.u, self.cells, "the concentrations from the device")?;
         Ok(u.into_iter().map(R::to_f64).collect())
     }
 
@@ -931,19 +971,18 @@ impl<R: Real> DeviceTransport for Gpu<R> {
     }
 
     fn amounts(&self) -> Result<(f64, f64), VoxelError> {
-        let cells = self.layout.own.len();
         let blood = self.amount(0..self.tissue_cells)?;
-        let lumen = self.amount(self.tissue_cells..cells)?;
+        let lumen = self.amount(self.tissue_cells..self.cells)?;
         Ok((blood, lumen))
     }
 
     fn totals(&self, plan: &TransportPlan) -> Result<(Vec<f64>, Vec<f64>, f64), VoxelError> {
-        let faces = self.layout.bounds.len();
+        let faces = self.bounds.len();
         let what = "the boundary's amounts from the device";
         let inflow_sums = self.download(&self.inflow, 2 * faces, what)?;
         let outflow_sums = self.download(&self.outflow, 2 * faces, what)?;
         let (mut inflow_of, mut outflow_of) = (vec![0.0; faces], vec![0.0; faces]);
-        for (i, &b) in self.layout.bounds.iter().enumerate() {
+        for (i, &b) in self.bounds.iter().enumerate() {
             let value = |sums: &[f64]| Neumaier::from_parts(sums[2 * i], sums[2 * i + 1]).value();
             inflow_of[b as usize] = value(&inflow_sums);
             outflow_of[b as usize] = value(&outflow_sums);
@@ -957,8 +996,11 @@ impl<R: Real> DeviceTransport for Gpu<R> {
             outflow[face.boundary as usize].add(outflow_of[b]);
         }
         let values = |sums: Vec<Neumaier>| sums.into_iter().map(Neumaier::value).collect();
-        let blocks = self.layout.block_start[self.layout.max as usize + 1] as usize;
-        let sums = self.download(&self.continuity, 2 * blocks, "the compensation's amounts")?;
+        let sums = self.download(
+            &self.continuity,
+            2 * self.blocks,
+            "the compensation's amounts",
+        )?;
         let mut continuity = Neumaier::default();
         for &[sum, compensation] in sums.as_chunks::<2>().0 {
             continuity.merge(Neumaier::from_parts(sum, compensation));
