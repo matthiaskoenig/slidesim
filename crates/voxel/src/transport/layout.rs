@@ -341,38 +341,48 @@ fn rows(cells: &[u32], row: impl Fn(usize, &mut Vec<u32>) + Sync) -> (Vec<u32>, 
 }
 
 /// The slot of each cell of `plan` (its voxel for a tissue cell, the number of voxels plus its
-/// index for a node), found from the voxels of the linked tissue cells for a tissue cell.
+/// index for a node), from the voxel of each tissue cell: 4 bytes per tissue cell while the
+/// transport is built.
 pub(crate) struct Slots {
     /// The number of voxels.
     voxels: u32,
-    /// The number of tissue cells.
-    tissue_cells: u32,
-    /// The linked tissue cells and their voxels, by cell.
-    linked: Vec<(u32, u32)>,
+    /// The voxel of each tissue cell, by cell.
+    voxel_of: Vec<u32>,
 }
 
 impl Slots {
-    /// The slots of the linked cells of `plan`.
-    pub(crate) fn new(plan: &TransportPlan) -> Slots {
-        let linked = (plan.voxel_cell.par_iter().enumerate())
-            .filter(|&(_, &c)| c != NONE && plan.linked(c as usize))
-            .map(|(v, &c)| (c, v as u32))
-            .collect();
-        Slots {
-            voxels: plan.voxel_cell.len() as u32,
-            tissue_cells: plan.tissue_cells as u32,
-            linked,
+    /// The slots of the cells of `plan`.
+    ///
+    /// Errors: [`VoxelError::Capacity`] for more voxels and nodes than a 32-bit slot holds.
+    pub(crate) fn new(plan: &TransportPlan) -> Result<Slots, VoxelError> {
+        let voxels = plan.voxel_cell.len();
+        let all = voxels as u64 + (plan.cells() - plan.tissue_cells) as u64;
+        if all >= u64::from(NONE) {
+            return Err(VoxelError::Capacity {
+                what: "voxels and nodes of a transport on a CUDA device",
+                count: all,
+                limit: u64::from(NONE),
+                within: "a 32-bit slot holds",
+            });
         }
+        // The tissue cells are numbered in the voxels' order.
+        let voxel_of: Vec<u32> = (plan.voxel_cell.par_iter().enumerate())
+            .filter(|&(_, &c)| c != NONE)
+            .map(|(v, _)| v as u32)
+            .collect();
+        assert_eq!(voxel_of.len(), plan.tissue_cells, "a voxel per tissue cell");
+        Ok(Slots {
+            voxels: voxels as u32,
+            voxel_of,
+        })
     }
 
-    /// The slot of the linked cell `c` (a node, or a tissue cell with an explicit link).
+    /// The slot of the cell `c`.
     pub(crate) fn of(&self, c: u32) -> u32 {
-        if c >= self.tissue_cells {
-            return self.voxels + (c - self.tissue_cells);
+        match self.voxel_of.get(c as usize) {
+            Some(&v) => v,
+            None => self.voxels + (c - self.voxel_of.len() as u32),
         }
-        let at = (self.linked.binary_search_by_key(&c, |&(cell, _)| cell))
-            .expect("an explicit face's or boundary face's tissue cell is linked");
-        self.linked[at].1
     }
 }
 
@@ -435,23 +445,13 @@ impl Layout {
     /// counting sorts and its rows built on the threads of the rayon pool, the same whatever
     /// their number; `slots` those of [`Slots::new`].
     ///
-    /// Errors: [`VoxelError::Capacity`] for more voxels and nodes than a 32-bit slot holds, and
-    /// for more explicit faces and boundary faces than a link holds (2^31).
+    /// Errors: [`VoxelError::Capacity`] for more explicit faces and boundary faces than a link
+    /// holds (2^31).
     pub(crate) fn new(plan: &TransportPlan, slots: &Slots) -> Result<Layout, VoxelError> {
         let levels = &plan.levels;
         let max = usize::from(levels.max);
         let n_faces = plan.faces.len();
         let tissue_faces = plan.tissue_faces;
-        let voxels = plan.voxel_cell.len();
-        let all_slots = voxels as u64 + (plan.cells() - plan.tissue_cells) as u64;
-        if all_slots >= u64::from(NONE) {
-            return Err(VoxelError::Capacity {
-                what: "voxels and nodes of a transport on a CUDA device",
-                count: all_slots,
-                limit: u64::from(NONE),
-                within: "a 32-bit slot holds",
-            });
-        }
         let explicit = n_faces - tissue_faces + plan.boundary_faces.len();
         if explicit as u64 >= u64::from(SIGN) {
             return Err(VoxelError::Capacity {
@@ -607,7 +607,7 @@ pub(crate) fn slot_bytes(plan: &TransportPlan) -> Vec<u8> {
                 }
                 let ijk = [n % nx, n / nx, k];
                 let mut b = level[c as usize];
-                debug_assert!(b <= LEVEL_BITS, "a level within the device's limit");
+                assert!(b <= LEVEL_BITS, "a level within the device's limit");
                 for d in 0..3 {
                     if ijk[d] + 1 < plan.dims[d] && voxel_cell[v + stride[d]] != NONE {
                         b |= face_bit(d);
@@ -627,6 +627,9 @@ pub(crate) fn slot_bytes(plan: &TransportPlan) -> Vec<u8> {
 /// 0 where the voxel has no tissue face. The tissue faces are the plan's first, in the order of
 /// their lower voxels and axes: filled one layer of voxels at a time on the threads of the rayon
 /// pool, each from its first face.
+///
+/// Panics where the plan's tissue faces are not so (their number, or a face between other cells
+/// than the voxel and its neighbour), which would give a face another's flow.
 pub(crate) fn tissue_flows<R: Copy + Default + Send + Sync>(
     plan: &TransportPlan,
     round: impl Fn(f64) -> R + Sync,
@@ -634,8 +637,8 @@ pub(crate) fn tissue_flows<R: Copy + Default + Send + Sync>(
     let [nx, ny, nz] = plan.dims;
     let layer = nx * ny;
     let voxels = plan.voxel_cell.len();
+    let stride = [1, nx, layer];
     let bytes_of = |v: usize, ijk: [usize; 3]| -> [bool; 3] {
-        let stride = [1, nx, layer];
         std::array::from_fn(|d| {
             plan.voxel_cell[v] != NONE
                 && ijk[d] + 1 < plan.dims[d]
@@ -658,7 +661,7 @@ pub(crate) fn tissue_flows<R: Copy + Default + Send + Sync>(
         first.push(total);
         total += count;
     }
-    debug_assert_eq!(total, plan.tissue_faces);
+    assert_eq!(total, plan.tissue_faces, "the plan's tissue faces");
     let mut flows = vec![R::default(); 3 * voxels];
     if layer > 0 {
         let (x, rest) = flows.split_at_mut(voxels);
@@ -679,7 +682,11 @@ pub(crate) fn tissue_flows<R: Copy + Default + Send + Sync>(
                     }
                     let face = &plan.faces[f];
                     let low = plan.voxel_cell[v];
-                    debug_assert!(face.up == low || face.down == low);
+                    let high = plan.voxel_cell[v + stride[d]];
+                    assert!(
+                        (face.up, face.down) == (low, high) || (face.up, face.down) == (high, low),
+                        "the plan's tissue face {f} is not that of voxel {v} along axis {d}"
+                    );
                     let q = if face.up == low {
                         face.flow
                     } else {
@@ -811,7 +818,7 @@ mod tests {
     /// [`level_counts`].
     fn rows_sum_as_the_cpu(plan: &TransportPlan) {
         let levels = &plan.levels;
-        let slots = Slots::new(plan);
+        let slots = Slots::new(plan).unwrap();
         let layout = Layout::new(plan, &slots).unwrap();
         let device = Device::of(plan);
         let voxels = device.voxels();
@@ -1008,7 +1015,7 @@ mod tests {
         // At 1.8 s: level 2 holds the root's edge and then the two wells, level 3 the edges at
         // the bifurcation; the tissue faces are no explicit faces.
         let plan = plan(1.0, 1000.0).with_dt(1.8).unwrap();
-        let layout = Layout::new(&plan, &Slots::new(&plan)).unwrap();
+        let layout = Layout::new(&plan, &Slots::new(&plan).unwrap()).unwrap();
         let kinds: Vec<_> = (layout.faces.iter())
             .map(|&f| (plan.levels.face[f as usize], plan.faces[f as usize].kind))
             .collect();
@@ -1040,6 +1047,15 @@ mod tests {
         for max in 0..6 {
             assert_eq!(events(max).len(), 2 * ((1 << (max + 1)) - 1));
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "is not that of voxel 0 along axis 0")]
+    fn tissue_faces_out_of_the_voxels_order_are_refused() {
+        // The first voxel's faces along x and y swapped: each would take the other's flow.
+        let mut plan = block_plan();
+        plan.faces.swap(0, 1);
+        tissue_flows(&plan, |q| q);
     }
 
     #[test]

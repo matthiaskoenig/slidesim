@@ -494,11 +494,13 @@ impl<R: Real> Gpu<R> {
             &transport_part(&plan.field),
             transport_bytes(&counts, R::PRECISION),
         )?;
-        let slots = Slots::new(plan);
+        let slots = Slots::new(plan)?;
         let layout = Layout::new(plan, &slots)?;
-        debug_assert_eq!(
+        // The memory checked is that of the buffers allocated.
+        assert_eq!(
             u64::from(layout.block_start[layout.max as usize + 1]),
-            counts.blocks
+            counts.blocks,
+            "the blocks counted"
         );
         // Without fused multiply-adds, each operation rounds as on the CPU.
         let module = device.module("transport", SOURCE, R::PRECISION, &["--fmad=false"])?;
@@ -650,7 +652,7 @@ impl<R: Real> Gpu<R> {
         let captured = gpu.capture()?;
         device.synchronize()?;
         gpu.graph_memory = free.saturating_sub(device.free_memory()?);
-        debug_assert_eq!(captured, counts.graph_nodes);
+        assert_eq!(captured, counts.graph_nodes, "the graph's kernels counted");
         Ok(gpu)
     }
 
