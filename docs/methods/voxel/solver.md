@@ -226,8 +226,8 @@ when a device is opened, so no CUDA toolkit is needed to build slidesim. On the 
 - the tree solve stays on the host in double precision; each application of the operator or of
   the preconditioner moves a value per well between the device and the host: the pressure of the
   well's node to the device, where each voxel gathers the links of the balls that reach it, and the
-  sum of the well's links over its ball to the host, one block of threads per ball in a fixed
-  order (the wells' links are computed on the device from the balls,
+  sum of the well's links over its ball to the host, a thread per ball in the order of its
+  voxels (the wells' links are computed on the device from the balls,
   [no list of links](perfusion.md#trees-mode-terminals-as-wells));
 - every reduction has a fixed shape (a first pass of 1024 blocks of 256 threads, then one
   block), so a run gives the same bits on the same build and device;

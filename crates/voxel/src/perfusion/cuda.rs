@@ -34,7 +34,7 @@ use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
 use super::{PerfusionSolution, Tissue, Tolerances};
 use crate::cuda::memory::{Buffer, PERFUSION_PART, perfusion_bytes};
-use crate::cuda::wells::{DeviceWells, WELLS};
+use crate::cuda::wells::{DeviceWells, wells_source};
 use crate::cuda::{
     COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, Real, check_launch_dims, cuda_error,
     grid3, linear,
@@ -269,7 +269,7 @@ impl Wells {
         let Some(on_device) = DeviceWells::new(device, &problem.wells)? else {
             return Ok(None);
         };
-        let source = format!("{WELLS}\n{WELLS_KERNELS}");
+        let source = format!("{}\n{WELLS_KERNELS}", wells_source());
         let module = device.module("wells", &source, precision, &["--fmad=false"])?;
         let n = problem.wells.len();
         Ok(Some(Wells {

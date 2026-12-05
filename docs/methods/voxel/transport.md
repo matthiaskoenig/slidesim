@@ -372,10 +372,15 @@ a voxel finds the balls that reach it through its bin, a terminal node's links r
 of its wells' balls' boxes, and each link's conductance, its flow \(g_{ni} (p_n - p_i)\) from the
 node's pressure and the voxel's (the perfusion's, in double, 8 bytes per voxel) and its upwind flux
 are computed where the flux is used. A voxel adds its links' fluxes in its row after its tissue
-faces and edges, in the order of the terminals, as the CPU does. A node's links are many (some
-25000 per terminal of set 10 at 200 um, 2.7e5 of set 1000 at 100 um), so the faces kernel of an
-event sums them a row of a box at a time, a thread per row in the order of the voxels, into two
-values per row (the links of the node's level and of the level above), and the node adds its rows'
+faces and edges, in the order of the terminals, as the CPU does; a mask per bin of the levels of
+its wells' nodes lets a voxel skip a level none of its links is of. A node's links are many (some
+25000 per terminal of set 10 at 200 um, 2.2e5 of set 1000 at 100 um), so the faces kernel of an
+event sums them a row of a box at a time, after its faces: the rows of a ball's box fill blocks of
+their own, a table giving each block its ball, and each row has the threads of the least power of
+two not below the widest box along \(x\), at most 32, which each sum the row's voxels \(x\)
+with \(x\) modulo their number their lane in their order and add their sums in a fixed tree (the
+bits of 32 threads'). It writes two values per row (the links of the node's level and of the
+level above, the latter only for a ball with a voxel of that level), and the node adds its rows'
 values in the order of its wells and their rows, by a block of threads that strides over them and
 adds its threads' sums in a fixed tree where it has more than 64 links: an order other than the
 CPU's, so that in double the trees' concentrations agree with the CPU's to some 1e-13 (2.0e-13 on
@@ -384,10 +389,11 @@ its cells' values at the start and at the end of the link's interval (a cell of 
 keeps its value at the start in its prediction's place once its first stage has read the
 prediction), so the two get the same bits and the link conserves mass without a register of its
 own; a cell below the link's level gathers the link's fluxes over its interval in its register as
-it does an edge's. The wells take some 2.6 bytes per link on set 10 at 200 um and 0.8 on set 1000
-at 100 um (their balls, rows, surface sample counts, bins, the two sums per row and the wells of
-each node and level), and the voxels' pressures 8 bytes per voxel, where a list took 32 bytes per
-link.
+it does an edge's. The wells take some 3.2 bytes per link on set 10 at 200 um and 0.85 on set 1000
+at 100 um in either precision (their balls, rows, surface sample counts, bins and their levels,
+the two sums per row, the wells of each node and level and the blocks of their rows), and the
+voxels' pressures 8 bytes per voxel (3.3 bytes per link in all on set 1000), where a list took 32
+bytes per link.
 
 The launches of a base step's finer levels are captured once into a CUDA graph of at most 9
 levels, which each base step launches once per interval of the level above them (once for the

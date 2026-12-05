@@ -6,9 +6,10 @@
 //
 // A link of a well joins its node to a voxel of its ball: its conductance `(G w) / W` follows from
 // the ball's conductance `G` and the sum `W` of its weights, and the voxel's weight `w`, the
-// share of its 64 samples inside the ball times its tissue fraction, each in double in this
-// order. A well's links run over its box in the order of the voxels, a voxel's over the balls of
-// its bin in the order of the terminals.
+// share of its `WELL_SAMPLES` samples inside the ball (the host's, which the engine defines
+// before this file) times its tissue fraction, each in double in this order. A well's links run
+// over its box in the order of the voxels, a voxel's over the balls of its bin in the order of the
+// terminals.
 
 // A ball's box and conductance: the Rust `crate::cuda::wells::BallArg`.
 struct Ball {
@@ -21,6 +22,9 @@ struct Ball {
     u32 node;            // the well's node, by its index in the graph's nodes
     u32 unused;
 };
+#ifndef WELL_SAMPLES
+#error "the engine defines WELL_SAMPLES, the samples per voxel, before wells.cuh"
+#endif
 static_assert(sizeof(Ball) == 64, "the Rust BallArg");
 
 // A row of a ball's box along x: the Rust `crate::wells::BallRow`. Of its voxels, those from
@@ -53,14 +57,14 @@ static_assert(sizeof(Wells) == 72, "the Rust WellsArg");
 // sample counts from the row's at `samples`.
 __device__ __forceinline__ u32 row_inside(BallRow r, u32 x, const unsigned char* samples) {
     if (x < r.first || x >= r.end) return 0;
-    if (x >= r.inner && x < r.outer) return 64;
+    if (x >= r.inner && x < r.outer) return WELL_SAMPLES;
     if (x < r.inner) return samples[x - r.first];
     return samples[r.inner - r.first + x - r.outer];
 }
 
-// The samples of the voxel (i, j, k) inside the ball `w`: 0 outside its box.
-__device__ __forceinline__ u32 ball_inside(const Wells& wells, u32 w, u32 i, u32 j, u32 k) {
-    const Ball b = wells.balls[w];
+// The samples of the voxel (i, j, k) inside the ball `b`: 0 outside its box.
+__device__ __forceinline__ u32 ball_inside(const Wells& wells, const Ball& b, u32 i, u32 j,
+                                           u32 k) {
     const u32 x = i - b.origin[0], y = j - b.origin[1], z = k - b.origin[2];
     // Below the origin the differences wrap past the size.
     if (x >= b.size[0] || y >= b.size[1] || z >= b.size[2]) return 0;
@@ -69,9 +73,15 @@ __device__ __forceinline__ u32 ball_inside(const Wells& wells, u32 w, u32 i, u32
 }
 
 // The weight of a voxel with `inside` samples inside a ball and the tissue fraction `tissue`,
-// before the normalisation: `inside / 64 * tissue`.
+// before the normalisation: `inside / WELL_SAMPLES * tissue`.
 __device__ __forceinline__ double well_weight(u32 inside, float tissue) {
-    return (double)inside / 64.0 * (double)tissue;
+    return (double)inside / (double)WELL_SAMPLES * (double)tissue;
+}
+
+// The bin of the voxel (i, j, k).
+__device__ __forceinline__ u64 bin_of(const Wells& wells, u32 i, u32 j, u32 k) {
+    const u32 e = wells.edge;
+    return i / e + (u64)wells.bins[0] * (j / e + (u64)wells.bins[1] * (k / e));
 }
 
 // Calls `f(w, g)` with the ball and the conductance of each link of the voxel `v`, (i, j, k), of
@@ -82,19 +92,17 @@ template <typename K, typename F>
 __device__ __forceinline__ void for_each_covering(const Wells& wells, u32 i, u32 j, u32 k,
                                                   float tissue, K keep, F f) {
     if (wells.count == 0 || !(tissue > 0.0f)) return;
-    const u32 e = wells.edge;
-    const u64 bin = i / e + (u64)wells.bins[0] * (j / e + (u64)wells.bins[1] * (k / e));
+    const u64 bin = bin_of(wells, i, j, k);
     const u32 end = wells.bin_offsets[bin + 1];
     for (u32 at = wells.bin_offsets[bin]; at < end; at++) {
         const u32 w = wells.bin_wells[at];
+        // The ball read with the test of `keep`, not after it: their loads overlap.
+        const Ball b = wells.balls[w];
         if (!keep(w)) continue;
-        const u32 inside = ball_inside(wells, w, i, j, k);
+        const u32 inside = ball_inside(wells, b, i, j, k);
         if (inside == 0) continue;
         const double weight = well_weight(inside, tissue);
-        if (weight > 0.0) {
-            const Ball& b = wells.balls[w];
-            f(w, b.conductance * weight / b.weight);
-        }
+        if (weight > 0.0) f(w, b.conductance * weight / b.weight);
     }
 }
 

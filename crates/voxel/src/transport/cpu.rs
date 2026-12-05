@@ -21,6 +21,7 @@ use rayon::prelude::*;
 
 use super::levels::{Group, Levels, groups};
 use super::plan::{Boundary, BoundaryFace, Face, NONE, TransportPlan};
+use crate::VoxelError;
 use crate::perfusion::BLOCK;
 use crate::perfusion::balance::Neumaier;
 
@@ -121,8 +122,11 @@ enum Side {
 
 impl Cpu {
     /// The state of `plan` at its initial concentration.
-    pub(crate) fn new(plan: &TransportPlan) -> Cpu {
-        let groups = groups(plan, &plan.levels);
+    ///
+    /// Errors: [`VoxelError::Capacity`] where the plan's faces and its well links pass a 32-bit
+    /// index (the CPU indexes its well links as faces).
+    pub(crate) fn new(plan: &TransportPlan) -> Result<Cpu, VoxelError> {
+        let groups = groups(plan, &plan.levels)?;
         let first: Vec<Vec<f64>> = (groups.iter())
             .map(|g| vec![0.0; g.faces.len() + g.boundary_faces.len()])
             .collect();
@@ -132,7 +136,7 @@ impl Cpu {
             .collect();
         let cells = plan.cells();
         let (own_rate, fine_rate) = capacities(plan);
-        Cpu {
+        Ok(Cpu {
             u: vec![plan.initial; cells],
             register: vec![0.0; cells],
             predicted: vec![plan.initial; cells],
@@ -152,7 +156,7 @@ impl Cpu {
             outflow: inflow.clone(),
             inflow,
             continuity: Neumaier::default(),
-        }
+        })
     }
 
     /// One base step from `t` by `h` s over the `2^max` substeps of `h / 2^max`. At each

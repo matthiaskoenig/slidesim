@@ -48,7 +48,7 @@ use super::layout::{
 use super::plan::{NONE, TransportPlan};
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, TransportCounts, transport_bytes, transport_part};
-use crate::cuda::wells::{DeviceWells, WELLS, WellsArg};
+use crate::cuda::wells::{DeviceWells, WellsArg, wells_source};
 use crate::cuda::{
     CudaDevice, DOT_BLOCKS, DOT_THREADS, Real, TRANSPORT_THREADS, cuda_error, linear,
 };
@@ -255,12 +255,20 @@ struct ArraysArg {
     well_rows: u64,
     level_well_start: u64,
     level_wells: u64,
-    level_rows_end: u64,
+    entry_block: u64,
+    level_block_start: u64,
+    block_entry: u64,
+    bin_levels: u64,
+    well_level: u64,
+    /// The threads of a row of a well's box in the faces kernel ([`LevelWells::lanes`]).
+    row_lanes: u32,
+    /// The struct's padding to 8 bytes.
+    pad: u32,
 }
 
 // The kernels' `Arrays` asserts the same size, and its kernel `layout` gives the offsets
 // ([`LAYOUT`]).
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 480);
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 520);
 const _: () = assert!(std::mem::offset_of!(ArraysArg, steps) == 48);
 const _: () = assert!(std::mem::offset_of!(ArraysArg, u) == 248);
 const _: () = assert!(std::mem::offset_of!(ArraysArg, bound_at) == 328);
@@ -597,7 +605,8 @@ pub(crate) struct Gpu<R: Real> {
 
 /// The wells of a transport on the device: their balls ([`DeviceWells`]), the pressures their
 /// links' flows follow from, the wells of each node, the fluxes of the rows of their boxes into
-/// their nodes and the wells of each level.
+/// their nodes, the faces kernel's blocks of those rows ([`LevelWells`]) and the levels of the
+/// wells' nodes.
 struct WellBuffers {
     /// The balls, rows, sample counts and bins.
     device: DeviceWells,
@@ -610,15 +619,24 @@ struct WellBuffers {
     /// The flux into its node over the links of each row of the wells' boxes in a level's event,
     /// in double: of the links of its node's level, then of the level above.
     rows: Buffer<f64>,
-    /// Where the wells of each level start in `level_wells`, and their end.
+    /// [`LevelWells::start`].
     level_start: Buffer<u32>,
-    /// The wells of each level, those whose node is of the level or of the level below,
-    /// ascending; room for two levels per well.
+    /// [`LevelWells::wells`].
     level_wells: Buffer<u32>,
-    /// The end of the rows of each of `level_wells` from its level's first.
-    level_rows: Buffer<u32>,
-    /// The rows of each level's wells' boxes ([`level_rows`]), on the host.
-    rows_of_level: Vec<u32>,
+    /// [`LevelWells::entry_block`].
+    entry_block: Buffer<u32>,
+    /// [`LevelWells::block_start`].
+    block_start: Buffer<u32>,
+    /// [`LevelWells::block_entry`].
+    block_entry: Buffer<u32>,
+    /// The levels of the nodes of the wells of each bin, bit `l` for level `l`.
+    bin_levels: Buffer<u32>,
+    /// The level of each well's node.
+    well_level: Buffer<u8>,
+    /// The faces kernel's blocks of the rows of each level, on the host.
+    blocks_of_level: Vec<u32>,
+    /// [`LevelWells::lanes`].
+    lanes: u32,
     /// The pressure of each voxel in Pa, where the field is advected.
     tissue_pa: Option<Buffer<f64>>,
 }
@@ -641,13 +659,15 @@ impl WellBuffers {
         let node_wells = Buffer::from_host(device, &wells.node_wells)?;
         let sizes = wells.wells.sizes();
         let rows = Buffer::zeros(device, 2 * sizes.rows as usize)?;
-        let LevelWells {
-            start,
-            wells: of_level,
-            ends,
-        } = LevelWells::of(plan, wells)?;
-        let rows_of_level = (0..start.len() - 1)
-            .map(|l| level_rows(&start, &ends, l))
+        let of_level = LevelWells::of(plan)?;
+        let node_level = |w: usize| {
+            let node = wells.wells.wells()[w].node as usize;
+            plan.levels.cell[plan.tissue_cells + node]
+        };
+        let levels: Vec<u8> = (0..wells.wells.len()).map(node_level).collect();
+        let bin_levels = wells.wells.bin_levels(|w| levels[w]);
+        let blocks_of_level = (of_level.block_start.windows(2))
+            .map(|b| b[1] - b[0])
             .collect();
         Ok(Some(WellBuffers {
             device: on_device,
@@ -655,10 +675,15 @@ impl WellBuffers {
             node_start,
             node_wells,
             rows,
-            level_start: Buffer::from_host(device, &start)?,
-            level_wells: Buffer::from_host(device, &of_level)?,
-            level_rows: Buffer::from_host(device, &ends)?,
-            rows_of_level,
+            level_start: Buffer::from_host(device, &of_level.start)?,
+            level_wells: Buffer::from_host(device, &of_level.wells)?,
+            entry_block: Buffer::from_host(device, &of_level.entry_block)?,
+            block_start: Buffer::from_host(device, &of_level.block_start)?,
+            block_entry: Buffer::from_host(device, &of_level.block_entry)?,
+            bin_levels: Buffer::from_host(device, &bin_levels)?,
+            well_level: Buffer::from_host(device, &levels)?,
+            blocks_of_level,
+            lanes: of_level.lanes,
             tissue_pa: if wells.advected {
                 Some(Buffer::from_host(device, &wells.tissue_pa)?)
             } else {
@@ -668,62 +693,80 @@ impl WellBuffers {
     }
 }
 
-/// The wells of each level of a plan: those whose node is of the level or of the level below,
-/// ascending, each with the end of its box's rows from its level's first (the threads of the
-/// faces kernel's rows), padded to two levels per well.
-struct LevelWells {
-    /// Where the wells of each level start in `wells`, and their end (levels + 1 starts).
-    start: Vec<u32>,
-    /// The wells of each level.
-    wells: Vec<u32>,
-    /// The end of the rows of each of `wells` from its level's first.
-    ends: Vec<u32>,
+/// The wells whose rows each level's events sum for their nodes, and the faces kernel's blocks
+/// of those rows: the wells whose node is of the level, or of the level below with a link to a
+/// voxel of the level ([`crate::transport::levels::Levels::well_above`]), ascending (an entry
+/// each), each with the blocks of its box's rows, [`TRANSPORT_THREADS`] / `lanes` rows a block.
+pub(crate) struct LevelWells {
+    /// Where the entries of each level start in `wells`, and their end (levels + 1 starts).
+    pub(crate) start: Vec<u32>,
+    /// The well of each entry, padded to two levels per well.
+    pub(crate) wells: Vec<u32>,
+    /// The first block of each entry from its level's first, padded as `wells`.
+    pub(crate) entry_block: Vec<u32>,
+    /// Where the blocks of each level start in `block_entry`, and their end (levels + 1 starts).
+    pub(crate) block_start: Vec<u32>,
+    /// The entry of each block (at least one value).
+    pub(crate) block_entry: Vec<u32>,
+    /// The threads of a row: the least power of two not below the widest box along x, at most
+    /// 32 (a warp).
+    pub(crate) lanes: u32,
 }
 
 impl LevelWells {
-    /// The wells of each level of `plan` with the wells `wells`.
+    /// The wells of each level of `plan` with its levels (none without wells).
     ///
-    /// Errors: [`VoxelError::Capacity`] where a level's rows pass a 32-bit count.
-    fn of(plan: &TransportPlan, wells: &super::wells::PlanWells) -> Result<LevelWells, VoxelError> {
+    /// Errors: [`VoxelError::Capacity`] where the blocks pass a 32-bit count.
+    pub(crate) fn of(plan: &TransportPlan) -> Result<LevelWells, VoxelError> {
         let levels = usize::from(plan.levels.max) + 1;
+        let all = plan.wells.as_ref().map_or(&[][..], |w| w.wells.wells());
         let level_of = |w: &crate::Well| plan.levels.cell[plan.tissue_cells + w.node as usize];
-        let all = wells.wells.wells();
-        let mut start = Vec::with_capacity(levels + 1);
-        let (mut of_level, mut ends) = (Vec::new(), Vec::new());
+        let widest = all.iter().map(|w| w.size[0]).max().unwrap_or(1);
+        let lanes = widest.next_power_of_two().clamp(1, 32);
+        let per_block = u64::from(TRANSPORT_THREADS / lanes);
+        let (mut start, mut block_start) = (Vec::new(), Vec::new());
+        let (mut wells, mut entry_block, mut block_entry) = (Vec::new(), Vec::new(), Vec::new());
         for l in 0..levels {
-            start.push(of_level.len() as u32);
-            let mut end = 0u64;
+            start.push(wells.len() as u32);
+            block_start.push(block_entry.len() as u32);
+            let first = block_entry.len();
             for (w, well) in all.iter().enumerate() {
                 let kn = usize::from(level_of(well));
-                if kn == l || kn + 1 == l {
-                    end += u64::from(well.size[1]) * u64::from(well.size[2]);
-                    let end = u32::try_from(end).map_err(|_| VoxelError::Capacity {
-                        what: "rows of the wells' boxes of a level",
-                        count: end,
-                        limit: u64::from(u32::MAX),
-                        within: "a 32-bit index holds",
-                    })?;
-                    of_level.push(w as u32);
-                    ends.push(end);
+                if kn == l || (kn + 1 == l && plan.levels.well_above[w]) {
+                    let entry = wells.len() as u32;
+                    wells.push(w as u32);
+                    entry_block.push((block_entry.len() - first) as u32);
+                    let rows = u64::from(well.size[1]) * u64::from(well.size[2]);
+                    let blocks = rows.div_ceil(per_block) as usize;
+                    block_entry.extend(std::iter::repeat_n(entry, blocks));
                 }
             }
+            let count = block_entry.len() as u64;
+            if count > u64::from(u32::MAX) {
+                return Err(VoxelError::Capacity {
+                    what: "blocks of the rows of the wells' boxes",
+                    count,
+                    limit: u64::from(u32::MAX),
+                    within: "a 32-bit index holds",
+                });
+            }
         }
-        start.push(of_level.len() as u32);
-        of_level.resize(2 * all.len(), 0);
-        ends.resize(2 * all.len(), 0);
+        start.push(wells.len() as u32);
+        block_start.push(block_entry.len() as u32);
+        wells.resize(2 * all.len(), 0);
+        entry_block.resize(2 * all.len(), 0);
+        if block_entry.is_empty() {
+            block_entry.push(0);
+        }
         Ok(LevelWells {
             start,
-            wells: of_level,
-            ends,
+            wells,
+            entry_block,
+            block_start,
+            block_entry,
+            lanes,
         })
     }
-}
-
-/// The rows of the wells' boxes of the level `l` of `start` and `ends` ([`LevelWells`]): the
-/// faces kernel's threads of the level's rows.
-fn level_rows(start: &[u32], ends: &[u32], l: usize) -> u32 {
-    let (first, last) = (start[l] as usize, start[l + 1] as usize);
-    if first == last { 0 } else { ends[last - 1] }
 }
 
 impl<R: Real> std::fmt::Debug for Gpu<R> {
@@ -764,7 +807,7 @@ impl<R: Real> Gpu<R> {
             "the blocks counted"
         );
         // Without fused multiply-adds, each operation rounds as on the CPU.
-        let source = format!("{WELLS}\n{SOURCE}");
+        let source = format!("{}\n{SOURCE}", wells_source());
         let module = device.module("transport", &source, R::PRECISION, &["--fmad=false"])?;
         let k = Kernels {
             faces: module.function("faces")?,
@@ -1010,7 +1053,13 @@ impl<R: Real> Gpu<R> {
             well_rows: (self.wells.as_ref()).map_or(0, |w| address(&w.rows, stream)),
             level_well_start: (self.wells.as_ref()).map_or(0, |w| address(&w.level_start, stream)),
             level_wells: (self.wells.as_ref()).map_or(0, |w| address(&w.level_wells, stream)),
-            level_rows_end: (self.wells.as_ref()).map_or(0, |w| address(&w.level_rows, stream)),
+            entry_block: (self.wells.as_ref()).map_or(0, |w| address(&w.entry_block, stream)),
+            level_block_start: (self.wells.as_ref()).map_or(0, |w| address(&w.block_start, stream)),
+            block_entry: (self.wells.as_ref()).map_or(0, |w| address(&w.block_entry, stream)),
+            bin_levels: (self.wells.as_ref()).map_or(0, |w| address(&w.bin_levels, stream)),
+            well_level: (self.wells.as_ref()).map_or(0, |w| address(&w.well_level, stream)),
+            row_lanes: (self.wells.as_ref()).map_or(32, |w| w.lanes),
+            pad: 0,
         }
     }
 
@@ -1098,18 +1147,15 @@ impl<R: Real> Gpu<R> {
         };
         let arrays = &self.arrays;
         let k = &self.k;
-        let rows = (self.wells.as_ref()).map_or(0, |w| w.rows_of_level[l]);
+        let row_blocks = (self.wells.as_ref()).map_or(0, |w| w.blocks_of_level[l]);
         let faces = || -> Result<(), VoxelError> {
             // A thread per axis of each cell of the level and below it, then per explicit face and
-            // per boundary face, then from the next whole warp a warp per row of the boxes of the
-            // level's wells.
+            // per boundary face, then from the next whole block the blocks of the rows of the
+            // boxes of the level's wells ([`LevelWells`]).
             let tissue = n_cells + cells.bplain_n + cells.bshort_n + cells.blong_n;
             let head = 3 * tissue as usize + step.n_faces as usize + step.n_bound as usize;
-            let all = if rows == 0 {
-                head
-            } else {
-                head.next_multiple_of(32) + 32 * rows as usize
-            };
+            let threads = TRANSPORT_THREADS as usize;
+            let all = head.next_multiple_of(threads) + threads * row_blocks as usize;
             let cfg = linear(all, TRANSPORT_THREADS);
             launch!(stream, k.faces, cfg, &step, arrays)
         };
@@ -1212,6 +1258,11 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// Errors: [`VoxelError::Cuda`] where a copy or a launch fails.
     fn step(&mut self, plan: &TransportPlan, t: f64, h: f64) -> Result<(), VoxelError>;
 
+    /// Waits until the device has run every launch queued.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch failed.
+    fn synchronize(&self) -> Result<(), VoxelError>;
+
     /// The concentration of each cell of `plan` in mM.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
@@ -1248,6 +1299,10 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
 }
 
 impl<R: Real> DeviceTransport for Gpu<R> {
+    fn synchronize(&self) -> Result<(), VoxelError> {
+        self.device.synchronize()
+    }
+
     fn step(&mut self, plan: &TransportPlan, t: f64, h: f64) -> Result<(), VoxelError> {
         let max = self.max;
         // The steps and the times of the CPU's step, computed alike.

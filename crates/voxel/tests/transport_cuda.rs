@@ -152,6 +152,18 @@ struct Bounds {
 /// and the continuity amount within `bounds` of the CPU's.
 fn transport_matches_the_cpu(dev: CudaDevice, mode: &str, precision: Precision, bounds: Bounds) {
     let plan = set_10_bolus(mode);
+    if mode == "trees" {
+        // A link one level above its node's (to a voxel of the node's level plus one) is summed
+        // in the events of that level into its row's second value, which the node's register
+        // gathers: the case occurs here (4 of the 33 wells), the other wells leave that value 0.
+        let above = &plan.levels().well_above;
+        let count = above.iter().filter(|&&a| a).count();
+        eprintln!(
+            "{mode}: {count} of {} wells link above their node's level",
+            above.len()
+        );
+        assert!(count > 0, "no well links above its node's level");
+    }
     let cpu = Device::Cpu { threads: THREADS };
     let (expected, _) = run(&plan, &cpu, Precision::Double, &TIMES);
     let (actual, _) = run(&plan, &Device::Cuda(dev), precision, &TIMES);
@@ -531,12 +543,21 @@ fn the_graphs_of_a_base_step_of_16_levels_stay_within_the_estimate() {
 fn gpu_transport_timings_on_set_10() {
     // Set 10 trees at 1000, 500 and 200 um with the bolus: a few base steps on the CPU (32
     // threads) and on the GPU in both precisions, each after one step that compiles and warms.
+    // `SLIDESIM_TIMINGS_UM` (say `1000,200`) keeps some grids, `SLIDESIM_TIMINGS_GPU_ONLY=1`
+    // leaves out the CPU (for a profile).
     let Some(dev) = cuda_or_skip() else { return };
+    let grids: Option<Vec<f64>> = std::env::var("SLIDESIM_TIMINGS_UM")
+        .ok()
+        .map(|g| g.split(',').map(|um| um.trim().parse().unwrap()).collect());
+    let gpu_only = std::env::var("SLIDESIM_TIMINGS_GPU_ONLY").is_ok_and(|v| v == "1");
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(32)
         .build()
         .unwrap();
     for (voxel_um, steps) in [(1000.0, 20u32), (500.0, 10), (200.0, 4)] {
+        if grids.as_ref().is_some_and(|g| !g.contains(&voxel_um)) {
+            continue;
+        }
         let (problem, flow, field) = pool.install(|| set_10_on(&dev, voxel_um));
         let plan = pool.install(|| {
             let plan = TransportPlan::new(&problem, &flow, &field, &bolus("trees")).unwrap();
@@ -557,6 +578,9 @@ fn gpu_transport_timings_on_set_10() {
             (Device::Cuda(dev.clone()), Precision::Single),
         ];
         for (device, precision) in devices {
+            if gpu_only && matches!(device, Device::Cpu { .. }) {
+                continue;
+            }
             let copy = plan.clone();
             let built = Instant::now();
             let mut transport = Transport::new(copy, &device, precision).unwrap();

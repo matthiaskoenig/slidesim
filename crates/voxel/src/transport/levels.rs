@@ -26,6 +26,9 @@ pub struct Levels {
     /// The number of well links at each level (the higher of the levels of a link's node and
     /// voxel), from level 0 to [`Levels::max`]: none without wells.
     pub well_links: Vec<u64>,
+    /// Whether each well, in the order of the wells, has a link of the level above its node's
+    /// (to a voxel of that level): none without wells.
+    pub well_above: Vec<bool>,
     /// The highest level, 0 where every cell is stable at the base step.
     pub max: u8,
 }
@@ -86,21 +89,37 @@ impl Levels {
             .collect();
         face.extend((plan.boundary_faces.iter()).map(|f| cell[f.cell as usize]));
         let count = needed as usize + 1;
-        let well_links = plan.fold_well_links(
-            || vec![0u64; count],
-            |counts, link| {
-                let (node, voxel) = plan.link_cells(&link);
-                counts[usize::from(cell[node as usize].max(cell[voxel as usize]))] += 1;
-            },
-            |mut a, b| {
-                a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
-                a
-            },
-        );
+        let (well_links, well_above) = match &plan.wells {
+            None => (vec![0u64; count], Vec::new()),
+            Some(wells) => {
+                let per_well: Vec<(Vec<u64>, bool)> = (0..wells.wells.len())
+                    .into_par_iter()
+                    .map(|w| {
+                        let (mut counts, mut above) = (vec![0u64; count], false);
+                        wells.of_well(w, &plan.tissue, |link| {
+                            let (node, voxel) = plan.link_cells(&link);
+                            let (kn, kv) = (cell[node as usize], cell[voxel as usize]);
+                            counts[usize::from(kn.max(kv))] += 1;
+                            above |= kv > kn;
+                        });
+                        (counts, above)
+                    })
+                    .collect();
+                let mut counts = vec![0u64; count];
+                for (of_well, _) in &per_well {
+                    counts.iter_mut().zip(of_well).for_each(|(a, b)| *a += b);
+                }
+                (
+                    counts,
+                    per_well.into_iter().map(|(_, above)| above).collect(),
+                )
+            }
+        };
         Ok(Levels {
             cell,
             face,
             well_links,
+            well_above,
             max: needed as u8,
         })
     }
@@ -245,10 +264,37 @@ struct Explicit {
     links: Vec<u32>,
 }
 
+/// Refuses the faces of a CPU transport, `faces` faces of its plan, `links` well links and
+/// `boundary` boundary faces, which a 32-bit index (below [`NONE`]) does not hold: the CPU
+/// indexes its well links as faces, the plan's own check counts no well link.
+///
+/// Errors: [`VoxelError::Capacity`] where they pass it.
+pub(crate) fn ensure_explicit_fits(
+    faces: u64,
+    links: u64,
+    boundary: u64,
+) -> Result<(), VoxelError> {
+    let all = faces.saturating_add(links).saturating_add(boundary);
+    if all >= u64::from(NONE) {
+        return Err(VoxelError::Capacity {
+            what: "transport faces and well links of a CPU transport",
+            count: all,
+            limit: u64::from(NONE),
+            within: "a 32-bit index holds",
+        });
+    }
+    Ok(())
+}
+
 impl Explicit {
     /// The faces of `plan` with `levels` and its well links.
-    fn of(plan: &TransportPlan, levels: &Levels) -> Explicit {
+    ///
+    /// Errors: [`VoxelError::Capacity`] where the faces and the well links pass a 32-bit index
+    /// ([`ensure_explicit_fits`]).
+    fn of(plan: &TransportPlan, levels: &Levels) -> Result<Explicit, VoxelError> {
         let n_plan = plan.faces.len();
+        let links = (plan.wells.as_ref()).map_or(0, |w| w.wells.links_total(&plan.tissue));
+        ensure_explicit_fits(n_plan as u64, links, plan.boundary_faces.len() as u64)?;
         let cells = plan.cells();
         let mut faces = plan.faces.clone();
         let mut level = levels.face[..n_plan].to_vec();
@@ -302,19 +348,22 @@ impl Explicit {
             links.extend(bounds.iter().map(|&b| b - n_plan as u32 + n_all));
             offsets.push(links.len());
         }
-        Explicit {
+        Ok(Explicit {
             faces,
             level,
             offsets,
             links,
-        }
+        })
     }
 }
 
 /// The groups of `plan` with `levels`, one per level from 0 to [`Levels::max`], its well links
 /// among the faces of their levels.
-pub(crate) fn groups(plan: &TransportPlan, levels: &Levels) -> Vec<Group> {
-    let explicit = Explicit::of(plan, levels);
+///
+/// Errors: [`VoxelError::Capacity`] where the faces and the well links pass a 32-bit index
+/// ([`ensure_explicit_fits`]).
+pub(crate) fn groups(plan: &TransportPlan, levels: &Levels) -> Result<Vec<Group>, VoxelError> {
+    let explicit = Explicit::of(plan, levels)?;
     let Explicit {
         faces: all_faces,
         level: face_level,
@@ -357,7 +406,7 @@ pub(crate) fn groups(plan: &TransportPlan, levels: &Levels) -> Vec<Group> {
             size.1 += 1;
         }
     }
-    members
+    let groups = members
         .into_iter()
         .enumerate()
         .map(|(l, cells)| {
@@ -428,13 +477,34 @@ pub(crate) fn groups(plan: &TransportPlan, levels: &Levels) -> Vec<Group> {
                 links,
             }
         })
-        .collect()
+        .collect();
+    Ok(groups)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transport::plan::tests::plan;
+
+    #[test]
+    fn a_cpu_transport_refuses_faces_and_well_links_past_a_32_bit_index() {
+        // The plan's own check counts its faces and boundary faces, not the well links the CPU
+        // appends as faces: those that would pass a 32-bit index are refused, not wrapped.
+        let limit = u64::from(NONE);
+        assert!(ensure_explicit_fits(1000, 6_000_000, 3).is_ok());
+        assert!(ensure_explicit_fits(limit - 4, 1, 2).is_ok());
+        for (faces, links, boundary) in [(limit - 4, 2, 2), (1000, limit, 3), (1, u64::MAX, 1)] {
+            match ensure_explicit_fits(faces, links, boundary) {
+                Err(VoxelError::Capacity {
+                    count, limit: l, ..
+                }) => {
+                    assert_eq!(l, limit);
+                    assert_eq!(count, faces.saturating_add(links).saturating_add(boundary));
+                }
+                other => panic!("{faces} faces and {links} links: {other:?}"),
+            }
+        }
+    }
 
     #[test]
     fn a_level_is_the_least_whose_step_is_within_the_limit() {
@@ -481,7 +551,7 @@ mod tests {
             .collect();
         assert_eq!(levels.face, expected);
 
-        let groups = groups(&plan, &levels);
+        let groups = groups(&plan, &levels).unwrap();
         assert_eq!(groups.len(), 4);
         // Each group: the cells of its level, those of the level below with a face of it and
         // the far cells of its faces.

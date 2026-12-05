@@ -19,11 +19,15 @@ pub struct HostPhases {
     /// The transport of a field: its plan and its state (on the CPU the multirate steps', on a
     /// CUDA device the arrays it copies to the device), and the store's buffers.
     pub transport: u64,
-    /// What the transport of a field but the last keeps for the plans of the fields after it, of
-    /// the perfusion's problem and solution: the faces' flows (24 bytes) and the tissue fraction
-    /// (4), exactly; with beads the voxels' bead tags (1) and in the trees mode the wells come on
-    /// top.
+    /// The least that the transport of a field but the last keeps for the plans of the fields
+    /// after it, of the perfusion's problem and solution: the faces' flows (24 bytes) and the
+    /// tissue fraction (4); with beads the voxels' bead tags (1), and in the trees mode the
+    /// voxels' pressures (8) and the wells, come on top.
     pub kept: u64,
+    /// The bytes per well link the transport of a field takes on top of its bytes per voxel: on
+    /// the CPU its well links as explicit faces (the groups' faces and links, and while they are
+    /// built the faces of all levels), none on a CUDA device.
+    pub link: u64,
 }
 
 impl HostPhases {
@@ -42,40 +46,64 @@ impl HostPhases {
         };
         if first > transport { first } else { transport }
     }
+
+    /// The highest of the phases of a run of `voxels` voxels, `links` well links and `fields`
+    /// fields in bytes ([`HostPhases::peak`], the transport's [`HostPhases::link`] per link on
+    /// top), saturating.
+    pub const fn bytes(&self, voxels: u64, links: u64, fields: usize) -> u64 {
+        let kept = if fields > 1 { self.kept } else { 0 };
+        let transport = voxels
+            .saturating_mul(self.transport + kept)
+            .saturating_add(links.saturating_mul(self.link));
+        let first = voxels.saturating_mul(if self.perfusion > self.plan {
+            self.perfusion
+        } else {
+            self.plan
+        });
+        if first > transport { first } else { transport }
+    }
 }
 
 /// The phases of a run on the CPU, each about 10 % below the lower of the peak resident memories
 /// measured in two runs of set 10 on 8 threads at 200 um (2.5e7 voxels, one field, 2 s), one with
 /// beads and one with trees, per voxel: the perfusion 164 and 177, the plan 205 and 215, the
 /// transport 468 and 463 (each phase's peak from its start to the next's, read from `VmHWM`).
-/// The vessel set and the graph come on top.
+/// Per well link the transport takes about 10 % below 88 bytes on top (its links as explicit
+/// faces, while they are built), measured in a run of set 1000 trees at 200 um on 32 threads
+/// (2.5e7 voxels, 8.9e7 links: 776 bytes per voxel) against set 10's 463 per voxel. The vessel
+/// set and the graph come on top.
 pub const CPU_PHASES: HostPhases = HostPhases {
     perfusion: 148,
     plan: 184,
     transport: 416,
     kept: 28,
+    link: 79,
 };
 
 /// The phases of a run on a CUDA device, whose solve and transport keep their state on the
-/// device, each about 10 % below the lower of the peak resident memories measured in two runs of
-/// set 10 on an RTX 4090 at 200 um (2.5e7 voxels, one field, 2 s, single precision), one with
-/// beads and one with trees, per voxel: the perfusion 97 and 103, the plan 225 and 222, the
-/// transport 224 and 221 (its arrays copied to the device while the plan still holds its faces,
-/// which it then drops: its steps take 68 and 62).
+/// device, each about 10 % below the lowest of the peak resident memories measured in three runs
+/// on an RTX 4090 in single precision with one field, per voxel: set 10 at 200 um (2.5e7 voxels,
+/// 2 s) with beads and with trees, the perfusion 97 and 103, the plan 225 and 222, the transport
+/// 224 and 221; set 1000 trees at 100 um (2e8 voxels), the perfusion 100, the plan 199, the
+/// transport 198 (its arrays copied to the device while the plan still holds its faces, which it
+/// then drops: the steps take 68, 62 and 26).
 pub const CUDA_PHASES: HostPhases = HostPhases {
     perfusion: 86,
-    plan: 199,
-    transport: 199,
+    plan: 179,
+    transport: 177,
     kept: 28,
+    link: 0,
 };
 
-/// `device`: the peak of its phases ([`CPU_PHASES`], [`CUDA_PHASES`]) per voxel, saturating.
-pub fn host_bytes(voxels: u64, fields: usize, device: &Device) -> u64 {
+/// The least host memory in bytes a run of `voxels` voxels, `links` well links and `fields`
+/// fields takes on `device`: the peak of its phases ([`CPU_PHASES`], [`CUDA_PHASES`],
+/// [`HostPhases::bytes`]), saturating.
+pub fn host_bytes(voxels: u64, links: u64, fields: usize, device: &Device) -> u64 {
     let phases = match device {
         Device::Cpu { .. } => CPU_PHASES,
         Device::Cuda(_) => CUDA_PHASES,
     };
-    voxels.saturating_mul(phases.peak(fields))
+    phases.bytes(voxels, links, fields)
 }
 
 /// The host memory in bytes this process may still take: the kernel's estimate of the memory
@@ -147,22 +175,25 @@ fn cgroup_room(root: &Path, dir: &Path) -> Option<u64> {
     room
 }
 
-/// Checks that a run of `voxels` voxels and `fields` fields on `device` fits the host memory
-/// `available` (from [`available_host_memory`]; `None` checks nothing).
+/// Checks that a run of `voxels` voxels, `links` well links (0 where they are not known yet) and
+/// `fields` fields on `device` fits the host memory `available` (from [`available_host_memory`];
+/// `None` checks nothing).
 ///
 /// Errors: [`VoxelError::HostMemory`] with the least the run takes ([`host_bytes`]) where it
 /// exceeds `available`.
 pub fn ensure_host_fits(
     voxels: u64,
+    links: u64,
     fields: usize,
     device: &Device,
     available: Option<u64>,
 ) -> Result<(), VoxelError> {
-    let needed = host_bytes(voxels, fields, device);
+    let needed = host_bytes(voxels, links, fields, device);
     match available {
         Some(available) if needed > available => Err(VoxelError::HostMemory {
             needed,
             voxels,
+            links,
             available,
         }),
         _ => Ok(()),
@@ -185,11 +216,17 @@ mod tests {
             let peak = phases.perfusion.max(phases.plan).max(phases.transport);
             assert_eq!(phases.peak(1), peak);
             assert!(peak < phases.perfusion + phases.plan + phases.transport);
-            assert_eq!(host_bytes(1_000, 1, &device), 1_000 * peak);
+            assert_eq!(host_bytes(1_000, 0, 1, &device), 1_000 * peak);
             let several = peak.max(phases.transport + phases.kept);
             assert_eq!(phases.peak(2), several);
             assert!(several < phases.perfusion + phases.transport);
-            assert_eq!(host_bytes(1_000, 3, &device), 1_000 * several);
+            assert_eq!(host_bytes(1_000, 0, 3, &device), 1_000 * several);
+            // The CPU's transport holds its well links as faces on top.
+            let links = 3_400;
+            let with_links = (1_000 * (phases.transport + phases.kept) + links * phases.link)
+                .max(1_000 * phases.perfusion.max(phases.plan));
+            assert_eq!(host_bytes(1_000, links, 2, &device), with_links);
+            assert!(with_links > 1_000 * several);
         }
         // A CUDA device keeps the solve's and the transport's state: less on the host.
         const {
@@ -203,18 +240,21 @@ mod tests {
     fn a_run_past_the_available_memory_is_refused() {
         let voxels = 1_000_000;
         let needed = voxels * CPU_PHASES.peak(1);
-        ensure_host_fits(voxels, 1, &CPU, Some(needed)).unwrap();
-        ensure_host_fits(voxels, 1, &CPU, None).unwrap();
+        ensure_host_fits(voxels, 0, 1, &CPU, Some(needed)).unwrap();
+        ensure_host_fits(voxels, 0, 1, &CPU, None).unwrap();
         // A second field keeps the later plans' inputs through the first's transport.
-        ensure_host_fits(voxels, 2, &CPU, Some(needed)).unwrap_err();
-        let error = ensure_host_fits(voxels, 1, &CPU, Some(needed - 1)).unwrap_err();
+        ensure_host_fits(voxels, 0, 2, &CPU, Some(needed)).unwrap_err();
+        // The well links of the trees mode, as the CPU's transport holds them, on top.
+        ensure_host_fits(voxels, 1, 1, &CPU, Some(needed)).unwrap_err();
+        let error = ensure_host_fits(voxels, 0, 1, &CPU, Some(needed - 1)).unwrap_err();
         let message = error.to_string();
         assert!(
             matches!(error, VoxelError::HostMemory { needed: n, voxels: 1_000_000, .. } if n == needed),
             "{message}"
         );
         assert!(message.contains("host memory"), "{message}");
-        assert_eq!(host_bytes(u64::MAX, 1, &CPU), u64::MAX);
+        assert_eq!(host_bytes(u64::MAX, 0, 1, &CPU), u64::MAX);
+        assert_eq!(host_bytes(1, u64::MAX, 1, &CPU), u64::MAX);
     }
 
     #[test]

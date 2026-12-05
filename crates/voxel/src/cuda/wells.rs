@@ -7,11 +7,22 @@ use cudarc::driver::{CudaStream, DevicePtr, DeviceRepr};
 use super::CudaDevice;
 use super::memory::Buffer;
 use crate::VoxelError;
+use crate::fractions::SAMPLES;
 use crate::wells::{BallRow, WellSizes, Wells};
 
 /// The kernels' sources of the wells' helpers, prepended to every source that takes the wells'
-/// links (after `common.cuh`).
-pub(crate) const WELLS: &str = include_str!("../../kernels/wells.cuh");
+/// links (after `common.cuh`, by [`wells_source`]).
+const WELLS: &str = include_str!("../../kernels/wells.cuh");
+
+// A voxel's sample count is a byte on the device as on the host.
+const _: () = assert!(SAMPLES <= u8::MAX as usize);
+
+/// The source of `kernels/wells.cuh` with the samples per voxel of the host's fractions
+/// ([`SAMPLES`]) as `WELL_SAMPLES`, which the kernels' weights `inside / WELL_SAMPLES * tissue`
+/// divide by.
+pub(crate) fn wells_source() -> String {
+    format!("#define WELL_SAMPLES {SAMPLES}u\n{WELLS}")
+}
 
 /// A ball's box and conductance as the kernels read it: `wells.cuh`'s `Ball`.
 #[repr(C)]

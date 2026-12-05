@@ -926,7 +926,7 @@ mod tests {
             flux[n_explicit + i] = plan_flux[n_faces + n_wells + b as usize];
         }
         let (counts, _) = level_counts(plan);
-        for (l, group) in groups(plan, levels).iter().enumerate() {
+        for (l, group) in groups(plan, levels).unwrap().iter().enumerate() {
             let range = |start: &[u32]| start[l] as usize..start[l + 1] as usize;
             // The group's fluxes: its faces' in the plan's order, its well links' in theirs, then
             // its boundary faces'.

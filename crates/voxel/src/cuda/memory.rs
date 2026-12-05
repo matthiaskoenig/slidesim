@@ -29,10 +29,12 @@
 //! `+z` in `REAL` (28 bytes in single, 52 in double); per plain cell (a tissue cell without
 //! another face) its place in the cells by level (4 bytes). So some 69 bytes per voxel and 4 per
 //! cell in single, 117 and 4 in double: 77 to 82 bytes per cell of set 10 at 200 um in single,
-//! 126 to 133 in double. Per linked cell (a node, a voxel in a well or beside a bead) its place
-//! and the starts of its rows; per explicit face (an edge, a well link) its three slots, its flow,
+//! 126 to 133 in double. Per linked cell (a node, a tissue cell beside a bead) its place and the
+//! starts of its rows; per explicit face (an edge, a bead link) its three slots, its flow,
 //! diffusive conductance and flux in `REAL` and its two links; per boundary face besides its
-//! inflow and outflow as compensated sums in double (32 bytes). The CUDA graph of the finer
+//! inflow and outflow as compensated sums in double (32 bytes). The well links keep nothing:
+//! their wells' balls, rows, sample counts and bins, two sums per row of a ball's box and the
+//! voxels' pressures (8 bytes per voxel) do ([`well_bytes`]). The CUDA graph of the finer
 //! levels' events comes on top ([`graph_bytes`], at most 36 MB).
 
 use contracts::Precision;
@@ -42,6 +44,7 @@ use super::wells::wells_buffers;
 use super::{CudaDevice, DOT_BLOCKS, TRANSPORT_LONG_ROW, TRANSPORT_THREADS, cuda_error, fits};
 use crate::perfusion::balance::BeadFaces;
 use crate::perfusion::multigrid::level_dims;
+use crate::transport::cuda::LevelWells;
 use crate::transport::layout::{LevelCounts, graph_nodes, graph_nodes_bound, level_counts};
 use crate::transport::{CUDA_LEVELS_LIMIT, PlanSizes, TransportPlan};
 use crate::{PerfusionProblem, VoxelError, WellSizes};
@@ -184,6 +187,9 @@ pub struct TransportCounts {
     /// The voxels whose pressures the well links' flows read: every voxel where the field is
     /// advected through wells, else none.
     pub well_pressures: u64,
+    /// The faces kernel's blocks of the rows of the wells' boxes over the levels
+    /// ([`crate::transport`]'s wells of each level), at least one where there are wells.
+    pub well_blocks: u64,
 }
 
 /// The events of a base step of `levels` levels, `2 (2^levels - 1)`, saturating at `u64::MAX`.
@@ -238,6 +244,11 @@ impl TransportCounts {
             } else {
                 0
             },
+            // Each well at two levels at most, its rows in blocks of at least 8 rows.
+            well_blocks: (sizes.wells.rows.div_ceil(8))
+                .saturating_add(sizes.wells.wells)
+                .saturating_mul(2)
+                .max(1),
         }
     }
 
@@ -279,6 +290,7 @@ impl TransportCounts {
                 Some(w) if w.advected => count(plan.voxel_cell.len()),
                 _ => 0,
             },
+            well_blocks: count(LevelWells::of(plan)?.block_entry.len()),
         })
     }
 }
@@ -343,20 +355,13 @@ pub fn transport_buffers(counts: &TransportCounts, precision: Precision) -> Vec<
         bytes(1, 8),
     ]);
     // The wells' balls, rows, sample counts and bins, their nodes' pressures, the wells of each
-    // node, the two fluxes of each row of their boxes, the wells of each level and their rows'
-    // ends (room for two levels per well) and, where the field is advected, the voxels'
-    // pressures.
+    // node, the two fluxes of each row of their boxes, the wells of each level and their first
+    // blocks (room for two levels per well), the blocks of each level and their wells, the levels
+    // of each bin's wells, the level of each well's node and, where the field is advected, the
+    // voxels' pressures.
     if c.wells.wells > 0 {
         buffers.extend(wells_buffers(&c.wells));
-        buffers.extend([
-            bytes(c.wells.wells, 8),
-            bytes(c.nodes.saturating_add(1), 4),
-            bytes(c.wells.wells, 4),
-            bytes(c.wells.rows.saturating_mul(2), 8),
-            bytes(c.levels.saturating_add(1), 4),
-            bytes(c.wells.wells.saturating_mul(2), 4),
-            bytes(c.wells.wells.saturating_mul(2), 4),
-        ]);
+        buffers.extend(well_extras(c).into_iter().map(|(n, size)| bytes(n, size)));
         if c.well_pressures > 0 {
             buffers.push(bytes(c.well_pressures, 8));
         }
@@ -366,24 +371,46 @@ pub fn transport_buffers(counts: &TransportCounts, precision: Precision) -> Vec<
 
 /// The bytes of the device arrays of a transport of `counts` that the wells' balls size, in
 /// either precision: their balls, rows, surface sample counts and bins, their nodes' pressures,
-/// the wells of each node, the two fluxes of each row of their boxes and the wells of each level
-/// ([`transport_buffers`]' last arrays but the per node starts and the voxels' pressures, which
+/// the wells of each node, the two fluxes of each row of their boxes, the wells and blocks of each
+/// level and the levels of each bin's wells and of each well's node ([`transport_buffers`]' last
+/// arrays but the per node starts and the voxels' pressures, which
 /// the bytes per cell count). No array has an entry per link: the links' share of the memory is
 /// these bytes over the links ([`PlanSizes::well_links`]).
 pub fn well_bytes(counts: &TransportCounts) -> u64 {
-    let w = &counts.wells;
-    if w.wells == 0 {
+    if counts.wells.wells == 0 {
         return 0;
     }
-    (wells_buffers(w).into_iter())
-        .chain([
-            w.wells * 8,
-            w.wells * 4,
-            w.rows * 16,
-            (counts.levels + 1) * 4,
-            w.wells * 16,
-        ])
+    // All but the wells' starts of each node (the second), a value per node.
+    (wells_buffers(&counts.wells).into_iter())
+        .chain(
+            (well_extras(counts).into_iter().enumerate())
+                .filter(|&(i, _)| i != 1)
+                .map(|(_, (n, size))| n.max(1).saturating_mul(size)),
+        )
         .fold(0, u64::saturating_add)
+}
+
+/// The values and their bytes of the transport's arrays of the wells after their balls, in the
+/// order of [`transport_buffers`], but the voxels' pressures: the nodes' pressures, the wells'
+/// starts of each node, the wells of each node, the two fluxes of each row, the entries of each
+/// level, their wells and first blocks, the blocks of each level, their entries, the levels of
+/// each bin's wells and the level of each well's node.
+fn well_extras(c: &TransportCounts) -> [(u64, u64); 11] {
+    let w = &c.wells;
+    let levels = c.levels.saturating_add(1);
+    [
+        (w.wells, 8),
+        (c.nodes.saturating_add(1), 4),
+        (w.wells, 4),
+        (w.rows.saturating_mul(2), 8),
+        (levels, 4),
+        (w.wells.saturating_mul(2), 4),
+        (w.wells.saturating_mul(2), 4),
+        (levels, 4),
+        (c.well_blocks, 4),
+        (w.bins, 4),
+        (w.wells, 1),
+    ]
 }
 
 /// The device memory in bytes a graph of a transport takes per kernel, an upper bound with some

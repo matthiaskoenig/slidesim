@@ -335,9 +335,14 @@ struct Arrays {
     double* __restrict__ well_rows;
     const u32* __restrict__ level_well_start;
     const u32* __restrict__ level_wells;
-    const u32* __restrict__ level_rows_end;
+    const u32* __restrict__ entry_block;
+    const u32* __restrict__ level_block_start;
+    const u32* __restrict__ block_entry;
+    const u32* __restrict__ bin_levels;
+    const unsigned char* __restrict__ well_level;
+    u32 row_lanes;
 };
-static_assert(sizeof(Arrays) == 480, "cuda.rs's ArraysArg");
+static_assert(sizeof(Arrays) == 520, "cuda.rs's ArraysArg");
 
 // A launch of a kernel of an event of level `l` (cuda.rs's `StepArg`, field for field): the
 // substep and the event a launch of the graph starts at (`base`, 0 and 0 outside the graph), the
@@ -459,12 +464,19 @@ __device__ __forceinline__ bool well_net(const Arrays& a, u64 c, u64 n, u64 v, u
 __device__ __forceinline__ void voxel_wells(const Arrays& a, u64 c, const Row& row, u32 mode,
                                             u64 s, double* sum) {
     if (a.wells.count == 0) return;
-    const u64 nx = a.g.nx, ny = a.g.layer / a.g.nx;
-    const u32 i = (u32)(c % nx), j = (u32)(c / nx % ny), k = (u32)(c / a.g.layer);
+    // A voxel's index fits 32 bits (the cells' lists hold them so): 32-bit divisions.
+    const u32 v = (u32)c, nx = (u32)a.g.nx, layer = (u32)a.g.layer;
+    const u32 i = v % nx, j = v % layer / nx, k = v / layer;
     const u32 kv = level_of(a.cell, c);
+    // A link of the row's level joins a node of that level where it is above the voxel's, and of
+    // the voxel's level or the one below where not (a link's cells differ by a level at most):
+    // a bin without such a node has none.
+    const u32 l = row.level;
+    const u32 want = l > kv ? 1u << l : (1u << kv) | (kv > 0 ? 1u << (kv - 1) : 0u);
+    if ((a.bin_levels[bin_of(a.wells, i, j, k)] & want) == 0) return;
     const auto of_row = [&](u32 w) {
-        const u32 kn = level_of(a.cell, a.g.voxels + a.wells.balls[w].node);
-        return (kn > kv ? kn : kv) == row.level;
+        const u32 kn = a.well_level[w];
+        return (kn > kv ? kn : kv) == l;
     };
     for_each_covering(a.wells, i, j, k, a.tissue[c], of_row, [&](u32 w, double g) {
         const u64 n = a.g.voxels + a.wells.balls[w].node;
@@ -474,31 +486,35 @@ __device__ __forceinline__ void voxel_wells(const Arrays& a, u64 c, const Row& r
 }
 
 // The flux into the node of the ball `w`, `b`, over the links of its box's row `at` of the level
-// `l`, as `mode` says at the substep `s`, into `a.well_rows` by the 32 threads of a warp: each
-// sums the voxels `x` of the row with `x % 32` its lane in their order, and the lanes' sums are
-// added in a fixed tree; the first of the row's two values where the node is of the level, the
-// second where it is of the level below (its links to voxels of the level). Every lane of the
-// warp calls it.
+// `l`, as `mode` says at the substep `s`, into `a.well_rows` by `a.row_lanes` threads (the least
+// power of two not below the widest box along x, at most 32): each sums the voxels `x` of the row
+// with `x % row_lanes` its lane in their order, and the lanes' sums are added in a fixed tree,
+// the bits of 32 lanes' (the lanes past the box would add +0, and no lane's sum is -0); the first of the row's two values
+// where the node is of the level, the second where it is of the level below (its links to voxels
+// of the level). Every thread of the warp calls it, those past the box's rows with nothing to
+// add.
 __device__ __forceinline__ void well_row(const Arrays& a, u32 w, const Ball& b, u64 at, u32 l,
                                          u32 mode, u64 s) {
     const u64 n = a.g.voxels + b.node;
-    const u32 kn = level_of(a.cell, n);
+    const u32 kn = a.well_level[w];
     const Row row{l, 0, 0};
     const auto of_row = [&](u64 v) {
         const u32 kv = level_of(a.cell, v);
         return (kn > kv ? kn : kv) == l;
     };
-    const u32 lane = threadIdx.x % 32;
+    const u32 lanes = a.row_lanes;
+    const u32 lane = threadIdx.x % lanes;
+    const bool valid = at < (u64)b.size[1] * b.size[2];
     double sum = 0.0;
     const auto add = [&](u64 v, double g) {
         double net;
         if (well_net(a, n, n, v, w, g, row, mode, s, &net)) sum += net;
     };
-    for_each_link_of_row(a.wells, b, at, a.tissue, of_row, add, lane, 32);
-    for (u32 offset = 16; offset > 0; offset /= 2) {
-        sum += __shfl_down_sync(0xffffffffu, sum, offset);
+    if (valid) for_each_link_of_row(a.wells, b, at, a.tissue, of_row, add, lane, lanes);
+    for (u32 offset = lanes / 2; offset > 0; offset /= 2) {
+        sum += __shfl_down_sync(0xffffffffu, sum, offset, lanes);
     }
-    if (lane == 0) a.well_rows[2 * (b.rows + at) + (l - kn)] = sum;
+    if (valid && lane == 0) a.well_rows[2 * (b.rows + at) + (l - kn)] = sum;
 }
 
 // The flux into the node in slot `c` over its well links of the level of `row`, added to `sum`:
@@ -682,11 +698,13 @@ __device__ __forceinline__ void tissue_flux(u64 v, u32 d, u32 l, u64 s, u32 end,
 // to its inflow where it is positive and to its outflow where not (a compensated sum each, two
 // doubles). A boundary face's flux is at `a.bound_at + b` in `flux`; its outside concentration
 // is that of its boundary at the event `e.base[1] + e.event`, `outside[event * boundaries +
-// boundary]`; `steps[l]` is the level's step in s. Then a thread per row of the boxes of the
-// balls whose node is of the level or of the level below (`level_wells[level_well_start[l]..]`,
-// their rows' ends from the first in `level_rows_end`): the flux into the node over the row's
-// links of the level ([`well_row`]), the first stage's at the start, the mean at the end, which
-// the cells kernels sum for the node.
+// boundary]`; `steps[l]` is the level's step in s. Then, from the next whole block, the rows of
+// the boxes of the balls whose node is of the level, or of the level below with a link to a voxel
+// of the level (the entries `level_wells[level_well_start[l]..]`), `row_lanes` threads a row and
+// the rows of one ball a block: the block `b` of the level is of the entry
+// `block_entry[level_block_start[l] + b]`, whose first block is `entry_block[entry]`. Each sums
+// the flux into the node over the row's links of the level ([`well_row`]), the first stage's at
+// the start, the mean at the end, which the cells kernels sum for the node.
 extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
     faces(const Step e, const Arrays a) {
     const Cells& r = e.r;
@@ -695,6 +713,25 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
     const u64 s = e.s + e.base[0];
     const u32 n_linked = r.short_n + r.long_n;
     const u32 n_blinked = r.bshort_n + r.blong_n;
+    if (a.wells.count > 0) {
+        // The blocks after those of the faces: the rows of the boxes of the level's wells,
+        // `TRANSPORT_THREADS / row_lanes` rows a block of one well each.
+        const u64 head = 3 * ((u64)r.plain_n + n_linked + r.bplain_n + n_blinked) + e.n_faces +
+                         e.n_bound;
+        const u64 block0 = (head + TRANSPORT_THREADS - 1) / TRANSPORT_THREADS;
+        if (blockIdx.x >= block0) {
+            const u32 b = (u32)(blockIdx.x - block0);
+            const u32 first = a.level_block_start[l];
+            // A launch of no cell and no row has a block all the same.
+            if (b >= a.level_block_start[l + 1] - first) return;
+            const u32 entry = a.block_entry[first + b];
+            const u32 w = a.level_wells[entry];
+            const u64 at = (u64)(b - a.entry_block[entry]) * (TRANSPORT_THREADS / a.row_lanes) +
+                           threadIdx.x / a.row_lanes;
+            well_row(a, w, a.wells.balls[w], at, l, end ? WELLS_MEAN : WELLS_START, s);
+            return;
+        }
+    }
     u64 i = (u64)blockIdx.x * blockDim.x + threadIdx.x;
     const u64 n_cells = (u64)r.plain_n + n_linked + r.bplain_n + n_blinked;
     if (i < 3 * n_cells) {
@@ -732,29 +769,7 @@ extern "C" __global__ void __launch_bounds__(TRANSPORT_THREADS)
         a.flux[f] = end ? (REAL)0.5 * (a.flux[f] + q) : q;
         return;
     }
-    if (i >= (u64)e.n_faces + e.n_bound) {
-        // The rows of the balls of the level's wells, a warp each from the first whole warp.
-        const u64 head = 3 * n_cells + e.n_faces + e.n_bound;
-        const u64 rows0 = (head + 31) / 32 * 32;
-        i += 3 * n_cells;
-        if (i < rows0 || a.wells.count == 0) return;
-        i = (i - rows0) / 32;
-        const u32 first = a.level_well_start[l], last = a.level_well_start[l + 1];
-        u32 lo = first, hi = last;
-        while (lo < hi) {
-            const u32 mid = lo + (hi - lo) / 2;
-            if (i < a.level_rows_end[mid]) {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        if (lo == last) return;
-        const u64 before = lo == first ? 0 : a.level_rows_end[lo - 1];
-        const u32 w = a.level_wells[lo];
-        well_row(a, w, a.wells.balls[w], i - before, l, end ? WELLS_MEAN : WELLS_START, s);
-        return;
-    }
+    if (i >= (u64)e.n_faces + e.n_bound) return;
     const u32 b = e.bound0 + (u32)(i - e.n_faces);
     // A boundary face's cell is of the level.
     const u32 c = a.bound_cell[b];

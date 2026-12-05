@@ -88,15 +88,18 @@ pub enum VoxelError {
         free: u64,
     },
     /// The run does not fit the host's memory: the least it takes ([`crate::host::host_bytes`])
-    /// exceeds what the host has available for it; computed before anything is allocated.
+    /// exceeds what the host has available for it; computed before anything large is allocated.
     #[error(
-        "the run needs at least {needed} bytes of host memory for its {voxels} voxels, and {available} are available"
+        "the run needs at least {needed} bytes of host memory for its {voxels} voxels and {links} \
+         well links, and {available} are available"
     )]
     HostMemory {
         /// The least bytes the run takes.
         needed: u64,
         /// The voxels of the grid.
         voxels: u64,
+        /// The well links of the trees mode counted (0 before the problem is assembled).
+        links: u64,
         /// The bytes available ([`crate::host::available_host_memory`]).
         available: u64,
     },

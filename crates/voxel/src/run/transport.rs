@@ -195,11 +195,14 @@ pub(super) fn transport_field(
     let mut reported = Instant::now();
     for stop in run.stops {
         let stepping = Instant::now();
-        transport.advance_with(stop.t, |t, steps| {
+        transport.advance_with(stop.t, |t, steps, wait| {
             if reported.elapsed() >= PROGRESS_EVERY {
+                // The device runs a few base steps behind its queue: the line counts those it ran.
+                wait()?;
                 progress(id, t, run.end, steps, steps_time + stepping.elapsed());
                 reported = Instant::now();
             }
+            Ok(())
         })?;
         curves.take(&transport, &tags)?;
         steps_time += stepping.elapsed();

@@ -704,27 +704,6 @@ impl TransportPlan {
         )
     }
 
-    /// Calls `f` with each well link of the plan in the order of the wells and of their voxels,
-    /// the wells on the threads of the rayon pool, each folded into a value of `init` that
-    /// `reduce` joins.
-    pub(crate) fn fold_well_links<T: Send>(
-        &self,
-        init: impl Fn() -> T + Sync + Send,
-        f: impl Fn(&mut T, WellLink) + Sync + Send,
-        reduce: impl Fn(T, T) -> T + Sync + Send,
-    ) -> T {
-        let Some(wells) = &self.wells else {
-            return init();
-        };
-        (0..wells.wells.len())
-            .into_par_iter()
-            .fold(&init, |mut acc, w| {
-                wells.of_well(w, &self.tissue, |link| f(&mut acc, link));
-                acc
-            })
-            .reduce(&init, reduce)
-    }
-
     /// Whether the cell `c` has a face that is no tissue face and no well link: an edge, a bead
     /// link or a root (its links are ascending, the tissue faces first).
     pub(crate) fn linked(&self, c: usize) -> bool {

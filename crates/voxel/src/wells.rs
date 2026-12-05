@@ -174,7 +174,7 @@ impl Wells {
     /// [`VoxelError::Terminal`] naming it for a ball below twice its vessel radius
     /// ([`well_conductance`]), a ball that holds no sample point of the voxels and a ball that
     /// reaches no tissue (every voxel in it wholly lumen); [`VoxelError::Capacity`] for a ball
-    /// wider than 65535 voxels.
+    /// wider than 65535 voxels and for bins that list more than `u32::MAX` wells in all.
     pub(crate) fn new(
         grid: &Grid,
         graph: &VesselGraph,
@@ -207,7 +207,7 @@ impl Wells {
             samples.extend(ball.samples);
             wells.push(ball.well);
         }
-        let bins = bins(grid.dims, &wells);
+        let bins = bins(grid.dims, &wells)?;
         Ok(Wells {
             ball_um,
             dims: grid.dims,
@@ -255,6 +255,18 @@ impl Wells {
         }
     }
 
+    /// The levels of each bin's wells as a mask: bit `level(w)` of each well `w` it lists, the
+    /// bins in their order (none without wells).
+    pub(crate) fn bin_levels(&self, level: impl Fn(usize) -> u8) -> Vec<u32> {
+        let bins = &self.bins;
+        (bins.offsets.windows(2))
+            .map(|o| {
+                (bins.wells[o[0] as usize..o[1] as usize].iter())
+                    .fold(0u32, |mask, &w| mask | 1 << level(w as usize))
+            })
+            .collect()
+    }
+
     /// The samples of the voxel `ijk` inside the ball of well `w`: 0 outside its box.
     pub(crate) fn inside(&self, w: usize, ijk: [usize; 3]) -> u32 {
         let well = &self.wells[w];
@@ -283,10 +295,9 @@ impl Wells {
     /// voxels: those of its ball of a weight above 0.
     pub fn for_each_link(&self, w: usize, tissue: &[f32], mut f: impl FnMut(usize, f64)) {
         let well = &self.wells[w];
-        let [sx, sy, sz] = well.size.map(|n| n as usize);
+        let [_, sy, sz] = well.size.map(|n| n as usize);
         let [ox, oy, oz] = well.origin.map(|n| n as usize);
         let [nx, ny, _] = self.dims;
-        let _ = sx;
         for z in 0..sz {
             for y in 0..sy {
                 let row = &self.rows[well.rows as usize + y + sy * z];
@@ -401,7 +412,7 @@ impl Wells {
             samples.extend(ball.samples);
             wells.push(ball.well);
         }
-        let bins = bins(grid.dims, &wells);
+        let bins = bins(grid.dims, &wells).expect("bins of a 32-bit count");
         Wells {
             ball_um,
             dims: grid.dims,
@@ -591,9 +602,11 @@ impl BallRow {
 
 /// The bins of `wells` over a grid of `dims` voxels: cubes of an eighth of the widest box (at
 /// least a voxel), each listing the wells whose boxes meet it, ascending.
-fn bins(dims: [usize; 3], wells: &[Well]) -> Bins {
+///
+/// Errors: [`VoxelError::Capacity`] where the wells listed pass a 32-bit offset.
+fn bins(dims: [usize; 3], wells: &[Well]) -> Result<Bins, VoxelError> {
     if wells.is_empty() {
-        return Bins::default();
+        return Ok(Bins::default());
     }
     let widest = (wells.iter())
         .flat_map(|w| w.size)
@@ -617,6 +630,10 @@ fn bins(dims: [usize; 3], wells: &[Well]) -> Bins {
             }
         }
     };
+    let entries: u64 = (wells.iter())
+        .map(|w| (0..3).map(|a| span(w, a).count() as u64).product::<u64>())
+        .sum();
+    ensure_binned_fits(entries)?;
     for well in wells {
         visit(well, &mut |b| offsets[b + 1] += 1);
     }
@@ -631,12 +648,27 @@ fn bins(dims: [usize; 3], wells: &[Well]) -> Bins {
             next[b] += 1;
         });
     }
-    Bins {
+    Ok(Bins {
         edge: edge as u32,
         dims: nb.map(|n| n as u32),
         offsets,
         wells: listed,
+    })
+}
+
+/// Refuses bins listing `entries` wells in all, which their 32-bit offsets do not hold.
+///
+/// Errors: [`VoxelError::Capacity`] past `u32::MAX`.
+fn ensure_binned_fits(entries: u64) -> Result<(), VoxelError> {
+    if entries > u64::from(u32::MAX) {
+        return Err(VoxelError::Capacity {
+            what: "wells listed in the bins of the balls",
+            count: entries,
+            limit: u64::from(u32::MAX),
+            within: "a 32-bit offset holds",
+        });
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -644,6 +676,20 @@ mod tests {
     use vessels::TreeId;
 
     use super::*;
+
+    #[test]
+    fn bins_refuse_more_wells_listed_than_a_32_bit_offset_holds() {
+        assert!(ensure_binned_fits(u64::from(u32::MAX)).is_ok());
+        match ensure_binned_fits(u64::from(u32::MAX) + 1) {
+            Err(VoxelError::Capacity { count, limit, .. }) => {
+                assert_eq!(
+                    (count, limit),
+                    (u64::from(u32::MAX) + 1, u64::from(u32::MAX))
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn a_ball_holding_no_sample_is_an_error_naming_the_terminal() {

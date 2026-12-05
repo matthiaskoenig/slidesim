@@ -15,33 +15,9 @@ use voxel::fractions::SAMPLES_PER_AXIS;
 use voxel::problem::{terminal_tree, well_conductance};
 use voxel::{Grid, PerfusionProblem, VoxelError};
 
-/// A well of a problem with its links found ([`voxel::Wells::links`]).
-#[derive(Debug, Clone, PartialEq)]
-struct Links {
-    /// The terminal.
-    terminal: u32,
-    /// The terminal's node.
-    node: u32,
-    /// The voxels of its links, ascending.
-    voxels: Vec<u32>,
-    /// The conductance of each link.
-    g: Vec<f64>,
-}
+mod common;
 
-/// The wells of `problem` with their links found, in their order.
-fn links_of(problem: &PerfusionProblem) -> Vec<Links> {
-    (problem.wells.wells().iter().enumerate())
-        .map(|(w, well)| {
-            let (voxels, g) = problem.wells.links(w, &problem.fractions.tissue);
-            Links {
-                terminal: well.terminal,
-                node: well.node,
-                voxels,
-                g,
-            }
-        })
-        .collect()
-}
+use common::{WellLinks, wells_of};
 
 /// The viscosity of blood in Pa s, as the set 10 study.
 const MU: f64 = 0.0024;
@@ -267,7 +243,7 @@ fn ball_weights_sum_to_one_and_skip_lumen_voxels() {
     let (spec, perfusion, raw) = thick_vessel(ball_um);
     let problem = assemble(&spec, &perfusion, &raw).unwrap();
     assert_eq!(problem.wells.len(), 1);
-    let wells = links_of(&problem);
+    let wells = wells_of(&problem);
     let well = &wells[0];
     let terminal = &problem.graph.terminals[0];
     assert_eq!(well.terminal, 0);
@@ -318,7 +294,7 @@ fn a_ball_reaching_the_box_face_renormalises_its_weights() {
     inner.bounds_um[0][0] = -1000.0;
     let clipped = assemble(&face, &perfusion, &raw).unwrap();
     let whole = assemble(&inner, &perfusion, &raw).unwrap();
-    let (clipped, whole) = (&links_of(&clipped)[0], &links_of(&whole)[0]);
+    let (clipped, whole) = (&wells_of(&clipped)[0], &wells_of(&whole)[0]);
 
     let g = well_conductance(SIGMA, 20.0, ball_um).unwrap();
     assert_close(clipped.g.iter().sum(), g, 1e-12, "the clipped well");
@@ -545,9 +521,9 @@ fn overlapping_balls_both_couple() {
     let problem = assemble(&spec, &perfusion, &raw).unwrap();
     assert_eq!(problem.wells.len(), 2);
     let g = well_conductance(SIGMA, 20.0, ball_um).unwrap();
-    let wells = links_of(&problem);
+    let wells = wells_of(&problem);
     let sets: Vec<BTreeSet<u32>> = (wells.iter())
-        .map(|w: &Links| w.voxels.iter().copied().collect())
+        .map(|w: &WellLinks| w.voxels.iter().copied().collect())
         .collect();
     for (n, (well, at)) in wells.iter().zip([left, right]).enumerate() {
         assert_eq!(well.terminal, n as u32);
@@ -660,7 +636,7 @@ fn a_terminal_conductance_lies_in_series_with_its_trees_wells() {
         .terminal_conductance_um3_per_s_pa
         .insert(TerminalTree::A, g_terminal);
     let series = assemble(&spec, &perfusion, &raw).unwrap();
-    let (alone, series) = (&links_of(&alone)[0], &links_of(&series)[0]);
+    let (alone, series) = (&wells_of(&alone)[0], &wells_of(&series)[0]);
     assert_eq!(alone.voxels, series.voxels);
     assert_close(
         series.g.iter().sum(),
@@ -677,7 +653,7 @@ fn a_terminal_conductance_lies_in_series_with_its_trees_wells() {
         .terminal_conductance_um3_per_s_pa
         .insert(TerminalTree::P, g_terminal);
     let other = assemble(&spec, &perfusion, &raw).unwrap();
-    assert_eq!(links_of(&other)[0], *alone);
+    assert_eq!(wells_of(&other)[0], *alone);
 }
 
 #[test]
@@ -802,7 +778,7 @@ fn set_10_assembles_in_both_modes() {
     // The study gives the arterial terminals a conductance in series with their wells.
     let series = &perfusion.terminal_conductance_um3_per_s_pa;
     assert_eq!(series.keys().collect::<Vec<_>>(), [&TerminalTree::A]);
-    for well in &links_of(&trees) {
+    for well in &wells_of(&trees) {
         let terminal = &trees.graph.terminals[well.terminal as usize];
         let mut g = well_conductance(SIGMA, terminal.radius_um, ball_um).unwrap();
         if let Some(g_terminal) = terminal_tree(terminal.tree).and_then(|t| series.get(&t)) {

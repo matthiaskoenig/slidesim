@@ -85,10 +85,12 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// and for a study or scene that cannot be read or is not a voxel study;
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
-/// ([`host::ensure_host_fits`]), before the vessel set is read; [`VoxelError::Memory`] on a CUDA
-/// device for a transport its free memory cannot hold, from an upper bound of its need
-/// ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is assembled and before the
-/// perfusion is solved, else from its exact need before it allocates; and every error of
+/// ([`host::ensure_host_fits`]), before the vessel set is read, and on the CPU in the trees mode
+/// for one whose well links it has too little memory for, once the problem is assembled;
+/// [`VoxelError::Memory`] on a CUDA device for a transport its free memory cannot hold, from an
+/// upper bound of its need ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is
+/// assembled and before the perfusion is solved, else from its exact need before it allocates;
+/// and every error of
 /// [`PerfusionProblem::assemble`], [`perfusion::solve`],
 /// [`crate::transport::TransportPlan::new`], [`crate::transport::TransportPlan::with_dt`],
 /// [`crate::transport::Transport`] and [`Store`].
@@ -145,6 +147,7 @@ pub fn run(
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
     host::ensure_host_fits(
         voxels,
+        0,
         study.fields.len(),
         &on,
         host::available_host_memory(),
@@ -156,6 +159,13 @@ pub fn run(
     let ran = pool.install(|| {
         let trees = raw.as_ref().expect("the trees are read");
         let mut problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
+        if matches!(on, Device::Cpu { .. }) && !problem.wells.is_empty() {
+            // The CPU's transport holds its well links as faces: a grid whose links the host
+            // cannot hold is refused now, before the solve.
+            let links = problem.wells.links_total(&problem.fractions.tissue);
+            let fields = study.fields.len();
+            host::ensure_host_fits(voxels, links, fields, &on, host::available_host_memory())?;
+        }
         if let Device::Cuda(gpu) = &on {
             // The transport's device memory, bounded from the problem's cells and faces before
             // the perfusion is solved: a grid whose transport cannot fit is refused now, not
