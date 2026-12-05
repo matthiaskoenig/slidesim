@@ -82,52 +82,85 @@ fn the_sweep_solves_the_backward_euler_upwind_system() {
     }
 }
 
+/// The tolerance of a constant field of 0.3 mM after 20 steps, relative: 8 ulp of 1 (measured
+/// at most 2.5 on set 10 at 1000 um). 0.3 is no binary fraction, so the products `q 0.3` and
+/// their sums round, and the update's increment `adv - q_in u` is a few ulp of the in-flow, not 0.
+const CONSTANT_TOLERANCE: f64 = 8.0 * f64::EPSILON;
+
 #[test]
 fn a_constant_field_stays_constant_at_any_step() {
+    // At 0.5 every product and sum of the update is exact (a halving) and the field keeps every
+    // bit; at 0.3 they round, and the field stays constant to rounding.
     for mode in ["trees", "beads"] {
         let (problem, flow, mut field) = set_10_flow(mode);
-        field.initial = 0.5;
-        let options = constant_inflow(mode, &field, 0.5);
-        let plan = plan_of(&problem, &flow, &field, &options);
-        for k in MULTIPLES {
-            let mut transport = cpu(at_multiple(plan.clone(), k));
-            let dt = transport.plan().dt();
-            transport.advance(20.0 * dt).unwrap();
-            let deviation = (transport.state().unwrap().iter())
-                .map(|u| (u - 0.5).abs())
-                .fold(0.0, f64::max);
-            eprintln!("set 10 {mode}, {k} x the explicit limit: largest deviation {deviation:e}");
-            assert!(
-                deviation <= 0.5e-12,
-                "{mode}, {k} x: deviation {deviation:e}"
-            );
+        for c in [0.5, 0.3] {
+            field.initial = c;
+            let options = constant_inflow(mode, &field, c);
+            let plan = plan_of(&problem, &flow, &field, &options);
+            for k in MULTIPLES {
+                let mut transport = cpu(at_multiple(plan.clone(), k));
+                let dt = transport.plan().dt();
+                transport.advance(20.0 * dt).unwrap();
+                let deviation = (transport.state().unwrap().iter())
+                    .map(|u| (u - c).abs() / c)
+                    .fold(0.0, f64::max);
+                eprintln!(
+                    "set 10 {mode} at {c} mM, {k} x the explicit limit: largest deviation \
+                     {deviation:e} relative ({:.2} ulp of 1)",
+                    deviation / f64::EPSILON
+                );
+                if c == 0.5 {
+                    assert_eq!(deviation, 0.0, "{mode}, {k} x");
+                } else {
+                    assert!(
+                        deviation <= CONSTANT_TOLERANCE,
+                        "{mode} at {c} mM, {k} x: deviation {deviation:e} relative"
+                    );
+                }
+            }
         }
+    }
+}
+
+/// Steps `transport` 20 times by its plan's step from the concentrations `initial` with the
+/// inflow `inflow` mM, asserting after each step that every value lies within the least and the
+/// greatest of `initial` and `inflow`, exactly.
+fn assert_within_the_data(transport: &mut Transport, initial: &[f64], inflow: f64, what: &str) {
+    let (low, high) = (initial.iter()).fold((inflow, inflow), |(l, h), &u| (l.min(u), h.max(u)));
+    transport.set_state(initial).unwrap();
+    let dt = transport.plan().dt();
+    for n in 1..=20 {
+        transport.advance(f64::from(n) * dt).unwrap();
+        let state = transport.state().unwrap();
+        let (least, greatest) = (state.iter())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &u| {
+                (l.min(u), h.max(u))
+            });
+        assert!(
+            least >= low && greatest <= high,
+            "{what}, step {n}: values in [{least:e}, {greatest}], the data in [{low:e}, {high}]"
+        );
     }
 }
 
 #[test]
 fn values_stay_within_the_initial_and_inflow_range_at_any_step() {
+    // A random state with the inflow inside its range, and every cell and the inflow at 1 mM,
+    // the greatest value the data hold: no value passes them, not by an ulp.
     for mode in ["trees", "beads"] {
         let (problem, flow, field) = set_10_flow(mode);
-        let options = constant_inflow(mode, &field, 0.3);
-        let plan = plan_of(&problem, &flow, &field, &options);
-        for k in MULTIPLES {
-            let mut transport = cpu(at_multiple(plan.clone(), k));
-            let dt = transport.plan().dt();
-            transport
-                .set_state(&random_state(plan.cells(), 11))
-                .unwrap();
-            for n in 1..=20 {
-                transport.advance(f64::from(n) * dt).unwrap();
-                let state = transport.state().unwrap();
-                let (low, high) = (state.iter())
-                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &u| {
-                        (l.min(u), h.max(u))
-                    });
-                assert!(
-                    low >= 0.0 && high <= 1.0,
-                    "{mode}, {k} x, step {n}: values in [{low:e}, {high}]"
-                );
+        for inflow in [0.3, 1.0] {
+            let options = constant_inflow(mode, &field, inflow);
+            let plan = plan_of(&problem, &flow, &field, &options);
+            let initial = if inflow == 1.0 {
+                vec![1.0; plan.cells()]
+            } else {
+                random_state(plan.cells(), 11)
+            };
+            for k in MULTIPLES {
+                let mut transport = cpu(at_multiple(plan.clone(), k));
+                let what = format!("{mode}, inflow {inflow} mM, {k} x");
+                assert_within_the_data(&mut transport, &initial, inflow, &what);
             }
         }
     }
