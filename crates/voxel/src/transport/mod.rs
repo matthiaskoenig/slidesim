@@ -476,8 +476,8 @@ impl Transport {
     /// ([`crate::store::Store::write_field_levels`]): level 0 the concentration of each voxel's
     /// blood ([`Transport::tissue`]), each coarser level the mean of its blocks weighted by their
     /// blood volume fractions `porosity * tissue`, the bits of [`multiscale::coarse_levels`]. On
-    /// the CPU they are made on its pool before this
-    /// returns. On a CUDA device they are made on the device's stream after the steps queued and
+    /// the CPU they are made on its pool before this returns ([`multiscale::levels_from`]). On a
+    /// CUDA device they are made on the device's stream after the steps queued and
     /// copied to one of [`PINNED_BUFFERS`] page-locked host buffers on a stream of their own,
     /// while the steps after go on; this waits only while every buffer holds levels not yet read
     /// ([`PendingLevels::wait`]).
@@ -495,13 +495,7 @@ impl Transport {
                     let weights: Vec<f32> = (plan.tissue.par_iter())
                         .map(|&t| (plan.porosity * f64::from(t)) as f32)
                         .collect();
-                    let coarse = multiscale::coarse_levels(&dims, &values, Some(&weights), first);
-                    let mut levels = Vec::with_capacity(dims.len() - first);
-                    if first == 0 {
-                        levels.push(values);
-                    }
-                    levels.extend(coarse);
-                    levels
+                    multiscale::levels_from(&dims, values, Some(&weights), first)
                 }),
             )),
             Backend::Cuda(state) => state.field_levels(first),

@@ -28,7 +28,8 @@
 //!   `units` and `description`; the attribute `names` of the group lists them but `time`.
 //!
 //! A field's levels at an output time come whole ([`Store::write_field_levels`]): made on the
-//! device or by [`multiscale::coarse_levels`] ([`Store::write_field`]). The chunks are encoded
+//! device, or on the host by [`multiscale::levels_from`] (the transport on the CPU and
+//! [`Store::write_field`]). The chunks are encoded
 //! on the threads of the rayon pool the writer is called in, and the store is the same byte for
 //! byte on any number of them.
 
@@ -279,11 +280,7 @@ impl Store {
         self.check_values(&format!("/fields/{name}"), values, weight)?;
         let dims = multiscale::level_dims(self.grid.dims);
         let first = levels.first(dims.len());
-        let mut written = Vec::new();
-        if first == 0 {
-            written.push(values.to_vec());
-        }
-        written.extend(multiscale::coarse_levels(&dims, values, weight, first));
+        let written = multiscale::levels_from(&dims, values.to_vec(), weight, first);
         self.write_field_levels(name, time_index, &written, first)
     }
 

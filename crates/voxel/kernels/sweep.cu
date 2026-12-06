@@ -5,8 +5,9 @@
 // the amounts close to double's rounding. Compiled without fused multiply-adds (--fmad=false), so
 // each operation rounds as the CPU's does.
 //
-// The slots hold the cells in the plan's order, by wavefront (crates/voxel/src/transport/slots.rs):
-// a wavefront is a range of slots, and the empty voxels have none. A slot's word tells a tissue
+// The slots hold the cells in the plan's order, by wavefront, as the plan's build on the device
+// lays them out (crates/voxel/src/transport/device_plan.rs, kernels/plan.cu): a wavefront is a
+// range of slots, and the empty voxels have none. A slot's word tells a tissue
 // cell (its tissue fraction, the bits of a `float` above 0) from a node (NODE and its index, with
 // BALL where a ball's links flow into it). A tissue cell's six neighbours, in the order of its
 // row (the faces towards -z, -y, -x, +x, +y, +z), are slots of tissue cells, BEAD with the

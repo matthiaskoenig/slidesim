@@ -54,6 +54,15 @@ pub enum OutputJob {
     /// time's levels.
     #[cfg(test)]
     Panic,
+    /// A job whose writing says it started and waits until it is let go, for the tests of the
+    /// writer's thread.
+    #[cfg(test)]
+    Gate {
+        /// Told when the job starts.
+        started: Sender<()>,
+        /// Waited on until the test lets the job go.
+        go: Receiver<()>,
+    },
 }
 
 /// The host bytes per voxel of the grid the jobs which hold no output time's levels (the
@@ -90,7 +99,7 @@ impl OutputJob {
             }
             OutputJob::Field { .. } => 0,
             #[cfg(test)]
-            OutputJob::Panic => 0,
+            OutputJob::Panic | OutputJob::Gate { .. } => 0,
         };
         bytes as u64
     }
@@ -112,6 +121,12 @@ impl OutputJob {
             }
             #[cfg(test)]
             OutputJob::Panic => panic!("a job that panics"),
+            #[cfg(test)]
+            OutputJob::Gate { started, go } => {
+                let _ = started.send(());
+                let _ = go.recv();
+                Ok(())
+            }
         }
     }
 }
@@ -125,7 +140,8 @@ struct State {
     queued: u64,
     /// The first error of a job, until the run takes it.
     error: Option<VoxelError>,
-    /// Whether a job failed: the writer writes no job after it.
+    /// Whether a job failed or the run did (the writer dropped unfinished): the writer writes
+    /// no job after it.
     failed: bool,
     /// The wall time the run waited for the writer.
     waited: Duration,
@@ -154,7 +170,8 @@ impl Shared {
 /// unwritten: a field's levels copied from a CUDA device are read into the host's memory as their
 /// job starts, giving their page-locked buffer back for the next output time. The other jobs
 /// wait up to a bound of host bytes ([`QUEUED_BYTES_PER_VOXEL`]). The first error of a job, or
-/// its panic, ends the writing: the run's next call returns it.
+/// its panic, ends the writing: the run's next call returns it. A writer dropped unfinished (a
+/// failed run) writes none of the jobs still waiting.
 pub struct Writer {
     /// The jobs to the writer's thread; `None` once it is told to finish.
     jobs: Option<Sender<OutputJob>>,
@@ -262,11 +279,16 @@ impl Writer {
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        // A writer dropped unfinished (the run failed) writes the jobs submitted, then ends.
+        // A writer dropped unfinished (the run failed, and its store is removed): the job being
+        // written ends, the jobs waiting are dropped unwritten (their levels' buffers given
+        // back), and the writer's thread ends with them. No error: the run returns its own.
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        self.shared.lock().failed = true;
+        self.shared.written.notify_all();
         drop(self.jobs.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        let _ = thread.join();
     }
 }
 
@@ -338,13 +360,38 @@ fn write_jobs(
 mod tests {
     use std::path::PathBuf;
     use std::sync::mpsc::channel;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta};
 
     use super::{OutputJob, Writer};
     use crate::store::Store;
     use crate::{Grid, VoxelError};
+
+    /// A store of a grid of 4 x 3 x 2 voxels with a field `c` and a property `p` in `out`.
+    fn store(out: &Scratch) -> Store {
+        let grid = Grid::new([[0.0; 3], [40.0, 30.0, 20.0]], 10.0).unwrap();
+        let meta = Result3Meta {
+            contract: RESULT_3_CONTRACT.to_string(),
+            grid: GridMeta {
+                min_um: grid.min_um,
+                voxel_um: grid.voxel_um,
+                dims: grid.dims,
+            },
+            times: vec![0.0],
+            fields: vec!["c".into()],
+            properties: vec!["p".into()],
+        };
+        Store::create(&out.0, &grid, &meta).unwrap()
+    }
+
+    /// The property `p` of [`store`]'s grid.
+    fn property() -> OutputJob {
+        OutputJob::Property {
+            name: "p".into(),
+            values: vec![1.0; 24],
+        }
+    }
 
     /// A directory of the system's temporary directory for a test, removed when dropped, the
     /// test passed or failed.
@@ -373,19 +420,7 @@ mod tests {
         // waiting for ever; the finish after it says the writer stopped. All of it within a
         // minute.
         let out = Scratch::new("writer-panic");
-        let grid = Grid::new([[0.0; 3], [40.0, 30.0, 20.0]], 10.0).unwrap();
-        let meta = Result3Meta {
-            contract: RESULT_3_CONTRACT.to_string(),
-            grid: GridMeta {
-                min_um: grid.min_um,
-                voxel_um: grid.voxel_um,
-                dims: grid.dims,
-            },
-            times: vec![0.0],
-            fields: vec!["c".into()],
-            properties: vec![],
-        };
-        let store = Store::create(&out.0, &grid, &meta).unwrap();
+        let store = store(&out);
         let (sent, received) = channel();
         std::thread::spawn(move || {
             let writer = Writer::new(store, 2, 0).unwrap();
@@ -405,5 +440,48 @@ mod tests {
             finished.to_string().contains("writer stopped"),
             "{finished}"
         );
+    }
+
+    #[test]
+    fn a_writer_dropped_unfinished_writes_none_of_the_jobs_waiting() {
+        // A failed run drops its writer while a job is being written and a property waits: the
+        // drop returns once the job being written ends, and the property is not written. A
+        // writer that finishes writes it. All of it within a minute.
+        for finish in [false, true] {
+            let out = Scratch::new(&format!("writer-drop-{finish}"));
+            let writer = Writer::new(store(&out), 2, 0).unwrap();
+            let (started, has_started) = channel();
+            let (go, gate) = channel();
+            writer
+                .submit(OutputJob::Gate { started, go: gate })
+                .unwrap();
+            writer.submit(property()).unwrap();
+            (has_started.recv_timeout(Duration::from_secs(60))).expect("the gate starts");
+            let shared = writer.shared.clone();
+            let (sent, received) = channel();
+            std::thread::spawn(move || {
+                let finished = finish.then(|| writer.finish().map(|_| ()));
+                sent.send(finished).unwrap();
+            });
+            // The drop marks the writing ended before it waits for the job being written.
+            let waiting = Instant::now();
+            while !finish && !shared.lock().failed {
+                assert!(waiting.elapsed() < Duration::from_secs(60), "never marked");
+                std::thread::yield_now();
+            }
+            go.send(()).unwrap();
+            let finished = (received.recv_timeout(Duration::from_secs(60)))
+                .expect("the writer ends within a minute");
+            let written = (out.0.join(crate::store::RESULT_STORE))
+                .join("properties/p")
+                .exists();
+            if finish {
+                assert!(matches!(finished, Some(Ok(()))), "{finished:?}");
+                assert!(written, "a finished writer writes the property");
+            } else {
+                assert!(!written, "a dropped writer wrote the property");
+                assert!(shared.lock().error.is_none(), "the drop is no error");
+            }
+        }
     }
 }

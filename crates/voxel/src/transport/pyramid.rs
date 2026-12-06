@@ -96,7 +96,7 @@ impl Pyramid {
     ) -> Result<Pyramid, VoxelError> {
         debug_assert_eq!(voxel_slot.len(), voxels(&levels[0]));
         let threads = format!("-DPYRAMID_THREADS={PYRAMID_THREADS}");
-        let module = device.module("pyramid", SOURCE, precision, &["--fmad=false", &threads])?;
+        let module = device.module("pyramid", SOURCE, precision, &[threads.as_str()])?;
         let mut offsets = vec![0];
         for dims in &levels {
             offsets.push(offsets.last().unwrap() + voxels(dims));

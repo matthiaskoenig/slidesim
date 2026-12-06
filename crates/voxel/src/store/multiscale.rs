@@ -97,6 +97,25 @@ pub(crate) fn coarsen(
     }
 }
 
+/// The levels from `first` on of an image of the levels `levels` (their dims, finest first:
+/// [`level_dims`] for a store's) whose level 0 is `values`, as a store writes them
+/// ([`super::Store::write_field_levels`]): `values` itself where `first` is 0, then the coarse
+/// levels ([`coarse_levels`], weighted by `weight` or plain where it is `None`).
+pub fn levels_from(
+    levels: &[[usize; 3]],
+    values: Vec<f32>,
+    weight: Option<&[f32]>,
+    first: usize,
+) -> Vec<Vec<f32>> {
+    let coarse = coarse_levels(levels, &values, weight, first);
+    let mut all = Vec::with_capacity(coarse.len() + 1);
+    if first == 0 {
+        all.push(values);
+    }
+    all.extend(coarse);
+    all
+}
+
 /// The levels from `first` on, at least from 1, of an image of the levels `levels` (their dims,
 /// finest first: [`level_dims`] for a store's) whose level 0 is `values` (a value per voxel of
 /// `levels[0]`, NaN where it has none), each a `f32` per voxel of its level: each coarse level

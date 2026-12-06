@@ -11,8 +11,8 @@
 
 use contracts::{FieldSpec, Precision, VoxelOptions};
 use voxel::cuda::memory::{
-    SWEEP_BYTES_PER_VOXEL_MAX, flows_buffers, output_buffers, output_bytes, plan_build_bytes,
-    sweep_bytes, transport_buffers,
+    SWEEP_BYTES_PER_VOXEL_MAX, early_depth, flows_buffers, flows_bytes, output_buffers,
+    output_bytes, plan_build_bytes, sweep_bytes, transport_buffers, transport_bytes,
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
@@ -478,6 +478,20 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
         dev.peak_bytes() <= build.max(sweep),
         "the tracked peak {} above the estimates {build} and {sweep}",
         dev.peak_bytes()
+    );
+    // The run's early check, before the depth is known, holds what the transport's own check
+    // asks with the build's counts and depth.
+    let depth = flows.depth() as u64;
+    assert!(
+        depth <= early_depth(&sizes),
+        "the depth {depth} above the early one"
+    );
+    let early = sweep_bytes(&sizes, early_depth(&sizes), Precision::Single) + output_bytes(&sizes);
+    let late = flows_bytes(&sizes, &counts, Precision::Single)
+        + transport_bytes(&sizes, &counts, depth, Precision::Single);
+    assert!(
+        early >= late,
+        "the early check's {early} below the transport's {late}"
     );
     drop((transport, flows));
     assert_eq!(

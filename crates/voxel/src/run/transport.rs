@@ -33,10 +33,10 @@ pub(super) fn check_steps(
 
 /// Checks, from the assembled `problem` before its perfusion is solved, that the transport of
 /// the fields `fields` fits the device's free memory `free` in `precision`
-/// ([`ensure_transport_fits`]: the build of its flows and its arrays, all of its need but the
-/// graph of a step, which the depth of its sweep sizes). Every field's transport has the same
-/// cells and faces, and the fields are transported one after the other on the same flows: the
-/// first field stands for them all.
+/// ([`ensure_transport_fits`]: the build of its flows and its arrays, the graph of a step at a
+/// depth from the grid's span, [`crate::cuda::memory::early_depth`]). Every field's transport
+/// has the same cells and faces, and the fields are transported one after the other on the same
+/// flows: the first field stands for them all.
 ///
 /// Errors: [`VoxelError::Memory`] naming the transport of the first field where it does not
 /// fit.
@@ -395,7 +395,10 @@ mod tests {
 
     use super::{Stop, ensure_fields_fit, stops, wall};
     use crate::VoxelError;
-    use crate::cuda::memory::{output_bytes, plan_build_bytes, sweep_bytes};
+    use crate::cuda::memory::{
+        FlowCounts, early_depth, flows_bytes, output_bytes, plan_build_bytes, sweep_bytes,
+        transport_bytes,
+    };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
 
@@ -411,8 +414,28 @@ mod tests {
         let fields = [field("ged"), field("other")];
         for precision in [Precision::Single, Precision::Double] {
             let sizes = PlanSizes::of(&problem);
-            let bound = plan_build_bytes(&sizes, false, precision)
-                .max(sweep_bytes(&sizes, 0, precision) + output_bytes(&sizes));
+            let depth = early_depth(&sizes);
+            let span = sizes.dims.iter().sum::<usize>() as u64;
+            assert_eq!(depth, (8 * span).min(sizes.cells));
+            // Eight times the span below a wavefront per cell.
+            let many = PlanSizes {
+                cells: 1 << 20,
+                ..sizes
+            };
+            assert_eq!(early_depth(&many), 8 * span);
+            let arrays = sweep_bytes(&sizes, depth, precision) + output_bytes(&sizes);
+            // The arrays hold the transport's own check, with its flows' and its pools as the
+            // run allocates them, for every order of at most the early depth.
+            let room = FlowCounts::room(&sizes);
+            for wavefronts in [1, depth / 2, depth] {
+                let late = flows_bytes(&sizes, &room, precision)
+                    + transport_bytes(&sizes, &room, wavefronts, precision);
+                assert!(
+                    arrays >= late,
+                    "{arrays} < {late} at {wavefronts} wavefronts"
+                );
+            }
+            let bound = plan_build_bytes(&sizes, false, precision).max(arrays);
             assert!(ensure_fields_fit(&problem, &fields, precision, bound).is_ok());
             let refused = ensure_fields_fit(&problem, &fields, precision, bound - 1);
             let Err(VoxelError::Memory { part, needed, free }) = refused else {

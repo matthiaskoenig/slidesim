@@ -151,9 +151,8 @@ struct Kernels {
 impl Kernels {
     /// The kernels on `device`, the multigrid's in `precision`.
     fn load(device: &CudaDevice, precision: Precision) -> Result<Kernels, VoxelError> {
-        // No contraction into fused multiply-adds, as on the CPU.
-        let vector = device.module("vector", VECTOR, Precision::Double, &["--fmad=false"])?;
-        let multigrid = device.module("multigrid", MULTIGRID, precision, &["--fmad=false"])?;
+        let vector = device.module("vector", VECTOR, Precision::Double, &[])?;
+        let multigrid = device.module("multigrid", MULTIGRID, precision, &[])?;
         let variants = |name: &str| -> Result<Variants, VoxelError> {
             Ok(Variants {
                 fine: multigrid.function(&format!("{name}_fine"))?,
@@ -307,8 +306,8 @@ impl Wells {
             return Ok(None);
         };
         let source = format!("{}\n{SCAN}\n{WELLS_KERNELS}", wells_source());
-        let flags = ["--fmad=false", &scan_items()];
-        let module = device.module("wells", &source, precision, &flags)?;
+        let items = scan_items();
+        let module = device.module("wells", &source, precision, &[items.as_str()])?;
         let n = problem.wells.len();
         let tissue = Buffer::from_host(device, &problem.fractions.tissue)?;
         let links = match links {

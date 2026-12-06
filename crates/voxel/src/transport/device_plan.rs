@@ -690,7 +690,7 @@ impl<'a> Builder<'a> {
     fn new(device: &'a CudaDevice, precision: Precision) -> Result<Builder<'a>, VoxelError> {
         let scan_items = scan_items();
         let radix_items = format!("-DRADIX_ITEMS={RADIX_ITEMS}");
-        let flags = ["--fmad=false", &scan_items, &radix_items];
+        let flags = [scan_items.as_str(), radix_items.as_str()];
         let source = format!("{}\n{SCAN}\n{SOURCE}", wells_source());
         let module = device.module("plan", &source, precision, &flags)?;
         let function = |name: &str| module.function(name);

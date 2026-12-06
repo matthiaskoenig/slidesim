@@ -327,8 +327,7 @@ impl<R: Real> Sweep<R> {
         let block = format!("-DCELL_BLOCK={BLOCK}");
         let lanes = format!("-DCONTINUITY_LANES={CONTINUITY_LANES}");
         let wt = format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}");
-        // Without fused multiply-adds, each operation rounds as on the CPU.
-        let flags = ["--fmad=false", &block, &lanes, &wt];
+        let flags = [block.as_str(), lanes.as_str(), wt.as_str()];
         let module = device.module("sweep", SOURCE, R::PRECISION, &flags)?;
         let k = Kernels {
             wavefront: module.function("wavefront")?,

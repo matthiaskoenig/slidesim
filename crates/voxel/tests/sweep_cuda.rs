@@ -466,9 +466,9 @@ fn gpu_sweep_timings_on_set_10() {
         let n = f64::from(steps);
         eprintln!(
             "{mode} at {voxel_um} um: {cells} cells, D {depth}, setup {setup:.1} s, \
-             the plan on the device in {plan:.2} s, with the transport {build:.2} s, graph \
-             {:.1} MB; a step {:.2} ms ({:.3} us per wavefront), its launch {:.3} ms; 1200 steps \
-             {:.1} s",
+             the build of the flows {plan:.2} s, the plan phase with the transport {build:.2} s, \
+             graph {:.1} MB; a step {:.2} ms ({:.3} us per wavefront), its launch {:.3} ms; 1200 \
+             steps {:.1} s",
             transport.graph_memory().unwrap() as f64 / 1e6,
             1e3 * total / n,
             1e6 * total / n / depth as f64,

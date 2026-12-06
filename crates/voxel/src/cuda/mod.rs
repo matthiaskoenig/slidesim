@@ -43,6 +43,12 @@ pub(crate) const COARSEST_THREADS: u32 = 512;
 // The coarsest level has at most COARSEST cells along each axis, a thread each.
 const _: () = assert!(COARSEST.pow(3) <= COARSEST_THREADS as usize);
 
+/// The NVRTC options of every module ([`CudaDevice::module`]): no product and sum fused into one
+/// rounding (`--fmad=false`), so each operation of a kernel rounds as on the CPU and the device's
+/// double precision has the CPU's bits. A property of the engine, not of a call: no module is
+/// compiled without it.
+pub const FIXED_OPTIONS: [&str; 1] = ["--fmad=false"];
+
 /// The constants every kernel source is compiled with (`-D<name>=<value>`), so the kernels and
 /// the launches agree and the constants enter the PTX cache's key.
 fn defines() -> [String; 4] {
@@ -354,10 +360,10 @@ impl CudaDevice {
 
     /// The module `name` of the kernel source `source` (without the common definitions, which
     /// are put before it) compiled for `precision` (`-DREAL=float` or `-DREAL=double`) and the
-    /// device's compute capability with the further NVRTC options `flags`, and loaded: compiled
-    /// with NVRTC on its first use on any device of the same capability, then read from the PTX
-    /// cache, and kept per device by its name, precision and flags (a module of other flags is
-    /// another module).
+    /// device's compute capability, without fused multiply-adds ([`FIXED_OPTIONS`]), with the
+    /// further NVRTC options `flags`, and loaded: compiled with NVRTC on its first use on any
+    /// device of the same capability, then read from the PTX cache, and kept per device by its
+    /// name, precision and flags (a module of other flags is another module).
     ///
     /// Errors: [`VoxelError::Cuda`] where NVRTC fails (with its log) or the driver cannot load
     /// the PTX.
@@ -388,8 +394,8 @@ impl CudaDevice {
         Ok(module)
     }
 
-    /// The PTX of `source` for `precision` with the options `flags`, from the cache or compiled
-    /// (and then cached).
+    /// The PTX of `source` for `precision` with the [`FIXED_OPTIONS`] and the options `flags`,
+    /// from the cache or compiled (and then cached).
     fn ptx(
         &self,
         name: &str,
@@ -403,6 +409,7 @@ impl CudaDevice {
         };
         let arch = nvrtc_arch(self.inner.capability)?;
         let mut options = vec![format!("-DREAL={real}")];
+        options.extend(FIXED_OPTIONS.iter().map(|option| option.to_string()));
         options.extend(defines());
         options.push(format!("--gpu-architecture={arch}"));
         options.extend(flags.iter().map(|flag| flag.to_string()));
@@ -581,26 +588,59 @@ mod tests {
     use super::write_atomically;
     use crate::testing::cuda_or_skip;
 
+    /// A product and a sum NVRTC fuses into one `fma` where it may.
+    const FUSABLE: &str =
+        r#"extern "C" __global__ void scale(REAL* x) { x[0] = x[0] * x[1] + (REAL)SCALE; }"#;
+
     #[test]
     fn a_module_of_other_flags_is_compiled_apart() {
         // The same name and precision with other NVRTC flags is another module; the same flags
         // find the module kept.
         let Some(dev) = cuda_or_skip() else { return };
-        let source =
-            r#"extern "C" __global__ void scale(REAL* x) { x[0] = x[0] * (REAL)2 + x[0]; }"#;
-        let plain = dev.module("flags", source, Precision::Single, &[]).unwrap();
-        let exact = dev
-            .module("flags", source, Precision::Single, &["--fmad=false"])
+        let two = dev
+            .module("flags", FUSABLE, Precision::Single, &["-DSCALE=2"])
             .unwrap();
-        assert!(!Arc::ptr_eq(&plain, &exact));
+        let three = dev
+            .module("flags", FUSABLE, Precision::Single, &["-DSCALE=3"])
+            .unwrap();
+        assert!(!Arc::ptr_eq(&two, &three));
         let again = dev
-            .module("flags", source, Precision::Single, &["--fmad=false"])
+            .module("flags", FUSABLE, Precision::Single, &["-DSCALE=3"])
             .unwrap();
-        assert!(Arc::ptr_eq(&exact, &again));
+        assert!(Arc::ptr_eq(&three, &again));
         assert!(Arc::ptr_eq(
-            &plain,
-            &dev.module("flags", source, Precision::Single, &[]).unwrap()
+            &two,
+            &dev.module("flags", FUSABLE, Precision::Single, &["-DSCALE=2"])
+                .unwrap()
         ));
+    }
+
+    #[test]
+    fn every_module_is_compiled_without_fused_multiply_adds() {
+        // The fixed options leave a product and a sum two roundings in either precision, with
+        // no flag of the call's: the PTX holds a `mul` and an `add`, no `fma`. The same source
+        // compiled by NVRTC without them holds an `fma`, so the check sees the option.
+        let Some(dev) = cuda_or_skip() else { return };
+        let body = |ptx: &str| ptx[ptx.find(".entry scale").unwrap()..].to_string();
+        for (precision, real) in [(Precision::Single, "float"), (Precision::Double, "double")] {
+            let fixed = body(
+                &dev.ptx("fused", FUSABLE, precision, &["-DSCALE=2"])
+                    .unwrap(),
+            );
+            assert!(!fixed.contains("fma."), "{precision:?}: {fixed}");
+            assert!(fixed.contains("mul.") && fixed.contains("add."), "{fixed}");
+            let options = vec![format!("-DREAL={real}"), "-DSCALE=2".into()];
+            let plain = cudarc::nvrtc::compile_ptx_with_opts(
+                FUSABLE,
+                cudarc::nvrtc::CompileOptions {
+                    options,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .to_src();
+            assert!(body(&plain).contains("fma."), "{precision:?}: {plain}");
+        }
     }
 
     #[test]
