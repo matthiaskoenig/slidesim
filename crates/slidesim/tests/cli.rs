@@ -2743,7 +2743,11 @@ fn voxel_run_writes_fields_at_every_output_time() {
     assert_eq!(transport.field, "ged");
     // The shipped step, 0.25 s, to 30 s.
     assert_eq!((transport.dt, transport.steps), (0.25, 120));
-    assert!(transport.dt <= transport.bound_dt);
+    assert!(
+        transport
+            .bound_dt
+            .is_some_and(|bound| transport.dt <= bound)
+    );
     assert!(summary.phases.transport > 0.0);
 }
 

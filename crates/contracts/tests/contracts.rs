@@ -2475,3 +2475,33 @@ fn check_voxels_refuses_a_perfusion_the_voxel_engine_does_not_run() {
         "{error}"
     );
 }
+
+#[test]
+fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
+    // A field that nothing diffuses has no diffusion bound: `null`, which reads back as `None`,
+    // where an infinite `f64` would be written as `null` and fail to read back as a number.
+    let transport = contracts::VoxelTransportSummary {
+        field: "ged".into(),
+        dt: 0.25,
+        bound_dt: None,
+        steps: 4,
+        depth: 1,
+        courant: 0.5,
+        residual: 0.0,
+        timings: contracts::VoxelTransportTimings {
+            plan: 0.0,
+            steps: 0.0,
+            output: 0.0,
+        },
+    };
+    let value = serde_json::to_value(&transport).unwrap();
+    assert_eq!(value["bound_dt"], serde_json::Value::Null);
+    let back: contracts::VoxelTransportSummary = serde_json::from_value(value).unwrap();
+    assert_eq!(back, transport);
+    let bounded = contracts::VoxelTransportSummary {
+        bound_dt: Some(10.0),
+        ..transport
+    };
+    let value = serde_json::to_value(&bounded).unwrap();
+    assert_eq!(value["bound_dt"], 10.0);
+}

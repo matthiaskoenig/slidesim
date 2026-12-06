@@ -21,8 +21,18 @@ pub struct HostRun {
 
 /// The least host memory in bytes per voxel each phase of a run takes at its peak; the run
 /// takes the highest ([`HostPhases::peak`]), since each phase drops what the next does not need.
-/// The well links of the trees mode take none that counts: the sweep finds them from the
-/// terminals' balls (on the CPU at each step, on a CUDA device while it builds their table).
+/// The well links of the trees mode take none that grows with them: the CPU's sweep finds them
+/// from the terminals' balls at each step, and a CUDA device's table of them is built on the
+/// host a batch of rows at a time and copied to the device batch by batch (the CUDA sweep's
+/// table of the well links), the host holding the links of one batch (some 80 MB on 32 threads at
+/// set 1000's 3.35 links per voxel).
+///
+/// The phases' figures are about 10 % below the lowest peaks measured: a run is refused only
+/// where it surely does not fit, and the margin covers the runs' spread between sets, modes and
+/// thread counts. Each peak is the process's `VmHWM`, reset at the start of the phase
+/// (`/proc/<pid>/clear_refs` 5) and read at its end, the phases cut at the run's progress lines;
+/// the resident memory sampled every 10 ms beside it stayed within 1.5 % of it, so no short peak
+/// escapes the figures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostPhases {
     /// The perfusion: the problem (its conductances dropped after the solve) and the solve, then
@@ -88,13 +98,12 @@ impl HostPhases {
     }
 }
 
-/// The phases of a run on the CPU, each about 10 % below the lowest of the peak resident memories
-/// measured in three runs on 8 threads at 200 um (2.5e7 voxels, one field, 2 s at the step
-/// 0.25 s), set 10 with beads and with trees and set 1000 with trees (8.9e7 well links, on 32
-/// threads), per voxel: the perfusion 165, 177 and 184, the plan 228, 223 and 222, the transport
-/// 206, 207 and 207 (each phase's peak from its start to the next's, the resident memory sampled
-/// every 10 ms). Set 1000's links add nothing measurable to set 10's. The vessel set and the
-/// graph come on top.
+/// The phases of a run on the CPU, each about 10 % below the lowest of the peaks measured
+/// ([`HostPhases`]) in three runs at 200 um (2.5e7 voxels, one field, 2 s at the step 0.25 s),
+/// set 10 with beads and with trees on 8 threads and set 1000 with trees (8.9e7 well links) on
+/// 32, per voxel: the perfusion (with the properties, which take less) 164, 177 and 183, the
+/// plan 227, 222 and 225, the transport 205, 206 and 208. Set 1000's links add nothing
+/// measurable to set 10's. The vessel set and the graph come on top.
 pub const CPU_PHASES: HostPhases = HostPhases {
     perfusion: 148,
     plan: 200,
@@ -104,16 +113,17 @@ pub const CPU_PHASES: HostPhases = HostPhases {
 };
 
 /// The phases of a run on a CUDA device, whose solve and transport keep their state on the
-/// device, each about 10 % below the lowest of the peak resident memories measured in three runs
+/// device, each about 10 % below the lowest of the peaks measured ([`HostPhases`]) in four runs
 /// on an RTX 4090 in single precision with one field (2 s at the step 0.25 s), per voxel: set 10
-/// at 200 um (2.5e7 voxels, 8 threads) with beads and with trees, the perfusion 99 and 102, the
-/// plan 231 and 226, the transport 64 and 64; set 1000 trees at 100 um (2e8 voxels, 32 threads),
-/// the perfusion 100, the plan 233, the transport 61. The plan's phase holds the faces while its
-/// arrays are copied to the device (above the CPU's plan), which it then drops.
+/// at 200 um (2.5e7 voxels, 8 threads) with beads and with trees, the perfusion 97 and 102, the
+/// plan 230 and 230, the transport 62 and 68; set 1000 trees at 200 um (8.9e7 well links, 32
+/// threads), 108, 228 and 61; set 1000 trees at 100 um (2e8 voxels, 6.7e8 well links, 32
+/// threads), 100, 214 and 48. The plan's phase holds the faces while its arrays are copied to
+/// the device, which it then drops.
 pub const CUDA_PHASES: HostPhases = HostPhases {
-    perfusion: 89,
-    plan: 203,
-    transport: 55,
+    perfusion: 87,
+    plan: 192,
+    transport: 43,
     kept: 36,
     kept_beads: 1,
 };
@@ -255,9 +265,9 @@ mod tests {
             assert_eq!(host_bytes(&beads, &device), 1_000 * peak.max(kept_beads));
             assert!(kept_beads > phases.transport + phases.kept);
         }
-        // A CUDA device keeps the solve's and the transport's state: less on the host but in
-        // the plan's phase, which copies the plan's arrays to the device.
+        // A CUDA device keeps the solve's and the transport's state: less on the host.
         const {
+            assert!(CUDA_PHASES.peak(1) < CPU_PHASES.peak(1));
             assert!(CUDA_PHASES.peak(2) < CPU_PHASES.peak(2));
             assert!(CUDA_PHASES.perfusion < CPU_PHASES.perfusion);
             assert!(CUDA_PHASES.transport < CPU_PHASES.transport);

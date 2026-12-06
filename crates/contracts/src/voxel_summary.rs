@@ -163,8 +163,10 @@ pub struct VoxelTransportSummary {
     pub dt: f64,
     /// The diffusion bound in s, the longest step the field's explicit diffusion allows: `0.45
     /// min S / sum D` over the cells, with a cell's blood volume `S` and the diffusive
-    /// conductances `D` of its faces; `dt` is at most this.
-    pub bound_dt: f64,
+    /// conductances `D` of its faces; `dt` is at most this. `None` (`null`) where nothing
+    /// diffuses, no cell having a diffusive face (a grid of free voxels none of which touch):
+    /// then no bound holds the step.
+    pub bound_dt: Option<f64>,
     /// The steps taken from time 0 to `time.end`.
     pub steps: u64,
     /// The depth of the sweep: the wavefronts of the upwind graph of the flows, each a set of

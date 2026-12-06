@@ -438,8 +438,8 @@ upwind graph, the diffusion explicit ([Transport](methods/voxel/transport.md#in-
 advection takes any step, the diffusion bounds it. It stops at every output and curve time: whole
 steps of `time.dt`, then the rest in one step, or in two equal steps where it is one to two steps.
 `time.adaptive` takes no part. A field is carried by the
-blood alone: its coefficients are constants (no table over a map), with a diffusion coefficient
->= 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
+blood alone: its coefficients are constants (no table over a map), with a diffusion
+coefficient > 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
 cell's uptake belongs to the cell models), an `initial` concentration >= 0 and `dirichlet`
 boundaries alone; a study of another is refused before the vessel set is read. `cells`,
 `result.raster` and the finite elements' `solver` and `mesh` options are not run: a run lists
@@ -947,7 +947,8 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   it. Flows in um^3/s, pressures in Pa.
 - `transport`: per field, in the order of the study's fields, its `field` (the `id`), its step
   `dt` (s, the study's `time.dt`; a step that ends past an output or curve time is shortened to
-  it), its diffusion bound `bound_dt` (s, `0.45 min S / sum D` over the cells, at least `dt`), the
+  it), its diffusion bound `bound_dt` (s, `0.45 min S / sum D` over the cells, at least `dt`;
+  `null` where nothing diffuses, no cell having a diffusive face, so no bound holds), the
   `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront solved together
   after the cells upwind of them), the `courant` number of the step (`dt max (sum Q_in) / S` over the
   cells with the flows into each, which the implicit sweep allows at any value), the largest

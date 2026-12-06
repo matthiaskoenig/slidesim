@@ -8,7 +8,7 @@ use cudarc::driver::{CudaStream, DevicePtr, DeviceRepr};
 use rayon::prelude::*;
 
 use super::memory::Buffer;
-use super::{CudaDevice, Real};
+use super::{CudaDevice, Real, cuda_error};
 use crate::VoxelError;
 use crate::fractions::SAMPLES;
 use crate::transport::plan::{NONE, TransportPlan, WellLink};
@@ -230,12 +230,70 @@ fn too_many_links(count: u64) -> VoxelError {
 /// The rows of a [`WellCsr`] a thread of the pool builds at once.
 const ROWS_CHUNK: usize = 1 << 14;
 
+/// The chunks of rows (or the wells) per thread of the pool a [`WellCsr`] builds on the host
+/// before it copies their links to the device: the host holds the links of
+/// `threads * BATCH_PER_THREAD * ROWS_CHUNK` rows at a time (some 80 MB on 32 threads at 3.35
+/// links per voxel), not all of them.
+const BATCH_PER_THREAD: usize = 4;
+
+/// The links of a [`WellCsr`] as they are copied to the device: its index and flow buffers of
+/// room for `capacity` links, filled from `at` on.
+struct LinkSink<R: Real> {
+    /// The index of each link.
+    index: Buffer<u32>,
+    /// The flow of each link.
+    flows: Buffer<R>,
+    /// The links copied so far.
+    at: u64,
+    /// The links the buffers hold.
+    capacity: u64,
+}
+
+impl<R: Real> LinkSink<R> {
+    /// Copies the links of the indices `index` and flows `flows` (as many) after those copied so
+    /// far.
+    ///
+    /// Errors: [`VoxelError::Capacity`] where they pass the capacity, the count the links found
+    /// so far (at least that many); [`VoxelError::Cuda`] where a copy fails.
+    fn append(
+        &mut self,
+        device: &CudaDevice,
+        index: &[u32],
+        flows: &[R],
+    ) -> Result<(), VoxelError> {
+        debug_assert_eq!(index.len(), flows.len());
+        if index.is_empty() {
+            return Ok(());
+        }
+        let end = self.at + index.len() as u64;
+        if end > self.capacity {
+            return Err(VoxelError::Capacity {
+                what: "well links",
+                count: end,
+                limit: self.capacity,
+                within: "the problem's well links",
+            });
+        }
+        let range = self.at as usize..end as usize;
+        let stream = device.stream();
+        (stream.memcpy_htod(index, &mut self.index.slice.slice_mut(range.clone())))
+            .map_err(|e| cuda_error("the well links' indices to the device", e))?;
+        (stream.memcpy_htod(flows, &mut self.flows.slice.slice_mut(range)))
+            .map_err(|e| cuda_error("the well links' flows to the device", e))?;
+        self.at = end;
+        Ok(())
+    }
+}
+
 impl<R: Real> WellCsr<R> {
     /// The links of the wells of `plan` on `device`, `None` without wells: a row per voxel of
     /// `rows` (none for [`NONE`]), each link's index `index` of the link and the end it flows
     /// into, found on the host per chunk of rows and per well on the threads of the rayon pool,
     /// the flows the plan's ([`crate::transport::TransportPlan`]'s well links) rounded to `R`,
-    /// padded to the `capacity` links the device holds (the problem's).
+    /// in room for the `capacity` links the device holds (the problem's), the rest 0. The host
+    /// builds a batch of chunks (or wells) at a time ([`BATCH_PER_THREAD`]) and copies its links
+    /// to the device before the next: it never holds all the links, which on set 1000 trees at
+    /// 100 um (6.7e8 links, 12 to 20 bytes each while built) would take several GB.
     ///
     /// Errors: [`VoxelError::Capacity`] for more links than `capacity` or a 32-bit index holds;
     /// [`VoxelError::Cuda`] where an allocation or a copy fails.
@@ -249,99 +307,93 @@ impl<R: Real> WellCsr<R> {
         let Some(wells) = &plan.wells else {
             return Ok(None);
         };
-        let chunks: Vec<(Vec<u32>, Vec<u32>, Vec<R>)> = (rows.par_chunks(ROWS_CHUNK))
-            .map(|chunk| {
-                let mut counts = Vec::with_capacity(chunk.len());
-                let (mut ix, mut qs) = (Vec::new(), Vec::new());
-                for &v in chunk {
-                    let before = ix.len();
-                    if v != NONE && plan.voxel_cell[v as usize] != NONE {
-                        wells.of_voxel(v as usize, plan.tissue[v as usize], |link| {
-                            if link.q > 0.0 {
-                                ix.push(index(&link, LinkEnd::Voxel));
-                                qs.push(R::from_f64(link.q));
-                            }
-                        });
-                    }
-                    counts.push((ix.len() - before) as u32);
-                }
-                (counts, ix, qs)
-            })
-            .collect();
-        let well_list = wells.wells.wells();
-        let balls: Vec<(Vec<u32>, Vec<u32>, Vec<R>)> = (0..well_list.len())
-            .into_par_iter()
-            .map(|w| {
-                let mut counts = vec![0u32; wells.box_rows(w)];
-                let (mut ix, mut qs) = (Vec::new(), Vec::new());
-                wells.of_well_in_rows(w, &plan.tissue, |row, link| {
-                    if link.q < 0.0 {
-                        counts[row] += 1;
-                        ix.push(index(&link, LinkEnd::Node));
-                        qs.push(R::from_f64(-link.q));
-                    }
-                });
-                (counts, ix, qs)
-            })
-            .collect();
-        let into: u64 = chunks.iter().map(|(_, w, _)| w.len() as u64).sum();
-        let out: u64 = balls.iter().map(|(_, v, _)| v.len() as u64).sum();
-        let links = into + out;
-        if links >= u64::from(u32::MAX) {
-            return Err(too_many_links(links));
+        if capacity >= u64::from(u32::MAX) {
+            return Err(too_many_links(capacity));
         }
-        if links > capacity {
-            return Err(VoxelError::Capacity {
-                what: "well links",
-                count: links,
-                limit: capacity,
-                within: "the problem's well links",
-            });
-        }
+        let mut sink = LinkSink {
+            index: Buffer::zeros(device, capacity as usize)?,
+            flows: Buffer::zeros(device, capacity as usize)?,
+            at: 0,
+            capacity,
+        };
+        let batch = rayon::current_num_threads().max(1) * BATCH_PER_THREAD;
+        // The links into the rows' voxels, chunk by chunk in the order of the rows.
         let mut start = Vec::with_capacity(rows.len() + 1);
-        let mut at = 0u32;
-        start.push(0);
-        for (counts, _, _) in &chunks {
-            for &n in counts {
-                at += n;
-                start.push(at);
+        start.push(0u32);
+        for rows in rows.chunks(ROWS_CHUNK * batch) {
+            let chunks: Vec<(Vec<u32>, Vec<u32>, Vec<R>)> = (rows.par_chunks(ROWS_CHUNK))
+                .map(|chunk| {
+                    let mut counts = Vec::with_capacity(chunk.len());
+                    let (mut ix, mut qs) = (Vec::new(), Vec::new());
+                    for &v in chunk {
+                        let before = ix.len();
+                        if v != NONE && plan.voxel_cell[v as usize] != NONE {
+                            wells.of_voxel(v as usize, plan.tissue[v as usize], |link| {
+                                if link.q > 0.0 {
+                                    ix.push(index(&link, LinkEnd::Voxel));
+                                    qs.push(R::from_f64(link.q));
+                                }
+                            });
+                        }
+                        counts.push((ix.len() - before) as u32);
+                    }
+                    (counts, ix, qs)
+                })
+                .collect();
+            for (counts, ix, qs) in chunks {
+                // Within the capacity, below `u32::MAX`, once appended.
+                sink.append(device, &ix, &qs)?;
+                let mut at = *start.last().expect("the first start");
+                for n in counts {
+                    at += n;
+                    start.push(at);
+                }
             }
         }
         let start = Buffer::from_host(device, &start)?;
+        // The links out of the voxels into the nodes, per row of each ball's box in the order of
+        // the wells, one box after the other.
+        let well_list = wells.wells.wells();
         let mut row_start = Vec::with_capacity(wells.wells.rows.len() + 1);
-        for (w, (counts, _, _)) in balls.iter().enumerate() {
-            // The rows of the boxes in the order of the wells, one box after the other.
-            assert_eq!(
-                well_list[w].rows as usize,
-                row_start.len(),
-                "the rows of well {w}"
-            );
-            for &n in counts {
-                row_start.push(at);
-                at += n;
+        let mut into_node = Vec::with_capacity(well_list.len());
+        let mut at = sink.at as u32;
+        for first in (0..well_list.len()).step_by(batch) {
+            let last = (first + batch).min(well_list.len());
+            let balls: Vec<(Vec<u32>, Vec<u32>, Vec<R>)> = (first..last)
+                .into_par_iter()
+                .map(|w| {
+                    let mut counts = vec![0u32; wells.box_rows(w)];
+                    let (mut ix, mut qs) = (Vec::new(), Vec::new());
+                    wells.of_well_in_rows(w, &plan.tissue, |row, link| {
+                        if link.q < 0.0 {
+                            counts[row] += 1;
+                            ix.push(index(&link, LinkEnd::Node));
+                            qs.push(R::from_f64(-link.q));
+                        }
+                    });
+                    (counts, ix, qs)
+                })
+                .collect();
+            for (w, (counts, ix, qs)) in (first..).zip(balls) {
+                assert_eq!(
+                    well_list[w].rows as usize,
+                    row_start.len(),
+                    "the rows of well {w}"
+                );
+                sink.append(device, &ix, &qs)?;
+                for n in counts {
+                    row_start.push(at);
+                    at += n;
+                }
+                into_node.push(!ix.is_empty());
             }
         }
         row_start.push(at);
         let row_start = Buffer::from_host(device, &row_start)?;
-        let into_node = balls.iter().map(|(_, ix, _)| !ix.is_empty()).collect();
-        let capacity = capacity as usize;
-        let mut indices = Vec::with_capacity(capacity);
-        (chunks.iter().map(|(_, w, _)| w))
-            .chain(balls.iter().map(|(_, v, _)| v))
-            .for_each(|part| indices.extend_from_slice(part));
-        indices.resize(capacity.max(1), 0);
-        let index = Buffer::from_host(device, &indices)?;
-        drop(indices);
-        let mut flows = Vec::with_capacity(capacity);
-        (chunks.iter().map(|(_, _, q)| q))
-            .chain(balls.iter().map(|(_, _, q)| q))
-            .for_each(|part| flows.extend_from_slice(part));
-        flows.resize(capacity.max(1), R::from_f64(0.0));
-        let flows = Buffer::from_host(device, &flows)?;
         Ok(Some(WellCsr {
             start,
-            index,
-            flows,
+            index: sink.index,
+            flows: sink.flows,
             row_start,
             into_node,
         }))

@@ -24,6 +24,7 @@ use common::entries::{
     with_a_terminal_at_the_face,
 };
 use common::reference::DEFAULT_DT;
+use common::studies;
 use common::transport::{ONE, balance, field, on_one_thread, plan_at, tube};
 use common::{box_with_bead_faces, empty_graph};
 
@@ -387,32 +388,12 @@ fn the_shipped_voxel_studies_step_at_the_measured_default() {
 
 /// An empty directory for the run test `name`.
 fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voxel-run-{name}"));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    studies::scratch("run", name)
 }
 
-/// The shipped beads study of set 10 at 1000 um, changed by `change`, written into `dir` with its
-/// scene (the vessel set by its absolute path).
+/// The shipped beads study of set 10 at 1000 um, changed by `change`, written into `dir`.
 fn beads_study(dir: &Path, change: impl FnOnce(&mut Value)) -> PathBuf {
-    let voxels = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
-    let read = |name: &str| -> Value {
-        serde_json::from_str(&std::fs::read_to_string(voxels.join(name)).unwrap()).unwrap()
-    };
-    let mut scene = read("vessels_10_ged_beads.scene.json");
-    let set = voxels.join(scene["mesh"]["path"].as_str().unwrap());
-    scene["mesh"]["path"] = Value::from(set.canonicalize().unwrap().display().to_string());
-    scene["mesh"]["voxel_um"] = Value::from(1000.0);
-    let mut study = read("vessels_10_ged_beads.study.json");
-    study["scene"] = Value::from("beads.scene.json");
-    change(&mut study);
-    std::fs::write(dir.join("beads.scene.json"), scene.to_string()).unwrap();
-    let path = dir.join("beads.study.json");
-    std::fs::write(&path, study.to_string()).unwrap();
-    path
+    studies::shipped_study(dir, "beads", 1000.0, change)
 }
 
 /// The total `name` of the store in `out`.
@@ -442,7 +423,7 @@ fn outputs_and_curve_times_the_step_does_not_divide_are_hit_exactly() {
     assert_eq!((transport.dt, transport.steps), (0.4, 9));
     assert!(transport.residual <= 1e-12, "{}", transport.residual);
     assert!(transport.depth >= 1 && transport.courant > 0.0);
-    assert!(transport.bound_dt > transport.dt);
+    assert!(transport.bound_dt.is_some_and(|bound| bound > transport.dt));
 
     // A step of 1 s to curve times every half second: each a step of half a second.
     let study = beads_study(&dir, |study| {
@@ -496,8 +477,10 @@ fn each_field_of_a_study_is_checked_against_its_own_diffusion_bound() {
     let summary = run(&study, &out, DeviceChoice::Cpu, Some(1)).unwrap();
     let transport = &summary.transport[0];
     assert!(
-        transport.bound_dt >= 125.0 && transport.bound_dt <= 250.0,
-        "the bound {} s",
+        transport
+            .bound_dt
+            .is_some_and(|bound| (125.0..=250.0).contains(&bound)),
+        "the bound {:?} s",
         transport.bound_dt
     );
 }

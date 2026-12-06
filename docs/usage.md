@@ -320,19 +320,21 @@ levels hold every output time.
 The memory a run needs grows with the voxels of its box. On a GPU the sweep of set 10 at 200 um
 in the trees mode takes 72.1 bytes per voxel in single precision (measured); at 100 um set 10
 with beads takes about 72.5 and set 1000 in the trees mode about 97.0 (estimates: its well links
-add a table of their compressed rows). A 24 GB card thus holds set 10 at 100 um (2e8 voxels) and
-set 1000 in the trees mode at 100 um (its 3003 balls of 4000 um reach 6.7e8 voxels, a quarter of
-the card's free memory). A grid too large is refused right after the perfusion problem is
+add a table of their compressed rows, 8 bytes per link). A 24 GB card thus holds set 10 at 100
+um (2e8 voxels, 14.5 GB) and set 1000 in the trees mode at 100 um: 2e8 voxels and the 6.7e8 well
+links of its 3003 balls of 4000 um (3.35 per voxel, their table 5.4 GB) take 19.4 GB, leaving a
+quarter of the card free. A grid too large is refused right after the perfusion problem is
 assembled, before the solve, the error naming the bytes needed and free. The host needs at least
-200 bytes per voxel on the CPU and 203 with a GPU (the peak of the run's phases, the plan of the
-first field: the perfusion's problem and solution are dropped before the last field's transport,
-and a GPU transport drops its plan's faces once they are on the device, its steps taking 61 to 64
-bytes per voxel; in a study of several fields the transports of the fields before the last keep
-the 36 bytes per voxel of the faces' flows, the tissue fraction and the voxels' pressures which
-the later fields' plans need, and with beads the voxels' bead tags (1): 221 and 203 in all in
-the trees mode, 222 and 203 with beads); a grid the host has too little memory for is refused
-before the vessel set is read. The well links of the trees mode take no host memory that counts:
-the sweep finds them from the terminals' balls. On an RTX 4090 a step of set 10 at 100 um with
+200 bytes per voxel on the CPU and 192 with a GPU (about 10 % below the peak of the run's phases
+measured, the plan of the first field: the perfusion's problem and solution are dropped before
+the last field's transport, and a GPU transport drops its plan's faces once they are on the
+device, its steps taking 48 to 68 bytes per voxel; in a study of several fields the transports
+of the fields before the last keep the 36 bytes per voxel of the faces' flows, the tissue
+fraction and the voxels' pressures which the later fields' plans need, and with beads the voxels'
+bead tags (1): 221 and 192 in all in the trees mode, 222 and 192 with beads); a grid the host has
+too little memory for is refused before the vessel set is read. The well links of the trees mode
+take no host memory that grows with them: the CPU's sweep finds them from the terminals' balls,
+and a GPU's table of them is built and copied to the device in batches. On an RTX 4090 a step of set 10 at 100 um with
 beads takes 87.7 ms (105 s for the 1200 steps of 300 s), one of set 1000 in the trees mode at
 100 um 136 ms (163 s); building the order of the sweep at 100 um takes minutes on the host. A
 tree may branch outside the box and enter it any number of times (set 1000's arterial tree enters

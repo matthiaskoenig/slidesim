@@ -16,7 +16,9 @@
 //! beads and the field alone: a run checks every field's step against it before any is built
 //! ([`check_step`]).
 
-use contracts::{Condition, ContractError, FieldSpec, VoxelOptions, VoxelTerminals, voxel_field};
+use contracts::{
+    Condition, ContractError, FieldSpec, VoxelField, VoxelOptions, VoxelTerminals, voxel_field,
+};
 use rayon::prelude::*;
 
 use super::order::SweepOrder;
@@ -175,6 +177,19 @@ pub(crate) struct TissueCoefficients {
 }
 
 impl TissueCoefficients {
+    /// The coefficients of the field of `coefficients` in the tissue of `problem`'s grid: the
+    /// one place they are computed, so that the plan's diffusion bound and the run's check of a
+    /// step before any plan ([`check_step`]) are the same bits.
+    pub(crate) fn of(problem: &PerfusionProblem, coefficients: &VoxelField) -> TissueCoefficients {
+        let grid = &problem.grid;
+        TissueCoefficients {
+            porosity: coefficients.porosity,
+            volume: grid.voxel_volume_um3(),
+            // `d phi A / h` with `A = h^2`.
+            open: coefficients.diffusion * coefficients.porosity * grid.voxel_um,
+        }
+    }
+
     /// The storage in um^3 of a tissue cell of the tissue fraction `t`.
     pub(crate) fn storage(&self, t: f32) -> f64 {
         self.porosity * f64::from(t) * self.volume
@@ -385,12 +400,7 @@ pub fn check_step(
     field: &FieldSpec,
     dt: f64,
 ) -> Result<f64, VoxelError> {
-    let coefficients = voxel_field(field)?;
-    let tissue = TissueCoefficients {
-        porosity: coefficients.porosity,
-        volume: problem.grid.voxel_volume_um3(),
-        open: coefficients.diffusion * coefficients.porosity * problem.grid.voxel_um,
-    };
+    let tissue = TissueCoefficients::of(problem, &voxel_field(field)?);
     let (bound, voxel) = diffusion_bound(problem, &tissue);
     step_within(&field.id, dt, bound, voxel, problem.grid.dims)?;
     Ok(bound)
@@ -568,13 +578,7 @@ impl TransportPlan {
             });
         }
         let node_cell = |n: u32| (tissue_cells as u32) + n;
-        let grid = &problem.grid;
-        let tissue = TissueCoefficients {
-            porosity: coefficients.porosity,
-            volume: grid.voxel_volume_um3(),
-            // `d phi A / h` with `A = h^2`.
-            open: coefficients.diffusion * coefficients.porosity * grid.voxel_um,
-        };
+        let tissue = TissueCoefficients::of(problem, &coefficients);
         let storage = storages(problem, &voxel_cell, tissue_cells, &tissue)?;
 
         let (mut faces, mut boundary_faces) =
@@ -626,7 +630,7 @@ impl TransportPlan {
         let mut plan = TransportPlan {
             voxel_cell,
             tissue_cells,
-            dims: grid.dims,
+            dims: problem.grid.dims,
             tissue: problem.fractions.tissue.clone(),
             coefficients: tissue,
             storage,

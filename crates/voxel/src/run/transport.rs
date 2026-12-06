@@ -236,7 +236,8 @@ pub(super) fn transport_field(
     let summary = VoxelTransportSummary {
         field: field.id.clone(),
         dt,
-        bound_dt,
+        // Infinite where nothing diffuses, which JSON has no number for.
+        bound_dt: bound_dt.is_finite().then_some(bound_dt),
         steps: transport.steps(),
         depth,
         courant,

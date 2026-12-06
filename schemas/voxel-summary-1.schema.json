@@ -354,9 +354,12 @@
       "description": "The transport of one field of a voxel run, the implicit sweep: its step, the step's diffusion\nbound, the steps it took, the depth of its sweep, its balance and its timings.",
       "properties": {
         "bound_dt": {
-          "description": "The diffusion bound in s, the longest step the field's explicit diffusion allows: `0.45\nmin S / sum D` over the cells, with a cell's blood volume `S` and the diffusive\nconductances `D` of its faces; `dt` is at most this.",
+          "description": "The diffusion bound in s, the longest step the field's explicit diffusion allows: `0.45\nmin S / sum D` over the cells, with a cell's blood volume `S` and the diffusive\nconductances `D` of its faces; `dt` is at most this. `None` (`null`) where nothing\ndiffuses, no cell having a diffusive face (a grid of free voxels none of which touch):\nthen no bound holds the step.",
           "format": "double",
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "courant": {
           "description": "The Courant number of the step, `dt max (sum Q_in) / S` over the cells with the flows into\neach: how many times its own blood volume the fastest cell takes in during a step, which\nthe implicit sweep allows at any value.",
@@ -397,7 +400,6 @@
       "required": [
         "field",
         "dt",
-        "bound_dt",
         "steps",
         "depth",
         "courant",
