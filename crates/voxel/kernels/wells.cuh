@@ -101,7 +101,7 @@ __device__ __forceinline__ bool link_of_row_at(const Wells& wells, const Ball& b
     return true;
 }
 
-// Calls `f(v, g)` with the ball and the conductance of each link of the voxel `v`, (i, j, k), of
+// Calls `f(w, g)` with the ball and the conductance of each link of the voxel `v`, (i, j, k), of
 // the tissue fraction `tissue`, the balls in their order: those that hold a sample of it, where
 // its tissue fraction is above 0, and for which `keep(w)` holds (asked first, so the links left
 // out cost no arithmetic).

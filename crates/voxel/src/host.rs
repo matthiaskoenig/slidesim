@@ -292,7 +292,10 @@ mod tests {
         let error = ensure_host_fits(&trees(voxels, 1), &CPU, Some(needed - 1)).unwrap_err();
         let message = error.to_string();
         assert!(
-            matches!(error, VoxelError::HostMemory { needed: n, voxels: 1_000_000, .. } if n == needed),
+            matches!(
+                error,
+                VoxelError::HostMemory { needed: n, voxels: 1_000_000, .. } if n == needed
+            ),
             "{message}"
         );
         assert!(

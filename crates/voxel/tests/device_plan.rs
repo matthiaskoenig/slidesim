@@ -1,6 +1,7 @@
 //! The transport's plan built on a CUDA device ([`DeviceFlows`]) against the host's
 //! ([`TransportPlan`] and its order), on set 10: every flow, each cell's depth and every
-//! wavefront the host's bits (in single the host's flows rounded once), a flow against the
+//! wavefront the host's bits (in single the host's flows rounded once, and with balls whose
+//! rows hold more than 32 links, more than a warp's), a flow against the
 //! pressures refused as a cycle naming its voxels, a run on the device's plan and one of a field
 //! not advected the CPU's bits, and the device memory from the build through a transport within
 //! 100 bytes per voxel, its buffers' bytes those counted.
@@ -41,8 +42,21 @@ fn perfused(
     mode: &str,
     voxel_um: f64,
 ) -> (PerfusionProblem, PerfusionSolution, FieldSpec, VoxelOptions) {
+    perfused_with(mode, voxel_um, None)
+}
+
+/// [`perfused`] with the terminals' balls of radius `ball_um` where given (the scene's
+/// otherwise).
+fn perfused_with(
+    mode: &str,
+    voxel_um: f64,
+    ball_um: Option<f64>,
+) -> (PerfusionProblem, PerfusionSolution, FieldSpec, VoxelOptions) {
     on_threads(THREADS, || {
-        let (spec, perfusion_spec, field, raw) = set_10(mode, voxel_um);
+        let (mut spec, perfusion_spec, field, raw) = set_10(mode, voxel_um);
+        if ball_um.is_some() {
+            spec.terminal_ball_um = ball_um;
+        }
         let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
         let cpu = Device::Cpu { threads: THREADS };
         let flow = perfusion::solve(&problem, &cpu, Precision::Double, 1e-10).unwrap();
@@ -188,6 +202,65 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
             }
         }
     }
+}
+
+/// The most links of one row along x of a well's box in `problem`: a node's residual sums a row
+/// 32 voxels at a time on the device.
+fn widest_row(problem: &PerfusionProblem) -> usize {
+    let nx = problem.grid.dims[0];
+    let mut widest = 0;
+    for w in 0..problem.wells.len() {
+        let (voxels, _) = problem.wells.links(w, &problem.fractions.tissue);
+        for row in voxels.chunk_by(|a, b| *a as usize / nx == *b as usize / nx) {
+            widest = widest.max(row.len());
+        }
+    }
+    widest
+}
+
+#[test]
+fn a_ball_row_wider_than_a_warp_gives_the_host_residuals_bit_for_bit() {
+    // Set 10 trees at 400 um with balls of 8000 um (the scene's are 4000 um), so that a row of a
+    // ball's box holds more than 32 links and a node's residual takes its warp over a row more
+    // than once. In double the device's depths, the cells by wavefront, the flows into each cell
+    // and each continuity residual are the host plan's bits.
+    let Some(dev) = cuda_or_skip() else { return };
+    let name = "set 10 trees at 400 um with balls of 8000 um";
+    let (problem, flow, field, options) = perfused_with("trees", 400.0, Some(8000.0));
+    let widest = widest_row(&problem);
+    assert!(
+        widest > 32,
+        "{name}: the widest row holds {widest} links, not above 32"
+    );
+    let plan = on_threads(THREADS, || {
+        TransportPlan::new(&problem, &flow, &field, &options).unwrap()
+    });
+    let order = plan.order();
+    let flows = flows_of(&problem, &flow, &dev).unwrap();
+    let view = flows.view().unwrap();
+    eprintln!("{name}: widest row {widest}, D {}", order.depth());
+    assert_eq!(flows.depth(), order.depth(), "{name}: the depth");
+    assert_eq!(view.cells, order.cells(), "{name}: the cells by wavefront");
+    for d in 0..order.depth() {
+        let list = &view.cells[view.offsets[d]..view.offsets[d + 1]];
+        assert_eq!(list, order.wavefront(d), "{name}: wavefront {d}");
+        for &c in list {
+            assert_eq!(order.depth_of(c as usize) as usize, d, "{name}: cell {c}");
+        }
+    }
+    let host = on_threads(THREADS, || plan.upwind_flows());
+    for (c, (device, host)) in view.in_flows.iter().zip(&host).enumerate() {
+        assert_eq!(
+            rounded(device, |q| q),
+            rounded(host, |q| q),
+            "{name}: the flows into cell {c}"
+        );
+    }
+    assert_eq!(
+        bits(&view.continuity),
+        bits(plan.continuity()),
+        "{name}: the continuity residuals"
+    );
 }
 
 #[test]

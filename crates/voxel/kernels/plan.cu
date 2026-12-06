@@ -474,8 +474,8 @@ extern "C" __global__ void __launch_bounds__(THREADS)
             bool up = false;
             while (w < end) {
                 const Ball b = a.wells.balls[a.node_wells[w]];
-                const u64 first = ball_start[b.rows], last = ball_start[b.rows + rows_of(b)];
-                const u64 e = first + at + lane;
+                const u64 start = ball_start[b.rows], last = ball_start[b.rows + rows_of(b)];
+                const u64 e = start + at + lane;
                 bool ready = true, cycle = false;
                 u32 d = 0;
                 if (e < last) {
@@ -491,7 +491,7 @@ extern "C" __global__ void __launch_bounds__(THREADS)
                 got = max(got, warp_max(d));
                 up |= __any_sync(FULL, cycle);
                 at += 32;
-                if (first + at >= last) {
+                if (start + at >= last) {
                     at = 0;
                     ++w;
                 }
