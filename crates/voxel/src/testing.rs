@@ -3,10 +3,11 @@
 use contracts::Precision;
 
 use crate::cuda::memory::Buffer;
+use crate::perfusion::{PerfusionSolution, Tolerances, cpu, cuda};
 use crate::transport::device_plan::address;
 use crate::transport::plan::NONE;
 use crate::transport::pyramid::Pyramid;
-use crate::{CudaDevice, VoxelError};
+use crate::{CudaDevice, PerfusionProblem, VoxelError};
 
 /// The environment variable which, set to `1`, makes a test that needs a CUDA device fail where
 /// none opens instead of skipping: set on the machines with a GPU (hu-gpu).
@@ -70,4 +71,59 @@ pub fn device_pyramid(
     let stream = device.stream();
     let pending = pyramid.levels(address(&u, stream), address(&word, stream), 1.0, first)?;
     pending.wait()
+}
+
+/// The wall times of a perfusion solve on a CUDA device in seconds ([`perfusion_timed`]).
+#[derive(Debug, Clone, Copy)]
+pub struct PerfusionTimes {
+    /// The system built and uploaded.
+    pub setup: f64,
+    /// The conjugate gradient's iterations.
+    pub iterations: f64,
+    /// The pressures downloaded, the solution on the host and the buffers freed.
+    pub finish: f64,
+}
+
+/// The steady perfusion of `problem` on `device` in `precision` converged to `rtol`
+/// ([`crate::perfusion::solve`] on CUDA, without the faces' flows), with its wall times; with
+/// `from_balls` the voxels' well links found from the balls at each use, not stored.
+///
+/// Errors: those of [`crate::perfusion::solve`].
+pub fn perfusion_timed(
+    problem: &PerfusionProblem,
+    device: &CudaDevice,
+    precision: Precision,
+    rtol: f64,
+    from_balls: bool,
+) -> Result<(PerfusionSolution, PerfusionTimes), VoxelError> {
+    let tolerances = Tolerances::new(rtol);
+    let (solution, kept, times) =
+        cuda::solve_timed(problem, device, precision, &tolerances, !from_balls)?;
+    drop(kept);
+    device.synchronize()?;
+    let times = PerfusionTimes {
+        setup: times.setup,
+        iterations: times.iterations,
+        finish: times.finish,
+    };
+    Ok((solution, times))
+}
+
+/// The imbalance of the flows and the magnitudes `S` of the residual's terms, which scale the
+/// rounding floor of the imbalance's tolerance ([`crate::perfusion::Tolerances`]), at the
+/// pressures of `solution` of `problem` (those of its unknowns, 0 at the other voxels): as the
+/// solve on the CUDA `device` checks them, in double, or with `None` as the CPU's solve does.
+///
+/// Errors: [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
+/// holds; on a device, those of [`crate::perfusion::solve`] before its iterations.
+pub fn perfusion_check(
+    problem: &PerfusionProblem,
+    solution: &PerfusionSolution,
+    device: Option<&CudaDevice>,
+) -> Result<(f64, f64), VoxelError> {
+    let x = cpu::iterate_of(problem, solution);
+    match device {
+        Some(device) => cuda::check_at(problem, device, x),
+        None => cpu::check_at(problem, &x),
+    }
 }

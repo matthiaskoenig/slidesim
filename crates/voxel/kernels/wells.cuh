@@ -101,13 +101,13 @@ __device__ __forceinline__ bool link_of_row_at(const Wells& wells, const Ball& b
     return true;
 }
 
-// Calls `f(w, g)` with the ball and the conductance of each link of the voxel `v`, (i, j, k), of
-// the tissue fraction `tissue`, the balls in their order: those that hold a sample of it, where
-// its tissue fraction is above 0, and for which `keep(w)` holds (asked first, so the links left
-// out cost no arithmetic).
+// Calls `f(w, b, inside, weight)` with the ball, its `Ball`, the voxel's samples inside it and
+// its weight of each link of the voxel (i, j, k) of the tissue fraction `tissue`, the balls in
+// their order: those that hold a sample of it, where its tissue fraction is above 0, and for
+// which `keep(w)` holds (asked first, so the links left out cost no arithmetic).
 template <typename K, typename F>
-__device__ __forceinline__ void for_each_covering(const Wells& wells, u32 i, u32 j, u32 k,
-                                                  float tissue, K keep, F f) {
+__device__ __forceinline__ void for_each_covering_ball(const Wells& wells, u32 i, u32 j, u32 k,
+                                                       float tissue, K keep, F f) {
     if (wells.count == 0 || !(tissue > 0.0f)) return;
     const u64 bin = bin_of(wells, i, j, k);
     const u32 end = wells.bin_offsets[bin + 1];
@@ -119,8 +119,19 @@ __device__ __forceinline__ void for_each_covering(const Wells& wells, u32 i, u32
         const u32 inside = ball_inside(wells, b, i, j, k);
         if (inside == 0) continue;
         const double weight = well_weight(inside, tissue);
-        if (weight > 0.0) f(w, b.conductance * weight / b.weight);
+        if (weight > 0.0) f(w, b, inside, weight);
     }
+}
+
+// Calls `f(w, g)` with the ball and the conductance of each link of the voxel `v`, (i, j, k), of
+// the tissue fraction `tissue`, the balls in their order: those of `for_each_covering_ball`.
+template <typename K, typename F>
+__device__ __forceinline__ void for_each_covering(const Wells& wells, u32 i, u32 j, u32 k,
+                                                  float tissue, K keep, F f) {
+    for_each_covering_ball(wells, i, j, k, tissue, keep,
+                           [&](u32 w, const Ball& b, u32, double weight) {
+                               f(w, b.conductance * weight / b.weight);
+                           });
 }
 
 // Calls `f(v, g)` with the voxel (its linear index) and the conductance of each link of the

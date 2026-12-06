@@ -1,12 +1,12 @@
 //! The wells of the trees mode on a CUDA device ([`DeviceWells`]): the balls' boxes, rows and
 //! sample counts and the bins of [`Wells`], as `kernels/wells.cuh` reads them, with the kernels'
-//! argument ([`WellsArg`]) that points at them; and the well links of the voxels with their flows
-//! ([`WellCsr`]), as the transport's sweep reads them.
+//! argument ([`WellsArg`]) that points at them; and the well links in compressed rows
+//! ([`WellCsr`]), as the perfusion's operator and the transport's sweep read them.
 
 use cudarc::driver::{CudaStream, DevicePtr, DeviceRepr};
 
+use super::CudaDevice;
 use super::memory::Buffer;
-use super::{CudaDevice, Real};
 use crate::VoxelError;
 use crate::fractions::SAMPLES;
 use crate::wells::{BallRow, WellSizes, Wells};
@@ -180,21 +180,25 @@ impl DeviceWells {
     }
 }
 
-/// The well links of the transport on a device, built there from the perfusion
-/// ([`crate::transport::DeviceFlows::build`]), each where a reader sums it: per slot of the
-/// sweep the links whose flow runs from the node into the slot's tissue cell, in the order of
-/// the wells ([`crate::Wells::for_each_covering`]); then per row of each ball's box the links
-/// whose flow runs from the voxel into the node, in the order of the voxels. Per link the slot
-/// of the cell it flows from and its flow along it, positive, in `REAL`: 8 bytes per link in
-/// single precision; a link of no flow is in neither.
-pub(crate) struct WellCsr<R: Real> {
-    /// Where each slot's links start among the links, and the end of the last.
+/// The well links of the voxels or of the transport's slots in compressed rows on a device: row
+/// `r`'s links are `index[start[r]..start[r + 1]]`, a 32-bit entry each, 4 bytes per link and per
+/// row.
+///
+/// - The perfusion's (`crate::perfusion`'s CUDA solve), built from the balls: per voxel the
+///   links of the balls that hold a sample of it, in the order of the wells
+///   ([`crate::Wells::for_each_covering`]), each `well << 8 | inside` with `inside` the voxel's
+///   samples inside the ball (at most [`SAMPLES`]): the conductance `G w / W` follows from them
+///   and the voxel's tissue fraction as on the host.
+/// - The transport's ([`crate::transport::DeviceFlows::build`]), built from the perfusion's
+///   pressures: per slot of the sweep the links whose flow runs from the node into the slot's
+///   tissue cell, in the order of the wells, each the slot of the node; then, after every slot's,
+///   per row of each ball's box the links whose flow runs from the voxel into the node, in the
+///   order of the voxels, each the slot of the voxel, which the box rows' own starts find
+///   (`FlowWells::row_start`). A link of no flow is in neither; the flows are beside the links
+///   (`FlowWells::flow`).
+pub(crate) struct WellCsr {
+    /// Where each row's links start among the links, and the end of the last.
     pub(crate) start: Buffer<u32>,
-    /// The slot each link flows from.
+    /// The entry of each link.
     pub(crate) index: Buffer<u32>,
-    /// The flow of each link along it in um^3/s.
-    pub(crate) flow: Buffer<R>,
-    /// Where each box row's links start among the links (after every slot's), by the box rows'
-    /// index in [`Wells`], and the end of the last.
-    pub(crate) row_start: Buffer<u32>,
 }

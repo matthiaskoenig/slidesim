@@ -138,6 +138,8 @@ pub struct WellSizes {
     pub bins: u64,
     /// The wells listed in the bins.
     pub binned: u64,
+    /// The wells' links: the voxels of their balls of a weight above 0, a ball's each.
+    pub links: u64,
 }
 
 /// The wells of a problem's terminals ([`Well`]), their balls' rows and the bins that find the
@@ -156,6 +158,8 @@ pub struct Wells {
     pub(crate) samples: Vec<u8>,
     /// The bins of the wells.
     pub(crate) bins: Bins,
+    /// The wells' links ([`WellSizes::links`]).
+    links: u64,
 }
 
 /// The weight of a voxel with `inside` samples inside a ball and the tissue fraction `tissue`,
@@ -198,13 +202,14 @@ impl Wells {
             })
             .collect();
         let mut wells = Vec::with_capacity(balls.len());
-        let (mut rows, mut samples) = (Vec::new(), Vec::new());
+        let (mut rows, mut samples, mut links) = (Vec::new(), Vec::new(), 0);
         for ball in balls {
             let mut ball = ball?;
             ball.well.rows = rows.len() as u64;
             ball.well.samples = samples.len() as u64;
             rows.extend(ball.rows);
             samples.extend(ball.samples);
+            links += ball.links;
             wells.push(ball.well);
         }
         let bins = bins(grid.dims, &wells)?;
@@ -215,6 +220,7 @@ impl Wells {
             rows,
             samples,
             bins,
+            links,
         })
     }
 
@@ -252,6 +258,7 @@ impl Wells {
             samples: count(self.samples.len()),
             bins: count(self.bins.offsets.len().saturating_sub(1)),
             binned: count(self.bins.wells.len()),
+            links: self.links,
         }
     }
 
@@ -408,7 +415,7 @@ impl Wells {
     ) -> Wells {
         let error = |message: String| VoxelError::Cuda(message);
         let mut wells = Vec::new();
-        let (mut rows, mut samples) = (Vec::new(), Vec::new());
+        let (mut rows, mut samples, mut links) = (Vec::new(), Vec::new(), 0);
         for (t, &(node, at_um, g)) in balls.iter().enumerate() {
             let mut ball = ball_of(grid, (t as u32, node, at_um), g, tissue, ball_um, &error)
                 .expect("a ball with tissue");
@@ -416,6 +423,7 @@ impl Wells {
             ball.well.samples = samples.len() as u64;
             rows.extend(ball.rows);
             samples.extend(ball.samples);
+            links += ball.links;
             wells.push(ball.well);
         }
         let bins = bins(grid.dims, &wells).expect("bins of a 32-bit count");
@@ -426,6 +434,7 @@ impl Wells {
             rows,
             samples,
             bins,
+            links,
         }
     }
 }
@@ -438,6 +447,8 @@ struct Ball {
     rows: Vec<BallRow>,
     /// The sample counts of its surface's voxels.
     samples: Vec<u8>,
+    /// Its links: the voxels of its ball of a weight above 0.
+    links: u64,
 }
 
 /// The well of `terminal`, the terminal `t` of the graph, with the terminal conductance `series`
@@ -561,6 +572,7 @@ fn ball_of(
         },
         rows,
         samples,
+        links: weights.len() as u64,
     })
 }
 

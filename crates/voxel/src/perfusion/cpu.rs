@@ -5,6 +5,8 @@
 //! order ([`sum_blocks`]), every other operation is per entry: the solve is the same bit for bit
 //! on any number of threads.
 
+use std::sync::Arc;
+
 use rayon::prelude::*;
 
 use super::balance::{self, BeadFaces, root_flows};
@@ -307,6 +309,13 @@ impl<'a> System<'a> {
         tissue + self.nodes.magnitude(&x.n, &b.n) + well_magnitude(self.problem, &x.n, &x.t)
     }
 
+    /// The balance of the flows at `x` (the bead faces `faces`) and the magnitudes `S` there
+    /// ([`System::magnitude`], the right-hand side `b`): what the imbalance check reads.
+    fn check(&self, faces: &BeadFaces, x: &Pair, b: &Pair) -> (balance::Balance, f64) {
+        let balance = balance::balance(self.problem, faces, &x.n, &faces.gather(&x.t));
+        (balance, self.magnitude(x, b))
+    }
+
     /// `A x` into `y`, with `sums` a work array of a value per well: a voxel that is no unknown
     /// is an identity row.
     fn apply(&self, x: &Pair, y: &mut Pair, sums: &mut [f64]) {
@@ -402,6 +411,31 @@ impl Preconditioner {
             self.tree.solve_in_place(&mut self.rhs_n, &mut z.n);
         }
     }
+}
+
+/// The iterate of the solve whose solution is `solution` of `problem`: the pressures of its
+/// unknowns, 0 at the voxels that are none (the bead voxels and those of no pressure).
+pub(crate) fn iterate_of(problem: &PerfusionProblem, solution: &PerfusionSolution) -> Pair {
+    let bead = |i: usize| problem.bead_tag.get(i).copied().unwrap_or(0) != 0;
+    let t = (solution.tissue_pa.iter().enumerate())
+        .map(|(i, &p)| if bead(i) || p.is_nan() { 0.0 } else { p })
+        .collect();
+    Pair {
+        t,
+        n: solution.node_pa.clone(),
+    }
+}
+
+/// The imbalance of the flows and the magnitudes `S` of the residual's terms at `x`, as the
+/// solve checks them ([`System::check`]).
+///
+/// Errors: [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
+/// holds.
+pub(crate) fn check_at(problem: &PerfusionProblem, x: &Pair) -> Result<(f64, f64), VoxelError> {
+    let faces = BeadFaces::new(problem)?;
+    let system = System::new(problem);
+    let (balance, magnitude) = system.check(&faces, x, &system.rhs());
+    Ok((balance.imbalance, magnitude))
 }
 
 /// The iterations the imbalance may take to reach its tolerance after the first where the
@@ -534,8 +568,8 @@ pub(crate) fn solve(
     let system = system;
     // The imbalance of `x` and its tolerance.
     let check = |x: &Pair| {
-        let balance = balance::balance(problem, &faces, &x.n, &faces.gather(&x.t));
-        let tolerance = tolerances.imbalance_for(balance.inflow, system.magnitude(x, &b))?;
+        let (balance, magnitude) = system.check(&faces, x, &b);
+        let tolerance = tolerances.imbalance_for(balance.inflow, magnitude)?;
         Ok::<_, VoxelError>((balance.imbalance, tolerance))
     };
     let mut imbalance_tolerance = tolerances.imbalance;
@@ -691,17 +725,58 @@ pub(crate) fn solution(
                 *p = pressure(problem, tissue, &x.t, n + layer * k);
             }
         });
-    let graph = &problem.graph;
-    let edge_flow = (graph.edges.iter())
-        .map(|e| e.conductance * (x.n[e.a as usize] - x.n[e.b as usize]))
-        .collect();
     let terminal_flow = terminal_flows(problem, &x.n, &tissue_pa);
-    let root_flow = root_flows(problem, &x.n);
-    let bead_flow = faces.flows(&faces.gather(&x.t));
-    let imbalance = balance::balance_of(root_flow.iter().chain(&bead_flow).copied()).imbalance;
-    PerfusionSolution {
+    let pressures = Pressures {
         tissue_pa: tissue_pa.into(),
         node_pa: x.n,
+        terminal_flow,
+    };
+    solution_of(
+        problem,
+        faces,
+        pressures,
+        iterations,
+        residual,
+        imbalance_tolerance,
+    )
+}
+
+/// The pressures of a solution and the flows of its terminals ([`solution_of`]).
+pub(crate) struct Pressures {
+    /// [`PerfusionSolution::tissue_pa`].
+    pub(crate) tissue_pa: Arc<[f64]>,
+    /// [`PerfusionSolution::node_pa`].
+    pub(crate) node_pa: Vec<f64>,
+    /// [`PerfusionSolution::terminal_flow`] ([`terminal_flows`]).
+    pub(crate) terminal_flow: Vec<f64>,
+}
+
+/// The solution of the voxels' and nodes' pressures and the terminals' flows of `pressures`: the
+/// edges', roots' and beads' flows from them, the faces' ([`face_fluxes`]) left empty.
+pub(crate) fn solution_of(
+    problem: &PerfusionProblem,
+    faces: &BeadFaces,
+    pressures: Pressures,
+    iterations: u32,
+    residual: f64,
+    imbalance_tolerance: f64,
+) -> PerfusionSolution {
+    let Pressures {
+        tissue_pa,
+        node_pa,
+        terminal_flow,
+    } = pressures;
+    let graph = &problem.graph;
+    let edge_flow = (graph.edges.iter())
+        .map(|e| e.conductance * (node_pa[e.a as usize] - node_pa[e.b as usize]))
+        .collect();
+    let root_flow = root_flows(problem, &node_pa);
+    // The voxels of the bead faces are unknowns: their pressures are their values.
+    let bead_flow = faces.flows(&faces.gather(&tissue_pa));
+    let imbalance = balance::balance_of(root_flow.iter().chain(&bead_flow).copied()).imbalance;
+    PerfusionSolution {
+        tissue_pa,
+        node_pa,
         face_flux: Default::default(),
         edge_flow,
         bead_flow,

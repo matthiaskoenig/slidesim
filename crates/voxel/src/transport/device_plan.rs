@@ -30,6 +30,7 @@ use rayon::prelude::*;
 
 use super::plan::{NONE, PlanSizes};
 use crate::cuda::memory::{Buffer, FlowCounts, Released, plan_build_bytes};
+use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, WellsArg, wells_source};
 use crate::cuda::{CudaDevice, DOT_BLOCKS, Real, cuda_error, linear};
 use crate::perfusion::DevicePerfusion;
@@ -45,9 +46,6 @@ const SOURCE: &str = include_str!("../../kernels/plan.cu");
 /// The threads of a block of the build's kernels (`plan.cu`'s `THREADS`): one per digit of a
 /// radix pass.
 const THREADS: u32 = 256;
-
-/// The values of a thread of a scan's tile.
-const SCAN_ITEMS: u64 = 8;
 
 /// The keys of a thread of a radix pass's tile.
 const RADIX_ITEMS: u64 = 16;
@@ -239,8 +237,7 @@ fn name(id: u64, voxels: u64, dims: [usize; 3]) -> String {
 
 /// The kernels of the build.
 struct Kernels {
-    scan_tiles: CudaFunction,
-    scan_add: CudaFunction,
+    scan: Scan,
     add_base: CudaFunction,
     radix_counts: CudaFunction,
     radix_scatter: CudaFunction,
@@ -275,30 +272,11 @@ impl Builder<'_> {
         self.device.stream()
     }
 
-    /// The exclusive scan of the `n` counts at `data`, in place: per tile, then the tiles'
-    /// totals scanned the same way and added.
+    /// The exclusive scan of the `n` counts at `data`, in place ([`Scan::run`]).
     ///
     /// Errors: [`VoxelError::Cuda`] where an allocation or a launch fails.
     fn scan(&self, data: u64, n: u64) -> Result<(), VoxelError> {
-        if n == 0 {
-            return Ok(());
-        }
-        let tile = u64::from(THREADS) * SCAN_ITEMS;
-        let tiles = n.div_ceil(tile);
-        let sums = Buffer::<u32>::zeros(self.device, tiles as usize)?;
-        let s = address(&sums, self.stream());
-        let cfg = LaunchConfig {
-            grid_dim: (tiles as u32, 1, 1),
-            block_dim: (THREADS, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        launch!(self.stream(), self.k.scan_tiles, cfg, &data, &n, &s)?;
-        if tiles > 1 {
-            self.scan(s, tiles)?;
-            let cfg = linear(n as usize, THREADS);
-            launch!(self.stream(), self.k.scan_add, cfg, &data, &n, &s)?;
-        }
-        Ok(())
+        self.k.scan.run(self.device, data, n)
     }
 
     /// The `n` keys and values of `keys[0]` and `values[0]` sorted by the key's `passes` lowest
@@ -432,11 +410,27 @@ pub(crate) struct Flows<R: Real> {
     _released: Released,
 }
 
+/// The well links of the flows and their flows ([`FlowWells`]) as the build makes them.
+struct Links<R: Real> {
+    /// [`FlowWells::csr`].
+    csr: WellCsr,
+    /// [`FlowWells::flow`].
+    flow: Buffer<R>,
+    /// [`FlowWells::row_start`].
+    row_start: Buffer<u32>,
+}
+
 /// The well links of the flows in the trees mode, and the wells' rows and tasks.
 pub(crate) struct FlowWells<R: Real> {
     /// The links: per slot those into its tissue cell, then per row of the wells' boxes those
-    /// into the ball's node.
-    pub(crate) csr: WellCsr<R>,
+    /// into the ball's node, each the slot of the cell it flows from.
+    pub(crate) csr: WellCsr,
+    /// The flow of each link along it in um^3/s, positive, in `REAL`: 8 bytes per link with its
+    /// entry in single precision.
+    pub(crate) flow: Buffer<R>,
+    /// Where each box row's links start among the links (after every slot's), by the box rows'
+    /// index in [`crate::Wells`], and the end of the last.
+    pub(crate) row_start: Buffer<u32>,
     /// The rows of each well's box.
     pub(crate) rows: Buffer<WellRowsArg>,
     /// Where each node's wells start, and the end of the last.
@@ -694,15 +688,14 @@ impl<'a> Builder<'a> {
     ///
     /// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail.
     fn new(device: &'a CudaDevice, precision: Precision) -> Result<Builder<'a>, VoxelError> {
-        let scan_items = format!("-DSCAN_ITEMS={SCAN_ITEMS}");
+        let scan_items = scan_items();
         let radix_items = format!("-DRADIX_ITEMS={RADIX_ITEMS}");
         let flags = ["--fmad=false", &scan_items, &radix_items];
-        let source = format!("{}\n{SOURCE}", wells_source());
+        let source = format!("{}\n{SCAN}\n{SOURCE}", wells_source());
         let module = device.module("plan", &source, precision, &flags)?;
         let function = |name: &str| module.function(name);
         let k = Kernels {
-            scan_tiles: function("scan_tiles")?,
-            scan_add: function("scan_add")?,
+            scan: Scan::of(&module)?,
             add_base: function("add_base")?,
             radix_counts: function("radix_counts")?,
             radix_scatter: function("radix_scatter")?,
@@ -1120,7 +1113,7 @@ impl Builder<'_> {
         &self,
         a: &mut PlanArg,
         problem: &PerfusionProblem,
-    ) -> Result<(WellCsr<R>, u64, Vec<bool>), VoxelError> {
+    ) -> Result<(Links<R>, u64, Vec<bool>), VoxelError> {
         let (device, s) = (self.device, &self.stream().clone());
         let (voxels, cells) = (a.voxels as usize, a.cells as usize);
         let well_count = problem.wells.len();
@@ -1159,13 +1152,12 @@ impl Builder<'_> {
         for (well, &into) in problem.wells.wells().iter().zip(&into) {
             balls[well.node as usize] |= into != 0;
         }
-        let csr = WellCsr {
-            start,
-            index,
+        let links_of = Links {
+            csr: WellCsr { start, index },
             flow,
             row_start,
         };
-        Ok((csr, links as u64, balls))
+        Ok((links_of, links as u64, balls))
     }
 }
 
@@ -1316,9 +1308,9 @@ impl<R: Real> Flows<R> {
         device.synchronize()?;
         let tissue_time = rowing.elapsed().as_secs_f64();
         let linking = Instant::now();
-        let (csr, links, balls) = if inputs.wells.is_some() {
-            let (csr, links, balls) = b.wells::<R>(&mut a, problem)?;
-            (Some(csr), links, balls)
+        let (well_links, links, balls) = if inputs.wells.is_some() {
+            let (well_links, links, balls) = b.wells::<R>(&mut a, problem)?;
+            (Some(well_links), links, balls)
         } else {
             (None, 0, vec![false; nodes])
         };
@@ -1343,8 +1335,8 @@ impl<R: Real> Flows<R> {
         // The wavefronts and the balls' tasks, the nodes' in-flows, on the host.
         let (wavefronts, tasks) = wavefronts(problem, &order.offsets, &balls, &order.node_slot);
         let task_count = tasks.len() as u64;
-        let wells = match csr {
-            Some(csr) => {
+        let wells = match well_links {
+            Some(well_links) => {
                 let well_count = problem.wells.len();
                 let mut rows = Vec::with_capacity(well_count);
                 for (i, well) in problem.wells.wells().iter().enumerate() {
@@ -1357,8 +1349,15 @@ impl<R: Real> Flows<R> {
                     });
                 }
                 let (node_well_start, node_wells) = problem.wells.by_node(nodes);
+                let Links {
+                    csr,
+                    flow,
+                    row_start,
+                } = well_links;
                 Some(FlowWells {
                     csr,
+                    flow,
+                    row_start,
                     rows: Buffer::from_host(device, &rows)?,
                     node_start: Buffer::from_host(device, &node_well_start)?,
                     node_wells: Buffer::from_host(device, &node_wells)?,

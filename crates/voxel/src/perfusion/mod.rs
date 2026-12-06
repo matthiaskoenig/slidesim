@@ -11,8 +11,8 @@
 //! solve again.
 
 pub(crate) mod balance;
-mod cpu;
-mod cuda;
+pub(crate) mod cpu;
+pub(crate) mod cuda;
 
 pub use cuda::DevicePerfusion;
 pub mod multigrid;
@@ -229,11 +229,12 @@ fn check_tolerances(tolerances: &Tolerances) -> Result<(), VoxelError> {
 /// The steady perfusion of `problem` on the CUDA device `device` in `precision` ([`solve`]),
 /// converged as [`solve`] is to `rtol`, and on the device the arrays the transport's plan is
 /// built from there ([`DevicePerfusion`], [`crate::transport::DeviceFlows::build`]). The solve
-/// frees all of its buffers; then its voxels' pressures (the host's, with the bead voxels at
-/// their beads' pressures and NaN where no unknown) and the problem's face conductances (the
-/// solve's operator holds them masked to its unknowns) are copied back to the device in double,
-/// 32 bytes per voxel. The solution comes without its faces' flows ([`PerfusionSolution::
-/// face_flux`] empty), which the device computes, and with every other field.
+/// keeps its voxels' pressures on the device (the host's, with the bead voxels at their beads'
+/// pressures and NaN where no unknown) and three buffers of a value per voxel, into which the
+/// problem's face conductances are copied (the solve's operator holds them masked to its
+/// unknowns), 32 bytes per voxel in double, and frees its other buffers. The solution comes
+/// without its faces' flows ([`PerfusionSolution::face_flux`] empty), which the device computes,
+/// and with every other field.
 ///
 /// Errors: those of [`solve_with`] and of [`DevicePerfusion::upload`].
 pub fn solve_on_device(

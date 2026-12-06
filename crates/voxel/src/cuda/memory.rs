@@ -16,9 +16,14 @@
 //!   cells.
 //!
 //! So about 91.5 bytes per voxel in single and 103 in double; with wells the voxels' tissue
-//! fractions (4 bytes per voxel) and the wells' balls, rows, surface sample counts and bins
-//! ([`crate::Wells`], no record per link); the free voxels beside the beads' faces (an index and
-//! a value each), and the dot product's partial sums. The trees' nodes stay on the host.
+//! fractions (4 bytes per voxel), the wells' balls, rows, surface sample counts and bins
+//! ([`crate::Wells`]) and, where they fit, the voxels' links in compressed rows (4 bytes per
+//! voxel and per link, [`crate::WellSizes::links`]): for set 1000 trees at 100 um (2e8 voxels,
+//! 6.7e8 links) 3.50e9 bytes, the solve 2.29e10 bytes with them in single precision, which leaves
+//! 11 % of a 24 GB card free, and 2.52e10 in double, which does not fit, where the solve takes
+//! 2.17e10 without them; the free voxels beside the beads' faces (an index and a value each), the
+//! dot product's partial sums and the magnitudes' sum per block of voxels. The trees' nodes stay
+//! on the host.
 //!
 //! The transport, the implicit sweep ([`crate::transport`]), keeps on the device a slot per cell
 //! (the voxels without one take none), in the order of its wavefronts. The flows, built once and
@@ -47,6 +52,7 @@
 use contracts::Precision;
 use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
 
+use super::scan::{SCAN_ITEMS, SCAN_THREADS};
 use super::wells::wells_buffers;
 use super::{CudaDevice, DOT_BLOCKS, cuda_error, fits};
 use crate::perfusion::balance::BeadFaces;
@@ -74,9 +80,9 @@ pub const GRANULE: u64 = 2 << 20;
 pub const POOL_MINIMUM: u64 = 32 << 20;
 
 /// The bytes of each buffer of a perfusion solve of a grid of `dims` voxels whose wells' arrays
-/// have the counts `wells` ([`crate::Wells::sizes`]) and whose beads' faces have `bead_voxels`
-/// free voxels beside them, in `precision`, in the order the solve allocates them; saturating at
-/// `u64::MAX`.
+/// have the counts `wells` ([`crate::Wells::sizes`], its `links` 0 for a solve that finds the
+/// links from the balls alone) and whose beads' faces have `bead_voxels` free voxels beside them,
+/// in `precision`, in the order the solve allocates them; saturating at `u64::MAX`.
 pub(crate) fn perfusion_buffers(
     dims: [usize; 3],
     wells: &WellSizes,
@@ -108,12 +114,31 @@ pub(crate) fn perfusion_buffers(
         buffers.push(voxels.saturating_mul(4));
         buffers.extend([wells.wells.saturating_mul(8); 2]);
     }
+    // The links in compressed rows (where the solve keeps them, `links` above 0): a start per
+    // voxel and the end, an entry per link, and the totals of the scans of the starts' tiles.
+    if wells.links > 0 {
+        buffers.push(voxels.saturating_add(1).saturating_mul(4));
+        buffers.push(wells.links.saturating_mul(4));
+        let tile = u64::from(SCAN_THREADS) * SCAN_ITEMS;
+        let mut n = voxels.saturating_add(1);
+        loop {
+            let tiles = n.div_ceil(tile);
+            buffers.push(tiles.saturating_mul(4));
+            if tiles <= 1 {
+                break;
+            }
+            n = tiles;
+        }
+    }
     // The bead faces' voxels: an index and a value each.
     if bead_voxels > 0 {
         let m = bead_voxels as u64;
         buffers.extend([m.saturating_mul(4), m.saturating_mul(8)]);
     }
-    buffers.extend([8 * u64::from(DOT_BLOCKS), 8]);
+    // The dot product's partial sums and result; the magnitudes' per block of voxels and their
+    // two sums.
+    let blocks = voxels.div_ceil(crate::perfusion::BLOCK as u64).max(1);
+    buffers.extend([8 * u64::from(DOT_BLOCKS), 8, blocks.saturating_mul(8), 16]);
     buffers
 }
 

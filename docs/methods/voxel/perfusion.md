@@ -248,7 +248,9 @@ its box in their order, a voxel over the balls that reach it in the order of the
 of bins, each of the size of the largest box over 8 and at least 2 voxels wide (a bin per 8
 voxels at most, however small the balls), lists the balls whose box meets it. On set 1000 at
 100 um the 3003 balls of 4000 um reach 6.7e8 voxels; a list of their links would hold 6.7e8
-entries, the balls keep 1.7e7 rows and 5.9e7 sample counts.
+entries, the balls keep 1.7e7 rows and 5.9e7 sample counts. The GPU's solve keeps a compact list
+where the device holds it: per link only its ball and the voxel's samples inside, 4 bytes, from
+which the link follows by the same operations ([Linear solver](solver.md#on-the-gpu)).
 
 **Limits.** The ball must be at least twice the lumen radius, \(R \ge 2 r_w\): at
 \(R = \tfrac65 r_w\) the conductance is infinite, and below \(2 r_w\) the lumen fills a large

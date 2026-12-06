@@ -82,14 +82,13 @@ impl<R: Real> Flows<R> {
         let node_flow = download(d, &self.node_flow, 0..entries, what)?;
         let links = match &self.wells {
             Some(w) => {
-                let csr = &w.csr;
-                let rows = csr.row_start.slice.len();
-                let row_start = download(d, &csr.row_start, 0..rows, what)?;
+                let rows = w.row_start.slice.len();
+                let row_start = download(d, &w.row_start, 0..rows, what)?;
                 let total = *row_start.last().unwrap_or(&0) as usize;
                 Some((
-                    download(d, &csr.start, 0..c + 1, what)?,
-                    download(d, &csr.index, 0..total, what)?,
-                    download(d, &csr.flow, 0..total, what)?,
+                    download(d, &w.csr.start, 0..c + 1, what)?,
+                    download(d, &w.csr.index, 0..total, what)?,
+                    download(d, &w.flow, 0..total, what)?,
                     row_start,
                     download(d, &w.rows, 0..w.count, what)?,
                     download(d, &w.node_start, 0..n + 1, what)?,

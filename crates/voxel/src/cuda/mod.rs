@@ -11,6 +11,7 @@
 
 pub(crate) mod download;
 pub mod memory;
+pub(crate) mod scan;
 pub(crate) mod wells;
 
 use std::collections::HashMap;

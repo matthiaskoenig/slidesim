@@ -1,12 +1,14 @@
 //! The copies of a run's output from the device to the host ([`Downloads`]): on a stream of their
 //! own, so the engine's stream runs on while they do, into page-locked host buffers, which the
-//! copy engine writes at the full speed of the bus.
+//! copy engine writes at the full speed of the bus; and a large copy to the host through such
+//! buffers on the engine's stream ([`download_staged`]).
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use cudarc::driver::{CudaContext, CudaEvent, CudaStream, PinnedHostSlice, result, sys};
+use rayon::prelude::*;
 
-use super::cuda_error;
+use super::{CudaDevice, cuda_error};
 use crate::VoxelError;
 use crate::transport::PINNED_BUFFERS;
 
@@ -219,4 +221,76 @@ impl Drop for Download {
         drop(state);
         self.downloads.returned.notify_one();
     }
+}
+
+/// The values of a part of a staged download ([`download_staged`]): 32 MiB of `f64`.
+const STAGE: usize = 4 << 20;
+
+/// The values a thread of the host copies at a time in a staged download.
+const STAGE_CHUNK: usize = 1 << 17;
+
+/// The `dst.len()` values of `f64` at the device address `src` copied into `dst` on the host, in
+/// the order of `device`'s stream, through two page-locked buffers of [`STAGE`] values: the
+/// device copies a part into one while the threads of the rayon pool copy the part before from
+/// the other into `dst`. A copy into pageable memory runs through the driver's own staging on one
+/// thread at a fraction of the bus's speed; here `dst`'s pages are also first written on many
+/// threads.
+///
+/// Errors: [`VoxelError::Cuda`] where an allocation, a copy or the stream's work before it fails.
+pub(crate) fn download_staged(
+    device: &CudaDevice,
+    src: u64,
+    dst: &mut [f64],
+) -> Result<(), VoxelError> {
+    let len = dst.len();
+    if len == 0 {
+        return Ok(());
+    }
+    let ctx = &device.inner.ctx;
+    let stream = device.stream();
+    let parts = len.div_ceil(STAGE);
+    let mut buffers = Vec::with_capacity(2);
+    let mut events = Vec::with_capacity(2);
+    for _ in 0..parts.min(2) {
+        // SAFETY: each copy writes its part before the host reads it.
+        let buffer = unsafe { ctx.alloc_pinned_with_flags::<f64>(STAGE.min(len), 0) }
+            .map_err(|e| cuda_error("a pinned buffer of a download", e))?;
+        buffers.push(buffer);
+        let blocking = sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC;
+        events.push((ctx.new_event(Some(blocking))).map_err(|e| cuda_error("an event", e))?);
+    }
+    let range = |part: usize| part * STAGE..len.min((part + 1) * STAGE);
+    let copied = (|| -> Result<(), cudarc::driver::DriverError> {
+        let queue = |part: usize, buffer: &mut PinnedHostSlice<f64>, event: &CudaEvent| {
+            let values = range(part);
+            let host = &mut buffer.as_mut_slice()?[..values.len()];
+            let from = src + (values.start * std::mem::size_of::<f64>()) as u64;
+            // SAFETY: `src` holds `len` values on the device, which the stream's later work does
+            // not overwrite before the copy; the host buffer is read only after `event`.
+            unsafe { result::memcpy_dtoh_async(host, from, stream.cu_stream()) }?;
+            event.record(stream)
+        };
+        for part in 0..parts.min(2) {
+            queue(part, &mut buffers[part], &events[part])?;
+        }
+        for part in 0..parts {
+            let b = part % 2;
+            events[b].synchronize()?;
+            let values = range(part);
+            let host = &buffers[b].as_slice()?[..values.len()];
+            (dst[values].par_chunks_mut(STAGE_CHUNK))
+                .zip(host.par_chunks(STAGE_CHUNK))
+                .for_each(|(d, s)| d.copy_from_slice(s));
+            if part + 2 < parts {
+                queue(part + 2, &mut buffers[b], &events[b])?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(e) = copied {
+        // No copy may still write a buffer once it is freed.
+        let _ = stream.synchronize();
+        return Err(cuda_error("a download to the host", e));
+    }
+    Ok(())
 }
