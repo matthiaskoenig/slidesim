@@ -262,7 +262,8 @@ computed in double set. The solve in single precision therefore reaches the same
 1e-10.
 
 Set 10 measurements on one machine: an NVIDIA RTX 4090 and two AMD EPYC 7763, the release build of
-the command line tool, the CPU on 32 threads; the solve is the perfusion phase of the run's
+the command line tool (75327e1, the trees rows 5262c32, before the wells' terms and the imbalance's
+check moved to the device), the CPU on 32 threads; the solve is the perfusion phase of the run's
 summary, on the GPU including the setup, the uploads and the downloads; the device memory is the
 peak use, sampled every 50 ms, including the CUDA context of about 0.4 GiB. The grids hold 25 M
 voxels at 200 um, 200 M at 100 um and 200,000 at 1000 um, and the imbalance's tolerances are
@@ -286,12 +287,13 @@ times as long, so it scales with the voxel count, and both precisions fit 200 M 
 24 GiB of the card. The GPU in double takes the iterations of the CPU in every case; single takes
 one more on the beads grids.
 
-With the wells' terms and the imbalance's check on the device, the perfusion phase of a run in
-single precision at 100 um takes 4.3 s for set 10 with beads (16 iterations, 8.1 s before) and 7.9
-s for set 1000 in the trees mode (10 iterations, 19.3 s before; its links found from the balls), the
-setup and the pressures kept for the transport's plan included; an iteration of set 10 with trees at
-200 um takes 32 ms with the links stored and 31 ms with them found from the balls, as its balls
-overlap little, while on set 1000 at 100 um stored links would save about 0.25 s of the solve.
+With the wells' terms and the imbalance's check on the device (release build 1b2a4b0), the perfusion
+phase of a run in single precision at 100 um takes 4.3 s for set 10 with beads (16 iterations; 8.1 s
+before, build 3fa377c) and 7.9 s for set 1000 in the trees mode (10 iterations; 19.3 s before; its
+links found from the balls), the setup and the pressures kept for the transport's plan included; an
+iteration of set 10 with trees at 200 um takes 31.8 ms with the links stored and 31.5 ms with them
+found from the balls, as its balls overlap little, while on set 1000 at 100 um stored links would
+save about 0.25 s of the solve (build 2396792).
 
 The GPU agrees with the CPU: the flows out of the beads differ by at most 4.7e-11 of the inflow
 in double precision and 1.3e-10 in single, those of the trees by 2.9e-11 at the roots and 2.3e-14

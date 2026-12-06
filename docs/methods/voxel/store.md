@@ -109,10 +109,11 @@ the buffer as it starts their output time, which frees the buffer for the next. 
 some 9 bytes per voxel of device memory (the slot of each voxel, the levels in `float`, the coarse
 levels' sums in double) and the two buffers some 9 bytes per voxel of host memory, kept to the
 run's end. For set 10 with beads at 100 um on an RTX 4090 (2e8 voxels, about 0.9 GB of levels at
-an output time, the 1200 steps of 300 s and seven output times), the run waits 3.8 s in all for
-its store: 0.6 s at the output times, 1.7 s for the writer (most of it for the last output time
-at the end) and the rest making the properties and the vessel pieces, against 20.5 s when it
-wrote each part before going on (15.4 s at the output times); the steps take the same 86 ms each.
+an output time, the 1200 steps of 300 s and seven output times; release build 1b2a4b0), the run
+waits 3.7 s in all for its store: 0.6 s at the output times, 1.7 s for the writer (most of it for
+the last output time at the end) and the rest making the properties and the vessel pieces, against
+20.5 s when it wrote each part before going on (build c0ec6a1, 15.4 s at the output times); the
+steps take the same 86 ms each.
 
 Set 10 measurements: the beads run at 1000 um (100 x 100 x 20 voxels) writes a store of 1.1 MB,
 at 400 um (250 x 250 x 50 voxels) 12 MB.

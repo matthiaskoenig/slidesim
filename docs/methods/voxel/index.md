@@ -217,19 +217,19 @@ studies of `testdata/studies/voxels` run set 10 at 400 um for 300 s in each mode
 beads mode for its first 10 s:
 
 ```bash
-# About 15 s on an RTX 4090; about 140 s on 8 CPU threads (--device auto falls back to
+# About 13 s on an RTX 4090; about 140 s on 8 CPU threads (--device auto falls back to
 # the CPU without a GPU).
 slidesim run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
-# About 10 s on an RTX 4090; about 100 s on 8 CPU threads.
+# About 9 s on an RTX 4090; about 100 s on 8 CPU threads.
 slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json --out out
-# About 2.5 s on an RTX 4090; about 6 s on 8 CPU threads.
+# About 1 s on an RTX 4090; about 6 s on 8 CPU threads.
 slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json --out out --device cpu
 ```
 
-The times are those of a release build on 8 threads of an AMD EPYC 7763 and on an RTX 4090 (set 10
-at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). A run tells its progress on stderr: a line at
-the start of each phase and, during a field's transport, at each output time and at most every 30 s,
-with the simulated time, the steps, the wall time and the time left ([The voxel
+The times are those of a release build (1b2a4b0) on 8 threads of an AMD EPYC 7763 and on an RTX 4090
+(set 10 at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). A run tells its progress on stderr: a line
+at the start of each phase and, during a field's transport, at each output time and at most every
+30 s, with the simulated time, the steps, the wall time and the time left ([The voxel
 engine](../../usage.md#the-voxel-engine)).
 
 `--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU, with

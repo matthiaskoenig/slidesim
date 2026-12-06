@@ -7,7 +7,7 @@
     `slidesim run` transports the fields of a voxel study and writes them over time to
     `result/3` ([In a run](#in-a-run)). The GPU runs the arithmetic of the CPU's sweep: in double
     precision it gives the same bits. The target of 40 s for the transport of set 10 with beads at
-    100 um is not met yet ([On the GPU](#on-the-gpu): 105 s).
+    100 um is not met yet ([On the GPU](#on-the-gpu): 106 s for the plan and the steps).
 
 One field is carried by the blood: a contrast agent such as gadoxetate, with a concentration per
 tissue voxel (in its sinusoidal blood) and per vessel node (in its lumen). The hepatocytes do not
@@ -273,9 +273,10 @@ first-order upwind is on the coarser grid; they are measured, not gated.
 **At the production resolution.** Set 10 with beads at 100 um, a bolus, on a GPU in single
 precision: at 0.25 s the time error against a run at 0.015625 s over 60 s is 1.34 %, and the amounts
 against the frozen explicit extract of that case 1.64 % at the output times to 300 s and the peak
-2.29 %. The case was measured once; its extract was made with the earlier scheme on the device in
-single precision, and the infusion case does not fit the device in the earlier scheme and was not
-made.
+2.29 %. The case was measured on the sweep's first build and again on build 1b2a4b0 (1.336 %,
+1.635 % and 2.287 %, the same to the digits shown); its extract was made with the earlier scheme on
+the device in single precision, and the infusion case does not fit the device in the earlier scheme
+and was not made.
 
 **What stays a test.** The balance, positivity and range, the order, the equality of the bits on any
 number of threads, and the GPU's double equal to the CPU's to the bit, and the 1000 um results
@@ -348,30 +349,49 @@ continuity residual of a cell is held in `float`, which moves the balance by abo
 amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card with 97.0 bytes per voxel).
 In double the GPU equals the CPU to the bit, and two runs give the same bits in either precision.
 
-**Measured.** On an RTX 4090 (single, one step with the booking, set 10 and 1000, 0.25 s steps,
-release build):
+**Measured.** Runs of the command line tool on an RTX 4090 (release build 1b2a4b0, single, 32
+host threads, 300 s in 1200 steps of 0.25 s with seven output times; the steps' time from the
+run's summary, D the depth of the sweep):
 
-| Case | Cells | Depth | Step | 1200 steps (300 s) |
+| Case | Cells | D | Step | 1200 steps (300 s) | Run |
+| --- | --- | --- | --- | --- | --- |
+| set 10 beads, 200 um | 24.9 M | 4700 | 19.4 ms | 23.3 s | 25.5 s |
+| set 10 trees, 200 um | 23.6 M | 7818 | 27.4 ms | 32.9 s | 35.0 s |
+| set 10 beads, 100 um | 199.4 M | 12 690 | 86.1 ms | **103 s** | 116 s |
+| set 100 trees, 100 um | 185.0 M | 11 411 | 90.0 ms | 108 s | 121 s |
+| set 1000 trees, 100 um | 181.9 M | 7346 | 133 ms | **159 s** | 183 s |
+
+The design's targets are **not met**: 40 s for the plan and the steps of set 10 with beads at 100
+um (106 s, of which the plan 2.6 s), 78 s for that run end to end (116 s) and 20 s for set 10 with
+trees at 200 um end to end (35 s). The steps are 89 % and 94 % of these two runs, so no part of
+the run outside them can close the gap. Set 100 and set 1000 at 100 um run in two and three minutes, within
+the design's aim of minutes. Before the layout the step of set 10 with beads at 100 um was 296 ms
+(355 s). The time is not bandwidth: the step moves some 156 bytes a cell (plus 8 for the start of
+its links and 12 per well link in the trees mode), 31 GB for set 10 with beads at 100 um, which is
+36 % of the card's 1008 GB/s at best, below the design's 50 %; by the bytes the sweep holds, the
+least a step reads, it is 17 %. The card's performance counters are open to its administrators only,
+so the share of the memory's bandwidth is counted from these bytes and the times measured:
+
+| Case | Bytes moved | Of 1008 GB/s | Bytes held | Of 1008 GB/s |
 | --- | --- | --- | --- | --- |
-| set 10 beads, 200 um | 24.9 M | 4700 | 20.1 ms | 24 s |
-| set 10 trees, 200 um | 23.6 M | 7818 | 28.6 ms | 34 s |
-| set 10 beads, 100 um | 199.4 M | 12 690 | 87.7 ms | **105 s** |
-| set 1000 trees, 100 um | 181.9 M | 7346 | 136 ms | **163 s** |
+| set 10 beads, 200 um | 3.9 GB | 20 % | 1.8 GB | 9 % |
+| set 10 trees, 200 um | 3.7 GB | 13 % | 1.8 GB | 7 % |
+| set 10 beads, 100 um | 31.1 GB | 36 % | 14.5 GB | 17 % |
+| set 1000 trees, 100 um | 37.9 GB | 28 % | 19.4 GB | 15 % |
 
-Set 10 with trees at 200 um, at 34 s of steps, is above the design's 20 s for that case end to end.
-The target of 40 s for the transport of set 10 with beads at 100 um is therefore **not met**: it is
-2.6 times over, and set 1000 at 100 um is 4.1 times over (163 s, within the design's aim of minutes
-for set 1000). Before the layout the step was 296 ms (355 s). The time is not bandwidth: the step
-moves some 156 bytes a cell, 31 GB for set 10 at 100 um, which is 35 % of the card's 1008 GB/s at
-best (6 % to 16 % by the bytes held, the least a step reads), below the design's 50 %. Three things
-bound it:
+A trace of the steps of set 10 with beads at 100 um (Nsight Systems) shows where the time goes. The
+wavefront kernels take 80 ms of the step and the gaps between them 0.6 ms. The 4428 fronts of fewer
+than 4096 cells hold 3.5 % of the cells and take 15 ms, some 3.2 us each; the 7047 fronts of 4096
+to 32 768 cells hold 59 % of them and take 46 ms (6.7 us each at the median), too few cells each to
+fill the card; the 1215 larger fronts hold 38 % and take 19 ms, and there the kernels move 612
+GB/s, 61 % of the card's bandwidth (by the bytes they issue, some of them served from the cache).
+Three things bound it:
 
-- **The chain of fronts.** A wavefront costs 2 to 4 us at least (a launch within a graph and a
-  dependent round trip to memory), whatever its size: for 12 690 fronts about 40 of the 88 ms. The
-  gaps between the launches are 0.7 % of the step. A persistent kernel that runs the fronts in
-  one launch, with the front's counter or a flag per cell, was measured and not adopted: 13 % faster
-  at 200 um but at most 2.2 % at 100 um, as the waiting warps take the issue slots of those at
-  work.
+- **The chain of fronts.** A wavefront costs some 3 us at least (a launch within a graph and a
+  dependent round trip to memory), whatever its size: for 12 690 fronts about 40 of the 86 ms. A
+  persistent kernel that runs the fronts in one launch, with the front's counter or a flag per
+  cell, was measured and not adopted: 13 % faster at 200 um but at most 2.2 % at 100 um, as the
+  waiting warps take the issue slots of those at work.
 - **Double precision.** The card runs `double` at 1/64 of its rate: about 80 operations a cell,
   20 % to 25 % of the step (sums in `float` would save that and the exact balance with it).
   A card with the full rate (A100, H100) would remove most of it.
@@ -383,10 +403,14 @@ bound it:
 Meeting 40 s asks for a shallower order, fewer and larger fronts (which changes the scheme), or a
 card of a higher double rate and a larger cache. The memory of the sweep is 72.1 bytes per voxel
 (measured, set 10 trees at 200 um), 72.5 for set 10 with beads at 100 um (14.5 GB, estimate) and
-97.0 for set 1000 with trees at 100 um (19.4 GB, of which the table of the links 6.2 GB: 5.4 GB of
-links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells and one more, and 0.1
-GB of the boxes' rows' starts and the padding; a quarter of the 24 GB card stays free), at most 100
-as the design allows; a transport that is dropped gives its memory back to the driver.
+97.0 for set 1000 with trees at 100 um (19.4 GB, estimate, of which the table of the links 6.2 GB:
+5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells and one more,
+and 0.1 GB of the boxes' rows' starts and the padding), at most 100 as the design allows; a
+transport that is dropped gives its memory back to the driver. In the runs above the device held,
+during the steps and over the CUDA context of 0.4 GB, 81.7 bytes per voxel for set 10 with beads at
+100 um and 106.0 for set 1000: the sweep's and the 9 of the output's levels ([Result
+store](store.md#writing-while-the-transport-steps)). Set 1000's run left at least 3.6 GB of the
+card's 25.3 GB free, 14 %.
 
 ## Precision, balance and determinism
 
