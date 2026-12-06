@@ -19,7 +19,6 @@
 
 use rayon::prelude::*;
 
-use super::gpu::BallTaskArg;
 use super::plan::{FaceKind, NONE, TransportPlan};
 use crate::cuda::Real;
 
@@ -77,9 +76,14 @@ impl<'a> Slots<'a> {
     pub(crate) fn new(plan: &'a TransportPlan) -> Slots<'a> {
         let cells = plan.order.cells();
         assert_eq!(cells.len(), plan.cells(), "the order holds every cell once");
-        let mut slot = vec![0u32; cells.len()];
+        let mut slot = vec![NONE; cells.len()];
         for (s, &c) in cells.iter().enumerate() {
-            slot[c as usize] = s as u32;
+            let at = slot.get_mut(c as usize);
+            assert!(
+                at.as_ref().is_some_and(|at| **at == NONE),
+                "the order holds every cell once: the cell {c} at {s}"
+            );
+            *at.unwrap() = s as u32;
         }
         let mut voxel_of = vec![0u32; plan.tissue_cells];
         for (v, &c) in plan.voxel_cell.iter().enumerate() {
@@ -97,6 +101,11 @@ impl<'a> Slots<'a> {
     /// The slot of the cell `c`.
     pub(crate) fn slot(&self, c: u32) -> u32 {
         self.slot[c as usize]
+    }
+
+    /// The slot of each cell, the slots given up.
+    pub(crate) fn into_slots(self) -> Vec<u32> {
+        self.slot
     }
 
     /// The cell in each slot.
@@ -328,6 +337,32 @@ pub(crate) struct Wavefront {
     /// Its tasks.
     pub(crate) tasks: u32,
 }
+
+/// A task of a wavefront as the kernels read it, `sweep.cu`'s `BallTask`: 32 rows of the box of
+/// a well of a node whose balls flow into it, summed by a warp.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BallTaskArg {
+    /// The node's slot.
+    pub(crate) slot: u32,
+    /// The well.
+    pub(crate) well: u32,
+    /// The rows' first over 32.
+    pub(crate) chunk: u32,
+    /// The node's first task, where its tasks' sums start.
+    pub(crate) first: u32,
+    /// The node's tasks.
+    pub(crate) count: u32,
+    /// The node's counter of its tasks finished.
+    pub(crate) ball: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<BallTaskArg>() == 24);
+
+// SAFETY: plain old data of the kernels' `BallTask`.
+unsafe impl cudarc::driver::DeviceRepr for BallTaskArg {}
+// SAFETY: zero bits are a valid task.
+unsafe impl cudarc::driver::ValidAsZeroBits for BallTaskArg {}
 
 /// The wavefronts of a sweep and the tasks of their nodes some ball flows into.
 pub(crate) struct Wavefronts {

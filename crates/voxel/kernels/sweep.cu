@@ -92,7 +92,7 @@ struct Arrays {
     const REAL* flow;            // per axis and slot: the signed flow of its face towards +axis
     const REAL* diffusive;       // per axis and slot: the diffusive conductance of that face
     double* reg;                 // per slot: the register (single precision alone)
-    const REAL* residual;        // per slot: the continuity residual
+    const REAL* residual;        // per slot: the continuity residual, rounded to REAL
     const double* node_storage;  // per node: its storage
     const u32* link_start;       // per slot and one more: its in-flowing links' start (none: beads)
     const u32* link_index;       // per link: the slot it flows from
@@ -454,6 +454,8 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) book_continuity(cons
     const u64 first = b * CELL_BLOCK;
     const u64 end = first + CELL_BLOCK < a.cells ? first + CELL_BLOCK : a.cells;
     double sum = 0.0, c = 0.0;
+    // The residual is held in REAL: in single, rounded to float, which moves the balance by
+    // about 1e-14 of the amount (the residual is about 1e-7 of a cell's throughput).
     for (u64 s = first + lane; s < end; s += 32) {
         neumaier_add(sum, c, h * (double)a.residual[s] * (double)next[s]);
     }

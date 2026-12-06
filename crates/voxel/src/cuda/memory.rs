@@ -455,7 +455,7 @@ pub const SWEEP_BYTES_PER_VOXEL_MAX: u64 = 100;
 /// Per cell (a slot: the empty voxels have none) the values at a step's start and at its end in
 /// `REAL`, the register in double (single precision alone), the continuity residual in `REAL`,
 /// its word, its six neighbours and the signed flows and diffusive conductances of its three
-/// faces towards `+x`, `+y`, `+z` in `REAL`: 72 bytes per cell in single, 108 in double. In the
+/// faces towards `+x`, `+y`, `+z` in `REAL`: 72 bytes per cell in single, 100 in double. In the
 /// trees mode the start of each cell's and each row of the wells' boxes' well links and per link
 /// its index and flow in `REAL` (8 bytes in single), per well its box's rows, the wells of each
 /// node, and per task of the nodes' balls (a 32nd of the rows and one per well) its description

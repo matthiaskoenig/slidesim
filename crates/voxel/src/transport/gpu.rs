@@ -31,7 +31,7 @@ use cudarc::driver::{
 use rayon::prelude::*;
 
 use super::plan::{NONE, TransportPlan};
-use super::slots::{BALL, BEAD, Slots, Wavefront, Wavefronts};
+use super::slots::{BALL, BEAD, BallTaskArg, Slots, Wavefront, Wavefronts};
 use super::sweep::{CONTINUITY_LANES, merged};
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, Released, ball_tasks, sweep_bytes, transport_part};
@@ -127,32 +127,6 @@ struct WellRowsArg {
 }
 
 const _: () = assert!(std::mem::size_of::<WellRowsArg>() == 8);
-
-/// A task of a wavefront as the kernels read it, `sweep.cu`'s `BallTask`: 32 rows of the box of
-/// a well of a node whose balls flow into it, summed by a warp.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct BallTaskArg {
-    /// The node's slot.
-    pub(crate) slot: u32,
-    /// The well.
-    pub(crate) well: u32,
-    /// The rows' first over 32.
-    pub(crate) chunk: u32,
-    /// The node's first task, where its tasks' sums start.
-    pub(crate) first: u32,
-    /// The node's tasks.
-    pub(crate) count: u32,
-    /// The node's counter of its tasks finished.
-    pub(crate) ball: u32,
-}
-
-const _: () = assert!(std::mem::size_of::<BallTaskArg>() == 24);
-
-// SAFETY: plain old data of the kernels' `BallTask`.
-unsafe impl DeviceRepr for BallTaskArg {}
-// SAFETY: zero bits are a valid task.
-unsafe impl cudarc::driver::ValidAsZeroBits for BallTaskArg {}
 
 // SAFETY: plain old data of the kernels' `WellRows`.
 unsafe impl DeviceRepr for WellRowsArg {}
@@ -329,6 +303,9 @@ pub(crate) struct Sweep<R: Real> {
     node_slots: Buffer<u32>,
     /// The values of the nodes, gathered from their slots.
     node_values: Mutex<Buffer<R>>,
+    /// The slot of each cell, on the host: the readback gathers the cells and the voxels from
+    /// the slots through it.
+    slot: Vec<u32>,
     /// The step's buffer: the bits of the step, the addresses of the values at its start and at
     /// its end, the bits of each boundary's inflow at the start and then at the end.
     step: Buffer<u64>,
@@ -395,8 +372,9 @@ impl<R: Real> Sweep<R> {
         let cells = plan.cells();
         let nodes = cells - plan.tissue_cells;
         let bound = &plan.boundary_faces;
-        if cells as u64 >= u64::from(NONE) {
-            return Err(too_many("transport cells", cells as u64, u64::from(NONE)));
+        // A neighbour below BEAD is a tissue cell's slot (`kernels/sweep.cu`).
+        if cells as u64 >= u64::from(BEAD) {
+            return Err(too_many("transport cells", cells as u64, u64::from(BEAD)));
         }
         if nodes as u64 >= u64::from(BALL) {
             return Err(too_many("transport nodes", nodes as u64, u64::from(BALL)));
@@ -427,9 +405,12 @@ impl<R: Real> Sweep<R> {
             Buffer::zeros(device, cells)?,
         ];
         let register = Buffer::zeros(device, if single { cells } else { 1 })?;
-        // The continuity residual of the flows as the device holds them: in double the plan's,
-        // in single that of the rounded flows, so the balance closes with the flows the device
-        // steps with.
+        // The continuity residual of the flows as the device holds them (in double the plan's, in
+        // single that of the flows rounded to float), held in `REAL`. In single the residual is
+        // rounded to float once more, so the compensation books `h sum_c fl(d_c) u_c'` against
+        // the exact `d_c` of the rounded flows: an error of at most 2^-24 of a residual that is
+        // itself about 1e-7 of a cell's throughput, about 1e-14 of the amount, which keeps 4
+        // bytes per cell (set 1000 trees at 100 um at 97.0 bytes per voxel, not 100.4).
         let residual = plan.net_outflows_of(|q| R::from_f64(q).to_f64());
         let residual: Vec<R> = slots
             .values(&residual)
@@ -537,6 +518,7 @@ impl<R: Real> Sweep<R> {
             sums: Mutex::new(Buffer::zeros(device, 4 * blocks)?),
             node_slots: Buffer::from_host(device, &slots.node_slots())?,
             node_values: Mutex::new(Buffer::zeros(device, nodes)?),
+            slot: slots.into_slots(),
             step: Buffer::zeros(device, 3 + 2 * boundaries)?,
             step_host: vec![0; 3 + 2 * boundaries],
             wavefronts,
@@ -721,24 +703,20 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         Ok(())
     }
 
-    fn state(&self, plan: &TransportPlan) -> Result<Vec<f64>, VoxelError> {
+    fn state(&self, _plan: &TransportPlan) -> Result<Vec<f64>, VoxelError> {
         let u = self.values()?;
-        let mut state = vec![0.0; self.cells];
-        for (&c, &u) in plan.order.cells().iter().zip(&u) {
-            state[c as usize] = u.to_f64();
-        }
-        Ok(state)
+        Ok((self.slot.par_iter())
+            .map(|&s| u[s as usize].to_f64())
+            .collect())
     }
 
     fn tissue(&self, plan: &TransportPlan) -> Result<Vec<f32>, VoxelError> {
-        let state = self.state(plan)?;
+        let u = self.values()?;
+        let slot = &self.slot;
         Ok((plan.voxel_cell.par_iter())
-            .map(|&c| {
-                if c == NONE {
-                    f32::NAN
-                } else {
-                    state[c as usize] as f32
-                }
+            .map(|&c| match c {
+                NONE => f32::NAN,
+                c => u[slot[c as usize] as usize].to_f64() as f32,
             })
             .collect())
     }
