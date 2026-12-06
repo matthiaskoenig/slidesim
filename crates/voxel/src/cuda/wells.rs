@@ -230,11 +230,17 @@ fn too_many_links(count: u64) -> VoxelError {
 /// The rows of a [`WellCsr`] a thread of the pool builds at once.
 const ROWS_CHUNK: usize = 1 << 14;
 
-/// The chunks of rows (or the wells) per thread of the pool a [`WellCsr`] builds on the host
-/// before it copies their links to the device: the host holds the links of
-/// `threads * BATCH_PER_THREAD * ROWS_CHUNK` rows at a time (some 80 MB on 32 threads at 3.35
-/// links per voxel), not all of them.
+/// The chunks of rows (or the wells) per worker a [`WellCsr`] builds on the host before it
+/// copies their links to the device.
 const BATCH_PER_THREAD: usize = 4;
+
+/// The most workers whose chunks make up a batch of a [`WellCsr`], whatever the threads of the
+/// pool: the host holds the links of at most `BATCH_WORKERS * BATCH_PER_THREAD * ROWS_CHUNK`
+/// rows (2^21) at a time, about 80 MB at set 1000's 3.35 links per voxel and 12 bytes per link
+/// while they are built, then of at most `BATCH_WORKERS * BATCH_PER_THREAD` wells (128), not
+/// all of them. A batch's size changes only how the links are grouped
+/// on their way to the device, not where they land: the table is the same bits on any threads.
+const BATCH_WORKERS: usize = 32;
 
 /// The links of a [`WellCsr`] as they are copied to the device: its index and flow buffers of
 /// room for `capacity` links, filled from `at` on.
@@ -291,7 +297,7 @@ impl<R: Real> WellCsr<R> {
     /// into, found on the host per chunk of rows and per well on the threads of the rayon pool,
     /// the flows the plan's ([`crate::transport::TransportPlan`]'s well links) rounded to `R`,
     /// in room for the `capacity` links the device holds (the problem's), the rest 0. The host
-    /// builds a batch of chunks (or wells) at a time ([`BATCH_PER_THREAD`]) and copies its links
+    /// builds a batch of chunks (or wells) at a time ([`BATCH_WORKERS`]) and copies its links
     /// to the device before the next: it never holds all the links, which on set 1000 trees at
     /// 100 um (6.7e8 links, 12 to 20 bytes each while built) would take several GB.
     ///
@@ -316,7 +322,7 @@ impl<R: Real> WellCsr<R> {
             at: 0,
             capacity,
         };
-        let batch = rayon::current_num_threads().max(1) * BATCH_PER_THREAD;
+        let batch = rayon::current_num_threads().clamp(1, BATCH_WORKERS) * BATCH_PER_THREAD;
         // The links into the rows' voxels, chunk by chunk in the order of the rows.
         let mut start = Vec::with_capacity(rows.len() + 1);
         start.push(0u32);

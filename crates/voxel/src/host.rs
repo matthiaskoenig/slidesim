@@ -24,8 +24,8 @@ pub struct HostRun {
 /// The well links of the trees mode take none that grows with them: the CPU's sweep finds them
 /// from the terminals' balls at each step, and a CUDA device's table of them is built on the
 /// host a batch of rows at a time and copied to the device batch by batch (the CUDA sweep's
-/// table of the well links), the host holding the links of one batch (some 80 MB on 32 threads at
-/// set 1000's 3.35 links per voxel).
+/// table of the well links), the host holding the links of one batch, of at most 2^21 rows or
+/// 128 wells whatever the threads (about 80 MB at set 1000's 3.35 links per voxel).
 ///
 /// The phases' figures are about 10 % below the lowest peaks measured: a run is refused only
 /// where it surely does not fit, and the margin covers the runs' spread between sets, modes and

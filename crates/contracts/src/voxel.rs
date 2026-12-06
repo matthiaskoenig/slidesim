@@ -533,9 +533,11 @@ pub struct VoxelField {
 
 /// The coefficients of `field` for the voxel engine's transport, which carries a field in the
 /// blood alone: constant coefficients (no table over a map), a diffusion coefficient finite and
-/// `>= 0`, a porosity (the blood's share of the tissue) in `(0, 1]`, no decay and no source (a
-/// cell's uptake belongs to the cell models), an initial concentration finite and `>= 0`, and
-/// `dirichlet` boundaries alone (no flux). [`check_voxels`] checks each field of a study with
+/// `>= 0` (0 for the engine's tests of advection alone, which build their fields by hand; a
+/// study refuses 0 as it loads, its fields' [`FieldSpec::diffusion`] `> 0`), a porosity (the
+/// blood's share of the tissue) in `(0, 1]`, no decay and no source (a cell's uptake belongs to
+/// the cell models), an initial concentration finite and `>= 0`, and `dirichlet` boundaries
+/// alone (no flux). [`check_voxels`] checks each field of a study with
 /// it, before a run reads its vessel set.
 ///
 /// Errors: [`ContractError::Invalid`] naming the field and what it holds that the transport does
