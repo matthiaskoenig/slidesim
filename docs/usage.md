@@ -244,20 +244,20 @@ slidesim run <STUDY> --out <DIR> [--threads <N>] [--device auto|cpu|cuda]
 ```
 
 ```bash
-# The first 10 s of set 10 in the beads mode: about 50 s on 8 CPU threads, 3 s on an RTX 4090.
+# The first 10 s of set 10 in the beads mode: about 6 s on 8 CPU threads, 2.5 s on an RTX 4090.
 target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json \
   --out out --device cpu
-# The whole 300 s: about 22 min on 8 CPU threads, 42 s on an RTX 4090 (--device cuda).
+# The whole 300 s: about 100 s on 8 CPU threads, 10 s on an RTX 4090 (--device cuda).
 target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json \
   --out out --device cpu
 ```
 
 The times above were measured with a release build on 8 threads of an AMD EPYC 7763 and on an RTX
-4090 (set 10 at 400 um, 3.1e6 voxels; the GPU's with the follow-up to #40, the CPU's with #39); the
-trees study takes about 60 min on the CPU and 150 s on the GPU. The run tells its progress on
-stderr, a line at the start of each phase and, during a field's transport, at each output time and
-at most every 30 s between them: the simulated time, the base steps, the wall time of the steps and,
-from their rate so far, the wall time left.
+4090 (set 10 at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s); the trees study takes about 140 s on
+the CPU and 15 s on the GPU. The run tells its progress on stderr, a line at the start of each
+phase and, during a field's transport, at each output time and at most every 30 s between them:
+the simulated time, the steps, the wall time of the steps and, from their rate so far, the wall
+time left.
 
 ```text
 slidesim: voxel run: setup
@@ -265,9 +265,9 @@ slidesim: voxel run: perfusion
 slidesim: voxel run: properties
 slidesim: voxel run: transport of ged: plan
 slidesim: voxel run: transport of ged: steps
-slidesim: voxel run: transport of ged: 0.000 s of 10.000 s, 0 base steps, 0.0 s elapsed
-slidesim: voxel run: transport of ged: 5.000 s of 10.000 s, 55 base steps, 21.2 s elapsed, about 21.2 s left
-slidesim: voxel run: transport of ged: 10.000 s of 10.000 s, 110 base steps, 42.3 s elapsed, about 0.0 s left
+slidesim: voxel run: transport of ged: 0.000 s of 10.000 s, 0 steps, 0.0 s elapsed
+slidesim: voxel run: transport of ged: 5.000 s of 10.000 s, 20 steps, 1.6 s elapsed, about 1.6 s left
+slidesim: voxel run: transport of ged: 10.000 s of 10.000 s, 40 steps, 3.3 s elapsed, about 0.0 s left
 slidesim: voxel run: totals
 ```
 
@@ -286,15 +286,30 @@ The study and its scene are checked first, and their own errors reported before 
 voxel engine](contracts.md#the-voxel-engine)), then a grid the host has too little memory for is
 refused; only then does the run read the vessel set and replace the outputs of an earlier run in
 `DIR`, `result.zarr` and `summary.json`. It solves the steady perfusion, then transports each field
-of the study through it from time 0 to `time.end` on the same device, with its own multirate time
-steps ([Transport](methods/voxel/transport.md#in-a-run); `time.dt` takes no part). It writes the
-store [`result/3`](contracts.md#result3) (the tissue's pressure, the voxels' lumen and tissue
+of the study through it from time 0 to `time.end` on the same device in steps of `time.dt`
+([Transport](methods/voxel/transport.md#in-a-run)). The transport is an implicit sweep over the
+wavefronts of the flows' upwind graph: the flows allow any step, and only the explicit diffusion
+bounds it, at `0.45 min S / sum D` (a cell's blood volume over the diffusive conductances of its
+faces; 10 s for gadoxetate in the full voxels of 200 um, 2.5 s at 100 um, falling with the square of
+the voxel, and lower where partial tissue voxels meet). A run checks every field's bound before the
+perfusion is solved and refuses a `time.dt` above any of them, naming the field, its bound and the
+voxel of its worst cell. The shipped voxel studies step with 0.25 s, at which the amounts of set 10
+stay within 3 % of a run at a 16th of the step. The transport stops at every output and curve time:
+whole steps, then the rest in one step, or in two equal ones where it is one to two steps. It writes
+the store [`result/3`](contracts.md#result3) (the tissue's pressure, the voxels' lumen and tissue
 fractions, with beads the bead of each voxel, each field's concentration in the blood at every
 output time, the vessel pieces with their flow and the fields' lumen concentrations, and the totals
 at every output time and every `voxel.curve_dt`: the amounts, the inflow and outflow per tag and the
 balance) and the summary [`voxel-summary/1`](contracts.md#voxel-summary1). It prints the solve's
 iterations, residual and imbalance, the device and the threads in one line, and a line per field
-with its base steps, levels and balance residual. A line on stderr lists the parts of the study the
+with its steps, the step and its diffusion bound, the depth of its sweep (its wavefronts), the
+Courant number of the step (which the sweep allows at any value) and the balance residual:
+
+```text
+transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep depth 1807, Courant number 1.884e2, balance residual 2.245e-16
+```
+
+A line on stderr lists the parts of the study the
 engine does not run (`cells`, `result.raster`, the finite elements' `solver` and `mesh` options)
 where the study names them.
 
@@ -302,26 +317,26 @@ Each output time costs a pyramid per field in the store, of which levels 0 and 1
 all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
 levels hold every output time.
 
-The memory a run needs grows with the voxels of its box. On a GPU the transport of set 10 at 200 um
-needs 77.6 bytes per cell with beads and 90.8 in the trees mode in single precision (125.8 and 141.8
-in double): in the trees mode the terminals' balls add 8 bytes per voxel for the perfusion's
-pressures and a few bytes per link of a ball to a voxel (3.2 on set 10 at 200 um, 0.85 on set 1000
-at 100 um), since the links are found from the balls and none is stored. A 24 GB card holds about
-2.5e8 voxels: set 10 at 100 um (2e8 voxels) fits, and so does set 1000 in the trees mode at 100 um
-in single precision (its 3003 balls of 4000 um reach 6.7e8 voxels; the transport is bounded by 17.0
-GB), but not in double (26.6 GB). A grid too large is refused right after the perfusion problem is
-assembled, before the solve, the error naming the bytes needed and free. The host needs at least 416
-bytes per voxel on the CPU and 179 with a GPU (the peak of the run's phases: the perfusion's problem
-and solution are dropped before the last field's transport, and a GPU transport drops its plan's
-faces once they are on the device; in a study of several fields the transports of the fields before
-it keep the 28 bytes per voxel of the faces' flows and the tissue fraction which the later fields'
-plans need, and the voxels' pressures in the trees mode (8) or their bead tags with beads (1): 452
-and 213 in all in the trees mode, 445 and 206 with beads), and a grid the host has too little memory
-for is refused before the vessel set is read. On the CPU the transport holds the well links of the
-trees mode as faces, 79 bytes per link on top (set 1000 at 100 um has 3.4 links per voxel), which a
-run checks once the problem is assembled, before the solve, counting the memory it already holds as
-room. A tree may branch outside the box and enter it any number of times (set 1000's arterial tree
-enters its box three times): the vessels outside the box are vessel pieces without a voxel.
+The memory a run needs grows with the voxels of its box. On a GPU the sweep of set 10 at 200 um
+in the trees mode takes 72.1 bytes per voxel in single precision (measured); at 100 um set 10
+with beads takes about 72.5 and set 1000 in the trees mode about 97.0 (estimates: its well links
+add a table of their compressed rows). A 24 GB card thus holds set 10 at 100 um (2e8 voxels) and
+set 1000 in the trees mode at 100 um (its 3003 balls of 4000 um reach 6.7e8 voxels, a quarter of
+the card's free memory). A grid too large is refused right after the perfusion problem is
+assembled, before the solve, the error naming the bytes needed and free. The host needs at least
+200 bytes per voxel on the CPU and 203 with a GPU (the peak of the run's phases, the plan of the
+first field: the perfusion's problem and solution are dropped before the last field's transport,
+and a GPU transport drops its plan's faces once they are on the device, its steps taking 61 to 64
+bytes per voxel; in a study of several fields the transports of the fields before the last keep
+the 36 bytes per voxel of the faces' flows, the tissue fraction and the voxels' pressures which
+the later fields' plans need, and with beads the voxels' bead tags (1): 221 and 203 in all in
+the trees mode, 222 and 203 with beads); a grid the host has too little memory for is refused
+before the vessel set is read. The well links of the trees mode take no host memory that counts:
+the sweep finds them from the terminals' balls. On an RTX 4090 a step of set 10 at 100 um with
+beads takes 87.7 ms (105 s for the 1200 steps of 300 s), one of set 1000 in the trees mode at
+100 um 136 ms (163 s); building the order of the sweep at 100 um takes minutes on the host. A
+tree may branch outside the box and enter it any number of times (set 1000's arterial tree enters
+its box three times): the vessels outside the box are vessel pieces without a voxel.
 
 ## Cell models
 

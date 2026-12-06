@@ -37,27 +37,17 @@ pub(crate) const DOT_BLOCKS: u32 = 1024;
 /// The threads of the block of the multigrid's coarsest level, a thread per cell.
 pub(crate) const COARSEST_THREADS: u32 = 512;
 
-/// The threads of a block of the transport's kernels, and the terms of a block's sum of the
-/// compensation's amount.
-pub(crate) const TRANSPORT_THREADS: u32 = 256;
-
-/// The most links of a row a thread of the transport sums alone: a cell with a longer row (a
-/// terminal node with the well links to its ball) has a block of [`TRANSPORT_THREADS`] threads
-/// sum it in a tree.
-pub(crate) const TRANSPORT_LONG_ROW: usize = 64;
-
 // The coarsest level has at most COARSEST cells along each axis, a thread each.
 const _: () = assert!(COARSEST.pow(3) <= COARSEST_THREADS as usize);
 
 /// The constants every kernel source is compiled with (`-D<name>=<value>`), so the kernels and
 /// the launches agree and the constants enter the PTX cache's key.
-fn defines() -> [String; 5] {
+fn defines() -> [String; 4] {
     [
         format!("-DDOT_THREADS={DOT_THREADS}"),
         format!("-DDOT_BLOCKS={DOT_BLOCKS}"),
         format!("-DCOARSEST={COARSEST}"),
         format!("-DCOARSEST_THREADS={COARSEST_THREADS}"),
-        format!("-DTRANSPORT_THREADS={TRANSPORT_THREADS}"),
     ]
 }
 

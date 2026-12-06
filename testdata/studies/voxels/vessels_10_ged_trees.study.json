@@ -25,7 +25,7 @@
     "terminal_conductance_um3_per_s_pa": {"A": 5.45e7}
   },
   "time": {
-    "end": 300.0, "dt": 0.5, "adaptive": false,
+    "end": 300.0, "dt": 0.25, "adaptive": false,
     "outputs": [0.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0]
   }
 }

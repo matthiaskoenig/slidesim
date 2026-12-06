@@ -255,18 +255,6 @@ impl Wells {
         }
     }
 
-    /// The levels of each bin's wells as a mask: bit `level(w)` of each well `w` it lists, the
-    /// bins in their order (none without wells).
-    pub(crate) fn bin_levels(&self, level: impl Fn(usize) -> u8) -> Vec<u32> {
-        let bins = &self.bins;
-        (bins.offsets.windows(2))
-            .map(|o| {
-                (bins.wells[o[0] as usize..o[1] as usize].iter())
-                    .fold(0u32, |mask, &w| mask | 1 << level(w as usize))
-            })
-            .collect()
-    }
-
     /// The samples of the voxel `ijk` inside the ball of well `w`: 0 outside its box.
     pub(crate) fn inside(&self, w: usize, ijk: [usize; 3]) -> u32 {
         let well = &self.wells[w];
@@ -619,10 +607,10 @@ impl BallRow {
 }
 
 /// The fewest voxels along a bin's edge: about a bin per 8 voxels at most (more on small or odd
-/// grids, whose bins at the upper faces are cut), so that the bins' offsets and level masks (4
-/// bytes each a bin) take about a byte per voxel at most however small the balls.
-/// Wider bins list more wells for a voxel to pass over: at 4 voxels a base step of set 1000 trees
-/// at 1000 um (balls 9 voxels wide, bins of 2) took 19 % longer.
+/// grids, whose bins at the upper faces are cut), so that the bins' offsets (4 bytes a bin) take
+/// about half a byte per voxel at most however small the balls. Wider bins list more wells for a
+/// voxel to pass over: at 4 voxels a step of the explicit transport of set 1000 trees at 1000 um
+/// (balls 9 voxels wide, bins of 2) took 19 % longer.
 pub(crate) const MIN_BIN_EDGE: usize = 2;
 
 /// The bins of `wells` over a grid of `dims` voxels: cubes of an eighth of the widest box, at

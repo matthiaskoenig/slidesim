@@ -1,8 +1,8 @@
 //! A voxel run end to end on a CUDA device in single precision ([`voxel::run::run`]): the same
 //! store bit for bit and the same numbers on every run of the same build, the balance of its
-//! totals closed to 1e-6 by their double sums, no concentration below 0, a base step the
-//! levels it takes shorten, and a transport the device's free memory cannot hold refused before
-//! the perfusion.
+//! totals closed to 1e-6 by their double sums, no concentration below 0, the step of `time.dt` as
+//! on the CPU and one above a field's diffusion bound refused, and a transport the device's free
+//! memory cannot hold refused before the perfusion.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -137,33 +137,37 @@ fn a_single_precision_run_is_the_same_on_every_run() {
     }
 }
 
-/// The levels a run takes cap its base step, on a CUDA device as on the CPU: with
-/// `voxel.levels_max` 3 the run completes on 4 levels, its base step 8 stable steps of its
-/// fastest cell, shorter than the median tissue cell's.
+/// A run on a CUDA device steps with the study's `time.dt` as the CPU does: the same step, steps,
+/// diffusion bound, sweep depth and Courant number; a step above a field's diffusion bound is
+/// refused on the device as on the CPU, before the perfusion (no store).
 #[test]
-fn levels_max_shortens_the_base_step_on_a_cuda_device() {
+fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound() {
     let Some(_dev) = cuda_or_skip() else { return };
-    let dir = scratch("levels-max");
-    let free = study(&dir, "trees");
-    let capped = dir.join("capped.study.json");
-    let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&free).unwrap()).unwrap();
-    value["voxel"] = serde_json::json!({"levels_max": 3});
-    std::fs::write(&capped, value.to_string()).unwrap();
-    let unshortened = run(&free, &dir.join("free"), DeviceChoice::Cuda, Some(1)).unwrap();
-    let shortened = run(&capped, &dir.join("capped"), DeviceChoice::Cuda, Some(1)).unwrap();
-    let (u, s) = (&unshortened.transport[0], &shortened.transport[0]);
+    let dir = scratch("time-dt");
+    let path = study(&dir, "trees");
+    let on_cuda = run(&path, &dir.join("cuda"), DeviceChoice::Cuda, Some(1)).unwrap();
+    let on_cpu = run(&path, &dir.join("cpu"), DeviceChoice::Cpu, Some(1)).unwrap();
+    let (g, c) = (&on_cuda.transport[0], &on_cpu.transport[0]);
     eprintln!(
-        "base step {:.4e} s on {} levels, capped {:.4e} s on {} levels",
-        u.base_dt,
-        u.levels.len(),
-        s.base_dt,
-        s.levels.len()
+        "{} steps of {} s, bound {:.4e} s, depth {}, Courant number {:.4e}",
+        g.steps, g.dt, g.bound_dt, g.depth, g.courant
     );
-    assert!(u.levels.len() > 4, "{} levels", u.levels.len());
-    assert_eq!(s.levels.len(), 4);
-    assert_eq!(s.base_dt, 8.0 * s.stable_dt);
-    assert!(s.base_dt < u.base_dt);
-    assert!(s.residual <= 1e-6, "{:e}", s.residual);
+    let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(g.dt, value["time"]["dt"].as_f64().unwrap());
+    assert_eq!(
+        (g.dt, g.steps, g.bound_dt, g.depth, g.courant),
+        (c.dt, c.steps, c.bound_dt, c.depth, c.courant)
+    );
+    assert!(g.residual <= 1e-6, "{:e}", g.residual);
+
+    let mut long = value.clone();
+    long["time"]["dt"] = Value::from(1.01 * g.bound_dt);
+    let long_path = dir.join("long.study.json");
+    std::fs::write(&long_path, long.to_string()).unwrap();
+    let out = dir.join("long");
+    let error = run(&long_path, &out, DeviceChoice::Cuda, Some(1)).unwrap_err();
+    assert!(matches!(error, VoxelError::Step { .. }), "{error}");
+    assert!(!out.join(RESULT_STORE).exists(), "the run wrote a store");
 }
 
 /// The lines the run logs at the info level and above, its progress on stderr in the CLI.
@@ -188,8 +192,9 @@ impl log::Log for Lines {
 
 #[test]
 fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
-    // Set 10 trees at 1000 um, whose transport needs some 105 MB of device memory, with all the
-    // device's memory but 48 MiB taken by a buffer of the test: the run is refused with the
+    // Set 10 trees at 1000 um, whose transport needs 32 MiB of device memory (the driver pool's
+    // least, more than its arrays take), with all the device's memory but 16 MiB taken by a
+    // buffer of the test (some 6 MB are left on an RTX 4090): the run is refused with the
     // transport's need and the free bytes once the problem is assembled, before the perfusion is
     // solved (no progress line of it), and leaves no output. The free memory is the device's: the
     // test runs alone (.config/nextest.toml) and needs an idle GPU, which no other process
@@ -201,7 +206,7 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     let study = study(&dir, "trees");
     let out = dir.join("out");
     let stream = CudaContext::new(dev.ordinal()).unwrap().default_stream();
-    const LEFT: u64 = 48 << 20;
+    const LEFT: u64 = 16 << 20;
     let free = dev.free_memory().unwrap();
     let taken = stream.alloc_zeros::<u8>((free - LEFT) as usize).unwrap();
     stream.synchronize().unwrap();
@@ -212,10 +217,10 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     let VoxelError::Memory { part, needed, free } = &error else {
         panic!("not a memory error: {error}");
     };
-    // The bound of the assembled problem's, not the exact need of the plan's levels.
+    // The arrays of the assembled problem's transport, before the depth of its sweep is known.
     assert_eq!(
         part,
-        "the transport of field 'ged' (at most, before its time step levels are known)"
+        "the transport of field 'ged' (its arrays, before the depth of its sweep is known)"
     );
     assert!(free < needed && *needed < 4 * LEFT, "{error}");
     let lines = LINES.lock().unwrap().clone();

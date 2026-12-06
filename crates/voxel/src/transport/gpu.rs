@@ -69,9 +69,9 @@ macro_rules! launch {
     }};
 }
 
-/// A transport on a CUDA device, whichever its scheme and precision.
+/// A transport on a CUDA device, the sweep in either precision.
 pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
-    /// One base step from `t` by `h` s of `plan`, the plan the transport was built from.
+    /// One step from `t` by `h` s of `plan`, the plan the transport was built from.
     ///
     /// Errors: [`VoxelError::Cuda`] where a copy or a launch fails.
     fn step(&mut self, plan: &TransportPlan, t: f64, h: f64) -> Result<(), VoxelError>;
@@ -339,8 +339,8 @@ impl<R: Real> std::fmt::Debug for Sweep<R> {
 
 /// The number of in-flows of the nodes the device holds room for: the edges and the
 /// boundaries (every root a boundary).
-pub(crate) fn node_entries(explicit_faces: u64, boundaries: u64) -> u64 {
-    explicit_faces.saturating_add(boundaries)
+pub(crate) fn node_entries(edges: u64, boundaries: u64) -> u64 {
+    edges.saturating_add(boundaries)
 }
 
 /// A capacity error of `count` of `what`, beyond what a 32-bit index (less the bits a slot's
@@ -475,7 +475,7 @@ impl<R: Real> Sweep<R> {
             _ => None,
         };
         drop(tasks);
-        let entries = node_entries(sizes.explicit_faces, sizes.boundaries) as usize;
+        let entries = node_entries(sizes.edges, sizes.boundaries) as usize;
         let (node_start, node_split, node_from, node_flow) = slots.node_inflows::<R>(entries);
         let node_start = Buffer::from_host(device, &node_start)?;
         let node_split = Buffer::from_host(device, &node_split)?;

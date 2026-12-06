@@ -100,35 +100,16 @@ pub fn tube(r_um: f64, dp: f64) -> PerfusionProblem {
     }
 }
 
-/// The plan of `problem` and `flow` for `field` with `options` at its largest stable step: a
-/// single level, every cell stepping together.
-pub fn plan_at_stable_step(
+/// The plan of `problem` and `flow` for `field` with `options` and the sweep's step `dt` s,
+/// built on one thread.
+pub fn plan_at(
     problem: &PerfusionProblem,
     flow: &PerfusionSolution,
     field: &FieldSpec,
     options: &VoxelOptions,
+    dt: f64,
 ) -> TransportPlan {
-    let plan = TransportPlan::new(problem, flow, field, options).unwrap();
-    let dt = plan.stable_dt();
-    assert!(dt.is_finite() && dt > 0.0, "stable step {dt}");
-    let plan = plan.with_dt(dt).unwrap();
-    assert_eq!(plan.levels().max, 0, "levels at the stable step");
-    plan
-}
-
-/// The plan of `problem` and `flow` for `field` with `options` at its base step
-/// ([`TransportPlan::base_dt`]): the median tissue cell at level 0, faster cells on finer
-/// levels.
-pub fn plan_at_base_step(
-    problem: &PerfusionProblem,
-    flow: &PerfusionSolution,
-    field: &FieldSpec,
-    options: &VoxelOptions,
-) -> TransportPlan {
-    let plan = TransportPlan::new(problem, flow, field, options).unwrap();
-    let dt = plan.base_dt();
-    assert!(dt.is_finite() && dt > 0.0, "base step {dt}");
-    plan.with_dt(dt).unwrap()
+    on_one_thread(|| TransportPlan::new(problem, flow, field, options)?.with_step(dt)).unwrap()
 }
 
 /// The study, the scene's voxel grid at `voxel_um` and the vessel set of set 10 in a mode, with

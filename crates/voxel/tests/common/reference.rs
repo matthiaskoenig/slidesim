@@ -1,8 +1,8 @@
-//! The frozen reference extracts of the explicit multirate transport (MUSCL faces, Heun's
-//! method): the amounts of set 10 per region of the box every second of 300 s, in the trees and
-//! the beads mode, at 1000 and 400 um, with a bolus and with a constant infusion. They are written
-//! once, while the explicit scheme still runs (`tests/reference.rs`), and kept under
-//! `testdata/voxels/explicit` as the reference of the agreement gates of its successor, the
+//! The frozen reference extracts of the explicit transport the implicit sweep replaced (MUSCL
+//! faces, Heun's method, multirate steps): the amounts of set 10 per region of the box every
+//! second of 300 s, in the trees and the beads mode, at 1000 and 400 um, with a bolus and with a
+//! constant infusion. They were written once, while the explicit scheme still ran, and are kept
+//! under `testdata/voxels/explicit` as the reference of the agreement gates of its successor, the
 //! implicit sweep: its runs ([`run_case`]), their measures against a reference ([`compare`]), the
 //! gates ([`Gates`]) and the default step they choose ([`DEFAULT_DT`]).
 
@@ -167,8 +167,8 @@ impl Case {
 
     /// The options of the case: the bolus, 0.5 mM for 20 s at both inflow tags falling to 0 over
     /// the next second (`voxel.inflow`); the infusion, the shipped study as it is (the field at 0
-    /// at time 0 and held at 0.5 mM at both inflow tags). Otherwise the defaults: the Courant
-    /// number 0.45, at most 24 levels, curve times every second.
+    /// at time 0 and held at 0.5 mM at both inflow tags). Otherwise the defaults: curve times
+    /// every second.
     pub fn options(&self) -> VoxelOptions {
         let inflow = if self.bolus {
             (self.inflow_tags().iter())
@@ -218,9 +218,9 @@ pub struct Extract {
     pub device: String,
     /// The precision of the device's concentrations.
     pub precision: String,
-    /// The base step of the multirate scheme in s.
+    /// The step in s: the explicit scheme's base step (that of its level 0), the sweep's step.
     pub base_dt_s: f64,
-    /// The levels of the multirate scheme above level 0 (a level halves the step).
+    /// The explicit scheme's levels above level 0 (a level halves the step); 0 for the sweep.
     pub levels: u32,
     /// The times in s.
     pub times: Vec<f64>,

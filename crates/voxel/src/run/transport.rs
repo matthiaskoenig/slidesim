@@ -1,10 +1,10 @@
-//! The transport of a run's fields ([`transport_field`]): the times it stops at, the device
-//! memory it needs, and the totals it takes.
+//! The transport of a run's fields ([`transport_field`]): the check of their step, the times it
+//! stops at, the device memory it needs, and the totals it takes.
 
 use std::time::{Duration, Instant};
 
 use contracts::{
-    FieldSpec, Precision, VoxelLevel, VoxelOptions, VoxelTerminals, VoxelTransportSummary,
+    FieldSpec, Precision, VoxelOptions, VoxelTerminals, VoxelTransportSummary,
     VoxelTransportTimings, voxel_field,
 };
 use rayon::prelude::*;
@@ -12,22 +12,36 @@ use rayon::prelude::*;
 use crate::cuda::memory::ensure_transport_fits;
 use crate::perfusion::PerfusionSolution;
 use crate::store::{FieldLevels, Store, Total};
-use crate::transport::{CUDA_LEVELS_LIMIT, PlanSizes, Transport, TransportPlan};
+use crate::transport::{PlanSizes, Transport, TransportPlan, check_step};
 use crate::{Device, PerfusionProblem, VoxelError};
 
+/// Checks, from the assembled `problem` before its perfusion is solved, that the step `dt` s
+/// (the study's `time.dt`) is within the diffusion bound of every field of `fields`
+/// ([`check_step`]): a step too long for any field is refused before the first field steps.
+///
+/// Errors: those of [`check_step`], of the first field refused.
+pub(super) fn check_steps(
+    problem: &PerfusionProblem,
+    fields: &[FieldSpec],
+    dt: f64,
+) -> Result<(), VoxelError> {
+    for field in fields {
+        check_step(problem, field, dt)?;
+    }
+    Ok(())
+}
+
 /// Checks, from the assembled `problem` before its perfusion is solved, that the transport of
-/// the fields `fields` fits the device's free memory `free` ([`ensure_transport_fits`], an upper
-/// bound of its need before its levels are known, within 2 % of the need of a grid of millions of
-/// cells), at most `options.levels_max` levels above level 0 in `precision`. Every field's
-/// transport has the same cells and faces, and the fields are transported one after the other:
-/// the first field stands for them all.
+/// the fields `fields` fits the device's free memory `free` in `precision`
+/// ([`ensure_transport_fits`]: its arrays, all of its need but the graph of a step, which the
+/// depth of its sweep sizes). Every field's transport has the same cells and faces, and the
+/// fields are transported one after the other: the first field stands for them all.
 ///
 /// Errors: [`VoxelError::Memory`] naming the transport of the first field where it does not
 /// fit.
 pub(super) fn ensure_fields_fit(
     problem: &PerfusionProblem,
     fields: &[FieldSpec],
-    options: &VoxelOptions,
     precision: Precision,
     free: u64,
 ) -> Result<(), VoxelError> {
@@ -35,7 +49,7 @@ pub(super) fn ensure_fields_fit(
         return Ok(());
     };
     let sizes = PlanSizes::of(problem);
-    ensure_transport_fits(&sizes, &field.id, options.levels_max, precision, free)
+    ensure_transport_fits(&sizes, &field.id, precision, free)
 }
 
 /// A time the transport of a run stops at and takes the totals at: an output time, a curve time
@@ -101,37 +115,26 @@ pub(super) struct Transported<'a> {
 }
 
 /// The plan of the transport of `field` through `problem` with its steady flows `flow`
-/// ([`TransportPlan::new`]) with the base step at which the median tissue cell is stable
-/// ([`TransportPlan::base_dt`]), at most `options.curve_dt`, `end` and the longest step within
-/// the levels the run takes ([`TransportPlan::longest_dt`] of `options.levels_max`, and of
-/// [`crate::transport::CUDA_LEVELS_LIMIT`] on a CUDA `device`), and its levels.
+/// ([`TransportPlan::new`]) and `options`, with the step `dt` s, the study's `time.dt`
+/// ([`TransportPlan::with_step`]).
 ///
-/// Errors: those of [`TransportPlan::new`] and [`TransportPlan::with_dt`].
+/// Errors: those of [`TransportPlan::new`] and [`TransportPlan::with_step`].
 pub(super) fn plan_field(
     problem: &PerfusionProblem,
     flow: &PerfusionSolution,
     field: &FieldSpec,
     options: &VoxelOptions,
-    device: &Device,
-    end: f64,
+    dt: f64,
 ) -> Result<TransportPlan, VoxelError> {
-    let plan = TransportPlan::new(problem, flow, field, options)?;
-    // The levels the run takes: a base step longer than the longest within them would need
-    // more, so the run shortens it rather than refuse (R32).
-    let levels_cap = match device {
-        Device::Cpu { .. } => options.levels_max,
-        Device::Cuda(_) => options.levels_max.min(u32::from(CUDA_LEVELS_LIMIT)),
-    };
-    let dt = (plan.base_dt().min(options.curve_dt).min(end)).min(plan.longest_dt(levels_cap));
-    plan.with_dt(dt)
+    TransportPlan::new(problem, flow, field, options)?.with_step(dt)
 }
 
 /// The least wall time between two lines of a transport's progress between output times.
 const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 
 /// A line of the progress of the transport of the field `id` on stderr ([`log::info!`]): the
-/// simulated time `t` of `end` s, the base steps, the wall time of its steps `elapsed`, and from
-/// the rate so far the wall time left.
+/// simulated time `t` of `end` s, the steps, the wall time of its steps `elapsed`, and from the
+/// rate so far the wall time left.
 fn progress(id: &str, t: f64, end: f64, steps: u64, elapsed: Duration) {
     let elapsed = elapsed.as_secs_f64();
     let left = if t > 0.0 {
@@ -140,8 +143,7 @@ fn progress(id: &str, t: f64, end: f64, steps: u64, elapsed: Duration) {
         String::new()
     };
     log::info!(
-        "voxel run: transport of {id}: {t:.3} s of {end:.3} s, {steps} base steps, {} \
-         elapsed{left}",
+        "voxel run: transport of {id}: {t:.3} s of {end:.3} s, {steps} steps, {} elapsed{left}",
         wall(elapsed)
     );
 }
@@ -163,8 +165,8 @@ fn wall(seconds: f64) -> String {
 
 /// The transport of the field of `run` from time 0 to `time.end` with its plan `plan`
 /// ([`plan_field`], begun at `planning`), advanced from stop to stop ([`stops`],
-/// [`Transport::advance_with`]: the base steps of the plan's step, the last before a stop
-/// shortened to it), with a line of its progress on stderr at each output time and between them
+/// [`Transport::advance_with`]: the steps of the plan's step, the last before a stop shortened to
+/// it), with a line of its progress on stderr at each output time and between them
 /// at most every 30 s ([`PROGRESS_EVERY`]). At each output time it writes the field into
 /// `store`, weighted by the blood volume `porosity * tissue_fraction`, every level or without
 /// levels 0 and 1 ([`FieldLevels::Coarse`]) at a time `voxel.full_resolution_times` does not
@@ -178,7 +180,9 @@ pub(super) fn transport_field(
 ) -> Result<(VoxelTransportSummary, Vec<Total>), VoxelError> {
     let field = run.field;
     let id = &field.id;
-    let (stable_dt, dt) = (plan.stable_dt(), plan.dt());
+    // Of the plan before a CUDA device takes its faces.
+    let (dt, bound_dt) = (plan.dt(), plan.bound_dt());
+    let (depth, courant) = (plan.order().depth() as u64, plan.courant(dt));
     let tags: Vec<String> = run.terminals.tags().map(String::from).into();
     let mut transport = Transport::new(plan, run.device, run.precision)?;
     let plan_time = planning.elapsed().as_secs_f64();
@@ -200,7 +204,7 @@ pub(super) fn transport_field(
         let stepping = Instant::now();
         transport.advance_with(stop.t, |t, steps, wait| {
             if reported.elapsed() >= PROGRESS_EVERY {
-                // The device runs a few base steps behind its queue: the line counts those it ran.
+                // The device runs a few steps behind its queue: the line counts those it ran.
                 wait()?;
                 progress(id, t, run.end, steps, steps_time + stepping.elapsed());
                 reported = Instant::now();
@@ -228,33 +232,14 @@ pub(super) fn transport_field(
         }
     }
 
-    let base_steps = transport.steps();
-    let levels = transport.plan().levels();
-    let counts = levels.histogram();
-    let mut faces = levels.well_links.clone();
-    faces.resize(counts.len(), 0);
-    for &l in &levels.face {
-        faces[usize::from(l)] += 1;
-    }
-    let levels = (counts.iter().zip(&faces).enumerate())
-        .map(|(l, (&cells, &faces))| {
-            let steps = base_steps.saturating_mul(1u64 << l);
-            VoxelLevel {
-                level: l as u32,
-                cells,
-                faces,
-                steps,
-                face_events: faces.saturating_mul(steps),
-            }
-        })
-        .collect();
     let residual = curves.residual.iter().fold(0.0, |m: f64, r| m.max(r.abs()));
     let summary = VoxelTransportSummary {
         field: field.id.clone(),
-        base_dt: dt,
-        stable_dt,
-        base_steps,
-        levels,
+        dt,
+        bound_dt,
+        steps: transport.steps(),
+        depth,
+        courant,
         residual,
         timings: VoxelTransportTimings {
             plan: plan_time,
@@ -406,35 +391,33 @@ fn field_totals(id: &str, tags: &[String], curves: Curves) -> Vec<Total> {
 
 #[cfg(test)]
 mod tests {
-    use contracts::{FieldSpec, Precision, VoxelOptions};
+    use contracts::{FieldSpec, Precision};
 
     use super::{Stop, ensure_fields_fit, stops, wall};
     use crate::VoxelError;
-    use crate::cuda::memory::{TransportCounts, transport_bytes};
+    use crate::cuda::memory::sweep_bytes;
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
 
     #[test]
-    fn a_transport_beyond_the_free_memory_is_refused_before_the_solve_from_its_bound() {
-        // The bound of the problem's transport fits in exactly its bytes and not in one less,
-        // the error naming the first field and the bound; no field, nothing to fit.
+    fn a_transport_beyond_the_free_memory_is_refused_before_the_solve_from_its_arrays() {
+        // The arrays of the problem's transport fit in exactly their bytes and not in one less,
+        // the error naming the first field and the bytes; no field, nothing to fit.
         let (problem, _) = block();
         let field = |id: &str| -> FieldSpec {
             serde_json::from_str(&format!(r#"{{"id": "{id}", "diffusion": 300.0}}"#)).unwrap()
         };
         let fields = [field("ged"), field("other")];
-        let options = VoxelOptions::default();
         for precision in [Precision::Single, Precision::Double] {
-            let bound = TransportCounts::bound(&PlanSizes::of(&problem), options.levels_max);
-            let bound = transport_bytes(&bound, precision);
-            assert!(ensure_fields_fit(&problem, &fields, &options, precision, bound).is_ok());
-            let refused = ensure_fields_fit(&problem, &fields, &options, precision, bound - 1);
+            let bound = sweep_bytes(&PlanSizes::of(&problem), 0, precision);
+            assert!(ensure_fields_fit(&problem, &fields, precision, bound).is_ok());
+            let refused = ensure_fields_fit(&problem, &fields, precision, bound - 1);
             let Err(VoxelError::Memory { part, needed, free }) = refused else {
                 panic!("{refused:?}");
             };
             assert_eq!((needed, free), (bound, bound - 1));
-            assert!(part.contains("'ged' (at most"), "{part}");
-            assert!(ensure_fields_fit(&problem, &[], &options, precision, 0).is_ok());
+            assert!(part.contains("'ged' (its arrays"), "{part}");
+            assert!(ensure_fields_fit(&problem, &[], precision, 0).is_ok());
         }
     }
 

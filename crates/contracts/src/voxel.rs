@@ -305,18 +305,6 @@ pub struct Inflow {
     pub points: Vec<[f64; 2]>,
 }
 
-/// The highest `voxel.levels_max`: a base step of the multirate transport splits into `2^63`
-/// substeps at most, which a 64-bit counter still holds.
-pub const LEVELS_MAX_LIMIT: u32 = 63;
-
-fn default_levels_max() -> u32 {
-    24
-}
-
-fn default_cfl() -> f64 {
-    0.45
-}
-
 fn default_curve_dt() -> f64 {
     1.0
 }
@@ -326,26 +314,14 @@ fn default_curve_dt() -> f64 {
 ///
 /// Where the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by
 /// the tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table
-/// for the tag, or else from the field's constant `dirichlet` boundary on that tag.
+/// for the tag, or else from the field's constant `dirichlet` boundary on that tag. The step of
+/// the transport is the study's `time.dt`, which every field's diffusion bounds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelOptions {
     /// The precision of the states on a GPU, `single` (default) or `double`.
     #[serde(default)]
     pub precision: Precision,
-    /// The most time step levels of the multirate transport above level 0 (a level halves the
-    /// step), in [1, 63], default 24. Where the fastest cell would need more at the base step,
-    /// the run shortens the base step to its stable step times `2^levels_max` (on a CUDA device
-    /// times at most `2^16`).
-    #[serde(default = "default_levels_max")]
-    #[schemars(range(min = 1, max = 63))]
-    pub levels_max: u32,
-    /// The Courant number of the transport's steps, in (0, 0.5], default 0.45: above 0.5 the
-    /// MUSCL faces (which take up to twice their upwind cell's value out of it) may turn a
-    /// concentration negative.
-    #[serde(default = "default_cfl")]
-    #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 0.5))]
-    pub cfl: f64,
     /// Inflow concentrations over time, at most one per tag and field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inflow: Vec<Inflow>,
@@ -365,8 +341,6 @@ impl Default for VoxelOptions {
     fn default() -> VoxelOptions {
         VoxelOptions {
             precision: Precision::default(),
-            levels_max: default_levels_max(),
-            cfl: default_cfl(),
             inflow: Vec::new(),
             full_resolution_times: None,
             curve_dt: default_curve_dt(),
@@ -383,19 +357,6 @@ impl VoxelOptions {
         fields: &[FieldSpec],
         time: &TimeSpec,
     ) -> Result<(), ContractError> {
-        if !(1..=LEVELS_MAX_LIMIT).contains(&self.levels_max) {
-            return Err(invalid(format!(
-                "voxel.levels_max must be in [1, {LEVELS_MAX_LIMIT}] (a base step splits into at \
-                 most 2^{LEVELS_MAX_LIMIT} substeps), got {}",
-                self.levels_max
-            )));
-        }
-        if !(self.cfl.is_finite() && self.cfl > 0.0 && self.cfl <= 0.5) {
-            return Err(invalid(format!(
-                "voxel.cfl must be in (0, 0.5] (MUSCL positivity), got {}",
-                self.cfl
-            )));
-        }
         if !(self.curve_dt.is_finite() && self.curve_dt > 0.0) {
             return Err(invalid(format!(
                 "voxel.curve_dt must be finite and > 0, got {}",
