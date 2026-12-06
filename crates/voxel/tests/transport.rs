@@ -440,22 +440,6 @@ fn outputs_and_curve_times_the_step_does_not_divide_are_hit_exactly() {
 }
 
 #[test]
-fn a_step_that_is_not_exactly_representable_takes_no_extra_steps() {
-    // 0.1 s to curve times every second: `start + k dt` rounds below the stop in some seconds,
-    // and a rest of `dt (1 + 1e-15)` is still one step, so 300 s take 3000 steps, not 3034.
-    let dir = scratch("steps-to-rounding");
-    let study = beads_study(&dir, |study| {
-        study["time"]["dt"] = Value::from(0.1);
-        study["time"]["end"] = Value::from(300.0);
-        study["time"]["outputs"] = serde_json::json!([0.0, 300.0]);
-        study["voxel"] = serde_json::json!({"curve_dt": 1.0});
-    });
-    let summary = run(&study, &dir.join("out"), DeviceChoice::Cpu, Some(1)).unwrap();
-    let transport = &summary.transport[0];
-    assert_eq!((transport.dt, transport.steps), (0.1, 3000));
-}
-
-#[test]
 fn each_field_of_a_study_is_checked_against_its_own_diffusion_bound() {
     // Two fields, diffusing at 300 and 3e5 um^2/s, at a step of 1 s between their bounds (0.45 h^2
     // / (6 d) in a full voxel of 1000 um, 250 s and 0.25 s, down to half that in a partial one):

@@ -404,3 +404,27 @@ fn steps_to(
         k += 1;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::steps_to;
+
+    #[test]
+    fn a_step_that_is_not_exactly_representable_takes_no_extra_steps() {
+        // 0.1 s to curve stops every second: `start + k dt` rounds below the stop in some
+        // seconds, and a rest of `dt (1 + 1e-15)` is still one step: 300 s take 3000 steps, none
+        // above dt or below dt / 2.
+        let dt = 0.1;
+        let mut steps = Vec::new();
+        for second in 0..300 {
+            let (start, end) = (f64::from(second), f64::from(second + 1));
+            steps_to(start, end, dt, |_, h| {
+                steps.push(h);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(steps.len(), 3000);
+        assert!(steps.iter().all(|&h| h <= dt && h >= 0.5 * dt), "{steps:?}");
+    }
+}
