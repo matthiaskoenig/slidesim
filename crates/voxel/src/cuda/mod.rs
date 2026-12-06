@@ -9,7 +9,9 @@
 //! `~/.cache/slidesim/nvrtc`) by the SHA-256 of the source, the options and NVRTC's version, and
 //! in memory per device.
 
+pub(crate) mod download;
 pub mod memory;
+pub(crate) mod scan;
 pub(crate) mod wells;
 
 use std::collections::HashMap;
@@ -24,6 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::VoxelError;
 use crate::perfusion::multigrid::COARSEST;
+use download::Downloads;
 
 /// The source of the definitions every kernel source starts with.
 pub(crate) const COMMON: &str = include_str!("../../kernels/common.cuh");
@@ -39,6 +42,12 @@ pub(crate) const COARSEST_THREADS: u32 = 512;
 
 // The coarsest level has at most COARSEST cells along each axis, a thread each.
 const _: () = assert!(COARSEST.pow(3) <= COARSEST_THREADS as usize);
+
+/// The NVRTC options of every module ([`CudaDevice::module`]): no product and sum fused into one
+/// rounding (`--fmad=false`), so each operation of a kernel rounds as on the CPU and the device's
+/// double precision has the CPU's bits. A property of the engine, not of a call: no module is
+/// compiled without it.
+pub const FIXED_OPTIONS: [&str; 1] = ["--fmad=false"];
 
 /// The constants every kernel source is compiled with (`-D<name>=<value>`), so the kernels and
 /// the launches agree and the constants enter the PTX cache's key.
@@ -129,6 +138,8 @@ struct Inner {
     /// The least free memory the driver reported when a solve had allocated its buffers, since
     /// the device was opened or [`CudaDevice::reset_peak_bytes`]; `u64::MAX` for none.
     lowest_free: AtomicU64,
+    /// The copies of the output to the host, made on their first use.
+    downloads: Mutex<Option<Arc<Downloads>>>,
 }
 
 impl std::fmt::Debug for CudaDevice {
@@ -167,15 +178,20 @@ impl CudaDevice {
         }
         let ctx = CudaContext::new(ordinal)
             .map_err(|e| cuda_error(&format!("cannot open CUDA device {ordinal}"), e))?;
-        // One stream runs everything in order: no events to order streams.
+        // One stream runs everything in order but the copies of the output: the engine orders
+        // those by events of its own.
         // SAFETY: cudarc's contract is the synchronization between streams. Every slice of the
         // engine is allocated, used and freed on one stream, the context's default stream
         // (`stream` below, shared by every `CudaDevice` of the context), in the order of its
         // work, so no slice is used on another stream, before its allocation has finished there
-        // or after its free. The one other stream, a capture stream
-        // ([`CudaDevice::capture_stream`]), runs nothing: the launches recorded on it, after the
-        // default stream has been synchronized with every slice allocated, become a graph that
-        // runs on the default stream, in its order, while its slices are alive.
+        // or after its free, but the output's. A capture stream ([`CudaDevice::capture_stream`])
+        // runs nothing: the launches recorded on it, after the default stream has been
+        // synchronized with every slice allocated, become a graph that runs on the default
+        // stream, in its order, while its slices are alive. The stream of the copies of the
+        // output ([`Downloads`]) reads a slice of the default stream only after an event the
+        // default stream recorded once the kernels writing it were queued, and the default
+        // stream waits for the copy's event before any later kernel writes the slice or the
+        // slice is freed (`Pyramid`'s drop).
         unsafe { ctx.disable_event_tracking() };
         let name = ctx.name().map_err(|e| cuda_error("the device's name", e))?;
         let capability = (ctx.compute_capability())
@@ -195,6 +211,7 @@ impl CudaDevice {
                 live: AtomicU64::new(0),
                 peak: AtomicU64::new(0),
                 lowest_free: AtomicU64::new(u64::MAX),
+                downloads: Mutex::new(None),
             }),
         })
     }
@@ -310,6 +327,19 @@ impl CudaDevice {
         (self.inner.ctx.new_stream()).map_err(|e| cuda_error("a stream to capture a graph on", e))
     }
 
+    /// The copies of the output to the host ([`Downloads`]), made on the first call.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver fails.
+    pub(crate) fn downloads(&self) -> Result<Arc<Downloads>, VoxelError> {
+        let mut downloads = (self.inner.downloads.lock()).unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = &*downloads {
+            return Ok(d.clone());
+        }
+        let d = Arc::new(Downloads::new(&self.inner.ctx)?);
+        *downloads = Some(d.clone());
+        Ok(d)
+    }
+
     /// Counts `bytes` more held by the engine's buffers.
     fn hold(&self, bytes: u64) {
         let live = self.inner.live.fetch_add(bytes, Ordering::SeqCst) + bytes;
@@ -330,10 +360,10 @@ impl CudaDevice {
 
     /// The module `name` of the kernel source `source` (without the common definitions, which
     /// are put before it) compiled for `precision` (`-DREAL=float` or `-DREAL=double`) and the
-    /// device's compute capability with the further NVRTC options `flags`, and loaded: compiled
-    /// with NVRTC on its first use on any device of the same capability, then read from the PTX
-    /// cache, and kept per device by its name, precision and flags (a module of other flags is
-    /// another module).
+    /// device's compute capability, without fused multiply-adds ([`FIXED_OPTIONS`]), with the
+    /// further NVRTC options `flags`, and loaded: compiled with NVRTC on its first use on any
+    /// device of the same capability, then read from the PTX cache, and kept per device by its
+    /// name, precision and flags (a module of other flags is another module).
     ///
     /// Errors: [`VoxelError::Cuda`] where NVRTC fails (with its log) or the driver cannot load
     /// the PTX.
@@ -364,8 +394,8 @@ impl CudaDevice {
         Ok(module)
     }
 
-    /// The PTX of `source` for `precision` with the options `flags`, from the cache or compiled
-    /// (and then cached).
+    /// The PTX of `source` for `precision` with the [`FIXED_OPTIONS`] and the options `flags`,
+    /// from the cache or compiled (and then cached).
     fn ptx(
         &self,
         name: &str,
@@ -379,6 +409,7 @@ impl CudaDevice {
         };
         let arch = nvrtc_arch(self.inner.capability)?;
         let mut options = vec![format!("-DREAL={real}")];
+        options.extend(FIXED_OPTIONS.iter().map(|option| option.to_string()));
         options.extend(defines());
         options.push(format!("--gpu-architecture={arch}"));
         options.extend(flags.iter().map(|flag| flag.to_string()));
@@ -557,26 +588,59 @@ mod tests {
     use super::write_atomically;
     use crate::testing::cuda_or_skip;
 
+    /// A product and a sum NVRTC fuses into one `fma` where it may.
+    const FUSABLE: &str =
+        r#"extern "C" __global__ void scale(REAL* x) { x[0] = x[0] * x[1] + (REAL)SCALE; }"#;
+
     #[test]
     fn a_module_of_other_flags_is_compiled_apart() {
         // The same name and precision with other NVRTC flags is another module; the same flags
         // find the module kept.
         let Some(dev) = cuda_or_skip() else { return };
-        let source =
-            r#"extern "C" __global__ void scale(REAL* x) { x[0] = x[0] * (REAL)2 + x[0]; }"#;
-        let plain = dev.module("flags", source, Precision::Single, &[]).unwrap();
-        let exact = dev
-            .module("flags", source, Precision::Single, &["--fmad=false"])
+        let two = dev
+            .module("flags", FUSABLE, Precision::Single, &["-DSCALE=2"])
             .unwrap();
-        assert!(!Arc::ptr_eq(&plain, &exact));
+        let three = dev
+            .module("flags", FUSABLE, Precision::Single, &["-DSCALE=3"])
+            .unwrap();
+        assert!(!Arc::ptr_eq(&two, &three));
         let again = dev
-            .module("flags", source, Precision::Single, &["--fmad=false"])
+            .module("flags", FUSABLE, Precision::Single, &["-DSCALE=3"])
             .unwrap();
-        assert!(Arc::ptr_eq(&exact, &again));
+        assert!(Arc::ptr_eq(&three, &again));
         assert!(Arc::ptr_eq(
-            &plain,
-            &dev.module("flags", source, Precision::Single, &[]).unwrap()
+            &two,
+            &dev.module("flags", FUSABLE, Precision::Single, &["-DSCALE=2"])
+                .unwrap()
         ));
+    }
+
+    #[test]
+    fn every_module_is_compiled_without_fused_multiply_adds() {
+        // The fixed options leave a product and a sum two roundings in either precision, with
+        // no flag of the call's: the PTX holds a `mul` and an `add`, no `fma`. The same source
+        // compiled by NVRTC without them holds an `fma`, so the check sees the option.
+        let Some(dev) = cuda_or_skip() else { return };
+        let body = |ptx: &str| ptx[ptx.find(".entry scale").unwrap()..].to_string();
+        for (precision, real) in [(Precision::Single, "float"), (Precision::Double, "double")] {
+            let fixed = body(
+                &dev.ptx("fused", FUSABLE, precision, &["-DSCALE=2"])
+                    .unwrap(),
+            );
+            assert!(!fixed.contains("fma."), "{precision:?}: {fixed}");
+            assert!(fixed.contains("mul.") && fixed.contains("add."), "{fixed}");
+            let options = vec![format!("-DREAL={real}"), "-DSCALE=2".into()];
+            let plain = cudarc::nvrtc::compile_ptx_with_opts(
+                FUSABLE,
+                cudarc::nvrtc::CompileOptions {
+                    options,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .to_src();
+            assert!(body(&plain).contains("fma."), "{precision:?}: {plain}");
+        }
     }
 
     #[test]

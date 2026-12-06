@@ -66,14 +66,12 @@ impl SweepOrder {
     ///
     /// Errors: [`VoxelError::Cycle`] for a flow above 0 from a cell whose pressure is not above
     /// its downwind cell's (a flow against the pressures, which would close a cycle), naming
-    /// the first such flow met in the order; [`VoxelError::Contract`] for a plan whose faces are
-    /// released ([`TransportPlan::faces_released`]) and for pressures of `flow` that are not
-    /// those of the plan's problem (their lengths).
+    /// the first such flow met in the order; [`VoxelError::Contract`] for pressures of `flow`
+    /// that are not those of the plan's problem (their lengths).
     pub(crate) fn new(
         plan: &TransportPlan,
         flow: &PerfusionSolution,
     ) -> Result<SweepOrder, VoxelError> {
-        plan.ensure_faces()?;
         let sorting = Instant::now();
         let pressures = pressures(plan, flow)?;
         let visit = visit_order(&pressures);

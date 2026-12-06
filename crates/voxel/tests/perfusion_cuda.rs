@@ -13,7 +13,7 @@ use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
 use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
-use voxel::testing::cuda_or_skip;
+use voxel::testing::{self, cuda_or_skip};
 use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
@@ -234,6 +234,74 @@ fn gpu_perfusion_is_bitwise_reproducible() {
             let second = solve(&format!("{what}, second"), &problem, &gpu, precision);
             assert!(solution_bits(&first) == solution_bits(&second), "{what}");
         }
+    }
+}
+
+#[test]
+fn the_device_imbalance_equals_the_host_imbalance() {
+    // At the CPU's solution, the imbalance and the magnitudes `S` the GPU's check sums on the
+    // device (the tissue's rows in the CPU's blocks, the wells' couplings per well and over the
+    // wells) have the bits of the CPU's.
+    let Some(dev) = cuda_or_skip() else { return };
+    for mode in ["trees", "beads"] {
+        let problem = set_10_problem(mode, 1000.0);
+        let what = format!("set 10 {mode} at 1000 um");
+        let cpu = solve(&format!("{what}, CPU"), &problem, &ONE, Precision::Double);
+        let host = on_one_thread(|| testing::perfusion_check(&problem, &cpu, None)).unwrap();
+        let device = testing::perfusion_check(&problem, &cpu, Some(&dev)).unwrap();
+        eprintln!("{what}: host {host:?}, device {device:?}");
+        assert!(host.1 > 0.0, "{what}: {host:?}");
+        assert_eq!(
+            [host.0.to_bits(), host.1.to_bits()],
+            [device.0.to_bits(), device.1.to_bits()],
+            "{what}: host {host:?}, device {device:?}"
+        );
+    }
+}
+
+/// The FNV-1a hash of the bits of `values`, each value's eight bytes from the lowest.
+fn fnv1a(hash: u64, values: &[f64]) -> u64 {
+    (values.iter())
+        .flat_map(|x| x.to_bits().to_le_bytes())
+        .fold(hash, |h, byte| {
+            (h ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
+/// The hash of the pressures of set 10 trees at 400 um solved on the GPU in double (the voxels',
+/// then the nodes'; [`fnv1a`]) on an RTX 4090 with the NVRTC of CUDA 12, every kernel compiled
+/// with `--fmad=false`: recorded with the wells' links found from the balls, before the voxels'
+/// links were stored, which must keep the bits. Another device or NVRTC may round the V-cycle's
+/// `float` or `double` operations otherwise: re-pin it there from the hash the test prints, with
+/// the links from the balls, after a change that is meant to change the bits.
+const TREES_400_PRESSURES: u64 = 0x77eb_36fe_d70e_cc69;
+
+#[test]
+fn the_well_csr_matvec_keeps_the_bits() {
+    let Some(dev) = cuda_or_skip() else { return };
+    let problem = set_10_problem("trees", 400.0);
+    // The links found from the balls at each use, as where they do not fit, and stored.
+    for from_balls in [true, false] {
+        let what = format!("set 10 trees at 400 um, GPU double, from the balls {from_balls}");
+        let solution = on_one_thread(|| {
+            testing::perfusion_timed(&problem, &dev, Precision::Double, RTOL, from_balls)
+        })
+        .unwrap()
+        .0;
+        let hash = fnv1a(0xcbf2_9ce4_8422_2325, &solution.tissue_pa);
+        let hash = fnv1a(hash, &solution.node_pa);
+        eprintln!(
+            "{what}: {} iterations, pressures' hash {hash:#018x}",
+            solution.iterations
+        );
+        assert_eq!(
+            hash,
+            TREES_400_PRESSURES,
+            "{what}: hash {hash:#018x}; the pin is the device's and NVRTC's ({}): on another, or \
+             after a change meant to change the bits, re-pin TREES_400_PRESSURES to the hash of \
+             the links from the balls",
+            dev.name()
+        );
     }
 }
 
@@ -514,9 +582,10 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
     }
 }
 
-/// The measurements of the report: set 10 beads at 1000, 400 and 200 um and trees at 1000 um, in
-/// double and single precision on the GPU and in double on `SLIDESIM_CPU_THREADS` CPU threads
-/// (default 32). Run on hu-gpu with `--ignored --nocapture`.
+/// The measurements of the report: set 10 beads at 1000, 400 and 200 um and trees at 1000, 400
+/// and 200 um, in double and single precision on the GPU (the setup, the iterations and the time
+/// per iteration, the finish) and in double on `SLIDESIM_CPU_THREADS` CPU threads (default 32).
+/// Run on hu-gpu with `--ignored --nocapture`.
 #[test]
 #[ignore = "a benchmark of minutes, for the report on a CUDA machine"]
 fn gpu_perfusion_timings_on_set_10() {
@@ -525,10 +594,11 @@ fn gpu_perfusion_timings_on_set_10() {
         .ok()
         .and_then(|t| t.parse().ok())
         .unwrap_or(32);
-    let gpu = Device::Cuda(dev.clone());
     let cpu = Device::Cpu { threads };
     for (mode, voxel_um) in [
         ("trees", 1000.0),
+        ("trees", 400.0),
+        ("trees", 200.0),
         ("beads", 1000.0),
         ("beads", 400.0),
         ("beads", 200.0),
@@ -541,7 +611,12 @@ fn gpu_perfusion_timings_on_set_10() {
             &cpu,
             Precision::Double,
         );
-        for precision in [Precision::Double, Precision::Single] {
+        // The wells' links stored, and found from the balls at each use (trees only).
+        let ways = if mode == "trees" { 2 } else { 1 };
+        for (precision, from_balls) in [Precision::Double, Precision::Single]
+            .into_iter()
+            .flat_map(|p| [(p, false), (p, true)].into_iter().take(ways))
+        {
             let before = dev.free_memory().unwrap();
             dev.reset_peak_bytes();
             let pool = ThreadPoolBuilder::new()
@@ -549,16 +624,26 @@ fn gpu_perfusion_timings_on_set_10() {
                 .build()
                 .unwrap();
             let start = Instant::now();
-            let on_gpu = pool
-                .install(|| perfusion::solve(&problem, &gpu, precision, RTOL))
+            let (on_gpu, times) = pool
+                .install(|| testing::perfusion_timed(&problem, &dev, precision, RTOL, from_balls))
                 .unwrap();
+            let links = if from_balls {
+                "links from the balls"
+            } else {
+                "links stored"
+            };
             eprintln!(
-                "{what}, GPU {precision:?} ({threads} host threads): {} iterations, residual \
-                 {:.3e}, imbalance {:.3e}, {:.3} s",
+                "{what}, GPU {precision:?}, {links} ({threads} host threads): {} iterations, \
+                 residual {:.3e}, imbalance {:.3e}, {:.3} s: setup {:.3} s, iterations {:.3} s \
+                 ({:.1} ms per iteration), finish {:.3} s",
                 on_gpu.iterations,
                 on_gpu.residual,
                 on_gpu.imbalance,
-                start.elapsed().as_secs_f64()
+                start.elapsed().as_secs_f64(),
+                times.setup,
+                times.iterations,
+                1e3 * times.iterations / f64::from(on_gpu.iterations.max(1)),
+                times.finish,
             );
             let tissue = max_relative_difference(&on_gpu.tissue_pa, &reference.tissue_pa, &what);
             let taken = before.saturating_sub(dev.lowest_free_memory().unwrap());

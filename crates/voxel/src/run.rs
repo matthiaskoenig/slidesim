@@ -1,6 +1,7 @@
 //! A voxel study end to end ([`run`]): the steady perfusion, the transport of the fields, the
 //! store `result/3` and the summary `voxel-summary/1`, without PETSc.
 
+pub mod output;
 mod transport;
 
 use std::path::Path;
@@ -15,6 +16,7 @@ use contracts::{
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
+use self::output::{OutputJob, Writer};
 use self::transport::{
     Transported, check_steps, ensure_fields_fit, plan_field, stops, transport_field,
 };
@@ -22,6 +24,7 @@ use crate::host::HostRun;
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
 use crate::store::{RESULT_STORE, Store, Total};
+use crate::transport::{DeviceFlows, Transport};
 use crate::{CudaDevice, Device, PerfusionProblem, VesselGraph, VoxelError, host};
 
 pub use contracts::DeviceChoice;
@@ -78,9 +81,13 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///   continuity residual added, and the balance residual `amount - amount(0) - inflow +
 ///   outflow - continuity` relative to `amount(0) + inflow`.
 ///
-/// Every step but the summary's file runs on a rayon pool of the run's threads; the store and
-/// the numbers of the summary (but its timings) are the same on any number of them, and on a
-/// CUDA device the same on every run of the same build.
+/// Every step but the summary's file runs on a rayon pool of the run's threads, but the store's
+/// writing: from the properties on it runs on a thread of its own, its chunks compressed on a
+/// pool of as many threads on a CUDA device and a quarter of them on the CPU, while the run goes
+/// on ([`output::Writer`]), and on a CUDA device the levels of each output time are made on the
+/// device and copied from it while the transport steps on ([`Transport::field_levels`]). The
+/// store and the numbers of the summary (but its timings) are the same on any number of threads,
+/// and on a CUDA device the same on every run of the same build.
 ///
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
@@ -94,12 +101,26 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// before the perfusion is solved, else from its whole need before it allocates; and every error
 /// of [`PerfusionProblem::assemble`], [`perfusion::solve`],
 /// [`crate::transport::TransportPlan::new`], [`crate::transport::TransportPlan::with_step`],
-/// [`crate::transport::Transport`] and [`Store`].
+/// [`crate::transport::Transport`], [`Store`] and its writer ([`output::Writer`]).
 pub fn run(
     study_path: &Path,
     out: &Path,
     device: DeviceChoice,
     threads: Option<usize>,
+) -> Result<VoxelSummary, VoxelError> {
+    run_with(study_path, out, device, threads, |_| {})
+}
+
+/// [`run`], calling `on_store` with the path of the store on the run's thread once the store is
+/// created and before its writer starts: the tests' hook to fail the writing of a run at a
+/// point of their choosing.
+#[doc(hidden)]
+pub fn run_with(
+    study_path: &Path,
+    out: &Path,
+    device: DeviceChoice,
+    threads: Option<usize>,
+    on_store: impl FnOnce(&Path) + Send,
 ) -> Result<VoxelSummary, VoxelError> {
     let started = Instant::now();
     log::info!("voxel run: setup");
@@ -176,7 +197,19 @@ pub fn run(
 
         log::info!("voxel run: perfusion");
         let solving = Instant::now();
-        let solution = perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?;
+        // On a CUDA device the pressures and the conductances stay there after the solve for the
+        // transport's flows, which are built there.
+        let (solution, mut on_device) = match &on {
+            Device::Cuda(gpu) => {
+                let (solution, on_device) =
+                    perfusion::solve_on_device(&problem, gpu, precision, PERFUSION_RTOL)?;
+                (solution, Some(on_device))
+            }
+            Device::Cpu { .. } => (
+                perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?,
+                None,
+            ),
+        };
         let solve = solving.elapsed().as_secs_f64();
         // The conductances are the solve's alone.
         problem.face_g = Default::default();
@@ -197,33 +230,55 @@ pub fn run(
             fields: study.fields.iter().map(|f| f.id.clone()).collect(),
             properties,
         };
-        let mut store = Store::create(out, &grid, &meta)?;
-        let pressure: Vec<f32> = solution.tissue_pa.iter().map(|&p| p as f32).collect();
-        store.write_property("pressure", &pressure, None)?;
-        drop(pressure);
+        // The store is written on threads of its own from here, while the run goes on: the
+        // properties wait in the host's memory to be written while the plans are built.
+        let queue = output::QUEUED_BYTES_PER_VOXEL.saturating_mul(voxels);
+        let store = Store::create(out, &grid, &meta)?;
+        on_store(&out.join(RESULT_STORE));
+        let writer = Writer::new(store, writer_threads(&on, threads.count), queue)?;
+        let property = |name: &str, values: Vec<f32>| {
+            writer.submit(OutputJob::Property {
+                name: name.into(),
+                values,
+            })
+        };
+        property(
+            "pressure",
+            solution.tissue_pa.iter().map(|&p| p as f32).collect(),
+        )?;
         // The plans keep the voxels' pressures until the last is built: each builds its sweep
-        // order from them, and in the trees mode its well links' flows.
-        store.write_property("lumen_fraction", &problem.fractions.lumen, None)?;
-        // The plans need of the fractions the tissue's alone.
-        problem.fractions.lumen = Vec::new();
-        store.write_property("tissue_fraction", &problem.fractions.tissue, None)?;
+        // order from them, and in the trees mode its well links' flows. They need of the
+        // fractions the tissue's alone.
+        property(
+            "lumen_fraction",
+            std::mem::take(&mut problem.fractions.lumen),
+        )?;
+        property("tissue_fraction", problem.fractions.tissue.clone())?;
         if beads {
-            let tag: Vec<f32> = problem.bead_tag.iter().map(|&t| f32::from(t)).collect();
-            store.write_property("bead_tag", &tag, None)?;
+            property(
+                "bead_tag",
+                problem.bead_tag.iter().map(|&t| f32::from(t)).collect(),
+            )?;
         }
+        let vessels = |graph: VesselGraph, flows: Vec<f64>| {
+            writer.submit(OutputJob::Vessels { graph, flows })
+        };
         if beads {
             // The pieces of the trees, which the beads do not simulate, for a viewer's tubes:
             // where the trees are no graph the run can rasterize, the store has none, and the
             // run goes on (the beads need only the terminals).
             match VesselGraph::rasterize(trees, &grid, perfusion.viscosity) {
-                Ok(graph) => store.write_vessels(&graph, &vec![f64::NAN; graph.nodes.len()])?,
+                Ok(graph) => {
+                    let flows = vec![f64::NAN; graph.nodes.len()];
+                    vessels(graph, flows)?;
+                }
                 Err(e) => log::warn!(
                     "the store has no vessels for a viewer's tubes: the trees do not rasterize \
                      as a graph: {e}"
                 ),
             }
         } else {
-            store.write_vessels(&problem.graph, &node_flows(&problem.graph, &solution))?;
+            vessels(problem.graph.clone(), node_flows(&problem.graph, &solution))?;
         }
         drop(raw.take());
         let mut output = writing.elapsed().as_secs_f64();
@@ -238,30 +293,69 @@ pub fn run(
         }];
         let mut transport = Vec::new();
         let mut transport_time = 0.0;
-        // The perfusion's problem and solution until the last field's plan: its transport runs
-        // without them, its host memory the transport's alone; the transports of the fields
-        // before it keep what the later plans need, the faces' flows and the tissue fraction
-        // above all (`host`'s phases).
-        let mut perfused = Some((problem, solution));
+        // The perfusion's problem and solution until the last field's plan on the CPU: its
+        // transport runs without them, its host memory the transport's alone; the transports of
+        // the fields before it keep what the later plans need, the faces' flows and the tissue
+        // fraction above all (`host`'s phases). On a CUDA device the flows are built there once,
+        // for the first field, and shared by every field; of the perfusion the run keeps the
+        // problem alone after them, until the last field.
+        let mut problem = Some(problem);
+        let mut solution = Some(solution);
+        let mut flows: Option<DeviceFlows> = None;
         for (i, field) in study.fields.iter().enumerate() {
             log::info!("voxel run: transport of {}: plan", field.id);
             let planning = Instant::now();
-            let (problem, solution) = perfused.as_ref().expect("the last field drops them");
-            let plan = plan_field(problem, solution, field, &options, study.time.dt)?;
-            if i + 1 == study.fields.len() {
-                perfused = None;
-            }
+            let last = i + 1 == study.fields.len();
+            let assembled = problem.as_ref().expect("the last field drops it");
+            let transported = match &on {
+                Device::Cpu { threads } => {
+                    let flow = solution.as_ref().expect("the last field drops it");
+                    let plan = plan_field(assembled, flow, field, &options, study.time.dt)?;
+                    if last {
+                        (problem, solution) = (None, None);
+                    }
+                    Transport::new(plan, *threads)?
+                }
+                Device::Cuda(gpu) => {
+                    if let Some(perfusion) = on_device.take() {
+                        // The build's peak on the device, from the perfusion's arrays it starts
+                        // with: what it held at once and what the driver gave up.
+                        let free = gpu.free_memory()? + perfusion.bytes();
+                        gpu.reset_peak_bytes();
+                        let built = DeviceFlows::build(assembled, perfusion, gpu)?;
+                        let given = free.saturating_sub(gpu.lowest_free_memory().unwrap_or(free));
+                        let per_voxel = |b: u64| b as f64 / assembled.grid.len() as f64;
+                        log::info!(
+                            "voxel run: the transport's flows on the device in {:.3} s, {} \
+                             wavefronts; the build's peak {:.1} bytes per voxel held, {:.1} \
+                             taken from the device",
+                            built.build_time(),
+                            built.depth(),
+                            per_voxel(gpu.peak_bytes()),
+                            per_voxel(given)
+                        );
+                        flows = Some(built);
+                        solution = None;
+                    }
+                    let on_flows = flows.as_ref().expect("built for the first field");
+                    let (dt, options) = (study.time.dt, &options);
+                    let transport =
+                        Transport::on_device(on_flows, assembled, field, options, dt, precision)?;
+                    if last {
+                        (problem, flows) = (None, None);
+                    }
+                    transport
+                }
+            };
             let run = Transported {
                 field,
                 options: &options,
-                device: &on,
-                precision,
                 end: study.time.end,
                 stops: &stops,
                 terminals: spec.terminals,
                 lumen: !beads,
             };
-            let (summary, courses) = transport_field(&run, plan, planning, &mut store)?;
+            let (summary, courses) = transport_field(&run, transported, planning, &writer)?;
             transport_time += summary.timings.plan + summary.timings.steps;
             output += summary.timings.output;
             totals.extend(courses);
@@ -270,6 +364,8 @@ pub fn run(
 
         log::info!("voxel run: totals");
         let writing = Instant::now();
+        let (mut store, waited) = writer.finish()?;
+        log::info!("voxel run: the run waited {waited:.3} s for the store's writer");
         store.write_totals(&totals)?;
         store.finish()?;
         output += writing.elapsed().as_secs_f64();
@@ -309,6 +405,19 @@ pub fn run(
         }
     }
     ran
+}
+
+/// The threads of the store's writer of a run of `threads` threads on `on`: as many on a CUDA
+/// device, whose steps leave the host's CPUs idle, and a quarter of them (at least one) on the
+/// CPU, whose steps take them all. Set 10 with beads at 200 um on 8 CPU threads, 120 steps and
+/// seven output times, took 126.3 s with a writer of 8 threads (100.4 s of steps, 0.8 s waiting
+/// for the output), 125.8 s with 4, 124.3 s with 2 (98.0 s, 1.3 s) and 125.4 s with 1 (98.2 s,
+/// 2.2 s).
+fn writer_threads(on: &Device, threads: usize) -> usize {
+    match on {
+        Device::Cpu { .. } => (threads / 4).max(1),
+        Device::Cuda(_) => threads,
+    }
 }
 
 /// The parts of `study` the voxel engine does not run, as the study names them: `cells`,

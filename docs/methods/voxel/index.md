@@ -217,20 +217,20 @@ studies of `testdata/studies/voxels` run set 10 at 400 um for 300 s in each mode
 beads mode for its first 10 s:
 
 ```bash
-# About 15 s on an RTX 4090; about 140 s on 8 CPU threads (--device auto falls back to
+# About 13 s on an RTX 4090; about 140 s on 8 CPU threads (--device auto falls back to
 # the CPU without a GPU).
 slidesim run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
-# About 10 s on an RTX 4090; about 100 s on 8 CPU threads.
+# About 9 s on an RTX 4090; about 100 s on 8 CPU threads.
 slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json --out out
-# About 2.5 s on an RTX 4090; about 6 s on 8 CPU threads.
+# About 1 s on an RTX 4090; about 6 s on 8 CPU threads.
 slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json --out out --device cpu
 ```
 
-The times are those of a release build on 8 threads of an AMD EPYC 7763 and on an RTX 4090 (set 10
-at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). A run tells its progress on stderr: a line at
-the start of each phase and, during a field's transport, at each output time and at most every 30 s,
-with the simulated time, the steps, the wall time and the time left ([The voxel
-engine](../../usage.md#the-voxel-engine)).
+The times are those of a release build, measured on 2026-12-06 on 8 threads of an AMD EPYC 7763 and
+on one RTX 4090 with 32 host threads (set 10 at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). A run
+tells its progress on stderr: a line at the start of each phase and, during a field's transport, at
+each output time and at most every 30 s, with the simulated time, the steps, the wall time and the
+time left ([The voxel engine](../../usage.md#the-voxel-engine)).
 
 `--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU, with
 one line on stderr that says why; `--device cpu` and `--device cuda` choose. Once a device has
@@ -241,16 +241,16 @@ keys, the study's `voxel` options and the checks of a study are in
 [Usage](../../usage.md#the-voxel-engine).
 
 The tests of the engine run with `cargo test -p voxel`. The tests of the GPU (`perfusion_cuda`,
-`sweep_cuda` and `run_cuda`) pass with a message where no CUDA device opens; on a machine
-with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p voxel` makes a missing device an error.
+`device_plan`, `sweep_cuda` and `run_cuda`) pass with a message where no CUDA device opens; on a
+machine with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p voxel` makes a missing device an error.
 
 | Page | Code (`crates/voxel/`) | Tests (`crates/voxel/tests/`) |
 | --- | --- | --- |
 | [Grid and geometry](geometry.md) | `src/grid.rs`, `src/clip.rs`, `src/graph.rs`, `src/fractions.rs` | `grid.rs`, `graph.rs`, `fractions.rs` |
 | [Perfusion](perfusion.md) | `src/problem.rs` | `problem.rs`, `perfusion.rs` |
 | [Linear solver](solver.md) | `src/perfusion/` (`cpu.rs`, `tree.rs`, `multigrid.rs`, `cuda.rs`), `src/cuda/`, `kernels/`, `src/device.rs` (the device and precision of a solve) | `perfusion.rs`, `perfusion_cuda.rs` |
-| [Transport](transport.md) | `src/transport/` (`plan.rs`, `order.rs`, `sweep.rs`, `slots.rs`, `gpu.rs`), `kernels/sweep.cu`, `src/run/transport.rs` | `order.rs`, `sweep.rs`, `accuracy.rs`, `transport.rs`, `sweep_cuda.rs`, `run_cuda.rs` |
-| [Result store](store.md) | `src/store/`, `src/run.rs` | `store.rs` |
+| [Transport](transport.md) | `src/transport/` (`plan.rs`, `order.rs`, `wells.rs`, `sweep.rs`, `device_plan.rs`, `device_plan/view.rs`, `gpu.rs`, `pyramid.rs`), `kernels/` (`plan.cu`, `sweep.cu`, `pyramid.cu`, `scan.cuh`), `src/cuda/scan.rs`, `src/run/transport.rs` | `order.rs`, `sweep.rs`, `accuracy.rs`, `transport.rs`, `device_plan.rs`, `sweep_cuda.rs`, `run_cuda.rs` |
+| [Result store](store.md) | `src/store/` (`mod.rs`, `multiscale.rs`), `src/run.rs`, `src/run/output.rs`, `src/cuda/download.rs` | `store.rs` |
 
 ## The pages
 

@@ -16,25 +16,46 @@
 //!   cells.
 //!
 //! So about 91.5 bytes per voxel in single and 103 in double; with wells the voxels' tissue
-//! fractions (4 bytes per voxel) and the wells' balls, rows, surface sample counts and bins
-//! ([`crate::Wells`], no record per link); the free voxels beside the beads' faces (an index and
-//! a value each), and the dot product's partial sums. The trees' nodes stay on the host.
+//! fractions (4 bytes per voxel), the wells' balls, rows, surface sample counts and bins
+//! ([`crate::Wells`]) and, where a tenth of the card stays free with them, the voxels' links in
+//! compressed rows (4 bytes per voxel and per link, [`crate::WellSizes::links`]): for set 1000
+//! trees at 100 um (2e8 voxels, 6.7e8 links) 3.50e9 bytes, the solve 2.29e10 bytes with them in
+//! single precision and 2.52e10 in double, more than an RTX 4090 holds with its tenth free
+//! (2.48e10 free, 2.53e10 in all), so it takes 1.94e10 and 2.17e10 without them; the free
+//! voxels beside the beads' faces (an index and a value each), the dot product's partial sums and
+//! the magnitudes' sum per block of voxels. The trees' nodes stay on the host.
 //!
-//! The transport, the implicit sweep ([`crate::transport`]), keeps on the device
-//! ([`sweep_buffers`]) a slot per cell (the voxels without one take none), in the order of its
-//! wavefronts: the values at a step's start and at its end and the continuity residual in
-//! `REAL`, in single precision the register in double, the slot's word and six neighbours, and the
-//! signed flows and diffusive conductances of its three faces towards `+x`, `+y`, `+z` in `REAL`:
-//! 72 bytes per cell in single, 100 in double. In the trees mode the well links' rows (per link its
-//! index and flow, 8 bytes in single) and the wells' boxes and tasks come on top, and the nodes'
-//! storages, in-flows and slots, the boundary faces, the blocks' sums and the CUDA graph of a step,
-//! a kernel per wavefront ([`sweep_graph_bytes`]). Measured on an RTX 4090 in single precision,
-//! set 10 trees at 200 um takes 72.1 bytes per voxel; estimated, set 10 beads at 100 um 72.5 and
-//! set 1000 trees at 100 um 97.0, within the budget of [`SWEEP_BYTES_PER_VOXEL_MAX`].
+//! The transport, the implicit sweep ([`crate::transport`]), keeps on the device a slot per cell
+//! (the voxels without one take none), in the order of its wavefronts. The flows, built once and
+//! shared by the fields ([`flows_buffers`]), hold the slot's word and six neighbours, the signed
+//! flows of its three faces towards `+x`, `+y`, `+z` and its continuity residual in `REAL`: 44
+//! bytes per cell in single. Each field's transport ([`transport_buffers`]) holds the values at a
+//! step's start and at its end and the diffusive conductances of the three faces in `REAL` and in
+//! single precision the register in double (a tissue cell's storage comes from its word, the
+//! tissue fraction): 28 bytes per cell in single, 72 with
+//! the flows ([`sweep_bytes`]). In the trees mode the well links' rows (per link its index and
+//! flow, 8 bytes in single) and the wells' boxes and tasks come on top, and the nodes' storages,
+//! in-flows and slots, the boundary faces, the blocks' sums and the CUDA graph of a step, a kernel
+//! per wavefront ([`sweep_graph_bytes`]). Measured on an RTX 4090 in single precision, set 10
+//! trees at 200 um takes 72.1 bytes per voxel; estimated, set 10 beads at 100 um 72.5 and set
+//! 1000 trees at 100 um 97.0 (measured during the steps of their runs, 72.7 and 97.0), within
+//! the budget of [`SWEEP_BYTES_PER_VOXEL_MAX`]. A field's
+//! output comes on top ([`output_buffers`], some 8.9 bytes per voxel): the slot of each voxel,
+//! the levels of its image at an output time as `float`, made on the device and copied to the
+//! host while the sweep steps on, and the coarse levels' means and weights in double.
+//!
+//! The flows are built on the device from the perfusion's pressures and conductances
+//! ([`device_perfusion_bytes`], 32 bytes per voxel), which it frees as it goes; its peak
+//! ([`plan_build_bytes`]) is the highest of its phases: the order (the cells' sort keys and ids
+//! in two buffers each), the faces and the rows. A run checks the higher of the build's peak and
+//! the sweep's with its output, the graph of a step at a depth from the grid's span
+//! ([`early_depth`]), before the perfusion is solved ([`ensure_transport_fits`]); the build and
+//! each field's transport check their own need again before they allocate.
 
 use contracts::Precision;
 use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
 
+use super::scan::{SCAN_ITEMS, SCAN_THREADS};
 use super::wells::wells_buffers;
 use super::{CudaDevice, DOT_BLOCKS, cuda_error, fits};
 use crate::perfusion::balance::BeadFaces;
@@ -62,9 +83,9 @@ pub const GRANULE: u64 = 2 << 20;
 pub const POOL_MINIMUM: u64 = 32 << 20;
 
 /// The bytes of each buffer of a perfusion solve of a grid of `dims` voxels whose wells' arrays
-/// have the counts `wells` ([`crate::Wells::sizes`]) and whose beads' faces have `bead_voxels`
-/// free voxels beside them, in `precision`, in the order the solve allocates them; saturating at
-/// `u64::MAX`.
+/// have the counts `wells` ([`crate::Wells::sizes`], its `links` 0 for a solve that finds the
+/// links from the balls alone) and whose beads' faces have `bead_voxels` free voxels beside them,
+/// in `precision`, in the order the solve allocates them; saturating at `u64::MAX`.
 pub(crate) fn perfusion_buffers(
     dims: [usize; 3],
     wells: &WellSizes,
@@ -96,12 +117,31 @@ pub(crate) fn perfusion_buffers(
         buffers.push(voxels.saturating_mul(4));
         buffers.extend([wells.wells.saturating_mul(8); 2]);
     }
+    // The links in compressed rows (where the solve keeps them, `links` above 0): a start per
+    // voxel and the end, an entry per link, and the totals of the scans of the starts' tiles.
+    if wells.links > 0 {
+        buffers.push(voxels.saturating_add(1).saturating_mul(4));
+        buffers.push(wells.links.saturating_mul(4));
+        let tile = u64::from(SCAN_THREADS) * SCAN_ITEMS;
+        let mut n = voxels.saturating_add(1);
+        loop {
+            let tiles = n.div_ceil(tile);
+            buffers.push(tiles.saturating_mul(4));
+            if tiles <= 1 {
+                break;
+            }
+            n = tiles;
+        }
+    }
     // The bead faces' voxels: an index and a value each.
     if bead_voxels > 0 {
         let m = bead_voxels as u64;
         buffers.extend([m.saturating_mul(4), m.saturating_mul(8)]);
     }
-    buffers.extend([8 * u64::from(DOT_BLOCKS), 8]);
+    // The dot product's partial sums and result; the magnitudes' per block of voxels and their
+    // two sums.
+    let blocks = voxels.div_ceil(crate::perfusion::BLOCK as u64).max(1);
+    buffers.extend([8 * u64::from(DOT_BLOCKS), 8, blocks.saturating_mul(8), 16]);
     buffers
 }
 
@@ -151,26 +191,93 @@ pub const GRAPH_NODE_BYTES: u64 = 8 << 10;
 /// the transport's budget of plan 1.
 pub const SWEEP_BYTES_PER_VOXEL_MAX: u64 = 100;
 
-/// The bytes of each buffer of the implicit sweep ([`crate::transport`]'s CUDA sweep) of a plan of
-/// `sizes` in `precision`, in the order the sweep allocates them (each at least one value),
-/// saturating at `u64::MAX`.
+/// The counts of a transport's flows on the device beside its plan's sizes ([`PlanSizes`]), which
+/// only its build knows: room for every one before it ([`FlowCounts::room`]), the counts its
+/// buffers hold after it ([`crate::transport::DeviceFlows::counts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowCounts {
+    /// The well links whose flow runs, each in the row of the cell it flows into.
+    pub well_links: u64,
+    /// The tasks of the nodes whose balls flow into them, per ball and well one per 32 rows of
+    /// its box.
+    pub tasks: u64,
+    /// The nodes' in-flows: the edges and the roots whose flow runs into a node.
+    pub in_flows: u64,
+}
+
+impl FlowCounts {
+    /// Room for every one of a plan of `sizes`: every well link, a 32nd of the boxes' rows and
+    /// one per well of tasks, every edge and boundary as a node's in-flow.
+    pub fn room(sizes: &PlanSizes) -> FlowCounts {
+        FlowCounts {
+            well_links: sizes.well_links,
+            tasks: ball_tasks(sizes),
+            in_flows: node_entries(sizes.edges, sizes.boundaries),
+        }
+    }
+}
+
+/// The bytes of each buffer of the flows of a transport on the device
+/// ([`crate::transport::DeviceFlows`], shared by every field) of a plan of `sizes` with the
+/// counts `counts` in `precision` (each at least one value), saturating at `u64::MAX`.
 ///
-/// Per cell (a slot: the empty voxels have none) the values at a step's start and at its end in
-/// `REAL`, the register in double (single precision alone), the continuity residual in `REAL`,
-/// its word, its six neighbours and the signed flows and diffusive conductances of its three
-/// faces towards `+x`, `+y`, `+z` in `REAL`: 72 bytes per cell in single, 100 in double. In the
-/// trees mode per well link its index and flow in `REAL` (8 bytes in single), the start of each
-/// cell's and each row of the wells' boxes' well links, per well its box's rows, the wells of each
-/// node, and per task of the nodes' balls (a 32nd of the rows and one per well) its description
-/// and its two sums and per well a node's counter. Per node its storage, its in-flows (room for
-/// every edge and boundary), its slot and its value gathered; per boundary face its cell, boundary,
-/// flow, diffusive conductance and its inflow and outflow as compensated sums; per block of cells
-/// the compensation's sum and the amounts' partial sums; the step's buffer.
-pub fn sweep_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
-    let real: u64 = match precision {
-        Precision::Single => 4,
-        Precision::Double => 8,
-    };
+/// Per cell (a slot: the empty voxels have none) the continuity residual in `REAL`, its word,
+/// its six neighbours and the signed flows of its three faces towards `+x`, `+y`, `+z` in `REAL`:
+/// 44 bytes per cell in single, 60 in double. In the trees mode per well link its index and flow
+/// in `REAL` (8 bytes in single), the start of each cell's and each row of the wells' boxes' well
+/// links, per well its box's rows, the wells of each node, and per task of the nodes' balls its
+/// description. Per node its storage, its in-flows and its slot; per boundary face its cell,
+/// boundary, flow and the harmonic mean of its voxels' tissue fractions.
+pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
+    let real = real_bytes(precision);
+    let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
+    let s = sizes;
+    let mut buffers = vec![bytes(s.cells, real)];
+    if s.wells.wells > 0 {
+        buffers.extend(well_link_buffers(s, counts.well_links, real));
+    }
+    buffers.extend([
+        bytes(s.cells, 4),
+        bytes(s.cells.saturating_mul(6), 4),
+        bytes(s.nodes, 8),
+        bytes(s.cells.saturating_mul(3), real),
+    ]);
+    if s.wells.wells > 0 {
+        buffers.extend([
+            bytes(s.wells.wells, 8),
+            bytes(s.nodes.saturating_add(1), 4),
+            bytes(s.wells.wells, 4),
+            bytes(counts.tasks, 24),
+        ]);
+    }
+    let entries = counts.in_flows;
+    buffers.extend([
+        bytes(s.nodes.saturating_add(1), 4),
+        bytes(s.nodes, 4),
+        bytes(entries, 4),
+        bytes(entries, real),
+        bytes(s.boundary_faces, 4),
+        bytes(s.boundary_faces, 4),
+        bytes(s.boundary_faces, real),
+        bytes(s.boundary_faces, 8),
+        bytes(s.nodes, 4),
+    ]);
+    buffers
+}
+
+/// The bytes of each buffer of the transport of one field on the flows of a plan of `sizes` in
+/// `precision` ([`crate::transport::Transport::on_device`]), in the order it allocates them (each
+/// at least one value), saturating at `u64::MAX`.
+///
+/// Per cell the values at a step's start and at its end in `REAL`, the register in double
+/// (single precision alone) and the diffusive conductances of its three faces towards `+x`, `+y`,
+/// `+z` in `REAL`: 28 bytes per cell in single, 40 in double. In the trees mode per task of the
+/// nodes' balls its two sums and per well a node's counter. Per boundary face its diffusive
+/// conductance and its inflow and outflow as compensated sums; per block of cells the
+/// compensation's sum and the amounts' partial sums; per node its value gathered; the step's
+/// buffer.
+pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
+    let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     let s = sizes;
     let blocks = s.cells.div_ceil(crate::perfusion::BLOCK as u64);
@@ -182,61 +289,183 @@ pub fn sweep_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
         bytes(s.cells, real),
         bytes(s.cells, real),
         bytes(register, 8),
-        bytes(s.cells, real),
+        bytes(s.cells.saturating_mul(3), real),
     ];
     if s.wells.wells > 0 {
-        buffers.extend(well_link_buffers(s, real));
-    }
-    buffers.extend([
-        bytes(s.cells, 4),
-        bytes(s.cells.saturating_mul(6), 4),
-        bytes(s.nodes, 8),
-        bytes(s.cells.saturating_mul(3), real),
-        bytes(s.cells.saturating_mul(3), real),
-    ]);
-    if s.wells.wells > 0 {
-        let tasks = ball_tasks(s);
         buffers.extend([
-            bytes(s.wells.wells, 8),
-            bytes(s.nodes.saturating_add(1), 4),
-            bytes(s.wells.wells, 4),
-            bytes(tasks, 24),
-            bytes(tasks.saturating_mul(2), 8),
+            bytes(counts.tasks.saturating_mul(2), 8),
             bytes(s.wells.wells, 4),
         ]);
     }
-    let entries = crate::transport::gpu::node_entries(s.edges, s.boundaries);
     buffers.extend([
-        bytes(s.nodes.saturating_add(1), 4),
-        bytes(s.nodes, 4),
-        bytes(entries, 4),
-        bytes(entries, real),
-        bytes(s.boundary_faces, 4),
-        bytes(s.boundary_faces, 4),
-        bytes(s.boundary_faces, real),
         bytes(s.boundary_faces, real),
         bytes(s.boundary_faces.saturating_mul(2), 8),
         bytes(s.boundary_faces.saturating_mul(2), 8),
         bytes(blocks.saturating_mul(2), 8),
         bytes(blocks.saturating_mul(4), 8),
-        bytes(s.nodes, 4),
         bytes(s.nodes, real),
         bytes(s.boundaries.saturating_mul(2).saturating_add(3), 8),
     ]);
     buffers
 }
 
-/// The bytes of the buffers of the well links of the implicit sweep ([`sweep_buffers`]) of a plan
-/// of `sizes` with values of `real` bytes, in the order `WellCsr::of_plan` allocates them: per
-/// link its index and its flow, then the starts of the cells' links and of the boxes' rows' links.
-pub fn well_link_buffers(sizes: &PlanSizes, real: u64) -> [u64; 4] {
+/// The bytes of each buffer of a field's output on the device of a plan of `sizes`
+/// ([`crate::transport::Transport::field_levels`]), in the order its transport allocates them
+/// (each at least one value), saturating at `u64::MAX`: per voxel its slot, every level of the
+/// field's image ([`crate::store::multiscale::level_dims`]) as `float`, and the means and weights
+/// in double of the levels from 2 that another follows, from which the next is made. Some 8.9
+/// bytes per voxel: 4, 4.6 and 0.3.
+pub fn output_buffers(sizes: &PlanSizes) -> Vec<u64> {
+    let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
+    let levels = crate::store::multiscale::level_dims(sizes.dims);
+    let voxels = |d: &[usize; 3]| d.iter().map(|&n| n as u64).product::<u64>();
+    let all = levels.iter().map(voxels).sum::<u64>();
+    let kept = (levels.iter().enumerate())
+        .filter(|&(k, _)| k >= 2 && k + 1 < levels.len())
+        .map(|(_, d)| voxels(d))
+        .sum::<u64>();
+    vec![
+        bytes(sizes.voxels, 4),
+        bytes(all, 4),
+        bytes(kept, 8),
+        bytes(kept, 8),
+    ]
+}
+
+/// The device memory in bytes of a field's output on the device of a plan of `sizes`
+/// ([`output_buffers`]) as the pool takes them.
+pub fn output_bytes(sizes: &PlanSizes) -> u64 {
+    pool_bytes(&output_buffers(sizes))
+}
+
+/// The bytes of a value in `REAL` of `precision`.
+fn real_bytes(precision: Precision) -> u64 {
+    match precision {
+        Precision::Single => 4,
+        Precision::Double => 8,
+    }
+}
+
+/// The number of in-flows of the nodes the device holds room for: the edges and the
+/// boundaries (every root a boundary).
+pub(crate) fn node_entries(edges: u64, boundaries: u64) -> u64 {
+    edges.saturating_add(boundaries)
+}
+
+/// The bytes of the buffers of the `links` well links of the flows ([`flows_buffers`]) of a
+/// plan of `sizes` with values of `real` bytes: per link its index and its flow, then the starts
+/// of the cells' links and of the boxes' rows' links.
+pub fn well_link_buffers(sizes: &PlanSizes, links: u64, real: u64) -> [u64; 4] {
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     [
-        bytes(sizes.well_links, 4),
-        bytes(sizes.well_links, real),
+        bytes(links, 4),
+        bytes(links, real),
         bytes(sizes.cells.saturating_add(1), 4),
         bytes(sizes.wells.rows.saturating_add(1), 4),
     ]
+}
+
+/// The device memory in bytes of the perfusion on the device of a grid of `voxels` voxels
+/// ([`crate::perfusion::DevicePerfusion`]): per voxel its pressure and the conductances of its
+/// three faces in double, 32 bytes.
+pub fn device_perfusion_bytes(voxels: u64) -> u64 {
+    pool_bytes(&[voxels.max(1).saturating_mul(8); 4])
+}
+
+/// The device memory in bytes the build of the flows of a plan of `sizes` in `precision` takes
+/// at its peak ([`crate::transport::DeviceFlows::build`]), the perfusion on the device
+/// ([`device_perfusion_bytes`]) included, `beads` where the problem has beads: the most of its
+/// phases.
+///
+/// - The order: the perfusion, the voxels' tissue fractions (and beads), their indices and every
+///   id's (voxel's and node's) depth, per cell two 64-bit keys and two 32-bit values of the
+///   sorts and the sorts' counts, a 16th of a value per cell; the wells and the nodes' rows; in
+///   the trees mode the voxels of the balls' links into their nodes (room for every link).
+/// - The faces' flows: the perfusion, the voxels' fractions and indices, the bead links' starts,
+///   the slots' flows and the boundary faces.
+/// - The rows: the voxels' pressures, fractions and indices (with beads the bead links' starts)
+///   and the flows' buffers ([`flows_buffers`]) with the scans' sums.
+pub fn plan_build_bytes(sizes: &PlanSizes, beads: bool, precision: Precision) -> u64 {
+    let real = real_bytes(precision);
+    let s = sizes;
+    let v = s.voxels.max(1);
+    let c = s.cells.max(1);
+    let ids = s.voxels.saturating_add(s.nodes).max(1);
+    let bead = if beads { v } else { 0 };
+    let mut problem = vec![
+        v.saturating_mul(4),
+        bead,
+        v.saturating_add(1).saturating_mul(4),
+    ];
+    if s.wells.wells > 0 {
+        problem.extend(wells_buffers(&s.wells));
+        problem.extend([s.wells.wells.saturating_mul(8); 3]);
+    }
+    let entries = s.edges.saturating_mul(2).max(1);
+    problem.extend([
+        s.nodes.saturating_mul(8),
+        s.nodes.saturating_add(1).saturating_mul(8),
+        entries.saturating_mul(12),
+        s.boundaries.max(1).saturating_mul(12),
+    ]);
+    let perfusion = [v.saturating_mul(8); 4];
+    let counts = c
+        .div_ceil(256 * RADIX_KEYS_PER_TILE)
+        .saturating_mul(256 * 4);
+    let mut order = problem.clone();
+    order.extend(perfusion);
+    order.extend([
+        c.saturating_mul(4),
+        c.saturating_mul(4),
+        c.saturating_mul(8),
+        c.saturating_mul(8),
+        counts,
+        ids.saturating_mul(4),
+        s.nodes.max(1).saturating_mul(4),
+    ]);
+    if s.wells.wells > 0 {
+        // The voxels of the balls' links into their nodes, per row of their boxes.
+        order.extend([
+            s.wells.rows.saturating_add(1).saturating_mul(4),
+            s.well_links.max(1).saturating_mul(4),
+        ]);
+    }
+    let mut faces = problem.clone();
+    faces.extend(perfusion);
+    faces.extend([
+        v.saturating_add(1).saturating_mul(4),
+        c.saturating_mul(3).saturating_mul(real),
+        s.boundary_faces.max(1).saturating_mul(16 + real),
+    ]);
+    let mut rows = problem;
+    rows.push(v.saturating_mul(8));
+    if beads {
+        // The bead links' starts, which the tissue cells' rows read.
+        rows.push(v.saturating_add(1).saturating_mul(4));
+    }
+    rows.extend(flows_buffers(s, &FlowCounts::room(s), precision));
+    rows.push(c.div_ceil(2048).saturating_mul(4));
+    [order, faces, rows]
+        .iter()
+        .map(|phase| pool_bytes(phase))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The keys of a tile of a radix pass of the build (`plan.cu`'s `THREADS * RADIX_ITEMS`) over 256.
+const RADIX_KEYS_PER_TILE: u64 = 16;
+
+/// The device memory in bytes the buffers `buffers` take from the driver's pool: each of a
+/// [`GRANULE`] or more rounded up to the granule, the smaller ones together rounded up to it
+/// (the pool places them side by side in its granules), at least the [`POOL_MINIMUM`],
+/// saturating at `u64::MAX`.
+fn pool_bytes(buffers: &[u64]) -> u64 {
+    let rounded = |bytes: u64| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX);
+    let large = (buffers.iter().filter(|&&b| b >= GRANULE))
+        .map(|&b| rounded(b))
+        .fold(0, u64::saturating_add);
+    let small = (buffers.iter().filter(|&&b| b < GRANULE)).sum::<u64>();
+    large.saturating_add(rounded(small)).max(POOL_MINIMUM)
 }
 
 /// The tasks of the nodes whose balls flow into them the implicit sweep of a plan of `sizes` holds
@@ -249,10 +478,25 @@ pub(crate) fn ball_tasks(sizes: &PlanSizes) -> u64 {
         .saturating_add(sizes.wells.wells)
 }
 
+/// The depths of the sweeps measured, at most 7.1 times the grid's `nx + ny + nz` (set 10
+/// trees at 200 um: 7818 for 1100; set 10 beads at 100 um 5.8 times), rounded up: the depth a
+/// run's early check ([`ensure_transport_fits`]) gives the graph of a step before its order is
+/// known ([`early_depth`]).
+pub const EARLY_DEPTH_PER_SPAN: u64 = 8;
+
+/// The wavefronts a run's early check ([`ensure_transport_fits`]) counts the graph of a step of a
+/// plan of `sizes` with, before its order is known: [`EARLY_DEPTH_PER_SPAN`] times the grid's
+/// `nx + ny + nz`, at most a wavefront per cell. A margin from the depths measured, not a
+/// bound: a deeper order is refused by the transport's own check with its depth
+/// ([`transport_bytes`]), before it allocates, after the perfusion and the build.
+pub fn early_depth(sizes: &PlanSizes) -> u64 {
+    let span = sizes.dims.iter().map(|&n| n as u64).sum::<u64>();
+    span.saturating_mul(EARLY_DEPTH_PER_SPAN).min(sizes.cells)
+}
+
 /// The device memory in bytes the CUDA graph of a sweep of `wavefronts` wavefronts takes: a
 /// kernel per wavefront and two for the step's amounts at [`GRAPH_NODE_BYTES`] each and a
-/// [`GRANULE`] for the graph itself, rounded up to the [`GRANULE`]; none for no wavefront (the
-/// early check of a run, before its order is known).
+/// [`GRANULE`] for the graph itself, rounded up to the [`GRANULE`]; none for no wavefront.
 pub fn sweep_graph_bytes(wavefronts: u64) -> u64 {
     if wavefronts == 0 {
         return 0;
@@ -265,45 +509,73 @@ pub fn sweep_graph_bytes(wavefronts: u64) -> u64 {
     .unwrap_or(u64::MAX)
 }
 
-/// The device memory in bytes the implicit sweep of a plan of `sizes` with `wavefronts`
-/// wavefronts needs in `precision`: each of its buffers of a [`GRANULE`] or more
-/// ([`sweep_buffers`]) rounded up to the granule, the smaller ones together rounded up to it
-/// (the driver's pool places them side by side in its granules: on set 10 trees at 200 um it took
-/// 8.2 MB beside the buffers and the graph, its module included, where a granule each would be
-/// 36 MiB), and its graph ([`sweep_graph_bytes`]), at least the [`POOL_MINIMUM`], saturating at
-/// `u64::MAX`. From the sizes alone, which the problem fixes before its perfusion is solved: a
-/// run checks it with no wavefront before the solve, the transport with the order's depth before
-/// it allocates.
-pub fn sweep_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precision) -> u64 {
-    let rounded = |bytes: u64| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX);
-    let buffers = sweep_buffers(sizes, precision);
-    let large = (buffers.iter().filter(|&&b| b >= GRANULE))
-        .map(|&b| rounded(b))
-        .fold(0, u64::saturating_add);
-    let small = (buffers.iter().filter(|&&b| b < GRANULE)).sum::<u64>();
-    (large.saturating_add(rounded(small)))
+/// The device memory in bytes the transport of one field on the flows of a plan of `sizes`
+/// with the counts `counts` and `wavefronts` wavefronts needs in `precision`, beside the flows:
+/// its buffers ([`transport_buffers`]) and those of its output ([`output_buffers`]) as the pool
+/// takes them and its graph ([`sweep_graph_bytes`]).
+pub fn transport_bytes(
+    sizes: &PlanSizes,
+    counts: &FlowCounts,
+    wavefronts: u64,
+    precision: Precision,
+) -> u64 {
+    let mut buffers = transport_buffers(sizes, counts, precision);
+    buffers.extend(output_buffers(sizes));
+    (pool_bytes(&buffers))
         .saturating_add(sweep_graph_bytes(wavefronts))
         .max(POOL_MINIMUM)
 }
 
-/// Checks that the transport of the field `field` through a problem of `sizes` fits in `free`
-/// bytes of device memory in `precision`: its arrays ([`sweep_bytes`] without a wavefront), all
-/// of its need but the graph of a step, as soon as the problem is assembled, so a transport too
-/// large for the device is refused before the perfusion is solved. The transport checks its need
-/// with its graph again before it allocates.
+/// The device memory in bytes the flows of a plan of `sizes` with the counts `counts` take in
+/// `precision` ([`flows_buffers`]) as the driver's pool takes them: each buffer of a [`GRANULE`]
+/// or more rounded up to the granule, the smaller ones together rounded up to it (the pool places
+/// them side by side in its granules: on set 10 trees at 200 um it took 8.2 MB beside the
+/// buffers and the graph, its module included, where a granule each would be 36 MiB), at least
+/// the [`POOL_MINIMUM`], saturating at `u64::MAX`.
+pub fn flows_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> u64 {
+    pool_bytes(&flows_buffers(sizes, counts, precision))
+}
+
+/// The device memory in bytes the implicit sweep of a plan of `sizes` with `wavefronts`
+/// wavefronts needs in `precision`, with room for every count ([`FlowCounts::room`]), as the
+/// run allocates it: its flows ([`flows_bytes`]) and the transport of a field
+/// ([`transport_buffers`]) each in the pool's granules, and its graph ([`sweep_graph_bytes`]),
+/// saturating at `u64::MAX`. From the sizes alone, which the problem fixes before its perfusion
+/// is solved: a run checks it with its [`early_depth`] before the solve, the transport with the
+/// order's depth before it allocates. Per cell 72 bytes in single, 100 in double.
+pub fn sweep_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precision) -> u64 {
+    let room = FlowCounts::room(sizes);
+    (flows_bytes(sizes, &room, precision))
+        .saturating_add(pool_bytes(&transport_buffers(sizes, &room, precision)))
+        .saturating_add(sweep_graph_bytes(wavefronts))
+}
+
+/// Checks that the transport of the field `field` through a problem of `sizes` (with beads
+/// where `beads`) fits in `free` bytes of device memory in `precision`: the most of the build of
+/// its flows ([`plan_build_bytes`], the perfusion on the device included) and of its arrays
+/// ([`sweep_bytes`] with the graph of a step of [`early_depth`] wavefronts, and its output's,
+/// [`output_bytes`]), as soon as the problem is assembled, so a transport too large for the
+/// device is refused before the perfusion is solved. Each pool is rounded as the run allocates
+/// it, so the arrays' need is at or above the transport's own check ([`flows_bytes`] and
+/// [`transport_bytes`]) for every order of at most [`early_depth`] wavefronts. The build and the
+/// transport check their need again before they allocate.
 ///
-/// Errors: [`VoxelError::Memory`] naming the transport of `field` where its arrays exceed `free`.
+/// Errors: [`VoxelError::Memory`] naming the transport of `field` where its need exceeds `free`.
 pub fn ensure_transport_fits(
     sizes: &PlanSizes,
+    beads: bool,
     field: &str,
     precision: Precision,
     free: u64,
 ) -> Result<(), VoxelError> {
     let part = format!(
-        "{} (its arrays, before the depth of its sweep is known)",
+        "{} (the build of its flows and its arrays, before the depth of its sweep is known)",
         transport_part(field)
     );
-    fits(&part, sweep_bytes(sizes, 0, precision), free)
+    let arrays =
+        sweep_bytes(sizes, early_depth(sizes), precision).saturating_add(output_bytes(sizes));
+    let needed = plan_build_bytes(sizes, beads, precision).max(arrays);
+    fits(&part, needed, free)
 }
 
 /// The last field of a holder of buffers (a transport): dropped after them, it gives their

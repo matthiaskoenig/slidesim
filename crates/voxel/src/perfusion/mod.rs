@@ -11,8 +11,10 @@
 //! solve again.
 
 pub(crate) mod balance;
-mod cpu;
-mod cuda;
+pub(crate) mod cpu;
+pub(crate) mod cuda;
+
+pub use cuda::DevicePerfusion;
 pub mod multigrid;
 pub mod tree;
 
@@ -24,7 +26,7 @@ use rayon::prelude::*;
 
 use contracts::Precision;
 
-use crate::{Device, PerfusionProblem, VoxelError};
+use crate::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 /// The steady pressures and flows of a perfusion problem. Pressures in Pa, flows in um^3/s.
 #[derive(Debug, Clone, PartialEq)]
@@ -185,6 +187,24 @@ pub fn solve_with(
     precision: Precision,
     tolerances: &Tolerances,
 ) -> Result<PerfusionSolution, VoxelError> {
+    check_tolerances(tolerances)?;
+    match device {
+        // The CPU reference is double precision whatever is asked.
+        Device::Cpu { .. } => device.run(|| cpu::solve(problem, tolerances))?,
+        Device::Cuda(gpu) => {
+            let mut solution =
+                cuda::solve(problem, gpu, device.precision_used(precision), tolerances)?;
+            solution.face_flux = cpu::face_fluxes(problem, &solution.tissue_pa);
+            Ok(solution)
+        }
+    }
+}
+
+/// The checks of `tolerances` before a solve ([`solve_with`], [`solve_on_device`]).
+///
+/// Errors: [`VoxelError::Contract`] for a residual or imbalance tolerance that is not finite and
+/// positive and for a rounding factor that is not finite and `>= 0`.
+fn check_tolerances(tolerances: &Tolerances) -> Result<(), VoxelError> {
     let invalid =
         |message: String| VoxelError::Contract(contracts::ContractError::Invalid(message));
     for (what, value) in [
@@ -203,13 +223,29 @@ pub fn solve_with(
             "the factor of the perfusion's rounding floor must be finite and >= 0, got {rounding}"
         )));
     }
-    match device {
-        // The CPU reference is double precision whatever is asked.
-        Device::Cpu { .. } => device.run(|| cpu::solve(problem, tolerances))?,
-        Device::Cuda(gpu) => {
-            cuda::solve(problem, gpu, device.precision_used(precision), tolerances)
-        }
-    }
+    Ok(())
+}
+
+/// The steady perfusion of `problem` on the CUDA device `device` in `precision` ([`solve`]),
+/// converged as [`solve`] is to `rtol`, and on the device the arrays the transport's plan is
+/// built from there ([`DevicePerfusion`], [`crate::transport::DeviceFlows::build`]). The solve
+/// keeps its voxels' pressures on the device (the host's, with the bead voxels at their beads'
+/// pressures and NaN where no unknown) and three buffers of a value per voxel, into which the
+/// problem's face conductances are copied (the solve's operator holds them masked to its
+/// unknowns), 32 bytes per voxel in double, and frees its other buffers. The solution comes
+/// without its faces' flows ([`PerfusionSolution::face_flux`] empty), which the device computes,
+/// and with every other field.
+///
+/// Errors: those of [`solve_with`] and of [`DevicePerfusion::upload`].
+pub fn solve_on_device(
+    problem: &PerfusionProblem,
+    device: &CudaDevice,
+    precision: Precision,
+    rtol: f64,
+) -> Result<(PerfusionSolution, DevicePerfusion), VoxelError> {
+    let tolerances = Tolerances::new(rtol);
+    check_tolerances(&tolerances)?;
+    cuda::solve_on_device(problem, device, precision, &tolerances)
 }
 
 /// The entries a deterministic sum adds up one after the other; the sums of the blocks are added

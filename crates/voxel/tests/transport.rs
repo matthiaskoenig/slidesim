@@ -68,7 +68,7 @@ fn a_tree_entering_the_box_three_times_carries_its_inflow_through_the_vessels_ou
     let options = three_entries_inflow(&field.id);
     let plan = plan_at(&problem, &flow, &field, &options, DEFAULT_DT);
     let (depth, courant) = (plan.order().depth(), plan.courant(DEFAULT_DT));
-    let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+    let mut transport = Transport::new(plan, 1).unwrap();
     transport.advance(2.0).unwrap();
     let residual = balance(&transport, 0.0);
     let totals = transport.boundary().unwrap();
@@ -116,7 +116,7 @@ fn a_terminal_on_a_piece_without_a_voxel_passes_the_field_to_the_tissue_and_bala
     let cells: Vec<usize> = (voxels.iter())
         .map(|&v| plan.cell_of_voxel(v as usize).unwrap())
         .collect();
-    let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+    let mut transport = Transport::new(plan, 1).unwrap();
     transport.advance(40.0 * dt).unwrap();
     let residual = balance(&transport, 0.0);
     eprintln!("a terminal at the face, 40 steps of {dt} s: balance {residual:.3e}");
@@ -165,7 +165,7 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
     let centre = grid.index([n / 2; 3]);
     let mut spike = vec![0.0; plan.cells()];
     spike[plan.cell_of_voxel(centre).unwrap()] = 1.0;
-    let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+    let mut transport = Transport::new(plan, 1).unwrap();
     transport.set_state(&spike).unwrap();
     let t = 150.0;
     transport.advance(t).unwrap();
@@ -235,7 +235,7 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
     assert_eq!(plan.storage(), s);
     // One forward Euler step of the diffusion from (1, 0): each voxel exchanges `h g (u_1 -
     // u_0)`, the amount stays.
-    let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+    let mut transport = Transport::new(plan, 1).unwrap();
     transport.set_state(&[1.0, 0.0]).unwrap();
     transport.advance(bound).unwrap();
     let exchanged = bound * g;
@@ -264,7 +264,7 @@ fn venous_bead_links_do_not_diffuse() {
     let plan = plan_at(&beads, &flow, &field, &options, dt);
     let tags: Vec<&str> = plan.boundaries().iter().map(|b| b.tag.as_str()).collect();
     assert_eq!(tags, ["A_terminal", "P_terminal", "V_terminal"]);
-    let mut transport = Transport::new(plan, &ONE, Precision::Double).unwrap();
+    let mut transport = Transport::new(plan, 1).unwrap();
     let start = transport.amounts().unwrap().blood;
     transport.advance(50.0 * dt).unwrap();
     let totals = transport.boundary().unwrap();
@@ -315,7 +315,7 @@ fn a_plan_takes_its_step_before_a_transport_runs_it() {
     let plan = TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap();
     assert_eq!(plan.bound_dt(), f64::INFINITY);
     assert!(plan.dt().is_nan());
-    let error = Transport::new(plan.clone(), &ONE, Precision::Double).unwrap_err();
+    let error = Transport::new(plan.clone(), 1).unwrap_err();
     assert!(matches!(error, VoxelError::Contract(_)), "{error}");
     assert!(error.to_string().contains("with_step"), "{error}");
     for dt in [0.0, -1.0, f64::NAN, f64::INFINITY] {
@@ -325,7 +325,7 @@ fn a_plan_takes_its_step_before_a_transport_runs_it() {
     let dt = transit / 20.0;
     let stepped = plan.with_step(dt).unwrap();
     assert_eq!(stepped.dt(), dt);
-    assert!(Transport::new(stepped, &ONE, Precision::Double).is_ok());
+    assert!(Transport::new(stepped, 1).is_ok());
 }
 
 #[test]
@@ -337,12 +337,12 @@ fn a_rest_of_one_to_two_steps_takes_two_equal_halves() {
     let dt = transit / 20.0;
     let plan = plan_at(&problem, &flow, &field, &VoxelOptions::default(), dt);
     for rest in [1.2 * dt, 1.5 * dt] {
-        let mut split = Transport::new(plan.clone(), &ONE, Precision::Double).unwrap();
+        let mut split = Transport::new(plan.clone(), 1).unwrap();
         split.advance(rest).unwrap();
         assert_eq!(split.steps(), 2, "a rest of {} steps", rest / dt);
         assert_eq!(split.longest_step(), 0.5 * rest);
         assert!(split.longest_step() <= dt);
-        let mut halves = Transport::new(plan.clone(), &ONE, Precision::Double).unwrap();
+        let mut halves = Transport::new(plan.clone(), 1).unwrap();
         halves.advance(0.5 * rest).unwrap();
         halves.advance(rest).unwrap();
         assert_eq!(halves.steps(), 2);

@@ -3,11 +3,11 @@
 //! from the perfusion's own arrays, of which a test computes what the sweep must give.
 
 use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions};
-use voxel::perfusion::PerfusionSolution;
-use voxel::transport::{Transport, TransportPlan};
-use voxel::{CudaDevice, Device, PerfusionProblem};
+use voxel::perfusion::{DevicePerfusion, PerfusionSolution};
+use voxel::transport::{DeviceFlows, Transport, TransportPlan};
+use voxel::{CudaDevice, PerfusionProblem};
 
-use super::transport::{ONE, on_one_thread};
+use super::transport::on_one_thread;
 
 /// The steps of the property tests, in multiples of the explicit scheme's stable step
 /// ([`explicit_limit`]).
@@ -48,12 +48,13 @@ pub fn at_multiple(plan: TransportPlan, k: f64) -> TransportPlan {
 
 /// The transport of `plan` on one CPU thread, in double precision.
 pub fn cpu(plan: TransportPlan) -> Transport {
-    Transport::new(plan, &ONE, Precision::Double).unwrap()
+    Transport::new(plan, 1).unwrap()
 }
 
 /// The implicit sweep of `field` through `problem` with its perfusion `flow` and `options` at the
 /// step `dt` s on the CUDA device `dev` in `precision`: the one place the CUDA tests build a
-/// transport, its plan built on the host on the threads of the rayon pool it is called in.
+/// transport, the perfusion uploaded to the device and the flows built there
+/// ([`DeviceFlows::build`]).
 pub fn on_cuda(
     problem: &PerfusionProblem,
     flow: &PerfusionSolution,
@@ -63,11 +64,11 @@ pub fn on_cuda(
     dev: &CudaDevice,
     precision: Precision,
 ) -> Transport {
-    let plan = TransportPlan::new(problem, flow, field, options)
+    let perfusion = DevicePerfusion::upload(problem, flow, dev)
         .unwrap()
-        .with_step(dt)
-        .unwrap();
-    Transport::new(plan, &Device::Cuda(dev.clone()), precision).unwrap()
+        .with_precision(precision);
+    let flows = DeviceFlows::build(problem, perfusion, dev).unwrap();
+    Transport::on_device(&flows, problem, field, options, dt, precision).unwrap()
 }
 
 /// `n` concentrations in `[0, 1)` from the seed `seed`: splitmix64's sequence, the top 53 bits of

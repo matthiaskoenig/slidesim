@@ -109,6 +109,10 @@ fn a_voxel_finds_the_links_of_the_balls_of_set_10_with_their_bits() {
     let shared = assert_voxels_find_the_links(&problem, "set 10 at 400 um");
     let sizes = problem.wells.sizes();
     let links = on_one_thread(|| problem.wells.links_total(&problem.fractions.tissue));
+    assert_eq!(
+        sizes.links, links,
+        "the links counted as the balls are made"
+    );
     eprintln!(
         "set 10 trees at 400 um: {} wells, {links} links, {shared} voxels in several balls, {} \
          rows, {} sample counts, {} bins of {} wells",

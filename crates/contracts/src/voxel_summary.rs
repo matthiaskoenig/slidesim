@@ -69,9 +69,10 @@ pub struct VoxelPhases {
     pub perfusion: f64,
     /// The transport of the fields: their plans, their steps and their totals.
     pub transport: f64,
-    /// The store: the properties, the vessels (in the beads mode with the trees' graph), the
-    /// fields at the output times (their concentrations read from the device and their levels
-    /// written) and the totals.
+    /// The wall time the run waited for its store: the properties and the vessels (in the beads
+    /// mode with the trees' graph) handed to the store's writer, the fields at the output times
+    /// (their levels made and handed to it, the steps going on while it writes them), the wait
+    /// for the writer to finish and the totals.
     pub output: f64,
     /// The whole run, up to the summary.
     pub total: f64,
@@ -192,8 +193,10 @@ pub struct VoxelTransportTimings {
     pub plan: f64,
     /// The steps from time 0 to `time.end`, with the totals at the curve times.
     pub steps: f64,
-    /// The field and its lumen concentrations at the output times, read from the device and
-    /// written to the store (also counted in the phase `output`).
+    /// The wall time the transport waited for its output at the output times: the field's levels
+    /// made (on a CUDA device only queued there) and they and its lumen concentrations handed to
+    /// the store's writer, which writes them while the steps go on (also counted in the phase
+    /// `output`).
     pub output: f64,
 }
 

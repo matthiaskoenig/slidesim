@@ -27,10 +27,11 @@
 //! - `totals/<name>`: time courses (f64) over `totals/time` (s), each with the attributes
 //!   `units` and `description`; the attribute `names` of the group lists them but `time`.
 //!
-//! A writer keeps in memory no more of an image than the level it writes and the one before:
-//! level 0 is the caller's, each coarser one is made from the last and written, and the last
-//! dropped. The chunks are encoded on the threads of the rayon pool the writer is called in, and
-//! the store is the same byte for byte on any number of them.
+//! A field's levels at an output time come whole ([`Store::write_field_levels`]): made on the
+//! device, or on the host by [`multiscale::levels_from`] (the transport on the CPU and
+//! [`Store::write_field`]). The chunks are encoded
+//! on the threads of the rayon pool the writer is called in, and the store is the same byte for
+//! byte on any number of them.
 
 pub mod multiscale;
 
@@ -64,7 +65,8 @@ const VESSEL_ROWS: u64 = 1 << 20;
 /// 0 and 1.
 pub const FULL_RESOLUTION_LEVELS: usize = 2;
 
-/// The levels of a field written at an output time ([`Store::write_field`]).
+/// The levels of a field written at an output time ([`Store::write_field`],
+/// [`crate::transport::Transport::field_levels`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldLevels {
     /// Every level.
@@ -75,8 +77,8 @@ pub enum FieldLevels {
 }
 
 impl FieldLevels {
-    /// The first level written of an image of `levels` levels.
-    fn first(self, levels: usize) -> usize {
+    /// The first level written of an image of `levels` levels (at least 1).
+    pub fn first(self, levels: usize) -> usize {
         match self {
             FieldLevels::All => 0,
             FieldLevels::Coarse => FULL_RESOLUTION_LEVELS.min(levels - 1),
@@ -244,7 +246,11 @@ impl Store {
         }
         self.check_values(&path, values, weight)?;
         let mut image = self.image(&path, name, false)?;
-        let ranges = write_levels(&image, None, 0, values, weight, &path)?;
+        let coarse = multiscale::coarse_levels(&image.dims, values, weight, 1);
+        let levels: Vec<&[f32]> = (std::iter::once(values))
+            .chain(coarse.iter().map(Vec::as_slice))
+            .collect();
+        let ranges = store_levels(&image, None, 0, &levels, &path)?;
         for ((array, range), level) in image.levels.iter_mut().zip(ranges).zip(0..) {
             array
                 .attributes_mut()
@@ -258,10 +264,11 @@ impl Store {
     /// Writes the field `name` at the output time `time_index` from its value per voxel
     /// `values`, as [`Store::write_property`] writes a property, and its range at that time:
     /// every level, or with [`FieldLevels::Coarse`] the levels from [`FULL_RESOLUTION_LEVELS`]
-    /// on and the coarsest (the coarse levels made from `values` all the same).
+    /// on and the coarsest (the coarse levels made from `values` all the same), through
+    /// [`Store::write_field_levels`].
     ///
-    /// Errors: those of [`Store::write_property`] (for a field), and a time index past the
-    /// attributes' times or written before.
+    /// Errors: those of [`Store::write_property`] (for a field) and of
+    /// [`Store::write_field_levels`].
     pub fn write_field(
         &mut self,
         name: &str,
@@ -269,6 +276,28 @@ impl Store {
         values: &[f32],
         weight: Option<&[f32]>,
         levels: FieldLevels,
+    ) -> Result<(), VoxelError> {
+        self.check_values(&format!("/fields/{name}"), values, weight)?;
+        let dims = multiscale::level_dims(self.grid.dims);
+        let first = levels.first(dims.len());
+        let written = multiscale::levels_from(&dims, values.to_vec(), weight, first);
+        self.write_field_levels(name, time_index, &written, first)
+    }
+
+    /// Writes the field `name` at the output time `time_index` from its levels from `first` on,
+    /// `levels[k - first]` the value of each voxel of level `k` ([`multiscale::level_dims`], in
+    /// the order of [`Grid::index`] over its dims, NaN where it has none), and its range at that
+    /// time; the levels below `first` stay NaN at the time, their range `null`.
+    ///
+    /// Errors: [`VoxelError::Store`] for a field the attributes do not name, a time index past
+    /// the attributes' times or written before, levels other than those from `first` to the
+    /// coarsest or a level not of a value per voxel, and where the store cannot be written.
+    pub fn write_field_levels(
+        &mut self,
+        name: &str,
+        time_index: usize,
+        levels: &[Vec<f32>],
+        first: usize,
     ) -> Result<(), VoxelError> {
         let path = format!("/fields/{name}");
         let Some(f) = self.fields.iter().position(|field| field.name == name) else {
@@ -284,16 +313,35 @@ impl Store {
                 format!("time index {time_index}, and the attributes have {times} output times"),
             ));
         }
-        if self.fields[f].written[time_index] {
+        let field = &mut self.fields[f];
+        if field.written[time_index] {
             return Err(error(
                 &path,
                 format!("the time index {time_index} is written twice"),
             ));
         }
-        self.check_values(&path, values, weight)?;
-        let field = &mut self.fields[f];
-        let first = levels.first(field.image.levels.len());
-        let ranges = write_levels(&field.image, Some(time_index), first, values, weight, &path)?;
+        let dims = &field.image.dims;
+        if first + levels.len() != dims.len() {
+            return Err(error(
+                &path,
+                format!(
+                    "{} levels from level {first}, and the image has {} levels",
+                    levels.len(),
+                    dims.len()
+                ),
+            ));
+        }
+        for (k, level) in (first..).zip(levels) {
+            let voxels: usize = dims[k].iter().product();
+            if level.len() != voxels {
+                return Err(error(
+                    &format!("{path}/{k}"),
+                    format!("{} values for {voxels} voxels", level.len()),
+                ));
+            }
+        }
+        let levels: Vec<&[f32]> = levels.iter().map(Vec::as_slice).collect();
+        let ranges = store_levels(&field.image, Some(time_index), first, &levels, &path)?;
         for (level, range) in ranges.into_iter().enumerate() {
             field.ranges[level][time_index] = range;
         }
@@ -715,57 +763,27 @@ fn range_json(range: Option<[f32; 2]>) -> Value {
     })
 }
 
-/// Writes the levels of `image` from `first` on (at the output time `time`, for a field) from
-/// level 0 `values`, each coarser level from the one before ([`multiscale::coarsen`]) weighted
-/// by `weight` or plain; the range of each level, `None` for a level not written.
-fn write_levels(
+/// Writes the levels of `image` from `first` on (at the output time `time`, for a field),
+/// `levels[k - first]` level `k`; the range of each level, `None` for a level not written.
+fn store_levels(
     image: &Image,
     time: Option<usize>,
     first: usize,
-    values: &[f32],
-    weight: Option<&[f32]>,
+    levels: &[&[f32]],
     path: &str,
 ) -> Result<Vec<Option<[f32; 2]>>, VoxelError> {
     let options = codec_options();
-    let store = |k: usize, level: &[f32]| -> Result<Option<[f32; 2]>, VoxelError> {
+    let mut ranges = vec![None; first];
+    for (k, level) in (first..).zip(levels) {
         let [nx, ny, nz] = image.dims[k];
-        let mut ranges = vec![0..nz as u64, 0..ny as u64, 0..nx as u64];
+        let mut extent = vec![0..nz as u64, 0..ny as u64, 0..nx as u64];
         if let Some(t) = time {
-            ranges.insert(0, t as u64..t as u64 + 1);
+            extent.insert(0, t as u64..t as u64 + 1);
         }
-        let subset = ArraySubset::new_with_ranges(&ranges);
-        (image.levels[k].store_array_subset_opt(&subset, level, &options))
+        let subset = ArraySubset::new_with_ranges(&extent);
+        (image.levels[k].store_array_subset_opt(&subset, *level, &options))
             .map_err(|e| error(&format!("{path}/{k}"), e))?;
-        Ok(multiscale::range(level))
-    };
-    let mut ranges = vec![if first == 0 { store(0, values)? } else { None }];
-    if image.levels.len() == 1 {
-        return Ok(ranges);
-    }
-    let value = |n: usize| f64::from(values[n]);
-    let mut level = match weight {
-        Some(w) => multiscale::coarsen(image.dims[0], value, |n| {
-            if values[n].is_nan() {
-                0.0
-            } else {
-                f64::from(w[n])
-            }
-        }),
-        None => multiscale::coarsen(image.dims[0], value, |n| {
-            if values[n].is_nan() { 0.0 } else { 1.0 }
-        }),
-    };
-    for k in 1..image.levels.len() {
-        if k >= first {
-            let single: Vec<f32> = level.values.iter().map(|&v| v as f32).collect();
-            ranges.push(store(k, &single)?);
-        } else {
-            ranges.push(None);
-        }
-        if k + 1 < image.levels.len() {
-            let (values, weights) = (&level.values, &level.weights);
-            level = multiscale::coarsen(level.dims, |n| values[n], |n| weights[n]);
-        }
+        ranges.push(multiscale::range(level));
     }
     Ok(ranges)
 }

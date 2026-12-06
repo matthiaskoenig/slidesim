@@ -5,15 +5,15 @@ use std::time::{Duration, Instant};
 
 use contracts::{
     FieldSpec, Precision, VoxelOptions, VoxelTerminals, VoxelTransportSummary,
-    VoxelTransportTimings, voxel_field,
+    VoxelTransportTimings,
 };
-use rayon::prelude::*;
 
+use super::output::{OutputJob, Writer};
 use crate::cuda::memory::ensure_transport_fits;
 use crate::perfusion::PerfusionSolution;
-use crate::store::{FieldLevels, Store, Total};
+use crate::store::{FieldLevels, Total};
 use crate::transport::{PlanSizes, Transport, TransportPlan, check_step};
-use crate::{Device, PerfusionProblem, VoxelError};
+use crate::{PerfusionProblem, VoxelError};
 
 /// Checks, from the assembled `problem` before its perfusion is solved, that the step `dt` s
 /// (the study's `time.dt`) is within the diffusion bound of every field of `fields`
@@ -33,9 +33,10 @@ pub(super) fn check_steps(
 
 /// Checks, from the assembled `problem` before its perfusion is solved, that the transport of
 /// the fields `fields` fits the device's free memory `free` in `precision`
-/// ([`ensure_transport_fits`]: its arrays, all of its need but the graph of a step, which the
-/// depth of its sweep sizes). Every field's transport has the same cells and faces, and the
-/// fields are transported one after the other: the first field stands for them all.
+/// ([`ensure_transport_fits`]: the build of its flows and its arrays, the graph of a step at a
+/// depth from the grid's span, [`crate::cuda::memory::early_depth`]). Every field's transport
+/// has the same cells and faces, and the fields are transported one after the other on the same
+/// flows: the first field stands for them all.
 ///
 /// Errors: [`VoxelError::Memory`] naming the transport of the first field where it does not
 /// fit.
@@ -49,7 +50,8 @@ pub(super) fn ensure_fields_fit(
         return Ok(());
     };
     let sizes = PlanSizes::of(problem);
-    ensure_transport_fits(&sizes, &field.id, precision, free)
+    let beads = !problem.bead_tag.is_empty();
+    ensure_transport_fits(&sizes, beads, &field.id, precision, free)
 }
 
 /// A time the transport of a run stops at and takes the totals at: an output time, a curve time
@@ -99,10 +101,6 @@ pub(super) struct Transported<'a> {
     pub(super) field: &'a FieldSpec,
     /// The study's `voxel` options.
     pub(super) options: &'a VoxelOptions,
-    /// The device.
-    pub(super) device: &'a Device,
-    /// The precision on a CUDA device.
-    pub(super) precision: Precision,
     /// `time.end`.
     pub(super) end: f64,
     /// The times the transport stops at ([`stops`]).
@@ -163,35 +161,30 @@ fn wall(seconds: f64) -> String {
     }
 }
 
-/// The transport of the field of `run` from time 0 to `time.end` with its plan `plan`
-/// ([`plan_field`], begun at `planning`), advanced from stop to stop ([`stops`],
-/// [`Transport::advance_with`]: the steps of the plan's step, the last before a stop shortened to
-/// it), with a line of its progress on stderr at each output time and between them
-/// at most every 30 s ([`PROGRESS_EVERY`]). At each output time it writes the field into
-/// `store`, weighted by the blood volume `porosity * tissue_fraction`, every level or without
-/// levels 0 and 1 ([`FieldLevels::Coarse`]) at a time `voxel.full_resolution_times` does not
-/// list, and in trees mode the lumen concentrations of the vessel pieces; at every stop it takes
-/// its totals ([`field_totals`]).
+/// The transport of the field of `run` from time 0 to `time.end` by `transport` (begun at
+/// `planning`, its plan's or its flows' build), advanced from stop to stop ([`stops`],
+/// [`Transport::advance_with`]: the steps of its step, the last before a stop shortened to it),
+/// with a line of its progress on stderr at each output time and between them at most every 30 s
+/// ([`PROGRESS_EVERY`]). At each output time it submits the field's levels to `writer`
+/// ([`Transport::field_levels`], each coarse level weighted by the blood volume of its voxels),
+/// every level or without levels 0 and 1 ([`FieldLevels::Coarse`]) at a time
+/// `voxel.full_resolution_times` does not list, and in trees mode the lumen concentrations of the
+/// vessel pieces, and steps on while the writer writes them; at every stop it takes its totals
+/// ([`field_totals`]). Its output time is the wall time it waited for the levels and the writer.
 pub(super) fn transport_field(
     run: &Transported<'_>,
-    plan: TransportPlan,
+    mut transport: Transport,
     planning: Instant,
-    store: &mut Store,
+    writer: &Writer,
 ) -> Result<(VoxelTransportSummary, Vec<Total>), VoxelError> {
     let field = run.field;
     let id = &field.id;
-    // Of the plan before a CUDA device takes its faces.
-    let (dt, bound_dt) = (plan.dt(), plan.bound_dt());
-    let (depth, courant) = (plan.order().depth() as u64, plan.courant(dt));
+    let (dt, bound_dt) = (transport.dt(), transport.bound_dt());
+    let (depth, courant) = (transport.depth() as u64, transport.courant());
     let tags: Vec<String> = run.terminals.tags().map(String::from).into();
-    let mut transport = Transport::new(plan, run.device, run.precision)?;
     let plan_time = planning.elapsed().as_secs_f64();
     log::info!("voxel run: transport of {id}: steps");
 
-    let porosity = voxel_field(field)?.porosity;
-    let weight: Vec<f32> = (transport.plan().tissue.par_iter())
-        .map(|&t| (porosity * f64::from(t)) as f32)
-        .collect();
     let full = |t: f64| match &run.options.full_resolution_times {
         Some(times) => times.contains(&t),
         None => true,
@@ -217,16 +210,22 @@ pub(super) fn transport_field(
             progress(id, stop.t, run.end, transport.steps(), steps_time);
             reported = Instant::now();
             let writing = Instant::now();
-            let values = transport.tissue()?;
-            let levels = if full(stop.t) {
+            let levels = transport.field_levels(if full(stop.t) {
                 FieldLevels::All
             } else {
                 FieldLevels::Coarse
-            };
-            store.write_field(&field.id, i, &values, Some(&weight), levels)?;
-            drop(values);
+            })?;
+            writer.submit(OutputJob::Field {
+                name: id.clone(),
+                time: i,
+                levels,
+            })?;
             if run.lumen {
-                store.write_vessel_field(&field.id, i, &transport.nodes()?)?;
+                writer.submit(OutputJob::Lumen {
+                    name: id.clone(),
+                    time: i,
+                    values: transport.nodes()?,
+                })?;
             }
             output_time += writing.elapsed().as_secs_f64();
         }
@@ -292,7 +291,7 @@ impl Curves {
         let boundary = transport.boundary()?;
         let mut inflow = vec![0.0; tags.len()];
         let mut outflow = vec![0.0; tags.len()];
-        for (b, boundary_of) in transport.plan().boundaries().iter().enumerate() {
+        for (b, boundary_of) in transport.boundaries().iter().enumerate() {
             let tag = (tags.iter())
                 .position(|t| *t == boundary_of.tag)
                 .expect("every boundary's tag is one of the mode's");
@@ -396,28 +395,54 @@ mod tests {
 
     use super::{Stop, ensure_fields_fit, stops, wall};
     use crate::VoxelError;
-    use crate::cuda::memory::sweep_bytes;
+    use crate::cuda::memory::{
+        FlowCounts, early_depth, flows_bytes, output_bytes, plan_build_bytes, sweep_bytes,
+        transport_bytes,
+    };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
 
     #[test]
     fn a_transport_beyond_the_free_memory_is_refused_before_the_solve_from_its_arrays() {
-        // The arrays of the problem's transport fit in exactly their bytes and not in one less,
-        // the error naming the first field and the bytes; no field, nothing to fit.
+        // The build of the problem's flows and the arrays of its transport with its output fit
+        // in exactly the larger of their bytes and not in one less, the error naming the first
+        // field and the bytes; no field, nothing to fit.
         let (problem, _) = block();
         let field = |id: &str| -> FieldSpec {
             serde_json::from_str(&format!(r#"{{"id": "{id}", "diffusion": 300.0}}"#)).unwrap()
         };
         let fields = [field("ged"), field("other")];
         for precision in [Precision::Single, Precision::Double] {
-            let bound = sweep_bytes(&PlanSizes::of(&problem), 0, precision);
+            let sizes = PlanSizes::of(&problem);
+            let depth = early_depth(&sizes);
+            let span = sizes.dims.iter().sum::<usize>() as u64;
+            assert_eq!(depth, (8 * span).min(sizes.cells));
+            // Eight times the span below a wavefront per cell.
+            let many = PlanSizes {
+                cells: 1 << 20,
+                ..sizes
+            };
+            assert_eq!(early_depth(&many), 8 * span);
+            let arrays = sweep_bytes(&sizes, depth, precision) + output_bytes(&sizes);
+            // The arrays hold the transport's own check, with its flows' and its pools as the
+            // run allocates them, for every order of at most the early depth.
+            let room = FlowCounts::room(&sizes);
+            for wavefronts in [1, depth / 2, depth] {
+                let late = flows_bytes(&sizes, &room, precision)
+                    + transport_bytes(&sizes, &room, wavefronts, precision);
+                assert!(
+                    arrays >= late,
+                    "{arrays} < {late} at {wavefronts} wavefronts"
+                );
+            }
+            let bound = plan_build_bytes(&sizes, false, precision).max(arrays);
             assert!(ensure_fields_fit(&problem, &fields, precision, bound).is_ok());
             let refused = ensure_fields_fit(&problem, &fields, precision, bound - 1);
             let Err(VoxelError::Memory { part, needed, free }) = refused else {
                 panic!("{refused:?}");
             };
             assert_eq!((needed, free), (bound, bound - 1));
-            assert!(part.contains("'ged' (its arrays"), "{part}");
+            assert!(part.contains("'ged' (the build of its flows"), "{part}");
             assert!(ensure_fields_fit(&problem, &[], precision, 0).is_ok());
         }
     }

@@ -57,8 +57,9 @@ imbalance reached. A floor \(\epsilon_{\text{mach}} \mathcal{M} / Q_{\text{in}}\
 the solve with an error naming the cause: the inflow is tiny relative to the pressure magnitudes,
 as under a large pressure offset common to all boundaries, which the flows do not see but
 \(\mathcal{M}\) does. In a test box a common offset of 1e7 Pa still solves (tolerance 3.1e-8), one
-of 1e10 Pa fails. \(\mathcal{M}\) is computed only where the imbalance is checked; on the GPU its
-tissue part is a reduction on the device. In the trees mode the rows of the trees, with edge
+of 1e10 Pa fails. \(\mathcal{M}\) is computed only where the imbalance is checked; on the GPU the
+tissue's rows and the wells' couplings are summed on the device in the CPU's order and blocks, with
+its bits, and only the two sums are downloaded. In the trees mode the rows of the trees, with edge
 conductances of 1e11 to 1e12 um^3/(s Pa) at pressures of about 1e4 Pa, dominate \(\mathcal{M}\),
 and the bound is loose: on set 10 at 1000 um the tolerance is 1.9e-9 and the imbalance reached
 1.8e-9, where one more iteration takes it to 8.2e-11.
@@ -212,7 +213,8 @@ the new values of one colour from the other's into a scratch array. No reduction
 
 ## On the GPU
 
-The kernels are plain CUDA C, compiled at run time by NVRTC once per precision, with the floating
+The kernels are plain CUDA C, compiled at run time by NVRTC once per precision with
+`--fmad=false` (no product and sum fused into one rounding, as on the CPU), with the floating
 type `REAL` as a macro (`float` or `double`), and cached on disk by the SHA-256 of the source,
 the options and NVRTC's version; the host drives them through `cudarc` and loads the CUDA driver
 when a device is opened, so no CUDA toolkit is needed to build slidesim. On the GPU:
@@ -225,16 +227,32 @@ when a device is opened, so no CUDA toolkit is needed to build slidesim. On the 
   in either precision, the coarse levels their own in `REAL`;
 - the tree solve stays on the host in double precision; each application of the operator or of
   the preconditioner moves a value per well between the device and the host: the pressure of the
-  well's node to the device, where each voxel gathers the links of the balls that reach it, and the
-  sum of the well's links over its ball to the host, a thread per ball in the order of its
-  voxels (the wells' links are computed on the device from the balls,
-  [no list of links](perfusion.md#trees-mode-terminals-as-wells));
+  well's node to the device, where each voxel gathers its links, and the sum of the well's links
+  over its ball to the host, a warp per ball whose lanes take 32 voxels of a row of its box at a
+  time and add their terms in the order of the voxels, the CPU's serial sum;
+- the voxels' well links are built once on the device from the balls, in compressed rows: per
+  voxel a 32-bit start, per link a 32-bit entry of the ball and the voxel's samples inside it,
+  from which the link's conductance \(G w / W\) follows as on the CPU, so the bits do not change
+  (4 bytes per voxel and per link, 3.5 GB for the 6.7e8 links of set 1000 in the trees mode at 100
+  um). The solve stores them only where a tenth of the card's memory stays free after it, from
+  the memory free when it starts (the CUDA context and other processes taken); else it finds the
+  links from the balls at each use ([no list of links](perfusion.md#trees-mode-terminals-as-wells)),
+  with the same bits, as the room the estimate does not count (the modules, the driver's
+  reservations, other processes) is worth more than the links' speed. Set 1000 at 100 um takes
+  22.9 GB with them in single precision, which of the 24.8 GB free on an RTX 4090 would leave 1.9
+  GB, 7.5 % of its 25.3 GB, and 25.2 GB in double: in both it finds the links from the balls, in
+  19.4 and 21.7 GB;
+- the imbalance's check runs on the device but for the nodes' rows: the pressures gathered at the
+  bead faces' voxels, the wells' flows and the magnitudes \(\mathcal{M}\) of the tissue and the
+  wells summed in the CPU's order; the solution's pressures (NaN outside the unknowns, the beads'
+  at their voxels) and the terminals' flows are computed there too, and the pressures downloaded
+  through page-locked buffers;
 - every reduction has a fixed shape (a first pass of 1024 blocks of 256 threads, then one
   block), so a run gives the same bits on the same build and device;
 - the memory a solve needs is computed from the grid before anything is allocated, about 92
   bytes per voxel in single precision and 103 in double (the measured peaks below, less the CUDA
-  context of about 0.4 GiB, give 91 and 103 at 100 um), and a problem too large for the device
-  stops with the memory needed and free.
+  context of about 0.4 GiB, give 91 and 103 at 100 um), with wells their arrays and their links
+  on top, and a problem too large for the device stops with the memory needed and free.
 
 A single-precision preconditioner inside a double-precision Krylov iteration is a form of mixed
 precision iterative refinement ([Göddeke et al. 2007](#references); [Carson and Higham
@@ -244,7 +262,8 @@ computed in double set. The solve in single precision therefore reaches the same
 1e-10.
 
 Set 10 measurements on one machine: an NVIDIA RTX 4090 and two AMD EPYC 7763, the release build of
-the command line tool, the CPU on 32 threads; the solve is the perfusion phase of the run's
+the command line tool of #38 (the trees rows of #40), before the wells' terms and the imbalance's
+check moved to the device, the CPU on 32 threads; the solve is the perfusion phase of the run's
 summary, on the GPU including the setup, the uploads and the downloads; the device memory is the
 peak use, sampled every 50 ms, including the CUDA context of about 0.4 GiB. The grids hold 25 M
 voxels at 200 um, 200 M at 100 um and 200,000 at 1000 um, and the imbalance's tolerances are
@@ -267,6 +286,14 @@ fill the GPU (2.3 times). From 200 to 100 um, 8 times the voxels, the solve in d
 times as long, so it scales with the voxel count, and both precisions fit 200 M voxels on the
 24 GiB of the card. The GPU in double takes the iterations of the CPU in every case; single takes
 one more on the beads grids.
+
+With the wells' terms and the imbalance's check on the device (measured on 2026-12-06, one RTX 4090,
+32 host threads), the perfusion phase of a run in single precision at 100 um takes 4.3 s for set 10
+with beads (16 iterations) and 7.9 s for set 1000 in the trees mode (10 iterations, its links found
+from the balls), the setup and the pressures kept for the transport's plan included; an iteration of
+set 10 with trees at 200 um takes 31.8 ms with the links stored and 31.5 ms with them found from the
+balls, as its balls overlap little, while on set 1000 at 100 um stored links would save about 0.25 s
+of the solve (measured with the links stored by a switch for the test).
 
 The GPU agrees with the CPU: the flows out of the beads differ by at most 4.7e-11 of the inflow
 in double precision and 1.3e-10 in single, those of the trees by 2.9e-11 at the roots and 2.3e-14

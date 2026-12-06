@@ -36,20 +36,23 @@ pub struct HostRun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostPhases {
     /// The perfusion: the problem (its conductances dropped after the solve) and the solve, then
-    /// its solution, and the store's properties.
+    /// its solution (on a CUDA device without the faces' flows, which the device computes), and the
+    /// store's properties.
     pub perfusion: u64,
     /// The plan of a field's transport, built from the problem and the solution (its faces and
-    /// the order of its sweep), with on a CUDA device its arrays copied there, while the
-    /// problem and the solution are still held; the last field's plan drops them once built.
+    /// the order of its sweep) while they are still held, the last field's plan dropping them
+    /// once built; on a CUDA device the flows built there for the first field from the
+    /// perfusion's pressures on the device (the host's part the nodes' rows and the balls'
+    /// tasks), the solution dropped after them, and each field's transport constructed there.
     pub plan: u64,
-    /// The steps of a field's transport: its plan and its state (on the CPU the sweep's, on a
-    /// CUDA device what the plan keeps once its faces are on the device, and the table of the
-    /// sweep's slots), and the store's buffers.
+    /// The steps of a field's transport: on the CPU its plan and the sweep's state, on a CUDA
+    /// device the table of the voxels' slots in the sweep; and the store's buffers.
     pub transport: u64,
     /// The least that the transport of a field but the last keeps for the plans of the fields
-    /// after it, of the perfusion's problem and solution, in either mode: the faces' flows (24
-    /// bytes), the tissue fraction (4) and the voxels' pressures (8), from which each plan orders
-    /// its sweep.
+    /// after it, of the perfusion's problem and solution, in either mode: on the CPU the faces'
+    /// flows (24 bytes), the tissue fraction (4) and the voxels' pressures (8), from which each
+    /// plan orders its sweep; on a CUDA device, where the flows are built once, the tissue fraction
+    /// (4) of each field's storages and conductances.
     pub kept: u64,
     /// What it keeps on top with beads: the voxels' bead tags (1 byte).
     pub kept_beads: u64,
@@ -99,32 +102,43 @@ impl HostPhases {
 }
 
 /// The phases of a run on the CPU, each about 10 % below the lowest of the peaks measured
-/// ([`HostPhases`]) in three runs at 200 um (2.5e7 voxels, one field, 2 s at the step 0.25 s),
-/// set 10 with beads and with trees on 8 threads and set 1000 with trees (8.9e7 well links) on
-/// 32, per voxel: the perfusion (with the properties, which take less) 164, 177 and 183, the
-/// plan 227, 222 and 225, the transport 205, 206 and 208. Set 1000's links add nothing
-/// measurable to set 10's. The vessel set and the graph come on top.
+/// ([`HostPhases`]) in three runs at 200 um (2.5e7 voxels, one field, 2 s at the step 0.25 s,
+/// three output times), set 10 with beads and with trees on 8 threads and set 1000 with trees
+/// (8.9e7 well links) on 32, per voxel: the perfusion (with the properties, which take less) 156,
+/// 169 and 175, the plan 236, 233 and 237, the transport 211, 219 and 221. Set 1000's links add
+/// nothing measurable to set 10's. The plan's and the transport's phases hold the store's writer
+/// too: the properties waiting to be written while the plan is built (at most
+/// [`crate::run::output::QUEUED_BYTES_PER_VOXEL`]), and up to two output times' levels. The
+/// vessel set and the graph come on top.
 pub const CPU_PHASES: HostPhases = HostPhases {
-    perfusion: 148,
-    plan: 200,
-    transport: 185,
+    perfusion: 141,
+    plan: 210,
+    transport: 190,
     kept: 36,
     kept_beads: 1,
 };
 
-/// The phases of a run on a CUDA device, whose solve and transport keep their state on the
-/// device, each about 10 % below the lowest of the peaks measured ([`HostPhases`]) in four runs
-/// on an RTX 4090 in single precision with one field (2 s at the step 0.25 s), per voxel: set 10
-/// at 200 um (2.5e7 voxels, 8 threads) with beads and with trees, the perfusion 97 and 102, the
-/// plan 230 and 230, the transport 62 and 68; set 1000 trees at 200 um (8.9e7 well links, 32
-/// threads), 108, 228 and 61; set 1000 trees at 100 um (2e8 voxels, 6.7e8 well links, 32
-/// threads), 100, 214 and 48. The plan's phase holds the faces while its arrays are copied to
-/// the device, which it then drops.
+/// The phases of a run on a CUDA device, whose solve, transport's plan and transport keep their
+/// state on the device, each about 10 % below the lowest of the peaks measured ([`HostPhases`])
+/// in six runs on an RTX 4090 in single precision with one field, per voxel: with 2 s at the
+/// step 0.25 s and three output times, set 10 at 200 um (2.5e7 voxels, 8 threads) with beads and
+/// with trees, the perfusion 57 and 66, the plan 42 and 45, the transport 41 and 41; set 1000
+/// trees at 200 um (8.9e7 well links, 32 threads), 76, 53 and 45; set 10 beads at 100 um (2e8
+/// voxels, 32 threads), 53, 26 and 24; set 1000 trees at 100 um (2e8 voxels, 6.7e8 well links,
+/// 32 threads), 68, 33 and 21; and the shipped study of set 10 beads at 100 um (300 s, seven
+/// output times), 53, 26 and 21. The perfusion's phase is the highest; the plan's and the
+/// transport's hold the problem's tissue fraction, the table of the voxels' slots and the
+/// store's writer: the properties waiting to be written while the plan is built (at most
+/// [`crate::run::output::QUEUED_BYTES_PER_VOXEL`]), the two page-locked buffers of the output
+/// times' levels ([`crate::transport::PINNED_BUFFERS`], about 9 bytes per voxel at an output time
+/// of every level) and the levels it compresses. The buffers stay allocated with the device
+/// ([`crate::cuda::CudaDevice`]) from the first output time to the run's end, across the fields
+/// of a study of several: in its later fields' plans too.
 pub const CUDA_PHASES: HostPhases = HostPhases {
-    perfusion: 87,
-    plan: 192,
-    transport: 43,
-    kept: 36,
+    perfusion: 47,
+    plan: 23,
+    transport: 18,
+    kept: 4,
     kept_beads: 1,
 };
 
@@ -288,7 +302,10 @@ mod tests {
         let error = ensure_host_fits(&trees(voxels, 1), &CPU, Some(needed - 1)).unwrap_err();
         let message = error.to_string();
         assert!(
-            matches!(error, VoxelError::HostMemory { needed: n, voxels: 1_000_000, .. } if n == needed),
+            matches!(
+                error,
+                VoxelError::HostMemory { needed: n, voxels: 1_000_000, .. } if n == needed
+            ),
             "{message}"
         );
         assert!(
