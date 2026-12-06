@@ -3,14 +3,14 @@
 // `store::multiscale::coarse_levels` operation for operation, so each level is its bits.
 //
 // Level 0 is the concentration of each voxel's blood as a `float` (the value of its cell's slot,
-// `f32::NAN`'s bits where the voxel is no cell or its value is NaN). A coarse voxel holds the weighted mean of the up to 8 voxels of
-// the finer level in its block: the weight of a voxel of level 0 is its blood volume fraction
-// `(float)(porosity * tissue)` (its tissue fraction the bits of its slot's word), none for a NaN
-// value or no cell, and the weight of a coarse voxel is the sum of those of its block. The sums
-// run in double over the block in z, then y, then x, as the host's; a level is written as
-// `float`, NaN where its weight is 0. Compiled without fused multiply-adds (--fmad=false), so each
-// product and sum rounds as the CPU's do. No value is written by two threads and there is no
-// atomic: the levels are the same bits on every run.
+// `f32::NAN`'s bits where the voxel is no cell or its value is NaN). A coarse voxel holds the
+// weighted mean of the up to 8 voxels of the finer level in its block: the weight of a voxel of
+// level 0 is its blood volume fraction `(float)(porosity * tissue)` (its tissue fraction the bits
+// of its slot's word), none for a NaN value or no cell, and the weight of a coarse voxel is the sum
+// of those of its block. The sums run in double over the block in z, then y, then x, as the host's;
+// a level is written as `float`, NaN where its weight is 0. Compiled without fused multiply-adds
+// (--fmad=false), so each product and sum rounds as the CPU's do. No value is written by two
+// threads and there is no atomic: the levels are the same bits on every run.
 //
 // `top` makes levels 0, 1 and 2, a thread per voxel of level 2 (its 4 x 4 x 4 voxels of level 0),
 // level 1 recomputed by each thread from level 0 and kept in no buffer; `coarser` makes each

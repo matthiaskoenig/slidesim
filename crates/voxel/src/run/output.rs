@@ -336,6 +336,7 @@ fn write_jobs(
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
@@ -345,13 +346,33 @@ mod tests {
     use crate::store::Store;
     use crate::{Grid, VoxelError};
 
+    /// A directory of the system's temporary directory for a test, removed when dropped, the
+    /// test passed or failed.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("voxel-{name}-{}", std::process::id()));
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+            Scratch(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn a_panic_on_the_writers_thread_fails_the_run_without_a_hang() {
         // Two jobs whose writing panics fill the writer's levels: the third submit waits for
         // the first, whose panic ends the writing with an error instead of leaving the run
         // waiting for ever; the finish after it says the writer stopped. All of it within a
         // minute.
-        let out = std::env::temp_dir().join(format!("voxel-writer-panic-{}", std::process::id()));
+        let out = Scratch::new("writer-panic");
         let grid = Grid::new([[0.0; 3], [40.0, 30.0, 20.0]], 10.0).unwrap();
         let meta = Result3Meta {
             contract: RESULT_3_CONTRACT.to_string(),
@@ -364,7 +385,7 @@ mod tests {
             fields: vec!["c".into()],
             properties: vec![],
         };
-        let store = Store::create(&out, &grid, &meta).unwrap();
+        let store = Store::create(&out.0, &grid, &meta).unwrap();
         let (sent, received) = channel();
         std::thread::spawn(move || {
             let writer = Writer::new(store, 2, 0).unwrap();
@@ -373,7 +394,6 @@ mod tests {
         });
         let (error, finished) = (received.recv_timeout(Duration::from_secs(60)))
             .expect("the writer's panic ends the run within a minute");
-        std::fs::remove_dir_all(&out).unwrap();
         let error = error.expect("a submit returns the panic");
         assert!(matches!(error, VoxelError::Store(_)), "{error}");
         assert!(

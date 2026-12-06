@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta};
 use rayon::ThreadPoolBuilder;
 use serde_json::{Value, json};
 use vessels::TreeId;
 use voxel::run::output::{OutputJob, Writer};
-use voxel::run::{DeviceChoice, run};
+use voxel::run::{DeviceChoice, run, run_with};
 use voxel::store::{FieldLevels, RESULT_STORE, Store, Total, multiscale};
 use voxel::transport::PendingLevels;
 use voxel::{Edge, Grid, Node, VesselGraph, VoxelError};
@@ -818,36 +818,26 @@ fn an_output_error_in_the_background_fails_the_run() {
 
 #[test]
 fn an_output_error_in_the_background_fails_a_run() {
-    // A CPU run of set 10 with beads at 1000 um, the directories of its field made read-only by
-    // a thread of the test as soon as the store's writer has written the first property (the
-    // store created, the field's chunks not yet written): the write of the field's first output
-    // time fails on the writer's thread, and the run returns its error, `VoxelError::Store`,
-    // within a minute instead of waiting for the writer.
+    // A CPU run of set 10 with beads at 1000 um whose field's directories the test makes
+    // read-only once the store is created, before its writer starts (on the run's thread): the
+    // writer's first write of the field fails on its thread, and the run returns its error,
+    // `VoxelError::Store`, within a minute instead of waiting for the writer.
     let dir = scratch("read-only-run");
     let study = common::studies::shipped_study(&dir, "beads", 1000.0, |study| {
-        study["time"]["end"] = Value::from(60.0);
-        study["time"]["outputs"] = json!([0.0, 60.0]);
+        study["time"]["end"] = Value::from(10.0);
+        study["time"]["outputs"] = json!([0.0, 10.0]);
     });
     let out = dir.join("out");
-    let store = out.join(RESULT_STORE);
-    let watched = store.clone();
-    let watcher = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        while !watched.join("properties/pressure/0/c").exists() {
-            assert!(Instant::now() < deadline, "the run wrote no property");
-            std::thread::yield_now();
-        }
-        ReadOnly::new(watched.join("fields/ged"))
-    });
     let (sent, received) = channel();
+    let (made, read_only) = channel();
     std::thread::spawn(move || {
-        let ran = run(&study, &out, DeviceChoice::Cpu, Some(2)).map(|_| ());
+        let on_store = |store: &Path| made.send(ReadOnly::new(store.join("fields/ged"))).unwrap();
+        let ran = run_with(&study, &out, DeviceChoice::Cpu, Some(2), on_store).map(|_| ());
         sent.send(ran).unwrap();
     });
     let ran =
         (received.recv_timeout(Duration::from_secs(60))).expect("the run ends within a minute");
-    let field = watcher.join().unwrap();
-    drop(field);
+    drop(read_only.recv().expect("the run created its store"));
     let error = ran.expect_err("the run fails");
     assert!(matches!(error, VoxelError::Store(_)), "{error}");
     assert!(error.to_string().contains("fields/ged"), "{error}");

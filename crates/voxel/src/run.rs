@@ -84,11 +84,10 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// Every step but the summary's file runs on a rayon pool of the run's threads, but the store's
 /// writing: from the properties on it runs on a thread of its own, its chunks compressed on a
 /// pool of as many threads on a CUDA device and a quarter of them on the CPU, while the run goes
-/// on ([`output::Writer`]), and on a CUDA device the
-/// levels of each output time are made on the device and copied from it while the transport
-/// steps on ([`Transport::field_levels`]). The store and the numbers of the summary (but its
-/// timings) are the same on any number of threads, and on a CUDA device the same on every run of
-/// the same build.
+/// on ([`output::Writer`]), and on a CUDA device the levels of each output time are made on the
+/// device and copied from it while the transport steps on ([`Transport::field_levels`]). The
+/// store and the numbers of the summary (but its timings) are the same on any number of threads,
+/// and on a CUDA device the same on every run of the same build.
 ///
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
@@ -108,6 +107,20 @@ pub fn run(
     out: &Path,
     device: DeviceChoice,
     threads: Option<usize>,
+) -> Result<VoxelSummary, VoxelError> {
+    run_with(study_path, out, device, threads, |_| {})
+}
+
+/// [`run`], calling `on_store` with the path of the store on the run's thread once the store is
+/// created and before its writer starts: the tests' hook to fail the writing of a run at a
+/// point of their choosing.
+#[doc(hidden)]
+pub fn run_with(
+    study_path: &Path,
+    out: &Path,
+    device: DeviceChoice,
+    threads: Option<usize>,
+    on_store: impl FnOnce(&Path) + Send,
 ) -> Result<VoxelSummary, VoxelError> {
     let started = Instant::now();
     log::info!("voxel run: setup");
@@ -220,11 +233,9 @@ pub fn run(
         // The store is written on threads of its own from here, while the run goes on: the
         // properties wait in the host's memory to be written while the plans are built.
         let queue = output::QUEUED_BYTES_PER_VOXEL.saturating_mul(voxels);
-        let writer = Writer::new(
-            Store::create(out, &grid, &meta)?,
-            writer_threads(&on, threads.count),
-            queue,
-        )?;
+        let store = Store::create(out, &grid, &meta)?;
+        on_store(&out.join(RESULT_STORE));
+        let writer = Writer::new(store, writer_threads(&on, threads.count), queue)?;
         let property = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
