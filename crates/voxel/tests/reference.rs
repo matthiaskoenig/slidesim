@@ -15,16 +15,27 @@ use common::reference::{
 };
 use common::transport::{balance, plan_at_base_step, set_10_flow_on};
 
+/// The production cases ([`Case::PRODUCTION`]) with a frozen extract: the bolus alone. The
+/// infusion's run did not get the device memory it needed on hu-gpu and was dropped (the generator
+/// still writes it when SLIDESIM_REFERENCE_CASES names it).
+const FROZEN_PRODUCTION: [&str; 1] = ["set10_beads_100um_bolus"];
+
 #[test]
 fn the_frozen_extracts_cover_300_s_at_every_second() {
     let times: Vec<f64> = (0..=(END_S / CURVE_DT_S) as u32)
         .map(|k| f64::from(k) * CURVE_DT_S)
         .collect();
-    for case in Case::ALL {
+    let production = FROZEN_PRODUCTION.map(Case::named);
+    for case in Case::ALL.into_iter().chain(production) {
         let path = Extract::path(&case);
         let extract = Extract::load(&path);
         let name = case.name();
         assert_eq!(extract.case, name, "{}", path.display());
+        let precision = match case.precision() {
+            Precision::Double => "double",
+            Precision::Single => "single",
+        };
+        assert_eq!(extract.precision, precision, "{name}: the precision");
         assert_eq!(extract.times, times, "{name}: the times");
         assert_eq!(
             extract.regions,
@@ -89,12 +100,16 @@ fn write_the_frozen_explicit_reference_extracts() {
     // The production cases (Case::PRODUCTION, set 10 beads at 100 um) run when
     // SLIDESIM_REFERENCE_CASES names them, on CUDA alone, in single precision (Case::precision:
     // double does not fit 24 GB), their balance to 1e-6; their perfusion on the CPU's 32 threads
-    // (the same bits as on one). They were written so, on one free GPU of hu-gpu:
+    // (the same bits as on one). The bolus was written so, on a free RTX 4090 of hu-gpu (setup 262
+    // s, transport 5866 s, 13800 base steps of 0.02213 s on 10 levels, 14.7 GB of the device):
     //
     //   SLIDESIM_WRITE_REFERENCE=1 SLIDESIM_REFERENCE_DEVICE=cuda CUDA_VISIBLE_DEVICES=<free> \
     //     SLIDESIM_REFERENCE_CASES=set10_beads_100um_bolus,set10_beads_100um_infusion \
     //     nice -n 10 taskset -c 0-31 cargo test -p voxel --release --test reference -- --ignored \
     //     --exact write_the_frozen_explicit_reference_extracts --nocapture
+    //
+    // The infusion, next in the same process, was refused with 10.2 GB free of the 14.7 GB it
+    // needed (the bolus' device memory, it seems, not yet given back): run a case per process.
     if std::env::var("SLIDESIM_WRITE_REFERENCE").as_deref() != Ok("1") {
         eprintln!("SKIP: SLIDESIM_WRITE_REFERENCE is not 1");
         return;
