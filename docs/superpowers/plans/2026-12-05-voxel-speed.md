@@ -230,16 +230,23 @@ corrector cannot work at production Courant numbers. No correction is built.
 - [ ] **Step 6c: Check that a dropped transport frees its device memory:** two CUDA transports of set 10 beads at 200 um built and dropped one after the other in one process; the device's free memory after the second drop is within 1 % of before the first (Task 4c saw 14.4 GB still held on GPU 0 after a 100 um transport ended).
 - [ ] **Step 7: Commit** `feat(voxel): the implicit sweep on the GPU, wavefronts in a CUDA graph`.
 
-### Task 5b (conditional): persistent sweep kernel
+### Task 5b: the sweep's memory layout and its launch floor (design Amendment 3)
 
-**Trigger:** in Task 5 Step 6 the gaps between wavefront kernels take at least 25 % of a step, or Task 1's D for set 10 beads at 100 um exceeds 5 500. Otherwise skip it.
+**Trigger:** met. Task 1's D for set 10 beads at 100 um is 12690 (above 5 500), and Task 5 measured 296 ms a step there, 355 s for 1200 steps against the 40 s budget. Task 5's profile (`task-5-report.md`, Step 6) says why: the 1213 wavefronts above 32k cells take 56 % of the step at 0.4 cells/ns, since a front's cells and their upwind neighbours lie scattered over the grid and their sectors do not stay in the 72 MB L2; and every front pays a floor of about 3 us, about 40 ms a step. The gaps between launches are 0.19 %, so a persistent kernel alone removes only the floor.
 
-**Files:** Modify `crates/voxel/kernels/sweep.cu`, `crates/voxel/src/transport/gpu.rs`.
+**Files:** Modify `crates/voxel/kernels/sweep.cu`, `crates/voxel/src/transport/gpu.rs`, `crates/voxel/src/cuda/memory.rs`, `crates/voxel/src/transport/sweep.rs` (only if the continuity order follows the new slots), `crates/voxel/tests/sweep_cuda.rs`, `.config/nextest.toml`.
 
-**Interfaces:** the graph schedule is replaced, not kept beside it: one persistent launch per step; blocks take an integer ticket in wavefront order; a cell waits on integer ready flags of its upwind cells (or on its wavefront's counter), runs the same per-cell function, publishes its value, a fence, then its flag. Bits equal the graph schedule's.
-- [ ] **Step 1:** Task 5's tests are the tests; add `the_persistent_sweep_runs_on_one_block`, a launch of a single block giving the same bits (no wait on a block that is not running).
-- [ ] **Step 2: Implement; Step 3: run on hu-gpu**; expect PASS; profile again as Task 5 Step 6.
-- [ ] **Step 4: Commit** `perf(voxel): the sweep as one persistent kernel per step`.
+**Interfaces:** unchanged outward. `DeviceTransport`, `Sweep<R>`, `sweep_buffers`, `sweep_bytes` keep their signatures; the state is read back in voxel order. Inside, the graph schedule and the voxel-ordered slots are replaced, not kept beside them.
+
+- [ ] **Step 1: Measure the layouts before building one.** On hu-gpu, set 10 beads at 200 um and at 100 um, prototype at least these two and record the step time and the bytes each cell moves (counted from the kernel's loads and stores, since hu-gpu has no hardware counters):
+  - **Wavefront order:** device slots renumbered by (wavefront, cell ascending), so a front is one contiguous range and its upwind cells lie in the fronts just written. Neighbours then need explicit slot indices (or a compact encoding of them).
+  - **Bricked voxel order:** the voxels stored in small bricks (for example 4x4x4, or a Morton order), so a stencil's neighbours share sectors while addressing stays implicit.
+
+  Pick the faster one that keeps the memory gates: at most 100 B per voxel in single, and set 1000 trees at 100 um with at least 10 % of the 24 GB free. Storing only the tissue cells (no empty voxels) is allowed if it pays for the neighbour indices. Record the table in the report.
+- [ ] **Step 2: The persistent schedule** (the floor), on the chosen layout: one launch per step; blocks take an integer ticket in wavefront order; a cell waits on integer ready flags of its upwind cells (or on its front's counter), runs the same per-cell function, publishes its value, a fence, then its flag. A block never waits on a block that has not started, so the ticket order alone guarantees progress. The ball-row tasks of Task 5 fit the same scheme (their last finisher publishes the node's flag).
+- [ ] **Step 3: Tests.** Task 5's tests are the tests and still pass unchanged (double equal to the CPU bit for bit; single within 1e-5 of double, measured 3.4e-7; balance; memory; drop). Add `the_persistent_sweep_runs_on_one_block`: a launch of a single block gives the same bits. Add `the_sweep_reads_back_the_state_in_voxel_order` if the layout is not voxel order: a random state written and read back unchanged.
+- [ ] **Step 4: Run on hu-gpu**, `SLIDESIM_REQUIRE_CUDA=1`; expect PASS. Profile as in Task 5 Step 6 at 200 um and 100 um, set 10 beads and set 1000 trees, and report the projected 1200 steps against 40 s, the effective bandwidth (bytes moved per step over the step's time, against the card's 1008 GB/s), and the floor per front.
+- [ ] **Step 5: Commit** `perf(voxel): the sweep in a wavefront-local layout and one persistent kernel per step` (or two commits, one per step). If set 10 beads at 100 um is still above 40 s, record the numbers for the PR and continue: the next plan revisits it.
 
 ### Task 6: The run on the sweep, the multirate path removed
 

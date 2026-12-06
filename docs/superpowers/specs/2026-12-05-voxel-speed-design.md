@@ -273,3 +273,24 @@ roadmap, sets 10 and 100 included.
 - What stays as tests: balance, positivity and range, the time order, determinism across threads,
   GPU equal to CPU bit for bit in double, and the pinned 1000 um extracts in CI.
 - A transport's device memory must be freed when it is dropped (Task 5, Step 6c).
+
+## Amendment 3 (2026-12-06): the sweep's memory layout
+
+Task 5 built the GPU sweep, correct and bit for bit equal to the CPU in double, and measured it on
+set 10 beads at 100 um: 296 ms a step, 355 s for 1200 steps of 0.25 s, against the 40 s budget.
+At 200 um it meets the budget (25.7 ms a step for beads, 33.4 ms for trees).
+
+- **Why it is slow.** The launch gaps are 0.19 % of the step, so the earlier estimate of the
+  synchronisation was right in kind but the memory traffic was not. The big wavefronts (1213 of
+  them above 32k cells) take 56 % of the step at 0.4 cells/ns: a front's cells and their upwind
+  neighbours are scattered over the grid in voxel order, and at 100 um their sectors do not stay
+  in the 72 MB L2. Each front also pays a floor of about 3 us, about 40 ms a step.
+- **Decided (controller ruling P23).** Task 5b changes from "a persistent kernel if launch gaps
+  show" to two measured changes:
+  1. A wavefront-local memory layout: device slots in wavefront order, or voxels in bricks,
+     whichever is faster within the memory gates (at most 100 B per voxel in single; set 1000
+     trees at 100 um with at least 10 % of the card free).
+  2. The persistent schedule with integer ready flags, which removes the per-front floor.
+- **The arithmetic does not change.** GPU double still equals the CPU bit for bit.
+- **The budget stays 40 s.** If both changes together still miss it, the numbers go in the PR,
+  and the scale-up plan revisits it. It is no stop.
