@@ -10,7 +10,6 @@ checksum = "0fca89247609239eeb6915e6991111866b92d7b31025e69302bbf430cc4d2c38"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -2007,8 +2006,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-abi"
-version = "0.71.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.71.0#a2074fd02aa29e7cf506ed8ffb5342c87bee4f11"
+version = "0.72.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.72.0#2ce2f11e1b20c6a9c41a84d7403505076eb1d367"
 dependencies = [
  "serde",
  "thiserror",
@@ -2016,8 +2015,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-c"
-version = "0.71.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.71.0#a2074fd02aa29e7cf506ed8ffb5342c87bee4f11"
+version = "0.72.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.72.0#2ce2f11e1b20c6a9c41a84d7403505076eb1d367"
 dependencies = [
  "libloading 0.8.9",
  "sbmlsim-abi",
@@ -2032,8 +2031,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-codegen"
-version = "0.71.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.71.0#a2074fd02aa29e7cf506ed8ffb5342c87bee4f11"
+version = "0.72.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.72.0#2ce2f11e1b20c6a9c41a84d7403505076eb1d367"
 dependencies = [
  "sbmlsim-abi",
  "sbmlsim-ir",
@@ -2042,16 +2041,16 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-csolvers"
-version = "0.71.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.71.0#a2074fd02aa29e7cf506ed8ffb5342c87bee4f11"
+version = "0.72.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.72.0#2ce2f11e1b20c6a9c41a84d7403505076eb1d367"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "sbmlsim-engine"
-version = "0.71.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.71.0#a2074fd02aa29e7cf506ed8ffb5342c87bee4f11"
+version = "0.72.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.72.0#2ce2f11e1b20c6a9c41a84d7403505076eb1d367"
 dependencies = [
  "rand_pcg",
  "sbmlsim-abi",
@@ -2060,8 +2059,8 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-ir"
-version = "0.71.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.71.0#a2074fd02aa29e7cf506ed8ffb5342c87bee4f11"
+version = "0.72.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.72.0#2ce2f11e1b20c6a9c41a84d7403505076eb1d367"
 dependencies = [
  "libm",
  "sbmlsim-abi",
@@ -2076,16 +2075,16 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-mathlib"
-version = "0.71.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.71.0#a2074fd02aa29e7cf506ed8ffb5342c87bee4f11"
+version = "0.72.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.72.0#2ce2f11e1b20c6a9c41a84d7403505076eb1d367"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "sbmlsim-sbml"
-version = "0.71.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.71.0#a2074fd02aa29e7cf506ed8ffb5342c87bee4f11"
+version = "0.72.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.72.0#2ce2f11e1b20c6a9c41a84d7403505076eb1d367"
 dependencies = [
  "roxmltree",
  "thiserror",
@@ -2093,13 +2092,13 @@ dependencies = [
 
 [[package]]
 name = "sbmlsim-structural"
-version = "0.71.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.71.0#a2074fd02aa29e7cf506ed8ffb5342c87bee4f11"
+version = "0.72.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.72.0#2ce2f11e1b20c6a9c41a84d7403505076eb1d367"
 
 [[package]]
 name = "sbmlsim-units"
-version = "0.71.0"
-source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.71.0#a2074fd02aa29e7cf506ed8ffb5342c87bee4f11"
+version = "0.72.0"
+source = "git+https://github.com/matthiaskoenig/sbmlsim-core?tag=v0.72.0#2ce2f11e1b20c6a9c41a84d7403505076eb1d367"
 dependencies = [
  "libm",
  "thiserror",
@@ -2352,7 +2351,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys",
