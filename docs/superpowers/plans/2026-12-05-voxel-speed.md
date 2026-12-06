@@ -193,7 +193,7 @@ corrector cannot work at production Courant numbers. No correction is built.
 
 **Files:** Modify `crates/voxel/tests/common/reference.rs` (the 100 um beads cases, apart from
 `Case::ALL`) and `crates/voxel/tests/reference.rs` (the format test covers them). Create
-`testdata/voxels/explicit/set10_beads_100um_{bolus,infusion}.json`.
+`testdata/voxels/explicit/set10_beads_100um_bolus.json` (the infusion was dropped, Amendment 2).
 
 - [ ] **Step 1:** Extend `Case` with the two 100 um beads cases (`Case::PRODUCTION`). The
   generator writes them on CUDA in single precision, with `precision = "single"` recorded. Double
@@ -226,7 +226,8 @@ corrector cannot work at production Courant numbers. No correction is built.
 - [ ] **Step 2: Decide the wells by memory:** on hu-gpu, `sweep_bytes` of set 1000 trees at 100 um (`PlanSizes::of` its problem) with a CSR of `(well u32, flow REAL)` per link; if it is at most 100 B per voxel and leaves 10 % of 24 GB free, the arterial in-flows read the CSR, else they are recomputed from the balls as today. Record the numbers in the PR. Venous nodes sum their ball rows with `row_tree_sum` either way.
 - [ ] **Step 3: Run on hu-gpu**; expect FAIL. **Step 4: Implement.** **Step 5: Run on hu-gpu**; expect PASS.
 - [ ] **Step 6: Profile** 20 steps of set 10 beads at 100 um (single): `nsys` for the share of the step spent between wavefront kernels, `ncu` for the sweep kernel's DRAM throughput (`dram__throughput.avg.pct_of_peak_sustained_elapsed`). Record both.
-- [ ] **Step 6b: Validate the default step at 100 um** (Amendment 1): `the_default_step_meets_the_accuracy_gates_at_100_um`, `#[ignore = "heavy: hu-gpu CUDA"]`, set 10 beads at 100 um in single on CUDA, bolus and infusion. It measures the time error at `DEFAULT_DT` against the sweep at `DEFAULT_DT / 16` (end 60 s, as in Task 4) and the agreement against Task 4c's extracts (300 s), and asserts the gates: time 3 %, amounts 3 %, arrival 2 s, peak 5 %. Print the table for the PR. If it fails, stop and report it for a ruling.
+- [ ] **Step 6b: Measure the default step at 100 um** (Amendment 1, trimmed by Amendment 2): `the_default_step_at_100_um`, `#[ignore = "heavy: hu-gpu CUDA"]`, set 10 beads at 100 um in single on CUDA, the bolus. It measures the time error at `DEFAULT_DT` against the sweep at `DEFAULT_DT / 16` (end 60 s, as in Task 4) and the agreement against Task 4c's bolus extract (300 s), and prints them for the PR. It asserts nothing against the gates and does not stop the plan.
+- [ ] **Step 6c: Check that a dropped transport frees its device memory:** two CUDA transports of set 10 beads at 200 um built and dropped one after the other in one process; the device's free memory after the second drop is within 1 % of before the first (Task 4c saw 14.4 GB still held on GPU 0 after a 100 um transport ended).
 - [ ] **Step 7: Commit** `feat(voxel): the implicit sweep on the GPU, wavefronts in a CUDA graph`.
 
 ### Task 5b (conditional): persistent sweep kernel

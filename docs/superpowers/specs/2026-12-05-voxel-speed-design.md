@@ -167,7 +167,7 @@ For cell c with storage `S_c` (porosity times volume, lumen volume for vessel pi
 - Time convergence: against an implicit run at dt/16 on set 10 trees at 1000 um with a 20 s
   bolus, the front error halves with dt (order 1.0 +- 0.15), pinned in a test; a single
   vessel's front arrives at volume / flow within one step.
-- Accuracy targets (absolute, fixed now):
+- Accuracy targets (absolute; Amendment 1 below raises the first two to 3 % and fixes the step at 0.25 s):
   - time error: amounts per region at the output times within 1 % of the dt/16 implicit run;
   - model agreement against the frozen explicit (second-order MUSCL) results of set 10 trees and
     beads at 400 um, bolus and constant infusion: amounts per region at the output times within
@@ -260,3 +260,16 @@ time, but not in space, and is no faster for the same budget.
   is about 15 s of synchronisation plus about 8 s of memory traffic. That is within the 40 s
   transport budget. Task 5b's persistent kernel remains the fallback if launch gaps dominate.
 - **No second-order correction** is built in this plan. Task 4b and rulings P9 and P10 are void.
+
+## Amendment 2 (2026-12-06): comparisons are measurements, not gates
+
+Decided by the user on 2026-12-06: the goal is speed and scale-up to large trees at high
+resolution, not agreement with the earlier simulators. The FEM comparison is dropped from the
+roadmap, sets 10 and 100 included.
+
+- The 100 um check of Amendment 1 is measured once and recorded in the PR; it does not stop the
+  plan. Its reference is the bolus extract of set 10 beads at 100 um only: the infusion case was
+  refused on device memory and is not regenerated.
+- What stays as tests: balance, positivity and range, the time order, determinism across threads,
+  GPU equal to CPU bit for bit in double, and the pinned 1000 um extracts in CI.
+- A transport's device memory must be freed when it is dropped (Task 5, Step 6c).
