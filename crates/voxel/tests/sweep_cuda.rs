@@ -10,7 +10,9 @@
 use std::time::Instant;
 
 use contracts::{FieldSpec, Precision, VoxelOptions};
-use voxel::cuda::memory::{SWEEP_BYTES_PER_VOXEL_MAX, sweep_buffers, sweep_bytes};
+use voxel::cuda::memory::{
+    SWEEP_BYTES_PER_VOXEL_MAX, sweep_buffers, sweep_bytes, well_link_buffers,
+};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
 use voxel::transport::{PlanSizes, Transport, TransportPlan};
@@ -21,7 +23,7 @@ mod common;
 use common::reference::{
     CURVE_DT_S, Case, DEFAULT_DT, END_S, Extract, Regions, compare, outputs_to, region_amounts,
 };
-use common::sweep::on_cuda;
+use common::sweep::{on_cuda, random_state};
 use common::transport::{balance, set_10};
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
@@ -263,9 +265,43 @@ fn two_gpu_runs_give_the_same_bits() {
     }
 }
 
+#[test]
+fn the_sweep_reads_back_the_state_in_voxel_order() {
+    // The device holds the cells in the order of the wavefronts: set 10 trees at 1000 um in
+    // double precision, a random state written and read back is the same bits, cell for cell,
+    // and so are its tissue cells per voxel (NaN where a voxel is no cell) and its nodes in f32.
+    let Some(dev) = cuda_or_skip() else { return };
+    let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"));
+    let mut transport = perfused.gpu(&dev, Precision::Double, DEFAULT_DT);
+    let plan = transport.plan().clone();
+    assert!(plan.cells() > plan.tissue_cells(), "the case has nodes");
+    let values = random_state(plan.cells(), 13);
+    transport.set_state(&values).unwrap();
+    assert_eq!(bits(&transport.state().unwrap()), bits(&values));
+    let tissue = transport.tissue().unwrap();
+    for (v, &t) in tissue.iter().enumerate() {
+        match plan.cell_of_voxel(v) {
+            Some(c) => assert_eq!(t.to_bits(), (values[c] as f32).to_bits(), "voxel {v}"),
+            None => assert!(t.is_nan(), "voxel {v} is no cell"),
+        }
+    }
+    let nodes: Vec<f32> = (values[plan.tissue_cells()..].iter())
+        .map(|&u| u as f32)
+        .collect();
+    assert_eq!(transport.nodes().unwrap(), nodes);
+}
+
 /// The free memory of `dev` now.
 fn free_now(dev: &CudaDevice) -> u64 {
     dev.free_memory().unwrap()
+}
+
+/// The free memory of `dev` after its memory pool gave back what it held (as a transport's
+/// construction does before it allocates): the reading before a transport.
+fn free_trimmed(dev: &CudaDevice) -> u64 {
+    dev.ensure_fits("a test's first reading of the free memory", 0)
+        .unwrap();
+    free_now(dev)
 }
 
 #[test]
@@ -294,7 +330,7 @@ fn the_gpu_sweep_takes_at_most_100_bytes_per_voxel_in_single() {
     let depth = plan.order().depth() as u64;
     let exact: u64 = sweep_buffers(&sizes, Precision::Single).iter().sum();
     let estimate = sweep_bytes(&sizes, depth, Precision::Single);
-    let (before, free) = (dev.live_bytes(), free_now(&dev));
+    let (before, free) = (dev.live_bytes(), free_trimmed(&dev));
     let mut transport =
         Transport::new(plan, &Device::Cuda(dev.clone()), Precision::Single).unwrap();
     let held = dev.live_bytes() - before;
@@ -335,7 +371,7 @@ fn the_gpu_sweep_takes_at_most_100_bytes_per_voxel_in_single() {
 /// The free memory of `dev` before a transport of `plan` in single precision, after it was built
 /// and after it was dropped.
 fn free_around(dev: &CudaDevice, plan: TransportPlan) -> [u64; 3] {
-    let before = free_now(dev);
+    let before = free_trimmed(dev);
     let mut transport =
         Transport::new(plan, &Device::Cuda(dev.clone()), Precision::Single).unwrap();
     transport.advance(DEFAULT_DT).unwrap();
@@ -622,7 +658,11 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     let card = 24564u64 << 20;
     let bytes = sweep_bytes(&sizes, depth, Precision::Single);
     // The links' rows: the starts of the voxels' and of the boxes' rows, the indices, the flows.
-    let links: u64 = sweep_buffers(&sizes, Precision::Single)[9..13].iter().sum();
+    let links: u64 = if sizes.wells.wells > 0 {
+        well_link_buffers(&sizes, 4).iter().sum()
+    } else {
+        0
+    };
     let per_voxel = bytes as f64 / sizes.voxels as f64;
     let free = 1.0 - bytes as f64 / card as f64;
     eprintln!(

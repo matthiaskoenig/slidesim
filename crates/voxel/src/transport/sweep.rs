@@ -1,6 +1,6 @@
 //! The implicit transport on the CPU, in double precision: first-order upwind backward Euler,
-//! solved exactly by one sweep over the wavefronts of the plan's order ([`SweepOrder`]), the
-//! diffusion explicit. It is the reference a device's sweep equals bit for bit in double.
+//! solved exactly by one sweep over the wavefronts of the plan's order ([`super::SweepOrder`]),
+//! the diffusion explicit. It is the reference a device's sweep equals bit for bit in double.
 //!
 //! A step of `dt` from `t` gives each cell `c` of storage `S_c` its value
 //!
@@ -39,8 +39,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rayon::prelude::*;
 
-use super::cpu::amount;
-use super::plan::{NONE, TransportPlan};
+use super::plan::TransportPlan;
 use super::wells::row_tree_sum;
 use crate::perfusion::BLOCK;
 use crate::perfusion::balance::Neumaier;
@@ -48,6 +47,16 @@ use crate::perfusion::balance::Neumaier;
 /// The cells of a wavefront a thread of the pool takes at once: a wavefront of at most this many
 /// runs on the calling thread.
 const CHUNK: usize = 64;
+
+/// The lanes a block of [`BLOCK`] cells sums the compensation's amount of a step in: the width
+/// of a device's warp, which sums a block (`kernels/sweep.cu`'s `book_continuity`, which the
+/// engine compiles with this value and which asserts it is the warp's 32). The lane `j` sums the
+/// block's cells `j` apart from its first by multiples of the lanes, in their order, and the
+/// lanes' sums are merged in the order of the lanes: the CPU sums so too, so that a device's sum
+/// in double equals it bit for bit.
+pub(crate) const CONTINUITY_LANES: usize = 32;
+
+const _: () = assert!(BLOCK.is_multiple_of(CONTINUITY_LANES));
 
 /// The state of an implicit transport on the CPU.
 #[derive(Debug)]
@@ -63,12 +72,11 @@ pub(crate) struct Sweep {
     /// The amount that left through each boundary face since time 0 in mM um^3.
     outflow: Vec<Neumaier>,
     /// The amount the compensation of the continuity residual added since time 0 in mM um^3,
-    /// per block of [`BLOCK`] cells: each block's a compensated sum over the steps of the block's
-    /// sum of the step ([`Sweep::book`]), so a device sums the blocks apart, a warp each.
+    /// per block of [`BLOCK`] cells of the plan's order ([`super::SweepOrder::cells`]): each
+    /// block's a compensated sum over the steps of the block's sum of the step
+    /// ([`Sweep::book`]), so a device, whose slots hold the cells in that order, sums the blocks
+    /// apart, a warp each.
     continuity: Vec<Neumaier>,
-    /// The slot of the first cell of each block of [`BLOCK`] cells, then the end of the slots: a
-    /// tissue cell's slot its voxel, the node `n`'s the voxels' count plus `n`.
-    block_slot: Vec<usize>,
 }
 
 /// What a cell's step reads: the plan, the values at the step's start and at its end, the step
@@ -189,7 +197,6 @@ impl Sweep {
             inflow: vec![Neumaier::default(); faces],
             outflow: vec![Neumaier::default(); faces],
             continuity: vec![Neumaier::default(); cells.div_ceil(BLOCK)],
-            block_slot: block_slots(plan),
         }
     }
 
@@ -227,11 +234,11 @@ impl Sweep {
 
     /// The amounts of the step of `h` s that ended the sweep: each boundary face's, with the
     /// boundaries' inflow at the step's `start` and `end`, and the compensation's `sum_c h d_c
-    /// u_c'` over each block of [`BLOCK`] cells merged into the block's sum over the steps; then
-    /// the new values become the cells'. A block's sum of the step is that of a device's warp:
-    /// the block's slots in 32 lanes, the lane `j` a compensated sum of the cells whose slots are
-    /// `j` apart from the block's first by multiples of 32, in their order, and the lanes' sums
-    /// merged in the order of the lanes.
+    /// u_c'` over each block of [`BLOCK`] cells of the plan's order merged into the block's sum
+    /// over the steps; then the new values become the cells'. A block's sum of the step is that
+    /// of a device's warp: in [`CONTINUITY_LANES`] lanes, the lane `j` a compensated sum of the
+    /// block's cells `j` apart from its first by multiples of the lanes, in their order, and the
+    /// lanes' sums merged in the order of the lanes.
     fn book(&mut self, plan: &TransportPlan, h: f64, start: &[f64], end: &[f64]) {
         let (u, next) = (&self.u, &self.next);
         let new = |c: usize| f64::from_bits(next[c].load(Ordering::Relaxed));
@@ -256,29 +263,15 @@ impl Sweep {
                     }
                 }
             });
-        let (voxels, tissue_cells) = (plan.voxel_cell.len(), plan.tissue_cells);
-        let block_slot = &self.block_slot;
-        (self.u.par_chunks_mut(BLOCK))
-            .zip(plan.continuity.par_chunks(BLOCK))
-            .zip(self.next.par_chunks(BLOCK))
+        let (d, next) = (&plan.continuity, &self.next);
+        (plan.order.cells().par_chunks(BLOCK))
             .zip(self.continuity.par_iter_mut())
-            .enumerate()
-            .for_each(|(b, (((u, d), next), total))| {
-                let (first, end) = (block_slot[b], block_slot[b + 1]);
-                let mut lanes = [Neumaier::default(); 32];
-                for slot in first..end {
-                    let c = if slot < voxels {
-                        match plan.voxel_cell[slot] {
-                            NONE => continue,
-                            c => c as usize,
-                        }
-                    } else {
-                        tissue_cells + (slot - voxels)
-                    };
-                    let i = c - b * BLOCK;
-                    let value = f64::from_bits(next[i].load(Ordering::Relaxed));
-                    lanes[(slot - first) % 32].add(h * d[i] * value);
-                    u[i] = value;
+            .for_each(|(cells, total)| {
+                let mut lanes = [Neumaier::default(); CONTINUITY_LANES];
+                for (i, &c) in cells.iter().enumerate() {
+                    let c = c as usize;
+                    let value = f64::from_bits(next[c].load(Ordering::Relaxed));
+                    lanes[i % CONTINUITY_LANES].add(h * d[c] * value);
                 }
                 let mut sum = Neumaier::default();
                 for lane in lanes {
@@ -286,13 +279,29 @@ impl Sweep {
                 }
                 total.merge(sum);
             });
+        (self.u.par_iter_mut())
+            .zip(next.par_iter())
+            .for_each(|(u, next)| *u = f64::from_bits(next.load(Ordering::Relaxed)));
     }
 
-    /// The amounts in mM um^3 of the tissue's blood and of the lumen, `sum_c S_c u_c`.
+    /// The amounts in mM um^3 of the tissue's blood and of the lumen, `sum_c S_c u_c`: per block
+    /// of [`BLOCK`] cells of the plan's order a compensated sum of each in that order, the
+    /// blocks' sums merged in their order, as a device whose slots hold the cells in that order
+    /// sums them.
     pub(crate) fn amounts(&self, plan: &TransportPlan) -> (f64, f64) {
         let tissue = plan.tissue_cells;
-        let blood = amount(&plan.storage[..tissue], &self.u[..tissue]);
-        let lumen = amount(&plan.storage[tissue..], &self.u[tissue..]);
+        let blocks: Vec<[Neumaier; 2]> = (plan.order.cells().par_chunks(BLOCK))
+            .map(|cells| {
+                let mut sums = [Neumaier::default(); 2];
+                for &c in cells {
+                    let c = c as usize;
+                    sums[usize::from(c >= tissue)].add(plan.storage[c] * self.u[c]);
+                }
+                sums
+            })
+            .collect();
+        let blood = merged(blocks.iter().map(|b| b[0]));
+        let lumen = merged(blocks.iter().map(|b| b[1]));
         (blood, lumen)
     }
 
@@ -313,34 +322,13 @@ impl Sweep {
     /// The amount in mM um^3 the compensation of the continuity residual added since time 0
     /// (negative where it removed): the blocks' sums merged in their order.
     pub(crate) fn continuity(&self) -> f64 {
-        continuity_of(self.continuity.iter().copied())
+        merged(self.continuity.iter().copied())
     }
 }
 
-/// The slot of the first cell of each block of [`BLOCK`] cells of `plan`, then the end of the
-/// slots: the voxel of a tissue cell, the voxels' count plus `n` for the node `n`.
-fn block_slots(plan: &TransportPlan) -> Vec<usize> {
-    let (voxels, tissue_cells, cells) = (plan.voxel_cell.len(), plan.tissue_cells, plan.cells());
-    let blocks = cells.div_ceil(BLOCK);
-    let mut slots = vec![0; blocks + 1];
-    for (v, &c) in plan.voxel_cell.iter().enumerate() {
-        if c != NONE && (c as usize).is_multiple_of(BLOCK) {
-            slots[c as usize / BLOCK] = v;
-        }
-    }
-    for (b, slot) in slots
-        .iter_mut()
-        .enumerate()
-        .skip(tissue_cells.div_ceil(BLOCK))
-    {
-        *slot = voxels + (b * BLOCK).min(cells) - tissue_cells;
-    }
-    slots
-}
-
-/// The compensation's amount of the sums `blocks` of the blocks of cells, merged in their order:
-/// the CPU's and a device's alike.
-pub(crate) fn continuity_of(blocks: impl Iterator<Item = Neumaier>) -> f64 {
+/// The value of the sums `blocks` of the blocks of cells merged in their order: the
+/// compensation's amount and the amounts, the CPU's and a device's alike.
+pub(crate) fn merged(blocks: impl Iterator<Item = Neumaier>) -> f64 {
     let mut total = Neumaier::default();
     for block in blocks {
         total.merge(block);

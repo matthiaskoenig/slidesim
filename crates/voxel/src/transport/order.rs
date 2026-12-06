@@ -123,6 +123,11 @@ impl SweepOrder {
         &self.cells[self.offsets[d]..self.offsets[d + 1]]
     }
 
+    /// The cells by wavefront, each wavefront's ascending: the wavefronts one after the other.
+    pub fn cells(&self) -> &[u32] {
+        &self.cells
+    }
+
     /// The depth of the cell `c`: the length of the longest upwind path into it.
     ///
     /// # Panics

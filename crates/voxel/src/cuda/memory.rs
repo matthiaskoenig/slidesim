@@ -452,19 +452,17 @@ pub const SWEEP_BYTES_PER_VOXEL_MAX: u64 = 100;
 /// `sizes` in `precision`, in the order the sweep allocates them (each at least one value),
 /// saturating at `u64::MAX`.
 ///
-/// Per slot (a voxel or a node) the values at a step's start and at its end in `REAL`, the
-/// register in double (single precision alone) and the continuity residual in double; per voxel
-/// its tissue fraction (`float`) and the signed flows and diffusive conductances of its three
-/// faces towards `+x`, `+y`, `+z` in `REAL`; per cell its place in the wavefronts: 56 bytes per
-/// voxel in single, 80 in double, where nearly every voxel is a cell. In the trees mode per voxel
-/// and per row of the wells' boxes the start of its well links and per link its index and flow in
-/// `REAL` (8 bytes in single), per well its box, the wells of each node, and per task of the
-/// nodes' balls (a 32nd of the rows and one per well) its description and its two sums and per
-/// well a node's counter. Per node its storage
-/// and its in-flows (room for every edge and boundary); per boundary face its cell, boundary,
-/// flow, diffusive conductance and its inflow and outflow as compensated sums; per block of
-/// cells the slot of its first cell, the compensation's sum and the amounts' partial sums; the
-/// step's buffer.
+/// Per cell (a slot: the empty voxels have none) the values at a step's start and at its end in
+/// `REAL`, the register in double (single precision alone), the continuity residual in `REAL`,
+/// its word, its six neighbours and the signed flows and diffusive conductances of its three
+/// faces towards `+x`, `+y`, `+z` in `REAL`: 72 bytes per cell in single, 108 in double. In the
+/// trees mode the start of each cell's and each row of the wells' boxes' well links and per link
+/// its index and flow in `REAL` (8 bytes in single), per well its box's rows, the wells of each
+/// node, and per task of the nodes' balls (a 32nd of the rows and one per well) its description
+/// and its two sums and per well a node's counter. Per node its storage, its in-flows (room for
+/// every edge and boundary), its slot and its value gathered; per boundary face its cell, boundary,
+/// flow, diffusive conductance and its inflow and outflow as compensated sums; per block of cells
+/// the compensation's sum and the amounts' partial sums; the step's buffer.
 pub fn sweep_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
     let real: u64 = match precision {
         Precision::Single => 4,
@@ -472,33 +470,31 @@ pub fn sweep_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
     };
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     let s = sizes;
-    let slots = s.voxels.saturating_add(s.nodes);
-    let tissue = s.cells - s.nodes;
-    let block = crate::perfusion::BLOCK as u64;
-    let (tissue_blocks, node_blocks) = (tissue.div_ceil(block), s.nodes.div_ceil(block));
+    let blocks = s.cells.div_ceil(crate::perfusion::BLOCK as u64);
     let register = match precision {
-        Precision::Single => slots,
+        Precision::Single => s.cells,
         Precision::Double => 1,
     };
     let mut buffers = vec![
-        bytes(slots, real),
-        bytes(slots, real),
+        bytes(s.cells, real),
+        bytes(s.cells, real),
         bytes(register, 8),
-        bytes(slots, 8),
-        bytes(s.voxels, 4),
-        bytes(s.nodes, 8),
-        bytes(s.voxels.saturating_mul(3), real),
-        bytes(s.voxels.saturating_mul(3), real),
-        bytes(s.cells, 4),
+        bytes(s.cells, real),
     ];
+    if s.wells.wells > 0 {
+        buffers.extend(well_link_buffers(s, real));
+    }
+    buffers.extend([
+        bytes(s.cells, 4),
+        bytes(s.cells.saturating_mul(6), 4),
+        bytes(s.nodes, 8),
+        bytes(s.cells.saturating_mul(3), real),
+        bytes(s.cells.saturating_mul(3), real),
+    ]);
     if s.wells.wells > 0 {
         let tasks = ball_tasks(s);
         buffers.extend([
-            bytes(s.voxels.saturating_add(1), 4),
-            bytes(s.wells.rows.saturating_add(1), 4),
-            bytes(s.well_links, 4),
-            bytes(s.well_links, real),
-            bytes(s.wells.wells, 32),
+            bytes(s.wells.wells, 8),
             bytes(s.nodes.saturating_add(1), 4),
             bytes(s.wells.wells, 4),
             bytes(tasks, 24),
@@ -518,12 +514,26 @@ pub fn sweep_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
         bytes(s.boundary_faces, real),
         bytes(s.boundary_faces.saturating_mul(2), 8),
         bytes(s.boundary_faces.saturating_mul(2), 8),
-        bytes(s.cells.div_ceil(block) + 1, 4),
-        bytes(s.cells.div_ceil(block).saturating_mul(2), 8),
-        bytes(tissue_blocks.max(node_blocks).saturating_mul(2), 8),
+        bytes(blocks.saturating_mul(2), 8),
+        bytes(blocks.saturating_mul(4), 8),
+        bytes(s.nodes, 4),
+        bytes(s.nodes, real),
         bytes(s.boundaries.saturating_mul(2).saturating_add(3), 8),
     ]);
     buffers
+}
+
+/// The bytes of the buffers of the well links of the implicit sweep ([`sweep_buffers`]) of a plan
+/// of `sizes` with values of `real` bytes: the starts of the cells' links and of the boxes' rows'
+/// links, and per link its index and its flow.
+pub fn well_link_buffers(sizes: &PlanSizes, real: u64) -> [u64; 4] {
+    let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
+    [
+        bytes(sizes.cells.saturating_add(1), 4),
+        bytes(sizes.wells.rows.saturating_add(1), 4),
+        bytes(sizes.well_links, 4),
+        bytes(sizes.well_links, real),
+    ]
 }
 
 /// The tasks of the nodes whose balls flow into them the implicit sweep of a plan of `sizes` holds

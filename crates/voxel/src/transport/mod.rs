@@ -57,6 +57,7 @@ pub(crate) mod layout;
 pub mod levels;
 pub mod order;
 pub(crate) mod plan;
+mod slots;
 mod sweep;
 mod wells;
 
