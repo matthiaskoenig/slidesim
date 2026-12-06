@@ -92,7 +92,7 @@ fn the_front_error_halves_with_the_step() {
 fn assert_pinned(run: &Extract, pin: &Extract) {
     let name = &run.case;
     assert_eq!(pin.scheme, run.scheme, "{name}: the scheme of the pin");
-    assert_eq!(pin.base_dt_s, run.base_dt_s, "{name}: the step of the pin");
+    assert_eq!(pin.dt_s, run.dt_s, "{name}: the step of the pin");
     assert_eq!(pin.times, run.times, "{name}: the times");
     assert_eq!(pin.regions, run.regions, "{name}: the regions");
     for (r, region) in run.regions.iter().enumerate() {

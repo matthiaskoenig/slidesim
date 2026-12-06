@@ -183,7 +183,6 @@ face of the transport, and \(\chi\) a compartment of a voxel.
 | \(S_c\) | storage of a cell: blood volume \(\phi\,\theta\,h^3\) or lumen \(V_n\) | um^3 |
 | \(Q_f\), \(D_f\), \(F_f\) | flow, diffusive conductance and flux of a face \(f\) | um^3/s, um^3/s, mM um^3/s |
 | \(d_c\) | continuity residual of a cell: the net outflow of its faces' flows | um^3/s |
-| \(\psi\) | van Leer limiter | 1 |
 | \(\Delta t\) | time step of the transport (`time.dt`) | s |
 | \(\ell\) | a level of a pyramid (voxels of \(2^\ell h\)) | 1 |
 | \(q_{\text{in}}\) | sum of the flows into a cell | um^3/s |
@@ -218,19 +217,19 @@ studies of `testdata/studies/voxels` run set 10 at 400 um for 300 s in each mode
 beads mode for its first 10 s:
 
 ```bash
-# About 150 s on an RTX 4090; about 60 min on 8 CPU threads (--device auto falls back to
+# About 15 s on an RTX 4090; about 140 s on 8 CPU threads (--device auto falls back to
 # the CPU without a GPU).
 slidesim run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
-# About 42 s on an RTX 4090; about 22 min on 8 CPU threads.
+# About 10 s on an RTX 4090; about 100 s on 8 CPU threads.
 slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json --out out
-# About 3 s on an RTX 4090; about 50 s on 8 CPU threads.
+# About 2.5 s on an RTX 4090; about 6 s on 8 CPU threads.
 slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json --out out --device cpu
 ```
 
-The times are those of a release build on 8 threads of an AMD EPYC 7763 and on an RTX 4090 (the
-GPU's with the follow-up to #40, the CPU's with #39). A run tells its progress on stderr: a line at
+The times are those of a release build on 8 threads of an AMD EPYC 7763 and on an RTX 4090 (set 10
+at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). A run tells its progress on stderr: a line at
 the start of each phase and, during a field's transport, at each output time and at most every 30 s,
-with the simulated time, the base steps, the wall time and the time left ([The voxel
+with the simulated time, the steps, the wall time and the time left ([The voxel
 engine](../../usage.md#the-voxel-engine)).
 
 `--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU, with

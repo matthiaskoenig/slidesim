@@ -312,8 +312,9 @@ pub fn run(
 }
 
 /// The parts of `study` the voxel engine does not run, as the study names them: `cells`,
-/// `result.raster`, and the finite elements' `solver` and `mesh` options where the study sets
-/// them. The run prints them in one line on stderr.
+/// `result.raster`, `time.adaptive` where it is true (the step is `time.dt`), and the finite
+/// elements' `solver` and `mesh` options where the study sets them. The run prints them in one
+/// line on stderr.
 pub fn parts_not_run(study: &Study) -> Vec<String> {
     let mut parts = Vec::new();
     if study.cells.is_some() {
@@ -321,6 +322,9 @@ pub fn parts_not_run(study: &Study) -> Vec<String> {
     }
     if (study.result.as_ref()).is_some_and(|r| r.raster.is_some()) {
         parts.push("result.raster".into());
+    }
+    if study.time.adaptive {
+        parts.push("time.adaptive".into());
     }
     if study.solver != SolverOptions::default() {
         parts.push("solver".into());
@@ -478,5 +482,10 @@ mod tests {
         study.mesh.refinements = 1;
         study.solver.linear_rtol = 1e-8;
         assert_eq!(parts_not_run(&study), ["solver", "mesh.refinements"]);
+        study.time.adaptive = true;
+        assert_eq!(
+            parts_not_run(&study),
+            ["time.adaptive", "solver", "mesh.refinements"]
+        );
     }
 }

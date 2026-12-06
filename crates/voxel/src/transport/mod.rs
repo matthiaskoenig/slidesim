@@ -372,7 +372,8 @@ impl Transport {
 }
 
 /// Calls `step(t, h)` for each step from `start` to `t_end` in steps of `dt`, and the rest up to
-/// it: a rest of at most a step in one step, a rest of one to two steps in two equal steps.
+/// it: a rest of at most a step (up to a relative 1e-9) in one step, a rest of one to two steps
+/// in two equal steps.
 ///
 /// Errors: the first error of `step`.
 fn steps_to(
@@ -388,8 +389,10 @@ fn steps_to(
         if rest <= 0.0 {
             return Ok(());
         }
-        if rest <= dt {
-            return step(t, rest);
+        // A relative tolerance, like `stops`: `start + k dt` is rounded, and a rest of
+        // `dt (1 + 1e-15)` is one step.
+        if rest <= dt * (1.0 + 1e-9) {
+            return step(t, rest.min(dt));
         }
         if rest < 2.0 * dt {
             // Halves below `dt`: `rest / 2` is exact.

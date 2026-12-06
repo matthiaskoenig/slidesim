@@ -159,8 +159,8 @@ pub const SWEEP_BYTES_PER_VOXEL_MAX: u64 = 100;
 /// `REAL`, the register in double (single precision alone), the continuity residual in `REAL`,
 /// its word, its six neighbours and the signed flows and diffusive conductances of its three
 /// faces towards `+x`, `+y`, `+z` in `REAL`: 72 bytes per cell in single, 100 in double. In the
-/// trees mode the start of each cell's and each row of the wells' boxes' well links and per link
-/// its index and flow in `REAL` (8 bytes in single), per well its box's rows, the wells of each
+/// trees mode per well link its index and flow in `REAL` (8 bytes in single), the start of each
+/// cell's and each row of the wells' boxes' well links, per well its box's rows, the wells of each
 /// node, and per task of the nodes' balls (a 32nd of the rows and one per well) its description
 /// and its two sums and per well a node's counter. Per node its storage, its in-flows (room for
 /// every edge and boundary), its slot and its value gathered; per boundary face its cell, boundary,
@@ -227,15 +227,15 @@ pub fn sweep_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
 }
 
 /// The bytes of the buffers of the well links of the implicit sweep ([`sweep_buffers`]) of a plan
-/// of `sizes` with values of `real` bytes: the starts of the cells' links and of the boxes' rows'
-/// links, and per link its index and its flow.
+/// of `sizes` with values of `real` bytes, in the order `WellCsr::of_plan` allocates them: per
+/// link its index and its flow, then the starts of the cells' links and of the boxes' rows' links.
 pub fn well_link_buffers(sizes: &PlanSizes, real: u64) -> [u64; 4] {
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     [
-        bytes(sizes.cells.saturating_add(1), 4),
-        bytes(sizes.wells.rows.saturating_add(1), 4),
         bytes(sizes.well_links, 4),
         bytes(sizes.well_links, real),
+        bytes(sizes.cells.saturating_add(1), 4),
+        bytes(sizes.wells.rows.saturating_add(1), 4),
     ]
 }
 

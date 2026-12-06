@@ -1,8 +1,10 @@
 //! The frozen reference extracts of the explicit transport the implicit sweep replaced (MUSCL
 //! faces, Heun's method, multirate steps) under `testdata/voxels/explicit`: their format
 //! ([`common::reference`]). They were written while the explicit scheme still ran, each by the
-//! commit it names (with `write_the_frozen_explicit_reference_extracts`, then in this file); the
-//! scheme is gone, the extracts stay, the reference of the accuracy measurements.
+//! commit it names (with `write_the_frozen_explicit_reference_extracts`, then in this file; the
+//! commits are d30b805 of PR #42 and 4c0d4de of PR #43, which a squash merge leaves reachable
+//! only through the PR's ref); the scheme is gone, the extracts stay, the reference of the
+//! accuracy measurements.
 
 use contracts::Precision;
 
@@ -43,11 +45,7 @@ fn the_frozen_extracts_cover_300_s_at_every_second() {
             extract.regions.len(),
             "{name}: a row per region"
         );
-        assert!(
-            extract.base_dt_s > 0.0,
-            "{name}: base step {}",
-            extract.base_dt_s
-        );
+        assert!(extract.dt_s > 0.0, "{name}: base step {}", extract.dt_s);
         for (region, row) in extract.regions.iter().zip(&extract.amounts) {
             assert_eq!(
                 row.len(),

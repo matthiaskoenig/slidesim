@@ -210,7 +210,10 @@ impl Case {
 pub struct Extract {
     /// The transport scheme that computed them.
     pub scheme: String,
-    /// The commit of the code that computed them.
+    /// The commit of the code that computed them. A commit of a squash-merged PR is not on main;
+    /// it stays reachable through the PR's ref (`refs/pull/<n>/head`): d30b805 (the explicit
+    /// extracts) through PR #42, 4c0d4de (the 100 um bolus extract and the sweep pins) through
+    /// PR #43.
     pub commit: String,
     /// The case ([`Case::name`]).
     pub case: String,
@@ -218,10 +221,12 @@ pub struct Extract {
     pub device: String,
     /// The precision of the device's concentrations.
     pub precision: String,
-    /// The step in s: the explicit scheme's base step (that of its level 0), the sweep's step.
-    pub base_dt_s: f64,
-    /// The explicit scheme's levels above level 0 (a level halves the step); 0 for the sweep.
-    pub levels: u32,
+    /// The step in s: the explicit scheme's base step (that of its level 0, `base_dt_s` in the
+    /// file), the sweep's step (`dt_s`).
+    pub dt_s: f64,
+    /// The explicit scheme's levels above level 0 (a level halves the step); `None` for the
+    /// sweep, whose files have no such key.
+    pub levels: Option<u32>,
     /// The times in s.
     pub times: Vec<f64>,
     /// The names of the regions ([`Regions`]).
@@ -271,8 +276,10 @@ impl Extract {
             case: text("case"),
             device: text("device"),
             precision: text("precision"),
-            base_dt_s: value["base_dt_s"].as_f64().unwrap(),
-            levels: u32::try_from(value["levels"].as_u64().unwrap()).unwrap(),
+            dt_s: (value.get("dt_s").or(value.get("base_dt_s")))
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| panic!("dt_s or base_dt_s")),
+            levels: (value.get("levels")).map(|n| u32::try_from(n.as_u64().unwrap()).unwrap()),
             times: numbers(&value["times"]),
             regions: (value["regions"].as_array().unwrap().iter())
                 .map(|r| r.as_str().unwrap().to_string())
@@ -309,15 +316,20 @@ impl Extract {
                 format!("    {}", line(&rounded))
             })
             .collect();
-        let head = [
+        let mut head = vec![
             ("scheme", json!(self.scheme)),
             ("commit", json!(self.commit)),
             ("case", json!(self.case)),
             ("device", json!(self.device)),
             ("precision", json!(self.precision)),
-            ("base_dt_s", json!(self.base_dt_s)),
-            ("levels", json!(self.levels)),
         ];
+        match self.levels {
+            Some(levels) => {
+                head.push(("base_dt_s", json!(self.dt_s)));
+                head.push(("levels", json!(levels)));
+            }
+            None => head.push(("dt_s", json!(self.dt_s))),
+        }
         let mut text = String::from("{\n");
         for (key, value) in head {
             text += &format!("  \"{key}\": {value},\n");
@@ -480,8 +492,8 @@ impl Perfused {
             case: name,
             device: format!("CPU, {threads} threads"),
             precision: "double".into(),
-            base_dt_s: dt,
-            levels: 0,
+            dt_s: dt,
+            levels: None,
             times,
             regions: self.regions.names.clone(),
             amounts,
