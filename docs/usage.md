@@ -330,7 +330,8 @@ right after the perfusion problem is assembled, before the solve, the error nami
 and free. The host needs at least 210 bytes per voxel on the CPU and 47 with a GPU (about 10 %
 below the peak of the run's phases measured: on the CPU the plan of the first field, the
 perfusion's problem and solution dropped before the last field's transport; on a GPU the perfusion,
-whose pressures and conductances are copied to the device for the plan, the plan and the steps
+whose pressures stay on the device for the plan, the faces' conductances copied beside them, the
+plan and the steps
 taking 20 to 55 bytes per voxel with the store's writer, which holds the properties waiting to be
 written while the plan is built (at most 16 bytes per voxel) and two page-locked buffers of an
 output time's levels, kept to the run's end; in a study of several fields the transports of the

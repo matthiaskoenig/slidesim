@@ -151,8 +151,9 @@ struct Kernels {
 impl Kernels {
     /// The kernels on `device`, the multigrid's in `precision`.
     fn load(device: &CudaDevice, precision: Precision) -> Result<Kernels, VoxelError> {
-        let vector = device.module("vector", VECTOR, Precision::Double, &[])?;
-        let multigrid = device.module("multigrid", MULTIGRID, precision, &[])?;
+        // No contraction into fused multiply-adds, as on the CPU.
+        let vector = device.module("vector", VECTOR, Precision::Double, &["--fmad=false"])?;
+        let multigrid = device.module("multigrid", MULTIGRID, precision, &["--fmad=false"])?;
         let variants = |name: &str| -> Result<Variants, VoxelError> {
             Ok(Variants {
                 fine: multigrid.function(&format!("{name}_fine"))?,
@@ -472,10 +473,27 @@ fn voxel_links(
     Ok(WellCsr { start, index })
 }
 
+/// The share of a device's total memory that stays free after a solve that stores the voxels'
+/// well links ([`stores_links`]): a tenth.
+const LINKS_HEADROOM: u64 = 10;
+
+/// Whether a solve whose wells have the counts `with` stores the voxels' well links, `needed`
+/// bytes with them, on a device of `total` bytes of which `free` are free now (the CUDA context
+/// and every other process's memory taken): where it has links, their entries and offsets fit 32
+/// bits ([`INSIDE_BITS`]), and at least a tenth of `total` stays free after the solve
+/// ([`LINKS_HEADROOM`]); else the links are found from the balls at each use, with the same bits.
+/// The headroom keeps the room the solve's estimate does not count (its modules, the driver's
+/// reservations at the first launches, other processes) for the balls' path, which needs less.
+fn stores_links(with: &WellSizes, needed: u64, free: u64, total: u64) -> bool {
+    // A link's entry holds its well above 8 bits, a row's start a 32-bit offset.
+    let indexed = with.wells < 1 << (32 - INSIDE_BITS) && with.links <= u64::from(u32::MAX);
+    with.links > 0 && indexed && needed.saturating_add(total / LINKS_HEADROOM) <= free
+}
+
 /// Whether the solve of `problem` with `beads` bead face voxels in `precision` on `device` stores
-/// the voxels' well links ([`WellCsr`], [`crate::WellSizes::links`]): with `links` where it has
-/// some, their entries and offsets fit 32 bits and they fit the free memory, else the links are
-/// found from the balls at each use; the solve without them checked to fit first.
+/// the voxels' well links ([`WellCsr`], [`crate::WellSizes::links`]): with `links` where
+/// [`stores_links`] holds for the memory free now, else the links are found from the balls at
+/// each use; the solve without them checked to fit first.
 ///
 /// Errors: [`VoxelError::Memory`] where the solve does not fit even without the links;
 /// [`VoxelError::Cuda`] where the driver cannot tell the free memory.
@@ -493,21 +511,23 @@ fn fitting_wells(
         PERFUSION_PART,
         perfusion_bytes(dims, &without, beads, precision),
     )?;
-    // A link's entry holds its well above 8 bits, a row's start a 32-bit offset.
-    let indexed = with.wells < 1 << (32 - INSIDE_BITS) && with.links <= u64::from(u32::MAX);
-    if !links || with.links == 0 || !indexed {
+    if !links || with.links == 0 {
         return Ok(false);
     }
     let needed = perfusion_bytes(dims, &with, beads, precision);
-    let free = device.free_memory()?;
-    if needed > free {
-        log::info!(
-            "perfusion on the GPU: the wells' links found from the balls at each use, as the \
-             {needed} bytes with them stored pass the {free} bytes free"
-        );
-        return Ok(false);
-    }
-    Ok(true)
+    let (free, total) = (device.free_memory()?, device.total_memory());
+    let stored = stores_links(&with, needed, free, total);
+    let way = if stored {
+        "stored"
+    } else {
+        "found from the balls at each use"
+    };
+    log::info!(
+        "perfusion on the GPU: the wells' {} links {way}: the solve takes {needed} bytes with \
+         them of the {free} bytes free, the card {total}",
+        with.links
+    );
+    Ok(stored)
 }
 
 /// The device address of `buffer`'s values.
@@ -635,6 +655,8 @@ struct Gpu<'a, R> {
     rhs_n: Vec<f64>,
     /// The first tree solve's node values.
     first_n: Vec<f64>,
+    /// The thread that drops the host's tissue block after the build, if it runs.
+    tissue_drop: Option<std::thread::JoinHandle<()>>,
 }
 
 /// The buffers of a solve kept on the device after it ([`solve_timed`]), of a value per voxel in
@@ -939,15 +961,20 @@ impl<'a, R: Real> Gpu<'a, R> {
             magnitudes: Buffer::zeros(device, 2)?,
             rhs_n: vec![0.0; nodes_len],
             first_n: vec![0.0; nodes_len],
+            tissue_drop: None,
         };
         gpu.build(&tissue)?;
         gpu.n[B].copy_from_slice(&gpu.nodes.rhs);
         // The solve holds all its buffers now: what the driver has left.
         device.synchronize()?;
         device.note_free_memory()?;
-        // The tissue block is on the device: the host's copy goes, on a thread of its own, as
-        // giving back its pages takes a while.
-        std::thread::spawn(move || drop(tissue));
+        // The tissue block is on the device: the host's copy goes on a thread of its own, as
+        // giving back its pages takes a while, joined before the solution's pressures are
+        // allocated ([`Gpu::finish`]). Where no thread starts, the closure and the block with it
+        // are dropped here.
+        gpu.tissue_drop = (std::thread::Builder::new().name("perfusion-tissue-drop".into()))
+            .spawn(move || drop(tissue))
+            .ok();
         log::debug!(
             "perfusion on the GPU: the system built in {:.3} s",
             start.elapsed().as_secs_f64()
@@ -1514,6 +1541,11 @@ impl<'a, R: Real> Gpu<'a, R> {
                 terminal_flow[well.terminal as usize] += sum;
             }
         }
+        // The host's tissue block is gone before its peak's other part, the pressures, comes.
+        if let Some(dropping) = self.tissue_drop.take() {
+            // A drop does not panic; were it to, the block is gone with the thread all the same.
+            let _ = dropping.join();
+        }
         // Zero bits are 0.0: every value is written by the download.
         let mut tissue_pa = Arc::<[f64]>::from(vec![0.0; 0]);
         if voxels > 0 {
@@ -1656,4 +1688,69 @@ fn cycle<R: Real>(
         half_sweep(device, k, coeffs, level, 0)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{INSIDE_BITS, WellSizes, stores_links};
+
+    /// Wells of `wells` balls and `links` links.
+    fn sizes(wells: u64, links: u64) -> WellSizes {
+        WellSizes {
+            wells,
+            links,
+            ..WellSizes::default()
+        }
+    }
+
+    #[test]
+    fn the_links_are_stored_only_with_a_tenth_of_the_card_free_after() {
+        // A card of 1000 bytes, 900 free: a solve of 800 leaves exactly a tenth.
+        let (total, free) = (1000, 900);
+        let with = sizes(3, 50);
+        assert!(stores_links(&with, 800, free, total));
+        assert!(
+            !stores_links(&with, 801, free, total),
+            "a byte into the headroom"
+        );
+        assert!(
+            !stores_links(&with, 900, free, total),
+            "fits, but no headroom"
+        );
+        assert!(!stores_links(&with, 2000, free, total), "does not fit");
+        // Set 1000 trees at 100 um on an RTX 4090 (24564 MiB), its context taken: 2.29e10 bytes
+        // in single with the links leave less than a tenth of the card.
+        let card = 24_564u64 << 20;
+        let set_1000 = sizes(3003, 672_773_679);
+        assert!(!stores_links(
+            &set_1000,
+            22_940_745_728,
+            card - (400 << 20),
+            card
+        ));
+        assert!(stores_links(
+            &set_1000,
+            20_000_000_000,
+            card - (400 << 20),
+            card
+        ));
+    }
+
+    #[test]
+    fn the_links_are_not_stored_where_there_are_none_or_they_pass_32_bits() {
+        let (total, free) = (1000, 1000);
+        assert!(!stores_links(&sizes(3, 0), 10, free, total), "no links");
+        let most = 1u64 << (32 - INSIDE_BITS);
+        assert!(stores_links(&sizes(most - 1, 50), 10, free, total));
+        assert!(
+            !stores_links(&sizes(most, 50), 10, free, total),
+            "a well past 24 bits"
+        );
+        let offsets = u64::from(u32::MAX);
+        assert!(stores_links(&sizes(3, offsets), 10, free, total));
+        assert!(
+            !stores_links(&sizes(3, offsets + 1), 10, free, total),
+            "an offset past 32 bits"
+        );
+    }
 }

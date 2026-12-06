@@ -17,13 +17,13 @@
 //!
 //! So about 91.5 bytes per voxel in single and 103 in double; with wells the voxels' tissue
 //! fractions (4 bytes per voxel), the wells' balls, rows, surface sample counts and bins
-//! ([`crate::Wells`]) and, where they fit, the voxels' links in compressed rows (4 bytes per
-//! voxel and per link, [`crate::WellSizes::links`]): for set 1000 trees at 100 um (2e8 voxels,
-//! 6.7e8 links) 3.50e9 bytes, the solve 2.29e10 bytes with them in single precision, which leaves
-//! 11 % of a 24 GB card free, and 2.52e10 in double, which does not fit, where the solve takes
-//! 2.17e10 without them; the free voxels beside the beads' faces (an index and a value each), the
-//! dot product's partial sums and the magnitudes' sum per block of voxels. The trees' nodes stay
-//! on the host.
+//! ([`crate::Wells`]) and, where a tenth of the card stays free with them, the voxels' links in
+//! compressed rows (4 bytes per voxel and per link, [`crate::WellSizes::links`]): for set 1000
+//! trees at 100 um (2e8 voxels, 6.7e8 links) 3.50e9 bytes, the solve 2.29e10 bytes with them in
+//! single precision and 2.52e10 in double, more than an RTX 4090 holds with its tenth free
+//! (2.48e10 free, 2.53e10 in all), so it takes 1.94e10 and 2.17e10 without them; the free
+//! voxels beside the beads' faces (an index and a value each), the dot product's partial sums and
+//! the magnitudes' sum per block of voxels. The trees' nodes stay on the host.
 //!
 //! The transport, the implicit sweep ([`crate::transport`]), keeps on the device a slot per cell
 //! (the voxels without one take none), in the order of its wavefronts. The flows, built once and

@@ -249,8 +249,11 @@ of bins, each of the size of the largest box over 8 and at least 2 voxels wide (
 voxels at most, however small the balls), lists the balls whose box meets it. On set 1000 at
 100 um the 3003 balls of 4000 um reach 6.7e8 voxels; a list of their links would hold 6.7e8
 entries, the balls keep 1.7e7 rows and 5.9e7 sample counts. The GPU's solve keeps a compact list
-where the device holds it: per link only its ball and the voxel's samples inside, 4 bytes, from
-which the link follows by the same operations ([Linear solver](solver.md#on-the-gpu)).
+where the device holds it with room to spare: per link only its ball and the voxel's samples
+inside, 4 bytes, from which the link follows by the same operations ([Linear
+solver](solver.md#on-the-gpu)). The list is the solve's own, freed with it, not the one the
+transport's plan builds from the pressures: kept for the plan it would add 3.5 GB to the plan's
+peak on set 1000 at 100 um for at most the 0.2 s the plan takes to build its own.
 
 **Limits.** The ball must be at least twice the lumen radius, \(R \ge 2 r_w\): at
 \(R = \tfrac65 r_w\) the conductance is infinite, and below \(2 r_w\) the lumen fills a large
@@ -351,7 +354,10 @@ every edge; from every well into each of its voxels; from every root into its no
 the beads of each tag. The solve is converged when the relative residual is at most 1e-10 and
 the imbalance of the flows into and out of the domain, \(|Q_{\text{in}} - Q_{\text{out}}| /
 Q_{\text{in}}\), is within its tolerance: 1e-10, or the rounding floor of the pressures where
-that is higher ([Linear solver](solver.md#conjugate-gradient)).
+that is higher ([Linear solver](solver.md#conjugate-gradient)). On the GPU the magnitudes of the
+tissue's rows and of the wells' couplings that set the floor are summed on the device; those of
+the trees' nodes stay on the host, where the nodes' pressures are, so a check still downloads a
+pair of sums alone.
 
 Set 10 measurements (the release build of the command line tool, CPU on 8 threads of an Intel
 Core i7-12700, double precision, the trees with the arterial terminal conductance; the solve is the

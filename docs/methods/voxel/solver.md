@@ -213,7 +213,8 @@ the new values of one colour from the other's into a scratch array. No reduction
 
 ## On the GPU
 
-The kernels are plain CUDA C, compiled at run time by NVRTC once per precision, with the floating
+The kernels are plain CUDA C, compiled at run time by NVRTC once per precision with
+`--fmad=false` (no product and sum fused into one rounding, as on the CPU), with the floating
 type `REAL` as a macro (`float` or `double`), and cached on disk by the SHA-256 of the source,
 the options and NVRTC's version; the host drives them through `cudarc` and loads the CUDA driver
 when a device is opened, so no CUDA toolkit is needed to build slidesim. On the GPU:
@@ -233,11 +234,14 @@ when a device is opened, so no CUDA toolkit is needed to build slidesim. On the 
   voxel a 32-bit start, per link a 32-bit entry of the ball and the voxel's samples inside it,
   from which the link's conductance \(G w / W\) follows as on the CPU, so the bits do not change
   (4 bytes per voxel and per link, 3.5 GB for the 6.7e8 links of set 1000 in the trees mode at 100
-  um). Where the solve does not fit the free memory with them it finds the links from the balls at
-  each use instead ([no list of links](perfusion.md#trees-mode-terminals-as-wells)), with the
-  same bits. Set 1000 at 100 um takes 22.9 GB with them in single precision, which leaves 11 % of
-  the 24 GB card free, and 25.2 GB in double, which does not fit: there the solve takes 21.7 GB
-  without them;
+  um). The solve stores them only where a tenth of the card's memory stays free after it, from
+  the memory free when it starts (the CUDA context and other processes taken); else it finds the
+  links from the balls at each use ([no list of links](perfusion.md#trees-mode-terminals-as-wells)),
+  with the same bits, as the room the estimate does not count (the modules, the driver's
+  reservations, other processes) is worth more than the links' speed. Set 1000 at 100 um takes
+  22.9 GB with them in single precision, which of the 24.8 GB free on an RTX 4090 would leave 1.9
+  GB, 7.5 % of its 25.3 GB, and 25.2 GB in double: in both it finds the links from the balls, in
+  19.4 and 21.7 GB;
 - the imbalance's check runs on the device but for the nodes' rows: the pressures gathered at the
   bead faces' voxels, the wells' flows and the magnitudes \(\mathcal{M}\) of the tissue and the
   wells summed in the CPU's order; the solution's pressures (NaN outside the unknowns, the beads'
@@ -283,11 +287,11 @@ times as long, so it scales with the voxel count, and both precisions fit 200 M 
 one more on the beads grids.
 
 With the wells' terms and the imbalance's check on the device, the perfusion phase of a run in
-single precision at 100 um takes 4.3 s for set 10 with beads (16 iterations, 8.1 s before) and 7.7
-s for set 1000 in the trees mode (10 iterations, 19.3 s before), the setup and the pressures' copy
-for the transport's plan included; an iteration of set 10 with trees at 200 um takes 32 ms with the
-links stored and 31 ms with them found from the balls, as its balls overlap little, while on set
-1000 at 100 um the stored links save about 0.25 s of the solve.
+single precision at 100 um takes 4.3 s for set 10 with beads (16 iterations, 8.1 s before) and 7.9
+s for set 1000 in the trees mode (10 iterations, 19.3 s before; its links found from the balls), the
+setup and the pressures kept for the transport's plan included; an iteration of set 10 with trees at
+200 um takes 32 ms with the links stored and 31 ms with them found from the balls, as its balls
+overlap little, while on set 1000 at 100 um stored links would save about 0.25 s of the solve.
 
 The GPU agrees with the CPU: the flows out of the beads differ by at most 4.7e-11 of the inflow
 in double precision and 1.3e-10 in single, those of the trees by 2.9e-11 at the roots and 2.3e-14
