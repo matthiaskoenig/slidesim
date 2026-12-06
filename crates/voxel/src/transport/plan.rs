@@ -171,6 +171,9 @@ pub(crate) struct BoundaryFace {
     /// face for an arterial or portal bead link, 0 for a venous bead link (an outflow) and a
     /// root.
     pub(crate) diffusive: f64,
+    /// The voxel on the other side of a bead link, the bead's (its linear index); [`NONE`] for a
+    /// root.
+    pub(crate) outside: u32,
 }
 
 /// What a tissue cell's storage and its tissue faces' diffusive conductances are of the tissue
@@ -523,6 +526,7 @@ impl TransportPlan {
                     0.0
                 },
                 diffusive: 0.0,
+                outside: NONE,
             });
         }
         let all = faces.len() as u64 + boundary_faces.len() as u64;
@@ -1199,10 +1203,10 @@ fn tissue_faces(
                         continue;
                     }
                     // A bead link: a bead voxel beside a cell, the flow into the cell.
-                    let (cell, tag, into) = match (cv, cw) {
+                    let (cell, tag, into, outside) = match (cv, cw) {
                         (NONE, NONE) => continue,
-                        (NONE, cw) => (cw, bead(v), q),
-                        (cv, _) => (cv, bead(w), -q),
+                        (NONE, cw) => (cw, bead(v), q, v),
+                        (cv, _) => (cv, bead(w), -q, w),
                     };
                     if tag == 0 {
                         // A cell beside a voxel without tissue: a closed face.
@@ -1220,6 +1224,7 @@ fn tissue_faces(
                         boundary: bead_boundary(tag),
                         flow: into,
                         diffusive,
+                        outside: outside as u32,
                     });
                 }
             }

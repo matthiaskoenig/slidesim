@@ -40,7 +40,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rayon::prelude::*;
 
 use super::cpu::amount;
-use super::plan::TransportPlan;
+use super::plan::{NONE, TransportPlan};
 use super::wells::row_tree_sum;
 use crate::perfusion::BLOCK;
 use crate::perfusion::balance::Neumaier;
@@ -62,8 +62,13 @@ pub(crate) struct Sweep {
     inflow: Vec<Neumaier>,
     /// The amount that left through each boundary face since time 0 in mM um^3.
     outflow: Vec<Neumaier>,
-    /// The amount the compensation of the continuity residual added since time 0 in mM um^3.
-    continuity: Neumaier,
+    /// The amount the compensation of the continuity residual added since time 0 in mM um^3,
+    /// per block of [`BLOCK`] cells: each block's a compensated sum over the steps of the block's
+    /// sum of the step ([`Sweep::book`]), so a device sums the blocks apart, a warp each.
+    continuity: Vec<Neumaier>,
+    /// The slot of the first cell of each block of [`BLOCK`] cells, then the end of the slots: a
+    /// tissue cell's slot its voxel, the node `n`'s the voxels' count plus `n`.
+    block_slot: Vec<usize>,
 }
 
 /// What a cell's step reads: the plan, the values at the step's start and at its end, the step
@@ -183,7 +188,8 @@ impl Sweep {
             next: (0..cells).map(|_| AtomicU64::new(0)).collect(),
             inflow: vec![Neumaier::default(); faces],
             outflow: vec![Neumaier::default(); faces],
-            continuity: Neumaier::default(),
+            continuity: vec![Neumaier::default(); cells.div_ceil(BLOCK)],
+            block_slot: block_slots(plan),
         }
     }
 
@@ -221,8 +227,11 @@ impl Sweep {
 
     /// The amounts of the step of `h` s that ended the sweep: each boundary face's, with the
     /// boundaries' inflow at the step's `start` and `end`, and the compensation's `sum_c h d_c
-    /// u_c'`, a compensated sum over blocks of [`BLOCK`] cells merged in their order; then the
-    /// new values become the cells'.
+    /// u_c'` over each block of [`BLOCK`] cells merged into the block's sum over the steps; then
+    /// the new values become the cells'. A block's sum of the step is that of a device's warp:
+    /// the block's slots in 32 lanes, the lane `j` a compensated sum of the cells whose slots are
+    /// `j` apart from the block's first by multiples of 32, in their order, and the lanes' sums
+    /// merged in the order of the lanes.
     fn book(&mut self, plan: &TransportPlan, h: f64, start: &[f64], end: &[f64]) {
         let (u, next) = (&self.u, &self.next);
         let new = |c: usize| f64::from_bits(next[c].load(Ordering::Relaxed));
@@ -247,22 +256,36 @@ impl Sweep {
                     }
                 }
             });
-        let blocks: Vec<Neumaier> = (self.u.par_chunks_mut(BLOCK))
+        let (voxels, tissue_cells) = (plan.voxel_cell.len(), plan.tissue_cells);
+        let block_slot = &self.block_slot;
+        (self.u.par_chunks_mut(BLOCK))
             .zip(plan.continuity.par_chunks(BLOCK))
             .zip(self.next.par_chunks(BLOCK))
-            .map(|((u, d), next)| {
-                let mut sum = Neumaier::default();
-                for ((u, d), next) in u.iter_mut().zip(d).zip(next) {
-                    let value = f64::from_bits(next.load(Ordering::Relaxed));
-                    sum.add(h * d * value);
-                    *u = value;
+            .zip(self.continuity.par_iter_mut())
+            .enumerate()
+            .for_each(|(b, (((u, d), next), total))| {
+                let (first, end) = (block_slot[b], block_slot[b + 1]);
+                let mut lanes = [Neumaier::default(); 32];
+                for slot in first..end {
+                    let c = if slot < voxels {
+                        match plan.voxel_cell[slot] {
+                            NONE => continue,
+                            c => c as usize,
+                        }
+                    } else {
+                        tissue_cells + (slot - voxels)
+                    };
+                    let i = c - b * BLOCK;
+                    let value = f64::from_bits(next[i].load(Ordering::Relaxed));
+                    lanes[(slot - first) % 32].add(h * d[i] * value);
+                    u[i] = value;
                 }
-                sum
-            })
-            .collect();
-        for block in blocks {
-            self.continuity.merge(block);
-        }
+                let mut sum = Neumaier::default();
+                for lane in lanes {
+                    sum.merge(lane);
+                }
+                total.merge(sum);
+            });
     }
 
     /// The amounts in mM um^3 of the tissue's blood and of the lumen, `sum_c S_c u_c`.
@@ -288,8 +311,39 @@ impl Sweep {
     }
 
     /// The amount in mM um^3 the compensation of the continuity residual added since time 0
-    /// (negative where it removed).
+    /// (negative where it removed): the blocks' sums merged in their order.
     pub(crate) fn continuity(&self) -> f64 {
-        self.continuity.value()
+        continuity_of(self.continuity.iter().copied())
     }
+}
+
+/// The slot of the first cell of each block of [`BLOCK`] cells of `plan`, then the end of the
+/// slots: the voxel of a tissue cell, the voxels' count plus `n` for the node `n`.
+fn block_slots(plan: &TransportPlan) -> Vec<usize> {
+    let (voxels, tissue_cells, cells) = (plan.voxel_cell.len(), plan.tissue_cells, plan.cells());
+    let blocks = cells.div_ceil(BLOCK);
+    let mut slots = vec![0; blocks + 1];
+    for (v, &c) in plan.voxel_cell.iter().enumerate() {
+        if c != NONE && (c as usize).is_multiple_of(BLOCK) {
+            slots[c as usize / BLOCK] = v;
+        }
+    }
+    for (b, slot) in slots
+        .iter_mut()
+        .enumerate()
+        .skip(tissue_cells.div_ceil(BLOCK))
+    {
+        *slot = voxels + (b * BLOCK).min(cells) - tissue_cells;
+    }
+    slots
+}
+
+/// The compensation's amount of the sums `blocks` of the blocks of cells, merged in their order:
+/// the CPU's and a device's alike.
+pub(crate) fn continuity_of(blocks: impl Iterator<Item = Neumaier>) -> f64 {
+    let mut total = Neumaier::default();
+    for block in blocks {
+        total.merge(block);
+    }
+    total.value()
 }

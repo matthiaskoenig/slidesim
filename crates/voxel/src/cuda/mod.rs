@@ -244,7 +244,30 @@ impl CudaDevice {
     /// Errors: [`VoxelError::Memory`] with `part`, `needed` and the free bytes where they do
     /// not; [`VoxelError::Cuda`] where the driver cannot tell the free bytes.
     pub fn ensure_fits(&self, part: &str, needed: u64) -> Result<(), VoxelError> {
+        // What the buffers freed before held counts as free.
+        self.release_memory()?;
         fits(part, needed, self.free_memory()?)
+    }
+
+    /// Gives the driver back the device memory of the buffers freed: waits until the stream's
+    /// work (the frees of the buffers dropped among it) is done, then trims the device's memory
+    /// pool, from which the buffers are allocated and which keeps the memory of those freed for
+    /// the next, to nothing. The free memory ([`CudaDevice::free_memory`]) then counts it, for
+    /// this process and every other.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy or kernel of the stream failed or the driver
+    /// fails.
+    pub(crate) fn release_memory(&self) -> Result<(), VoxelError> {
+        self.synchronize()?;
+        let device = self.inner.ctx.cu_device();
+        // SAFETY: the device is the context's, and its memory pool the driver's: trimming it
+        // releases only memory no allocation holds.
+        unsafe {
+            let pool = cudarc::driver::result::device::get_mem_pool(device)
+                .map_err(|e| cuda_error("the device's memory pool", e))?;
+            cudarc::driver::result::mem_pool::trim_to(pool, 0)
+                .map_err(|e| cuda_error("the trim of the device's memory pool", e))
+        }
     }
 
     /// The bytes the engine's buffers hold on the device now.

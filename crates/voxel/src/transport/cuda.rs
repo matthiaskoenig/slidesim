@@ -42,12 +42,13 @@ use cudarc::driver::{
 use rayon::prelude::*;
 
 use super::cpu::capacities;
+use super::gpu::DeviceTransport;
 use super::layout::{
     Event, Layout, Slots, events, graph_events, graph_level, slot_bytes, tissue_flows,
 };
 use super::plan::{NONE, TransportPlan};
 use crate::VoxelError;
-use crate::cuda::memory::{Buffer, TransportCounts, transport_bytes, transport_part};
+use crate::cuda::memory::{Buffer, Released, TransportCounts, transport_bytes, transport_part};
 use crate::cuda::wells::{DeviceWells, WellsArg, wells_source};
 use crate::cuda::{
     CudaDevice, DOT_BLOCKS, DOT_THREADS, Real, TRANSPORT_THREADS, cuda_error, linear,
@@ -601,6 +602,9 @@ pub(crate) struct Gpu<R: Real> {
     graph_memory: u64,
     /// The wells of the trees mode, `None` without.
     wells: Option<WellBuffers>,
+    /// The device memory of the buffers and the graph given back when they are dropped: the
+    /// last field.
+    _released: Released,
 }
 
 /// The wells of a transport on the device: their balls ([`DeviceWells`]), the pressures their
@@ -945,6 +949,7 @@ impl<R: Real> Gpu<R> {
             graph_memory: 0,
             wells: WellBuffers::new(plan, device)?,
             events,
+            _released: Released(device.clone()),
         };
         drop(layout);
         // The addresses of the buffers, which stay where they are while the transport is.
@@ -1253,53 +1258,6 @@ impl<R: Real> Gpu<R> {
         )?;
         Ok(self.download(&scratch.out, 0..1, "an amount from the device")?[0])
     }
-}
-
-/// A transport on a CUDA device, whichever its precision.
-pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
-    /// One base step from `t` by `h` s of `plan`, the plan the transport was built from.
-    ///
-    /// Errors: [`VoxelError::Cuda`] where a copy or a launch fails.
-    fn step(&mut self, plan: &TransportPlan, t: f64, h: f64) -> Result<(), VoxelError>;
-
-    /// Waits until the device has run every launch queued.
-    ///
-    /// Errors: [`VoxelError::Cuda`] where a launch failed.
-    fn synchronize(&self) -> Result<(), VoxelError>;
-
-    /// The concentration of each cell of `plan` in mM.
-    ///
-    /// Errors: [`VoxelError::Cuda`] where the copy fails.
-    fn state(&self, plan: &TransportPlan) -> Result<Vec<f64>, VoxelError>;
-
-    /// The concentration of each voxel of `plan` in mM, NaN where it is no cell.
-    ///
-    /// Errors: [`VoxelError::Cuda`] where the copy fails.
-    fn tissue(&self, plan: &TransportPlan) -> Result<Vec<f32>, VoxelError>;
-
-    /// The concentration of each node in mM.
-    ///
-    /// Errors: [`VoxelError::Cuda`] where the copy fails.
-    fn nodes(&self) -> Result<Vec<f32>, VoxelError>;
-
-    /// Sets the concentration of each cell of `plan` to `values`, one per cell.
-    ///
-    /// Errors: [`VoxelError::Cuda`] where the copy fails.
-    fn set_state(&mut self, plan: &TransportPlan, values: &[f64]) -> Result<(), VoxelError>;
-
-    /// The amounts of the tissue's blood and of the lumen, in mM um^3.
-    ///
-    /// Errors: [`VoxelError::Cuda`] where a launch or a copy fails.
-    fn amounts(&self) -> Result<(f64, f64), VoxelError>;
-
-    /// The amounts that entered and left through each boundary of `plan` and the compensation's
-    /// amount, since time 0.
-    ///
-    /// Errors: [`VoxelError::Cuda`] where a copy fails.
-    fn totals(&self, plan: &TransportPlan) -> Result<(Vec<f64>, Vec<f64>, f64), VoxelError>;
-
-    /// The free device memory in bytes the capture of the graph took from the driver.
-    fn graph_memory(&self) -> u64;
 }
 
 impl<R: Real> DeviceTransport for Gpu<R> {

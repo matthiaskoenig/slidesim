@@ -40,16 +40,19 @@
 //! compensation's amount summed in double in a fixed order.
 //!
 //! A plan given its step by [`TransportPlan::with_step`] runs the implicit scheme that replaces
-//! the explicit one, on the CPU so far: first-order upwind backward Euler, `S_c (u_c' - u_c) =
+//! the explicit one: first-order upwind backward Euler, `S_c (u_c' - u_c) =
 //! dt sum_in Q_f (u_up' - u_c') + dt sum_f D_f (u_nb - u_c)` with the blood entering at a
 //! boundary at its inflow concentration at the step's end, solved exactly by one sweep over the
 //! wavefronts of the plan's order ([`SweepOrder`]), each cell after the cells upwind of it. The
 //! advection takes any step; the explicit diffusion bounds it ([`TransportPlan::bound_dt`]). The
 //! cell drops its continuity residual's term at its new value, which the compensation's amount
-//! books, and a constant field stays constant.
+//! books, and a constant field stays constant. A CUDA device runs the sweep a launch per
+//! wavefront, the launches of a step captured once into a CUDA graph: in double the CPU's bits,
+//! in single its values within 1e-5 of them and its balance closed by the cells' registers.
 
 mod cpu;
 pub(crate) mod cuda;
+pub(crate) mod gpu;
 pub(crate) mod layout;
 pub mod levels;
 pub mod order;
@@ -104,7 +107,7 @@ enum Backend {
         state: CpuState,
     },
     /// A CUDA device, in the precision asked.
-    Cuda(Box<dyn cuda::DeviceTransport>),
+    Cuda(Box<dyn gpu::DeviceTransport>),
 }
 
 /// The state of a transport on the CPU, of the scheme its plan's step is for.
@@ -195,12 +198,12 @@ impl Transport {
     /// concentration. The CPU ([`Device::Cpu`]) runs in double precision whatever `precision`
     /// asks: it is the reference. A CUDA device ([`Device::Cuda`]) runs in `precision`, its
     /// arrays sized from the plan's counts and checked against the device's free memory before
-    /// any is allocated ([`crate::cuda::memory::transport_bytes_of`]).
+    /// any is allocated ([`crate::cuda::memory::transport_bytes_of`], and
+    /// [`crate::cuda::memory::sweep_bytes`] for the sweep).
     ///
     /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_step`],
     /// [`TransportPlan::with_dt`]) or whose faces are released
-    /// ([`TransportPlan::faces_released`]), a plan of the sweep on a CUDA device and a CPU of 0
-    /// threads;
+    /// ([`TransportPlan::faces_released`]) and a CPU of 0 threads;
     /// [`VoxelError::Solver`] where its pool cannot be built; [`VoxelError::Memory`] where the
     /// transport does not fit the CUDA device;
     /// [`VoxelError::Levels`] for more levels than a CUDA device takes ([`CUDA_LEVELS_LIMIT`]),
@@ -236,17 +239,20 @@ impl Transport {
                 };
                 Backend::Cpu { pool, state }
             }
-            Device::Cuda(_) if scheme == Scheme::Sweep => {
-                return Err(VoxelError::Contract(ContractError::Invalid(
-                    "the implicit sweep runs on the CPU alone so far: a CUDA device steps a plan \
-                     of TransportPlan::with_dt"
-                        .into(),
-                )));
-            }
             Device::Cuda(device) => {
-                let state: Box<dyn cuda::DeviceTransport> = match precision {
-                    Precision::Single => Box::new(cuda::Gpu::<f32>::new(&plan, device)?),
-                    Precision::Double => Box::new(cuda::Gpu::<f64>::new(&plan, device)?),
+                let state: Box<dyn gpu::DeviceTransport> = match (scheme, precision) {
+                    (Scheme::Sweep, Precision::Single) => {
+                        Box::new(gpu::Sweep::<f32>::new(&plan, device)?)
+                    }
+                    (Scheme::Sweep, Precision::Double) => {
+                        Box::new(gpu::Sweep::<f64>::new(&plan, device)?)
+                    }
+                    (Scheme::Multirate, Precision::Single) => {
+                        Box::new(cuda::Gpu::<f32>::new(&plan, device)?)
+                    }
+                    (Scheme::Multirate, Precision::Double) => {
+                        Box::new(cuda::Gpu::<f64>::new(&plan, device)?)
+                    }
                 };
                 // The device holds the faces now: the host keeps what the outputs read.
                 plan.release_faces();

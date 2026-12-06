@@ -2,10 +2,10 @@
 //! properties, a transport on one CPU thread, random states, and the couplings of each cell found
 //! from the perfusion's own arrays, of which a test computes what the sweep must give.
 
-use contracts::{Coefficient, FieldSpec, Precision};
-use voxel::PerfusionProblem;
+use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions};
 use voxel::perfusion::PerfusionSolution;
 use voxel::transport::{Transport, TransportPlan};
+use voxel::{CudaDevice, Device, PerfusionProblem};
 
 use super::transport::{ONE, on_one_thread};
 
@@ -49,6 +49,25 @@ pub fn at_multiple(plan: TransportPlan, k: f64) -> TransportPlan {
 /// The transport of `plan` on one CPU thread, in double precision.
 pub fn cpu(plan: TransportPlan) -> Transport {
     Transport::new(plan, &ONE, Precision::Double).unwrap()
+}
+
+/// The implicit sweep of `field` through `problem` with its perfusion `flow` and `options` at the
+/// step `dt` s on the CUDA device `dev` in `precision`: the one place the CUDA tests build a
+/// transport, its plan built on the host on the threads of the rayon pool it is called in.
+pub fn on_cuda(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    field: &FieldSpec,
+    options: &VoxelOptions,
+    dt: f64,
+    dev: &CudaDevice,
+    precision: Precision,
+) -> Transport {
+    let plan = TransportPlan::new(problem, flow, field, options)
+        .unwrap()
+        .with_step(dt)
+        .unwrap();
+    Transport::new(plan, &Device::Cuda(dev.clone()), precision).unwrap()
 }
 
 /// `n` concentrations in `[0, 1)` from the seed `seed`: splitmix64's sequence, the top 53 bits of
