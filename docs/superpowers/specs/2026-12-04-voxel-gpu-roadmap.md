@@ -218,14 +218,18 @@ time, MRI signal, zonation):
 
 1. **Voxel core:** multi-compartment perfusion and transport on the GPU; synthetic trees
    drawn in as compartments with face conductances and terminal exchange; MRI/CT outputs;
-   the gadoxetate model (agreed as the first model). Validated against the exact FEM on
-   sets 10 and 100. Delivers the organ-level curves.
+   the gadoxetate model (agreed as the first model). Delivers the organ-level curves. The
+   comparison with the exact FEM on sets 10 and 100 was dropped on 2026-12-06; the voxel
+   engine rests on its own checks (balance, positivity, convergence order, determinism, GPU
+   equal to CPU).
 2. **Composition and growth:** phases, resistance-driven growth and shrinkage, capsule layer
    and surroundings, trees moving with the tissue.
 3. **GPU cell models:** sbmlsim-core GPU back end (generated batched Rosenbrock, warp/block
    per voxel for large models) plus reductions, for 200-300-state models.
 4. **Scale-out:** multiple GPUs, then nodes; whole liver at 20 µm; multi-resolution output
-   for the viewer.
+   for the viewer. Started on 2026-12-06 with several GPUs of one machine
+   (`2026-12-06-voxel-multi-gpu-design.md`); several machines follow once a cluster is
+   available.
 5. **Slide level:** zonation and slide-matched comparisons with histology.
 
 ## Next step
