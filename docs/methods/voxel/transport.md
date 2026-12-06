@@ -10,12 +10,12 @@
     100 um is not met yet ([On the GPU](#on-the-gpu): 105 s).
 
 One field is carried by the blood: a contrast agent such as gadoxetate, with a concentration per
-tissue voxel (in its sinusoidal blood) and per vessel node (in its lumen). The hepatocytes do
-not flow; what they hold belongs to the [cell models](cells.md). The flow is the steady
+tissue voxel (in its sinusoidal blood) and per vessel node (in its lumen). The hepatocytes do not
+flow; what they hold belongs to the [cell models](cells.md). The flow is the steady
 [perfusion](perfusion.md). The finite element counterpart is the implicit, algebraically
-flux-corrected scheme on the page [Transport](../transport.md); the voxel engine takes another
-route (below), built for speed and for the scale of whole vessel sets: its results are measured
-against its own references, and the finite elements are not part of its validation.
+flux-corrected scheme on the page [Transport](../transport.md); the voxel engine takes another route
+(below), built for speed and for the scale of whole vessel sets: its results are measured against
+its own references, and the finite elements are not part of its validation.
 
 ## The equation
 
@@ -25,77 +25,75 @@ The field \(u\) (mM) is advected by the blood and diffuses in the tissue's blood
 \phi\, \theta\, \partial_t u + \nabla \cdot (\mathbf{w}\, u) = \nabla \cdot (\phi\, \theta\, d\, \nabla u)
 \]
 
-in the tissue, with the Darcy flux \(\mathbf{w}\) of the perfusion (divergence free away from
-the terminals), the porosity \(\phi\), the tissue fraction \(\theta\) and the diffusion
-coefficient \(d\) of the field (um^2/s, 300 in the gadoxetate studies), and by advection alone
-along the trees. There is no dispersion along the vessels (Taylor dispersion is out of scope).
+in the tissue, with the Darcy flux \(\mathbf{w}\) of the perfusion (divergence free away from the
+terminals), the porosity \(\phi\), the tissue fraction \(\theta\) and the diffusion coefficient
+\(d\) of the field (um^2/s, 300 in the gadoxetate studies), and by advection alone along the trees.
+There is no dispersion along the vessels (Taylor dispersion is out of scope).
 
 ## Finite volumes
 
-The cells of the transport are the free tissue voxels, with the storage
-\(S_i = \phi\, \theta_i\, h^3\) (their blood volume), and the vessel nodes, with
-\(S_n = \pi r_n^2 L_n\) (their lumen). The faces are the tissue faces, the edges of the graph,
-the well links (from a terminal node to each voxel of its ball) and the bead links (from a bead
-voxel to a free neighbour). Every face \(f\) between cells \(a\) and \(b\) carries the
-volumetric flux \(Q_f\) of the perfusion, positive from \(a\) to \(b\), and a tissue face also a
-diffusive conductance \(D_f = d\, \phi\, h\, \operatorname{hmean}(\theta_a, \theta_b)\), the
-face conductance of the perfusion with \(d\, \phi\) in place of \(\sigma\). The semi-discrete
-scheme is in flux form:
+The cells of the transport are the free tissue voxels, with the storage \(S_i = \phi\, \theta_i\,
+h^3\) (their blood volume), and the vessel nodes, with \(S_n = \pi r_n^2 L_n\) (their lumen). The
+faces are the tissue faces, the edges of the graph, the well links (from a terminal node to each
+voxel of its ball) and the bead links (from a bead voxel to a free neighbour). Every face \(f\)
+between cells \(a\) and \(b\) carries the volumetric flux \(Q_f\) of the perfusion, positive from
+\(a\) to \(b\), and a tissue face also a diffusive conductance \(D_f = d\, \phi\, h\,
+\operatorname{hmean}(\theta_a, \theta_b)\), the face conductance of the perfusion with \(d\, \phi\)
+in place of \(\sigma\). The semi-discrete scheme is in flux form:
 
 \[
 S_c\, \frac{d u_c}{dt} = -\sum_{f \ni c} \pm F_f, \qquad
 F_f = Q_f\, u_f^{\text{up}} + D_f\, (u_a - u_b),
 \]
 
-with the sign \(+\) where \(c\) is the face's \(a\) and \(u_f^{\text{up}}\) the value of the
-face's upwind cell: the first-order upwind scheme. Each flux is added to one cell and taken
-from the other, so the amount \(\sum_c S_c u_c\) changes only through the boundary: exact mass
-balance, to rounding, by construction. Bead voxels are boundary cells: an A or P bead holds the
-inflow concentration, a V bead absorbs what reaches it. In the trees mode the blood enters at the
-A and P roots with the inflow concentration and leaves at the V root. The inflow is a table of
-time and concentration per root or bead tag, linear between its points and constant before the
-first and after the last (a constant infusion as in the finite element study, or a bolus); a tag
-without a table takes the field's `dirichlet` value on it, else 0.
+with the sign \(+\) where \(c\) is the face's \(a\) and \(u_f^{\text{up}}\) the value of the face's
+upwind cell: the first-order upwind scheme. Each flux is added to one cell and taken from the other,
+so the amount \(\sum_c S_c u_c\) changes only through the boundary: exact mass balance, to rounding,
+by construction. Bead voxels are boundary cells: an A or P bead holds the inflow concentration, a V
+bead absorbs what reaches it. In the trees mode the blood enters at the A and P roots with the
+inflow concentration and leaves at the V root. The inflow is a table of time and concentration per
+root or bead tag, linear between its points and constant before the first and after the last (a
+constant infusion as in the finite element study, or a bolus); a tag without a table takes the
+field's `dirichlet` value on it, else 0.
 
-**Boundaries.** A boundary face (a bead link or a root) is classified by the sign of its flow,
-not by its tag: blood that enters carries the inflow concentration of its tag, blood that leaves
-the concentration of its cell. A venous root or bead into which blood flows back carries 0, as no
-study gives a venous tag a concentration. The bead links of A and P beads also diffuse towards
-the inflow concentration, with the conductance \(D_f\) of a tissue face (a Dirichlet boundary, as
-the finite elements' beads); those of V beads do not (an outflow, the natural condition of the
-finite elements), nor do the roots. Each boundary face's amount of a step counts as inflow where
-it is positive and as outflow where it is negative, so a field that diffuses back into an
-arterial bead leaves through it.
+**Boundaries.** A boundary face (a bead link or a root) is classified by the sign of its flow, not
+by its tag: blood that enters carries the inflow concentration of its tag, blood that leaves the
+concentration of its cell. A venous root or bead into which blood flows back carries 0, as no study
+gives a venous tag a concentration. The bead links of A and P beads also diffuse towards the inflow
+concentration, with the conductance \(D_f\) of a tissue face (a Dirichlet boundary, as the finite
+elements' beads); those of V beads do not (an outflow, the natural condition of the finite
+elements), nor do the roots. Each boundary face's amount of a step counts as inflow where it is
+positive and as outflow where it is negative, so a field that diffuses back into an arterial bead
+leaves through it.
 
-**Continuity compensation.** The flows \(Q_f\) of the perfusion conserve volume per cell only to
-its residual: the net outflow of a cell, its continuity residual
-\(d_c = \sum_{f \ni c} \pm Q_f\), is small but not 0. The perfusion's convergence measures the
-residual over the whole system, whose right-hand side the roots dominate, and on set 10 at
-1000 um and rtol 1e-10 a tissue voxel of the trees mode still has
-\(|d_c| / S_c = 1.1 \times 10^{-5}\) per second (the perfusion stops at an imbalance of 1.8e-9,
-within the rounding floor of its tolerance; one more iteration, to 8e-11, gives 1.3e-6). In the
-flux form above a constant field would drift by \(u\, d_c / S_c\). As finite volume codes do with
-a flux field that is not exactly continuous (OpenFOAM's `- Sp(div(phi), T)`), the scheme
-compensates it:
+**Continuity compensation.** The flows \(Q_f\) of the perfusion conserve volume per cell only to its
+residual: the net outflow of a cell, its continuity residual \(d_c = \sum_{f \ni c} \pm Q_f\), is
+small but not 0. The perfusion's convergence measures the residual over the whole system, whose
+right-hand side the roots dominate, and on set 10 at 1000 um and rtol 1e-10 a tissue voxel of the
+trees mode still has \(|d_c| / S_c = 1.1 \times 10^{-5}\) per second (the perfusion stops at an
+imbalance of 1.8e-9, within the rounding floor of its tolerance; one more iteration, to 8e-11, gives
+1.3e-6). In the flux form above a constant field would drift by \(u\, d_c / S_c\). As finite volume
+codes do with a flux field that is not exactly continuous (OpenFOAM's `- Sp(div(phi), T)`), the
+scheme compensates it:
 
 \[
 S_c\, \frac{d u_c}{dt} = -\sum_{f \ni c} \pm F_f + u_c\, d_c,
 \]
 
 the term evaluated with the new concentration of the step ([Conservation](#conservation)). A
-constant field then stays constant to rounding, and the amount changes through the boundary and
-by the integral of \(\sum_c u_c d_c\), the continuity amount.
+constant field then stays constant to rounding, and the amount changes through the boundary and by
+the integral of \(\sum_c u_c d_c\), the continuity amount.
 
 ## The upwind graph and its order
 
-Every flow of the model is \(g\,(p_a - p_b)\) with \(g > 0\) of one pressure field \(p\): a
-tissue face (the face conductance of the perfusion), a vessel edge (Poiseuille), a well link
-(the series terminal conductance of the node and the ball's voxel). Beads and roots are boundaries,
-not cells. The upwind graph has the cells for nodes and an edge from the upwind cell of each flow
-to its downwind cell, the one of the lower pressure. Along an edge the pressure falls strictly,
-so the graph has no cycle: a cell is downwind only of cells of a higher pressure. A ball voxel
-whose pressure lies above its arterial node's flows into the node and the node on into the other
-voxels of its ball, all downhill, and no flow is left out of the graph to shorten it.
+Every flow of the model is \(g\,(p_a - p_b)\) with \(g > 0\) of one pressure field \(p\): a tissue
+face (the face conductance of the perfusion), a vessel edge (Poiseuille), a well link (the series
+terminal conductance of the node and the ball's voxel). Beads and roots are boundaries, not cells.
+The upwind graph has the cells for nodes and an edge from the upwind cell of each flow to its
+downwind cell, the one of the lower pressure. Along an edge the pressure falls strictly, so the
+graph has no cycle: a cell is downwind only of cells of a higher pressure. A ball voxel whose
+pressure lies above its arterial node's flows into the node and the node on into the other voxels of
+its ball, all downhill, and no flow is left out of the graph to shorten it.
 
 The graph therefore has a topological order, which the transport computes from the same stored
 double pressures the flows came from, on the CPU and on the GPU alike:
@@ -110,14 +108,14 @@ double pressures the flows came from, on the CPU and on the GPU alike:
 3. the cells of one depth form a wavefront, ascending by their index.
 
 The cells of a wavefront have no flow between them, and all their upwind cells lie in earlier
-wavefronts. A flow against its pressures (or a pressure that is not a number) would be a cycle:
-it is an error naming the two cells, their positions and their pressures. The order is a
-topological order, not a particular one: any other would give the same new values, and the depth
-order is the reference because its wavefronts are what a device runs at once.
+wavefronts. A flow against its pressures (or a pressure that is not a number) would be a cycle: it
+is an error naming the two cells, their positions and their pressures. The order is a topological
+order, not a particular one: any other would give the same new values, and the depth order is the
+reference because its wavefronts are what a device runs at once.
 
 The number \(N_w\) of wavefronts is the length of the chain of dependent steps of a sweep, which
-bounds how fast a device can run it. It is not the sum \(n_x + n_y + n_z\) of the grid, which
-the downhill paths exceed as they wind around the lumen and the saddles of the pressure:
+bounds how fast a device can run it. It is not the sum \(n_x + n_y + n_z\) of the grid, which the
+downhill paths exceed as they wind around the lumen and the saddles of the pressure:
 
 | Case | Grid | Cells | \(N_w\) | Largest wavefront | Median wavefront |
 | --- | --- | --- | --- | --- | --- |
@@ -128,12 +126,12 @@ the downhill paths exceed as they wind around the lumen and the saddles of the p
 The depth of set 10 with beads at 100 um is 5.8 times \(n_x + n_y + n_z\). In the trees mode the
 longest path of set 10 at 200 um runs through 6109 tissue cells and 1709 nodes, and set 1000's
 through 4912 tissue cells and 2434 nodes in 17 runs: an inflow tree descent, long runs through the
-tissue, hops through the ball voxels above a terminal's pressure, and the venous ascent. The
-values are those of the CPU's order (measured on 32 threads of a machine with 256 cores); the
-CUDA perfusion gives the same \(N_w\) for set 10 at 100 um, as the order follows from the stored
-pressures. The depth pass is sequential and the sort parallel: the order takes 158 s for set 10
-with beads at 100 um (3 s of them the sort), 9 s for set 10 trees at 200 um and 307 s for set 1000
-at 100 um.
+tissue, hops through the ball voxels above a terminal's pressure, and the venous ascent. The values
+are those of the CPU's order (measured on 32 threads of a machine with 256 cores); the CUDA
+perfusion gives the same \(N_w\) for set 10 at 100 um, as the order follows from the stored
+pressures. The depth pass is sequential and the sort parallel: the order takes 158 s for set 10 with
+beads at 100 um (3 s of them the sort), 9 s for set 10 trees at 200 um and 307 s for set 1000 at 100
+um.
 
 ## The implicit step
 
@@ -146,15 +144,15 @@ concentration at \(t + \Delta t\) at a boundary),
 S_c\, (u_c' - u_c) = \Delta t \sum_{f\ \text{into}\ c} Q_f\, (v_f - u_c') + \Delta t \sum_{f} D_f\, (w_f - u_c),
 \]
 
-with \(w_f\) the value at \(t\) of the other cell of a diffusive face (the inflow concentration
-at \(t\) at an A or P bead link). With the compensation of the continuity residual the
-cell's out-flows drop out: the flux form loses \(\text{out}_c\, u_c'\) to them and gains
-\(d_c u_c'\) from the compensation, and \(\text{out}_c - d_c = q_{\text{in}}\) is the sum of the
-cell's in-flows, so its advective loss is \(q_{\text{in}}\, u_c'\), the term above. A cell
-depends on the cells of its in-flows only, which the earlier wavefronts hold: the system is lower
-triangular in the order of the graph and one sweep solves it exactly, with no iteration and no
-limit on \(\Delta t\) from the advection. With \(q_{\text{in}} = \sum_{\text{in}} Q_f\), \(\text{adv} = \sum_{\text{in}} Q_f v_f\) and
-\(\text{dif} = \sum_f D_f (w_f - u_c)\) the cell takes
+with \(w_f\) the value at \(t\) of the other cell of a diffusive face (the inflow concentration at
+\(t\) at an A or P bead link). With the compensation of the continuity residual the cell's out-flows
+drop out: the flux form loses \(\text{out}_c\, u_c'\) to them and gains \(d_c u_c'\) from the
+compensation, and \(\text{out}_c - d_c = q_{\text{in}}\) is the sum of the cell's in-flows, so its
+advective loss is \(q_{\text{in}}\, u_c'\), the term above. A cell depends on the cells of its
+in-flows only, which the earlier wavefronts hold: the system is lower triangular in the order of the
+graph and one sweep solves it exactly, with no iteration and no limit on \(\Delta t\) from the
+advection. With \(q_{\text{in}} = \sum_{\text{in}} Q_f\), \(\text{adv} = \sum_{\text{in}} Q_f v_f\)
+and \(\text{dif} = \sum_f D_f (w_f - u_c)\) the cell takes
 
 \[
 u_c' = u_c + \frac{\Delta t\, (\text{adv} + \text{dif} - q_{\text{in}}\, u_c)}{S_c + \Delta t\, q_{\text{in}}},
@@ -166,15 +164,15 @@ the increment form of
 u_c' = \frac{(S_c - \Delta t \sum_f D_f)\, u_c + \Delta t \sum_f D_f\, w_f + \Delta t \sum_{\text{in}} Q_f\, v_f}{S_c + \Delta t\, q_{\text{in}}},
 \]
 
-floored at 0 (which only the rounding of a value of exactly 0 reaches). The increment form keeps
-a cell that exchanges nothing at its value to the bit, which the weighted form does not (\((S u) /
-S \neq u\) for about 12 % of the doubles).
+floored at 0 (which only the rounding of a value of exactly 0 reaches). The increment form keeps a
+cell that exchanges nothing at its value to the bit, which the weighted form does not (\((S u) / S
+\neq u\) for about 12 % of the doubles).
 
 **A convex combination.** The numerator's weights add up to the denominator: the new value is a
-weighted mean of \(u_c\), the neighbours' values \(w_f\) and the in-flows' values \(v_f\), with
-the weights \(S_c - \Delta t \sum_f D_f\), \(\Delta t D_f\) and \(\Delta t Q_f\). They are not
-negative where \(\Delta t \sum_f D_f \le S_c\), which the diffusion bound below keeps, and then, for
-any step and any flow:
+weighted mean of \(u_c\), the neighbours' values \(w_f\) and the in-flows' values \(v_f\), with the
+weights \(S_c - \Delta t \sum_f D_f\), \(\Delta t D_f\) and \(\Delta t Q_f\). They are not negative
+where \(\Delta t \sum_f D_f \le S_c\), which the diffusion bound below keeps, and then, for any step
+and any flow:
 
 - **Positivity.** A cell is not negative if its values are not.
 - **The maximum principle.** A new value lies between the least and the greatest of the old values
@@ -185,10 +183,10 @@ any step and any flow:
 
 ## Time step and the diffusion bound
 
-The advection allows any step: the Courant number of the step, \(\Delta t \max_c q_{\text{in},c}
-/ S_c\), is 975 for set 10 with beads at 200 um at 0.25 s, 1203 in the trees mode, 4.0e4 for set
-1000 at 200 um and 8.1e4 at 100 um. The explicit diffusion bounds the step, at the share of 0.45
-of the cell's diffusive time:
+The advection allows any step: the Courant number of the step, \(\Delta t \max_c q_{\text{in},c} /
+S_c\), is 975 for set 10 with beads at 200 um at 0.25 s, 1203 in the trees mode, 4.0e4 for set 1000
+at 200 um and 8.1e4 at 100 um. The explicit diffusion bounds the step, at the share of 0.45 of the
+cell's diffusive time:
 
 \[
 \Delta t \le 0.45\, \min_c \frac{S_c}{\sum_f D_f},
@@ -197,43 +195,43 @@ of the cell's diffusive time:
 over the tissue cells, with the tissue faces and the A and P bead links of each (the nodes do not
 diffuse). In a full voxel \(\sum_f D_f / S_c = 6\, d / h^2\), so the bound is \(0.075\, h^2 / d\):
 10 s at 200 um and 2.5 s at 100 um for the diffusion coefficient of 300 um^2/s, falling with the
-square of the voxel (0.1 s at 20 um). In the partial voxels at a vessel's wall the harmonic means
-of the tissue fractions let \(\sum_f D_f / S_c\) reach \(12\, d / h^2\), twice a full voxel's:
-**1.25 s at 100 um and 0.05 s at 20 um** in the worst cell. The bound follows from the tissue
-fractions, the beads and the field alone: a run computes it for every field before the perfusion
-is solved and refuses a `time.dt` above it, the error naming the field, the bound and the voxel
-of the worst cell ([In a run](#in-a-run)); a window of 20 um at the gadoxetate diffusion
-coefficient would need sub-cycling or implicit diffusion, left to a later stage. The shipped
-studies step with 0.25 s, far below the bounds of the grids they run on.
+square of the voxel (0.1 s at 20 um). In the partial voxels at a vessel's wall the harmonic means of
+the tissue fractions let \(\sum_f D_f / S_c\) reach \(12\, d / h^2\), twice a full voxel's: **1.25 s
+at 100 um and 0.05 s at 20 um** in the worst cell. The bound follows from the tissue fractions, the
+beads and the field alone: a run computes it for every field before the perfusion is solved and
+refuses a `time.dt` above it, the error naming the field, the bound and the voxel of the worst cell
+([In a run](#in-a-run)); a window of 20 um at the gadoxetate diffusion coefficient would need
+sub-cycling or implicit diffusion, left to a later stage. The shipped studies step with 0.25 s, far
+below the bounds of the grids they run on.
 
 A short piece of a vessel (a sliver) no longer shortens the step: its limit was the volume over the
-flow, which the implicit advection does not have. The merging of pieces shorter than a quarter
-voxel ([Grid and geometry](geometry.md#slivers)) stays, since such a piece would be a cell of the
-upwind graph that holds almost nothing and carries the flow of its vessel.
+flow, which the implicit advection does not have. The merging of pieces shorter than a quarter voxel
+([Grid and geometry](geometry.md#slivers)) stays, since such a piece would be a cell of the upwind
+graph that holds almost nothing and carries the flow of its vessel.
 
 ## Conservation
 
 The amounts of a step are booked at the new values. The boundary faces take each its own
-([Boundaries](#finite-volumes)): blood entering takes \(\Delta t\, Q\, c_{\text{in}}(t + \Delta t)\),
-blood leaving \(\Delta t\, |Q|\, u_c'\) and the diffusion of an arterial or portal bead link
-\(\Delta t\, D\, (c_{\text{in}}(t) - u_c)\) in or out by its sign, summed per face over the steps
-in a compensated sum. The continuity amount is the sum of \(\Delta t\, d_c u_c'\) over the
-cells and the steps. Summing the step's equation over all cells, the fluxes between cells cancel
-(a cell's in-flow \(Q_f v_f\) is its upwind cell's out-flow \(Q_f u'\)), the in-flows' loss
-\(q_{\text{in}} u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains is the boundaries'
-amounts and the continuity amount:
+([Boundaries](#finite-volumes)): blood entering takes \(\Delta t\, Q\, c_{\text{in}}(t + \Delta
+t)\), blood leaving \(\Delta t\, |Q|\, u_c'\) and the diffusion of an arterial or portal bead link
+\(\Delta t\, D\, (c_{\text{in}}(t) - u_c)\) in or out by its sign, summed per face over the steps in
+a compensated sum. The continuity amount is the sum of \(\Delta t\, d_c u_c'\) over the cells and
+the steps. Summing the step's equation over all cells, the fluxes between cells cancel (a cell's
+in-flow \(Q_f v_f\) is its upwind cell's out-flow \(Q_f u'\)), the in-flows' loss \(q_{\text{in}}
+u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains is the boundaries' amounts and the
+continuity amount:
 
 \[
 \sum_c S_c u_c(t) - \sum_c S_c u_c(0) = \text{inflow} - \text{outflow} + \text{continuity},
 \]
 
 for any step. Booking the continuity term at \(u_c\) of the step's start, as an explicit scheme
-does, would leave the balance open by \(\Delta t \sum_c d_c (u_c' - u_c)\), which grows with the step,
-which is why it is booked at \(u_c'\). The continuity amount is at most \(t \max_c |d_c| / S_c\) of the amount
-and is small; it is reported in the totals so that the balance \(\bigl(\text{amount}(t) -
-\text{amount}(0) - \text{inflow} + \text{outflow} - \text{continuity}\bigr) / \bigl(\text{amount}(0)
-+ \text{inflow}\bigr)\) closes to rounding: 1e-12 in double and 1e-6 in single in the tests, 1e-16
-as measured.
+does, would leave the balance open by \(\Delta t \sum_c d_c (u_c' - u_c)\), which grows with the
+step, which is why it is booked at \(u_c'\). The continuity amount is at most \(t \max_c |d_c| /
+S_c\) of the amount and is small; it is reported in the totals so that the balance
+\(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
+\text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\) closes to rounding: 1e-12
+in double and 1e-6 in single in the tests, 1e-16 as measured.
 
 ## Accuracy and the default step
 
@@ -246,11 +244,11 @@ s, at the orders 0.93 and 0.97 (the test pins the order to 1.0 +- 0.15).
 
 **The default step.** A run steps with `time.dt` and the default is 0.25 s, chosen from the
 measurements below. At 400 um, on the four cases of set 10 (trees and beads, a bolus and an
-infusion), the worst cases of each step are, as the time error (the amounts' difference at
-0, 5, 15, 30 and 60 s to a run at a 16th of the step, in % of the region's peak), the agreement
-(the amounts' difference at the output times to 300 s to the results of the explicit second-order
-scheme that the sweep replaced, which are kept as frozen extracts, in % of the peak), the arrival
-(the time to half the plateau of an infusion, s of difference) and the bolus peak:
+infusion), the worst cases of each step are, as the time error (the amounts' difference at 0, 5, 15,
+30 and 60 s to a run at a 16th of the step, in % of the region's peak), the agreement (the amounts'
+difference at the output times to 300 s to the results of the explicit second-order scheme that the
+sweep replaced, which are kept as frozen extracts, in % of the peak), the arrival (the time to half
+the plateau of an infusion, s of difference) and the bolus peak:
 
 | Step | Time error | Amounts | Arrival | Bolus peak |
 | --- | --- | --- | --- | --- |
@@ -259,49 +257,51 @@ scheme that the sweep replaced, which are kept as frozen extracts, in % of the p
 | 0.5 s | 4.03 % | 4.49 % | 0.75 s | 4.85 % |
 | 1 s | 6.53 % | 7.55 % | 0.78 s | 8.23 % |
 
-The time error is first order and nearly independent of the grid, about 9 % per second of the
-step (at 1000 um 0.86 %, 2.14 %, 3.83 % and 6.37 % on the trees' bolus). The gates are 3 % for the
-time error and for the amounts, 2 s for the arrival and 5 % for the bolus peak; 0.25 s is the
-largest of the candidates 0.1, 0.25, 0.5 and 1 s (each divides the cell models' half split step of
+The time error is first order and nearly independent of the grid, about 9 % per second of the step
+(at 1000 um 0.86 %, 2.14 %, 3.83 % and 6.37 % on the trees' bolus). The gates are 3 % for the time
+error and for the amounts, 2 s for the arrival and 5 % for the bolus peak; 0.25 s is the largest of
+the candidates 0.1, 0.25, 0.5 and 1 s (each divides the cell models' half split step of
 2.5 s) that meets them on all four cases, with margin. 0.5 s, the finite element study's step,
-misses the time error on the trees and the amounts on the trees and on the beads' bolus. The amounts' difference of the beads' bolus at 0.1 s, 2.31 % at
-400 um and 3.86 % at 1000 um, is spatial: the first-order upwind smearing against the second-order
-scheme's, which a smaller step does not reduce. At 1000 um the amounts' agreement at 0.25 s is
-3.08 % and 3.07 % (trees), 4.88 % (beads' bolus, its peak 5.38 %) and 2.16 % (beads' infusion), above the
-gates of 400 um, as first-order upwind is on the coarser grid; they are measured, not gated.
+misses the time error on the trees and the amounts on the trees and on the beads' bolus.
+
+The amounts' difference of the beads' bolus at 0.1 s, 2.31 % at 400 um and 3.86 % at 1000 um, is
+spatial: the first-order upwind smearing against the second-order scheme's, which a smaller step
+does not reduce. At 1000 um the amounts' agreement at 0.25 s is 3.08 % and 3.07 % (trees), 4.88 %
+(beads' bolus, its peak 5.38 %) and 2.16 % (beads' infusion), above the gates of 400 um, as
+first-order upwind is on the coarser grid; they are measured, not gated.
 
 **At the production resolution.** Set 10 with beads at 100 um, a bolus, on a GPU in single
-precision: at 0.25 s the time error against a run at 0.015625 s over 60 s is 1.34 %, and the
-amounts against the frozen explicit extract of that case 1.64 % at the output times to 300 s and
-the peak 2.29 %. The case was measured once; its extract was made with the earlier scheme on the
-device in single precision, and the infusion case does not fit the device in the earlier scheme
-and was not made.
+precision: at 0.25 s the time error against a run at 0.015625 s over 60 s is 1.34 %, and the amounts
+against the frozen explicit extract of that case 1.64 % at the output times to 300 s and the peak
+2.29 %. The case was measured once; its extract was made with the earlier scheme on the device in
+single precision, and the infusion case does not fit the device in the earlier scheme and was not
+made.
 
-**What stays a test.** The balance, positivity and range, the order, the equality of the bits on
-any number of threads, and the GPU's double equal to the CPU's to the bit, and the 1000 um
-results pinned in `testdata/voxels/sweep/` to 1e-12 relative, with the time error of the trees' and
-the beads' bolus at the default step held to 3 % (2.14 % and 1.81 %). The 400 um gates are a heavy test
-that is run by hand. The earlier scheme's results at 1000 um and 400 um stay as reference data
-only. The finite elements are not part of the validation.
+**What stays a test.** The balance, positivity and range, the order, the equality of the bits on any
+number of threads, and the GPU's double equal to the CPU's to the bit, and the 1000 um results
+pinned in `testdata/voxels/sweep/` to 1e-12 relative, with the time error of the trees' and the
+beads' bolus at the default step held to 3 % (2.14 % and 1.81 %). The 400 um gates are a heavy test
+that is run by hand. The earlier scheme's results at 1000 um and 400 um stay as reference data only.
+The finite elements are not part of the validation.
 
-**Why no second-order correction.** A second sweep with limited second-order fluxes was designed
-and rejected on a model of the scheme in one tube. A limiter that keeps the correction within the
+**Why no second-order correction.** A second sweep with limited second-order fluxes was designed and
+rejected on a model of the scheme in one tube. A limiter that keeps the correction within the
 explicit part is attenuated by \(1 / (1 + \nu)\) in the implicit solve at a local Courant number
 \(\nu\) above about 1, to 0.015 at \(\nu = 11\), which is tissue at 100 um and 0.5 s; and one
-correction through the first-order implicit operator is not second order in time (it is
-\(O(\Delta t\, h) + O(\Delta t^2)\), orders 1.26 to 1.35 unlimited). An explicit corrector cannot be
-stable at these Courant numbers, an iterated implicit one costs a sweep per iteration, and
-an extrapolated Euler (three sweeps) gives second order in time but not in space. The scheme stays
-first-order upwind backward Euler, one sweep per step.
+correction through the first-order implicit operator is not second order in time (it is \(O(\Delta
+t\, h) + O(\Delta t^2)\), orders 1.26 to 1.35 unlimited). An explicit corrector cannot be stable at
+these Courant numbers, an iterated implicit one costs a sweep per iteration, and an extrapolated
+Euler (three sweeps) gives second order in time but not in space. The scheme stays first-order
+upwind backward Euler, one sweep per step.
 
 ## On the GPU
 
 The sweep runs on the device in the order of the CPU's, so that the arithmetic is the same. The
-cells sit in **slots in the order of the wavefronts** (the plan's order), a wavefront one range
-of slots, and every array of the sweep has one entry per slot. A cell's upwind cells then lie
-in the ranges of earlier wavefronts, just written and still in the device's cache, where a layout
-in the order of the voxels scatters them over the grid. For the wavefront kernels of a step of
-set 10 with beads at 100 um on an RTX 4090 (single, no booking):
+cells sit in **slots in the order of the wavefronts** (the plan's order), a wavefront one range of
+slots, and every array of the sweep has one entry per slot. A cell's upwind cells then lie in the
+ranges of earlier wavefronts, just written and still in the device's cache, where a layout in the
+order of the voxels scatters them over the grid. For the wavefront kernels of a step of set 10 with
+beads at 100 um on an RTX 4090 (single, no booking):
 
 | Layout | Step | Held per cell |
 | --- | --- | --- |
@@ -314,40 +314,39 @@ A face is kept once, at its lower cell (its flow signed from the lower to the up
 diffusive conductance), and a cell reads those of its faces towards \(-x\), \(-y\) and \(-z\) at its
 neighbours'. A slot holds a word (its tissue fraction, or the node's index), the slots of its six
 neighbours (or the boundary face of a bead link), the flow and conductance of its three faces
-towards \(+x\), \(+y\), \(+z\) and its value, its new value and, in single, a register. The face of a bead link
-is the boundary face's. Recomputing the conductances from the tissue fractions instead of storing
-them took 43 % more time.
+towards \(+x\), \(+y\), \(+z\) and its value, its new value and, in single, a register. The face of
+a bead link is the boundary face's. Recomputing the conductances from the tissue fractions instead
+of storing them took 43 % more time.
 
 **The kernel.** One thread takes a cell, in blocks of one warp, one launch per wavefront; a tissue
-cell issues the loads of all its faces first, whether they exist or not, which took 24.6 ms of a step
-at 200 um where loading behind the branches took 39 ms. The sums, the products and the update are in double, in the order
-of the cell's row (the tissue faces towards \(-z, -y, -x, +x, +y, +z\), the edges, the well links,
-the boundary faces), and the kernels are compiled without fused multiply-adds, so every operation
-rounds as on the CPU. The edges and the boundary faces keep their lists, as the nodes with
-their rows. A step is one CUDA graph: the launches of the wavefronts, then the booking of the
-boundary faces (one thread per face) and of the continuity (one warp per block of 4096 slots,
-32 lanes, summed by the CPU in the same lanes and merged in the same order). The step's length, the
-parity of the value buffers and the inflows at its start and end are read from a device buffer, so
-one graph serves every step.
+cell issues the loads of all its faces first, whether they exist or not, which took 24.6 ms of a
+step at 200 um where loading behind the branches took 39 ms. The sums, the products and the update
+are in double, in the order of the cell's row (the tissue faces towards \(-z, -y, -x, +x, +y, +z\),
+the edges, the well links, the boundary faces), and the kernels are compiled without fused
+multiply-adds, so every operation rounds as on the CPU. The edges and the boundary faces keep their
+lists, as the nodes with their rows. A step is one CUDA graph: the launches of the wavefronts, then
+the booking of the boundary faces (one thread per face) and of the continuity (one warp per block of
+4096 slots, 32 lanes, summed by the CPU in the same lanes and merged in the same order). The step's
+length, the parity of the value buffers and the inflows at its start and end are read from a device
+buffer, so one graph serves every step.
 
-**The wells.** A well link of the trees mode is stored once, in a table of 8 bytes per link
-(an index and the flow) in the order the wells give: each voxel's links whose flow runs from the
-node into it, in the wells' order, and each ball row's links whose flow runs from a voxel into
-its node. The table is built on the host in batches and copied to the device as it goes. A node
-that some ball's links flow into takes the sum over them in **tasks**: a task is a warp over 32
-rows of the ball's box, which sums its rows in a fixed tree, and the last task of the node to
-finish (an integer counter, no float atomics) combines the tasks' sums in the same tree and finishes
-the node, as the CPU's tree sum does, so that these sums have the same bits too.
+**The wells.** A well link of the trees mode is stored once, in a table of 8 bytes per link (an
+index and the flow) in the order the wells give: each voxel's links whose flow runs from the node
+into it, in the wells' order, and each ball row's links whose flow runs from a voxel into its node.
+The table is built on the host in batches and copied to the device as it goes. A node that some
+ball's links flow into takes the sum over them in **tasks**: a task is a warp over 32 rows of the
+ball's box, which sums its rows in a fixed tree, and the last task of the node to finish (an integer
+counter, no float atomics) combines the tasks' sums in the same tree and finishes the node, as the
+CPU's tree sum does, so that these sums have the same bits too.
 
 **Precision.** In single precision the concentrations are `float`, with the cell's sums and its
 update in double and the new value rounded once. The part the rounding leaves out stays in the
-cell's **remainder register** of the next step, \(R_c = (S_c + \Delta t\, q_{\text{in}})\,
-(u_c'' - u_c')\) for the value \(u_c''\) in double and its rounding \(u_c'\), so that the cell does not lose
+cell's **remainder register** of the next step, \(R_c = (S_c + \Delta t\, q_{\text{in}})\, (u_c'' -
+u_c')\) for the value \(u_c''\) in double and its rounding \(u_c'\), so that the cell does not lose
 the same increment in every step (the balance drifted to some 6e-6 in a minute without it). The
 continuity residual of a cell is held in `float`, which moves the balance by about 1e-14 of the
-amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card with 97.0 bytes per
-voxel). In double the GPU equals the CPU to the bit, and two runs give the same bits in either
-precision.
+amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card with 97.0 bytes per voxel).
+In double the GPU equals the CPU to the bit, and two runs give the same bits in either precision.
 
 **Measured.** On an RTX 4090 (single, one step with the booking, set 10 and 1000, 0.25 s steps,
 release build):
@@ -359,11 +358,13 @@ release build):
 | set 10 beads, 100 um | 199.4 M | 12 690 | 87.7 ms | **105 s** |
 | set 1000 trees, 100 um | 181.9 M | 7346 | 136 ms | **163 s** |
 
-The target of 40 s for the transport of set 10 with beads at 100 um is therefore **not met**: it
-is 2.6 times over, and set 1000 at 100 um is 4.1 times over (163 s, in minutes as aimed for).
-Before the layout the step was 296 ms (355 s). The time is not bandwidth: the step moves some 156
-bytes a cell, 31 GB for set 10 at 100 um, which is 35 % of the card's 1008 GB/s at best (6 % to 16 %
-by the bytes held, the least a step reads), below the design's 50 %. Three things bound it:
+Set 10 with trees at 200 um, at 34 s of steps, is above the design's 20 s for that case end to end.
+The target of 40 s for the transport of set 10 with beads at 100 um is therefore **not met**: it is
+2.6 times over, and set 1000 at 100 um is 4.1 times over (163 s, within the design's aim of minutes
+for set 1000). Before the layout the step was 296 ms (355 s). The time is not bandwidth: the step
+moves some 156 bytes a cell, 31 GB for set 10 at 100 um, which is 35 % of the card's 1008 GB/s at
+best (6 % to 16 % by the bytes held, the least a step reads), below the design's 50 %. Three things
+bound it:
 
 - **The chain of fronts.** A wavefront costs 2 to 4 us at least (a launch within a graph and a
   dependent round trip to memory), whatever its size: for 12 690 fronts about 40 of the 88 ms. The
@@ -375,25 +376,26 @@ by the bytes held, the least a step reads), below the design's 50 %. Three thing
   20 % to 25 % of the step (sums in `float` would save that and the exact balance with it).
   A card with the full rate (A100, H100) would remove most of it.
 - **The links of set 1000.** Its 3.35 well links per voxel are read gathered through the table of
-  6.2 GB, which halves the rate of its large fronts.
+  6.2 GB (5.4 GB of links at 8 bytes, 0.7 GB of the cells' link starts and the rows' starts),
+  which halves the rate of its large fronts.
 
 Meeting 40 s asks for a shallower order, fewer and larger fronts (which changes the scheme), or a
 card of a higher double rate and a larger cache. The memory of the sweep is 72.1 bytes per voxel
 (measured, set 10 trees at 200 um), 72.5 for set 10 with beads at 100 um (14.5 GB, estimate) and
-97.0 for set 1000 with trees at 100 um (19.4 GB, of which the table of the links 6.2 GB, leaving a
-quarter of the 24 GB card free), at most 100 as the design allows; a transport that is dropped
-gives its memory back to the driver.
+97.0 for set 1000 with trees at 100 um (19.4 GB, of which the table of the links 6.2 GB: 5.4 GB of
+links at 8 bytes, 0.7 GB of the cells' link starts and the rows' starts, leaving a quarter of the 24
+GB card free), at most 100 as the design allows; a transport that is dropped gives its memory back
+to the driver.
 
 ## Precision, balance and determinism
 
-On the CPU the transport runs in double precision, and its tests hold: the balance closes to
-1e-12 of the total, with the continuity amount among the terms; no concentration is ever
-negative; a constant field stays constant to rounding; a field stays within the range of its
-initial and inflow values, at steps of 1, 10 and 100 times the explicit scheme's limit; a front
-along a single vessel arrives at its volume over its flow within a step; and a run gives the same
-bits on any number of threads: every sum has a fixed order (the cell's row, the blocks of 4096
-cells in 32 lanes, the nodes' rows in a tree), no sum is a float atomic one and the wavefront's
-cells write each their own.
+On the CPU the transport runs in double precision, and its tests hold: the balance closes to 1e-12
+of the total, with the continuity amount among the terms; no concentration is ever negative; a
+constant field stays constant to rounding; a field stays within the range of its initial and inflow
+values, at steps of 1, 10 and 100 times the explicit scheme's limit; a front along a single vessel
+arrives at its volume over its flow within a step; and a run gives the same bits on any number of
+threads: every sum has a fixed order (the cell's row, the blocks of 4096 cells in 32 lanes, the
+nodes' rows in a tree), no sum is a float atomic one and the wavefront's cells write each their own.
 
 On the GPU the concentrations are `float` by default (`double` on request). In double the
 concentrations, the amounts, the boundaries' inflows and outflows and the continuity amount equal
@@ -425,13 +427,14 @@ field also the wall times of the plan, the steps and the output.
 
 The device needs 72.1 bytes per voxel in `float` for set 10 at 200 um (trees mode, measured), and
 the estimates of set 10 with beads at 100 um (72.5) and set 1000 with trees at 100 um (97.0) leave
-the 24 GB card a quarter free or more; in double the sweep needs some 100 bytes per voxel. The
-perfusion's arrays are released when its solve ends, so the transport has the card to itself. The run
-checks its need against the free memory right after the perfusion problem is assembled, before the
-solve, and refuses a grid too large with an error naming the transport of the field and the bytes
-needed and free. A 24 GB card so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set
-1000 in the trees mode at 100 um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 200 bytes
-per voxel on the CPU and 192 with a GPU ([Usage](../../usage.md#the-voxel-engine)). Building the plan and the order at 100 um takes minutes on
-the host (the order alone 158 s for set 10 with beads and 307 s for set 1000 on 32 threads), which a
-device-side plan is to remove; larger grids are the subject of the windows and the multi-GPU runs of
-a later stage.
+the 24 GB card a quarter free or more; in double the sweep needs some 100 bytes per voxel (an
+estimate from the sizes of its buffers, not a measurement). The perfusion's arrays are released when
+its solve ends, so the transport has the card to itself. The run checks its need against the free
+memory right after the perfusion problem is assembled, before the solve, and refuses a grid too
+large with an error naming the transport of the field and the bytes needed and free. A 24 GB card so
+takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees mode at 100 um (2e8
+voxels, 6.7e8 well links) fit. The host needs at least 200 bytes per voxel on the CPU and 192 with a
+GPU ([Usage](../../usage.md#the-voxel-engine)). Building the plan and the order at 100 um takes
+minutes on the host (the order alone 158 s for set 10 with beads and 307 s for set 1000 on 32
+threads), which a device-side plan is to remove; larger grids are the subject of the windows and the
+multi-GPU runs of a later stage.

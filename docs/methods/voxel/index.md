@@ -130,8 +130,8 @@ The flows of the steady perfusion then drive the transport over every split step
 
 The work proceeds in stages: the engine (grid, trees, perfusion, transport, store), the GPU
 target of the cell models in sbmlsim-core, the coupling of the cell models with the observation
-operators, the 3D viewer, and last the 20 um windows of the liver and the performance work. Numbers quoted on these pages as "set 10
-measurements" come from runs of the release build of the engine on set 10, on a workstation
+operators, the 3D viewer, and last the 20 um windows of the liver and the performance work.
+Numbers quoted on these pages as "set 10 measurements" come from runs of the release build of the engine on set 10, on a workstation
 (CPU, Intel Core i7-12700) or on a machine with an NVIDIA RTX 4090 and two AMD EPYC 7763 (GPU
 and its CPU comparison), with the threads stated with each.
 
