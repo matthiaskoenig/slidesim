@@ -11,7 +11,8 @@
 
 use contracts::{FieldSpec, Precision, VoxelOptions};
 use voxel::cuda::memory::{
-    SWEEP_BYTES_PER_VOXEL_MAX, flows_buffers, plan_build_bytes, sweep_bytes, transport_buffers,
+    SWEEP_BYTES_PER_VOXEL_MAX, flows_buffers, output_buffers, output_bytes, plan_build_bytes,
+    sweep_bytes, transport_buffers,
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
@@ -402,9 +403,10 @@ fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
 fn the_device_plan_peaks_within_100_bytes_per_voxel() {
     // Set 10 trees at 200 um in single precision, the perfusion solved on the device: from the
     // build of the flows (the perfusion's pressures and conductances on the device) through a
-    // transport's first steps, the device memory the driver gave up at its peak is at most
-    // SWEEP_BYTES_PER_VOXEL_MAX per voxel. The free memory is the device's: the test runs alone
-    // (.config/nextest.toml) on a GPU no other process allocates on meanwhile.
+    // transport's first steps (its output's buffers allocated with it), the device memory the
+    // driver gave up at its peak is at most SWEEP_BYTES_PER_VOXEL_MAX per voxel. The free memory
+    // is the device's: the test runs alone (.config/nextest.toml) on a GPU no other process
+    // allocates on meanwhile.
     let Some(dev) = cuda_or_skip() else { return };
     let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
     let options = Case::named("set10_trees_400um_bolus").options();
@@ -432,12 +434,13 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
         Precision::Single,
     )
     .unwrap();
-    // The bytes the buffers of the flows and the transport hold are those counted, with the
-    // counts of the build.
+    // The bytes the buffers of the flows, the transport and its output hold are those counted,
+    // with the counts of the build.
     let held = dev.live_bytes() - before;
     let counts = flows.counts();
     let exact: u64 = (flows_buffers(&sizes, &counts, Precision::Single).iter())
         .chain(&transport_buffers(&sizes, &counts, Precision::Single))
+        .chain(&output_buffers(&sizes))
         .sum();
     assert_eq!(
         held, exact,
@@ -452,12 +455,12 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
     let peak = free - lowest;
     let per_voxel = peak as f64 / sizes.voxels as f64;
     let build = plan_build_bytes(&sizes, false, Precision::Single);
-    let sweep = sweep_bytes(&sizes, flows.depth() as u64, Precision::Single);
+    let sweep = sweep_bytes(&sizes, flows.depth() as u64, Precision::Single) + output_bytes(&sizes);
     eprintln!(
         "set 10 trees at 200 um: {} voxels, {} cells, {} well links, D {}: the driver gave up \
          {peak} bytes at the peak ({per_voxel:.1} per voxel), the tracked buffers {} at theirs \
-         ({:.1} per voxel); estimated: the build {build} ({:.1} per voxel), the sweep {sweep} \
-         ({:.1} per voxel)",
+         ({:.1} per voxel); estimated: the build {build} ({:.1} per voxel), the sweep and its \
+         output {sweep} ({:.1} per voxel)",
         sizes.voxels,
         sizes.cells,
         sizes.well_links,

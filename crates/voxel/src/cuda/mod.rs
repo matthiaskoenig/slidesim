@@ -9,6 +9,7 @@
 //! `~/.cache/slidesim/nvrtc`) by the SHA-256 of the source, the options and NVRTC's version, and
 //! in memory per device.
 
+pub(crate) mod download;
 pub mod memory;
 pub(crate) mod wells;
 
@@ -24,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::VoxelError;
 use crate::perfusion::multigrid::COARSEST;
+use download::Downloads;
 
 /// The source of the definitions every kernel source starts with.
 pub(crate) const COMMON: &str = include_str!("../../kernels/common.cuh");
@@ -129,6 +131,8 @@ struct Inner {
     /// The least free memory the driver reported when a solve had allocated its buffers, since
     /// the device was opened or [`CudaDevice::reset_peak_bytes`]; `u64::MAX` for none.
     lowest_free: AtomicU64,
+    /// The copies of the output to the host, made on their first use.
+    downloads: Mutex<Option<Arc<Downloads>>>,
 }
 
 impl std::fmt::Debug for CudaDevice {
@@ -167,15 +171,20 @@ impl CudaDevice {
         }
         let ctx = CudaContext::new(ordinal)
             .map_err(|e| cuda_error(&format!("cannot open CUDA device {ordinal}"), e))?;
-        // One stream runs everything in order: no events to order streams.
+        // One stream runs everything in order but the copies of the output: the engine orders
+        // those by events of its own.
         // SAFETY: cudarc's contract is the synchronization between streams. Every slice of the
         // engine is allocated, used and freed on one stream, the context's default stream
         // (`stream` below, shared by every `CudaDevice` of the context), in the order of its
         // work, so no slice is used on another stream, before its allocation has finished there
-        // or after its free. The one other stream, a capture stream
-        // ([`CudaDevice::capture_stream`]), runs nothing: the launches recorded on it, after the
-        // default stream has been synchronized with every slice allocated, become a graph that
-        // runs on the default stream, in its order, while its slices are alive.
+        // or after its free, but the output's. A capture stream ([`CudaDevice::capture_stream`])
+        // runs nothing: the launches recorded on it, after the default stream has been
+        // synchronized with every slice allocated, become a graph that runs on the default
+        // stream, in its order, while its slices are alive. The stream of the copies of the
+        // output ([`Downloads`]) reads a slice of the default stream only after an event the
+        // default stream recorded once the kernels writing it were queued, and the default
+        // stream waits for the copy's event before any later kernel writes the slice or the
+        // slice is freed (`Pyramid`'s drop).
         unsafe { ctx.disable_event_tracking() };
         let name = ctx.name().map_err(|e| cuda_error("the device's name", e))?;
         let capability = (ctx.compute_capability())
@@ -195,6 +204,7 @@ impl CudaDevice {
                 live: AtomicU64::new(0),
                 peak: AtomicU64::new(0),
                 lowest_free: AtomicU64::new(u64::MAX),
+                downloads: Mutex::new(None),
             }),
         })
     }
@@ -308,6 +318,19 @@ impl CudaDevice {
     /// Errors: [`VoxelError::Cuda`] where the driver fails.
     pub(crate) fn capture_stream(&self) -> Result<Arc<CudaStream>, VoxelError> {
         (self.inner.ctx.new_stream()).map_err(|e| cuda_error("a stream to capture a graph on", e))
+    }
+
+    /// The copies of the output to the host ([`Downloads`]), made on the first call.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver fails.
+    pub(crate) fn downloads(&self) -> Result<Arc<Downloads>, VoxelError> {
+        let mut downloads = (self.inner.downloads.lock()).unwrap_or_else(|e| e.into_inner());
+        if let Some(d) = &*downloads {
+            return Ok(d.clone());
+        }
+        let d = Arc::new(Downloads::new(&self.inner.ctx)?);
+        *downloads = Some(d.clone());
+        Ok(d)
     }
 
     /// Counts `bytes` more held by the engine's buffers.

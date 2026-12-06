@@ -33,13 +33,16 @@
 //! in-flows and slots, the boundary faces, the blocks' sums and the CUDA graph of a step, a kernel
 //! per wavefront ([`sweep_graph_bytes`]). Measured on an RTX 4090 in single precision, set 10
 //! trees at 200 um takes 72.1 bytes per voxel; estimated, set 10 beads at 100 um 72.5 and set
-//! 1000 trees at 100 um 97.0, within the budget of [`SWEEP_BYTES_PER_VOXEL_MAX`].
+//! 1000 trees at 100 um 97.0, within the budget of [`SWEEP_BYTES_PER_VOXEL_MAX`]. A field's
+//! output comes on top ([`output_buffers`], some 8.9 bytes per voxel): the slot of each voxel,
+//! the levels of its image at an output time as `float`, made on the device and copied to the
+//! host while the sweep steps on, and the coarse levels' means and weights in double.
 //!
 //! The flows are built on the device from the perfusion's pressures and conductances
 //! ([`device_perfusion_bytes`], 32 bytes per voxel), which it frees as it goes; its peak
 //! ([`plan_build_bytes`]) is the highest of its phases: the order (the cells' sort keys and ids
 //! in two buffers each), the faces and the rows. A transport's construction checks the higher of
-//! the build's peak and the sweep's ([`ensure_transport_fits`]).
+//! the build's peak and the sweep's with its output ([`ensure_transport_fits`]).
 
 use contracts::Precision;
 use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
@@ -289,6 +292,35 @@ pub fn sweep_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
     buffers
 }
 
+/// The bytes of each buffer of a field's output on the device of a plan of `sizes`
+/// ([`crate::transport::Transport::field_levels`]), in the order its transport allocates them
+/// (each at least one value), saturating at `u64::MAX`: per voxel its slot, every level of the
+/// field's image ([`crate::store::multiscale::level_dims`]) as `float`, and the means and weights
+/// in double of the levels from 2 that another follows, from which the next is made. Some 8.9
+/// bytes per voxel: 4, 4.6 and 0.3.
+pub fn output_buffers(sizes: &PlanSizes) -> Vec<u64> {
+    let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
+    let levels = crate::store::multiscale::level_dims(sizes.dims);
+    let voxels = |d: &[usize; 3]| d.iter().map(|&n| n as u64).product::<u64>();
+    let all = levels.iter().map(voxels).sum::<u64>();
+    let kept = (levels.iter().enumerate())
+        .filter(|&(k, _)| k >= 2 && k + 1 < levels.len())
+        .map(|(_, d)| voxels(d))
+        .sum::<u64>();
+    vec![
+        bytes(sizes.voxels, 4),
+        bytes(all, 4),
+        bytes(kept, 8),
+        bytes(kept, 8),
+    ]
+}
+
+/// The device memory in bytes of a field's output on the device of a plan of `sizes`
+/// ([`output_buffers`]) as the pool takes them.
+pub fn output_bytes(sizes: &PlanSizes) -> u64 {
+    pool_bytes(&output_buffers(sizes))
+}
+
 /// The bytes of a value in `REAL` of `precision`.
 fn real_bytes(precision: Precision) -> u64 {
     match precision {
@@ -447,15 +479,17 @@ pub fn sweep_graph_bytes(wavefronts: u64) -> u64 {
 
 /// The device memory in bytes the transport of one field on the flows of a plan of `sizes`
 /// with the counts `counts` and `wavefronts` wavefronts needs in `precision`, beside the flows:
-/// its buffers ([`transport_buffers`]) as the pool takes them and its graph
-/// ([`sweep_graph_bytes`]).
+/// its buffers ([`transport_buffers`]) and those of its output ([`output_buffers`]) as the pool
+/// takes them and its graph ([`sweep_graph_bytes`]).
 pub fn transport_bytes(
     sizes: &PlanSizes,
     counts: &FlowCounts,
     wavefronts: u64,
     precision: Precision,
 ) -> u64 {
-    (pool_bytes(&transport_buffers(sizes, counts, precision)))
+    let mut buffers = transport_buffers(sizes, counts, precision);
+    buffers.extend(output_buffers(sizes));
+    (pool_bytes(&buffers))
         .saturating_add(sweep_graph_bytes(wavefronts))
         .max(POOL_MINIMUM)
 }
@@ -478,7 +512,8 @@ pub fn sweep_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precision) -> 
 /// Checks that the transport of the field `field` through a problem of `sizes` (with beads
 /// where `beads`) fits in `free` bytes of device memory in `precision`: the most of the build of
 /// its flows ([`plan_build_bytes`], the perfusion on the device included) and of its arrays
-/// ([`sweep_bytes`] without a wavefront, all of its need but the graph of a step), as soon as the
+/// ([`sweep_bytes`] without a wavefront, all of its need but the graph of a step, and its
+/// output's, [`output_bytes`]), as soon as the
 /// problem is assembled, so a transport too large for the device is refused before the
 /// perfusion is solved. The build and the transport check their need again before they
 /// allocate.
@@ -495,7 +530,8 @@ pub fn ensure_transport_fits(
         "{} (the build of its flows and its arrays, before the depth of its sweep is known)",
         transport_part(field)
     );
-    let needed = plan_build_bytes(sizes, beads, precision).max(sweep_bytes(sizes, 0, precision));
+    let arrays = sweep_bytes(sizes, 0, precision).saturating_add(output_bytes(sizes));
+    let needed = plan_build_bytes(sizes, beads, precision).max(arrays);
     fits(&part, needed, free)
 }
 

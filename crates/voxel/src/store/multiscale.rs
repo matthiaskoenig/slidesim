@@ -97,6 +97,52 @@ pub(crate) fn coarsen(
     }
 }
 
+/// The levels from `first` on, at least from 1, of an image of the levels `levels` (their dims,
+/// finest first: [`level_dims`] for a store's) whose level 0 is `values` (a value per voxel of
+/// `levels[0]`, NaN where it has none), each a `f32` per voxel of its level: each coarse level
+/// made from the sums of the one before over its blocks, weighted by `weight` (a weight per voxel
+/// of level 0, none for a NaN value) or plain where it is `None`, in `f64`, and rounded to `f32`
+/// (NaN where its weight is 0) once made. Empty for an image of one level.
+pub fn coarse_levels(
+    levels: &[[usize; 3]],
+    values: &[f32],
+    weight: Option<&[f32]>,
+    first: usize,
+) -> Vec<Vec<f32>> {
+    let mut coarse = Vec::new();
+    if levels.len() < 2 {
+        return coarse;
+    }
+    let value = |n: usize| f64::from(values[n]);
+    let mut level = match weight {
+        Some(w) => coarsen(levels[0], value, |n| {
+            if values[n].is_nan() {
+                0.0
+            } else {
+                f64::from(w[n])
+            }
+        }),
+        None => coarsen(
+            levels[0],
+            value,
+            |n| {
+                if values[n].is_nan() { 0.0 } else { 1.0 }
+            },
+        ),
+    };
+    for k in 1..levels.len() {
+        debug_assert_eq!(level.dims, levels[k], "level {k} of a halving pyramid");
+        if k >= first {
+            coarse.push((level.values.par_iter()).map(|&v| v as f32).collect());
+        }
+        if k + 1 < levels.len() {
+            let (values, weights) = (&level.values, &level.weights);
+            level = coarsen(level.dims, |n| values[n], |n| weights[n]);
+        }
+    }
+    coarse
+}
+
 /// The smallest and the largest finite value of `values`, `None` where none is finite.
 pub(crate) fn range(values: &[f32]) -> Option<[f32; 2]> {
     const BLOCK: usize = 1 << 16;

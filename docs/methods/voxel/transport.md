@@ -418,24 +418,27 @@ The transport stops at every output time and every curve time (every `voxel.curv
 `time.end`; a curve time within \(10^{-9}\) curve steps of an output time is that time) and takes
 the totals at each. It advances from stop to stop in whole steps of `time.dt`, the rest before a
 stop in one step where it is at most a step and in two equal steps where it is longer, so no stop
-takes a sliver of a step. At an output time the run writes the concentration in the blood of each
-voxel and, in the trees mode, in the lumen of each vessel piece ([Result store](store.md)); the
-totals are the amounts in the blood and in the lumen, the amount that entered and left through each
-tag since time 0 (the roots of a tree summed), the continuity amount and the balance residual
+takes a sliver of a step. At an output time the run hands the concentration in the blood of each
+voxel, with its coarse levels, and in the trees mode the concentration in the lumen of each vessel
+piece to the store's writer, which writes them on threads of its own while the transport steps on
+([Result store](store.md#writing-while-the-transport-steps)); the totals are the amounts in the
+blood and in the lumen, the amount that entered and left through each tag since time 0 (the roots
+of a tree summed), the continuity amount and the balance residual
 \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
 \text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\). The summary records per
-field also the wall times of the plan, the steps and the output.
+field also the wall times of the plan, the steps and the wait for its output.
 
 The device needs 72.1 bytes per voxel in `float` for set 10 at 200 um (trees mode, measured), and
 the estimates of set 10 with beads at 100 um (72.5) and set 1000 with trees at 100 um (97.0) leave
 the 24 GB card a quarter free or more; in double the sweep needs some 100 bytes per voxel (an
-estimate from the sizes of its buffers, not a measurement). The perfusion's arrays are released when
-its solve ends, so the transport has the card to itself. The run checks its need against the free
-memory right after the perfusion problem is assembled, before the solve, and refuses a grid too
-large with an error naming the transport of the field and the bytes needed and free. A 24 GB card so
-takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees mode at 100 um (2e8
-voxels, 6.7e8 well links) fit. The host needs at least 200 bytes per voxel on the CPU and 192 with a
-GPU ([Usage](../../usage.md#the-voxel-engine)). Building the plan and the order at 100 um takes
-minutes on the host (the order alone 158 s for set 10 with beads and 307 s for set 1000 on 32
-threads), which a device-side plan is to remove; larger grids are the subject of the windows and the
-multi-GPU runs of a later stage.
+estimate from the sizes of its buffers, not a measurement). The output's levels take some 9 bytes
+per voxel more ([Result store](store.md#writing-while-the-transport-steps)). The perfusion's
+arrays are released when its solve ends, so the transport has the card to itself. The run checks
+its need against the free memory right after the perfusion problem is assembled, before the solve,
+and refuses a grid too large with an error naming the transport of the field and the bytes needed
+and free. A 24 GB card so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in
+the trees mode at 100 um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 200 bytes per
+voxel on the CPU and 62 with a GPU ([Usage](../../usage.md#the-voxel-engine)). On a GPU the
+plan and the order are built on the device, at 100 um in 1.9 s for set 10 with beads and 3.9 s for
+set 1000 in the trees mode; larger grids are the subject of the windows and the multi-GPU runs of
+a later stage.

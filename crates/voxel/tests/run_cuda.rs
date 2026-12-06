@@ -2,7 +2,8 @@
 //! store bit for bit and the same numbers on every run of the same build, the balance of its
 //! totals closed to 1e-6 by their double sums, no concentration below 0, the step of `time.dt` as
 //! on the CPU and one above a field's diffusion bound refused, and a transport the device's free
-//! memory cannot hold refused before the perfusion.
+//! memory cannot hold refused before the perfusion; and the output's levels, made on the device
+//! and copied to the host while it steps on, the bits of the host's.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -11,19 +12,24 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use contracts::{Precision, Study, voxel_field};
 use cudarc::driver::CudaContext;
 use serde_json::Value;
-use voxel::VoxelError;
 use voxel::cuda::memory::POOL_MINIMUM;
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run};
-use voxel::store::RESULT_STORE;
-use voxel::testing::cuda_or_skip;
+use voxel::store::{FieldLevels, RESULT_STORE, multiscale};
+use voxel::testing::{cuda_or_skip, device_pyramid};
+use voxel::transport::{DeviceFlows, Transport};
+use voxel::{PerfusionProblem, VoxelError, perfusion};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
 mod common;
 
+use common::reference::{Case, DEFAULT_DT};
 use common::studies;
+use common::sweep::{on_cuda, random_state};
+use common::transport::{on_one_thread, set_10, set_10_flow_on};
 
 /// An empty directory for the test `name`.
 fn scratch(name: &str) -> PathBuf {
@@ -228,4 +234,166 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
         !out.exists() || files(&out).is_empty(),
         "the run left outputs"
     );
+}
+
+/// The bits of each value of each level of `levels`.
+fn level_bits(levels: &[Vec<f32>]) -> Vec<Vec<u32>> {
+    (levels.iter())
+        .map(|level| level.iter().map(|v| v.to_bits()).collect())
+        .collect()
+}
+
+/// The levels from `first` on of the image of the levels `dims` with level 0 `values` and the
+/// weights `weights`, made on the host as the store makes them.
+fn host_levels(
+    dims: &[[usize; 3]],
+    values: &[f32],
+    weights: &[f32],
+    first: usize,
+) -> Vec<Vec<f32>> {
+    let mut levels = Vec::new();
+    if first == 0 {
+        levels.push(values.to_vec());
+    }
+    levels.extend(multiscale::coarse_levels(
+        dims,
+        values,
+        Some(weights),
+        first,
+    ));
+    levels
+}
+
+#[test]
+fn the_device_pyramid_equals_the_host_pyramid_bit_for_bit() {
+    // Random values with NaN (no cell) and weights with zeros on grids of odd dims, halved down
+    // to one voxel (four and seven levels: the kernel of levels 0 to 2 and the one of each level
+    // after), from every first level: the device's levels are the host's bits. Then set 10 with
+    // beads at 400 um (three levels) in single and double after 40 steps, every level and the
+    // coarse ones: the transport's levels are those of its concentrations and the blood volume
+    // fractions, made on the host.
+    let Some(dev) = cuda_or_skip() else { return };
+    for (dims, seed) in [([7, 5, 3], 1), ([37, 21, 13], 2)] {
+        let mut levels = vec![dims];
+        while levels.last().unwrap().iter().any(|&n| n > 1) {
+            levels.push(levels.last().unwrap().map(|n: usize| n.div_ceil(2)));
+        }
+        let n: usize = dims.iter().product();
+        let draws = random_state(3 * n, seed);
+        let values: Vec<f32> = (0..n)
+            .map(|v| {
+                if draws[v] < 0.2 {
+                    f32::NAN
+                } else {
+                    (10.0 * draws[n + v]) as f32
+                }
+            })
+            .collect();
+        let weights: Vec<f32> = (0..n)
+            .map(|v| {
+                let w = draws[2 * n + v];
+                if w < 0.2 { 0.0 } else { (0.15 * w) as f32 }
+            })
+            .collect();
+        for first in 0..levels.len() {
+            let device = device_pyramid(&dev, &levels, &values, &weights, first).unwrap();
+            let host = host_levels(&levels, &values, &weights, first);
+            assert_eq!(
+                level_bits(&device),
+                level_bits(&host),
+                "{dims:?} from level {first}"
+            );
+        }
+    }
+
+    let (problem, flow, field) = set_10_flow_on("beads", 400.0, 8);
+    let options = Case::named("set10_beads_400um_bolus").options();
+    let dims = multiscale::level_dims(problem.grid.dims);
+    assert_eq!(dims.len(), 3);
+    let porosity = voxel_field(&field).unwrap().porosity;
+    let weights: Vec<f32> = (problem.fractions.tissue.iter())
+        .map(|&t| (porosity * f64::from(t)) as f32)
+        .collect();
+    for precision in [Precision::Single, Precision::Double] {
+        let mut transport = on_cuda(
+            &problem, &flow, &field, &options, DEFAULT_DT, &dev, precision,
+        );
+        transport.advance(40.0 * DEFAULT_DT).unwrap();
+        let values = transport.tissue().unwrap();
+        assert!(
+            values.iter().any(|&v| v > 0.0),
+            "{precision:?}: the field moved"
+        );
+        for (levels, first) in [(FieldLevels::All, 0), (FieldLevels::Coarse, 2)] {
+            let device = transport.field_levels(levels).unwrap();
+            assert_eq!(device.first(), first);
+            let device = device.wait().unwrap();
+            let host = host_levels(&dims, &values, &weights, first);
+            assert_eq!(
+                level_bits(&device),
+                level_bits(&host),
+                "{precision:?} {levels:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cuda_run_writes_what_its_fields_read() {
+    // A run of set 10 with beads at 400 um in single precision, its outputs at 0, 10 and 20 s:
+    // `fields/ged/<k>` at each output time holds the field's concentrations of a second
+    // transport, built as the run builds it and stepped to that time, and their coarse levels,
+    // bit for bit: the levels copied while the run stepped on are those of the time.
+    let Some(dev) = cuda_or_skip() else { return };
+    let dir = scratch("writes-what-it-reads");
+    let path = study(&dir, "beads", 400.0);
+    let out = dir.join("out");
+    run(&path, &out, DeviceChoice::Cuda, Some(1)).unwrap();
+
+    let study = Study::load(&path).unwrap();
+    let (spec, perfusion_spec, _, raw) = set_10("beads", 400.0);
+    let field = &study.fields[0];
+    let options = study.voxel.clone().unwrap_or_default();
+    // The problem and the flows as the run builds them, on one thread as it did.
+    let (problem, flows) = on_one_thread(|| {
+        let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
+        let (_, on_device) =
+            perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10).unwrap();
+        let flows = DeviceFlows::build(&problem, on_device, &dev).unwrap();
+        (problem, flows)
+    });
+    let mut transport = Transport::on_device(
+        &flows,
+        &problem,
+        field,
+        &options,
+        study.time.dt,
+        Precision::Single,
+    )
+    .unwrap();
+    let dims = multiscale::level_dims(problem.grid.dims);
+    let porosity = voxel_field(field).unwrap().porosity;
+    let weights: Vec<f32> = (problem.fractions.tissue.iter())
+        .map(|&t| (porosity * f64::from(t)) as f32)
+        .collect();
+    let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
+    let stored: Vec<Vec<f32>> = (0..dims.len())
+        .map(|k| {
+            let array = Array::open(storage.clone(), &format!("/fields/ged/{k}")).unwrap();
+            array.retrieve_array_subset(&array.subset_all()).unwrap()
+        })
+        .collect();
+    for (i, &t) in study.time.outputs.iter().enumerate() {
+        transport.advance(t).unwrap();
+        let values = transport.tissue().unwrap();
+        let read = host_levels(&dims, &values, &weights, 0);
+        for (k, level) in read.iter().enumerate() {
+            let at = &stored[k][i * level.len()..(i + 1) * level.len()];
+            assert_eq!(
+                level_bits(&[at.to_vec()]),
+                level_bits(std::slice::from_ref(level)),
+                "level {k} at {t} s"
+            );
+        }
+    }
 }

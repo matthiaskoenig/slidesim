@@ -32,11 +32,17 @@
 //! fields; each field's storages, diffusive conductances and step bound are computed on the
 //! device too ([`Transport::on_device`]). Its flows, its order and its residuals are the host
 //! plan's bits.
+//!
+//! At an output time the levels of the field's multiscale image ([`Transport::field_levels`]) are
+//! made on the CPU from its concentrations, or on a CUDA device by a kernel queued after the
+//! step, the host's bits, and copied to page-locked host memory on a stream of their own while
+//! the sweep steps on.
 
-mod device_plan;
+pub(crate) mod device_plan;
 pub(crate) mod gpu;
 pub mod order;
 pub(crate) mod plan;
+pub(crate) mod pyramid;
 mod sweep;
 mod wells;
 
@@ -44,6 +50,8 @@ use contracts::{ContractError, FieldSpec, Precision, VoxelOptions, voxel_field};
 use rayon::ThreadPool;
 use rayon::prelude::*;
 
+use crate::cuda::download::Download;
+use crate::store::{FieldLevels, multiscale};
 use crate::{PerfusionProblem, VoxelError};
 
 pub use device_plan::{DeviceFlows, FlowsView, Upwind};
@@ -75,6 +83,71 @@ pub struct BoundaryTotals {
     /// The amount the compensation `u_c d_c` added over all cells (negative where it removed),
     /// at most `t max_c |d_c| / S_c` ([`TransportPlan::continuity_rate`]) of the amount.
     pub continuity: f64,
+}
+
+/// The output times whose levels may wait to be read at once ([`Transport::field_levels`]): on a
+/// CUDA device the page-locked host buffers their copies go to, each held until its levels are
+/// read ([`PendingLevels::wait`]); the writer of a run's store holds at most as many outputs
+/// unwritten ([`crate::run::output::Writer`]).
+pub const PINNED_BUFFERS: usize = 2;
+
+/// The levels of a field's multiscale image at an output time from a level on
+/// ([`Transport::field_levels`]): made on the CPU, or made on a CUDA device and on their way to
+/// the host.
+pub struct PendingLevels {
+    /// The first level.
+    first: usize,
+    /// The levels or their copy.
+    levels: Pending,
+}
+
+/// The levels of [`PendingLevels`] or their copy.
+enum Pending {
+    /// Made on the host.
+    Ready(Vec<Vec<f32>>),
+    /// Copied from the device, each level's values after the last's.
+    Copied {
+        /// The copy.
+        download: Download,
+        /// The values of each level.
+        lens: Vec<usize>,
+    },
+}
+
+impl PendingLevels {
+    /// The levels `levels` from `first` on, made on the host.
+    pub fn ready(first: usize, levels: Vec<Vec<f32>>) -> PendingLevels {
+        PendingLevels {
+            first,
+            levels: Pending::Ready(levels),
+        }
+    }
+
+    /// The levels from `first` on, of `lens` values each, on their way to the host by
+    /// `download`.
+    pub(crate) fn copied(first: usize, download: Download, lens: Vec<usize>) -> PendingLevels {
+        PendingLevels {
+            first,
+            levels: Pending::Copied { download, lens },
+        }
+    }
+
+    /// The first level.
+    pub fn first(&self) -> usize {
+        self.first
+    }
+
+    /// The levels from [`PendingLevels::first`] on, finest first, each a value per voxel of its
+    /// level in the order of [`crate::Grid::index`] over its dims; from a CUDA device once their
+    /// copy has run, its host buffer then free for the next.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy, or the device's work before it, failed.
+    pub fn wait(self) -> Result<Vec<Vec<f32>>, VoxelError> {
+        match self.levels {
+            Pending::Ready(levels) => Ok(levels),
+            Pending::Copied { download, lens } => download.wait(&lens),
+        }
+    }
 }
 
 /// Where a transport runs and its state there.
@@ -118,6 +191,8 @@ pub struct Transport {
     courant: f64,
     /// The cells: the tissue cells, then the nodes.
     cells: usize,
+    /// The voxels of the grid along x, y and z.
+    dims: [usize; 3],
     /// The boundaries ([`TransportPlan::boundaries`]).
     boundaries: Vec<Boundary>,
     /// The time in s.
@@ -165,6 +240,7 @@ impl Transport {
             depth: plan.order().depth(),
             courant: f64::NAN,
             cells: plan.cells(),
+            dims: plan.dims,
             boundaries: plan.boundaries.clone(),
             backend: Backend::Cpu {
                 pool,
@@ -250,6 +326,7 @@ impl Transport {
             depth,
             courant: dt * rate,
             cells,
+            dims,
             boundaries,
             time: 0.0,
             steps: 0,
@@ -388,21 +465,45 @@ impl Transport {
     /// Errors: those of [`Transport::state`].
     pub fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
         match &self.backend {
-            Backend::Cpu { state, plan, pool } => {
-                let u = &state.u;
-                Ok(pool.install(|| {
-                    (plan.voxel_cell.par_iter())
-                        .map(|&c| {
-                            if c == NONE {
-                                f32::NAN
-                            } else {
-                                u[c as usize] as f32
-                            }
-                        })
-                        .collect()
-                }))
-            }
+            Backend::Cpu { state, plan, pool } => Ok(pool.install(|| voxel_values(state, plan))),
             Backend::Cuda(state) => state.tissue(),
+        }
+    }
+
+    /// The levels of the field's multiscale image now, `levels` of them (from
+    /// [`FieldLevels::first`] on), as the store writes them
+    /// ([`crate::store::Store::write_field_levels`]): level 0 the concentration of each voxel's
+    /// blood ([`Transport::tissue`]), each coarser level the mean of its blocks weighted by their
+    /// blood volume fractions `porosity * tissue`, the bits of [`multiscale::coarse_levels`]. On
+    /// the CPU they are made on its pool before this
+    /// returns. On a CUDA device they are made on the device's stream after the steps queued and
+    /// copied to one of [`PINNED_BUFFERS`] page-locked host buffers on a stream of their own,
+    /// while the steps after go on; this waits only while every buffer holds levels not yet read
+    /// ([`PendingLevels::wait`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch, the copy or a host buffer's allocation fails
+    /// on a CUDA device.
+    pub fn field_levels(&mut self, levels: FieldLevels) -> Result<PendingLevels, VoxelError> {
+        let dims = multiscale::level_dims(self.dims);
+        let first = levels.first(dims.len());
+        match &mut self.backend {
+            Backend::Cpu { pool, state, plan } => Ok(PendingLevels::ready(
+                first,
+                pool.install(|| {
+                    let values = voxel_values(state, plan);
+                    let weights: Vec<f32> = (plan.tissue.par_iter())
+                        .map(|&t| (plan.porosity * f64::from(t)) as f32)
+                        .collect();
+                    let coarse = multiscale::coarse_levels(&dims, &values, Some(&weights), first);
+                    let mut levels = Vec::with_capacity(dims.len() - first);
+                    if first == 0 {
+                        levels.push(values);
+                    }
+                    levels.extend(coarse);
+                    levels
+                }),
+            )),
+            Backend::Cuda(state) => state.field_levels(first),
         }
     }
 
@@ -496,6 +597,21 @@ impl Transport {
             continuity,
         })
     }
+}
+
+/// The concentration of each voxel's blood of the CPU's sweep `state` over `plan`, NaN where the
+/// voxel is no cell, on the threads of the rayon pool it is called in.
+fn voxel_values(state: &sweep::Sweep, plan: &TransportPlan) -> Vec<f32> {
+    let u = &state.u;
+    (plan.voxel_cell.par_iter())
+        .map(|&c| {
+            if c == NONE {
+                f32::NAN
+            } else {
+                u[c as usize] as f32
+            }
+        })
+        .collect()
 }
 
 /// Calls `step(t, h)` for each step from `start` to `t_end` in steps of `dt`, and the rest up to

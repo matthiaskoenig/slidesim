@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use contracts::{FieldSpec, Precision, VoxelOptions, voxel_field};
 use voxel::cuda::memory::{
-    SWEEP_BYTES_PER_VOXEL_MAX, plan_build_bytes, sweep_bytes, well_link_buffers,
+    SWEEP_BYTES_PER_VOXEL_MAX, output_bytes, plan_build_bytes, sweep_bytes, well_link_buffers,
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
@@ -594,8 +594,8 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     // from its problem's sizes alone (no perfusion, no order: the graph at the depth
     // SLIDESIM_SWEEP_DEPTH, 0 by default), and of the build of its flows on the device at its
     // peak: the bytes per voxel and what is left of 24 GB (the design: at most 100 bytes per
-    // voxel and 10 % of the card free for set 1000 trees at 100 um, at the sweep and at the
-    // build).
+    // voxel for the sweep and 10 % of the card free for set 1000 trees at 100 um, at the sweep
+    // with its output and at the build).
     let Ok(path) = std::env::var("SLIDESIM_SWEEP_STUDY") else {
         eprintln!("SKIP: SLIDESIM_SWEEP_STUDY is not set");
         return;
@@ -624,20 +624,22 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     } else {
         0
     };
+    let output = output_bytes(&sizes);
     let per_voxel = bytes as f64 / sizes.voxels as f64;
-    let free = 1.0 - bytes as f64 / card as f64;
+    let free = 1.0 - (bytes + output) as f64 / card as f64;
     let build_free = 1.0 - build as f64 / card as f64;
     eprintln!(
         "{path} at {} um: {} voxels, {} cells, {} wells, {} well links ({:.2} per voxel): the \
-         sweep {bytes} bytes ({per_voxel:.1} per voxel, the links' rows {links} bytes), {:.1} % \
-         of 24564 MiB free; the build of its flows {build} bytes at its peak ({:.1} per voxel), \
-         {:.1} % free",
+         sweep {bytes} bytes ({per_voxel:.1} per voxel, the links' rows {links} bytes), its \
+         output {output} ({:.1} per voxel), {:.1} % of 24564 MiB free; the build of its flows \
+         {build} bytes at its peak ({:.1} per voxel), {:.1} % free",
         spec.voxel_um,
         sizes.voxels,
         sizes.cells,
         sizes.wells.wells,
         sizes.well_links,
         sizes.well_links as f64 / sizes.voxels as f64,
+        output as f64 / sizes.voxels as f64,
         100.0 * free,
         build as f64 / sizes.voxels as f64,
         100.0 * build_free

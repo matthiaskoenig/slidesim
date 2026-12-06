@@ -1,6 +1,7 @@
 //! A voxel study end to end ([`run`]): the steady perfusion, the transport of the fields, the
 //! store `result/3` and the summary `voxel-summary/1`, without PETSc.
 
+pub mod output;
 mod transport;
 
 use std::path::Path;
@@ -15,8 +16,9 @@ use contracts::{
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
+use self::output::{OutputJob, Writer};
 use self::transport::{
-    Transported, check_steps, ensure_fields_fit, plan_field, stops, transport_field, weights,
+    Transported, check_steps, ensure_fields_fit, plan_field, stops, transport_field,
 };
 use crate::host::HostRun;
 use crate::perfusion::{self, PerfusionSolution};
@@ -79,9 +81,13 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///   continuity residual added, and the balance residual `amount - amount(0) - inflow +
 ///   outflow - continuity` relative to `amount(0) + inflow`.
 ///
-/// Every step but the summary's file runs on a rayon pool of the run's threads; the store and
-/// the numbers of the summary (but its timings) are the same on any number of them, and on a
-/// CUDA device the same on every run of the same build.
+/// Every step but the summary's file runs on a rayon pool of the run's threads, but the store's
+/// writing: from the properties on it runs on a thread of its own, its chunks compressed on a
+/// pool of as many threads, while the run goes on ([`output::Writer`]), and on a CUDA device the
+/// levels of each output time are made on the device and copied from it while the transport
+/// steps on ([`Transport::field_levels`]). The store and the numbers of the summary (but its
+/// timings) are the same on any number of threads, and on a CUDA device the same on every run of
+/// the same build.
 ///
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
@@ -95,7 +101,7 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// before the perfusion is solved, else from its whole need before it allocates; and every error
 /// of [`PerfusionProblem::assemble`], [`perfusion::solve`],
 /// [`crate::transport::TransportPlan::new`], [`crate::transport::TransportPlan::with_step`],
-/// [`crate::transport::Transport`] and [`Store`].
+/// [`crate::transport::Transport`], [`Store`] and its writer ([`output::Writer`]).
 pub fn run(
     study_path: &Path,
     out: &Path,
@@ -210,33 +216,51 @@ pub fn run(
             fields: study.fields.iter().map(|f| f.id.clone()).collect(),
             properties,
         };
-        let mut store = Store::create(out, &grid, &meta)?;
-        let pressure: Vec<f32> = solution.tissue_pa.iter().map(|&p| p as f32).collect();
-        store.write_property("pressure", &pressure, None)?;
-        drop(pressure);
+        // The store is written on threads of its own from here, while the run goes on.
+        let writer = Writer::new(Store::create(out, &grid, &meta)?, threads.count);
+        let property = |name: &str, values: Vec<f32>| {
+            writer.submit(OutputJob::Property {
+                name: name.into(),
+                values,
+            })
+        };
+        property(
+            "pressure",
+            solution.tissue_pa.iter().map(|&p| p as f32).collect(),
+        )?;
         // The plans keep the voxels' pressures until the last is built: each builds its sweep
-        // order from them, and in the trees mode its well links' flows.
-        store.write_property("lumen_fraction", &problem.fractions.lumen, None)?;
-        // The plans need of the fractions the tissue's alone.
-        problem.fractions.lumen = Vec::new();
-        store.write_property("tissue_fraction", &problem.fractions.tissue, None)?;
+        // order from them, and in the trees mode its well links' flows. They need of the
+        // fractions the tissue's alone.
+        property(
+            "lumen_fraction",
+            std::mem::take(&mut problem.fractions.lumen),
+        )?;
+        property("tissue_fraction", problem.fractions.tissue.clone())?;
         if beads {
-            let tag: Vec<f32> = problem.bead_tag.iter().map(|&t| f32::from(t)).collect();
-            store.write_property("bead_tag", &tag, None)?;
+            property(
+                "bead_tag",
+                problem.bead_tag.iter().map(|&t| f32::from(t)).collect(),
+            )?;
         }
+        let vessels = |graph: VesselGraph, flows: Vec<f64>| {
+            writer.submit(OutputJob::Vessels { graph, flows })
+        };
         if beads {
             // The pieces of the trees, which the beads do not simulate, for a viewer's tubes:
             // where the trees are no graph the run can rasterize, the store has none, and the
             // run goes on (the beads need only the terminals).
             match VesselGraph::rasterize(trees, &grid, perfusion.viscosity) {
-                Ok(graph) => store.write_vessels(&graph, &vec![f64::NAN; graph.nodes.len()])?,
+                Ok(graph) => {
+                    let flows = vec![f64::NAN; graph.nodes.len()];
+                    vessels(graph, flows)?;
+                }
                 Err(e) => log::warn!(
                     "the store has no vessels for a viewer's tubes: the trees do not rasterize \
                      as a graph: {e}"
                 ),
             }
         } else {
-            store.write_vessels(&problem.graph, &node_flows(&problem.graph, &solution))?;
+            vessels(problem.graph.clone(), node_flows(&problem.graph, &solution))?;
         }
         drop(raw.take());
         let mut output = writing.elapsed().as_secs_f64();
@@ -265,17 +289,14 @@ pub fn run(
             let planning = Instant::now();
             let last = i + 1 == study.fields.len();
             let assembled = problem.as_ref().expect("the last field drops it");
-            let (transported, weight) = match &on {
+            let transported = match &on {
                 Device::Cpu { threads } => {
                     let flow = solution.as_ref().expect("the last field drops it");
                     let plan = plan_field(assembled, flow, field, &options, study.time.dt)?;
                     if last {
                         (problem, solution) = (None, None);
                     }
-                    let transport = Transport::new(plan, *threads)?;
-                    let tissue = &transport.plan().expect("a plan on the CPU").tissue;
-                    let weight = weights(field, tissue)?;
-                    (transport, weight)
+                    Transport::new(plan, *threads)?
                 }
                 Device::Cuda(gpu) => {
                     if let Some(perfusion) = on_device.take() {
@@ -302,11 +323,10 @@ pub fn run(
                     let (dt, options) = (study.time.dt, &options);
                     let transport =
                         Transport::on_device(on_flows, assembled, field, options, dt, precision)?;
-                    let weight = weights(field, &assembled.fractions.tissue)?;
                     if last {
                         (problem, flows) = (None, None);
                     }
-                    (transport, weight)
+                    transport
                 }
             };
             let run = Transported {
@@ -317,8 +337,7 @@ pub fn run(
                 terminals: spec.terminals,
                 lumen: !beads,
             };
-            let (summary, courses) =
-                transport_field(&run, transported, &weight, planning, &mut store)?;
+            let (summary, courses) = transport_field(&run, transported, planning, &writer)?;
             transport_time += summary.timings.plan + summary.timings.steps;
             output += summary.timings.output;
             totals.extend(courses);
@@ -327,6 +346,8 @@ pub fn run(
 
         log::info!("voxel run: totals");
         let writing = Instant::now();
+        let (mut store, waited) = writer.finish()?;
+        log::info!("voxel run: the run waited {waited:.3} s for the store's writer");
         store.write_totals(&totals)?;
         store.finish()?;
         output += writing.elapsed().as_secs_f64();

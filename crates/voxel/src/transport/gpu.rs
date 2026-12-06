@@ -33,14 +33,17 @@ use cudarc::driver::{
 };
 use rayon::prelude::*;
 
+use super::PendingLevels;
 use super::device_plan::{Flows, Wavefront, address, download};
 use super::plan::{Boundary, NONE, TissueCoefficients};
+use super::pyramid::Pyramid;
 use super::sweep::{CONTINUITY_LANES, merged};
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, Released, transport_bytes, transport_part};
 use crate::cuda::{CudaDevice, DOT_BLOCKS, Real, cuda_error, linear};
 use crate::perfusion::BLOCK;
 use crate::perfusion::balance::Neumaier;
+use crate::store::multiscale;
 
 /// The source of the sweep's kernels, compiled per precision.
 const SOURCE: &str = include_str!("../../kernels/sweep.cu");
@@ -98,6 +101,12 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
     fn nodes(&self) -> Result<Vec<f32>, VoxelError>;
+
+    /// The levels of the field's multiscale image from `first` on, made after the steps queued
+    /// and on their way to the host ([`super::Transport::field_levels`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch, the copy or a host buffer's allocation fails.
+    fn field_levels(&mut self, first: usize) -> Result<PendingLevels, VoxelError>;
 
     /// Sets the concentration of each cell to `values`, one per cell.
     ///
@@ -271,6 +280,8 @@ pub(crate) struct Sweep<R: Real> {
     /// The free device memory the capture of the graph took, its instantiation and upload
     /// included.
     graph_memory: u64,
+    /// The field's multiscale image at the output times.
+    pyramid: Pyramid,
     /// The field's diffusion bound in s, the least over the tissue cells.
     bound: f64,
     /// The greatest rate `q_in / S` over the cells in 1/s, 0 where the field is not advected.
@@ -295,10 +306,10 @@ impl<R: Real> Sweep<R> {
     /// The sweep of the field of the tissue coefficients `coefficients` (advected where
     /// `advect`) on `flows`, every cell at `initial`, a step captured into a graph, the field's
     /// diffusive conductances computed on the device; its diffusion bound and its greatest rate
-    /// ([`Sweep::bounds`]) computed there as fixed-order extrema.
+    /// ([`Sweep::bounds`]) computed there as fixed-order extrema; its output's image allocated.
     ///
-    /// Errors: [`VoxelError::Memory`] where the sweep does not fit the device's free memory
-    /// beside its flows ([`transport_bytes`]), checked before anything is allocated;
+    /// Errors: [`VoxelError::Memory`] where the sweep and its output do not fit the device's free
+    /// memory beside its flows ([`transport_bytes`]), checked before anything is allocated;
     /// [`VoxelError::Cuda`] where NVRTC or the driver fail.
     pub(crate) fn new(
         flows: Arc<Flows<R>>,
@@ -369,6 +380,12 @@ impl<R: Real> Sweep<R> {
             arrays: ArraysArg::default(),
             graph: None,
             graph_memory: 0,
+            pyramid: Pyramid::new(
+                &device,
+                R::PRECISION,
+                multiscale::level_dims(flows.sizes.dims),
+                &flows.voxel_slot,
+            )?,
             bound: f64::INFINITY,
             rate: 0.0,
             flows,
@@ -626,6 +643,13 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         )?;
         let u = download(&self.device, &values, 0..nodes, "the nodes' concentrations")?;
         Ok(u.into_iter().map(|u| u.to_f64() as f32).collect())
+    }
+
+    fn field_levels(&mut self, first: usize) -> Result<PendingLevels, VoxelError> {
+        let stream = self.device.stream();
+        let u = address(&self.u[self.current], stream);
+        let word = address(&self.flows.word, stream);
+        (self.pyramid).levels(u, word, self.arrays.porosity, first)
     }
 
     fn set_state(&mut self, values: &[f64]) -> Result<(), VoxelError> {

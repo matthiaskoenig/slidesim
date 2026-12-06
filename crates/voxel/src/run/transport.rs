@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 
 use contracts::{
     FieldSpec, Precision, VoxelOptions, VoxelTerminals, VoxelTransportSummary,
-    VoxelTransportTimings, voxel_field,
+    VoxelTransportTimings,
 };
-use rayon::prelude::*;
 
+use super::output::{OutputJob, Writer};
 use crate::cuda::memory::ensure_transport_fits;
 use crate::perfusion::PerfusionSolution;
-use crate::store::{FieldLevels, Store, Total};
+use crate::store::{FieldLevels, Total};
 use crate::transport::{PlanSizes, Transport, TransportPlan, check_step};
 use crate::{PerfusionProblem, VoxelError};
 
@@ -127,18 +127,6 @@ pub(super) fn plan_field(
     TransportPlan::new(problem, flow, field, options)?.with_step(dt)
 }
 
-/// The blood volume fraction `porosity * tissue` of each voxel of the tissue fractions `tissue`
-/// for the field `field`, the weights of its values' coarse levels.
-///
-/// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take
-/// ([`voxel_field`]).
-pub(super) fn weights(field: &FieldSpec, tissue: &[f32]) -> Result<Vec<f32>, VoxelError> {
-    let porosity = voxel_field(field)?.porosity;
-    Ok((tissue.par_iter())
-        .map(|&t| (porosity * f64::from(t)) as f32)
-        .collect())
-}
-
 /// The least wall time between two lines of a transport's progress between output times.
 const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 
@@ -177,17 +165,17 @@ fn wall(seconds: f64) -> String {
 /// `planning`, its plan's or its flows' build), advanced from stop to stop ([`stops`],
 /// [`Transport::advance_with`]: the steps of its step, the last before a stop shortened to it),
 /// with a line of its progress on stderr at each output time and between them at most every 30 s
-/// ([`PROGRESS_EVERY`]). At each output time it writes the field into `store`, weighted by the
-/// blood volume `weight` of each voxel ([`weights`]), every level or without levels 0 and 1
-/// ([`FieldLevels::Coarse`]) at a time `voxel.full_resolution_times` does not list, and in trees
-/// mode the lumen concentrations of the vessel pieces; at every stop it takes its totals
-/// ([`field_totals`]).
+/// ([`PROGRESS_EVERY`]). At each output time it submits the field's levels to `writer`
+/// ([`Transport::field_levels`], each coarse level weighted by the blood volume of its voxels),
+/// every level or without levels 0 and 1 ([`FieldLevels::Coarse`]) at a time
+/// `voxel.full_resolution_times` does not list, and in trees mode the lumen concentrations of the
+/// vessel pieces, and steps on while the writer writes them; at every stop it takes its totals
+/// ([`field_totals`]). Its output time is the wall time it waited for the levels and the writer.
 pub(super) fn transport_field(
     run: &Transported<'_>,
     mut transport: Transport,
-    weight: &[f32],
     planning: Instant,
-    store: &mut Store,
+    writer: &Writer,
 ) -> Result<(VoxelTransportSummary, Vec<Total>), VoxelError> {
     let field = run.field;
     let id = &field.id;
@@ -222,16 +210,22 @@ pub(super) fn transport_field(
             progress(id, stop.t, run.end, transport.steps(), steps_time);
             reported = Instant::now();
             let writing = Instant::now();
-            let values = transport.tissue()?;
-            let levels = if full(stop.t) {
+            let levels = transport.field_levels(if full(stop.t) {
                 FieldLevels::All
             } else {
                 FieldLevels::Coarse
-            };
-            store.write_field(&field.id, i, &values, Some(weight), levels)?;
-            drop(values);
+            })?;
+            writer.submit(OutputJob::Field {
+                name: id.clone(),
+                time: i,
+                levels,
+            })?;
             if run.lumen {
-                store.write_vessel_field(&field.id, i, &transport.nodes()?)?;
+                writer.submit(OutputJob::Lumen {
+                    name: id.clone(),
+                    time: i,
+                    values: transport.nodes()?,
+                })?;
             }
             output_time += writing.elapsed().as_secs_f64();
         }
@@ -401,15 +395,15 @@ mod tests {
 
     use super::{Stop, ensure_fields_fit, stops, wall};
     use crate::VoxelError;
-    use crate::cuda::memory::{plan_build_bytes, sweep_bytes};
+    use crate::cuda::memory::{output_bytes, plan_build_bytes, sweep_bytes};
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
 
     #[test]
     fn a_transport_beyond_the_free_memory_is_refused_before_the_solve_from_its_arrays() {
-        // The build of the problem's flows and the arrays of its transport fit in exactly the
-        // larger of their bytes and not in one less, the error naming the first field and the
-        // bytes; no field, nothing to fit.
+        // The build of the problem's flows and the arrays of its transport with its output fit
+        // in exactly the larger of their bytes and not in one less, the error naming the first
+        // field and the bytes; no field, nothing to fit.
         let (problem, _) = block();
         let field = |id: &str| -> FieldSpec {
             serde_json::from_str(&format!(r#"{{"id": "{id}", "diffusion": 300.0}}"#)).unwrap()
@@ -417,8 +411,8 @@ mod tests {
         let fields = [field("ged"), field("other")];
         for precision in [Precision::Single, Precision::Double] {
             let sizes = PlanSizes::of(&problem);
-            let bound =
-                plan_build_bytes(&sizes, false, precision).max(sweep_bytes(&sizes, 0, precision));
+            let bound = plan_build_bytes(&sizes, false, precision)
+                .max(sweep_bytes(&sizes, 0, precision) + output_bytes(&sizes));
             assert!(ensure_fields_fit(&problem, &fields, precision, bound).is_ok());
             let refused = ensure_fields_fit(&problem, &fields, precision, bound - 1);
             let Err(VoxelError::Memory { part, needed, free }) = refused else {

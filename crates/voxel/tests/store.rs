@@ -1,5 +1,6 @@
 //! The store `result/3`: OME-Zarr 0.5 multiscale images of the voxel grid on Zarr v3, sharded,
-//! their coarse levels, metadata and ranges, the vessel pieces and the totals.
+//! their coarse levels, metadata and ranges, the vessel pieces and the totals; and the writer of
+//! a run's store on threads of its own.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,10 +10,15 @@ use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta};
 use rayon::ThreadPoolBuilder;
 use serde_json::{Value, json};
 use vessels::TreeId;
+use voxel::run::output::{OutputJob, Writer};
+use voxel::run::{DeviceChoice, run};
 use voxel::store::{FieldLevels, RESULT_STORE, Store, Total, multiscale};
+use voxel::transport::PendingLevels;
 use voxel::{Edge, Grid, Node, VesselGraph, VoxelError};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
+
+mod common;
 
 /// `f` on a rayon pool of `threads` threads, the pool the writer encodes its chunks on.
 fn on_threads<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
@@ -688,6 +694,17 @@ fn a_store_refuses_what_its_attributes_do_not_name() {
             .write_field("d", 0, &values, None, FieldLevels::All)
             .unwrap_err();
         assert!(e.to_string().contains("'d'"), "{e}");
+        // Levels other than those from `first` to the coarsest, or not of a value per voxel.
+        let e =
+            (store.write_field_levels("c", 0, &[values.clone(), values.clone()], 0)).unwrap_err();
+        assert!(e.to_string().contains("2 levels from level 0"), "{e}");
+        let e = (store.write_field_levels("c", 0, &[values[1..].to_vec()], 0)).unwrap_err();
+        assert!(e.to_string().contains("11 values for 12 voxels"), "{e}");
+        store
+            .write_field_levels("c", 0, std::slice::from_ref(&values), 0)
+            .unwrap();
+        let e = (store.write_field_levels("c", 0, std::slice::from_ref(&values), 0)).unwrap_err();
+        assert!(e.to_string().contains("written twice"), "{e}");
         store.write_property("p", &values, None).unwrap();
         let e = store.write_property("p", &values, None).unwrap_err();
         assert!(e.to_string().contains("twice"), "{e}");
@@ -695,4 +712,104 @@ fn a_store_refuses_what_its_attributes_do_not_name() {
         let e = store.finish().unwrap_err();
         assert!(e.to_string().contains("'q'"), "{e}");
     });
+}
+
+#[test]
+fn the_store_does_not_depend_on_the_writer_threads() {
+    // A CPU run of set 10 with beads at 1000 um (two levels) over 10 s, its outputs at 0, 5 and
+    // 10 s, with the store's writer on 1 and on 4 threads: every file of the store has the same
+    // bytes.
+    let dir = scratch("writer-threads");
+    let study = common::studies::shipped_study(&dir, "beads", 1000.0, |study| {
+        study["time"]["end"] = Value::from(10.0);
+        study["time"]["outputs"] = json!([0.0, 5.0, 10.0]);
+    });
+    let stores = [1, 4].map(|threads| {
+        let out = dir.join(format!("threads-{threads}"));
+        run(&study, &out, DeviceChoice::Cpu, Some(threads)).unwrap();
+        files(&out.join(RESULT_STORE))
+    });
+    assert!(stores[0].len() > 10, "{} files", stores[0].len());
+    assert_eq!(
+        stores[0].keys().collect::<Vec<_>>(),
+        stores[1].keys().collect::<Vec<_>>()
+    );
+    for (path, bytes) in &stores[0] {
+        assert!(stores[1][path] == *bytes, "{path} differs");
+    }
+}
+
+/// Sets the directories under `dir` (and it) read-only, or writable again.
+fn read_only(dir: &Path, on: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            read_only(&path, on);
+        }
+    }
+    let mode = if on { 0o555 } else { 0o755 };
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A directory made read-only with the directories under it, writable again when dropped (the
+/// next run of the test removes it).
+struct ReadOnly(PathBuf);
+
+impl ReadOnly {
+    fn new(dir: PathBuf) -> ReadOnly {
+        read_only(&dir, true);
+        ReadOnly(dir)
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        read_only(&self.0, false);
+    }
+}
+
+#[test]
+fn an_output_error_in_the_background_fails_the_run() {
+    // The directories of the store's field made read-only after the store is created: the first
+    // field's job fails on the writer's thread, and the run's next submit that waits for it
+    // returns the store's error instead of waiting for ever; a call after that, a submit or the
+    // finish, says the writer stopped.
+    let out = scratch("read-only");
+    let grid = grid([70, 9, 5]);
+    let times = [0.0, 1.0, 2.0, 3.0, 4.0];
+    let store = Store::create(&out, &grid, &meta(&grid, &times, &["c"], &[])).unwrap();
+    let field = ReadOnly::new(out.join(RESULT_STORE).join("fields/c"));
+    let values = per_voxel(&grid, |[i, j, k]| (i + j + k) as f32);
+    let levels = || {
+        let dims = multiscale::level_dims(grid.dims);
+        let mut levels = vec![values.clone()];
+        levels.extend(multiscale::coarse_levels(&dims, &values, None, 1));
+        PendingLevels::ready(0, levels)
+    };
+    let writer = Writer::new(store, 2);
+    // The writer holds 2 jobs unwritten: the third submit waits for the first job, which fails.
+    let error = (0..3)
+        .find_map(|time| {
+            let job = OutputJob::Field {
+                name: "c".into(),
+                time,
+                levels: levels(),
+            };
+            writer.submit(job).err()
+        })
+        .expect("a submit returns the first job's error");
+    let job = OutputJob::Property {
+        name: "p".into(),
+        values: values.clone(),
+    };
+    let after = writer.submit(job).unwrap_err();
+    let finished = writer.finish().unwrap_err();
+    drop(field);
+    assert!(matches!(error, VoxelError::Store(_)), "{error}");
+    assert!(error.to_string().contains("fields/c"), "{error}");
+    for e in [&after, &finished] {
+        assert!(e.to_string().contains("writer stopped"), "{e}");
+    }
+    eprintln!("{error}");
 }

@@ -300,7 +300,7 @@
       "description": "The wall time in s of each phase of a voxel run.",
       "properties": {
         "output": {
-          "description": "The store: the properties, the vessels (in the beads mode with the trees' graph), the\nfields at the output times (their concentrations read from the device and their levels\nwritten) and the totals.",
+          "description": "The wall time the run waited for its store: the properties and the vessels (in the beads\nmode with the trees' graph) handed to the store's writer, the fields at the output times\n(their levels made and handed to it, the steps going on while it writes them), the wait\nfor the writer to finish and the totals.",
           "format": "double",
           "type": "number"
         },
@@ -413,7 +413,7 @@
       "description": "The wall time in s of the transport of one field.",
       "properties": {
         "output": {
-          "description": "The field and its lumen concentrations at the output times, read from the device and\nwritten to the store (also counted in the phase `output`).",
+          "description": "The wall time the transport waited for its output at the output times: the field's levels\nmade (on a CUDA device only queued there) and they and its lumen concentrations handed to\nthe store's writer, which writes them while the steps go on (also counted in the phase\n`output`).",
           "format": "double",
           "type": "number"
         },

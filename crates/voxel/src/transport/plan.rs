@@ -221,6 +221,8 @@ pub struct TransportPlan {
     /// The tissue fraction of each voxel, of which a tissue cell's storage and its tissue faces'
     /// diffusive conductances follow ([`TissueCoefficients`]).
     pub(crate) tissue: Vec<f32>,
+    /// The field's porosity: a voxel's blood volume fraction is `porosity * tissue`.
+    pub(crate) porosity: f64,
     /// The storage of each cell in um^3: a voxel's blood volume, a node's lumen.
     pub(crate) storage: Vec<f64>,
     /// The faces between cells: the tissue faces (the first [`TransportPlan::tissue_faces`]),
@@ -269,6 +271,8 @@ pub struct TransportPlan {
 pub struct PlanSizes {
     /// The voxels of the grid.
     pub voxels: u64,
+    /// The voxels of the grid along x, y and z.
+    pub dims: [usize; 3],
     /// The cells: the free tissue voxels and the nodes.
     pub cells: u64,
     /// The nodes of the graph, the last cells.
@@ -331,6 +335,7 @@ impl PlanSizes {
         let edges = count(graph.edges.len());
         PlanSizes {
             voxels: count(grid.len()),
+            dims: grid.dims,
             cells: cells + nodes,
             nodes,
             faces: faces + edges,
@@ -642,6 +647,7 @@ impl TransportPlan {
             tissue_cells,
             dims: problem.grid.dims,
             tissue: problem.fractions.tissue.clone(),
+            porosity: tissue.porosity,
             storage,
             faces,
             tissue_faces: tissue_face_count,
@@ -808,6 +814,7 @@ impl TransportPlan {
         };
         PlanSizes {
             voxels: count(self.voxel_cell.len()),
+            dims: self.dims,
             cells: count(self.cells()),
             nodes: count(nodes),
             faces: count(self.faces.len()),

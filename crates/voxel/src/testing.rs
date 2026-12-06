@@ -1,6 +1,12 @@
 //! Helpers of the engine's tests that need a CUDA device.
 
-use crate::CudaDevice;
+use contracts::Precision;
+
+use crate::cuda::memory::Buffer;
+use crate::transport::device_plan::address;
+use crate::transport::plan::NONE;
+use crate::transport::pyramid::Pyramid;
+use crate::{CudaDevice, VoxelError};
 
 /// The environment variable which, set to `1`, makes a test that needs a CUDA device fail where
 /// none opens instead of skipping: set on the machines with a GPU (hu-gpu).
@@ -21,4 +27,35 @@ pub fn cuda_or_skip() -> Option<CudaDevice> {
             None
         }
     }
+}
+
+/// The levels from `first` on of an image of the levels `levels` (finest first, each the one
+/// before halved rounding up) whose level 0 is `values` with the weights `weights` (a value and a
+/// finite weight >= 0 per voxel of level 0), made on `device` by the kernels of a CUDA transport's
+/// output ([`crate::transport::Transport::field_levels`]) in single precision: a voxel of a NaN
+/// value is no cell, the others are cells whose tissue fraction is their weight, of a porosity 1.
+/// They are the bits of [`crate::store::multiscale::coarse_levels`] (and level 0 of `values`).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail.
+pub fn device_pyramid(
+    device: &CudaDevice,
+    levels: &[[usize; 3]],
+    values: &[f32],
+    weights: &[f32],
+    first: usize,
+) -> Result<Vec<Vec<f32>>, VoxelError> {
+    let slot: Vec<u32> = (0..values.len() as u32)
+        .map(|n| if values[n as usize].is_nan() { NONE } else { n })
+        .collect();
+    let cells: Vec<f32> = values
+        .iter()
+        .map(|&v| if v.is_nan() { 0.0 } else { v })
+        .collect();
+    let words: Vec<u32> = weights.iter().map(|w| w.to_bits()).collect();
+    let u = Buffer::from_host(device, &cells)?;
+    let word = Buffer::from_host(device, &words)?;
+    let pyramid = Pyramid::new(device, Precision::Single, levels.to_vec(), &slot)?;
+    let stream = device.stream();
+    let pending = pyramid.levels(address(&u, stream), address(&word, stream), 1.0, first)?;
+    pending.wait()
 }

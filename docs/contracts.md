@@ -954,12 +954,16 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   cells with the flows into each, which the implicit sweep allows at any value), the largest
   balance `residual` over the output and curve times (the totals' `<id>.residual`) and its
   `timings` in s: `plan` (the finite volumes, the order of the sweep, the transport on its device),
-  `steps` (the steps with the totals) and `output` (the field and its lumen concentrations read
-  and written at the output times).
+  `steps` (the steps with the totals) and `output` (the wall time the transport waited for its
+  output at the output times: the field's levels made, on a CUDA device only queued there, and
+  they and its lumen concentrations handed to the store's writer, which writes them on threads of
+  its own while the steps go on).
 - `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the perfusion
-  problem), `perfusion` (the solve), `transport` (the fields' plans and steps), `output` (the
-  store: the properties, the vessels with, in the beads mode, the trees' graph, the fields at the
-  output times and the totals) and `total`; exactly these keys.
+  problem), `perfusion` (the solve), `transport` (the fields' plans and steps), `output` (the wall
+  time the run waited for its store: the properties and the vessels with, in the beads mode, the
+  trees' graph handed to the store's writer, the fields at the output times, the wait for the
+  writer to finish and the totals; the writing itself overlaps the plans and the steps) and
+  `total`; exactly these keys.
 - A run removes the store and the summary of an earlier run in its directory once the study, its
   scene and the vessel set are read and checked, so a run that fails after that leaves neither
   behind, and it removes what it wrote of its own store (the properties of a perfusion whose
