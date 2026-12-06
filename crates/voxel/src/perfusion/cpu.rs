@@ -637,7 +637,7 @@ pub(crate) fn solve(
             rz = rz_next;
         }
     }
-    Ok(solution(
+    let mut solution = solution(
         problem,
         &system.tissue,
         &faces,
@@ -645,7 +645,9 @@ pub(crate) fn solve(
         iterations,
         residual,
         imbalance_tolerance,
-    ))
+    );
+    solution.face_flux = face_fluxes(problem, &solution.tissue_pa);
+    Ok(solution)
 }
 
 /// An imbalance and its tolerance for the log, or that it was not checked.
@@ -666,7 +668,8 @@ fn pressure(problem: &PerfusionProblem, tissue: &Tissue, x_t: &[f64], i: usize) 
     }
 }
 
-/// The solution of the pressures `x`: the voxels' pressures and the flows from them.
+/// The solution of the pressures `x`: the voxels' pressures and the flows from them, but the
+/// faces' ([`face_fluxes`]), which it leaves empty.
 pub(crate) fn solution(
     problem: &PerfusionProblem,
     tissue: &Tissue,
@@ -688,20 +691,6 @@ pub(crate) fn solution(
                 *p = pressure(problem, tissue, &x.t, n + layer * k);
             }
         });
-    let face_flux = std::array::from_fn(|d| {
-        let stride = [1, nx, layer][d];
-        let mut flux = vec![0.0; grid.len()];
-        flux.par_chunks_mut(layer).enumerate().for_each(|(k, out)| {
-            for (n, q) in out.iter_mut().enumerate() {
-                let at = n + layer * k;
-                let g = problem.face_g[d][at];
-                if g != 0.0 && grid.ijk(at)[d] + 1 < grid.dims[d] {
-                    *q = g * (tissue_pa[at] - tissue_pa[at + stride]);
-                }
-            }
-        });
-        flux
-    });
     let graph = &problem.graph;
     let edge_flow = (graph.edges.iter())
         .map(|e| e.conductance * (x.n[e.a as usize] - x.n[e.b as usize]))
@@ -713,7 +702,7 @@ pub(crate) fn solution(
     PerfusionSolution {
         tissue_pa: tissue_pa.into(),
         node_pa: x.n,
-        face_flux,
+        face_flux: Default::default(),
         edge_flow,
         bead_flow,
         root_flow,
@@ -723,6 +712,33 @@ pub(crate) fn solution(
         imbalance,
         imbalance_tolerance,
     }
+}
+
+/// The flow through each voxel's face towards `+x`, `+y` and `+z` of `problem` with the voxels'
+/// pressures `tissue_pa` ([`PerfusionSolution::face_flux`]): `g (p_v - p_w)` of the face's
+/// conductance, 0 for a closed face and past the grid, one layer of voxels at a time on the
+/// threads of the rayon pool.
+pub(crate) fn face_fluxes(problem: &PerfusionProblem, tissue_pa: &[f64]) -> [Vec<f64>; 3] {
+    let grid = &problem.grid;
+    let [nx, ny, _] = grid.dims;
+    let layer = nx * ny;
+    std::array::from_fn(|d| {
+        let stride = [1, nx, layer][d];
+        let mut flux = vec![0.0; grid.len()];
+        if layer == 0 {
+            return flux;
+        }
+        flux.par_chunks_mut(layer).enumerate().for_each(|(k, out)| {
+            for (n, q) in out.iter_mut().enumerate() {
+                let at = n + layer * k;
+                let g = problem.face_g[d][at];
+                if g != 0.0 && grid.ijk(at)[d] + 1 < grid.dims[d] {
+                    *q = g * (tissue_pa[at] - tissue_pa[at + stride]);
+                }
+            }
+        });
+        flux
+    })
 }
 
 /// Each well's node and the sum of its links' conductances ([`crate::Well::total`]), which the

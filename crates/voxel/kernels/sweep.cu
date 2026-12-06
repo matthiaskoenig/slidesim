@@ -84,6 +84,8 @@ struct Arrays {
     u64 blocks;        // the blocks of CELL_BLOCK slots
     double porosity;   // a tissue cell's storage is porosity * tissue * volume
     double volume;     // the volume of a voxel in um^3
+    double open;       // a tissue face's diffusive conductance is open * hmean(tissue)
+    u64 advect;        // 1 where the field is advected, 0 where nothing flows
     // The step: the bits of h, the addresses of the values at the step's start and at its end,
     // the bits of each boundary's inflow at the start, then at the end.
     const u64* step;
@@ -112,11 +114,12 @@ struct Arrays {
     const u32* bound_of;         // per boundary face: its boundary
     const REAL* bound_flow;      // per boundary face: the flow into the cell
     const REAL* bound_diffusive; // per boundary face: its diffusive conductance
+    const double* bound_hmean;   // per boundary face: the harmonic mean of a bead link's tissue
     double* inflow;              // per boundary face: the amount entered, a compensated sum
     double* outflow;             // per boundary face: the amount left, a compensated sum
     double* continuity;          // per block: the compensation's amount, a compensated sum
 };
-static_assert(sizeof(Arrays) == 35 * 8, "the Rust ArraysArg");
+static_assert(sizeof(Arrays) == 38 * 8, "the Rust ArraysArg");
 
 // The threads of a block of the sweep's kernels.
 constexpr u32 SWEEP_THREADS = 256;
@@ -172,18 +175,20 @@ __device__ __forceinline__ void finish(const Arrays& a, u64 s, REAL uc, double r
     if (SINGLE) a.reg[s] = den * (value - (double)out);
 }
 
-// The new value of the tissue cell in slot `s` of the tissue fraction `ts`. Every load of the
-// cell's faces is issued first, unconditionally and side by side (a load behind a branch waits
-// for the loads the branch tests): a wavefront's time is the latency of its chain of dependent
-// loads, and so the cell's values and neighbours come in one round, and its faces, values and
-// neighbours' values in the next. A face to no tissue cell reads the cell's own slot, unused.
+// The new value of the tissue cell in slot `s` of the tissue fraction `ts`, its flows taken
+// where `ADVECT` (a field that is not advected has none). Every load of the cell's faces is
+// issued first, unconditionally and side by side (a load behind a branch waits for the loads the
+// branch tests): a wavefront's time is the latency of its chain of dependent loads, and so the
+// cell's values and neighbours come in one round, and its faces, values and neighbours' values
+// in the next. A face to no tissue cell reads the cell's own slot, unused.
+template <bool ADVECT>
 __device__ void tissue_cell(const Arrays& a, u64 s, float ts, double h, const REAL* u,
                             REAL* next) {
     const u64 C = a.cells;
     const REAL uc = u[s];
     const double reg = register_of(a, s);
     u32 links = 0, links_end = 0;
-    if (a.link_start != nullptr) {
+    if (ADVECT && a.link_start != nullptr) {
         links = a.link_start[s];
         links_end = a.link_start[s + 1];
     }
@@ -198,7 +203,7 @@ __device__ void tissue_cell(const Arrays& a, u64 s, float ts, double h, const RE
         const u64 other = nb[k] < BEAD ? nb[k] : s;
         // A face towards -axis is kept at the neighbour, one towards +axis at the cell.
         const u64 lower = below ? other : s;
-        q[k] = a.flow[axis * C + lower];
+        q[k] = ADVECT ? a.flow[axis * C + lower] : (REAL)0;
         d[k] = a.diffusive[axis * C + lower];
         un[k] = u[other];
         nn[k] = next[other];
@@ -228,7 +233,7 @@ __device__ void tissue_cell(const Arrays& a, u64 s, float ts, double h, const RE
     for (int k = 0; k < 6; ++k) {
         if (nb[k] == NONE || nb[k] < BEAD) continue;
         const u32 f = nb[k] & ~BEAD;
-        const REAL qf = a.bound_flow[f], df = a.bound_diffusive[f];
+        const REAL qf = ADVECT ? a.bound_flow[f] : (REAL)0, df = a.bound_diffusive[f];
         if (qf == (REAL)0 && df == (REAL)0) continue;
         const u32 b = a.bound_of[f];
         const double into = (double)qf;
@@ -254,14 +259,18 @@ __device__ __forceinline__ void node_inflows(const Arrays& a, u64 n, bool roots,
     }
 }
 
-// The new value of the node `n` in slot `s` without in-flowing well links.
+// The new value of the node `n` in slot `s` without in-flowing well links (or of any node where
+// the field is not advected, `ADVECT` false: no in-flows).
+template <bool ADVECT>
 __device__ void node_cell(const Arrays& a, u64 s, u64 n, double h, const REAL* u, REAL* next) {
     double q_in = 0, adv = 0;
     const REAL uc = u[s];
     const double reg = register_of(a, s);
     const double storage = a.node_storage[n];
-    node_inflows(a, n, false, next, q_in, adv);
-    node_inflows(a, n, true, next, q_in, adv);
+    if (ADVECT) {
+        node_inflows(a, n, false, next, q_in, adv);
+        node_inflows(a, n, true, next, q_in, adv);
+    }
     finish(a, s, uc, reg, storage, q_in, adv, 0.0, h, next);
 }
 
@@ -399,9 +408,9 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
         const u64 s = start + t;
         const u32 w = a.word[s];
         if (!(w & NODE)) {
-            tissue_cell(a, s, __uint_as_float(w), h, u, next);
+            tissue_cell<true>(a, s, __uint_as_float(w), h, u, next);
         } else if (!(w & BALL)) {
-            node_cell(a, s, w & ~NODE, h, u, next);
+            node_cell<true>(a, s, w & ~NODE, h, u, next);
         }
         return;
     }
@@ -412,13 +421,29 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
               stack_rows[warp]);
 }
 
+// The cells of a field that is not advected, the slots `0..cells` a thread each: no flows, each
+// cell's new value from the values at the step's start alone, in one launch.
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) still(const Arrays a) {
+    const u64 s = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
+    if (s >= a.cells) return;
+    const double h = step_h(a);
+    const REAL* u = step_u(a);
+    REAL* next = step_next(a);
+    const u32 w = a.word[s];
+    if (!(w & NODE)) {
+        tissue_cell<false>(a, s, __uint_as_float(w), h, u, next);
+    } else {
+        node_cell<false>(a, s, w & ~(NODE | BALL), h, u, next);
+    }
+}
+
 // The amounts of the step at each boundary face, a thread each: the CPU's `Sweep::book`.
 extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) book_faces(const Arrays a) {
     const u64 f = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
     if (f >= a.bound_n) return;
     const double h = step_h(a);
     const u32 s = a.bound_cell[f], b = a.bound_of[f];
-    const double q = (double)a.bound_flow[f];
+    const double q = a.advect ? (double)a.bound_flow[f] : 0.0;
     const REAL d = a.bound_diffusive[f];
     double in = a.inflow[2 * f], in_c = a.inflow[2 * f + 1];
     double out = a.outflow[2 * f], out_c = a.outflow[2 * f + 1];
@@ -456,7 +481,8 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) book_continuity(cons
     double sum = 0.0, c = 0.0;
     // The residual is held in REAL: in single, rounded to float, which moves the balance by
     // about 1e-14 of the amount (the residual is about 1e-7 of a cell's throughput).
-    for (u64 s = first + lane; s < end; s += 32) {
+    // A field that is not advected has no residual (its flows are 0).
+    for (u64 s = first + lane; a.advect && s < end; s += 32) {
         neumaier_add(sum, c, h * (double)a.residual[s] * (double)next[s]);
     }
     double block = 0.0, block_c = 0.0;
@@ -502,4 +528,130 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     gather(const REAL* u, const u32* slots, u64 n, REAL* out) {
     const u64 i = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
     if (i < n) out[i] = u[slots[i]];
+}
+
+// --- A field's coefficients over the plan built on the device (device_plan.rs). ---
+
+// The harmonic mean of two tissue fractions in double: the host's `harmonic_mean`.
+__device__ __forceinline__ double hmean(float x, float y) {
+    const double a = (double)x, b = (double)y;
+    if (a > 0.0 && b > 0.0) return 2.0 * a * b / (a + b);
+    return 0.0;
+}
+
+// The diffusive conductance of each slot's tissue face towards +x, +y, +z (to the cell of its
+// upper neighbour, 0 where there is none) and of each boundary face, each `open hmean(t_lower,
+// t_upper)` in double rounded to REAL once (the host's `TissueCoefficients::diffusive`; a bead
+// link's harmonic mean the plan's, 0 for a venous bead and a root): a thread per slot and per
+// boundary face.
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
+    field_faces(const Arrays a, REAL* diffusive, REAL* bound_diffusive) {
+    const u64 i = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
+    const u64 C = a.cells;
+    if (i < C) {
+        const u32 w = a.word[i];
+        if (!(w & NODE)) {
+            const float t = __uint_as_float(w);
+            for (int axis = 0; axis < 3; ++axis) {
+                const u32 up = a.nb[(3 + axis) * C + i];
+                if (up < BEAD) {
+                    const float tu = __uint_as_float(a.word[up]);
+                    diffusive[axis * C + i] = (REAL)(a.open * hmean(t, tu));
+                }
+            }
+        }
+    }
+    if (i < a.bound_n) bound_diffusive[i] = (REAL)(a.open * a.bound_hmean[i]);
+}
+
+// The diffusion bound of the tissue cell in slot `s` of the tissue fraction `t`, `0.45 S /
+// sum D` (infinite where nothing diffuses): the sum over its tissue faces in the order of its row
+// (towards -z, -y, -x, +x, +y, +z), then over its bead links in that order, each conductance in
+// double (the host's `diffusion_bound`).
+__device__ __forceinline__ double bound_of_cell(const Arrays& a, u64 s, float t) {
+    const u64 C = a.cells;
+    u32 nb[6];
+    for (int k = 0; k < 6; ++k) nb[k] = a.nb[k * C + s];
+    double sum = 0.0;
+    for (int k = 0; k < 6; ++k) {
+        if (nb[k] >= BEAD) continue;
+        const float other = __uint_as_float(a.word[nb[k]]);
+        sum += a.open * (k < 3 ? hmean(other, t) : hmean(t, other));
+    }
+    for (int k = 0; k < 6; ++k) {
+        if (nb[k] == NONE || nb[k] < BEAD) continue;
+        sum += a.open * a.bound_hmean[nb[k] & ~BEAD];
+    }
+    if (!(sum > 0.0)) return __longlong_as_double(0x7ff0000000000000ll);
+    return 0.45 * tissue_storage(a, t) / sum;
+}
+
+// The rate `q_in / S` of the cell in slot `s` of the word `w`: the sum of its in-flows in the
+// order of its row (a tissue cell's tissue faces, well links and bead links; a node's edges, its
+// wells' links into it, each well's in the order of its voxels, and its roots) over its storage.
+__device__ __forceinline__ double rate_of_cell(const Arrays& a, u64 s, u32 w) {
+    const u64 C = a.cells;
+    double q_in = 0.0;
+    if (!(w & NODE)) {
+        for (int k = 0; k < 6; ++k) {
+            const u32 nb = a.nb[k * C + s];
+            if (nb >= BEAD) continue;
+            const bool below = k < 3;
+            const int axis = below ? 2 - k : k - 3;
+            const double into = below ? (double)a.flow[axis * C + nb] : -(double)a.flow[axis * C + s];
+            if (into > 0.0) q_in += into;
+        }
+        if (a.link_start != nullptr) {
+            for (u32 e = a.link_start[s]; e < a.link_start[s + 1]; ++e) q_in += a.link_flow[e];
+        }
+        for (int k = 0; k < 6; ++k) {
+            const u32 nb = a.nb[k * C + s];
+            if (nb == NONE || nb < BEAD) continue;
+            const double into = (double)a.bound_flow[nb & ~BEAD];
+            if (into > 0.0) q_in += into;
+        }
+        return q_in / tissue_storage(a, __uint_as_float(w));
+    }
+    const u64 n = w & ~(NODE | BALL);
+    for (u32 e = a.node_start[n]; e < a.node_split[n]; ++e) q_in += a.node_flow[e];
+    if (w & BALL) {
+        for (u32 i = a.node_well_start[n]; i < a.node_well_start[n + 1]; ++i) {
+            const WellRows rows = a.well_rows[a.node_wells[i]];
+            const u32 end = a.row_start[rows.first + rows.count];
+            for (u32 e = a.row_start[rows.first]; e < end; ++e) q_in += a.link_flow[e];
+        }
+    }
+    for (u32 e = a.node_split[n]; e < a.node_start[n + 1]; ++e) q_in += a.node_flow[e];
+    return q_in / a.node_storage[n];
+}
+
+// The least diffusion bound of the tissue cells and the greatest rate of the cells (0 where the
+// field is not advected) over the slots, in a fixed shape: a thread over the slots its index
+// apart by the threads of all, the block's in a tree, per block into `partial[2 b]` and
+// `partial[2 b + 1]` (the host takes the least and the greatest over the blocks).
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
+    field_bounds(const Arrays a, double* partial) {
+    __shared__ double least[SWEEP_THREADS];
+    __shared__ double most[SWEEP_THREADS];
+    double bound = __longlong_as_double(0x7ff0000000000000ll), rate = 0.0;
+    for (u64 s = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x; s < a.cells;
+         s += (u64)gridDim.x * SWEEP_THREADS) {
+        const u32 w = a.word[s];
+        if (!(w & NODE)) bound = fmin(bound, bound_of_cell(a, s, __uint_as_float(w)));
+        if (a.advect) rate = fmax(rate, rate_of_cell(a, s, w));
+    }
+    least[threadIdx.x] = bound;
+    most[threadIdx.x] = rate;
+    __syncthreads();
+    for (u32 half = SWEEP_THREADS / 2; half > 0; half >>= 1) {
+        if (threadIdx.x < half) {
+            least[threadIdx.x] = fmin(least[threadIdx.x], least[threadIdx.x + half]);
+            most[threadIdx.x] = fmax(most[threadIdx.x], most[threadIdx.x + half]);
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        partial[2 * blockIdx.x] = least[0];
+        partial[2 * blockIdx.x + 1] = most[0];
+    }
 }

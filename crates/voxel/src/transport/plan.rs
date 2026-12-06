@@ -21,6 +21,7 @@ use contracts::{
 };
 use rayon::prelude::*;
 
+use super::device_plan::Upwind;
 use super::order::SweepOrder;
 pub(crate) use super::wells::{PlanWells, WellLink};
 use crate::perfusion::PerfusionSolution;
@@ -220,9 +221,6 @@ pub struct TransportPlan {
     /// The tissue fraction of each voxel, of which a tissue cell's storage and its tissue faces'
     /// diffusive conductances follow ([`TissueCoefficients`]).
     pub(crate) tissue: Vec<f32>,
-    /// What a tissue cell's storage and a tissue face's diffusive conductance are of its tissue
-    /// fractions.
-    pub(crate) coefficients: TissueCoefficients,
     /// The storage of each cell in um^3: a voxel's blood volume, a node's lumen.
     pub(crate) storage: Vec<f64>,
     /// The faces between cells: the tissue faces (the first [`TransportPlan::tissue_faces`]),
@@ -262,9 +260,6 @@ pub struct TransportPlan {
     pub(crate) order: SweepOrder,
     /// The id of the field.
     pub(crate) field: String,
-    /// Whether the faces, their rows, the continuity residuals and the well links are released
-    /// ([`TransportPlan::release_faces`]): a CUDA transport holds them on its device.
-    pub(crate) released: bool,
 }
 
 /// The sizes of the plan of a field through a problem ([`PlanSizes::of`]), which neither the
@@ -373,6 +368,34 @@ fn inflow(field: &FieldSpec, options: &VoxelOptions, tag: &str) -> Result<Inflow
     }
 }
 
+/// The boundaries of the transport of `field` through `problem` with `options`
+/// ([`TransportPlan::boundaries`]): the beads of each tag where the problem has beads, then the
+/// roots, each with its inflow table.
+///
+/// Errors: [`VoxelError::Contract`] for an inflow table that is no table and a dirichlet value
+/// that is not finite and `>= 0`.
+pub(crate) fn boundaries_of(
+    problem: &PerfusionProblem,
+    field: &FieldSpec,
+    options: &VoxelOptions,
+) -> Result<Vec<Boundary>, VoxelError> {
+    let mut boundaries = Vec::new();
+    if !problem.bead_tag.is_empty() {
+        for tag in VoxelTerminals::Beads.tags() {
+            boundaries.push(Boundary {
+                tag: tag.into(),
+                inflow: inflow(field, options, tag)?,
+            });
+        }
+    }
+    for root in &problem.graph.roots {
+        let tag = format!("{}_root", root.tree.letter());
+        let inflow = inflow(field, options, &tag)?;
+        boundaries.push(Boundary { tag, inflow });
+    }
+    Ok(boundaries)
+}
+
 /// The harmonic mean of two tissue fractions, that of the perfusion's face conductances.
 fn hmean(a: f32, b: f32) -> f64 {
     harmonic_mean(f64::from(a), f64::from(b))
@@ -411,7 +434,7 @@ pub fn check_step(
 ///
 /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive;
 /// [`VoxelError::Step`] for a step above the bound.
-fn step_within(
+pub(crate) fn step_within(
     field: &str,
     dt: f64,
     bound: f64,
@@ -550,21 +573,8 @@ impl TransportPlan {
         if field.advection {
             check_flow(problem, flow)?;
         }
-        let mut boundaries = Vec::new();
-        if !problem.bead_tag.is_empty() {
-            for tag in VoxelTerminals::Beads.tags() {
-                boundaries.push(Boundary {
-                    tag: tag.into(),
-                    inflow: inflow(field, options, tag)?,
-                });
-            }
-        }
-        let first_root = boundaries.len();
-        for root in &problem.graph.roots {
-            let tag = format!("{}_root", root.tree.letter());
-            let inflow = inflow(field, options, &tag)?;
-            boundaries.push(Boundary { tag, inflow });
-        }
+        let boundaries = boundaries_of(problem, field, options)?;
+        let first_root = boundaries.len() - problem.graph.roots.len();
 
         let (voxel_cell, tissue_cells) = cells_of_voxels(problem);
         let nodes = problem.graph.nodes.len();
@@ -632,7 +642,6 @@ impl TransportPlan {
             tissue_cells,
             dims: problem.grid.dims,
             tissue: problem.fractions.tissue.clone(),
-            coefficients: tissue,
             storage,
             faces,
             tissue_faces: tissue_face_count,
@@ -648,7 +657,6 @@ impl TransportPlan {
             dt: f64::NAN,
             order: SweepOrder::empty(),
             field: field.id.clone(),
-            released: false,
         };
         plan.continuity = plan.net_outflows();
         plan.order = SweepOrder::new(&plan, flow)?;
@@ -660,12 +668,10 @@ impl TransportPlan {
     /// ([`TransportPlan::order`]), the diffusion explicit. Any step solves the advection; the
     /// diffusion bounds it ([`TransportPlan::bound_dt`]).
     ///
-    /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive and for a plan
-    /// whose faces are released ([`TransportPlan::faces_released`]); [`VoxelError::Step`] for a
-    /// step above the diffusion bound, naming the field, the bound and the voxel of its worst
-    /// cell.
+    /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive;
+    /// [`VoxelError::Step`] for a step above the diffusion bound, naming the field, the bound and
+    /// the voxel of its worst cell.
     pub fn with_step(mut self, dt: f64) -> Result<TransportPlan, VoxelError> {
-        self.ensure_faces()?;
         step_within(&self.field, dt, self.bound, self.bound_voxel, self.dims)?;
         self.dt = dt;
         Ok(self)
@@ -686,10 +692,6 @@ impl TransportPlan {
     /// The Courant number of the step `dt` s, `dt max_c in_c / S_c` over the cells with the sum
     /// of the flows into each ([`TransportPlan::in_flows`]): how many times its own blood volume
     /// the fastest cell takes in during a step, which the implicit sweep allows at any value.
-    ///
-    /// # Panics
-    ///
-    /// Where the plan's faces are released ([`TransportPlan::faces_released`]).
     pub fn courant(&self, dt: f64) -> f64 {
         let rate = (self.in_flows().par_iter().zip(&self.storage))
             .map(|(&q, &s)| q / s)
@@ -699,12 +701,7 @@ impl TransportPlan {
 
     /// The sum of the flows into each cell in um^3/s over its faces, its well links and its
     /// boundary faces, each in the order of the cell's row.
-    ///
-    /// # Panics
-    ///
-    /// Where the plan's faces are released ([`TransportPlan::faces_released`]).
     pub fn in_flows(&self) -> Vec<f64> {
-        assert!(!self.released, "the plan's faces are released");
         let n_faces = self.faces.len();
         (0..self.cells())
             .into_par_iter()
@@ -733,12 +730,7 @@ impl TransportPlan {
     /// The sum of the diffusive conductances of each cell in um^3/s over its tissue faces and
     /// its arterial and portal bead links, in the order of the cell's row (0 for a node: the
     /// edges, the wells and the roots do not diffuse).
-    ///
-    /// # Panics
-    ///
-    /// Where the plan's faces are released ([`TransportPlan::faces_released`]).
     pub fn diffusive_conductances(&self) -> Vec<f64> {
-        assert!(!self.released, "the plan's faces are released");
         let n_faces = self.faces.len();
         (0..self.cells())
             .into_par_iter()
@@ -756,6 +748,40 @@ impl TransportPlan {
             .collect()
     }
 
+    /// The flows into each cell above 0 in um^3/s, each with the cell or the boundary it comes
+    /// from, in the order of the cell's row, as the device's flows have them
+    /// ([`crate::transport::FlowsView::in_flows`]): a tissue cell's tissue faces towards -z, -y,
+    /// -x, +x, +y, +z, its well links, its bead links; a node's edges, its wells' links, its
+    /// roots.
+    pub fn upwind_flows(&self) -> Vec<Vec<(Upwind, f64)>> {
+        let n_faces = self.faces.len();
+        (0..self.cells())
+            .into_par_iter()
+            .map(|c| {
+                let mut into = Vec::new();
+                let (faces, bounds) = self.row(c);
+                for &f in faces {
+                    let face = &self.faces[f as usize];
+                    if face.down as usize == c && face.flow > 0.0 {
+                        into.push((Upwind::Cell(face.up), face.flow));
+                    }
+                }
+                self.well_links_of(c, |link, node| {
+                    if (node && link.q < 0.0) || (!node && link.q > 0.0) {
+                        into.push((Upwind::Cell(self.other_cell(&link, node)), link.flow()));
+                    }
+                });
+                for &f in bounds {
+                    let face = &self.boundary_faces[f as usize - n_faces];
+                    if face.flow > 0.0 {
+                        into.push((Upwind::Boundary(face.boundary), face.flow));
+                    }
+                }
+                into
+            })
+            .collect()
+    }
+
     /// The order of the implicit sweep: the cells in the wavefronts of the upwind graph of the
     /// plan's flows, which [`TransportPlan::new`] builds.
     pub fn order(&self) -> &SweepOrder {
@@ -767,52 +793,13 @@ impl TransportPlan {
         self.dt
     }
 
-    /// Drops the faces, their rows, the continuity residuals and the well links, which a CUDA
-    /// transport holds on its device once it has copied them: of the plan the host keeps the
-    /// cells' voxels, tissue fractions and storage, the order and the boundaries, what the
-    /// transport's outputs and totals read. A plan whose faces are released builds no transport
-    /// and takes no other step ([`TransportPlan::faces_released`]).
-    pub(crate) fn release_faces(&mut self) {
-        self.faces = Vec::new();
-        self.links = Vec::new();
-        self.offsets = Vec::new();
-        self.continuity = Vec::new();
-        self.wells = None;
-        self.released = true;
-    }
-
-    /// Whether the plan's faces, their rows, its continuity residuals and its well links are
-    /// released: a CUDA transport holds them on its device ([`crate::transport::Transport::plan`]
-    /// of a transport on a CUDA device), and the plan's [`TransportPlan::continuity`] is empty.
-    pub fn faces_released(&self) -> bool {
-        self.released
-    }
-
-    /// Errors: [`VoxelError::Contract`] where the plan's faces are released
-    /// ([`TransportPlan::faces_released`]).
-    pub(crate) fn ensure_faces(&self) -> Result<(), VoxelError> {
-        if self.released {
-            return Err(VoxelError::Contract(contracts::ContractError::Invalid(
-                "the transport's plan has released its faces to a CUDA transport: build the plan \
-                 again"
-                    .into(),
-            )));
-        }
-        Ok(())
-    }
-
     /// The number of cells: the tissue cells, then the nodes.
     pub fn cells(&self) -> usize {
         self.storage.len()
     }
 
     /// The sizes of the plan ([`PlanSizes::of`] of its problem).
-    ///
-    /// # Panics
-    ///
-    /// Where the plan's faces are released ([`TransportPlan::faces_released`]).
     pub fn sizes(&self) -> PlanSizes {
-        assert!(!self.released, "the plan's faces are released");
         let count = |n: usize| n as u64;
         let nodes = self.cells() - self.tissue_cells;
         let (well_links, wells) = match &self.wells {
@@ -858,14 +845,6 @@ impl TransportPlan {
         }
     }
 
-    /// The cells of the well link `link`: its node's and its voxel's.
-    pub(crate) fn link_cells(&self, link: &WellLink) -> (u32, u32) {
-        (
-            self.tissue_cells as u32 + link.node,
-            self.voxel_cell[link.voxel as usize],
-        )
-    }
-
     /// The id of the field.
     pub fn field(&self) -> &str {
         &self.field
@@ -900,7 +879,6 @@ impl TransportPlan {
     /// out of it less the flows into it over its faces and boundary faces. It would be 0 for
     /// steady flows that conserve volume exactly; the perfusion's flows do so per cell only to
     /// its residual and their rounding. The transport compensates it ([`crate::transport`]).
-    /// Empty where the plan's faces are released ([`TransportPlan::faces_released`]).
     pub fn continuity(&self) -> &[f64] {
         &self.continuity
     }

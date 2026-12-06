@@ -13,6 +13,8 @@
 pub(crate) mod balance;
 mod cpu;
 mod cuda;
+
+pub use cuda::DevicePerfusion;
 pub mod multigrid;
 pub mod tree;
 
@@ -24,7 +26,7 @@ use rayon::prelude::*;
 
 use contracts::Precision;
 
-use crate::{Device, PerfusionProblem, VoxelError};
+use crate::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 /// The steady pressures and flows of a perfusion problem. Pressures in Pa, flows in um^3/s.
 #[derive(Debug, Clone, PartialEq)]
@@ -207,9 +209,40 @@ pub fn solve_with(
         // The CPU reference is double precision whatever is asked.
         Device::Cpu { .. } => device.run(|| cpu::solve(problem, tolerances))?,
         Device::Cuda(gpu) => {
-            cuda::solve(problem, gpu, device.precision_used(precision), tolerances)
+            let mut solution =
+                cuda::solve(problem, gpu, device.precision_used(precision), tolerances)?;
+            solution.face_flux = cpu::face_fluxes(problem, &solution.tissue_pa);
+            Ok(solution)
         }
     }
+}
+
+/// The steady perfusion of `problem` on the CUDA device `device` in `precision` ([`solve`]),
+/// converged as [`solve`] is to `rtol`, and its pressures with the problem's face conductances
+/// on the device ([`DevicePerfusion`]), from which the transport's plan is built there
+/// ([`crate::transport::DeviceFlows::build`]): every buffer of the solve but those is freed
+/// before it returns. The solution comes without its faces' flows ([`PerfusionSolution::
+/// face_flux`] empty), which the device computes, and with every other field.
+///
+/// Errors: those of [`solve`] and of [`DevicePerfusion::upload`].
+pub fn solve_on_device(
+    problem: &PerfusionProblem,
+    device: &CudaDevice,
+    precision: Precision,
+    rtol: f64,
+) -> Result<(PerfusionSolution, DevicePerfusion), VoxelError> {
+    let tolerances = Tolerances::new(rtol);
+    for (what, value) in [
+        ("relative tolerance", tolerances.residual),
+        ("imbalance tolerance", tolerances.imbalance),
+    ] {
+        if !(value.is_finite() && value > 0.0) {
+            return Err(VoxelError::Contract(contracts::ContractError::Invalid(
+                format!("the perfusion's {what} must be finite and > 0, got {value}"),
+            )));
+        }
+    }
+    cuda::solve_on_device(problem, device, precision, &tolerances)
 }
 
 /// The entries a deterministic sum adds up one after the other; the sums of the blocks are added

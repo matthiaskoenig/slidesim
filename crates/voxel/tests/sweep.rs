@@ -6,7 +6,7 @@ use contracts::{Coefficient, Condition, FieldSpec, Inflow, Precision, VoxelOptio
 use vessels::TreeId;
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::transport::{DIFFUSION_SAFETY, Transport, TransportPlan};
-use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
+use voxel::{Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
 
@@ -99,7 +99,7 @@ fn a_constant_field_stays_constant_at_any_step() {
             let plan = plan_of(&problem, &flow, &field, &options);
             for k in MULTIPLES {
                 let mut transport = cpu(at_multiple(plan.clone(), k));
-                let dt = transport.plan().dt();
+                let dt = transport.dt();
                 transport.advance(20.0 * dt).unwrap();
                 let deviation = (transport.state().unwrap().iter())
                     .map(|u| (u - c).abs() / c)
@@ -128,7 +128,7 @@ fn a_constant_field_stays_constant_at_any_step() {
 fn assert_within_the_data(transport: &mut Transport, initial: &[f64], inflow: f64, what: &str) {
     let (low, high) = (initial.iter()).fold((inflow, inflow), |(l, h), &u| (l.min(u), h.max(u)));
     transport.set_state(initial).unwrap();
-    let dt = transport.plan().dt();
+    let dt = transport.dt();
     for n in 1..=20 {
         transport.advance(f64::from(n) * dt).unwrap();
         let state = transport.state().unwrap();
@@ -173,7 +173,7 @@ fn mass_balance_closes_to_1e_12_at_any_step() {
         let plan = plan_of(&problem, &flow, &field, &bolus(mode).options());
         for k in MULTIPLES {
             let mut transport = cpu(at_multiple(plan.clone(), k));
-            let dt = transport.plan().dt();
+            let dt = transport.dt();
             let start = transport.amounts().unwrap();
             let start = start.blood + start.lumen;
             transport.advance(50.0 * dt).unwrap();
@@ -294,7 +294,7 @@ fn a_voxel_without_open_faces_keeps_its_value() {
     assert_eq!(plan.order().depth_of(cell), 0);
     for k in [1.0, 10.0] {
         let mut transport = cpu(at_multiple(plan.clone(), k));
-        let dt = transport.plan().dt();
+        let dt = transport.dt();
         let mut u = vec![0.2; plan.cells()];
         u[cell] = 0.7;
         transport.set_state(&u).unwrap();
@@ -533,8 +533,7 @@ fn the_sweep_is_bitwise_alike_on_one_and_four_threads() {
             "{mode}: the largest wavefront {largest} cells"
         );
         let run = |threads: usize| {
-            let device = Device::Cpu { threads };
-            let mut transport = Transport::new(plan.clone(), &device, Precision::Double).unwrap();
+            let mut transport = Transport::new(plan.clone(), threads).unwrap();
             transport.advance(50.0 * dt).unwrap();
             let totals = transport.boundary().unwrap();
             let amounts = transport.amounts().unwrap();

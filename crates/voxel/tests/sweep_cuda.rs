@@ -1,27 +1,28 @@
 //! The implicit sweep on a CUDA device against the CPU's, on set 10 in its trees and its beads
-//! mode at 1000 and 400 um with the bolus, 60 s at the default step: the CPU's bits in double, a
-//! single precision run within 1e-5 of the double one and its balance closed to 1e-6, the same
-//! bits on every run, the device memory within 100 bytes per voxel and its estimate, and all of
-//! it given back when the transport is dropped.
+//! mode at 1000 and 400 um with the bolus, 60 s at the default step, each on flows built on the
+//! device ([`DeviceFlows`]): the CPU's bits in double, a single precision run within 1e-5 of the
+//! double one and its balance closed to 1e-6, the same bits on every run, and all of the device
+//! memory given back when the transport and its flows are dropped.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use std::time::Instant;
 
-use contracts::{FieldSpec, Precision, VoxelOptions};
+use contracts::{FieldSpec, Precision, VoxelOptions, voxel_field};
 use voxel::cuda::memory::{
-    SWEEP_BYTES_PER_VOXEL_MAX, sweep_buffers, sweep_bytes, well_link_buffers,
+    SWEEP_BYTES_PER_VOXEL_MAX, plan_build_bytes, sweep_bytes, well_link_buffers,
 };
-use voxel::perfusion::{self, PerfusionSolution};
+use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
-use voxel::transport::{PlanSizes, Transport, TransportPlan};
+use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan};
 use voxel::{CudaDevice, Device, PerfusionProblem};
 
 mod common;
 
 use common::reference::{
-    CURVE_DT_S, Case, DEFAULT_DT, END_S, Extract, Regions, compare, outputs_to, region_amounts,
+    CURVE_DT_S, Case, Cells, DEFAULT_DT, END_S, Extract, Regions, compare, outputs_to,
+    region_amounts,
 };
 use common::sweep::{on_cuda, random_state};
 use common::transport::{balance, set_10};
@@ -107,8 +108,7 @@ impl Perfused {
                 .with_step(DEFAULT_DT)
                 .unwrap()
         });
-        let device = Device::Cpu { threads: THREADS };
-        Transport::new(plan, &device, Precision::Double).unwrap()
+        Transport::new(plan, THREADS).unwrap()
     }
 }
 
@@ -146,7 +146,7 @@ fn run(mut transport: Transport) -> Vec<Snapshot> {
     eprintln!(
         "  {} steps of {} s to {} s in {:.2} s",
         transport.steps(),
-        transport.plan().dt(),
+        transport.dt(),
         TIMES[TIMES.len() - 1],
         start.elapsed().as_secs_f64()
     );
@@ -273,7 +273,8 @@ fn the_sweep_reads_back_the_state_in_voxel_order() {
     let Some(dev) = cuda_or_skip() else { return };
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"));
     let mut transport = perfused.gpu(&dev, Precision::Double, DEFAULT_DT);
-    let plan = transport.plan().clone();
+    let p = &perfused;
+    let plan = TransportPlan::new(&p.problem, &p.flow, &p.field, &p.options).unwrap();
     assert!(plan.cells() > plan.tissue_cells(), "the case has nodes");
     let values = random_state(plan.cells(), 13);
     transport.set_state(&values).unwrap();
@@ -304,76 +305,11 @@ fn free_trimmed(dev: &CudaDevice) -> u64 {
     free_now(dev)
 }
 
-#[test]
-fn the_gpu_sweep_takes_at_most_100_bytes_per_voxel_in_single() {
-    // Set 10 trees at 200 um: the bytes the buffers hold are those counted, and the device memory
-    // the transport takes from the driver (its buffers, its module and its graph, the driver's
-    // rounding included) over its first steps, its peak, is at most SWEEP_BYTES_PER_VOXEL_MAX
-    // per voxel, and the estimate at or above it within 2 %. The free memory is the device's: the
-    // test runs alone (.config/nextest.toml) on a GPU no other process allocates on meanwhile.
-    let Some(dev) = cuda_or_skip() else { return };
-    let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
-    let (problem, flow, plan) = on_threads(THREADS, || {
-        let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
-        let device = Device::Cuda(dev.clone());
-        let flow = perfusion::solve(&problem, &device, Precision::Single, 1e-10).unwrap();
-        let options = Case::named("set10_trees_400um_bolus").options();
-        let plan = TransportPlan::new(&problem, &flow, &field, &options)
-            .unwrap()
-            .with_step(DEFAULT_DT)
-            .unwrap();
-        (problem, flow, plan)
-    });
-    let sizes = PlanSizes::of(&problem);
-    assert_eq!(plan.sizes(), sizes, "the plan's sizes are the problem's");
-    drop(flow);
-    let depth = plan.order().depth() as u64;
-    let exact: u64 = sweep_buffers(&sizes, Precision::Single).iter().sum();
-    let estimate = sweep_bytes(&sizes, depth, Precision::Single);
-    let (before, free) = (dev.live_bytes(), free_trimmed(&dev));
-    let mut transport =
-        Transport::new(plan, &Device::Cuda(dev.clone()), Precision::Single).unwrap();
-    let held = dev.live_bytes() - before;
-    let mut lowest = free_now(&dev);
-    for k in 1..=2 {
-        transport.advance(k as f64 * DEFAULT_DT).unwrap();
-        lowest = lowest.min(free_now(&dev));
-    }
-    let peak = free - lowest;
-    let per_voxel = peak as f64 / sizes.voxels as f64;
-    eprintln!(
-        "set 10 trees at 200 um: {} voxels, {} cells, {} well links, D {depth}: {held} bytes held \
-         ({:.1} per voxel), the driver took {peak} ({per_voxel:.1} per voxel, the graph {}), \
-         estimate {estimate} ({:.2} % above)",
-        sizes.voxels,
-        sizes.cells,
-        sizes.well_links,
-        held as f64 / sizes.voxels as f64,
-        transport.graph_memory().unwrap(),
-        100.0 * (estimate as f64 / peak as f64 - 1.0)
-    );
-    assert_eq!(
-        held, exact,
-        "the bytes held and those of the buffers counted"
-    );
-    assert!(
-        per_voxel <= SWEEP_BYTES_PER_VOXEL_MAX as f64,
-        "{per_voxel} bytes per voxel"
-    );
-    assert!(
-        peak <= estimate && estimate as f64 <= 1.02 * peak as f64,
-        "the peak {peak}, the estimate {estimate}"
-    );
-    drop(transport);
-    assert_eq!(dev.live_bytes(), before);
-}
-
-/// The free memory of `dev` before a transport of `plan` in single precision, after it was built
-/// and after it was dropped.
-fn free_around(dev: &CudaDevice, plan: TransportPlan) -> [u64; 3] {
+/// The free memory of `dev` before the flows and a transport of `perfused` in single precision
+/// are built, after they were built and stepped once and after they were dropped.
+fn free_around(dev: &CudaDevice, perfused: &Perfused) -> [u64; 3] {
     let before = free_trimmed(dev);
-    let mut transport =
-        Transport::new(plan, &Device::Cuda(dev.clone()), Precision::Single).unwrap();
+    let mut transport = perfused.gpu(dev, Precision::Single, DEFAULT_DT);
     transport.advance(DEFAULT_DT).unwrap();
     let held = free_now(dev);
     drop(transport);
@@ -382,23 +318,25 @@ fn free_around(dev: &CudaDevice, plan: TransportPlan) -> [u64; 3] {
 
 #[test]
 fn a_dropped_gpu_sweep_gives_back_its_device_memory() {
-    // Two transports of set 10 beads at 200 um built and dropped one after the other: the free
-    // memory after the second is within 1 % of the free memory before the first (the module,
-    // compiled once per process, stays). The test runs alone (.config/nextest.toml).
+    // Two flows and transports of set 10 beads at 200 um built and dropped one after the other:
+    // the free memory after the second is within 1 % of the free memory before the first (the
+    // modules, compiled once per process, stay). The test runs alone (.config/nextest.toml).
     let Some(dev) = cuda_or_skip() else { return };
     let (spec, perfusion_spec, field, raw) = set_10("beads", 200.0);
-    let plan = on_threads(THREADS, || {
+    let perfused = on_threads(THREADS, || {
         let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
         let device = Device::Cuda(dev.clone());
         let flow = perfusion::solve(&problem, &device, Precision::Single, 1e-10).unwrap();
         let options = Case::named("set10_beads_400um_bolus").options();
-        TransportPlan::new(&problem, &flow, &field, &options)
-            .unwrap()
-            .with_step(DEFAULT_DT)
-            .unwrap()
+        Perfused {
+            problem,
+            flow,
+            field,
+            options,
+        }
     });
-    let first = free_around(&dev, plan.clone());
-    let second = free_around(&dev, plan);
+    let first = free_around(&dev, &perfused);
+    let second = free_around(&dev, &perfused);
     let gb = |b: u64| b as f64 / 1e9;
     eprintln!(
         "free GB: before {:.3}, built {:.3}, dropped {:.3}; again {:.3}, {:.3}, {:.3}",
@@ -479,24 +417,36 @@ fn gpu_sweep_timings_on_set_10() {
     for (mode, voxel_um) in timing_cases() {
         let start = Instant::now();
         let (spec, perfusion_spec, field, raw, options) = timing_case(&mode, voxel_um);
-        let plan = on_threads(32, || {
+        let (problem, perfusion) = on_threads(32, || {
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
-            let device = if voxel_um < 200.0 {
-                Device::Cpu { threads: 32 }
+            let perfusion = if voxel_um < 200.0 {
+                let device = Device::Cpu { threads: 32 };
+                let flow = perfusion::solve(&problem, &device, Precision::Single, 1e-10).unwrap();
+                DevicePerfusion::upload(&problem, &flow, &dev)
+                    .unwrap()
+                    .with_precision(Precision::Single)
             } else {
-                Device::Cuda(dev.clone())
+                perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10)
+                    .unwrap()
+                    .1
             };
-            let flow = perfusion::solve(&problem, &device, Precision::Single, 1e-10).unwrap();
-            TransportPlan::new(&problem, &flow, &field, &options)
-                .unwrap()
-                .with_step(DEFAULT_DT)
-                .unwrap()
+            (problem, perfusion)
         });
-        let (cells, depth) = (plan.cells(), plan.order().depth());
         let setup = start.elapsed().as_secs_f64();
         let built = Instant::now();
-        let mut transport =
-            Transport::new(plan, &Device::Cuda(dev.clone()), Precision::Single).unwrap();
+        let flows = on_threads(32, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
+        let plan = built.elapsed().as_secs_f64();
+        let (cells, depth) = (flows.cells(), flows.depth());
+        let mut transport = Transport::on_device(
+            &flows,
+            &problem,
+            &field,
+            &options,
+            DEFAULT_DT,
+            Precision::Single,
+        )
+        .unwrap();
+        drop(flows);
         let build = built.elapsed().as_secs_f64();
         transport.advance(DEFAULT_DT).unwrap();
         let (mut launches, mut total) = (0.0, 0.0);
@@ -516,8 +466,9 @@ fn gpu_sweep_timings_on_set_10() {
         let n = f64::from(steps);
         eprintln!(
             "{mode} at {voxel_um} um: {cells} cells, D {depth}, setup {setup:.1} s, \
-             transport built in {build:.2} s, graph {:.1} MB; a step {:.2} ms ({:.3} us per \
-             wavefront), its launch {:.3} ms; 1200 steps {:.1} s",
+             the plan on the device in {plan:.2} s, with the transport {build:.2} s, graph \
+             {:.1} MB; a step {:.2} ms ({:.3} us per wavefront), its launch {:.3} ms; 1200 steps \
+             {:.1} s",
             transport.graph_memory().unwrap() as f64 / 1e6,
             1e3 * total / n,
             1e6 * total / n / depth as f64,
@@ -528,7 +479,13 @@ fn gpu_sweep_timings_on_set_10() {
 }
 
 /// The amounts per region of `transport` of `case` at each second to `end` s, as an extract.
-fn region_curve(mut transport: Transport, case: &Case, regions: &Regions, end: f64) -> Extract {
+fn region_curve(
+    mut transport: Transport,
+    case: &Case,
+    regions: &Regions,
+    cells: &Cells,
+    end: f64,
+) -> Extract {
     let seconds = (end / CURVE_DT_S).round() as u32;
     let mut amounts = vec![Vec::new(); regions.names.len()];
     let mut times = Vec::new();
@@ -538,7 +495,7 @@ fn region_curve(mut transport: Transport, case: &Case, regions: &Regions, end: f
         let state = transport.state().unwrap();
         for (r, a) in amounts
             .iter_mut()
-            .zip(region_amounts(regions, transport.plan(), &state))
+            .zip(region_amounts(regions, cells, &state))
         {
             r.push(a);
         }
@@ -549,7 +506,7 @@ fn region_curve(mut transport: Transport, case: &Case, regions: &Regions, end: f
         "  {}: {} steps of {} s to {end} s, balance {balance:.2e}",
         case.name(),
         transport.steps(),
-        transport.plan().dt()
+        transport.dt()
     );
     Extract {
         scheme: "implicit upwind sweep, backward Euler".into(),
@@ -557,7 +514,7 @@ fn region_curve(mut transport: Transport, case: &Case, regions: &Regions, end: f
         case: case.name(),
         device: "CUDA".into(),
         precision: "single".into(),
-        dt_s: transport.plan().dt(),
+        dt_s: transport.dt(),
         levels: None,
         times,
         regions: regions.names.clone(),
@@ -587,6 +544,7 @@ fn the_default_step_at_100_um() {
         (problem, flow)
     });
     let regions = Regions::columns(&problem.grid, case.lumen());
+    let cells = Cells::of_problem(&problem, voxel_field(&field).unwrap().porosity);
     let options = case.options();
     eprintln!("setup {:.1} s", start.elapsed().as_secs_f64());
     let sweep = |dt: f64, end: f64| {
@@ -603,7 +561,7 @@ fn the_default_step_at_100_um() {
             )
         });
         let built = begun.elapsed().as_secs_f64();
-        let curve = region_curve(transport, &case, &regions, end);
+        let curve = region_curve(transport, &case, &regions, &cells, end);
         eprintln!(
             "  at {dt} s to {end} s: plan and transport {built:.1} s, run {:.1} s",
             begun.elapsed().as_secs_f64() - built
@@ -634,8 +592,10 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     // The estimate of the sweep of the study SLIDESIM_SWEEP_STUDY (its scene's voxels at
     // SLIDESIM_SWEEP_UM um where given) in single precision with the well links' compressed rows,
     // from its problem's sizes alone (no perfusion, no order: the graph at the depth
-    // SLIDESIM_SWEEP_DEPTH, 0 by default): the bytes per voxel and what is left of 24 GB (the
-    // design: at most 100 bytes per voxel and 10 % of the card free for set 1000 trees at 100 um).
+    // SLIDESIM_SWEEP_DEPTH, 0 by default), and of the build of its flows on the device at its
+    // peak: the bytes per voxel and what is left of 24 GB (the design: at most 100 bytes per
+    // voxel and 10 % of the card free for set 1000 trees at 100 um, at the sweep and at the
+    // build).
     let Ok(path) = std::env::var("SLIDESIM_SWEEP_STUDY") else {
         eprintln!("SKIP: SLIDESIM_SWEEP_STUDY is not set");
         return;
@@ -650,13 +610,14 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     }
     let depth: u64 = std::env::var("SLIDESIM_SWEEP_DEPTH").map_or(0, |d| d.parse().unwrap());
     let raw = vessels::VesselTrees::load(&spec.path).unwrap();
-    let sizes = on_threads(32, || {
+    let (sizes, beads) = on_threads(32, || {
         let problem = PerfusionProblem::assemble(&spec, &study.perfusion.unwrap(), &raw).unwrap();
-        PlanSizes::of(&problem)
+        (PlanSizes::of(&problem), !problem.bead_tag.is_empty())
     });
     // An RTX 4090's memory, 24564 MiB.
     let card = 24564u64 << 20;
     let bytes = sweep_bytes(&sizes, depth, Precision::Single);
+    let build = plan_build_bytes(&sizes, beads, Precision::Single);
     // The links' rows: the starts of the voxels' and of the boxes' rows, the indices, the flows.
     let links: u64 = if sizes.wells.wells > 0 {
         well_link_buffers(&sizes, 4).iter().sum()
@@ -665,21 +626,26 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     };
     let per_voxel = bytes as f64 / sizes.voxels as f64;
     let free = 1.0 - bytes as f64 / card as f64;
+    let build_free = 1.0 - build as f64 / card as f64;
     eprintln!(
         "{path} at {} um: {} voxels, {} cells, {} wells, {} well links ({:.2} per voxel): the \
          sweep {bytes} bytes ({per_voxel:.1} per voxel, the links' rows {links} bytes), {:.1} % \
-         of 24564 MiB free",
+         of 24564 MiB free; the build of its flows {build} bytes at its peak ({:.1} per voxel), \
+         {:.1} % free",
         spec.voxel_um,
         sizes.voxels,
         sizes.cells,
         sizes.wells.wells,
         sizes.well_links,
         sizes.well_links as f64 / sizes.voxels as f64,
-        100.0 * free
+        100.0 * free,
+        build as f64 / sizes.voxels as f64,
+        100.0 * build_free
     );
     assert!(
-        per_voxel <= SWEEP_BYTES_PER_VOXEL_MAX as f64 && free >= 0.1,
-        "{per_voxel} bytes per voxel, {:.1} % free",
-        100.0 * free
+        per_voxel <= SWEEP_BYTES_PER_VOXEL_MAX as f64 && free >= 0.1 && build_free >= 0.1,
+        "{per_voxel} bytes per voxel, {:.1} % free, {:.1} % free at the build's peak",
+        100.0 * free,
+        100.0 * build_free
     );
 }

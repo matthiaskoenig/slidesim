@@ -33,7 +33,9 @@ use super::cpu::{
 use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
 use super::{PerfusionSolution, Tissue, Tolerances};
-use crate::cuda::memory::{Buffer, PERFUSION_PART, perfusion_bytes};
+use crate::cuda::memory::{
+    Buffer, PERFUSION_PART, Released, device_perfusion_bytes, perfusion_bytes,
+};
 use crate::cuda::wells::{DeviceWells, wells_source};
 use crate::cuda::{
     COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, Real, check_launch_dims, cuda_error,
@@ -525,6 +527,117 @@ pub(crate) fn solve(
         start.elapsed().as_secs_f64()
     );
     Ok(solution)
+}
+
+/// The perfusion of a problem on a CUDA device, what the transport's plan is built from on it
+/// ([`crate::transport::DeviceFlows::build`]): the voxels' pressures and the conductances of their
+/// faces towards `+x`, `+y` and `+z` in double on the device (the problem's, those to a bead
+/// voxel among them), and the nodes' pressures and the edges' and roots' flows on the host.
+pub struct DevicePerfusion {
+    /// The precision of the transport built from it.
+    pub(crate) precision: Precision,
+    /// The voxels of the grid.
+    pub(crate) voxels: usize,
+    /// The pressure of each voxel in Pa (NaN where it is no unknown).
+    pub(crate) pressure: Buffer<f64>,
+    /// The conductance of each voxel's face towards `+x`, `+y` and `+z`.
+    pub(crate) conductance: [Buffer<f64>; 3],
+    /// The pressure of each node in Pa.
+    pub(crate) node_pa: Vec<f64>,
+    /// The flow of each edge from its `a` to its `b`.
+    pub(crate) edge_flow: Vec<f64>,
+    /// The flow of each root into its node.
+    pub(crate) root_flow: Vec<f64>,
+    /// The device memory of the buffers given back when they are dropped: the last field.
+    _released: Released,
+}
+
+impl std::fmt::Debug for DevicePerfusion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DevicePerfusion")
+            .field("precision", &self.precision)
+            .field("voxels", &self.voxels)
+            .field("nodes", &self.node_pa.len())
+            .finish()
+    }
+}
+
+impl DevicePerfusion {
+    /// The perfusion `solution` of `problem` ([`super::solve`]) uploaded to `device`: its
+    /// voxels' pressures and the problem's face conductances, for a transport in double
+    /// precision ([`DevicePerfusion::with_precision`]).
+    ///
+    /// Errors: [`VoxelError::Contract`] for a solution that is not that of `problem` and a
+    /// problem without its conductances (a run drops them after the solve);
+    /// [`VoxelError::Cuda`] where an allocation or a copy fails.
+    pub fn upload(
+        problem: &PerfusionProblem,
+        solution: &PerfusionSolution,
+        device: &CudaDevice,
+    ) -> Result<DevicePerfusion, VoxelError> {
+        let voxels = problem.grid.len();
+        let graph = &problem.graph;
+        let alike = solution.tissue_pa.len() == voxels
+            && solution.node_pa.len() == graph.nodes.len()
+            && solution.edge_flow.len() == graph.edges.len()
+            && solution.root_flow.len() == graph.roots.len()
+            && problem.face_g.iter().all(|g| g.len() == voxels);
+        if !alike {
+            return Err(VoxelError::Contract(contracts::ContractError::Invalid(
+                "the perfusion solution is not that of the problem, or the problem has no face                  conductances: the lengths of its pressures, edge or root flows or of the                  conductances differ from the problem's voxels, nodes, edges and roots"
+                    .into(),
+            )));
+        }
+        let pressure = Buffer::from_host(device, &solution.tissue_pa)?;
+        let conductance = [
+            Buffer::from_host(device, &problem.face_g[0])?,
+            Buffer::from_host(device, &problem.face_g[1])?,
+            Buffer::from_host(device, &problem.face_g[2])?,
+        ];
+        device.synchronize()?;
+        Ok(DevicePerfusion {
+            precision: Precision::Double,
+            voxels,
+            pressure,
+            conductance,
+            node_pa: solution.node_pa.clone(),
+            edge_flow: solution.edge_flow.clone(),
+            root_flow: solution.root_flow.clone(),
+            _released: Released(device.clone()),
+        })
+    }
+
+    /// The perfusion for a transport in `precision`.
+    pub fn with_precision(mut self, precision: Precision) -> DevicePerfusion {
+        self.precision = precision;
+        self
+    }
+
+    /// The precision of the transport built from it.
+    pub fn precision(&self) -> Precision {
+        self.precision
+    }
+
+    /// The device memory of its buffers in bytes: 32 per voxel.
+    pub(crate) fn bytes(&self) -> u64 {
+        device_perfusion_bytes(self.voxels as u64)
+    }
+}
+
+/// The steady perfusion of `problem` on `device` in `precision` ([`solve`]), its voxels'
+/// pressures and the problem's face conductances kept on the device once the solve's buffers
+/// are freed ([`DevicePerfusion`]).
+///
+/// Errors: those of [`solve`] and of [`DevicePerfusion::upload`].
+pub(crate) fn solve_on_device(
+    problem: &PerfusionProblem,
+    device: &CudaDevice,
+    precision: Precision,
+    tolerances: &Tolerances,
+) -> Result<(PerfusionSolution, DevicePerfusion), VoxelError> {
+    let solution = solve(problem, device, precision, tolerances)?;
+    let on_device = DevicePerfusion::upload(problem, &solution, device)?.with_precision(precision);
+    Ok((solution, on_device))
 }
 
 /// `values` into `buffer` on `device`, as long as each other.

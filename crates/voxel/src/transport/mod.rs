@@ -25,22 +25,33 @@
 //! `float` or `double`: in double the CPU's bits, in single its values within 1e-5 of them and
 //! its balance closed by the cells' registers; the amounts, the boundary's inflow and outflow and
 //! the compensation's amount summed in double in a fixed order.
+//!
+//! On the CPU the plan is built on the host ([`TransportPlan`]), per field. On a CUDA device the
+//! plan's flows, the order of its sweep and its rows are built on the device once, from the
+//! perfusion's pressures and conductances left there ([`DeviceFlows`]), and shared by the
+//! fields; each field's storages, diffusive conductances and step bound are computed on the
+//! device too ([`Transport::on_device`]). Its flows, its order and its residuals are the host
+//! plan's bits.
 
+mod device_plan;
 pub(crate) mod gpu;
 pub mod order;
 pub(crate) mod plan;
-mod slots;
 mod sweep;
 mod wells;
 
-use contracts::{ContractError, Precision};
+use contracts::{ContractError, FieldSpec, Precision, VoxelOptions, voxel_field};
 use rayon::ThreadPool;
 use rayon::prelude::*;
 
-use crate::{Device, VoxelError};
+use crate::{PerfusionProblem, VoxelError};
 
+pub use device_plan::{DeviceFlows, FlowsView, Upwind};
 pub use order::{OrderTimes, SweepOrder};
 pub use plan::{Boundary, DIFFUSION_SAFETY, InflowTable, PlanSizes, TransportPlan, check_step};
+
+use device_plan::FlowsIn;
+use plan::{NONE, TissueCoefficients};
 
 /// The amounts of the field in the two compartments the blood carries it in, in mM um^3.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,30 +80,46 @@ pub struct BoundaryTotals {
 /// Where a transport runs and its state there.
 #[derive(Debug)]
 enum Backend {
-    /// The CPU, on a rayon pool of the device's threads.
+    /// The CPU, on a rayon pool of its threads.
     Cpu {
         /// The pool.
         pool: ThreadPool,
         /// The state.
         state: Box<sweep::Sweep>,
+        /// The finite volumes and the step.
+        plan: Box<TransportPlan>,
     },
-    /// A CUDA device, in the precision asked.
+    /// A CUDA device, in the precision of its flows.
     Cuda(Box<dyn gpu::DeviceTransport>),
 }
 
-/// A transport of a field over its [`TransportPlan`], advanced in steps of the plan's step
-/// ([`TransportPlan::with_step`]), each one sweep.
+/// A transport of a field, advanced in steps of its step, each one sweep: on the CPU over its
+/// [`TransportPlan`] ([`Transport::new`]), on a CUDA device over the flows built there
+/// ([`Transport::on_device`]).
 ///
 /// On the CPU the concentrations are doubles and every result is the same bit for bit on any
-/// number of threads. On a CUDA device they are in the precision asked, `float` or `double`, and
-/// every result is the same bit for bit on every run of the same build on the same device. The
-/// amounts and the boundary totals are sums in double in a fixed order on either.
+/// number of threads. On a CUDA device they are in the precision of the flows, `float` or
+/// `double`, and every result is the same bit for bit on every run of the same build on the same
+/// device; in double the concentrations are the CPU's bits. The amounts and the boundary totals
+/// are sums in double in a fixed order on either.
 #[derive(Debug)]
 pub struct Transport {
-    /// The finite volumes and the step.
-    plan: TransportPlan,
     /// The device's state.
     backend: Backend,
+    /// The id of the field.
+    field: String,
+    /// The step in s.
+    dt: f64,
+    /// The diffusion bound in s ([`TransportPlan::bound_dt`]).
+    bound: f64,
+    /// The wavefronts of the sweep.
+    depth: usize,
+    /// The Courant number of the step, from a CUDA device; computed when asked on the CPU.
+    courant: f64,
+    /// The cells: the tissue cells, then the nodes.
+    cells: usize,
+    /// The boundaries ([`TransportPlan::boundaries`]).
+    boundaries: Vec<Boundary>,
     /// The time in s.
     time: f64,
     /// The steps taken since time 0.
@@ -105,66 +132,134 @@ pub struct Transport {
 /// to its callback.
 pub type Wait<'a> = dyn Fn() -> Result<(), VoxelError> + 'a;
 
+/// Errors: [`VoxelError::Contract`] with `message`.
+fn invalid(message: String) -> VoxelError {
+    VoxelError::Contract(ContractError::Invalid(message))
+}
+
 impl Transport {
-    /// The transport of `plan` on `device` at time 0, every cell at the field's initial
-    /// concentration. The CPU ([`Device::Cpu`]) runs in double precision whatever `precision`
-    /// asks: it is the reference. A CUDA device ([`Device::Cuda`]) runs in `precision`, its
-    /// arrays sized from the plan's sizes and depth and checked against the device's free memory
-    /// before any is allocated ([`crate::cuda::memory::sweep_bytes`]).
+    /// The transport of `plan` on the CPU at time 0 on a rayon pool of `threads` threads, every
+    /// cell at the field's initial concentration, in double precision: the reference.
     ///
     /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_step`])
-    /// or whose faces are released ([`TransportPlan::faces_released`]) and a CPU of 0 threads;
-    /// [`VoxelError::Solver`] where its pool cannot be built; [`VoxelError::Memory`] where the
-    /// transport does not fit the CUDA device; [`VoxelError::Capacity`] for more cells, nodes,
-    /// boundary faces or well links than its 32-bit indices hold; [`VoxelError::Cuda`] where
-    /// NVRTC or the driver fail.
-    pub fn new(
-        mut plan: TransportPlan,
-        device: &Device,
-        precision: Precision,
-    ) -> Result<Transport, VoxelError> {
-        plan.ensure_faces()?;
+    /// and 0 threads; [`VoxelError::Solver`] where the pool cannot be built.
+    pub fn new(plan: TransportPlan, threads: usize) -> Result<Transport, VoxelError> {
         if plan.dt.is_nan() {
-            return Err(VoxelError::Contract(ContractError::Invalid(
+            return Err(invalid(
                 "the transport's plan has no step yet: give it one with TransportPlan::with_step"
                     .into(),
-            )));
+            ));
         }
-        let backend = match device {
-            Device::Cpu { threads } => {
-                let threads = *threads;
-                if threads == 0 {
-                    return Err(VoxelError::Contract(ContractError::Invalid(
-                        "a CPU device needs at least 1 thread, got 0 threads".into(),
-                    )));
-                }
-                let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
-                    .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
-                let state = Box::new(sweep::Sweep::new(&plan));
-                Backend::Cpu { pool, state }
-            }
-            Device::Cuda(device) => {
-                let state: Box<dyn gpu::DeviceTransport> = match precision {
-                    Precision::Single => Box::new(gpu::Sweep::<f32>::new(&plan, device)?),
-                    Precision::Double => Box::new(gpu::Sweep::<f64>::new(&plan, device)?),
-                };
-                // The device holds the faces now: the host keeps what the outputs read.
-                plan.release_faces();
-                Backend::Cuda(state)
-            }
-        };
+        if threads == 0 {
+            return Err(invalid(
+                "a CPU device needs at least 1 thread, got 0 threads".into(),
+            ));
+        }
+        let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
+            .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
+        let state = Box::new(sweep::Sweep::new(&plan));
         Ok(Transport {
-            plan,
-            backend,
+            field: plan.field.clone(),
+            dt: plan.dt,
+            bound: plan.bound,
+            depth: plan.order().depth(),
+            courant: f64::NAN,
+            cells: plan.cells(),
+            boundaries: plan.boundaries.clone(),
+            backend: Backend::Cpu {
+                pool,
+                state,
+                plan: Box::new(plan),
+            },
             time: 0.0,
             steps: 0,
             longest: 0.0,
         })
     }
 
-    /// Advances the transport to the time `t_end` s, in steps of the plan's step and the rest up
-    /// to it: a rest of at most a step in one step, a rest of one to two steps in two equal steps
-    /// (no sliver of a step, and no step above the plan's).
+    /// The transport of `field` through `problem` with `options` on the flows `flows` built on a
+    /// CUDA device ([`DeviceFlows::build`]) at time 0, in steps of `dt` s, every cell at the
+    /// field's initial concentration, in `precision`, the flows': the field's storages and
+    /// diffusive conductances computed on the device from the tissue fractions, its diffusion
+    /// bound and Courant number there as fixed-order extrema, its arrays checked against the
+    /// device's free memory before any is allocated ([`crate::cuda::memory::transport_bytes`]).
+    /// A field that is not advected steps every cell in one launch, the flows unread.
+    ///
+    /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take
+    /// ([`voxel_field`]), an inflow table that is no table, a `precision` other than the flows',
+    /// flows of another problem and a step that is not finite and positive; [`VoxelError::Step`]
+    /// for a step above the diffusion bound, naming the field, the bound and the voxel of its
+    /// worst cell ([`check_step`]); [`VoxelError::Memory`] where the transport does not fit the
+    /// device beside its flows; [`VoxelError::Cuda`] where NVRTC or the driver fail.
+    pub fn on_device(
+        flows: &DeviceFlows,
+        problem: &PerfusionProblem,
+        field: &FieldSpec,
+        options: &VoxelOptions,
+        dt: f64,
+        precision: Precision,
+    ) -> Result<Transport, VoxelError> {
+        if precision != flows.precision() {
+            return Err(invalid(format!(
+                "a transport in {precision:?} on flows built in {:?}: build them in the \
+                 transport's precision",
+                flows.precision()
+            )));
+        }
+        let coefficients = TissueCoefficients::of(problem, &voxel_field(field)?);
+        let boundaries = plan::boundaries_of(problem, field, options)?;
+        let (cells, count) = match &flows.inner {
+            FlowsIn::Single(f) => (f.cells, f.boundaries),
+            FlowsIn::Double(f) => (f.cells, f.boundaries),
+        };
+        if count != boundaries.len() {
+            return Err(invalid(format!(
+                "the flows on the device have {count} boundaries, the transport's problem {}",
+                boundaries.len()
+            )));
+        }
+        let dims = problem.grid.dims;
+        plan::step_within(&field.id, dt, f64::INFINITY, NONE, dims)?;
+        let (advect, initial) = (field.advection, field.initial);
+        let state: Box<dyn gpu::DeviceTransport> = match &flows.inner {
+            FlowsIn::Single(f) => {
+                let sweep = gpu::Sweep::new(f.clone(), coefficients, advect, initial, &field.id)?;
+                Box::new(sweep)
+            }
+            FlowsIn::Double(f) => {
+                let sweep = gpu::Sweep::new(f.clone(), coefficients, advect, initial, &field.id)?;
+                Box::new(sweep)
+            }
+        };
+        let (bound, rate) = state.bounds();
+        if dt > bound {
+            // The host names the voxel of the worst cell, the bound its own.
+            check_step(problem, field, dt)?;
+            plan::step_within(&field.id, dt, bound, NONE, dims)?;
+        }
+        let depth = match (advect, cells) {
+            (_, 0) => 0,
+            (true, _) => flows.depth(),
+            (false, _) => 1,
+        };
+        Ok(Transport {
+            backend: Backend::Cuda(state),
+            field: field.id.clone(),
+            dt,
+            bound,
+            depth,
+            courant: dt * rate,
+            cells,
+            boundaries,
+            time: 0.0,
+            steps: 0,
+            longest: 0.0,
+        })
+    }
+
+    /// Advances the transport to the time `t_end` s, in steps of its step and the rest up to it:
+    /// a rest of at most a step in one step, a rest of one to two steps in two equal steps (no
+    /// sliver of a step, and no step above its step).
     ///
     /// Errors: [`VoxelError::Contract`] for a `t_end` that is not finite or before the time;
     /// [`VoxelError::Cuda`] where a copy or a launch on a CUDA device fails (the time then stays
@@ -186,14 +281,13 @@ impl Transport {
         mut each: impl FnMut(f64, u64, &Wait<'_>) -> Result<(), VoxelError> + Send,
     ) -> Result<(), VoxelError> {
         if !(t_end.is_finite() && t_end >= self.time) {
-            return Err(VoxelError::Contract(ContractError::Invalid(format!(
+            return Err(invalid(format!(
                 "the transport advances to a finite time not before its time {} s, got {t_end} s",
                 self.time
-            ))));
+            )));
         }
-        let dt = self.plan.dt;
-        let start = self.time;
-        let plan = &self.plan;
+        let (dt, start) = (self.dt, self.time);
+        let boundaries = &self.boundaries;
         let (steps, longest) = (&mut self.steps, &mut self.longest);
         let mut count = |t: f64, h: f64, wait: &Wait<'_>| {
             *steps += 1;
@@ -201,14 +295,14 @@ impl Transport {
             each(t + h, *steps, wait)
         };
         match &mut self.backend {
-            Backend::Cpu { pool, state } => pool.install(|| {
+            Backend::Cpu { pool, state, plan } => pool.install(|| {
                 steps_to(start, t_end, dt, |t, h| {
                     state.step(plan, t, h);
                     count(t, h, &|| Ok(()))
                 })
             })?,
             Backend::Cuda(state) => steps_to(start, t_end, dt, |t, h| {
-                state.step(plan, t, h)?;
+                state.step(boundaries, t, h)?;
                 count(t, h, &|| state.synchronize())
             })?,
         }
@@ -235,15 +329,57 @@ impl Transport {
         }
     }
 
-    /// The longest step taken since time 0 in s, at most the plan's step; 0 before the first.
+    /// The longest step taken since time 0 in s, at most the step; 0 before the first.
     pub fn longest_step(&self) -> f64 {
         self.longest
     }
 
-    /// The plan; on a CUDA device with its faces released ([`TransportPlan::faces_released`]),
-    /// which the device holds.
-    pub fn plan(&self) -> &TransportPlan {
-        &self.plan
+    /// The plan on the CPU, `None` on a CUDA device, whose flows are on the device.
+    pub fn plan(&self) -> Option<&TransportPlan> {
+        match &self.backend {
+            Backend::Cpu { plan, .. } => Some(plan),
+            Backend::Cuda(_) => None,
+        }
+    }
+
+    /// The id of the field.
+    pub fn field(&self) -> &str {
+        &self.field
+    }
+
+    /// The step in s.
+    pub fn dt(&self) -> f64 {
+        self.dt
+    }
+
+    /// The diffusion bound in s ([`TransportPlan::bound_dt`]); infinite where nothing diffuses.
+    pub fn bound_dt(&self) -> f64 {
+        self.bound
+    }
+
+    /// The number of wavefronts of the sweep (one where the field is not advected, a single
+    /// launch on a CUDA device).
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// The Courant number of the step ([`TransportPlan::courant`]): on a CUDA device of the flows
+    /// it holds, in its precision.
+    pub fn courant(&self) -> f64 {
+        match &self.backend {
+            Backend::Cpu { plan, pool, .. } => pool.install(|| plan.courant(self.dt)),
+            Backend::Cuda(_) => self.courant,
+        }
+    }
+
+    /// The number of cells: the tissue cells, then the nodes.
+    pub fn cells(&self) -> usize {
+        self.cells
+    }
+
+    /// The boundaries, in the order of [`BoundaryTotals`] ([`TransportPlan::boundaries`]).
+    pub fn boundaries(&self) -> &[Boundary] {
+        &self.boundaries
     }
 
     /// The concentration of each voxel's blood in mM ([`crate::Grid::index`] order), NaN outside
@@ -251,45 +387,46 @@ impl Transport {
     ///
     /// Errors: those of [`Transport::state`].
     pub fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
-        let u = match &self.backend {
-            Backend::Cpu { state, .. } => &state.u,
-            Backend::Cuda(state) => return state.tissue(&self.plan),
-        };
-        let plan = &self.plan;
-        Ok(self.install(|| {
-            (plan.voxel_cell.par_iter())
-                .map(|&c| {
-                    if c == plan::NONE {
-                        f32::NAN
-                    } else {
-                        u[c as usize] as f32
-                    }
-                })
-                .collect()
-        }))
+        match &self.backend {
+            Backend::Cpu { state, plan, pool } => {
+                let u = &state.u;
+                Ok(pool.install(|| {
+                    (plan.voxel_cell.par_iter())
+                        .map(|&c| {
+                            if c == NONE {
+                                f32::NAN
+                            } else {
+                                u[c as usize] as f32
+                            }
+                        })
+                        .collect()
+                }))
+            }
+            Backend::Cuda(state) => state.tissue(),
+        }
     }
 
     /// The concentration of each node's lumen in mM, in the order of the graph's nodes.
     ///
     /// Errors: those of [`Transport::state`].
     pub fn nodes(&self) -> Result<Vec<f32>, VoxelError> {
-        let u = match &self.backend {
-            Backend::Cpu { state, .. } => &state.u,
-            Backend::Cuda(state) => return state.nodes(),
-        };
-        Ok((u[self.plan.tissue_cells..].iter())
-            .map(|&u| u as f32)
-            .collect())
+        match &self.backend {
+            Backend::Cpu { state, plan, .. } => Ok((state.u[plan.tissue_cells..].iter())
+                .map(|&u| u as f32)
+                .collect()),
+            Backend::Cuda(state) => state.nodes(),
+        }
     }
 
-    /// The concentration of each cell in mM, in double: the tissue cells, then the nodes
-    /// ([`TransportPlan::cells`]); from a CUDA device its values in the precision it runs in.
+    /// The concentration of each cell in mM, in double: the tissue cells in the order of their
+    /// voxels, then the nodes ([`TransportPlan::cells`]); from a CUDA device its values in the
+    /// precision it runs in.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy from a CUDA device fails.
     pub fn state(&self) -> Result<Vec<f64>, VoxelError> {
         match &self.backend {
             Backend::Cpu { state, .. } => Ok(state.u.clone()),
-            Backend::Cuda(state) => state.state(&self.plan),
+            Backend::Cuda(state) => state.state(),
         }
     }
 
@@ -299,11 +436,10 @@ impl Transport {
     /// Errors: [`VoxelError::Contract`] for a length other than the cells' and a value that is
     /// not finite and `>= 0`; [`VoxelError::Cuda`] where the copy to a CUDA device fails.
     pub fn set_state(&mut self, values: &[f64]) -> Result<(), VoxelError> {
-        let invalid = |message: String| VoxelError::Contract(ContractError::Invalid(message));
-        if values.len() != self.plan.cells() {
+        if values.len() != self.cells {
             return Err(invalid(format!(
                 "a transport's state has a concentration per cell, {}, got {}",
-                self.plan.cells(),
+                self.cells,
                 values.len()
             )));
         }
@@ -316,7 +452,7 @@ impl Transport {
         }
         match &mut self.backend {
             Backend::Cpu { state, .. } => state.u.copy_from_slice(values),
-            Backend::Cuda(state) => state.set_state(&self.plan, values)?,
+            Backend::Cuda(state) => state.set_state(values)?,
         }
         Ok(())
     }
@@ -326,7 +462,7 @@ impl Transport {
     /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
     pub fn amounts(&self) -> Result<Amounts, VoxelError> {
         let (blood, lumen) = match &self.backend {
-            Backend::Cpu { pool, state } => pool.install(|| state.amounts(&self.plan)),
+            Backend::Cpu { pool, state, plan } => pool.install(|| state.amounts(plan)),
             Backend::Cuda(state) => state.amounts()?,
         };
         Ok(Amounts { blood, lumen })
@@ -348,26 +484,17 @@ impl Transport {
     /// Errors: [`VoxelError::Cuda`] where a copy from a CUDA device fails.
     pub fn boundary(&self) -> Result<BoundaryTotals, VoxelError> {
         let (inflow, outflow, continuity) = match &self.backend {
-            Backend::Cpu { state, .. } => {
-                let (inflow, outflow) = state.totals(&self.plan);
+            Backend::Cpu { state, plan, .. } => {
+                let (inflow, outflow) = state.totals(plan);
                 (inflow, outflow, state.continuity())
             }
-            Backend::Cuda(state) => state.totals(&self.plan)?,
+            Backend::Cuda(state) => state.totals()?,
         };
         Ok(BoundaryTotals {
             inflow,
             outflow,
             continuity,
         })
-    }
-
-    /// `f` on the device's threads: the CPU's pool, or the pool it is called in for a CUDA
-    /// device.
-    fn install<T: Send>(&self, f: impl FnOnce() -> T + Send) -> T {
-        match &self.backend {
-            Backend::Cpu { pool, .. } => pool.install(f),
-            Backend::Cuda(_) => f(),
-        }
     }
 }
 

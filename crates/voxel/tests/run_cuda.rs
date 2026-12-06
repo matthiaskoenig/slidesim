@@ -125,8 +125,8 @@ fn a_single_precision_run_is_the_same_on_every_run() {
 }
 
 /// A run on a CUDA device steps with the study's `time.dt` as the CPU does: the same step, steps,
-/// diffusion bound, sweep depth and Courant number; a step above a field's diffusion bound is
-/// refused on the device as on the CPU, before the perfusion (no store).
+/// diffusion bound and sweep depth, the Courant number to 1e-6; a step above a field's diffusion
+/// bound is refused on the device as on the CPU, before the perfusion (no store).
 #[test]
 fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound() {
     let Some(_dev) = cuda_or_skip() else { return };
@@ -143,8 +143,16 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
     let value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(g.dt, value["time"]["dt"].as_f64().unwrap());
     assert_eq!(
-        (g.dt, g.steps, g.bound_dt, g.depth, g.courant),
-        (c.dt, c.steps, c.bound_dt, c.depth, c.courant)
+        (g.dt, g.steps, g.bound_dt, g.depth),
+        (c.dt, c.steps, c.bound_dt, c.depth)
+    );
+    // The device's Courant number is of its flows in single precision, rounded once from the
+    // host's.
+    assert!(
+        (g.courant / c.courant - 1.0).abs() <= 1e-6,
+        "{} on the device, {} on the CPU",
+        g.courant,
+        c.courant
     );
     assert!(g.residual <= 1e-6, "{:e}", g.residual);
 
@@ -180,9 +188,10 @@ impl log::Log for Lines {
 
 #[test]
 fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
-    // Set 10 trees at 400 um, whose transport's arrays need 239 MB of device memory, seven times
-    // the driver pool's least (`POOL_MINIMUM`), with all the device's memory
-    // but 64 MiB taken by a buffer of the test: the run is refused with the transport's need and
+    // Set 10 trees at 400 um, whose transport's flows and arrays need 239 MB of device memory at
+    // the higher of their build's peak and the sweep's, seven times the driver pool's least
+    // (`POOL_MINIMUM`), with all the device's memory but 64 MiB taken by a buffer of the test:
+    // the run is refused with the transport's need and
     // the free bytes once the problem is assembled, before the perfusion is solved (no progress
     // line of it), and leaves no output. The free memory is the device's: the test runs alone
     // (.config/nextest.toml) and needs an idle GPU, which no other process allocates on
@@ -205,11 +214,12 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     let VoxelError::Memory { part, needed, free } = &error else {
         panic!("not a memory error: {error}");
     };
-    // The arrays of the assembled problem's transport, before the depth of its sweep is known:
-    // their estimate, not the pool's floor, is what refuses the run.
+    // The flows and the arrays of the assembled problem's transport, before the depth of its
+    // sweep is known: their estimate, not the pool's floor, is what refuses the run.
     assert_eq!(
         part,
-        "the transport of field 'ged' (its arrays, before the depth of its sweep is known)"
+        "the transport of field 'ged' (the build of its flows and its arrays, before the depth of \
+         its sweep is known)"
     );
     assert!(free < needed && *needed > 4 * POOL_MINIMUM, "{error}");
     let lines = LINES.lock().unwrap().clone();

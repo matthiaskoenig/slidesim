@@ -16,12 +16,13 @@ use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
 use self::transport::{
-    Transported, check_steps, ensure_fields_fit, plan_field, stops, transport_field,
+    Transported, check_steps, ensure_fields_fit, plan_field, stops, transport_field, weights,
 };
 use crate::host::HostRun;
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
 use crate::store::{RESULT_STORE, Store, Total};
+use crate::transport::{DeviceFlows, Transport};
 use crate::{CudaDevice, Device, PerfusionProblem, VesselGraph, VoxelError, host};
 
 pub use contracts::DeviceChoice;
@@ -176,7 +177,19 @@ pub fn run(
 
         log::info!("voxel run: perfusion");
         let solving = Instant::now();
-        let solution = perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?;
+        // On a CUDA device the pressures and the conductances stay there for the transport's
+        // flows, which are built there.
+        let (solution, mut on_device) = match &on {
+            Device::Cuda(gpu) => {
+                let (solution, on_device) =
+                    perfusion::solve_on_device(&problem, gpu, precision, PERFUSION_RTOL)?;
+                (solution, Some(on_device))
+            }
+            Device::Cpu { .. } => (
+                perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?,
+                None,
+            ),
+        };
         let solve = solving.elapsed().as_secs_f64();
         // The conductances are the solve's alone.
         problem.face_g = Default::default();
@@ -238,30 +251,74 @@ pub fn run(
         }];
         let mut transport = Vec::new();
         let mut transport_time = 0.0;
-        // The perfusion's problem and solution until the last field's plan: its transport runs
-        // without them, its host memory the transport's alone; the transports of the fields
-        // before it keep what the later plans need, the faces' flows and the tissue fraction
-        // above all (`host`'s phases).
-        let mut perfused = Some((problem, solution));
+        // The perfusion's problem and solution until the last field's plan on the CPU: its
+        // transport runs without them, its host memory the transport's alone; the transports of
+        // the fields before it keep what the later plans need, the faces' flows and the tissue
+        // fraction above all (`host`'s phases). On a CUDA device the flows are built there once,
+        // for the first field, and shared by every field; of the perfusion the run keeps the
+        // problem alone after them, until the last field.
+        let mut problem = Some(problem);
+        let mut solution = Some(solution);
+        let mut flows: Option<DeviceFlows> = None;
         for (i, field) in study.fields.iter().enumerate() {
             log::info!("voxel run: transport of {}: plan", field.id);
             let planning = Instant::now();
-            let (problem, solution) = perfused.as_ref().expect("the last field drops them");
-            let plan = plan_field(problem, solution, field, &options, study.time.dt)?;
-            if i + 1 == study.fields.len() {
-                perfused = None;
-            }
+            let last = i + 1 == study.fields.len();
+            let assembled = problem.as_ref().expect("the last field drops it");
+            let (transported, weight) = match &on {
+                Device::Cpu { threads } => {
+                    let flow = solution.as_ref().expect("the last field drops it");
+                    let plan = plan_field(assembled, flow, field, &options, study.time.dt)?;
+                    if last {
+                        (problem, solution) = (None, None);
+                    }
+                    let transport = Transport::new(plan, *threads)?;
+                    let tissue = &transport.plan().expect("a plan on the CPU").tissue;
+                    let weight = weights(field, tissue)?;
+                    (transport, weight)
+                }
+                Device::Cuda(gpu) => {
+                    if let Some(perfusion) = on_device.take() {
+                        // The build's peak on the device, from the perfusion's arrays it starts
+                        // with: what it held at once and what the driver gave up.
+                        let free = gpu.free_memory()? + perfusion.bytes();
+                        gpu.reset_peak_bytes();
+                        let built = DeviceFlows::build(assembled, perfusion, gpu)?;
+                        let given = free.saturating_sub(gpu.lowest_free_memory().unwrap_or(free));
+                        let per_voxel = |b: u64| b as f64 / assembled.grid.len() as f64;
+                        log::info!(
+                            "voxel run: the transport's flows on the device in {:.3} s, {} \
+                             wavefronts; the build's peak {:.1} bytes per voxel held, {:.1} \
+                             taken from the device",
+                            built.build_time(),
+                            built.depth(),
+                            per_voxel(gpu.peak_bytes()),
+                            per_voxel(given)
+                        );
+                        flows = Some(built);
+                        solution = None;
+                    }
+                    let on_flows = flows.as_ref().expect("built for the first field");
+                    let (dt, options) = (study.time.dt, &options);
+                    let transport =
+                        Transport::on_device(on_flows, assembled, field, options, dt, precision)?;
+                    let weight = weights(field, &assembled.fractions.tissue)?;
+                    if last {
+                        (problem, flows) = (None, None);
+                    }
+                    (transport, weight)
+                }
+            };
             let run = Transported {
                 field,
                 options: &options,
-                device: &on,
-                precision,
                 end: study.time.end,
                 stops: &stops,
                 terminals: spec.terminals,
                 lumen: !beads,
             };
-            let (summary, courses) = transport_field(&run, plan, planning, &mut store)?;
+            let (summary, courses) =
+                transport_field(&run, transported, &weight, planning, &mut store)?;
             transport_time += summary.timings.plan + summary.timings.steps;
             output += summary.timings.output;
             totals.extend(courses);

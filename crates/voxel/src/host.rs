@@ -36,20 +36,23 @@ pub struct HostRun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostPhases {
     /// The perfusion: the problem (its conductances dropped after the solve) and the solve, then
-    /// its solution, and the store's properties.
+    /// its solution (on a CUDA device without the faces' flows, which the device keeps), and the
+    /// store's properties.
     pub perfusion: u64,
     /// The plan of a field's transport, built from the problem and the solution (its faces and
-    /// the order of its sweep), with on a CUDA device its arrays copied there, while the
-    /// problem and the solution are still held; the last field's plan drops them once built.
+    /// the order of its sweep) while they are still held, the last field's plan dropping them
+    /// once built; on a CUDA device the flows built there for the first field from the
+    /// perfusion's pressures on the device (the host's part the nodes' rows and the balls'
+    /// tasks), the solution dropped after them, and each field's transport constructed there.
     pub plan: u64,
-    /// The steps of a field's transport: its plan and its state (on the CPU the sweep's, on a
-    /// CUDA device what the plan keeps once its faces are on the device, and the table of the
-    /// sweep's slots), and the store's buffers.
+    /// The steps of a field's transport: on the CPU its plan and the sweep's state, on a CUDA
+    /// device the table of the voxels' slots in the sweep; and the store's buffers.
     pub transport: u64,
     /// The least that the transport of a field but the last keeps for the plans of the fields
-    /// after it, of the perfusion's problem and solution, in either mode: the faces' flows (24
-    /// bytes), the tissue fraction (4) and the voxels' pressures (8), from which each plan orders
-    /// its sweep.
+    /// after it, of the perfusion's problem and solution, in either mode: on the CPU the faces'
+    /// flows (24 bytes), the tissue fraction (4) and the voxels' pressures (8), from which each
+    /// plan orders its sweep; on a CUDA device, where the flows are built once, the tissue fraction
+    /// (4) of each field's storages and conductances.
     pub kept: u64,
     /// What it keeps on top with beads: the voxels' bead tags (1 byte).
     pub kept_beads: u64,
@@ -112,19 +115,20 @@ pub const CPU_PHASES: HostPhases = HostPhases {
     kept_beads: 1,
 };
 
-/// The phases of a run on a CUDA device, whose solve and transport keep their state on the
-/// device, each about 10 % below the lowest of the peaks measured ([`HostPhases`]) in four runs
-/// on an RTX 4090 in single precision with one field (2 s at the step 0.25 s), per voxel: set 10
-/// at 200 um (2.5e7 voxels, 8 threads) with beads and with trees, the perfusion 97 and 102, the
-/// plan 230 and 230, the transport 62 and 68; set 1000 trees at 200 um (8.9e7 well links, 32
-/// threads), 108, 228 and 61; set 1000 trees at 100 um (2e8 voxels, 6.7e8 well links, 32
-/// threads), 100, 214 and 48. The plan's phase holds the faces while its arrays are copied to
-/// the device, which it then drops.
+/// The phases of a run on a CUDA device, whose solve, transport's plan and transport keep their
+/// state on the device, each about 10 % below the lowest of the peaks measured ([`HostPhases`])
+/// in five runs on an RTX 4090 in single precision with one field (2 s at the step 0.25 s), per
+/// voxel: set 10 at 200 um (2.5e7 voxels, 8 threads) with beads and with trees, the perfusion 74
+/// and 78, the plan 28 and 26, the transport 36 and 37; set 1000 trees at 200 um (8.9e7 well
+/// links, 32 threads), 84, 37 and 36; set 10 beads at 100 um (2e8 voxels, 32 threads), 69, 19 and
+/// 19; set 1000 trees at 100 um (2e8 voxels, 6.7e8 well links, 32 threads), 76, 21 and 19. The
+/// perfusion's phase is the highest; the plan's and the transport's hold little more than the
+/// problem's tissue fraction, the table of the voxels' slots and the store's buffers.
 pub const CUDA_PHASES: HostPhases = HostPhases {
-    perfusion: 87,
-    plan: 192,
-    transport: 43,
-    kept: 36,
+    perfusion: 62,
+    plan: 17,
+    transport: 17,
+    kept: 4,
     kept_beads: 1,
 };
 

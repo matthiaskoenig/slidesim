@@ -12,7 +12,7 @@ use contracts::{FieldSpec, Inflow, Precision, VoxelOptions};
 use serde_json::{Value, json};
 use voxel::perfusion::PerfusionSolution;
 use voxel::transport::{Transport, TransportPlan};
-use voxel::{Device, Grid, PerfusionProblem};
+use voxel::{Grid, PerfusionProblem};
 
 use super::transport::{balance, set_10_flow_at};
 
@@ -75,20 +75,67 @@ pub fn region_names(lumen: bool) -> Vec<String> {
     names
 }
 
+/// The cells of a transport as the amounts of the regions read them: the storage of each cell
+/// (the tissue cells in the order of their voxels, then the nodes) and the cell of each voxel.
+pub struct Cells {
+    /// The storage of each cell in um^3.
+    pub storage: Vec<f64>,
+    /// The cell of each voxel, `None` where it is no cell.
+    pub voxel_cell: Vec<Option<usize>>,
+    /// The tissue cells, the first cells.
+    pub tissue_cells: usize,
+}
+
+impl Cells {
+    /// The cells of `plan` of a grid of `voxels` voxels.
+    pub fn of_plan(plan: &TransportPlan, voxels: usize) -> Cells {
+        Cells {
+            storage: plan.storage().to_vec(),
+            voxel_cell: (0..voxels).map(|v| plan.cell_of_voxel(v)).collect(),
+            tissue_cells: plan.tissue_cells(),
+        }
+    }
+
+    /// The cells of the transport of a field of the porosity `porosity` through `problem`, as
+    /// its plan has them: the free voxels (some tissue and no bead) of the storage `porosity *
+    /// tissue * volume`, then the nodes of their lumen's volume.
+    pub fn of_problem(problem: &PerfusionProblem, porosity: f64) -> Cells {
+        let volume = problem.grid.voxel_volume_um3();
+        let tissue = &problem.fractions.tissue;
+        let bead = |v: usize| problem.bead_tag.get(v).copied().unwrap_or(0);
+        let (mut storage, mut voxel_cell) = (Vec::new(), Vec::with_capacity(tissue.len()));
+        for (v, &t) in tissue.iter().enumerate() {
+            if t > 0.0 && bead(v) == 0 {
+                voxel_cell.push(Some(storage.len()));
+                storage.push(porosity * f64::from(t) * volume);
+            } else {
+                voxel_cell.push(None);
+            }
+        }
+        let tissue_cells = storage.len();
+        storage.extend(problem.graph.nodes.iter().map(|n| n.volume_um3));
+        Cells {
+            storage,
+            voxel_cell,
+            tissue_cells,
+        }
+    }
+}
+
 /// The amount of each region in mM um^3, `sum S_c u_c` over its cells in the order of the cells,
-/// of the concentrations `state` of the transport of `plan` (its tissue cells by their voxels'
+/// of the concentrations `state` of a transport of `cells` (its tissue cells by their voxels'
 /// columns, its nodes in the lumen).
-pub fn region_amounts(regions: &Regions, plan: &TransportPlan, state: &[f64]) -> Vec<f64> {
-    assert_eq!(state.len(), plan.cells(), "a concentration per cell");
-    let storage = plan.storage();
+pub fn region_amounts(regions: &Regions, cells: &Cells, state: &[f64]) -> Vec<f64> {
+    let storage = &cells.storage;
+    assert_eq!(state.len(), storage.len(), "a concentration per cell");
     let mut amounts = vec![0.0; regions.names.len()];
     // The tissue cells follow their voxels' order: the voxels in order are the cells in order.
     for (v, &column) in regions.column.iter().enumerate() {
-        if let Some(c) = plan.cell_of_voxel(v) {
+        if let Some(c) = cells.voxel_cell[v] {
             amounts[usize::from(column)] += storage[c] * state[c];
         }
     }
-    let nodes = plan.tissue_cells()..plan.cells();
+    let nodes = cells.tissue_cells..storage.len();
     if regions.lumen {
         amounts[COLUMNS * COLUMNS] = nodes.map(|c| storage[c] * state[c]).sum();
     } else {
@@ -461,8 +508,8 @@ impl Perfused {
             .with_step(dt)
             .unwrap();
         let threads = rayon::current_num_threads();
-        let device = Device::Cpu { threads };
-        let mut transport = Transport::new(plan, &device, Precision::Double).unwrap();
+        let cells = Cells::of_plan(&plan, self.problem.grid.len());
+        let mut transport = Transport::new(plan, threads).unwrap();
         let seconds = (end / CURVE_DT_S).round() as u32;
         assert_eq!(
             f64::from(seconds) * CURVE_DT_S,
@@ -475,7 +522,7 @@ impl Perfused {
             let t = f64::from(k) * CURVE_DT_S;
             transport.advance(t).unwrap();
             let state = transport.state().unwrap();
-            let row = region_amounts(&self.regions, transport.plan(), &state);
+            let row = region_amounts(&self.regions, &cells, &state);
             for (r, a) in amounts.iter_mut().zip(row) {
                 r.push(a);
             }
