@@ -36,7 +36,7 @@ pub struct HostRun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostPhases {
     /// The perfusion: the problem (its conductances dropped after the solve) and the solve, then
-    /// its solution (on a CUDA device without the faces' flows, which the device keeps), and the
+    /// its solution (on a CUDA device without the faces' flows, which the device computes), and the
     /// store's properties.
     pub perfusion: u64,
     /// The plan of a field's transport, built from the problem and the solution (its faces and

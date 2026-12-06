@@ -1,17 +1,20 @@
 //! The transport's plan built on a CUDA device ([`DeviceFlows`]) against the host's
 //! ([`TransportPlan`] and its order), on set 10: every flow, each cell's depth and every
-//! wavefront the host's bits, a flow against the pressures refused as a cycle naming its voxels,
-//! a run on the device's plan the CPU's bits, and the device memory from the build through a
-//! transport within 100 bytes per voxel.
+//! wavefront the host's bits (in single the host's flows rounded once), a flow against the
+//! pressures refused as a cycle naming its voxels, a run on the device's plan and one of a field
+//! not advected the CPU's bits, and the device memory from the build through a transport within
+//! 100 bytes per voxel, its buffers' bytes those counted.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use contracts::{FieldSpec, Precision, VoxelOptions};
-use voxel::cuda::memory::{SWEEP_BYTES_PER_VOXEL_MAX, plan_build_bytes, sweep_bytes};
+use voxel::cuda::memory::{
+    SWEEP_BYTES_PER_VOXEL_MAX, flows_buffers, plan_build_bytes, sweep_bytes, transport_buffers,
+};
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
-use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan};
+use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan, Upwind};
 use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 mod common;
@@ -48,15 +51,36 @@ fn perfused(
     })
 }
 
-/// The flows of `problem` with its perfusion `flow` built on `dev` in double, from the
+/// The flows of `problem` with its perfusion `flow` built on `dev` in `precision`, from the
 /// perfusion uploaded.
+fn flows_in(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    dev: &CudaDevice,
+    precision: Precision,
+) -> Result<DeviceFlows, VoxelError> {
+    let perfusion = DevicePerfusion::upload(problem, flow, dev)?.with_precision(precision);
+    on_threads(THREADS, || DeviceFlows::build(problem, perfusion, dev))
+}
+
+/// The flows of `problem` with its perfusion `flow` built on `dev` in double.
 fn flows_of(
     problem: &PerfusionProblem,
     flow: &PerfusionSolution,
     dev: &CudaDevice,
 ) -> Result<DeviceFlows, VoxelError> {
-    let perfusion = DevicePerfusion::upload(problem, flow, dev)?;
-    on_threads(THREADS, || DeviceFlows::build(problem, perfusion, dev))
+    flows_in(problem, flow, dev, Precision::Double)
+}
+
+/// The flows into a cell, each with where it comes from ([`DeviceFlows::view`]).
+type InFlows = [(Upwind, f64)];
+
+/// The flows `flows` with the bits of each flow rounded by `round`.
+fn rounded(flows: &InFlows, round: impl Fn(f64) -> f64) -> Vec<(Upwind, u64)> {
+    flows
+        .iter()
+        .map(|&(u, q)| (u, round(q).to_bits()))
+        .collect()
 }
 
 /// The bits of `values`.
@@ -64,13 +88,25 @@ fn bits(values: &[f64]) -> Vec<u64> {
     values.iter().map(|x| x.to_bits()).collect()
 }
 
+/// The bits of the amounts of `transport` and of its boundaries' totals.
+fn sums(transport: &Transport) -> Vec<u64> {
+    let amounts = transport.amounts().unwrap();
+    let totals = transport.boundary().unwrap();
+    let mut sums = vec![amounts.blood, amounts.lumen, totals.continuity];
+    sums.extend(totals.inflow.iter().chain(&totals.outflow));
+    bits(&sums)
+}
+
 #[test]
 fn the_device_flows_equal_the_host_plan_bit_for_bit() {
     // Set 10 in its trees and its beads mode at 1000 and 400 um from a perfusion on the CPU
-    // uploaded to the device, in double: the device's order (its cells by wavefront, so each
-    // cell's depth and every wavefront's list) is the host's order's, and every flow into each
-    // cell (as the sweep holds it, with the cell or the boundary it comes from) and each cell's
-    // continuity residual are the host plan's bits.
+    // uploaded to the device. In double: the device's order (its cells by wavefront, so each
+    // cell's depth and every wavefront's list) is the host's order's, every flow into each cell
+    // (as the sweep holds it, with the cell or the boundary it comes from) and each cell's
+    // continuity residual are the host plan's bits, and a transport's diffusion bound and
+    // Courant number at the default step are the plan's bits. In single: the same order, every
+    // flow the host's rounded to `float` once, each residual (summed from the rounded flows)
+    // within their rounding of the host's.
     let Some(dev) = cuda_or_skip() else { return };
     for mode in ["trees", "beads"] {
         for voxel_um in [1000.0, 400.0] {
@@ -79,41 +115,77 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
             let plan = on_threads(THREADS, || {
                 TransportPlan::new(&problem, &flow, &field, &options).unwrap()
             });
-            let flows = flows_of(&problem, &flow, &dev).unwrap();
-            let view = flows.view().unwrap();
             let order = plan.order();
-            eprintln!(
-                "{name}: {} cells, {} wavefronts, built in {:.3} s",
-                plan.cells(),
-                order.depth(),
-                flows.build_time()
-            );
-            assert_eq!(flows.depth(), order.depth(), "{name}: the depth");
-            assert_eq!(view.cells, order.cells(), "{name}: the cells by wavefront");
-            for d in 0..order.depth() {
-                let list = &view.cells[view.offsets[d]..view.offsets[d + 1]];
-                assert_eq!(list, order.wavefront(d), "{name}: wavefront {d}");
-                for &c in list {
-                    assert_eq!(order.depth_of(c as usize) as usize, d, "{name}: cell {c}");
+            let host = on_threads(THREADS, || plan.upwind_flows());
+            for precision in [Precision::Double, Precision::Single] {
+                let name = format!("{name} in {precision:?}");
+                let flows = flows_in(&problem, &flow, &dev, precision).unwrap();
+                let view = flows.view().unwrap();
+                eprintln!(
+                    "{name}: {} cells, {} wavefronts, built in {:.3} s",
+                    plan.cells(),
+                    order.depth(),
+                    flows.build_time()
+                );
+                assert_eq!(flows.depth(), order.depth(), "{name}: the depth");
+                assert_eq!(view.cells, order.cells(), "{name}: the cells by wavefront");
+                for d in 0..order.depth() {
+                    let list = &view.cells[view.offsets[d]..view.offsets[d + 1]];
+                    assert_eq!(list, order.wavefront(d), "{name}: wavefront {d}");
+                    for &c in list {
+                        assert_eq!(order.depth_of(c as usize) as usize, d, "{name}: cell {c}");
+                    }
+                }
+                let round = |q: f64| match precision {
+                    Precision::Double => q,
+                    Precision::Single => q as f32 as f64,
+                };
+                for (c, (device, host)) in view.in_flows.iter().zip(&host).enumerate() {
+                    assert_eq!(
+                        rounded(device, |q| q),
+                        rounded(host, round),
+                        "{name}: the flows into cell {c}"
+                    );
+                }
+                let continuity = plan.continuity();
+                match precision {
+                    Precision::Double => assert_eq!(
+                        bits(&view.continuity),
+                        bits(continuity),
+                        "{name}: the continuity residuals"
+                    ),
+                    Precision::Single => {
+                        for (c, (&d, &h)) in view.continuity.iter().zip(continuity).enumerate() {
+                            // Each flow in and out rounded once, the outflows about the inflows,
+                            // and the sum rounded.
+                            let inflow: f64 = host[c].iter().map(|&(_, q)| q.abs()).sum();
+                            let bound = f64::from(f32::EPSILON) * (2.0 * inflow + h.abs());
+                            assert!(
+                                (d - h).abs() <= bound,
+                                "{name}: the continuity residual of cell {c}: {d} on the \
+                                 device, {h} on the host, {bound} apart at most"
+                            );
+                        }
+                    }
+                }
+                if precision == Precision::Double {
+                    let transport = Transport::on_device(
+                        &flows, &problem, &field, &options, DEFAULT_DT, precision,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        transport.bound_dt().to_bits(),
+                        plan.bound_dt().to_bits(),
+                        "{name}: the diffusion bound"
+                    );
+                    let courant = on_threads(THREADS, || plan.courant(DEFAULT_DT));
+                    assert_eq!(
+                        transport.courant().to_bits(),
+                        courant.to_bits(),
+                        "{name}: the Courant number"
+                    );
                 }
             }
-            let host = on_threads(THREADS, || plan.upwind_flows());
-            for (c, (device, host)) in view.in_flows.iter().zip(&host).enumerate() {
-                let as_bits =
-                    |flows: &[(voxel::transport::Upwind, f64)]| -> Vec<(voxel::transport::Upwind, u64)> {
-                        flows.iter().map(|&(u, q)| (u, q.to_bits())).collect()
-                    };
-                assert_eq!(
-                    as_bits(device),
-                    as_bits(host),
-                    "{name}: the flows into cell {c}"
-                );
-            }
-            assert_eq!(
-                bits(&view.continuity),
-                bits(plan.continuity()),
-                "{name}: the continuity residuals"
-            );
         }
     }
 }
@@ -194,13 +266,6 @@ fn a_run_on_the_device_plan_equals_the_cpu_bit_for_bit() {
     for t in [DEFAULT_DT, 5.0, 20.0, 60.0] {
         cpu.advance(t).unwrap();
         gpu.advance(t).unwrap();
-        let sums = |transport: &Transport| {
-            let amounts = transport.amounts().unwrap();
-            let totals = transport.boundary().unwrap();
-            let mut sums = vec![amounts.blood, amounts.lumen, totals.continuity];
-            sums.extend(totals.inflow.iter().chain(&totals.outflow));
-            bits(&sums)
-        };
         let (g, c) = (gpu.state().unwrap(), cpu.state().unwrap());
         let differing: Vec<usize> = (0..c.len())
             .filter(|&i| g[i].to_bits() != c[i].to_bits())
@@ -214,6 +279,48 @@ fn a_run_on_the_device_plan_equals_the_cpu_bit_for_bit() {
             differing.first().map_or(f64::NAN, |&i| g[i]),
             differing.first().map_or(f64::NAN, |&i| c[i])
         );
+        assert_eq!(sums(&gpu), sums(&cpu), "at {t} s: the sums");
+    }
+}
+
+#[test]
+fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
+    // Set 10 beads at 1000 um with the bolus in double, its field not advected (diffusion alone,
+    // the flows unread, every cell stepped in one launch), 60 s at the default step: the
+    // concentrations, the amounts and the boundaries' totals are the CPU's bits, as are the
+    // diffusion bound (the beads' links among its faces), the depth (one wavefront) and the
+    // Courant number (0).
+    let Some(dev) = cuda_or_skip() else { return };
+    let (problem, flow, mut field, options) = perfused("beads", 1000.0);
+    field.advection = false;
+    let plan = on_threads(THREADS, || {
+        TransportPlan::new(&problem, &flow, &field, &options)
+            .unwrap()
+            .with_step(DEFAULT_DT)
+            .unwrap()
+    });
+    let courant = on_threads(THREADS, || plan.courant(DEFAULT_DT));
+    let mut cpu = Transport::new(plan, THREADS).unwrap();
+    let mut gpu = on_threads(THREADS, || {
+        on_cuda(
+            &problem,
+            &flow,
+            &field,
+            &options,
+            DEFAULT_DT,
+            &dev,
+            Precision::Double,
+        )
+    });
+    assert_eq!(gpu.depth(), cpu.depth(), "the depth");
+    assert_eq!(gpu.bound_dt().to_bits(), cpu.bound_dt().to_bits());
+    assert_eq!(gpu.courant().to_bits(), courant.to_bits());
+    for t in [DEFAULT_DT, 5.0, 20.0, 60.0] {
+        cpu.advance(t).unwrap();
+        gpu.advance(t).unwrap();
+        let (g, c) = (gpu.state().unwrap(), cpu.state().unwrap());
+        let differing = (0..c.len()).filter(|&i| g[i].to_bits() != c[i].to_bits());
+        assert_eq!(differing.count(), 0, "at {t} s: the concentrations");
         assert_eq!(sums(&gpu), sums(&cpu), "at {t} s: the sums");
     }
 }
@@ -237,9 +344,11 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
             perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10).unwrap();
         (problem, perfusion)
     });
-    // The solve's own peak is the perfusion's: the build's starts here.
+    // The solve's own peak is the perfusion's: the build's starts here. The build takes the
+    // perfusion's buffers, four of 8 bytes per voxel, and frees them.
     dev.reset_peak_bytes();
     let sizes = PlanSizes::of(&problem);
+    let before = dev.live_bytes() - 32 * sizes.voxels;
     let flows = on_threads(THREADS, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
     let mut transport = Transport::on_device(
         &flows,
@@ -250,6 +359,17 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
         Precision::Single,
     )
     .unwrap();
+    // The bytes the buffers of the flows and the transport hold are those counted, with the
+    // counts of the build.
+    let held = dev.live_bytes() - before;
+    let counts = flows.counts();
+    let exact: u64 = (flows_buffers(&sizes, &counts, Precision::Single).iter())
+        .chain(&transport_buffers(&sizes, &counts, Precision::Single))
+        .sum();
+    assert_eq!(
+        held, exact,
+        "the bytes held and those of the buffers counted"
+    );
     let mut lowest = dev.free_memory().unwrap();
     for k in 1..=2 {
         transport.advance(k as f64 * DEFAULT_DT).unwrap();
@@ -284,4 +404,9 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
         dev.peak_bytes()
     );
     drop((transport, flows));
+    assert_eq!(
+        dev.live_bytes(),
+        before,
+        "the flows and the transport freed all"
+    );
 }

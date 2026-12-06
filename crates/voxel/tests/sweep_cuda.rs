@@ -620,7 +620,7 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     let build = plan_build_bytes(&sizes, beads, Precision::Single);
     // The links' rows: the starts of the voxels' and of the boxes' rows, the indices, the flows.
     let links: u64 = if sizes.wells.wells > 0 {
-        well_link_buffers(&sizes, 4).iter().sum()
+        well_link_buffers(&sizes, sizes.well_links, 4).iter().sum()
     } else {
         0
     };

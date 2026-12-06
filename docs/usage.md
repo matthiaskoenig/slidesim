@@ -330,7 +330,7 @@ too large is refused right after the perfusion problem is assembled, before the 
 naming the bytes needed and free. The host needs at least 200 bytes per voxel on the CPU and 62
 with a GPU (about 10 % below the peak of the run's phases measured: on the CPU the plan of the
 first field, the perfusion's problem and solution dropped before the last field's transport; on
-a GPU the perfusion, whose pressures and conductances stay on the device for the plan, the
+a GPU the perfusion, whose pressures and conductances are copied to the device for the plan, the
 plan and the steps taking 19 to 37 bytes per voxel; in a study of several fields the transports
 of the fields before the last keep on the CPU the 36 bytes per voxel of the faces' flows, the
 tissue fraction and the voxels' pressures which the later fields' plans need, on a GPU the
@@ -340,7 +340,7 @@ vessel set is read. The well links of the trees mode take no host memory that gr
 the CPU's sweep finds them from the terminals' balls, and a GPU builds their table on the
 device. On an RTX 4090 a step of set 10 at 100 um with beads takes 87.7 ms (105 s for the 1200
 steps of 300 s), one of set 1000 in the trees mode at 100 um 136 ms (163 s); the plan on the
-device takes 1.7 s at 100 um with beads and 26 s for set 1000 in the trees mode. A
+device takes 1.9 s at 100 um with beads and 3.9 s for set 1000 in the trees mode. A
 tree may branch outside the box and enter it any number of times (set 1000's arterial tree enters
 its box three times): the vessels outside the box are vessel pieces without a voxel.
 

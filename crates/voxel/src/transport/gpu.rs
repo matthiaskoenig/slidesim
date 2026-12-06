@@ -311,7 +311,7 @@ impl<R: Real> Sweep<R> {
         let launches = if advect { flows.wavefronts.len() } else { 1 } as u64;
         device.ensure_fits(
             &transport_part(field),
-            transport_bytes(&flows.sizes, launches, R::PRECISION),
+            transport_bytes(&flows.sizes, &flows.counts, launches, R::PRECISION),
         )?;
         let block = format!("-DCELL_BLOCK={BLOCK}");
         let lanes = format!("-DCONTINUITY_LANES={CONTINUITY_LANES}");
@@ -343,7 +343,7 @@ impl<R: Real> Sweep<R> {
         let diffusive = Buffer::zeros(&device, 3 * cells)?;
         let balls = match &flows.wells {
             Some(w) => Some(BallBuffers {
-                task_sums: Buffer::zeros(&device, 2 * w.task_count.max(1))?,
+                task_sums: Buffer::zeros(&device, 2 * w.task_count)?,
                 ball_done: Buffer::zeros(&device, w.count.max(1))?,
             }),
             None => None,
@@ -399,11 +399,11 @@ impl<R: Real> Sweep<R> {
             },
             residual: address(&f.residual, stream),
             node_storage: address(&f.node_storage, stream),
-            link_start: w.map_or(0, |w| address(&w.link_start, stream)),
-            link_index: w.map_or(0, |w| address(&w.link_index, stream)),
-            link_flow: w.map_or(0, |w| address(&w.link_flow, stream)),
+            link_start: w.map_or(0, |w| address(&w.csr.start, stream)),
+            link_index: w.map_or(0, |w| address(&w.csr.index, stream)),
+            link_flow: w.map_or(0, |w| address(&w.csr.flow, stream)),
             well_rows: w.map_or(0, |w| address(&w.rows, stream)),
-            row_start: w.map_or(0, |w| address(&w.row_start, stream)),
+            row_start: w.map_or(0, |w| address(&w.csr.row_start, stream)),
             node_well_start: w.map_or(0, |w| address(&w.node_start, stream)),
             node_wells: w.map_or(0, |w| address(&w.node_wells, stream)),
             tasks: w.map_or(0, |w| address(&w.tasks, stream)),

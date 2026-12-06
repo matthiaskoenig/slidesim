@@ -1,11 +1,12 @@
 //! The wells of the trees mode on a CUDA device ([`DeviceWells`]): the balls' boxes, rows and
 //! sample counts and the bins of [`Wells`], as `kernels/wells.cuh` reads them, with the kernels'
-//! argument ([`WellsArg`]) that points at them.
+//! argument ([`WellsArg`]) that points at them; and the well links of the voxels with their flows
+//! ([`WellCsr`]), as the transport's sweep reads them.
 
 use cudarc::driver::{CudaStream, DevicePtr, DeviceRepr};
 
-use super::CudaDevice;
 use super::memory::Buffer;
+use super::{CudaDevice, Real};
 use crate::VoxelError;
 use crate::fractions::SAMPLES;
 use crate::wells::{BallRow, WellSizes, Wells};
@@ -177,4 +178,23 @@ impl DeviceWells {
             ..self.shape
         }
     }
+}
+
+/// The well links of the transport on a device, built there from the perfusion
+/// ([`crate::transport::DeviceFlows::build`]), each where a reader sums it: per slot of the
+/// sweep the links whose flow runs from the node into the slot's tissue cell, in the order of
+/// the wells ([`crate::Wells::for_each_covering`]); then per row of each ball's box the links
+/// whose flow runs from the voxel into the node, in the order of the voxels. Per link the slot
+/// of the cell it flows from and its flow along it, positive, in `REAL`: 8 bytes per link in
+/// single precision; a link of no flow is in neither.
+pub(crate) struct WellCsr<R: Real> {
+    /// Where each slot's links start among the links, and the end of the last.
+    pub(crate) start: Buffer<u32>,
+    /// The slot each link flows from.
+    pub(crate) index: Buffer<u32>,
+    /// The flow of each link along it in um^3/s.
+    pub(crate) flow: Buffer<R>,
+    /// Where each box row's links start among the links (after every slot's), by the box rows'
+    /// index in [`Wells`], and the end of the last.
+    pub(crate) row_start: Buffer<u32>,
 }

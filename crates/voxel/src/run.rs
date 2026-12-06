@@ -177,8 +177,8 @@ pub fn run(
 
         log::info!("voxel run: perfusion");
         let solving = Instant::now();
-        // On a CUDA device the pressures and the conductances stay there for the transport's
-        // flows, which are built there.
+        // On a CUDA device the pressures and the conductances are copied back there after the
+        // solve for the transport's flows, which are built there.
         let (solution, mut on_device) = match &on {
             Device::Cuda(gpu) => {
                 let (solution, on_device) =

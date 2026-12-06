@@ -160,11 +160,11 @@ __device__ __forceinline__ bool neighbour(const Plan& a, u64 v, const u64 ijk[3]
 }
 
 // Calls `f(u, p_u)` with each cell upwind of the cell `id` (a flow into it above 0) and its
-// pressure, in the order of its row (the host's `depths`): a tissue cell's tissue faces towards
-// -z, -y, -x, +x, +y, +z, then its well links in the order of the wells; a node's edges, then
-// its wells' links, each well's in the order of its voxels.
+// pressure that is not a link of a ball's wells, in the order of its row (the host's `depths`):
+// a tissue cell's tissue faces towards -z, -y, -x, +x, +y, +z, then its well links in the order
+// of the wells; a node's edges.
 template <typename F>
-__device__ __forceinline__ void for_each_upwind(const Plan& a, u64 id, F f) {
+__device__ __forceinline__ void for_each_own_upwind(const Plan& a, u64 id, F f) {
     if (id < a.voxels) {
         const u64 v = id;
         u64 ijk[3];
@@ -198,18 +198,42 @@ __device__ __forceinline__ void for_each_upwind(const Plan& a, u64 id, F f) {
             f(a.voxels + o, a.node_p[o]);
         }
     }
-    if (a.node_well_start == nullptr) return;
+}
+
+// Calls `f(v, p_v)` with each voxel upwind of the node of the well `w` through a link of the
+// box row `at` of its ball (a flow from the voxel into the node), in the order of its voxels.
+template <typename F>
+__device__ __forceinline__ void for_each_upwind_link(const Plan& a, u32 w, const Ball& b, u64 at,
+                                                     F f) {
+    const double pn = a.well_p[w];
+    for_each_link_of_row(a.wells, b, at, a.tissue, [](u64) { return true; },
+                         [&](u64 v, double g) {
+                             if (g * (pn - a.p[v]) < 0.0) f(v, a.p[v]);
+                         });
+}
+
+// The box rows of the ball `b`.
+__device__ __forceinline__ u64 rows_of(const Ball& b) { return (u64)b.size[1] * b.size[2]; }
+
+// Whether the cell `id` is a node with wells: a ball's node.
+__device__ __forceinline__ bool is_ball(const Plan& a, u64 id) {
+    if (id < a.voxels || a.node_well_start == nullptr) return false;
+    const u64 n = id - a.voxels;
+    return a.node_well_start[n] < a.node_well_start[n + 1];
+}
+
+// Calls `f(u, p_u)` with each cell upwind of the cell `id` and its pressure, in the order of its
+// row (the host's `depths`): its own ([`for_each_own_upwind`]), then a node's wells' links, each
+// well's in the order of its voxels. One thread: the first cycle's report.
+template <typename F>
+__device__ __forceinline__ void for_each_upwind(const Plan& a, u64 id, F f) {
+    for_each_own_upwind(a, id, f);
+    if (!is_ball(a, id)) return;
+    const u64 n = id - a.voxels;
     for (u32 i = a.node_well_start[n]; i < a.node_well_start[n + 1]; ++i) {
         const u32 w = a.node_wells[i];
         const Ball b = a.wells.balls[w];
-        const double pn = a.well_p[w];
-        const u64 rows = (u64)b.size[1] * b.size[2];
-        for (u64 at = 0; at < rows; ++at) {
-            for_each_link_of_row(a.wells, b, at, a.tissue, [](u64) { return true; },
-                                 [&](u64 v, double g) {
-                                     if (g * (pn - a.p[v]) < 0.0) f(v, a.p[v]);
-                                 });
-        }
+        for (u64 at = 0; at < rows_of(b); ++at) for_each_upwind_link(a, w, b, at, f);
     }
 }
 
@@ -380,31 +404,114 @@ __device__ __forceinline__ u32 level_of(const Plan& a, u64 id) {
     return *(volatile const u32*)&a.level[id];
 }
 
+// The greatest of the warp's values `x`.
+__device__ __forceinline__ u32 warp_max(u32 x) {
+    for (u32 off = 16; off > 0; off >>= 1) x = max(x, __shfl_xor_sync(FULL, x, off));
+    return x;
+}
+
 // The depth of each cell, a thread per cell in the sorted order `sorted[0..n]`, the blocks by
 // ticket: one more than its deepest upwind cell's, 0 without one, written as its flag (the depth
-// plus one) once its upwind cells' are.
+// plus one) once its upwind cells' are. A ball's node takes its warp for the voxels of its wells'
+// links whose flow runs into it (from `ball_start`, `ball_voxels` by `row_voxels`, per well in
+// the order of its box's rows), 32 at a time. No lane ever waits: each round every lane tries
+// its own upwind cells and the warp its balls' next voxels, a lane or voxels whose upwind cell is
+// not done trying again in the next round, so a cell that waits on a cell of its own warp never
+// stalls the warp's shuffles. The depth is a maximum and the cycle an OR over the upwind cells, the
+// same in any order.
 extern "C" __global__ void __launch_bounds__(THREADS)
-    depths(const Plan a, const u32* sorted, u64 n, u32* ticket) {
+    depths(const Plan a, const u32* sorted, u64 n, u32* ticket, const u32* ball_start,
+           const u32* ball_voxels) {
     __shared__ u64 first;
     if (threadIdx.x == 0) first = (u64)atomicAdd(ticket, 1u) * THREADS;
     __syncthreads();
+    const u32 lane = threadIdx.x % 32;
     const u64 i = first + threadIdx.x;
-    if (i >= n) return;
-    const u64 id = sorted[i];
-    const double pc = pressure_of(a, id);
+    const bool valid = i < n;
+    const u64 id = valid ? sorted[i] : 0;
+    const double pc = valid ? pressure_of(a, id) : 0.0;
+    const bool ball = valid && is_ball(a, id);
     u32 deepest = 0;
-    bool against = false;
-    for_each_upwind(a, id, [&](u64 u, double pu) {
-        if (pu > pc) {
-            u32 l;
-            while ((l = level_of(a, u)) == 0) __nanosleep(64);
-            deepest = l > deepest ? l : deepest;
-        } else {
-            against = true;
+    bool against = false, own = !valid, written = !valid;
+    // A ball's progress through its wells' upwind voxels: the well (in `node_wells`) and the
+    // next of its voxels.
+    u32 well = 0, wells_end = 0;
+    u64 next = 0;
+    if (ball) {
+        well = a.node_well_start[id - a.voxels];
+        wells_end = a.node_well_start[id - a.voxels + 1];
+    }
+    while (true) {
+        bool progress = false;
+        if (!own) {
+            bool ready = true, up = false;
+            u32 d = 0;
+            for_each_own_upwind(a, id, [&](u64 u, double pu) {
+                if (pu > pc) {
+                    const u32 l = level_of(a, u);
+                    if (l == 0) ready = false;
+                    d = l > d ? l : d;
+                } else {
+                    up = true;
+                }
+            });
+            if (ready) {
+                own = progress = true;
+                deepest = d > deepest ? d : deepest;
+                against |= up;
+            }
         }
-    });
-    if (against) atomicMin(a.cycle, (u32)i);
-    *(volatile u32*)&a.level[id] = deepest + 1;
+        // The balls of the warp, one after the other, each as far as its upwind cells are done.
+        u32 pending = __ballot_sync(FULL, well < wells_end);
+        while (pending) {
+            const int owner = __ffs(pending) - 1;
+            pending &= pending - 1;
+            const double bpc = __shfl_sync(FULL, pc, owner);
+            u32 w = __shfl_sync(FULL, well, owner);
+            const u32 end = __shfl_sync(FULL, wells_end, owner);
+            u64 at = __shfl_sync(FULL, next, owner);
+            u32 got = 0;
+            bool up = false;
+            while (w < end) {
+                const Ball b = a.wells.balls[a.node_wells[w]];
+                const u64 first = ball_start[b.rows], last = ball_start[b.rows + rows_of(b)];
+                const u64 e = first + at + lane;
+                bool ready = true, cycle = false;
+                u32 d = 0;
+                if (e < last) {
+                    const u64 u = ball_voxels[e];
+                    if (a.p[u] > bpc) {
+                        d = level_of(a, u);
+                        ready = d != 0;
+                    } else {
+                        cycle = true;
+                    }
+                }
+                if (__any_sync(FULL, !ready)) break;
+                got = max(got, warp_max(d));
+                up |= __any_sync(FULL, cycle);
+                at += 32;
+                if (first + at >= last) {
+                    at = 0;
+                    ++w;
+                }
+                progress = true;
+            }
+            if (lane == (u32)owner) {
+                deepest = got > deepest ? got : deepest;
+                against |= up;
+                well = w;
+                next = at;
+            }
+        }
+        if (!written && own && well >= wells_end) {
+            if (against) atomicMin(a.cycle, (u32)i);
+            *(volatile u32*)&a.level[id] = deepest + 1;
+            written = progress = true;
+        }
+        if (__all_sync(FULL, written)) break;
+        if (!__any_sync(FULL, progress)) __nanosleep(64);
+    }
 }
 
 // The cell at the sorted position `position` and its first upwind cell whose pressure is not
@@ -635,7 +742,8 @@ extern "C" __global__ void __launch_bounds__(THREADS) link_fill(const Plan a) {
 }
 
 // The links of each row of the well `blockIdx.x`'s box whose flow runs from the voxel into the
-// node, into `counts` at the row (scanned after), and whether there is any into `into_node`.
+// node, into `counts` at the row (scanned after), and whether there is any into `into_node`
+// where it is given.
 extern "C" __global__ void __launch_bounds__(THREADS) row_counts(const Plan a, u32* counts) {
     const u32 w = blockIdx.x;
     const Ball b = a.wells.balls[w];
@@ -652,7 +760,26 @@ extern "C" __global__ void __launch_bounds__(THREADS) row_counts(const Plan a, u
         any |= count > 0;
     }
     any = __syncthreads_or(any);
-    if (threadIdx.x == 0) a.into_node[w] = any ? 1u : 0u;
+    // Before the slots (the depths' lists) there are no flags yet.
+    if (threadIdx.x == 0 && a.into_node != nullptr) a.into_node[w] = any ? 1u : 0u;
+}
+
+// The voxels of the links of each row of the well `blockIdx.x`'s box whose flow runs from the
+// voxel into the node, in the order of the voxels, from `start` at the row (`row_counts`
+// scanned): what the depths of the balls' nodes read before the slots are known.
+extern "C" __global__ void __launch_bounds__(THREADS)
+    row_voxels(const Plan a, const u32* start, u32* voxels) {
+    const u32 w = blockIdx.x;
+    const Ball b = a.wells.balls[w];
+    const double pn = a.well_p[w];
+    const u64 rows = (u64)b.size[1] * b.size[2];
+    for (u64 at = threadIdx.x; at < rows; at += THREADS) {
+        u32 e = start[b.rows + at];
+        for_each_link_of_row(a.wells, b, at, a.tissue, [](u64) { return true; },
+                             [&](u64 v, double g) {
+                                 if (g * (pn - a.p[v]) < 0.0) voxels[e++] = (u32)v;
+                             });
+    }
 }
 
 // The links of each row of the well `blockIdx.x`'s box whose flow runs from the voxel into the
@@ -676,11 +803,15 @@ extern "C" __global__ void __launch_bounds__(THREADS) row_fill(const Plan a) {
     }
 }
 
-// Per node: its word (with BALL where a link of one of its wells flows into it), no neighbours,
-// and its continuity residual from the flows as the slots hold them (in REAL), summed in the order of
-// its row: its edges, its wells' links (each well's in the order of its voxels), its roots.
+// Per node, a warp per node: its word (with BALL where a link of one of its wells flows into
+// it), no neighbours, and its continuity residual from the flows as the slots hold them (in
+// REAL), summed in the order of its row: its edges, its wells' links (each well's in the order
+// of its voxels), its roots. The lanes take 32 voxels of a box row at a time and every lane sums
+// their flows in the voxels' order, so the sum is the serial one.
 extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a) {
-    const u64 n = thread_index();
+    const u64 n = thread_index() / 32;
+    const u32 lane = threadIdx.x % 32;
+    // The warp's lanes are all of one node, or all past the last.
     if (n >= a.nodes) return;
     const u64 s = a.node_slot[n];
     bool ball = false;
@@ -696,16 +827,25 @@ extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a) {
             const double pn = a.well_p[w];
             const u64 rows = (u64)b.size[1] * b.size[2];
             for (u64 at = 0; at < rows; ++at) {
-                for_each_link_of_row(a.wells, b, at, a.tissue, [](u64) { return true; },
-                                     [&](u64 v, double g) {
-                                         inflow -= (double)(REAL)link_flow_of(g * (pn - a.p[v]));
-                                     });
+                const BallRow r = a.wells.rows[b.rows + at];
+                for (u32 x0 = r.first; x0 < r.end; x0 += 32) {
+                    u64 v = 0;
+                    double g = 0.0, q = 0.0;
+                    const bool link = link_of_row_at(a.wells, b, at, x0 + lane, a.tissue, v, g);
+                    if (link) q = (double)(REAL)link_flow_of(g * (pn - a.p[v]));
+                    const u32 links = __ballot_sync(FULL, link);
+                    for (u32 k = 0; k < 32; ++k) {
+                        const double qk = __shfl_sync(FULL, q, k);
+                        if ((links >> k) & 1u) inflow -= qk;
+                    }
+                }
             }
         }
     }
     for (u32 r = a.root_start[n]; r < a.root_start[n + 1]; ++r) {
         inflow += (double)(REAL)a.root_flow[r];
     }
+    if (lane != 0) return;
     a.word[s] = NODE | (u32)n | (ball ? BALL : 0u);
     a.residual[s] = (REAL)(-inflow);
     for (int k = 0; k < 6; ++k) a.nb[(u64)k * a.cells + s] = NONE;

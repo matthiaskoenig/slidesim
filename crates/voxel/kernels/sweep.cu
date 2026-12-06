@@ -125,7 +125,9 @@ static_assert(sizeof(Arrays) == 38 * 8, "the Rust ArraysArg");
 constexpr u32 SWEEP_THREADS = 256;
 constexpr unsigned FULL = 0xffffffffu;
 
-__device__ __forceinline__ double step_h(const Arrays& a) { return __longlong_as_double(a.step[0]); }
+__device__ __forceinline__ double step_h(const Arrays& a) {
+    return __longlong_as_double(a.step[0]);
+}
 __device__ __forceinline__ const REAL* step_u(const Arrays& a) { return (const REAL*)a.step[1]; }
 __device__ __forceinline__ REAL* step_next(const Arrays& a) { return (REAL*)a.step[2]; }
 __device__ __forceinline__ double inflow_start(const Arrays& a, u32 b) {
@@ -598,7 +600,8 @@ __device__ __forceinline__ double rate_of_cell(const Arrays& a, u64 s, u32 w) {
             if (nb >= BEAD) continue;
             const bool below = k < 3;
             const int axis = below ? 2 - k : k - 3;
-            const double into = below ? (double)a.flow[axis * C + nb] : -(double)a.flow[axis * C + s];
+            const double into =
+                below ? (double)a.flow[axis * C + nb] : -(double)a.flow[axis * C + s];
             if (into > 0.0) q_in += into;
         }
         if (a.link_start != nullptr) {

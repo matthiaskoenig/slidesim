@@ -584,7 +584,9 @@ impl DevicePerfusion {
             && problem.face_g.iter().all(|g| g.len() == voxels);
         if !alike {
             return Err(VoxelError::Contract(contracts::ContractError::Invalid(
-                "the perfusion solution is not that of the problem, or the problem has no face                  conductances: the lengths of its pressures, edge or root flows or of the                  conductances differ from the problem's voxels, nodes, edges and roots"
+                "the perfusion solution is not that of the problem, or the problem has no face \
+                 conductances: the lengths of its pressures, edge or root flows or of the \
+                 conductances differ from the problem's voxels, nodes, edges and roots"
                     .into(),
             )));
         }
@@ -624,9 +626,11 @@ impl DevicePerfusion {
     }
 }
 
-/// The steady perfusion of `problem` on `device` in `precision` ([`solve`]), its voxels'
-/// pressures and the problem's face conductances kept on the device once the solve's buffers
-/// are freed ([`DevicePerfusion`]).
+/// The steady perfusion of `problem` on `device` in `precision` ([`solve`]), then its voxels'
+/// pressures and the problem's face conductances copied to the device once the solve's buffers
+/// are freed ([`DevicePerfusion::upload`]): the pressures are the host's (the bead voxels at
+/// their beads' pressures, NaN where no unknown), and the solve's operator holds the
+/// conductances masked to its unknowns, so neither is a buffer of the solve.
 ///
 /// Errors: those of [`solve`] and of [`DevicePerfusion::upload`].
 pub(crate) fn solve_on_device(

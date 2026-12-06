@@ -84,7 +84,24 @@ __device__ __forceinline__ u64 bin_of(const Wells& wells, u32 i, u32 j, u32 k) {
     return i / e + (u64)wells.bins[0] * (j / e + (u64)wells.bins[1] * (k / e));
 }
 
-// Calls `f(w, g)` with the ball and the conductance of each link of the voxel `v`, (i, j, k), of
+// The link of the ball `b` at the voxel `x` (from the box's first) of its row `at`, the voxels'
+// tissue fractions `tissue`: its voxel (its linear index) into `v` and its conductance into `g`,
+// as `for_each_link_of_row` gives them; false where the voxel has no link.
+__device__ __forceinline__ bool link_of_row_at(const Wells& wells, const Ball& b, u64 at, u32 x,
+                                               const float* tissue, u64& v, double& g) {
+    const u64 nx = wells.dims[0], ny = wells.dims[1];
+    const u64 y = at % b.size[1], z = at / b.size[1];
+    const BallRow r = wells.rows[b.rows + at];
+    if (x < r.first || x >= r.end) return false;
+    v = b.origin[0] + nx * (b.origin[1] + y + ny * (b.origin[2] + z)) + x;
+    const double weight =
+        well_weight(row_inside(r, x, wells.samples + b.samples + r.samples), tissue[v]);
+    if (!(weight > 0.0)) return false;
+    g = b.conductance * weight / b.weight;
+    return true;
+}
+
+// Calls `f(v, g)` with the ball and the conductance of each link of the voxel `v`, (i, j, k), of
 // the tissue fraction `tissue`, the balls in their order: those that hold a sample of it, where
 // its tissue fraction is above 0, and for which `keep(w)` holds (asked first, so the links left
 // out cost no arithmetic).
