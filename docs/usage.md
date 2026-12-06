@@ -252,12 +252,12 @@ target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.j
   --out out --device cpu
 ```
 
-The times above were measured with a release build (1b2a4b0) on 8 threads of an AMD EPYC 7763 and on
-an RTX 4090 (set 10 at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s); the trees study takes about
-140 s on the CPU and 13 s on the GPU. The run tells its progress on stderr, a line at the start of
-each phase and, during a field's transport, at each output time and at most every 30 s between them:
-the simulated time, the steps, the wall time of the steps and, from their rate so far, the wall time
-left.
+The times above were measured on 2026-12-06 with a release build, on 8 threads of an AMD EPYC 7763
+and on one RTX 4090 with 32 host threads (set 10 at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s); the
+trees study takes about 140 s on the CPU and 13 s on the GPU. The run tells its progress on stderr,
+a line at the start of each phase and, during a field's transport, at each output time and at most
+every 30 s between them: the simulated time, the steps, the wall time of the steps and, from their
+rate so far, the wall time left.
 
 ```text
 slidesim: voxel run: setup
@@ -340,13 +340,13 @@ fraction and the voxels' pressures which the later fields' plans need, on a GPU 
 (4), and with beads the voxels' bead tags (1): 226 and 47 in all in the trees mode, 227 and 47 with
 beads); a grid the host has too little memory for is refused before the vessel set is read. The well
 links of the trees mode take no host memory that grows with them: the CPU's sweep finds them from
-the terminals' balls, and a GPU builds their table on the device. On an RTX 4090 (release build
-1b2a4b0) a step of set 10 at 100 um with beads takes 86.1 ms (103 s for the 1200 steps of 300 s,
-116 s for the whole run), one of set 1000 in the trees mode at 100 um 133 ms (159 s, 183 s for the
-run); the plan on the device takes 1.9 s at 100 um with beads and 3.9 s for set 1000 in the trees
-mode ([the measured runs](methods/voxel/transport.md#on-the-gpu)). A tree may branch outside the box
-and enter it any number of times (set 1000's arterial tree enters its box three times): the vessels
-outside the box are vessel pieces without a voxel.
+the terminals' balls, and a GPU builds their table on the device. On one RTX 4090 (measured on
+2026-12-06, 32 host threads) a step of set 10 at 100 um with beads takes 86.1 ms (103 s for the 1200
+steps of 300 s, 116 s for the whole run), one of set 1000 in the trees mode at 100 um 133 ms (159 s,
+183 s for the run); the plan on the device takes 1.9 s at 100 um with beads and 3.9 s for set 1000
+in the trees mode ([the measured runs](methods/voxel/transport.md#on-the-gpu)). A tree may branch
+outside the box and enter it any number of times (set 1000's arterial tree enters its box three
+times): the vessels outside the box are vessel pieces without a voxel.
 
 ## Cell models
 

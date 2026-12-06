@@ -226,11 +226,11 @@ slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json --out out
 slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json --out out --device cpu
 ```
 
-The times are those of a release build (1b2a4b0) on 8 threads of an AMD EPYC 7763 and on an RTX 4090
-(set 10 at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). A run tells its progress on stderr: a line
-at the start of each phase and, during a field's transport, at each output time and at most every
-30 s, with the simulated time, the steps, the wall time and the time left ([The voxel
-engine](../../usage.md#the-voxel-engine)).
+The times are those of a release build, measured on 2026-12-06 on 8 threads of an AMD EPYC 7763 and
+on one RTX 4090 with 32 host threads (set 10 at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). A run
+tells its progress on stderr: a line at the start of each phase and, during a field's transport, at
+each output time and at most every 30 s, with the simulated time, the steps, the wall time and the
+time left ([The voxel engine](../../usage.md#the-voxel-engine)).
 
 `--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU, with
 one line on stderr that says why; `--device cpu` and `--device cuda` choose. Once a device has

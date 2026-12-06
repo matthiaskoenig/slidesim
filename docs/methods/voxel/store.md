@@ -90,30 +90,29 @@ of threads.
 
 ## Writing while the transport steps
 
-A run hands its store to a writer on a thread of its own, which writes what the run gives it
-in the order given (the properties, the vessels, each field's levels and lumen concentrations at
-each output time), the chunks compressed on a pool of as many threads as the run's on a GPU and a
-quarter of them on the CPU, whose steps take every CPU. The run goes on meanwhile: it waits where
-two output times' levels are unwritten, where the other jobs unwritten (the properties while the
-plan is built) would hold more than 16 bytes per voxel of host memory, the four properties' size,
-and at the end for the last. The first error of a write (a full disk, a directory that cannot be
-written), or a panic of the writer, ends the run with it at its next call to the writer. On the
-CPU the transport makes a field's coarse levels from its level 0 on its own threads. On a GPU they
-are made on the device, in the order and the double precision sums of the host's, from the
-concentration of each voxel's cell and its blood volume fraction \(\phi\, \theta_i\), so they are
-the host's bits (a NaN concentration of a run that diverged too), in a kernel on the sweep's
-stream after the step of the output time; the levels to be written (from level 0, or from level 2
-at a time `voxel.full_resolution_times` does not list) are copied to the host on a stream of their
-own into one of two page-locked host buffers, while the sweep steps on. The writer reads them from
-the buffer as it starts their output time, which frees the buffer for the next. The levels take
-some 9 bytes per voxel of device memory (the slot of each voxel, the levels in `float`, the coarse
-levels' sums in double) and the two buffers some 9 bytes per voxel of host memory, kept to the
-run's end. For set 10 with beads at 100 um on an RTX 4090 (2e8 voxels, about 0.9 GB of levels at
-an output time, the 1200 steps of 300 s and seven output times; release build 1b2a4b0), the run
-waits 3.7 s in all for its store: 0.6 s at the output times, 1.7 s for the writer (most of it for
-the last output time at the end) and the rest making the properties and the vessel pieces, against
-20.5 s when it wrote each part before going on (build c0ec6a1, 15.4 s at the output times); the
-steps take the same 86 ms each.
+A run hands its store to a writer on a thread of its own, which writes what the run gives it in the
+order given (the properties, the vessels, each field's levels and lumen concentrations at each
+output time), the chunks compressed on a pool of as many threads as the run's on a GPU and a quarter
+of them on the CPU, whose steps take every CPU. The run goes on meanwhile: it waits where two output
+times' levels are unwritten, where the other jobs unwritten (the properties while the plan is built)
+would hold more than 16 bytes per voxel of host memory, the four properties' size, and at the end
+for the last. The first error of a write (a full disk, a directory that cannot be written), or a
+panic of the writer, ends the run with it at its next call to the writer. On the CPU the transport
+makes a field's coarse levels from its level 0 on its own threads. On a GPU they are made on the
+device, in the order and the double precision sums of the host's, from the concentration of each
+voxel's cell and its blood volume fraction \(\phi\, \theta_i\), so they are the host's bits (a NaN
+concentration of a run that diverged too), in a kernel on the sweep's stream after the step of the
+output time; the levels to be written (from level 0, or from level 2 at a time
+`voxel.full_resolution_times` does not list) are copied to the host on a stream of their own into
+one of two page-locked host buffers, while the sweep steps on. The writer reads them from the buffer
+as it starts their output time, which frees the buffer for the next. The levels take some 9 bytes
+per voxel of device memory (the slot of each voxel, the levels in `float`, the coarse levels' sums
+in double) and the two buffers some 9 bytes per voxel of host memory, kept to the run's end. For set
+10 with beads at 100 um on an RTX 4090 (2e8 voxels, about 0.9 GB of levels at an output time, the
+1200 steps of 300 s and seven output times; measured on 2026-12-06), the run waits 3.7 s in all for
+its store: 0.6 s at the output times, 1.7 s for the writer (most of it for the last output time at
+the end) and the rest making the properties and the vessel pieces, where the run of #43 wrote each
+part before going on; the steps take 86 ms each.
 
 Set 10 measurements: the beads run at 1000 um (100 x 100 x 20 voxels) writes a store of 1.1 MB,
 at 400 um (250 x 250 x 50 voxels) 12 MB.
