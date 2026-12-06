@@ -376,16 +376,17 @@ bound it:
   20 % to 25 % of the step (sums in `float` would save that and the exact balance with it).
   A card with the full rate (A100, H100) would remove most of it.
 - **The links of set 1000.** Its 3.35 well links per voxel are read gathered through the table of
-  6.2 GB (5.4 GB of links at 8 bytes, 0.7 GB of the cells' link starts and the rows' starts),
-  which halves the rate of its large fronts.
+  6.2 GB (5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells
+  and one more, and 0.1 GB of the boxes' rows' starts and the padding), which halves the rate of
+  its large fronts.
 
 Meeting 40 s asks for a shallower order, fewer and larger fronts (which changes the scheme), or a
 card of a higher double rate and a larger cache. The memory of the sweep is 72.1 bytes per voxel
 (measured, set 10 trees at 200 um), 72.5 for set 10 with beads at 100 um (14.5 GB, estimate) and
 97.0 for set 1000 with trees at 100 um (19.4 GB, of which the table of the links 6.2 GB: 5.4 GB of
-links at 8 bytes, 0.7 GB of the cells' link starts and the rows' starts, leaving a quarter of the 24
-GB card free), at most 100 as the design allows; a transport that is dropped gives its memory back
-to the driver.
+links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells and one more, and 0.1
+GB of the boxes' rows' starts and the padding; a quarter of the 24 GB card stays free), at most 100
+as the design allows; a transport that is dropped gives its memory back to the driver.
 
 ## Precision, balance and determinism
 
