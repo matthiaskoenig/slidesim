@@ -1,50 +1,36 @@
-//! The transport of a field by the blood: conservative explicit finite volumes through the
+//! The transport of a field by the blood: conservative implicit finite volumes through the
 //! tissue's blood (a concentration per free voxel) and the trees' lumen (one per vessel node),
 //! with the steady flows of the perfusion.
 //!
-//! The semi-discrete scheme is in flux form, `S_c du_c/dt = sum_f +-F_f` over the faces of each
-//! cell `c` with its storage `S_c` ([`TransportPlan`]): each face's flux `F_f = Q_f u_f +
-//! D_f (u_up - u_down)` is taken from one cell and added to the other, so the amount changes
-//! only through the boundary. The upwind value `u_f` is reconstructed by MUSCL with the van Leer
-//! limiter along lines of tissue voxels and chains of nodes, and first-order upwind at
-//! bifurcations, wells, beads and roots. A step is Heun's method (SSP-RK2), a convex
-//! combination of forward Euler steps, so under the step limit of
-//! [`TransportPlan::stable_dt`] no concentration goes negative.
+//! The scheme is first-order upwind backward Euler in flux form over the faces of each cell `c`
+//! with its storage `S_c` ([`TransportPlan`]): `S_c (u_c' - u_c) = dt sum_in Q_f (u_up' -
+//! u_c') + dt sum_f D_f (u_nb - u_c)`, the blood entering at a boundary at its inflow
+//! concentration at the step's end. Each face's flux is taken from one cell and added to the
+//! other, so the amount changes only through the boundary. The advection is implicit and solved
+//! exactly by one sweep over the wavefronts of the plan's order ([`SweepOrder`]), each cell after
+//! the cells upwind of it: it takes any step. The diffusion is explicit and bounds the step
+//! ([`TransportPlan::bound_dt`]): within the bound no concentration goes negative or leaves the
+//! range of the initial and the inflow values.
 //!
 //! The perfusion's flows conserve volume per cell only to its residual: a cell's net outflow,
 //! its continuity residual `d_c` ([`TransportPlan::continuity`]), is small but not 0, and in
 //! flux form a constant field would drift by `u d_c / S_c`. As finite volume codes do with an
 //! imperfectly continuous flux field (OpenFOAM's `- Sp(div(phi), T)`), the scheme compensates
-//! it: `S_c du_c/dt = sum_f +-F_f + u_c d_c`, the term evaluated with the same concentrations as
-//! the stage's fluxes. A constant field then stays constant to rounding, and the amount changes
-//! through the boundary and by the compensation's integral, which the transport accounts for
-//! ([`BoundaryTotals::continuity`]).
+//! it: the cell drops its continuity residual's term at its new value, a constant field stays
+//! constant to rounding, and the amount changes through the boundary and by the compensation's
+//! integral, which the transport accounts for ([`BoundaryTotals::continuity`]).
 //!
-//! The step is multirate ([`levels`]): each cell steps with `dt / 2^l` for the least level `l`
-//! at which it is stable, the base step `dt` set by the slow cells
-//! ([`TransportPlan::base_dt`]); each face steps at the finer level of its two cells, so a
-//! vessel node takes many short steps while the tissue around it takes one. The cells of each
-//! level take a Heun step at the end of each of the level's intervals, with the faces of the
-//! level, the register of their finer faces (the time integral of those faces' fluxes, which the
-//! finer cells applied at once) and their compensation: each face's flux reaches both its cells,
-//! the amount stays exact whatever the levels and a constant stays constant. Within its interval
-//! the finer levels read a cell linearly in time between its value and a forward Euler
-//! prediction of its value at the interval's end, bounded so that its step stays non-negative:
-//! the coupling across levels is second order in time. At or below the stable step
-//! ([`TransportPlan::stable_dt`]) every cell is at level 0 and the scheme is single rate.
-//!
-//! The CPU runs the scheme in double precision, the reference. A CUDA device runs the same scheme
-//! step for step with its concentrations in `float` or `double`: the faces of each level grouped
-//! by kind, a launch per level's faces and per level's cells, the launches of a base step
-//! captured once into a CUDA graph; the amounts, the boundary's inflow and outflow and the
-//! compensation's amount summed in double in a fixed order.
+//! The CPU runs the sweep in double precision, the reference. A CUDA device runs it a launch per
+//! wavefront, the launches of a step captured once into a CUDA graph, its concentrations in
+//! `float` or `double`: in double the CPU's bits, in single its values within 1e-5 of them and
+//! its balance closed by the cells' registers; the amounts, the boundary's inflow and outflow and
+//! the compensation's amount summed in double in a fixed order.
 
-mod cpu;
-pub(crate) mod cuda;
-pub(crate) mod layout;
-pub mod levels;
+pub(crate) mod gpu;
 pub mod order;
 pub(crate) mod plan;
+mod slots;
+mod sweep;
 mod wells;
 
 use contracts::{ContractError, Precision};
@@ -53,9 +39,8 @@ use rayon::prelude::*;
 
 use crate::{Device, VoxelError};
 
-pub use cuda::LEVELS_LIMIT as CUDA_LEVELS_LIMIT;
 pub use order::{OrderTimes, SweepOrder};
-pub use plan::{Boundary, InflowTable, PlanSizes, TransportPlan};
+pub use plan::{Boundary, DIFFUSION_SAFETY, InflowTable, PlanSizes, TransportPlan, check_step};
 
 /// The amounts of the field in the two compartments the blood carries it in, in mM um^3.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -89,14 +74,14 @@ enum Backend {
         /// The pool.
         pool: ThreadPool,
         /// The state.
-        state: Box<cpu::Cpu>,
+        state: Box<sweep::Sweep>,
     },
     /// A CUDA device, in the precision asked.
-    Cuda(Box<dyn cuda::DeviceTransport>),
+    Cuda(Box<dyn gpu::DeviceTransport>),
 }
 
-/// A transport of a field over its [`TransportPlan`], advanced in base steps of the plan's step,
-/// each over the plan's levels.
+/// A transport of a field over its [`TransportPlan`], advanced in steps of the plan's step
+/// ([`TransportPlan::with_step`]), each one sweep.
 ///
 /// On the CPU the concentrations are doubles and every result is the same bit for bit on any
 /// number of threads. On a CUDA device they are in the precision asked, `float` or `double`, and
@@ -124,17 +109,15 @@ impl Transport {
     /// The transport of `plan` on `device` at time 0, every cell at the field's initial
     /// concentration. The CPU ([`Device::Cpu`]) runs in double precision whatever `precision`
     /// asks: it is the reference. A CUDA device ([`Device::Cuda`]) runs in `precision`, its
-    /// arrays sized from the plan's counts and checked against the device's free memory before
-    /// any is allocated ([`crate::cuda::memory::transport_bytes_of`]).
+    /// arrays sized from the plan's sizes and depth and checked against the device's free memory
+    /// before any is allocated ([`crate::cuda::memory::sweep_bytes`]).
     ///
-    /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_dt`]) or
-    /// whose faces are released ([`TransportPlan::faces_released`]) and a CPU of 0 threads;
+    /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_step`])
+    /// or whose faces are released ([`TransportPlan::faces_released`]) and a CPU of 0 threads;
     /// [`VoxelError::Solver`] where its pool cannot be built; [`VoxelError::Memory`] where the
-    /// transport does not fit the CUDA device;
-    /// [`VoxelError::Levels`] for more levels than a CUDA device takes ([`CUDA_LEVELS_LIMIT`]),
-    /// naming the longest base step within it; [`VoxelError::Capacity`] for more faces than its
-    /// links index (2^31); [`VoxelError::Cuda`] where NVRTC or the driver
-    /// fail.
+    /// transport does not fit the CUDA device; [`VoxelError::Capacity`] for more cells, nodes,
+    /// boundary faces or well links than its 32-bit indices hold; [`VoxelError::Cuda`] where
+    /// NVRTC or the driver fail.
     pub fn new(
         mut plan: TransportPlan,
         device: &Device,
@@ -143,7 +126,7 @@ impl Transport {
         plan.ensure_faces()?;
         if plan.dt.is_nan() {
             return Err(VoxelError::Contract(ContractError::Invalid(
-                "the transport's plan has no step yet: give it one with TransportPlan::with_dt"
+                "the transport's plan has no step yet: give it one with TransportPlan::with_step"
                     .into(),
             )));
         }
@@ -157,13 +140,13 @@ impl Transport {
                 }
                 let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
                     .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
-                let state = Box::new(cpu::Cpu::new(&plan)?);
+                let state = Box::new(sweep::Sweep::new(&plan));
                 Backend::Cpu { pool, state }
             }
             Device::Cuda(device) => {
-                let state: Box<dyn cuda::DeviceTransport> = match precision {
-                    Precision::Single => Box::new(cuda::Gpu::<f32>::new(&plan, device)?),
-                    Precision::Double => Box::new(cuda::Gpu::<f64>::new(&plan, device)?),
+                let state: Box<dyn gpu::DeviceTransport> = match precision {
+                    Precision::Single => Box::new(gpu::Sweep::<f32>::new(&plan, device)?),
+                    Precision::Double => Box::new(gpu::Sweep::<f64>::new(&plan, device)?),
                 };
                 // The device holds the faces now: the host keeps what the outputs read.
                 plan.release_faces();
@@ -179,10 +162,9 @@ impl Transport {
         })
     }
 
-    /// Advances the transport to the time `t_end` s, in base steps of the plan's step and the
-    /// rest up to it: a rest of at most a step in one step, a rest of one to two steps in two
-    /// equal steps (no sliver of a step, and no step above the plan's). A shorter base step
-    /// keeps the plan's levels and shortens each level's step alike.
+    /// Advances the transport to the time `t_end` s, in steps of the plan's step and the rest up
+    /// to it: a rest of at most a step in one step, a rest of one to two steps in two equal steps
+    /// (no sliver of a step, and no step above the plan's).
     ///
     /// Errors: [`VoxelError::Contract`] for a `t_end` that is not finite or before the time;
     /// [`VoxelError::Cuda`] where a copy or a launch on a CUDA device fails (the time then stays
@@ -191,11 +173,11 @@ impl Transport {
         self.advance_with(t_end, |_, _, _| Ok(()))
     }
 
-    /// [`Transport::advance`], calling `each` after each base step with the time it reached in s,
-    /// the base steps taken since time 0 and a function that waits until the device has run
-    /// them. On a CUDA device `each` comes once the step's launches are queued, which the device
-    /// runs a few base steps behind at most; a caller that reports the wall time a step took
-    /// waits first (on the CPU the step has run).
+    /// [`Transport::advance`], calling `each` after each step with the time it reached in s, the
+    /// steps taken since time 0 and a function that waits until the device has run them. On a
+    /// CUDA device `each` comes once the step's launches are queued, which the device runs a few
+    /// steps behind at most; a caller that reports the wall time a step took waits first (on the
+    /// CPU the step has run).
     ///
     /// Errors: those of [`Transport::advance`], and those of `each` and of the wait.
     pub fn advance_with(
@@ -220,12 +202,12 @@ impl Transport {
         };
         match &mut self.backend {
             Backend::Cpu { pool, state } => pool.install(|| {
-                base_steps(start, t_end, dt, |t, h| {
+                steps_to(start, t_end, dt, |t, h| {
                     state.step(plan, t, h);
                     count(t, h, &|| Ok(()))
                 })
             })?,
-            Backend::Cuda(state) => base_steps(start, t_end, dt, |t, h| {
+            Backend::Cuda(state) => steps_to(start, t_end, dt, |t, h| {
                 state.step(plan, t, h)?;
                 count(t, h, &|| state.synchronize())
             })?,
@@ -239,13 +221,13 @@ impl Transport {
         self.time
     }
 
-    /// The number of base steps taken since time 0.
+    /// The number of steps taken since time 0.
     pub fn steps(&self) -> u64 {
         self.steps
     }
 
-    /// The free device memory in bytes the driver gave up for the graph of the base step (its
-    /// capture, instantiation and upload), measured as it was built; `None` on the CPU.
+    /// The free device memory in bytes the driver gave up for the graph of the step (its capture,
+    /// instantiation and upload), measured as it was built; `None` on the CPU.
     pub fn graph_memory(&self) -> Option<u64> {
         match &self.backend {
             Backend::Cpu { .. } => None,
@@ -253,8 +235,7 @@ impl Transport {
         }
     }
 
-    /// The longest base step taken since time 0 in s, at most the plan's step; 0 before the
-    /// first.
+    /// The longest step taken since time 0 in s, at most the plan's step; 0 before the first.
     pub fn longest_step(&self) -> f64 {
         self.longest
     }
@@ -359,9 +340,10 @@ impl Transport {
     /// Blood that leaves carries the concentration of the cell it leaves. Arterial and portal
     /// bead links also diffuse towards the inflow concentration (a Dirichlet boundary, as the
     /// finite elements' beads); venous bead links do not (an outflow, the finite elements'
-    /// natural condition), and roots do not. Each boundary face's amount of a step, `h (F0 +
-    /// F1) / 2`, counts as inflow where it is positive and as outflow where it is negative: a
-    /// field diffusing back into an arterial bead leaves through it.
+    /// natural condition), and roots do not. The sweep books a face's blood, entering at the
+    /// inflow concentration at the step's end or leaving at the cell's new value, and its
+    /// diffusion, from the values at the step's start, each by its own sign: a field diffusing
+    /// back into an arterial bead leaves through it.
     ///
     /// Errors: [`VoxelError::Cuda`] where a copy from a CUDA device fails.
     pub fn boundary(&self) -> Result<BoundaryTotals, VoxelError> {
@@ -389,11 +371,12 @@ impl Transport {
     }
 }
 
-/// Calls `step(t, h)` for each base step from `start` to `t_end` in steps of `dt`, and the rest
-/// up to it: a rest of at most a step in one step, a rest of one to two steps in two equal steps.
+/// Calls `step(t, h)` for each step from `start` to `t_end` in steps of `dt`, and the rest up to
+/// it: a rest of at most a step (up to a relative 1e-9) in one step, a rest of one to two steps
+/// in two equal steps.
 ///
 /// Errors: the first error of `step`.
-fn base_steps(
+fn steps_to(
     start: f64,
     t_end: f64,
     dt: f64,
@@ -406,8 +389,10 @@ fn base_steps(
         if rest <= 0.0 {
             return Ok(());
         }
-        if rest <= dt {
-            return step(t, rest);
+        // A relative tolerance, like `stops`: `start + k dt` is rounded, and a rest of
+        // `dt (1 + 1e-15)` is one step.
+        if rest <= dt * (1.0 + 1e-9) {
+            return step(t, rest.min(dt));
         }
         if rest < 2.0 * dt {
             // Halves below `dt`: `rest / 2` is exact.
@@ -417,5 +402,29 @@ fn base_steps(
         }
         step(t, dt)?;
         k += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::steps_to;
+
+    #[test]
+    fn a_step_that_is_not_exactly_representable_takes_no_extra_steps() {
+        // 0.1 s to curve stops every second: `start + k dt` rounds below the stop in some
+        // seconds, and a rest of `dt (1 + 1e-15)` is still one step: 300 s take 3000 steps, none
+        // above dt or below dt / 2.
+        let dt = 0.1;
+        let mut steps = Vec::new();
+        for second in 0..300 {
+            let (start, end) = (f64::from(second), f64::from(second + 1));
+            steps_to(start, end, dt, |_, h| {
+                steps.push(h);
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert_eq!(steps.len(), 3000);
+        assert!(steps.iter().all(|&h| h <= dt && h >= 0.5 * dt), "{steps:?}");
     }
 }

@@ -13,7 +13,7 @@
 ## PR boundaries
 
 - **PR A (Tasks 1-2): measurement and frozen data.** The sweep order with the measured depth D of the three cases, and the frozen explicit extracts, committed while the explicit scheme still runs. Lands the spec and this plan.
-- **PR B (Tasks 3-7, and 4b, 5b where triggered): the sweep replaces the multirate scheme.** CPU sweep, accuracy gates and the default step, CUDA sweep, the run and the contract switched, the explicit path deleted, docs. Main never carries two schemes.
+- **PR B (Tasks 3-7, 4c, and 5b where triggered): the sweep replaces the multirate scheme.** CPU sweep, accuracy gates and the default step, CUDA sweep, the run and the contract switched, the explicit path deleted, docs. Main never carries two schemes.
 - **PR C (Tasks 8-11): the device pipeline and the performance gates.** Device-built plan, overlapped output, the perfusion's device imbalance and well CSR, the hu-gpu runs.
 
 Each PR branches from main after the previous one merges (or stacks on it while it is in review), is green in CI (CPU) and carries the output of `SLIDESIM_REQUIRE_CUDA=1 cargo nextest run -p voxel` on hu-gpu in its description.
@@ -33,7 +33,7 @@ The suggested order put the contract change (step key, `cfl` and `levels_max` re
 - No backwards compatibility: `voxel.cfl` and `voxel.levels_max` are removed, not aliased; `voxel-summary/1` is changed in place (unreleased); no explicit scheme after Task 6.
 - No flow is dropped from the upwind graph to shorten D. Where a measurement says a target is out of reach, stop and report it for a ruling.
 - The FEM path is untouched; a FEM comparison is not part of this plan (its own plan, sets 10 and 100).
-- Values from the design, verbatim: mass balance 1e-12 relative in double, 1e-6 in single; single within 1e-5 of double; property steps 1, 10, 100 times the old explicit limit; diffusion bound `dt <= 0.45 S_c / sum_f D_f` (about 1.25 s at 100 um, 0.05 s at 20 um); candidate steps 0.1, 0.25, 0.5 and 1 s; time error within 1 % of the dt/16 implicit run; agreement within 2 % (amounts), 2 s (front arrival, time to half the plateau), 5 % (bolus peak); order 1.0 +- 0.15; at most 100 B per voxel in single, set 1000 trees at 100 um with at least 10 % of the 24 GB free; a well CSR entry 8 B per link; set 10 beads 100 um at most 78 s end to end with the transport phases at most 40 s; set 10 trees 200 um under 20 s; sets 100 and 1000 trees at 100 um complete in minutes (expected under 4 min); the sweep kernel at least 50 % of the card's memory bandwidth.
+- Values from the design, verbatim: mass balance 1e-12 relative in double, 1e-6 in single; single within 1e-5 of double; property steps 1, 10, 100 times the old explicit limit; diffusion bound `dt <= 0.45 S_c / sum_f D_f` (about 1.25 s at 100 um, 0.05 s at 20 um); candidate steps 0.1, 0.25, 0.5 and 1 s; time error within 3 % of the dt/16 implicit run; agreement within 3 % (amounts), 2 s (front arrival, time to half the plateau), 5 % (bolus peak) (Amendment 1, which also fixes the default step at 0.25 s); order 1.0 +- 0.15; at most 100 B per voxel in single, set 1000 trees at 100 um with at least 10 % of the 24 GB free; a well CSR entry 8 B per link; set 10 beads 100 um at most 78 s end to end with the transport phases at most 40 s; set 10 trees 200 um under 20 s; sets 100 and 1000 trees at 100 um complete in minutes (expected under 4 min); the sweep kernel at least 50 % of the card's memory bandwidth.
 - Repo rules: `scripts/check.sh --fast` per task, `scripts/check.sh` before each PR (fmt, `comment_width.py`, clippy `-D warnings`, nextest, doctests, rustdoc `-D warnings`). A test on more than one thread gets an entry in `.config/nextest.toml` (default and ci lists; `scripts/tests/nextest_config.py` checks). Long descriptive snake_case test names. Doc comments on every public item, the repo's prose style. No em dash anywhere. No agent attribution. Conventional commits. Never touch CHANGELOG.md or generated files by hand (schemas come from `cargo run -p contracts --example write-schemas`).
 - Heavy runs on hu-gpu: `ssh hu-gpu`, `source ~/.cargo/env`, a checkout of the branch under `~/slidesim-work/speed`, `nice -n 10 taskset -c 0-31`, one GPU that `nvidia-smi` shows free (`CUDA_VISIBLE_DEVICES`). Set 1000's study: `~/slidesim-work/runs/t15/trees1000_100_300.study.json`; set 100's is made beside it from the same template.
 - Worktree `/datam2/worktrees/slidesim-voxel-speed` on branch `feat/voxel-speed`, from main after PR #40 merges.
@@ -183,17 +183,25 @@ The measures (the design gives the tolerances, not the normalisation; this plan 
 - [ ] **Step 3: Run** the CI tests and the 400 um test; expect PASS. Keep the table for Task 7 and the PR.
 - [ ] **Step 4: Commit** `test(voxel): accuracy gates of the sweep and its default step`.
 
-### Task 4b (conditional): second-order spatial correction
+### Task 4b: void (design Amendment 1)
 
-**Trigger:** Task 4's 400 um table has no candidate step meeting the agreement gates (2 %, 2 s, 5 %). Otherwise skip it.
+The user decided on 2026-12-06 that the scheme stays first order. The default step is 0.25 s,
+and the gates are 3 % for the time error and the amounts. A builder check showed the second-order
+corrector cannot work at production Courant numbers. No correction is built.
 
-**Files:** Modify `crates/voxel/src/transport/sweep.rs`, `crates/voxel/tests/sweep.rs`, `crates/voxel/tests/accuracy.rs`.
+### Task 4c: frozen explicit extracts of set 10 beads at 100 um
 
-**Interfaces:** Produces `pub const CORRECTION_SWEEPS: u32 = 2` and the corrected step inside `Transport::advance` (no option: the scheme is one). Defect correction: sweep `k` solves the first-order system with the right side plus `dt sum_f +-(F_upwind(u^(k-1)) - F_muscl(u^(k-1)))`, `F_muscl` the van Leer face value of today's `cpu.rs::face_flux` (moved here before Task 6 deletes it), `u^(0)` the first-order sweep. Task 5 repeats the same sweeps on the device.
+**Files:** Modify `crates/voxel/tests/common/reference.rs` (the 100 um beads cases, apart from
+`Case::ALL`) and `crates/voxel/tests/reference.rs` (the format test covers them). Create
+`testdata/voxels/explicit/set10_beads_100um_bolus.json` (the infusion was dropped, Amendment 2).
 
-- [ ] **Step 1: Write the tests:** the Task 3 properties (constant, range, balance 1e-12) at `k` 1 and 10 hold with the correction; `the_correction_raises_the_spatial_order_on_a_smooth_profile` (tube, an inflow `0.25 (1 - cos(2 pi t / 20 s))`, a fixed step of 1/50 of a piece's transit at 80 pieces so the time error is negligible: the outlet's L1 error against the exactly delayed inflow falls by a factor of at least 3.4 from 40 to 80 pieces, about 2 without the correction); Task 4's three gate tests.
-- [ ] **Step 2: Run**; expect FAIL. **Step 3: Implement.** **Step 4: Run**; expect PASS; repeat Task 4 Step 2. If the largest passing step misses the performance targets, report for a ruling.
-- [ ] **Step 5: Commit** `feat(voxel): a limited second-order correction of the sweep`.
+- [ ] **Step 1:** Extend `Case` with the two 100 um beads cases (`Case::PRODUCTION`). The
+  generator writes them on CUDA in single precision, with `precision = "single"` recorded. Double
+  does not fit the 24 GB card at 100 um.
+- [ ] **Step 2:** Commit the cases. Then run the generator on hu-gpu on one free GPU, about
+  85 min per case. Commit the two files, which are checked by the format test:
+  `test(voxel): frozen explicit extracts of set 10 beads at 100 um`.
+- This must land before Task 6 deletes the explicit scheme.
 
 ### Task 5: The sweep on the GPU
 
@@ -218,18 +226,27 @@ The measures (the design gives the tolerances, not the normalisation; this plan 
 - [ ] **Step 2: Decide the wells by memory:** on hu-gpu, `sweep_bytes` of set 1000 trees at 100 um (`PlanSizes::of` its problem) with a CSR of `(well u32, flow REAL)` per link; if it is at most 100 B per voxel and leaves 10 % of 24 GB free, the arterial in-flows read the CSR, else they are recomputed from the balls as today. Record the numbers in the PR. Venous nodes sum their ball rows with `row_tree_sum` either way.
 - [ ] **Step 3: Run on hu-gpu**; expect FAIL. **Step 4: Implement.** **Step 5: Run on hu-gpu**; expect PASS.
 - [ ] **Step 6: Profile** 20 steps of set 10 beads at 100 um (single): `nsys` for the share of the step spent between wavefront kernels, `ncu` for the sweep kernel's DRAM throughput (`dram__throughput.avg.pct_of_peak_sustained_elapsed`). Record both.
+- [ ] **Step 6b: Measure the default step at 100 um** (Amendment 1, trimmed by Amendment 2): `the_default_step_at_100_um`, `#[ignore = "heavy: hu-gpu CUDA"]`, set 10 beads at 100 um in single on CUDA, the bolus. It measures the time error at `DEFAULT_DT` against the sweep at `DEFAULT_DT / 16` (end 60 s, as in Task 4) and the agreement against Task 4c's bolus extract (300 s), and prints them for the PR. It asserts nothing against the gates and does not stop the plan.
+- [ ] **Step 6c: Check that a dropped transport frees its device memory:** two CUDA transports of set 10 beads at 200 um built and dropped one after the other in one process; the device's free memory after the second drop is within 1 % of before the first (Task 4c saw 14.4 GB still held on GPU 0 after a 100 um transport ended).
 - [ ] **Step 7: Commit** `feat(voxel): the implicit sweep on the GPU, wavefronts in a CUDA graph`.
 
-### Task 5b (conditional): persistent sweep kernel
+### Task 5b: the sweep's memory layout and its launch floor (design Amendment 3)
 
-**Trigger:** in Task 5 Step 6 the gaps between wavefront kernels take at least 25 % of a step, or Task 1's D for set 10 beads at 100 um exceeds 5 500. Otherwise skip it.
+**Trigger:** met. Task 1's D for set 10 beads at 100 um is 12690 (above 5 500), and Task 5 measured 296 ms a step there, 355 s for 1200 steps against the 40 s budget. Task 5's profile (`task-5-report.md`, Step 6) says why: the 1213 wavefronts above 32k cells take 56 % of the step at 0.4 cells/ns, since a front's cells and their upwind neighbours lie scattered over the grid and their sectors do not stay in the 72 MB L2; and every front pays a floor of about 3 us, about 40 ms a step. The gaps between launches are 0.19 %, so a persistent kernel alone removes only the floor.
 
-**Files:** Modify `crates/voxel/kernels/sweep.cu`, `crates/voxel/src/transport/gpu.rs`.
+**Files:** Modify `crates/voxel/kernels/sweep.cu`, `crates/voxel/src/transport/gpu.rs`, `crates/voxel/src/cuda/memory.rs`, `crates/voxel/src/transport/sweep.rs` (only if the continuity order follows the new slots), `crates/voxel/tests/sweep_cuda.rs`, `.config/nextest.toml`.
 
-**Interfaces:** the graph schedule is replaced, not kept beside it: one persistent launch per step; blocks take an integer ticket in wavefront order; a cell waits on integer ready flags of its upwind cells (or on its wavefront's counter), runs the same per-cell function, publishes its value, a fence, then its flag. Bits equal the graph schedule's.
-- [ ] **Step 1:** Task 5's tests are the tests; add `the_persistent_sweep_runs_on_one_block`, a launch of a single block giving the same bits (no wait on a block that is not running).
-- [ ] **Step 2: Implement; Step 3: run on hu-gpu**; expect PASS; profile again as Task 5 Step 6.
-- [ ] **Step 4: Commit** `perf(voxel): the sweep as one persistent kernel per step`.
+**Interfaces:** unchanged outward. `DeviceTransport`, `Sweep<R>`, `sweep_buffers`, `sweep_bytes` keep their signatures; the state is read back in voxel order. Inside, the graph schedule and the voxel-ordered slots are replaced, not kept beside them.
+
+- [ ] **Step 1: Measure the layouts before building one.** On hu-gpu, set 10 beads at 200 um and at 100 um, prototype at least these two and record the step time and the bytes each cell moves (counted from the kernel's loads and stores, since hu-gpu has no hardware counters):
+  - **Wavefront order:** device slots renumbered by (wavefront, cell ascending), so a front is one contiguous range and its upwind cells lie in the fronts just written. Neighbours then need explicit slot indices (or a compact encoding of them).
+  - **Bricked voxel order:** the voxels stored in small bricks (for example 4x4x4, or a Morton order), so a stencil's neighbours share sectors while addressing stays implicit.
+
+  Pick the faster one that keeps the memory gates: at most 100 B per voxel in single, and set 1000 trees at 100 um with at least 10 % of the 24 GB free. Storing only the tissue cells (no empty voxels) is allowed if it pays for the neighbour indices. Record the table in the report.
+- [ ] **Step 2: The persistent schedule** (the floor), on the chosen layout: one launch per step; blocks take an integer ticket in wavefront order; a cell waits on integer ready flags of its upwind cells (or on its front's counter), runs the same per-cell function, publishes its value, a fence, then its flag. A block never waits on a block that has not started, so the ticket order alone guarantees progress. The ball-row tasks of Task 5 fit the same scheme (their last finisher publishes the node's flag).
+- [ ] **Step 3: Tests.** Task 5's tests are the tests and still pass unchanged (double equal to the CPU bit for bit; single within 1e-5 of double, measured 3.4e-7; balance; memory; drop). Add `the_persistent_sweep_runs_on_one_block`: a launch of a single block gives the same bits. Add `the_sweep_reads_back_the_state_in_voxel_order` if the layout is not voxel order: a random state written and read back unchanged.
+- [ ] **Step 4: Run on hu-gpu**, `SLIDESIM_REQUIRE_CUDA=1`; expect PASS. Profile as in Task 5 Step 6 at 200 um and 100 um, set 10 beads and set 1000 trees, and report the projected 1200 steps against 40 s, the effective bandwidth (bytes moved per step over the step's time, against the card's 1008 GB/s), and the floor per front.
+- [ ] **Step 5: Commit** `perf(voxel): the sweep in a wavefront-local layout and one persistent kernel per step` (or two commits, one per step). If set 10 beads at 100 um is still above 40 s, record the numbers for the PR and continue: the next plan revisits it.
 
 ### Task 6: The run on the sweep, the multirate path removed
 

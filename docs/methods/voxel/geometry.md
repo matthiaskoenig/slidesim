@@ -101,8 +101,9 @@ The 20 um windows of a later stage will feed such cut ends from a coarser run.
 
 A line that cuts the corner of a voxel leaves a piece far shorter than the voxel. As a node of
 its own such a sliver would hold a tiny lumen volume \(\pi r^2 L\) and, carrying the full flow of
-its vessel, set the shortest time step of the whole transport (its limit is the volume over the
-flow, [Transport](transport.md#time-step-and-cfl-condition)). A piece shorter than \(h/4\)
+its vessel, be a cell of the upwind graph that holds almost nothing and takes in many times its
+volume in a step ([Transport](transport.md#the-upwind-graph-and-its-order)). A piece shorter than
+\(h/4\)
 therefore merges into the longer of its neighbours along the same segment, repeatedly, until
 every piece is at least \(h/4\) or the segment is one piece. A part outside the box shorter than
 \(h/4\) merges the same way, and a sliver inside the box may merge into a piece outside it. The

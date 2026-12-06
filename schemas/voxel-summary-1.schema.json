@@ -225,50 +225,6 @@
         }
       ]
     },
-    "VoxelLevel": {
-      "additionalProperties": false,
-      "description": "A time step level of the multirate transport of a field: its cells and faces and the work\nof the run on it.",
-      "properties": {
-        "cells": {
-          "description": "The cells of the level: tissue voxels and vessel pieces.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "face_events": {
-          "description": "The face events of the level over the run, its faces times its steps: the fluxes the\ntransport computed on the level, each a two-stage step of a face.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "faces": {
-          "description": "The faces of the level (each the finer level of its two cells), the boundary faces (bead\nlinks, roots) and the well links among them.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "level": {
-          "description": "The level `l`, from 0: its step is the base step over `2^l`.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "steps": {
-          "description": "The steps the level took over the run: `2^l` per base step.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "level",
-        "cells",
-        "faces",
-        "steps",
-        "face_events"
-      ],
-      "type": "object"
-    },
     "VoxelPerfusionSummary": {
       "additionalProperties": false,
       "description": "The steady perfusion of a voxel run. Flows in um^3/s, positive into the tissue and the trees\nfrom outside the domain.",
@@ -395,39 +351,46 @@
     },
     "VoxelTransportSummary": {
       "additionalProperties": false,
-      "description": "The transport of one field of a voxel run: its steps, its multirate levels, its balance and\nits timings.",
+      "description": "The transport of one field of a voxel run, the implicit sweep: its step, the step's diffusion\nbound, the steps it took, the depth of its sweep, its balance and its timings.",
       "properties": {
-        "base_dt": {
-          "description": "The base step in s, the step of level 0: the step at which the median tissue cell is\nstable, at most `voxel.curve_dt`, `time.end` and `stable_dt * 2^L` for the levels the run\ntakes, `L` = `voxel.levels_max` (on a CUDA device at most 16). A base step that ends at\nan output or a curve time is shortened to it.",
+        "bound_dt": {
+          "description": "The diffusion bound in s, the longest step the field's explicit diffusion allows: `0.45\nmin S / sum D` over the cells, with a cell's blood volume `S` and the diffusive\nconductances `D` of its faces; `dt` is at most this. `None` (`null`) where nothing\ndiffuses, no cell having a diffusive face (a grid of free voxels none of which touch):\nthen no bound holds the step.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "courant": {
+          "description": "The Courant number of the step, `dt max (sum Q_in) / S` over the cells with the flows into\neach: how many times its own blood volume the fastest cell takes in during a step, which\nthe implicit sweep allows at any value.",
           "format": "double",
           "type": "number"
         },
-        "base_steps": {
-          "description": "The base steps taken from time 0 to `time.end`.",
+        "depth": {
+          "description": "The depth of the sweep: the wavefronts of the upwind graph of the flows, each a set of\ncells solved together after the cells upwind of them.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
+        "dt": {
+          "description": "The step in s, the study's `time.dt`. A step that ends past an output or a curve time is\nshortened to it; a rest of one to two steps before it takes two equal steps.",
+          "format": "double",
+          "type": "number"
+        },
         "field": {
           "description": "The field, its `id` in the study.",
           "type": "string"
-        },
-        "levels": {
-          "description": "Each level from level 0 up to the highest a cell needs (a cell of level `l` steps with\n`base_dt / 2^l`).",
-          "items": {
-            "$ref": "#/$defs/VoxelLevel"
-          },
-          "type": "array"
         },
         "residual": {
           "description": "The largest balance residual over the curve times, in magnitude: `|amount(t) -\namount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'\n`<field>.residual`.",
           "format": "double",
           "type": "number"
         },
-        "stable_dt": {
-          "description": "The largest stable step of a single rate transport in s: that of the fastest cell, the\nstep of the finest level at most.",
-          "format": "double",
-          "type": "number"
+        "steps": {
+          "description": "The steps taken from time 0 to `time.end`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "timings": {
           "$ref": "#/$defs/VoxelTransportTimings",
@@ -436,10 +399,10 @@
       },
       "required": [
         "field",
-        "base_dt",
-        "stable_dt",
-        "base_steps",
-        "levels",
+        "dt",
+        "steps",
+        "depth",
+        "courant",
         "residual",
         "timings"
       ],
@@ -455,7 +418,7 @@
           "type": "number"
         },
         "plan": {
-          "description": "The plan (the finite volumes, the levels) and the transport on its device.",
+          "description": "The plan (the finite volumes, the order of the sweep) and the transport on its device.",
           "format": "double",
           "type": "number"
         },

@@ -255,18 +255,6 @@ impl Wells {
         }
     }
 
-    /// The levels of each bin's wells as a mask: bit `level(w)` of each well `w` it lists, the
-    /// bins in their order (none without wells).
-    pub(crate) fn bin_levels(&self, level: impl Fn(usize) -> u8) -> Vec<u32> {
-        let bins = &self.bins;
-        (bins.offsets.windows(2))
-            .map(|o| {
-                (bins.wells[o[0] as usize..o[1] as usize].iter())
-                    .fold(0u32, |mask, &w| mask | 1 << level(w as usize))
-            })
-            .collect()
-    }
-
     /// The samples of the voxel `ijk` inside the ball of well `w`: 0 outside its box.
     pub(crate) fn inside(&self, w: usize, ijk: [usize; 3]) -> u32 {
         let well = &self.wells[w];
@@ -294,20 +282,38 @@ impl Wells {
     /// link of the well `w` with the voxels' tissue fractions `tissue`, in the order of the
     /// voxels: those of its ball of a weight above 0.
     pub fn for_each_link(&self, w: usize, tissue: &[f32], mut f: impl FnMut(usize, f64)) {
+        self.for_each_link_in_rows(w, tissue, |_, v, g| f(v, g));
+    }
+
+    /// The number of rows along x of the box of the well `w`'s ball, `size[1] * size[2]`.
+    pub(crate) fn box_rows(&self, w: usize) -> usize {
+        let [_, sy, sz] = self.wells[w].size;
+        sy as usize * sz as usize
+    }
+
+    /// [`Wells::for_each_link`], calling `f` with the row of each link's voxel in the box of the
+    /// ball besides (`y + size[1] z` of its place in the box, below [`Wells::box_rows`]).
+    pub(crate) fn for_each_link_in_rows(
+        &self,
+        w: usize,
+        tissue: &[f32],
+        mut f: impl FnMut(usize, usize, f64),
+    ) {
         let well = &self.wells[w];
         let [_, sy, sz] = well.size.map(|n| n as usize);
         let [ox, oy, oz] = well.origin.map(|n| n as usize);
         let [nx, ny, _] = self.dims;
         for z in 0..sz {
             for y in 0..sy {
-                let row = &self.rows[well.rows as usize + y + sy * z];
+                let at = y + sy * z;
+                let row = &self.rows[well.rows as usize + at];
                 let samples = &self.samples[well.samples as usize + row.samples as usize..];
                 let base = ox + nx * (oy + y + ny * (oz + z));
                 for x in usize::from(row.first)..usize::from(row.end) {
                     let v = base + x;
                     let w_v = weight(row.inside(x, samples), tissue[v]);
                     if w_v > 0.0 {
-                        f(v, well.conductance * w_v / well.weight);
+                        f(at, v, well.conductance * w_v / well.weight);
                     }
                 }
             }
@@ -601,10 +607,10 @@ impl BallRow {
 }
 
 /// The fewest voxels along a bin's edge: about a bin per 8 voxels at most (more on small or odd
-/// grids, whose bins at the upper faces are cut), so that the bins' offsets and level masks (4
-/// bytes each a bin) take about a byte per voxel at most however small the balls.
-/// Wider bins list more wells for a voxel to pass over: at 4 voxels a base step of set 1000 trees
-/// at 1000 um (balls 9 voxels wide, bins of 2) took 19 % longer.
+/// grids, whose bins at the upper faces are cut), so that the bins' offsets (4 bytes a bin) take
+/// about half a byte per voxel at most however small the balls. Wider bins list more wells for a
+/// voxel to pass over: at 4 voxels a step of the explicit transport of set 1000 trees at 1000 um
+/// (balls 9 voxels wide, bins of 2) took 19 % longer.
 pub(crate) const MIN_BIN_EDGE: usize = 2;
 
 /// The bins of `wells` over a grid of `dims` voxels: cubes of an eighth of the widest box, at

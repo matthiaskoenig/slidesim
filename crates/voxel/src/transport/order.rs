@@ -58,7 +58,8 @@ pub struct OrderTimes {
 
 impl SweepOrder {
     /// The sweep order of `plan`'s cells for the flows of `plan`, which `flow` (the perfusion
-    /// solution the plan was built of) drives: the cells sorted by the pressures of `flow`, then
+    /// solution the plan was built of) drives, as [`TransportPlan::new`] builds it at its end
+    /// ([`TransportPlan::order`]): the cells sorted by the pressures of `flow`, then
     /// each cell's depth from the cells upwind of it over its faces and well links. The boundary
     /// faces (beads and roots) join no two cells and add no edge; a field without advection has
     /// no flow, and every cell is in the one wavefront.
@@ -68,7 +69,10 @@ impl SweepOrder {
     /// the first such flow met in the order; [`VoxelError::Contract`] for a plan whose faces are
     /// released ([`TransportPlan::faces_released`]) and for pressures of `flow` that are not
     /// those of the plan's problem (their lengths).
-    pub fn new(plan: &TransportPlan, flow: &PerfusionSolution) -> Result<SweepOrder, VoxelError> {
+    pub(crate) fn new(
+        plan: &TransportPlan,
+        flow: &PerfusionSolution,
+    ) -> Result<SweepOrder, VoxelError> {
         plan.ensure_faces()?;
         let sorting = Instant::now();
         let pressures = pressures(plan, flow)?;
@@ -91,6 +95,19 @@ impl SweepOrder {
         })
     }
 
+    /// The order of no cells, which a plan holds until it has built its own.
+    pub(crate) fn empty() -> SweepOrder {
+        SweepOrder {
+            depth: Vec::new(),
+            cells: Vec::new(),
+            offsets: vec![0],
+            times: OrderTimes {
+                sort: 0.0,
+                depth: 0.0,
+            },
+        }
+    }
+
     /// The number of wavefronts `D`: one more than the greatest depth of a cell (0 for a plan
     /// without cells).
     pub fn depth(&self) -> usize {
@@ -104,6 +121,11 @@ impl SweepOrder {
     /// Where `d` is not below [`SweepOrder::depth`].
     pub fn wavefront(&self, d: usize) -> &[u32] {
         &self.cells[self.offsets[d]..self.offsets[d + 1]]
+    }
+
+    /// The cells by wavefront, each wavefront's ascending: the wavefronts one after the other.
+    pub fn cells(&self) -> &[u32] {
+        &self.cells
     }
 
     /// The depth of the cell `c`: the length of the longest upwind path into it.

@@ -4,7 +4,6 @@
 mod transport;
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
@@ -16,7 +15,9 @@ use contracts::{
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
-use self::transport::{Transported, ensure_fields_fit, plan_field, stops, transport_field};
+use self::transport::{
+    Transported, check_steps, ensure_fields_fit, plan_field, stops, transport_field,
+};
 use crate::host::HostRun;
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
@@ -51,11 +52,10 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// opens and else the CPU, with a line on stderr saying why) with `threads` host threads (else
 /// [`THREADS_ENV`], else the CPUs the process may use), in the study's `voxel.precision` on CUDA
 /// and in double on the CPU. Then it transports each field of the study, one after the other,
-/// on the same device and in the same precision, from time 0 to `time.end` (its base step the
-/// step at which the median tissue cell is stable, at most `voxel.curve_dt`, `time.end` and the
-/// longest step within the levels it takes, `voxel.levels_max` and on a CUDA device at most
-/// 16, so that it never refuses for its levels; stopping at every output and curve time), and
-/// writes the store:
+/// on the same device and in the same precision, from time 0 to `time.end` by the implicit sweep
+/// in steps of `time.dt` (each field's step checked against its diffusion bound once the problem
+/// is assembled, before the perfusion is solved; stopping at every output and curve time, the
+/// step before a stop shortened to it), and writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
@@ -86,15 +86,14 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// and for a study or scene that cannot be read or is not a voxel study;
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
-/// ([`host::ensure_host_fits`]), before the vessel set is read, and in the trees mode for one
-/// whose wells (on the CPU their links) it has too little memory for, once the problem is
-/// assembled;
-/// [`VoxelError::Memory`] on a CUDA device for a transport its free memory cannot hold, from an
-/// upper bound of its need ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is
-/// assembled and before the perfusion is solved, else from its exact need before it allocates;
-/// and every error of
-/// [`PerfusionProblem::assemble`], [`perfusion::solve`],
-/// [`crate::transport::TransportPlan::new`], [`crate::transport::TransportPlan::with_dt`],
+/// ([`host::ensure_host_fits`]), before the vessel set is read;
+/// [`VoxelError::Step`] for a `time.dt` above the diffusion bound of a field, once the problem is
+/// assembled and before the perfusion is solved ([`crate::transport::check_step`]);
+/// [`VoxelError::Memory`] on a CUDA device for a transport its free memory cannot hold, from its
+/// arrays ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is assembled and
+/// before the perfusion is solved, else from its whole need before it allocates; and every error
+/// of [`PerfusionProblem::assemble`], [`perfusion::solve`],
+/// [`crate::transport::TransportPlan::new`], [`crate::transport::TransportPlan::with_step`],
 /// [`crate::transport::Transport`] and [`Store`].
 pub fn run(
     study_path: &Path,
@@ -149,10 +148,8 @@ pub fn run(
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
     let host_run = HostRun {
         voxels,
-        links: 0,
         fields: study.fields.len(),
         terminals: spec.terminals,
-        wells: false,
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
@@ -162,30 +159,16 @@ pub fn run(
     let ran = pool.install(|| {
         let trees = raw.as_ref().expect("the trees are read");
         let mut problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
-        if !problem.wells.is_empty() {
-            // With wells the fields but the last keep the voxels' pressures, and the CPU's
-            // transport holds the well links as faces: a grid the host cannot hold with them is
-            // refused now, before the solve. The run already holds the vessel set and the
-            // problem, part of its least need: they count as room.
-            let links = match on {
-                Device::Cpu { .. } => problem.wells.links_total(&problem.fractions.tissue),
-                Device::Cuda(_) => 0,
-            };
-            let room = host::available_host_memory();
-            let room = host::room_with_resident(room, host::resident_host_memory());
-            let with_wells = HostRun {
-                links,
-                wells: true,
-                ..host_run
-            };
-            host::ensure_host_fits(&with_wells, &on, room)?;
-        }
+        // Every field's step against its diffusion bound, which the tissue fractions and the
+        // beads decide: a step too long for any field is refused now, before the solve and the
+        // first field's steps.
+        check_steps(&problem, &study.fields, study.time.dt)?;
         if let Device::Cuda(gpu) = &on {
-            // The transport's device memory, bounded from the problem's cells and faces before
+            // The transport's arrays on the device, from the problem's cells and faces before
             // the perfusion is solved: a grid whose transport cannot fit is refused now, not
             // after the solve and the properties.
             let free = gpu.free_memory()?;
-            ensure_fields_fit(&problem, &study.fields, &options, precision, free)?;
+            ensure_fields_fit(&problem, &study.fields, precision, free)?;
         }
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
@@ -193,7 +176,7 @@ pub fn run(
 
         log::info!("voxel run: perfusion");
         let solving = Instant::now();
-        let mut solution = perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?;
+        let solution = perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?;
         let solve = solving.elapsed().as_secs_f64();
         // The conductances are the solve's alone.
         problem.face_g = Default::default();
@@ -218,10 +201,8 @@ pub fn run(
         let pressure: Vec<f32> = solution.tissue_pa.iter().map(|&p| p as f32).collect();
         store.write_property("pressure", &pressure, None)?;
         drop(pressure);
-        // The plans of the trees mode compute the well links' flows from the voxels' pressures.
-        if problem.wells.is_empty() {
-            solution.tissue_pa = Arc::default();
-        }
+        // The plans keep the voxels' pressures until the last is built: each builds its sweep
+        // order from them, and in the trees mode its well links' flows.
         store.write_property("lumen_fraction", &problem.fractions.lumen, None)?;
         // The plans need of the fractions the tissue's alone.
         problem.fractions.lumen = Vec::new();
@@ -266,7 +247,7 @@ pub fn run(
             log::info!("voxel run: transport of {}: plan", field.id);
             let planning = Instant::now();
             let (problem, solution) = perfused.as_ref().expect("the last field drops them");
-            let plan = plan_field(problem, solution, field, &options, &on, study.time.end)?;
+            let plan = plan_field(problem, solution, field, &options, study.time.dt)?;
             if i + 1 == study.fields.len() {
                 perfused = None;
             }
@@ -331,8 +312,9 @@ pub fn run(
 }
 
 /// The parts of `study` the voxel engine does not run, as the study names them: `cells`,
-/// `result.raster`, and the finite elements' `solver` and `mesh` options where the study sets
-/// them. The run prints them in one line on stderr.
+/// `result.raster`, `time.adaptive` where it is true (the step is `time.dt`), and the finite
+/// elements' `solver` and `mesh` options where the study sets them. The run prints them in one
+/// line on stderr.
 pub fn parts_not_run(study: &Study) -> Vec<String> {
     let mut parts = Vec::new();
     if study.cells.is_some() {
@@ -340,6 +322,9 @@ pub fn parts_not_run(study: &Study) -> Vec<String> {
     }
     if (study.result.as_ref()).is_some_and(|r| r.raster.is_some()) {
         parts.push("result.raster".into());
+    }
+    if study.time.adaptive {
+        parts.push("time.adaptive".into());
     }
     if study.solver != SolverOptions::default() {
         parts.push("solver".into());
@@ -497,5 +482,10 @@ mod tests {
         study.mesh.refinements = 1;
         study.solver.linear_rtol = 1e-8;
         assert_eq!(parts_not_run(&study), ["solver", "mesh.refinements"]);
+        study.time.adaptive = true;
+        assert_eq!(
+            parts_not_run(&study),
+            ["time.adaptive", "solver", "mesh.refinements"]
+        );
     }
 }

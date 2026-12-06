@@ -410,26 +410,36 @@ study is checked against its scene (`contracts::check_voxels`):
   ([result/3](#result3)).
 - Without `voxel`, the default `curve_dt` of 1 s gives at most a million curve times over
   `time.end` (with `voxel`, its `curve_dt` is checked as the study loads).
+- `time.dt` is the step of the transport, the implicit sweep, at most each field's diffusion
+  bound `0.45 min S / sum D` (a cell's blood volume `S` over the diffusive conductances `D` of its
+  faces; in a full tissue voxel of size `h` it is `0.45 h^2 / (6 d)` for the diffusion
+  coefficient `d`, 250 s at 1000 um, 2.5 s at 100 um and 0.1 s at 20 um for gadoxetate's 300
+  um^2/s; lower where partial tissue voxels meet, 6.6 s instead of 10 s in set 10 at 200 um in the
+  trees mode). A run checks every field's bound once the perfusion problem is assembled, before
+  the solve, and refuses a step above any of them naming the field, the bound and the voxel of
+  its worst cell. The shipped voxel studies step with 0.25 s, the step the accuracy gates chose
+  (time error within 3 % of a run at a 16th of it). `time.adaptive` takes no part.
 
 The options of the engine, `voxel`, all optional:
 
 | Key | Meaning |
 | --- | --- |
 | `precision` | the precision of the states and kernels on a GPU, `single` (default) or `double`; the CPU, the reference, always computes in double, and the sums of amounts and balances are double on both |
-| `levels_max` | the most time step levels of the multirate transport above level 0 (a level halves the step), in [1, 63], default 24. A run never refuses for its levels: where the fastest cell would need more at the base step, the run shortens the base step to that cell's stable step times `2^L`, `L` the levels it takes: `levels_max`, and on a CUDA device at most 16 (its graph of a base step doubles with each level). The summary's `base_dt` and `stable_dt` show it; set 10 needs 9 to 11 levels, so the default shortens nothing there |
-| `cfl` | the Courant number of the transport's steps, in (0, 0.5], default 0.45; above 0.5 the MUSCL faces, which take up to twice their upwind cell's value out of it, may turn a concentration negative |
 | `inflow` | the inflow concentration of a field at an inflow tag over time, `[{"tag", "field", "points"}]`: at most one table per tag and field, the field one of the study's, `points` `[time s, concentration mM]` pairs, at least one, the times finite, >= 0 and strictly increasing, the concentrations finite and >= 0; piecewise linear between the points, constant before the first and after the last. Without a table the field's constant `dirichlet` boundary on the tag gives it |
 | `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |
-| `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1, giving at most a million curve times over `time.end` (the end among them; the error names the least step); the transport's base step is at most this |
+| `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1, giving at most a million curve times over `time.end` (the end among them; the error names the least step); the transport stops at each, the step before it shortened to it |
 
 The engine solves the steady perfusion, transports each field of the study through it from
 time 0 to `time.end` and writes both ([result/3](#result3), [voxel-summary/1](#voxel-summary1)):
 of the study it runs the scene, the perfusion, the fields, `time.end` and `time.outputs` (the
-store's output times) and every `voxel` option. It chooses its own time steps from the flows
-(the multirate levels, [Transport](methods/voxel/transport.md#in-a-run)), so `time.dt` and
-`time.adaptive`, which the finite elements step with, take no part. A field is carried by the
-blood alone: its coefficients are constants (no table over a map), with a diffusion coefficient
->= 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
+store's output times), `time.dt` (the transport's step) and every `voxel` option. The transport is
+first-order upwind backward Euler solved exactly by one sweep over the wavefronts of the flows'
+upwind graph, the diffusion explicit ([Transport](methods/voxel/transport.md#in-a-run)): the
+advection takes any step, the diffusion bounds it. It stops at every output and curve time: whole
+steps of `time.dt`, then the rest in one step, or in two equal steps where it is one to two steps.
+`time.adaptive` takes no part. A field is carried by the
+blood alone: its coefficients are constants (no table over a map), with a diffusion
+coefficient > 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
 cell's uptake belongs to the cell models), an `initial` concentration >= 0 and `dirichlet`
 boundaries alone; a study of another is refused before the vessel set is read. `cells`,
 `result.raster` and the finite elements' `solver` and `mesh` options are not run: a run lists
@@ -935,17 +945,17 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   unknowns of `|A| |x| + |b|`: the rounding of the residual, which grows with the grid, puts a
   floor under the imbalance (about 0.15 of `eps * S / inflow`), and the tolerance stays above
   it. Flows in um^3/s, pressures in Pa.
-- `transport`: per field, in the order of the study's fields, its `field` (the `id`), the base
-  step `base_dt` (s: the step at which the median tissue cell is stable, at most
-  `voxel.curve_dt`, `time.end` and `stable_dt` times `2^L` for the levels the run takes,
-  `voxel.levels_max` and on a CUDA device at most 16; a base step that ends past an output or
-  curve time is shortened to it), the `stable_dt` of a single rate transport (s, the fastest cell's), the
-  `base_steps` taken, per multirate level from 0 (`levels`) its `level`, its `cells`, its `faces`
-  (the boundary faces among them), its `steps` (`2^level` per base step) and its `face_events`
-  (faces times steps), the largest balance `residual` over the output and curve times (the totals'
-  `<id>.residual`) and its `timings` in s: `plan` (the finite volumes, the levels, the transport
-  on its device), `steps` (the steps with the totals) and `output` (the field and its lumen
-  concentrations read and written at the output times).
+- `transport`: per field, in the order of the study's fields, its `field` (the `id`), its step
+  `dt` (s, the study's `time.dt`; a step that ends past an output or curve time is shortened to
+  it), its diffusion bound `bound_dt` (s, `0.45 min S / sum D` over the cells, at least `dt`;
+  `null` where nothing diffuses, no cell having a diffusive face, so no bound holds), the
+  `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront solved together
+  after the cells upwind of them), the `courant` number of the step (`dt max (sum Q_in) / S` over the
+  cells with the flows into each, which the implicit sweep allows at any value), the largest
+  balance `residual` over the output and curve times (the totals' `<id>.residual`) and its
+  `timings` in s: `plan` (the finite volumes, the order of the sweep, the transport on its device),
+  `steps` (the steps with the totals) and `output` (the field and its lumen concentrations read
+  and written at the output times).
 - `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the perfusion
   problem), `perfusion` (the solve), `transport` (the fields' plans and steps), `output` (the
   store: the properties, the vessels with, in the beads mode, the trees' graph, the fields at the

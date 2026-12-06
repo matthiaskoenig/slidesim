@@ -100,35 +100,16 @@ pub fn tube(r_um: f64, dp: f64) -> PerfusionProblem {
     }
 }
 
-/// The plan of `problem` and `flow` for `field` with `options` at its largest stable step: a
-/// single level, every cell stepping together.
-pub fn plan_at_stable_step(
+/// The plan of `problem` and `flow` for `field` with `options` and the sweep's step `dt` s,
+/// built on one thread.
+pub fn plan_at(
     problem: &PerfusionProblem,
     flow: &PerfusionSolution,
     field: &FieldSpec,
     options: &VoxelOptions,
+    dt: f64,
 ) -> TransportPlan {
-    let plan = TransportPlan::new(problem, flow, field, options).unwrap();
-    let dt = plan.stable_dt();
-    assert!(dt.is_finite() && dt > 0.0, "stable step {dt}");
-    let plan = plan.with_dt(dt).unwrap();
-    assert_eq!(plan.levels().max, 0, "levels at the stable step");
-    plan
-}
-
-/// The plan of `problem` and `flow` for `field` with `options` at its base step
-/// ([`TransportPlan::base_dt`]): the median tissue cell at level 0, faster cells on finer
-/// levels.
-pub fn plan_at_base_step(
-    problem: &PerfusionProblem,
-    flow: &PerfusionSolution,
-    field: &FieldSpec,
-    options: &VoxelOptions,
-) -> TransportPlan {
-    let plan = TransportPlan::new(problem, flow, field, options).unwrap();
-    let dt = plan.base_dt();
-    assert!(dt.is_finite() && dt > 0.0, "base step {dt}");
-    plan.with_dt(dt).unwrap()
+    on_one_thread(|| TransportPlan::new(problem, flow, field, options)?.with_step(dt)).unwrap()
 }
 
 /// The study, the scene's voxel grid at `voxel_um` and the vessel set of set 10 in a mode, with
@@ -146,14 +127,32 @@ pub fn set_10(mode: &str, voxel_um: f64) -> (VoxelSpec, Perfusion, FieldSpec, Ve
     (spec, study.perfusion.unwrap(), field, raw)
 }
 
-/// Set 10 in a mode at `voxel_um`: the problem, its perfusion and the study's field.
+/// Set 10 in a mode at `voxel_um`: the problem, its perfusion and the study's field, on one CPU
+/// thread.
 pub fn set_10_flow_at(
     mode: &str,
     voxel_um: f64,
 ) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
+    set_10_flow_on(mode, voxel_um, 1)
+}
+
+/// [`set_10_flow_at`] on `threads` CPU threads: the same bits as on one (the perfusion's tests of
+/// one and four threads).
+pub fn set_10_flow_on(
+    mode: &str,
+    voxel_um: f64,
+    threads: usize,
+) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
     let (spec, perfusion, field, raw) = set_10(mode, voxel_um);
-    let problem = on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap();
-    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-10).unwrap();
+    let pool = ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap();
+    let problem = pool
+        .install(|| PerfusionProblem::assemble(&spec, &perfusion, &raw))
+        .unwrap();
+    let device = Device::Cpu { threads };
+    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
     (problem, flow, field)
 }
 

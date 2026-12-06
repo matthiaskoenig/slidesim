@@ -2645,7 +2645,7 @@ fn an_invalid_voxel_study_reports_its_own_error_before_petsc() {
     let dir = scratch("an_invalid_voxel_study_reports_its_own_error_before_petsc");
     let study = voxel_beads_study(&dir, 4000.0);
     let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
-    value["voxel"] = serde_json::json!({"cfl": 2});
+    value["voxel"] = serde_json::json!({"curve_dt": 0});
     std::fs::write(&study, value.to_string()).unwrap();
     let out = dir.join("out");
     let no_petsc = PathBuf::from(format!(
@@ -2668,7 +2668,7 @@ fn an_invalid_voxel_study_reports_its_own_error_before_petsc() {
         let stderr = &run.stderr;
         assert_eq!(run.status.unwrap().code(), Some(1), "{device:?}: {stderr}");
         assert!(
-            stderr.contains("voxel.cfl must be in"),
+            stderr.contains("voxel.curve_dt must be finite and > 0"),
             "{device:?}: {stderr}"
         );
         for other in ["--device", "finite elements", "PETSc", "CUDA"] {
@@ -2687,7 +2687,7 @@ fn an_invalid_voxel_study_reports_its_own_error_before_petsc() {
 
 /// A voxel run transports the study's fields and writes each at every output time: level 0 of
 /// `fields/ged` is `[T, nz, ny, nx]`, every level has a range per output time, a voxel outside
-/// the blood (a bead) is NaN, and the summary has the transport's levels.
+/// the blood (a bead) is NaN, and the summary has the transport's steps.
 #[test]
 fn voxel_run_writes_fields_at_every_output_time() {
     let dir = scratch("voxel_run_writes_fields_at_every_output_time");
@@ -2741,16 +2741,13 @@ fn voxel_run_writes_fields_at_every_output_time() {
         panic!("one field: {:?}", summary.transport);
     };
     assert_eq!(transport.field, "ged");
-    assert!(transport.base_steps > 0 && transport.base_dt <= 1.0);
-    assert!(transport.stable_dt <= transport.base_dt);
-    let cells: u64 = transport.levels.iter().map(|l| l.cells).sum();
-    let free = bead.iter().filter(|&&t| t == 0.0).count() as u64;
-    assert_eq!(cells, free, "a cell per voxel outside the beads");
-    for (l, level) in transport.levels.iter().enumerate() {
-        assert_eq!(level.level, l as u32);
-        assert_eq!(level.steps, transport.base_steps << l);
-        assert_eq!(level.face_events, level.faces * level.steps);
-    }
+    // The shipped step, 0.25 s, to 30 s.
+    assert_eq!((transport.dt, transport.steps), (0.25, 120));
+    assert!(
+        transport
+            .bound_dt
+            .is_some_and(|bound| transport.dt <= bound)
+    );
     assert!(summary.phases.transport > 0.0);
 }
 
@@ -2852,39 +2849,36 @@ fn totals_close_the_balance() {
     assert!(lumen[pieces as usize..].iter().any(|&u| u > 0.0));
 }
 
-/// `voxel.levels_max` caps the levels by shortening the base step, never by refusing: with 1
-/// level above level 0 the run takes two levels, its base step twice the stable step of its
-/// fastest cell, below the median tissue cell's.
+/// The summary reports a field's transport as the implicit sweep ran it: the step (the study's
+/// `time.dt`), its diffusion bound, the steps, the depth of the sweep and its Courant number;
+/// the stdout line tells the same. The multirate scheme's keys are gone.
 #[test]
-fn levels_max_shortens_the_base_step() {
-    let dir = scratch("levels_max_shortens_the_base_step");
+fn the_voxel_summary_reports_the_step_and_the_depth() {
+    let dir = scratch("the_voxel_summary_reports_the_step_and_the_depth");
     let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 1.0], |study| {
-        study["voxel"] = serde_json::json!({"levels_max": 1});
+        study["time"]["dt"] = Value::from(0.25);
     });
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
     run_args.extend(["--device".to_string(), "cpu".to_string()]);
     let run = slidesim(&run_args);
     assert_success(&run);
-    assert!(run.stdout.contains("on 2 levels"), "{}", run.stdout);
     let transport = &summary_json(&out)["transport"][0];
     let number = |key: &str| transport[key].as_f64().unwrap();
-    assert_eq!(number("base_dt"), 2.0 * number("stable_dt"), "{transport}");
-    assert_eq!(
-        transport["levels"].as_array().unwrap().len(),
-        2,
-        "{transport}"
-    );
+    assert_eq!(number("dt"), 0.25, "{transport}");
+    assert_eq!(transport["steps"].as_u64(), Some(4), "{transport}");
+    assert!(transport["depth"].as_u64().unwrap() >= 1, "{transport}");
+    assert!(number("bound_dt") >= 0.25, "{transport}");
+    assert!(number("courant") > 0.0, "{transport}");
     assert!(number("residual") <= 1e-12, "{transport}");
-    // Unshortened, the base step is the median tissue cell's, on more levels.
-    let free = voxel_study(&dir, "beads", 1000.0);
-    let out = dir.join("free");
-    let mut run_args = args(&free, &out, &[]);
-    run_args.extend(["--device".to_string(), "cpu".to_string()]);
-    assert_success(&slidesim(&run_args));
-    let unshortened = &summary_json(&out)["transport"][0];
-    assert!(unshortened["base_dt"].as_f64().unwrap() > number("base_dt"));
-    assert!(unshortened["levels"].as_array().unwrap().len() > 2);
+    for gone in ["levels", "base_dt", "stable_dt", "base_steps"] {
+        assert!(transport.get(gone).is_none(), "{gone}: {transport}");
+    }
+    let line = (run.stdout.lines())
+        .find(|l| l.starts_with("transport of ged: "))
+        .unwrap_or_else(|| panic!("{}", run.stdout));
+    assert!(line.contains("4 steps of 2.500e-1 s"), "{line}");
+    assert!(line.contains("sweep depth"), "{line}");
 }
 
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after

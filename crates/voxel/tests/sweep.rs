@@ -1,0 +1,553 @@
+//! The implicit transport on the CPU: first-order upwind backward Euler solved exactly by one
+//! sweep over the wavefronts of the upwind graph, the diffusion explicit, at steps up to 100
+//! times the explicit scheme's stable step within the diffusion bound.
+
+use contracts::{Coefficient, Condition, FieldSpec, Inflow, Precision, VoxelOptions};
+use vessels::TreeId;
+use voxel::perfusion::{self, PerfusionSolution};
+use voxel::transport::{DIFFUSION_SAFETY, Transport, TransportPlan};
+use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
+
+mod common;
+
+use common::box_with_bead_faces;
+use common::reference::Case;
+use common::sweep::{
+    MULTIPLES, Other, at_multiple, couplings, cpu, explicit_limit, random_state, residual,
+};
+use common::transport::{ONE, balance, field, on_one_thread, set_10_flow, tube};
+
+/// The plan of `field` through `problem` with its perfusion `flow` and `options`, built on one
+/// thread.
+fn plan_of(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    field: &FieldSpec,
+    options: &VoxelOptions,
+) -> TransportPlan {
+    on_one_thread(|| TransportPlan::new(problem, flow, field, options)).unwrap()
+}
+
+/// The options holding the concentration `c` mM at the inflow tags of set 10 in `mode`.
+fn constant_inflow(mode: &str, field: &FieldSpec, c: f64) -> VoxelOptions {
+    let tags = match mode {
+        "trees" => ["A_root", "P_root"],
+        _ => ["A_terminal", "P_terminal"],
+    };
+    VoxelOptions {
+        inflow: (tags.iter())
+            .map(|tag| Inflow {
+                tag: (*tag).into(),
+                field: field.id.clone(),
+                points: vec![[0.0, c]],
+            })
+            .collect(),
+        ..VoxelOptions::default()
+    }
+}
+
+/// The bolus case of set 10 in `mode` at 1000 um ([`Case`]).
+fn bolus(mode: &str) -> Case {
+    *(Case::ALL.iter())
+        .find(|c| c.mode == mode && c.voxel_um == 1000.0 && c.bolus)
+        .unwrap()
+}
+
+#[test]
+fn the_sweep_solves_the_backward_euler_upwind_system() {
+    // One step from a random state, the inflow rising over the step (a ramp from 0.2 mM at 0 to
+    // 1 mM at 1000 s), so that the blood entering takes its value at the step's end and a bead
+    // link diffuses towards its value at the start.
+    for mode in ["trees", "beads"] {
+        let (problem, flow, field) = set_10_flow(mode);
+        let mut options = constant_inflow(mode, &field, 0.0);
+        for inflow in &mut options.inflow {
+            inflow.points = vec![[0.0, 0.2], [1000.0, 1.0]];
+        }
+        let plan = plan_of(&problem, &flow, &field, &options);
+        let couplings = couplings(&problem, &flow, &field, &plan);
+        for k in MULTIPLES {
+            let plan = at_multiple(plan.clone(), k);
+            let dt = plan.dt();
+            let mut transport = cpu(plan.clone());
+            let u = random_state(plan.cells(), 7);
+            transport.set_state(&u).unwrap();
+            transport.advance(dt).unwrap();
+            assert_eq!(transport.steps(), 1);
+            let next = transport.state().unwrap();
+            let r = residual(&plan, &couplings, (&u, &next), 0.0, dt);
+            eprintln!("set 10 {mode} at 1000 um, {k} x the explicit limit ({dt:.4e} s): {r:.3e}");
+            assert!(r <= 1e-12, "{mode}, {k} x: residual {r:e} of the storage");
+        }
+    }
+}
+
+/// The tolerance of a constant field of 0.3 mM after 20 steps, relative: 8 ulp of 1 (measured
+/// at most 2.5 on set 10 at 1000 um). 0.3 is no binary fraction, so the products `q 0.3` and
+/// their sums round, and the update's increment `adv - q_in u` is a few ulp of the in-flow, not 0.
+const CONSTANT_TOLERANCE: f64 = 8.0 * f64::EPSILON;
+
+#[test]
+fn a_constant_field_stays_constant_at_any_step() {
+    // At 0.5 every product and sum of the update is exact (a halving) and the field keeps every
+    // bit; at 0.3 they round, and the field stays constant to rounding.
+    for mode in ["trees", "beads"] {
+        let (problem, flow, mut field) = set_10_flow(mode);
+        for c in [0.5, 0.3] {
+            field.initial = c;
+            let options = constant_inflow(mode, &field, c);
+            let plan = plan_of(&problem, &flow, &field, &options);
+            for k in MULTIPLES {
+                let mut transport = cpu(at_multiple(plan.clone(), k));
+                let dt = transport.plan().dt();
+                transport.advance(20.0 * dt).unwrap();
+                let deviation = (transport.state().unwrap().iter())
+                    .map(|u| (u - c).abs() / c)
+                    .fold(0.0, f64::max);
+                eprintln!(
+                    "set 10 {mode} at {c} mM, {k} x the explicit limit: largest deviation \
+                     {deviation:e} relative ({:.2} ulp of 1)",
+                    deviation / f64::EPSILON
+                );
+                if c == 0.5 {
+                    assert_eq!(deviation, 0.0, "{mode}, {k} x");
+                } else {
+                    assert!(
+                        deviation <= CONSTANT_TOLERANCE,
+                        "{mode} at {c} mM, {k} x: deviation {deviation:e} relative"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Steps `transport` 20 times by its plan's step from the concentrations `initial` with the
+/// inflow `inflow` mM, asserting after each step that every value lies within the least and the
+/// greatest of `initial` and `inflow`, exactly.
+fn assert_within_the_data(transport: &mut Transport, initial: &[f64], inflow: f64, what: &str) {
+    let (low, high) = (initial.iter()).fold((inflow, inflow), |(l, h), &u| (l.min(u), h.max(u)));
+    transport.set_state(initial).unwrap();
+    let dt = transport.plan().dt();
+    for n in 1..=20 {
+        transport.advance(f64::from(n) * dt).unwrap();
+        let state = transport.state().unwrap();
+        let (least, greatest) = (state.iter())
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &u| {
+                (l.min(u), h.max(u))
+            });
+        assert!(
+            least >= low && greatest <= high,
+            "{what}, step {n}: values in [{least:e}, {greatest}], the data in [{low:e}, {high}]"
+        );
+    }
+}
+
+#[test]
+fn values_stay_within_the_initial_and_inflow_range_at_any_step() {
+    // A random state with the inflow inside its range, and every cell and the inflow at 1 mM,
+    // the greatest value the data hold: no value passes them, not by an ulp.
+    for mode in ["trees", "beads"] {
+        let (problem, flow, field) = set_10_flow(mode);
+        for inflow in [0.3, 1.0] {
+            let options = constant_inflow(mode, &field, inflow);
+            let plan = plan_of(&problem, &flow, &field, &options);
+            let initial = if inflow == 1.0 {
+                vec![1.0; plan.cells()]
+            } else {
+                random_state(plan.cells(), 11)
+            };
+            for k in MULTIPLES {
+                let mut transport = cpu(at_multiple(plan.clone(), k));
+                let what = format!("{mode}, inflow {inflow} mM, {k} x");
+                assert_within_the_data(&mut transport, &initial, inflow, &what);
+            }
+        }
+    }
+}
+
+#[test]
+fn mass_balance_closes_to_1e_12_at_any_step() {
+    for mode in ["trees", "beads"] {
+        let (problem, flow, field) = set_10_flow(mode);
+        let plan = plan_of(&problem, &flow, &field, &bolus(mode).options());
+        for k in MULTIPLES {
+            let mut transport = cpu(at_multiple(plan.clone(), k));
+            let dt = transport.plan().dt();
+            let start = transport.amounts().unwrap();
+            let start = start.blood + start.lumen;
+            transport.advance(50.0 * dt).unwrap();
+            let residual = balance(&transport, start);
+            let totals = transport.boundary().unwrap();
+            eprintln!(
+                "set 10 {mode}, {k} x the explicit limit, 50 steps of {dt:.4e} s: inflow \
+                 {:.6e}, outflow {:.6e}, continuity {:.3e} mM um^3, balance {residual:.3e}",
+                totals.inflow.iter().sum::<f64>(),
+                totals.outflow.iter().sum::<f64>(),
+                totals.continuity
+            );
+            assert!(
+                residual.abs() <= 1e-12,
+                "{mode}, {k} x: balance {residual:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_front_through_a_tube_arrives_at_volume_over_flow_within_one_step() {
+    let problem = tube(30.0, 1000.0);
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let volume: f64 = problem.graph.nodes.iter().map(|n| n.volume_um3).sum();
+    let transit = volume / flow.root_flow[0];
+    let field = field(0.0, true, &["A_root"], 1.0);
+    let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
+    let dt = transit / 20.0;
+    let mut transport = cpu(on_one_thread(|| plan.with_step(dt)).unwrap());
+    let outlet = problem.graph.terminals[0].node as usize;
+    let mut curve = vec![(0.0, 0.0)];
+    for n in 1..=40 {
+        transport.advance(f64::from(n) * dt).unwrap();
+        curve.push((transport.time(), transport.state().unwrap()[outlet]));
+    }
+    let n = (curve.iter().position(|&(_, c)| c >= 0.5)).expect("the outlet reaches 0.5");
+    let ((t0, c0), (t1, c1)) = (curve[n - 1], curve[n]);
+    let arrival = t0 + (0.5 - c0) / (c1 - c0) * (t1 - t0);
+    eprintln!(
+        "tube of 40 pieces in steps of V / Q / 20: V / Q {transit:.6e} s, arrival {arrival:.6e} s"
+    );
+    assert!(
+        (arrival - transit).abs() <= dt,
+        "arrival {arrival} s against V / Q {transit} s, the step {dt} s"
+    );
+}
+
+#[test]
+fn without_advection_the_sweep_is_forward_euler_diffusion() {
+    let (problem, flow, mut field) = set_10_flow("trees");
+    field.advection = false;
+    let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
+    assert_eq!(plan.order().depth(), 1, "one wavefront");
+    let couplings = couplings(&problem, &flow, &field, &plan);
+    let plan = at_multiple(plan, 1.0);
+    let dt = plan.dt();
+    let u = random_state(plan.cells(), 13);
+    let mut transport = cpu(plan.clone());
+    transport.set_state(&u).unwrap();
+    transport.advance(dt).unwrap();
+    let next = transport.state().unwrap();
+    let mut worst: f64 = 0.0;
+    for (c, &s) in plan.storage().iter().enumerate() {
+        let mut sum = 0.0;
+        let mut scale = u[c];
+        for k in couplings[c].iter().filter(|k| k.d > 0.0) {
+            let Other::Cell(o) = k.other else {
+                panic!("a boundary in the trees mode diffuses");
+            };
+            sum += k.d * (u[o] - u[c]);
+            scale = scale.max(u[o]);
+        }
+        let expected = u[c] + dt / s * sum;
+        worst = worst.max((next[c] - expected).abs() / scale);
+    }
+    eprintln!("set 10 trees without advection, one step of {dt:.4e} s: {worst:e} relative");
+    assert!(worst <= 1e-15, "{worst:e}");
+
+    // Without diffusion either, nothing changes a value: no step bound, every bit kept.
+    field.diffusion = Coefficient::Constant(0.0);
+    let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
+    assert_eq!(on_one_thread(|| plan.bound_dt()), f64::INFINITY);
+    let mut transport = cpu(on_one_thread(|| plan.with_step(1.0)).unwrap());
+    transport.set_state(&u).unwrap();
+    transport.advance(10.0).unwrap();
+    let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert!(
+        bits(&transport.state().unwrap()) == bits(&u),
+        "a value changed"
+    );
+}
+
+#[test]
+fn a_voxel_without_open_faces_keeps_its_value() {
+    // A box between bead faces whose centre voxel's six neighbours hold no tissue: the centre is
+    // a cell without a face, of depth 0, and keeps its value while the field flows around it.
+    let mut problem = box_with_bead_faces([7, 5, 5], 100.0, 1.0, 0.0);
+    let grid = problem.grid;
+    let centre = grid.index([3, 2, 2]);
+    let [nx, ny, _] = grid.dims;
+    let stride = [1, nx, nx * ny];
+    for d in 0..3 {
+        for w in [centre - stride[d], centre + stride[d]] {
+            problem.fractions.tissue[w] = 0.0;
+            for e in 0..3 {
+                problem.face_g[e][w] = 0.0;
+                if grid.ijk(w)[e] > 0 {
+                    problem.face_g[e][w - stride[e]] = 0.0;
+                }
+            }
+        }
+    }
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let field = field(0.2, true, &["A_terminal", "P_terminal"], 1.0);
+    let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
+    let cell = plan.cell_of_voxel(centre).expect("the centre is a cell");
+    assert_eq!(plan.order().depth_of(cell), 0);
+    for k in [1.0, 10.0] {
+        let mut transport = cpu(at_multiple(plan.clone(), k));
+        let dt = transport.plan().dt();
+        let mut u = vec![0.2; plan.cells()];
+        u[cell] = 0.7;
+        transport.set_state(&u).unwrap();
+        transport.advance(10.0 * dt).unwrap();
+        let state = transport.state().unwrap();
+        assert_eq!(state[cell].to_bits(), 0.7f64.to_bits(), "{k} x");
+        assert!(
+            state.iter().any(|&x| x > 0.2),
+            "{k} x: nothing flowed in around it"
+        );
+    }
+}
+
+#[test]
+fn boundaries_take_their_value_by_the_sign_of_their_flow() {
+    // The venous face (the last x) above the other, which is retagged portal: blood enters at
+    // the venous bead, bringing 0 (a venous tag takes no inflow), and leaves into the portal
+    // bead, its amount all outflow of `P_terminal` (advected and diffused away alike).
+    let mut problem = box_with_bead_faces([12, 4, 4], 100.0, 0.0, 1.0);
+    for tag in &mut problem.bead_tag {
+        if *tag == 1 {
+            *tag = 2;
+        }
+    }
+    problem.bead_pa = [f64::NAN, f64::NAN, 0.0, 1.0];
+    let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
+    let field = field(0.5, true, &[], 0.0);
+    let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
+    let tags: Vec<&str> = plan.boundaries().iter().map(|b| b.tag.as_str()).collect();
+    assert_eq!(tags, ["A_terminal", "P_terminal", "V_terminal"]);
+    let grid = problem.grid;
+    let beside: Vec<usize> = (0..grid.len())
+        .filter(|&v| grid.ijk(v)[0] == 10)
+        .map(|v| plan.cell_of_voxel(v).unwrap())
+        .collect();
+    let bound = on_one_thread(|| plan.bound_dt());
+    // The flow of 1 Pa over 12 voxels bounds 100 times the explicit limit out.
+    let steps: Vec<f64> = (MULTIPLES.iter())
+        .map(|k| k * explicit_limit(&plan))
+        .filter(|&dt| dt <= bound)
+        .chain([bound])
+        .collect();
+    eprintln!("steps {steps:?} s, the diffusion bound {bound} s");
+    assert!(steps.len() >= 3, "{steps:?}");
+    for dt in steps {
+        let mut transport = cpu(on_one_thread(|| plan.clone().with_step(dt)).unwrap());
+        let start = transport.amounts().unwrap().blood;
+        let mut last = 0.5;
+        for n in 1..=20 {
+            transport.advance(f64::from(n) * dt).unwrap();
+            let state = transport.state().unwrap();
+            let highest = beside.iter().map(|&c| state[c]).fold(0.0, f64::max);
+            assert!(highest < last, "step {n} of {dt} s: {highest} after {last}");
+            last = highest;
+        }
+        let totals = transport.boundary().unwrap();
+        eprintln!(
+            "{dt:.4e} s: beside the venous face at most {last:.4e} mM after 20 steps; inflow \
+             {:?}, outflow {:?}",
+            totals.inflow, totals.outflow
+        );
+        assert_eq!(totals.inflow, [0.0; 3], "{dt} s: nothing brought any in");
+        assert!(
+            totals.outflow[1] > 0.0,
+            "{dt} s: nothing left into the portal bead"
+        );
+        assert_eq!((totals.outflow[0], totals.outflow[2]), (0.0, 0.0), "{dt} s");
+        let residual = balance(&transport, start);
+        assert!(residual.abs() <= 1e-12, "{dt} s: balance {residual:e}");
+    }
+}
+
+#[test]
+fn an_arterial_ball_voxel_above_its_node_feeds_the_node() {
+    // R17's draining terminals: a ball voxel of an arterial or portal well at a pressure above
+    // its node's flows into the node. The field 1 mM in that voxel alone, 0 elsewhere and at the
+    // inflow: after one step the node holds what the voxel's blood (and whatever reached the
+    // node's other upwind cells within the step) brought it.
+    let (problem, flow, mut field) = set_10_flow("trees");
+    field.initial = 0.0;
+    for b in &mut field.boundaries {
+        b.condition = Condition::Dirichlet { value: 0.0 };
+    }
+    let options = VoxelOptions::default();
+    let plan = plan_of(&problem, &flow, &field, &options);
+    let (well, voxel, q) = (problem.wells.wells().iter().enumerate())
+        .filter(|(_, well)| {
+            let tree = problem.graph.nodes[well.node as usize].tree;
+            tree == TreeId::A || tree == TreeId::P
+        })
+        .find_map(|(w, well)| {
+            let (voxels, flows) = flow.well_flows(&problem, w);
+            (voxels.iter().zip(&flows))
+                .find(|&(_, &q)| q < 0.0)
+                .map(|(&v, &q)| (well, v as usize, q))
+        })
+        .expect("an arterial or portal ball voxel above its node");
+    let node = plan.tissue_cells() + well.node as usize;
+    let cell = plan.cell_of_voxel(voxel).unwrap();
+    let couplings = couplings(&problem, &flow, &field, &plan);
+    for k in MULTIPLES {
+        let plan = at_multiple(plan.clone(), k);
+        let dt = plan.dt();
+        let mut u = vec![0.0; plan.cells()];
+        u[cell] = 1.0;
+        let mut transport = cpu(plan.clone());
+        transport.set_state(&u).unwrap();
+        transport.advance(dt).unwrap();
+        let next = transport.state().unwrap();
+        let (mut q_in, mut brought) = (0.0, 0.0);
+        for c in couplings[node].iter().filter(|c| c.q > 0.0) {
+            q_in += c.q;
+            let Other::Cell(up) = c.other else {
+                panic!("the node of a well takes no root's inflow");
+            };
+            brought += c.q * next[up];
+        }
+        let own = -q * next[cell];
+        assert!(own > 0.0, "{k} x: the voxel brought nothing");
+        let expected = dt * brought / (plan.storage()[node] + dt * q_in);
+        let relative = (next[node] - expected).abs() / expected;
+        eprintln!(
+            "{k} x: the node {} of tree {:?} at {:.6e} mM, the voxel's share {:.4} of what came \
+             in, {relative:e} relative",
+            well.node,
+            problem.graph.nodes[well.node as usize].tree,
+            next[node],
+            own / brought
+        );
+        assert!(
+            relative <= 1e-15,
+            "{k} x: {} against {expected}",
+            next[node]
+        );
+    }
+}
+
+#[test]
+fn the_well_links_of_set_10_trees_run_both_ways() {
+    // Both signs of a well link's flow, which the order and the sweep take each their own way.
+    let (problem, flow, _) = set_10_flow("trees");
+    let (mut into, mut out) = (0, 0);
+    for w in 0..problem.wells.wells().len() {
+        let (_, flows) = flow.well_flows(&problem, w);
+        into += flows.iter().filter(|&&q| q > 0.0).count();
+        out += flows.iter().filter(|&&q| q < 0.0).count();
+    }
+    eprintln!("well links into the tissue {into}, into the nodes {out}");
+    assert!(into > 0 && out > 0, "{into} and {out}");
+}
+
+#[test]
+fn a_step_above_the_diffusion_bound_is_refused_naming_the_bound() {
+    let (problem, flow, field) = set_10_flow("beads");
+    let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
+    let bound = on_one_thread(|| plan.bound_dt());
+    assert!(bound.is_finite() && bound > 0.0, "{bound}");
+    let error = on_one_thread(|| plan.clone().with_step(1.01 * bound)).unwrap_err();
+    let message = error.to_string();
+    eprintln!("{message}");
+    let VoxelError::Step {
+        field: id,
+        dt,
+        bound: named,
+        voxel,
+    } = &error
+    else {
+        panic!("not a step error: {error}");
+    };
+    assert_eq!((id.as_str(), *dt, *named), ("ged", 1.01 * bound, bound));
+    // The voxel named is a cell whose own bound is the plan's.
+    let cell = plan
+        .cell_of_voxel(problem.grid.index(*voxel))
+        .expect("the voxel is a cell");
+    let diffusive = on_one_thread(|| plan.diffusive_conductances());
+    let own = DIFFUSION_SAFETY * plan.storage()[cell] / diffusive[cell];
+    assert_eq!(own, bound);
+    assert!(message.contains(&bound.to_string()), "{message}");
+    assert!(message.contains(&format!("{voxel:?}")), "{message}");
+    assert!(on_one_thread(|| plan.with_step(bound)).is_ok());
+}
+
+#[test]
+fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
+    // Its six faces' harmonic means are `2 t / (1 + t)` of its tissue `t`: `sum D / S = 12 d /
+    // (h^2 (1 + t))`, twice a full voxel's, the worst a partial voxel gets.
+    let h = 100.0;
+    let grid = Grid::new([[0.0; 3], [3.0 * h; 3]], h).unwrap();
+    let mut fractions = Fractions::new(&grid, &[], false);
+    fractions.tissue = vec![1.0; grid.len()];
+    fractions.tissue[grid.index([1, 1, 1])] = 1e-6;
+    let problem = PerfusionProblem {
+        grid,
+        face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
+        bead_pa: [f64::NAN; 4],
+        bead_tag: Vec::new(),
+        wells: Default::default(),
+        graph: common::empty_graph(),
+        root_pa: Vec::new(),
+        fractions,
+    };
+    let n = grid.len();
+    let flow = PerfusionSolution {
+        tissue_pa: vec![0.0; n].into(),
+        node_pa: Vec::new(),
+        face_flux: std::array::from_fn(|_| vec![0.0; n]),
+        edge_flow: Vec::new(),
+        bead_flow: Vec::new(),
+        root_flow: Vec::new(),
+        terminal_flow: Vec::new(),
+        iterations: 0,
+        residual: 0.0,
+        imbalance: 0.0,
+        imbalance_tolerance: 0.0,
+    };
+    let field = field(0.0, false, &[], 0.0);
+    let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
+    let expected = 0.45 * h * h * (1.0 + 1e-6) / (12.0 * 300.0);
+    let bound = on_one_thread(|| plan.bound_dt());
+    eprintln!("the bound {bound} s, expected {expected} s");
+    assert!(((bound - expected) / expected).abs() <= 1e-9, "{bound}");
+}
+
+#[test]
+fn the_sweep_is_bitwise_alike_on_one_and_four_threads() {
+    for mode in ["trees", "beads"] {
+        let (problem, flow, field) = set_10_flow(mode);
+        let plan = plan_of(&problem, &flow, &field, &bolus(mode).options());
+        let plan = at_multiple(plan, 10.0);
+        let dt = plan.dt();
+        // Wavefronts of hundreds of cells: their blocks of 64 run on all four threads.
+        let largest = plan.order().largest_wavefront();
+        eprintln!("set 10 {mode}: the largest wavefront {largest} cells");
+        assert!(
+            largest > 500,
+            "{mode}: the largest wavefront {largest} cells"
+        );
+        let run = |threads: usize| {
+            let device = Device::Cpu { threads };
+            let mut transport = Transport::new(plan.clone(), &device, Precision::Double).unwrap();
+            transport.advance(50.0 * dt).unwrap();
+            let totals = transport.boundary().unwrap();
+            let amounts = transport.amounts().unwrap();
+            let mut bits: Vec<u64> = (transport.state().unwrap().iter())
+                .map(|u| u.to_bits())
+                .collect();
+            bits.extend((totals.inflow.iter().chain(&totals.outflow)).map(|x| x.to_bits()));
+            bits.extend([amounts.blood, amounts.lumen, totals.continuity].map(f64::to_bits));
+            bits
+        };
+        assert!(
+            run(1) == run(4),
+            "{mode}: the states differ on one and four threads"
+        );
+    }
+}

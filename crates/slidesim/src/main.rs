@@ -310,17 +310,14 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                 if threads == 1 { "" } else { "s" }
             );
             for t in &summary.transport {
-                let levels = t.levels.len();
+                let bound = match t.bound_dt {
+                    Some(bound) => format!("diffusion bound {bound:.3e} s"),
+                    None => "nothing diffuses".to_string(),
+                };
                 println!(
-                    "transport of {}: {} base steps of {:.3e} s on {} level{} (stable step \
-                     {:.3e} s), balance residual {:.3e}",
-                    t.field,
-                    t.base_steps,
-                    t.base_dt,
-                    levels,
-                    if levels == 1 { "" } else { "s" },
-                    t.stable_dt,
-                    t.residual
+                    "transport of {}: {} steps of {:.3e} s ({bound}), sweep depth {}, Courant \
+                     number {:.3e}, balance residual {:.3e}",
+                    t.field, t.steps, t.dt, t.depth, t.courant, t.residual
                 );
             }
             ExitCode::SUCCESS

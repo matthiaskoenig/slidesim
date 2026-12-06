@@ -12,7 +12,7 @@ pub enum VoxelError {
     Vessels(#[from] vessels::VesselError),
     /// A count past what the engine holds: past its 32-bit indices (the voxels of a grid that
     /// carries a vessel graph, the vessel pieces of the graph, the cells and faces of the
-    /// transport), or the levels of a transport past what a CUDA device takes.
+    /// transport).
     #[error("at least {count} {what}, more than the {limit} {within}")]
     Capacity {
         /// What is counted.
@@ -50,27 +50,6 @@ pub enum VoxelError {
         /// What is wrong.
         message: String,
     },
-    /// Cells of the multirate transport need more time step levels above level 0 at the plan's
-    /// base step than `limit` allows (`voxel.levels_max`, or a CUDA device's 16). A run never
-    /// meets it: it shortens its base step to keep within both ([`crate::run::run`]); a caller of
-    /// [`crate::transport::TransportPlan::with_dt`] or [`crate::transport::Transport::new`]
-    /// does with a base step of at most `dt_max`.
-    #[error(
-        "{cells} cells need {needed} time step levels above level 0, more than the {cap} of \
-         {limit}: a base step of at most {dt_max:.6e} s keeps them within it"
-    )]
-    Levels {
-        /// The number of cells beyond the cap.
-        cells: usize,
-        /// The levels the fastest of them needs.
-        needed: u32,
-        /// The cap.
-        cap: u32,
-        /// What sets the cap: `voxel.levels_max`, or a CUDA device.
-        limit: &'static str,
-        /// The longest base step within the cap: the stable step times `2^cap`.
-        dt_max: f64,
-    },
     /// A flow of the transport runs from a cell to one of a pressure at least as high: the
     /// upwind graph of the flows, acyclic where every flow follows the pressure drop of one
     /// pressure field, would have a cycle ([`crate::transport::SweepOrder`]). A cell is named
@@ -88,6 +67,25 @@ pub enum VoxelError {
         up_pa: f64,
         /// The pressure of `down` in Pa.
         down_pa: f64,
+    },
+    /// The step of a field's transport is above its diffusion bound, the step at which the
+    /// explicit diffusion of the worst cell stays stable
+    /// ([`crate::transport::TransportPlan::bound_dt`]). A run steps with the study's `time.dt`
+    /// and checks it against every field's bound before the perfusion is solved
+    /// ([`crate::transport::check_step`]).
+    #[error(
+        "the transport step {dt} s of field '{field}' is above its diffusion bound {bound} s \
+         (0.45 S / sum D at voxel {voxel:?}); a run steps with time.dt"
+    )]
+    Step {
+        /// The id of the field.
+        field: String,
+        /// The step in s.
+        dt: f64,
+        /// The diffusion bound in s.
+        bound: f64,
+        /// The voxel of the worst cell along x, y and z.
+        voxel: [usize; 3],
     },
     /// A part of the run does not fit the device's memory; computed before anything of it is
     /// allocated.
@@ -108,18 +106,14 @@ pub enum VoxelError {
     /// The run does not fit the host's memory: the least it takes ([`crate::host::host_bytes`])
     /// exceeds what the host has available for it; computed before anything large is allocated.
     #[error(
-        "the run needs at least {needed} bytes of host memory for its {voxels} voxels{}, and \
-         {available} are available",
-        well_links(*.links)
+        "the run needs at least {needed} bytes of host memory for its {voxels} voxels, and \
+         {available} are available"
     )]
     HostMemory {
         /// The least bytes the run takes.
         needed: u64,
         /// The voxels of the grid.
         voxels: u64,
-        /// The well links of the trees mode counted (0 before the problem is assembled, and with
-        /// beads; the message names them where there are some).
-        links: u64,
         /// The bytes available ([`crate::host::available_host_memory`]).
         available: u64,
     },
@@ -184,13 +178,4 @@ pub enum VoxelError {
 /// `bytes` in GB (1e9 bytes).
 fn gigabytes(bytes: u64) -> f64 {
     bytes as f64 / 1e9
-}
-
-/// " and `links` well links" where there are some, else nothing.
-fn well_links(links: u64) -> String {
-    if links > 0 {
-        format!(" and {links} well links")
-    } else {
-        String::new()
-    }
 }

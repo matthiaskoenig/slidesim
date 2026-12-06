@@ -2,9 +2,9 @@
 //!
 //! The device the run asked for and the one it ran on, its threads, the voxel grid, the steady
 //! perfusion (the flows by the roots, the beads and the terminals, the solver's iterations,
-//! residual and imbalance), the transport of each field (its steps, the multirate levels with
-//! their cells, faces, steps and face events, its balance and timings) and the wall time of each
-//! phase. Units: flows um^3/s, pressures Pa, times s.
+//! residual and imbalance), the transport of each field (its step, the step's diffusion bound,
+//! the steps taken, the depth of its sweep, its Courant number, its balance and timings) and the
+//! wall time of each phase. Units: flows um^3/s, pressures Pa, times s.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -151,26 +151,31 @@ pub struct TagFlow {
     pub flow_um3_per_s: f64,
 }
 
-/// The transport of one field of a voxel run: its steps, its multirate levels, its balance and
-/// its timings.
+/// The transport of one field of a voxel run, the implicit sweep: its step, the step's diffusion
+/// bound, the steps it took, the depth of its sweep, its balance and its timings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelTransportSummary {
     /// The field, its `id` in the study.
     pub field: String,
-    /// The base step in s, the step of level 0: the step at which the median tissue cell is
-    /// stable, at most `voxel.curve_dt`, `time.end` and `stable_dt * 2^L` for the levels the run
-    /// takes, `L` = `voxel.levels_max` (on a CUDA device at most 16). A base step that ends at
-    /// an output or a curve time is shortened to it.
-    pub base_dt: f64,
-    /// The largest stable step of a single rate transport in s: that of the fastest cell, the
-    /// step of the finest level at most.
-    pub stable_dt: f64,
-    /// The base steps taken from time 0 to `time.end`.
-    pub base_steps: u64,
-    /// Each level from level 0 up to the highest a cell needs (a cell of level `l` steps with
-    /// `base_dt / 2^l`).
-    pub levels: Vec<VoxelLevel>,
+    /// The step in s, the study's `time.dt`. A step that ends past an output or a curve time is
+    /// shortened to it; a rest of one to two steps before it takes two equal steps.
+    pub dt: f64,
+    /// The diffusion bound in s, the longest step the field's explicit diffusion allows: `0.45
+    /// min S / sum D` over the cells, with a cell's blood volume `S` and the diffusive
+    /// conductances `D` of its faces; `dt` is at most this. `None` (`null`) where nothing
+    /// diffuses, no cell having a diffusive face (a grid of free voxels none of which touch):
+    /// then no bound holds the step.
+    pub bound_dt: Option<f64>,
+    /// The steps taken from time 0 to `time.end`.
+    pub steps: u64,
+    /// The depth of the sweep: the wavefronts of the upwind graph of the flows, each a set of
+    /// cells solved together after the cells upwind of them.
+    pub depth: u64,
+    /// The Courant number of the step, `dt max (sum Q_in) / S` over the cells with the flows into
+    /// each: how many times its own blood volume the fastest cell takes in during a step, which
+    /// the implicit sweep allows at any value.
+    pub courant: f64,
     /// The largest balance residual over the curve times, in magnitude: `|amount(t) -
     /// amount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'
     /// `<field>.residual`.
@@ -179,30 +184,11 @@ pub struct VoxelTransportSummary {
     pub timings: VoxelTransportTimings,
 }
 
-/// A time step level of the multirate transport of a field: its cells and faces and the work
-/// of the run on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct VoxelLevel {
-    /// The level `l`, from 0: its step is the base step over `2^l`.
-    pub level: u32,
-    /// The cells of the level: tissue voxels and vessel pieces.
-    pub cells: u64,
-    /// The faces of the level (each the finer level of its two cells), the boundary faces (bead
-    /// links, roots) and the well links among them.
-    pub faces: u64,
-    /// The steps the level took over the run: `2^l` per base step.
-    pub steps: u64,
-    /// The face events of the level over the run, its faces times its steps: the fluxes the
-    /// transport computed on the level, each a two-stage step of a face.
-    pub face_events: u64,
-}
-
 /// The wall time in s of the transport of one field.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelTransportTimings {
-    /// The plan (the finite volumes, the levels) and the transport on its device.
+    /// The plan (the finite volumes, the order of the sweep) and the transport on its device.
     pub plan: f64,
     /// The steps from time 0 to `time.end`, with the totals at the curve times.
     pub steps: f64,

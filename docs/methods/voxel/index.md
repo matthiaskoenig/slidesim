@@ -8,8 +8,9 @@ of slidesim, beside the finite elements of the other [Methods](../index.md) page
 same study contract, the same vessel sets and runs from the same `slidesim run`; it needs no mesh
 and no PETSc, and it is built for whole vessel sets at the scale of an organ on GPUs: the
 perfusion solve and the transport of a field run on the CPU and on an NVIDIA GPU today. In its
-beads mode it reproduces the physics of the finite element study `vessels_10_ged` ([Example
-studies](../../examples.md#gadoxetate-through-the-tissue)), which is its reference.
+beads mode it models the physics of the finite element study `vessels_10_ged` ([Example
+studies](../../examples.md#gadoxetate-through-the-tissue)); its goal is speed and scale, and the
+agreement with the finite elements is not part of its validation.
 
 This section introduces the method to someone joining the work: the model and its equations,
 where they come from, how they are discretized and solved, and which parts run today. Each page
@@ -50,9 +51,8 @@ A regular grid removes the mesh and with it most of these costs:
 
 What a grid does not resolve, the model carries in other ways: the vessels as graphs with their
 true lengths and radii (no staircase), the lumen as a volume fraction of each voxel, and the
-terminals as well-model exchange terms instead of carved beads. Each of these is checked against
-an exact reference: the finite elements in the beads mode, the tree's own graph solution in the
-trees mode.
+terminals as well-model exchange terms instead of carved beads. The trees mode is checked
+against the tree's own graph solution.
 
 ## The model
 
@@ -91,7 +91,7 @@ thinner than a voxel keeps its exact resistance, volume and transit time.
 
 | | Beads | Trees |
 | --- | --- | --- |
-| Purpose | the finite element model on a grid, to compare with it | whole vessel sets, the target |
+| Purpose | the finite element study's model on a grid | whole vessel sets, the target |
 | Trees | not simulated | graphs of vessel pieces with Poiseuille flow |
 | Terminal | Dirichlet voxels within the bead radius, at the pressure of its tree | a well: a conductance from the terminal node to the voxels of a ball |
 | Pressures given at | the beads (`A_terminal`, `P_terminal`, `V_terminal`) | the roots (`A_root`, `P_root`, `V_root`) |
@@ -122,17 +122,16 @@ The flows of the steady perfusion then drive the transport over every split step
 | Perfusion solve on the CPU (double precision, the reference) | [Linear solver](solver.md) | implemented |
 | Perfusion solve on an NVIDIA GPU (CUDA; conjugate gradient in double, multigrid in single or double) | [Linear solver](solver.md#on-the-gpu) | implemented |
 | `result/3` with the properties, the fields over time, the vessels with their lumen concentrations and the totals; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
-| Transport: explicit finite volumes, multirate, CPU and GPU, in `slidesim run` | [Transport](transport.md) | implemented |
+| Transport: implicit upwind sweep, CPU and GPU, in `slidesim run` | [Transport](transport.md) | implemented |
 | Cell models on the GPU and their coupling | [Cell models](cells.md) | integrator released (sbmlsim-core 0.69.0), coupling planned |
 | MRI and CT signal, region curves | [Observation](observation.md) | planned |
 | 3D viewer of the pyramids | [Result store](store.md#reading-the-pyramids) | planned |
-| 20 um windows, comparison with the finite elements, performance | - | planned |
+| 20 um windows, performance | - | planned |
 
 The work proceeds in stages: the engine (grid, trees, perfusion, transport, store), the GPU
 target of the cell models in sbmlsim-core, the coupling of the cell models with the observation
-operators, the 3D viewer, and last the 20 um windows of the liver with the validation against
-the finite elements and the performance work. Numbers quoted on these pages as "set 10
-measurements" come from runs of the release build of the engine on set 10, on a workstation
+operators, the 3D viewer, and last the 20 um windows of the liver and the performance work.
+Numbers quoted on these pages as "set 10 measurements" come from runs of the release build of the engine on set 10, on a workstation
 (CPU, Intel Core i7-12700) or on a machine with an NVIDIA RTX 4090 and two AMD EPYC 7763 (GPU
 and its CPU comparison), with the threads stated with each.
 
@@ -184,10 +183,10 @@ face of the transport, and \(\chi\) a compartment of a voxel.
 | \(S_c\) | storage of a cell: blood volume \(\phi\,\theta\,h^3\) or lumen \(V_n\) | um^3 |
 | \(Q_f\), \(D_f\), \(F_f\) | flow, diffusive conductance and flux of a face \(f\) | um^3/s, um^3/s, mM um^3/s |
 | \(d_c\) | continuity residual of a cell: the net outflow of its faces' flows | um^3/s |
-| \(\psi\) | van Leer limiter | 1 |
-| \(\Delta t\) | base time step of the transport | s |
-| \(\ell\) | a level: of the time step (\(\Delta t / 2^\ell\)) or of a pyramid (voxels of \(2^\ell h\)) | 1 |
-| cfl | Courant number (`voxel.cfl`) | 1 |
+| \(\Delta t\) | time step of the transport (`time.dt`) | s |
+| \(\ell\) | a level of a pyramid (voxels of \(2^\ell h\)) | 1 |
+| \(q_{\text{in}}\) | sum of the flows into a cell | um^3/s |
+| \(N_w\) | number of wavefronts of the sweep (its depth) | 1 |
 | **Cell models** | | |
 | \(\mathbf{y}_v\), \(\lambda_v\) | states and parameters of the cell model of voxel \(v\) | mM, various |
 | \(\tau\) | split step of the coupling | s |
@@ -218,19 +217,19 @@ studies of `testdata/studies/voxels` run set 10 at 400 um for 300 s in each mode
 beads mode for its first 10 s:
 
 ```bash
-# About 150 s on an RTX 4090; about 60 min on 8 CPU threads (--device auto falls back to
+# About 15 s on an RTX 4090; about 140 s on 8 CPU threads (--device auto falls back to
 # the CPU without a GPU).
 slidesim run testdata/studies/voxels/vessels_10_ged_trees.study.json --out out
-# About 42 s on an RTX 4090; about 22 min on 8 CPU threads.
+# About 10 s on an RTX 4090; about 100 s on 8 CPU threads.
 slidesim run testdata/studies/voxels/vessels_10_ged_beads.study.json --out out
-# About 3 s on an RTX 4090; about 50 s on 8 CPU threads.
+# About 2.5 s on an RTX 4090; about 6 s on 8 CPU threads.
 slidesim run testdata/studies/voxels/vessels_10_ged_beads_10s.study.json --out out --device cpu
 ```
 
-The times are those of a release build on 8 threads of an AMD EPYC 7763 and on an RTX 4090 (the
-GPU's with the follow-up to #40, the CPU's with #39). A run tells its progress on stderr: a line at
+The times are those of a release build on 8 threads of an AMD EPYC 7763 and on an RTX 4090 (set 10
+at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). A run tells its progress on stderr: a line at
 the start of each phase and, during a field's transport, at each output time and at most every 30 s,
-with the simulated time, the base steps, the wall time and the time left ([The voxel
+with the simulated time, the steps, the wall time and the time left ([The voxel
 engine](../../usage.md#the-voxel-engine)).
 
 `--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU, with
@@ -242,7 +241,7 @@ keys, the study's `voxel` options and the checks of a study are in
 [Usage](../../usage.md#the-voxel-engine).
 
 The tests of the engine run with `cargo test -p voxel`. The tests of the GPU (`perfusion_cuda`,
-`transport_cuda` and `run_cuda`) pass with a message where no CUDA device opens; on a machine
+`sweep_cuda` and `run_cuda`) pass with a message where no CUDA device opens; on a machine
 with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p voxel` makes a missing device an error.
 
 | Page | Code (`crates/voxel/`) | Tests (`crates/voxel/tests/`) |
@@ -250,7 +249,7 @@ with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p voxel` makes a missing device a
 | [Grid and geometry](geometry.md) | `src/grid.rs`, `src/clip.rs`, `src/graph.rs`, `src/fractions.rs` | `grid.rs`, `graph.rs`, `fractions.rs` |
 | [Perfusion](perfusion.md) | `src/problem.rs` | `problem.rs`, `perfusion.rs` |
 | [Linear solver](solver.md) | `src/perfusion/` (`cpu.rs`, `tree.rs`, `multigrid.rs`, `cuda.rs`), `src/cuda/`, `kernels/`, `src/device.rs` (the device and precision of a solve) | `perfusion.rs`, `perfusion_cuda.rs` |
-| [Transport](transport.md) | `src/transport/` (`plan.rs`, `levels.rs`, `cpu.rs`, `cuda.rs`), `kernels/transport.cu`, `src/run/transport.rs` | `transport.rs`, `multirate.rs`, `transport_cuda.rs`, `run_cuda.rs` |
+| [Transport](transport.md) | `src/transport/` (`plan.rs`, `order.rs`, `sweep.rs`, `slots.rs`, `gpu.rs`), `kernels/sweep.cu`, `src/run/transport.rs` | `order.rs`, `sweep.rs`, `accuracy.rs`, `transport.rs`, `sweep_cuda.rs`, `run_cuda.rs` |
 | [Result store](store.md) | `src/store/`, `src/run.rs` | `store.rs` |
 
 ## The pages
@@ -262,8 +261,8 @@ with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p voxel` makes a missing device a
 - [Linear solver](solver.md): the symmetric positive definite system, the conjugate gradient,
   the block Gauss-Seidel preconditioner with the exact tree solve and the multigrid, precision
   and determinism.
-- [Transport](transport.md): conservative explicit finite volumes, MUSCL with the van Leer
-  limiter, SSP-RK2, the CFL condition and multirate face levels.
+- [Transport](transport.md): conservative finite volumes, the implicit upwind sweep in the order of
+  the flows' acyclic graph, the diffusion bound, accuracy and the GPU's wavefronts.
 - [Cell models](cells.md): the per-voxel ODE with Rodas3 on the GPU, the sparse LU, Strang
   splitting with the transport.
 - [Observation](observation.md): MRI by the spoiled gradient echo with fast water exchange, CT

@@ -1,0 +1,241 @@
+//! Helpers of the tests of the implicit sweep: the explicit scheme's stable step, the steps of the
+//! properties, a transport on one CPU thread, random states, and the couplings of each cell found
+//! from the perfusion's own arrays, of which a test computes what the sweep must give.
+
+use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions};
+use voxel::perfusion::PerfusionSolution;
+use voxel::transport::{Transport, TransportPlan};
+use voxel::{CudaDevice, Device, PerfusionProblem};
+
+use super::transport::{ONE, on_one_thread};
+
+/// The steps of the property tests, in multiples of the explicit scheme's stable step
+/// ([`explicit_limit`]).
+pub const MULTIPLES: [f64; 3] = [1.0, 10.0, 100.0];
+
+/// The stable step of the explicit scheme the sweep replaces: `min_c 0.45 S_c / (in_c + out_c +
+/// D_c + max(0, -d_c))` over the cells, with the sums of the flows into and out of the cell, of
+/// its diffusive conductances and its continuity residual `d_c = out_c - in_c`; infinite where no
+/// cell has a flow or diffuses. Computed on one thread.
+pub fn explicit_limit(plan: &TransportPlan) -> f64 {
+    let (in_flows, diffusive) = on_one_thread(|| (plan.in_flows(), plan.diffusive_conductances()));
+    (plan.storage().iter().enumerate())
+        .map(|(c, &s)| {
+            let d = plan.continuity()[c];
+            let out = in_flows[c] + d;
+            let rate = in_flows[c] + out + diffusive[c] + (-d).max(0.0);
+            if rate > 0.0 {
+                0.45 * s / rate
+            } else {
+                f64::INFINITY
+            }
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// `plan` with the sweep's step `k` times its [`explicit_limit`], which the test asserts is within
+/// the diffusion bound ([`TransportPlan::bound_dt`]). Computed on one thread.
+pub fn at_multiple(plan: TransportPlan, k: f64) -> TransportPlan {
+    let dt = k * explicit_limit(&plan);
+    assert!(dt.is_finite() && dt > 0.0, "the step {dt} s");
+    let bound = on_one_thread(|| plan.bound_dt());
+    assert!(
+        dt <= bound,
+        "{k} times the explicit limit, {dt} s, is above the diffusion bound {bound} s"
+    );
+    on_one_thread(|| plan.with_step(dt)).unwrap()
+}
+
+/// The transport of `plan` on one CPU thread, in double precision.
+pub fn cpu(plan: TransportPlan) -> Transport {
+    Transport::new(plan, &ONE, Precision::Double).unwrap()
+}
+
+/// The implicit sweep of `field` through `problem` with its perfusion `flow` and `options` at the
+/// step `dt` s on the CUDA device `dev` in `precision`: the one place the CUDA tests build a
+/// transport, its plan built on the host on the threads of the rayon pool it is called in.
+pub fn on_cuda(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    field: &FieldSpec,
+    options: &VoxelOptions,
+    dt: f64,
+    dev: &CudaDevice,
+    precision: Precision,
+) -> Transport {
+    let plan = TransportPlan::new(problem, flow, field, options)
+        .unwrap()
+        .with_step(dt)
+        .unwrap();
+    Transport::new(plan, &Device::Cuda(dev.clone()), precision).unwrap()
+}
+
+/// `n` concentrations in `[0, 1)` from the seed `seed`: splitmix64's sequence, the top 53 bits of
+/// each draw over `2^53`.
+pub fn random_state(n: usize, seed: u64) -> Vec<f64> {
+    let mut state = seed;
+    (0..n)
+        .map(|_| {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            (z >> 11) as f64 / (1u64 << 53) as f64
+        })
+        .collect()
+}
+
+/// What is at the other end of a coupling of a cell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Other {
+    /// A cell of the plan.
+    Cell(usize),
+    /// A boundary of the plan, by its index in [`TransportPlan::boundaries`].
+    Boundary(usize),
+}
+
+/// A face, edge, well link, bead link or root of a cell: what is at its other end, the flow into
+/// the cell (negative where blood leaves) and the diffusive conductance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Coupling {
+    /// The other end.
+    pub other: Other,
+    /// The flow into the cell in um^3/s.
+    pub q: f64,
+    /// The diffusive conductance in um^3/s.
+    pub d: f64,
+}
+
+/// The couplings of each cell of `plan`, the plan of `field` through `problem` with its
+/// perfusion `flow`, found from the perfusion's own arrays and not from the plan's faces: the
+/// tissue faces between two cells and the bead links in the order of their lower voxel and then
+/// their axis, the edges, the well links and the roots. A tissue face and an arterial or portal
+/// bead link diffuse with `d phi h hmean(tissue)`; nothing flows where the field is not advected.
+pub fn couplings(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    field: &FieldSpec,
+    plan: &TransportPlan,
+) -> Vec<Vec<Coupling>> {
+    let constant = |c: &Coefficient| match c {
+        Coefficient::Constant(x) => *x,
+        Coefficient::Table(_) => panic!("a coefficient by map"),
+    };
+    let grid = &problem.grid;
+    let open = constant(&field.diffusion) * constant(&field.porosity) * grid.voxel_um;
+    let tissue = &problem.fractions.tissue;
+    let hmean = |a: f32, b: f32| {
+        let (a, b) = (f64::from(a), f64::from(b));
+        if a > 0.0 && b > 0.0 {
+            2.0 * a * b / (a + b)
+        } else {
+            0.0
+        }
+    };
+    let advected = |q: f64| if field.advection { q } else { 0.0 };
+    let mut couplings = vec![Vec::new(); plan.cells()];
+    let [nx, ny, _] = grid.dims;
+    let stride = [1, nx, nx * ny];
+    for v in 0..grid.len() {
+        for d in 0..3 {
+            if grid.ijk(v)[d] + 1 == grid.dims[d] {
+                continue;
+            }
+            let w = v + stride[d];
+            let q = advected(flow.face_flux[d][v]);
+            let conductance = open * hmean(tissue[v], tissue[w]);
+            let bead = |x: usize| problem.bead_tag.get(x).copied().unwrap_or(0);
+            match (plan.cell_of_voxel(v), plan.cell_of_voxel(w)) {
+                (Some(a), Some(b)) => {
+                    let face = |other, q| Coupling {
+                        other: Other::Cell(other),
+                        q,
+                        d: conductance,
+                    };
+                    couplings[a].push(face(b, -q));
+                    couplings[b].push(face(a, q));
+                }
+                (Some(cell), None) | (None, Some(cell)) => {
+                    let (tag, into) = if plan.cell_of_voxel(v).is_some() {
+                        (bead(w), -q)
+                    } else {
+                        (bead(v), q)
+                    };
+                    if tag == 0 {
+                        continue;
+                    }
+                    couplings[cell].push(Coupling {
+                        other: Other::Boundary(usize::from(tag) - 1),
+                        q: into,
+                        d: if tag == 3 { 0.0 } else { conductance },
+                    });
+                }
+                (None, None) => {}
+            }
+        }
+    }
+    let node = |n: u32| plan.tissue_cells() + n as usize;
+    let edge = |other, q| Coupling {
+        other: Other::Cell(other),
+        q,
+        d: 0.0,
+    };
+    for (e, link) in problem.graph.edges.iter().enumerate() {
+        let q = advected(flow.edge_flow[e]);
+        couplings[node(link.a)].push(edge(node(link.b), -q));
+        couplings[node(link.b)].push(edge(node(link.a), q));
+    }
+    for (w, well) in problem.wells.wells().iter().enumerate() {
+        let (voxels, flows) = flow.well_flows(problem, w);
+        for (&v, &q) in voxels.iter().zip(&flows) {
+            let cell = plan.cell_of_voxel(v as usize).unwrap();
+            let q = advected(q);
+            couplings[cell].push(edge(node(well.node), q));
+            couplings[node(well.node)].push(edge(cell, -q));
+        }
+    }
+    let beads = if problem.bead_tag.is_empty() { 0 } else { 3 };
+    for (r, root) in problem.graph.roots.iter().enumerate() {
+        couplings[node(root.node)].push(Coupling {
+            other: Other::Boundary(beads + r),
+            q: advected(flow.root_flow[r]),
+            d: 0.0,
+        });
+    }
+    couplings
+}
+
+/// The largest residual over the storage of a cell, `|S (u' - u) - dt sum_in Q (u_up' - u') - dt
+/// sum D (u_nb - u)| / S`, of a step of `dt` s from the concentrations `u` at `t` s to `next`
+/// through `plan` with its `couplings`: the backward Euler upwind system, the diffusion explicit,
+/// a boundary's value its inflow at `t + dt` where blood enters and at `t` where it diffuses.
+pub fn residual(
+    plan: &TransportPlan,
+    couplings: &[Vec<Coupling>],
+    (u, next): (&[f64], &[f64]),
+    t: f64,
+    dt: f64,
+) -> f64 {
+    let boundaries = plan.boundaries();
+    let after = |other: Other| match other {
+        Other::Cell(o) => next[o],
+        Other::Boundary(b) => boundaries[b].inflow.at(t + dt),
+    };
+    let before = |other: Other| match other {
+        Other::Cell(o) => u[o],
+        Other::Boundary(b) => boundaries[b].inflow.at(t),
+    };
+    (plan.storage().iter().enumerate())
+        .map(|(c, &s)| {
+            let mut r = s * (next[c] - u[c]);
+            for k in &couplings[c] {
+                if k.q > 0.0 {
+                    r -= dt * k.q * (after(k.other) - next[c]);
+                }
+                r -= dt * k.d * (before(k.other) - u[c]);
+            }
+            (r / s).abs()
+        })
+        .fold(0.0, f64::max)
+}

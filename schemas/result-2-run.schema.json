@@ -1536,7 +1536,7 @@
           "type": "boolean"
         },
         "dt": {
-          "description": "Time step in s (initial step if adaptive), must be > 0.",
+          "description": "Time step in s (initial step if adaptive), must be > 0. The voxel engine's transport\nsteps with it, at most each field's diffusion bound.",
           "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
@@ -1630,16 +1630,8 @@
     },
     "VoxelOptions": {
       "additionalProperties": false,
-      "description": "The options of the voxel engine (`voxel` of a study), for a scene of `format: \"voxels\"`\nonly: the finite elements refuse them ([`check_fem`]).\n\nWhere the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by\nthe tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table\nfor the tag, or else from the field's constant `dirichlet` boundary on that tag.",
+      "description": "The options of the voxel engine (`voxel` of a study), for a scene of `format: \"voxels\"`\nonly: the finite elements refuse them ([`check_fem`]).\n\nWhere the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by\nthe tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table\nfor the tag, or else from the field's constant `dirichlet` boundary on that tag. The step of\nthe transport is the study's `time.dt`, which every field's diffusion bounds.",
       "properties": {
-        "cfl": {
-          "default": 0.45,
-          "description": "The Courant number of the transport's steps, in (0, 0.5], default 0.45: above 0.5 the\nMUSCL faces (which take up to twice their upwind cell's value out of it) may turn a\nconcentration negative.",
-          "exclusiveMinimum": 0,
-          "format": "double",
-          "maximum": 0.5,
-          "type": "number"
-        },
         "curve_dt": {
           "default": 1.0,
           "description": "The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,\ndefault 1, and give at most a million curve times over `time.end`\n([`CURVE_TIMES_LIMIT`]).",
@@ -1664,14 +1656,6 @@
             "$ref": "#/$defs/Inflow"
           },
           "type": "array"
-        },
-        "levels_max": {
-          "default": 24,
-          "description": "The most time step levels of the multirate transport above level 0 (a level halves the\nstep), in [1, 63], default 24. Where the fastest cell would need more at the base step,\nthe run shortens the base step to its stable step times `2^levels_max` (on a CUDA device\ntimes at most `2^16`).",
-          "format": "uint32",
-          "maximum": 63,
-          "minimum": 1,
-          "type": "integer"
         },
         "precision": {
           "$ref": "#/$defs/Precision",

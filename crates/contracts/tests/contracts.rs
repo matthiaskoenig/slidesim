@@ -1871,7 +1871,13 @@ fn voxel_studies_in_testdata_load() {
     assert_eq!(beads.fields, fields);
     assert_eq!(trees.fields[0].initial, 0.0);
     assert_eq!(beads.perfusion, fem.perfusion);
-    assert_eq!(beads.time, fem.time);
+    // Its times but the step: the voxel transport steps with the 0.25 s its accuracy gates chose
+    // (the voxel engine's tests check every shipped voxel study against it).
+    assert_eq!(
+        (beads.time.end, &beads.time.outputs),
+        (fem.time.end, &fem.time.outputs)
+    );
+    assert_eq!(beads.time.dt, 0.25);
     assert!(beads.cells.is_none());
 
     let spec = voxel_spec_of(&trees_scene);
@@ -2150,8 +2156,6 @@ fn inflow_times_must_increase_strictly() {
 fn voxel_options_take_their_defaults() {
     let options: VoxelOptions = serde_json::from_str("{}").unwrap();
     assert_eq!(options.precision, Precision::Single);
-    assert_eq!(options.levels_max, 24);
-    assert_eq!(options.cfl, 0.45);
     assert_eq!(options.curve_dt, 1.0);
     assert!(options.inflow.is_empty());
     assert_eq!(options.full_resolution_times, None);
@@ -2164,11 +2168,6 @@ fn voxel_options_take_their_defaults() {
 fn voxel_options_are_checked_at_load() {
     let (study, _) = voxel_study("vessels_10_ged_beads.study.json");
     for (options, named) in [
-        (serde_json::json!({"cfl": 0}), "voxel.cfl"),
-        (serde_json::json!({"cfl": 1.5}), "voxel.cfl"),
-        (serde_json::json!({"cfl": 0.6}), "voxel.cfl"),
-        (serde_json::json!({"levels_max": 0}), "voxel.levels_max"),
-        (serde_json::json!({"levels_max": 64}), "voxel.levels_max"),
         (serde_json::json!({"curve_dt": 0}), "voxel.curve_dt"),
         (
             serde_json::json!({"full_resolution_times": [0, 7]}),
@@ -2181,6 +2180,41 @@ fn voxel_options_are_checked_at_load() {
             .unwrap_err()
             .to_string();
         assert!(error.contains(named), "{options}: {error}");
+    }
+}
+
+#[test]
+fn a_voxel_study_step_must_be_finite_and_positive() {
+    // The transport steps with `time.dt`, which the study's checks refuse where it is no step:
+    // 0 and -1 as the study loads, NaN (which JSON cannot spell) as a study changed in code.
+    let (study, _) = voxel_study("vessels_10_ged_beads.study.json");
+    for dt in [0.0, -1.0] {
+        let mut value = serde_json::to_value(&study).unwrap();
+        value["time"]["dt"] = serde_json::json!(dt);
+        let error = Study::from_value(value, &voxels_dir().join("x.study.json"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("time.dt"), "{dt}: {error}");
+    }
+    let mut time = study.time.clone();
+    time.dt = f64::NAN;
+    let error = time.validate().unwrap_err().to_string();
+    assert!(error.contains("time.dt"), "NaN: {error}");
+}
+
+#[test]
+fn the_multirate_keys_are_refused() {
+    // `voxel.cfl` and `voxel.levels_max` of the explicit multirate transport are gone: unknown
+    // fields, refused by name.
+    let (study, _) = voxel_study("vessels_10_ged_beads.study.json");
+    for (key, value) in [("cfl", 0.45), ("levels_max", 24.0)] {
+        let mut study_value = serde_json::to_value(&study).unwrap();
+        study_value["voxel"] = serde_json::json!({ key: value });
+        let error = Study::from_value(study_value, &voxels_dir().join("x.study.json"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(key), "{key}: {error}");
+        assert!(error.contains("unknown field"), "{key}: {error}");
     }
 }
 
@@ -2379,7 +2413,7 @@ fn a_study_names_a_voxel_scene_by_the_raw_json_alone() {
         "scenes/mesh.scene.json",
         serde_json::json!({"mesh": {"format": "gmsh"}}),
     );
-    let invalid = serde_json::json!({"voxel": {"cfl": 2}, "fields": []});
+    let invalid = serde_json::json!({"voxel": {"curve_dt": 0}, "fields": []});
     let mut voxel = invalid.clone();
     voxel["scene"] = "scenes/grid.scene.json".into();
     assert!(names_voxel_scene(&write("voxel.study.json", voxel)));
@@ -2440,4 +2474,34 @@ fn check_voxels_refuses_a_perfusion_the_voxel_engine_does_not_run() {
         error.contains("mesh.terminal_ball_um") && error.contains("smaller than mesh.voxel_um"),
         "{error}"
     );
+}
+
+#[test]
+fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
+    // A field that nothing diffuses has no diffusion bound: `null`, which reads back as `None`,
+    // where an infinite `f64` would be written as `null` and fail to read back as a number.
+    let transport = contracts::VoxelTransportSummary {
+        field: "ged".into(),
+        dt: 0.25,
+        bound_dt: None,
+        steps: 4,
+        depth: 1,
+        courant: 0.5,
+        residual: 0.0,
+        timings: contracts::VoxelTransportTimings {
+            plan: 0.0,
+            steps: 0.0,
+            output: 0.0,
+        },
+    };
+    let value = serde_json::to_value(&transport).unwrap();
+    assert_eq!(value["bound_dt"], serde_json::Value::Null);
+    let back: contracts::VoxelTransportSummary = serde_json::from_value(value).unwrap();
+    assert_eq!(back, transport);
+    let bounded = contracts::VoxelTransportSummary {
+        bound_dt: Some(10.0),
+        ..transport
+    };
+    let value = serde_json::to_value(&bounded).unwrap();
+    assert_eq!(value["bound_dt"], 10.0);
 }

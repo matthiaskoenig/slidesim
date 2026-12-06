@@ -1,30 +1,38 @@
-//! The frozen reference extracts of the explicit multirate transport (MUSCL faces, Heun's
-//! method) under `testdata/voxels/explicit`: their format, and the generator that wrote them
-//! while the explicit scheme still ran ([`common::reference`]).
-
-use std::time::Instant;
+//! The frozen reference extracts of the explicit transport the implicit sweep replaced (MUSCL
+//! faces, Heun's method, multirate steps) under `testdata/voxels/explicit`: their format
+//! ([`common::reference`]). They were written while the explicit scheme still ran, each by the
+//! commit it names (with `write_the_frozen_explicit_reference_extracts`, then in this file; the
+//! commits are d30b805 of PR #42 and 4c0d4de of PR #43, which a squash merge leaves reachable
+//! only through the PR's ref); the scheme is gone, the extracts stay, the reference of the
+//! accuracy measurements.
 
 use contracts::Precision;
-use voxel::Device;
-use voxel::transport::Transport;
 
 mod common;
 
-use common::reference::{
-    CURVE_DT_S, Case, DIGITS, END_S, Extract, Regions, region_amounts, region_names,
-};
-use common::transport::{balance, plan_at_base_step, set_10_flow_at};
+use common::reference::{CURVE_DT_S, Case, END_S, Extract, region_names};
+
+/// The production cases ([`Case::PRODUCTION`]) with a frozen extract: the bolus alone. The
+/// infusion's run did not get the device memory it needed on hu-gpu and was dropped (the generator
+/// still writes it when SLIDESIM_REFERENCE_CASES names it).
+const FROZEN_PRODUCTION: [&str; 1] = ["set10_beads_100um_bolus"];
 
 #[test]
 fn the_frozen_extracts_cover_300_s_at_every_second() {
     let times: Vec<f64> = (0..=(END_S / CURVE_DT_S) as u32)
         .map(|k| f64::from(k) * CURVE_DT_S)
         .collect();
-    for case in Case::ALL {
+    let production = FROZEN_PRODUCTION.map(Case::named);
+    for case in Case::ALL.into_iter().chain(production) {
         let path = Extract::path(&case);
         let extract = Extract::load(&path);
         let name = case.name();
         assert_eq!(extract.case, name, "{}", path.display());
+        let precision = match case.precision() {
+            Precision::Double => "double",
+            Precision::Single => "single",
+        };
+        assert_eq!(extract.precision, precision, "{name}: the precision");
         assert_eq!(extract.times, times, "{name}: the times");
         assert_eq!(
             extract.regions,
@@ -37,11 +45,7 @@ fn the_frozen_extracts_cover_300_s_at_every_second() {
             extract.regions.len(),
             "{name}: a row per region"
         );
-        assert!(
-            extract.base_dt_s > 0.0,
-            "{name}: base step {}",
-            extract.base_dt_s
-        );
+        assert!(extract.dt_s > 0.0, "{name}: base step {}", extract.dt_s);
         for (region, row) in extract.regions.iter().zip(&extract.amounts) {
             assert_eq!(
                 row.len(),
@@ -56,149 +60,5 @@ fn the_frozen_extracts_cover_300_s_at_every_second() {
                 assert!(last > 0.0, "{name}, {region} at {END_S} s: {last}");
             }
         }
-    }
-}
-
-/// The CPU threads of the generator's runs.
-const THREADS: usize = 32;
-
-/// The commit of the checkout, after asserting that the code of the transport (the voxel engine's
-/// sources and kernels, and the contracts) has no change against it: the extracts are those of
-/// the commit.
-fn clean_commit() -> String {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    };
-    let changes = git(&[
-        "status",
-        "--porcelain",
-        "--",
-        "crates/voxel/src",
-        "crates/voxel/kernels",
-        "crates/contracts",
-        "testdata/studies/voxels",
-        "testdata/vessels",
-    ]);
-    assert!(
-        changes.is_empty(),
-        "the transport differs from its commit:\n{changes}"
-    );
-    git(&["rev-parse", "HEAD"])
-}
-
-#[test]
-#[ignore = "writes testdata: run on hu-gpu with SLIDESIM_WRITE_REFERENCE=1"]
-fn write_the_frozen_explicit_reference_extracts() {
-    // The extracts were written with this test on hu-gpu, in a checkout of the commit they name
-    // (cargo test rather than nextest, whose default profile ends a test after 10 min):
-    //
-    //   SLIDESIM_WRITE_REFERENCE=1 SLIDESIM_REFERENCE_DEVICE=cuda CUDA_VISIBLE_DEVICES=2 \
-    //     nice -n 10 taskset -c 0-31 cargo test -p voxel --test reference -- --ignored \
-    //     --exact write_the_frozen_explicit_reference_extracts --nocapture
-    //
-    // Each case runs the explicit transport at its base step (TransportPlan::base_dt, the median
-    // tissue cell at level 0) from the CPU's perfusion in double, advanced to every second. The run
-    // stops at each whole second (Transport::advance): whole base steps, then the rest of the
-    // second in one step or, between one and two base steps, in two equal halves; it is no
-    // uninterrupted sequence of base steps. Set 10 trees at 400 um (base step 0.03711 s) takes 25
-    // base steps and two of 0.03608 s each second, 27 in all. The cases ran at 1000 um on the CPU
-    // in double on 32 threads, at 400 um (SLIDESIM_REFERENCE_DEVICE=cuda) on CUDA device 0 in
-    // double, which the CPU's would take an hour per case for. On set 10 trees at 400 um with the
-    // bolus the GPU's region amounts were within 1.4e-15 of the CPU's, relative, at every second to
-    // 10 s. SLIDESIM_REFERENCE_DEVICE=cpu (the default) runs every case on the CPU;
-    // SLIDESIM_REFERENCE_CASES (names, comma separated) keeps some cases, SLIDESIM_REFERENCE_END
-    // (s) ends the runs early, SLIDESIM_REFERENCE_DIGITS writes more digits (17 keep the bits) and
-    // SLIDESIM_REFERENCE_DIR writes elsewhere: the CPU's and the GPU's runs were compared so.
-    if std::env::var("SLIDESIM_WRITE_REFERENCE").as_deref() != Ok("1") {
-        eprintln!("SKIP: SLIDESIM_WRITE_REFERENCE is not 1");
-        return;
-    }
-    let commit = clean_commit();
-    let cuda = match std::env::var("SLIDESIM_REFERENCE_DEVICE").as_deref() {
-        Ok("cuda") => Some(voxel::CudaDevice::open(0).unwrap()),
-        Ok("cpu") | Err(_) => None,
-        Ok(other) => panic!("SLIDESIM_REFERENCE_DEVICE is cpu or cuda, got {other}"),
-    };
-    let keep: Option<Vec<String>> = std::env::var("SLIDESIM_REFERENCE_CASES")
-        .ok()
-        .map(|c| c.split(',').map(|n| n.trim().to_string()).collect());
-    let dir = std::env::var("SLIDESIM_REFERENCE_DIR").ok();
-    let digits: usize =
-        std::env::var("SLIDESIM_REFERENCE_DIGITS").map_or(DIGITS, |d| d.parse().unwrap());
-    let end: f64 = std::env::var("SLIDESIM_REFERENCE_END").map_or(END_S, |e| e.parse().unwrap());
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(THREADS)
-        .build()
-        .unwrap();
-    for case in Case::ALL {
-        let name = case.name();
-        if keep.as_ref().is_some_and(|k| !k.contains(&name)) {
-            continue;
-        }
-        let start = Instant::now();
-        let (problem, flow, field) = set_10_flow_at(case.mode, case.voxel_um);
-        assert_eq!(field.initial, 0.0, "{name}: the field at 0 at time 0");
-        let plan = pool.install(|| plan_at_base_step(&problem, &flow, &field, &case.options()));
-        let regions = Regions::columns(&problem.grid, case.lumen());
-        let (base_dt_s, levels) = (plan.dt(), u32::from(plan.levels().max));
-        drop(flow);
-        let setup = start.elapsed().as_secs_f64();
-        let (device, label) = match &cuda {
-            Some(dev) if case.voxel_um < 1000.0 => {
-                (Device::Cuda(dev.clone()), format!("CUDA {}", dev.name()))
-            }
-            _ => (
-                Device::Cpu { threads: THREADS },
-                format!("CPU, {THREADS} threads"),
-            ),
-        };
-        let mut transport = Transport::new(plan, &device, Precision::Double).unwrap();
-        let steps = (end / CURVE_DT_S) as u32;
-        let mut amounts = vec![Vec::new(); regions.names.len()];
-        let mut times = Vec::new();
-        for k in 0..=steps {
-            let t = f64::from(k) * CURVE_DT_S;
-            transport.advance(t).unwrap();
-            let state = transport.state().unwrap();
-            let row = region_amounts(&regions, transport.plan(), &state);
-            for (r, a) in amounts.iter_mut().zip(row) {
-                r.push(a);
-            }
-            times.push(t);
-        }
-        let balance = balance(&transport, 0.0);
-        assert!(balance.abs() <= 1e-12, "{name}: balance {balance:e}");
-        let extract = Extract {
-            scheme: "explicit multirate MUSCL, Heun".into(),
-            commit: commit.clone(),
-            case: name.clone(),
-            device: label.clone(),
-            precision: "double".into(),
-            base_dt_s,
-            levels,
-            times,
-            regions: regions.names.clone(),
-            amounts,
-        };
-        let path = match &dir {
-            Some(dir) => std::path::Path::new(dir).join(format!("{name}.json")),
-            None => Extract::path(&case),
-        };
-        extract.write_to_digits(&path, digits);
-        eprintln!(
-            "{name}: {label} in double, base step {base_dt_s:.4e} s, {levels} levels, {} base \
-             steps, setup {setup:.1} s, transport {:.1} s, balance {balance:.2e}: {}",
-            transport.steps(),
-            start.elapsed().as_secs_f64() - setup,
-            path.display()
-        );
     }
 }

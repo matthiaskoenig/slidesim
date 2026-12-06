@@ -167,7 +167,7 @@ For cell c with storage `S_c` (porosity times volume, lumen volume for vessel pi
 - Time convergence: against an implicit run at dt/16 on set 10 trees at 1000 um with a 20 s
   bolus, the front error halves with dt (order 1.0 +- 0.15), pinned in a test; a single
   vessel's front arrives at volume / flow within one step.
-- Accuracy targets (absolute, fixed now):
+- Accuracy targets (absolute; Amendment 1 below raises the first two to 3 % and fixes the step at 0.25 s):
   - time error: amounts per region at the output times within 1 % of the dt/16 implicit run;
   - model agreement against the frozen explicit (second-order MUSCL) results of set 10 trees and
     beads at 400 um, bolus and constant infusion: amounts per region at the output times within
@@ -195,3 +195,102 @@ For cell c with storage `S_c` (porosity times volume, lumen volume for vessel pi
 - Key names, the depth sort's algorithm, kernel block sizes, graph versus persistent kernel
   (from measurement), the pinned-buffer count, the thread pool size.
 - Whether the well CSR or recomputation is used, by memory.
+
+## Amendment 1 (2026-12-06): first order at 0.25 s, gates of 3 %
+
+Decided by the user on 2026-12-06 ("First order, 0.25 s, 3 % gates"), after Task 4 measured the
+first-order sweep.
+
+### What was measured
+
+Task 4 measured the sweep at 400 um, against a run at dt/16 and against the frozen explicit
+(second-order MUSCL) extracts.
+
+| Step | Time error, worst case | Amounts | Arrival | Bolus peak |
+| --- | --- | --- | --- | --- |
+| 0.1 s | 0.90 % | 2.31 % | 0.69 s | 1.90 % |
+| 0.25 s | 2.26 % | 2.54 % | 0.71 s | 3.04 % |
+| 0.5 s | 4.03 % | 4.49 % | 0.75 s | 4.85 % |
+| 1 s | 6.53 % | 7.55 % | 0.78 s | 8.23 % |
+
+The time error is first order and nearly independent of the grid: about 9 % per second of step.
+The amounts' disagreement at 0.1 s is spatial; it is the beads bolus, at 2.31 % at 400 um and
+3.86 % at 1000 um.
+
+### Rejected: a second-order corrector
+
+The user first chose a limited second-order predictor-corrector: a second sweep with
+Zalesak-limited MUSCL and trapezoidal antidiffusive fluxes. A builder check rejected it, using a
+1D tube model of the scheme.
+
+- **The limiter cancels the correction at a local Courant number `nu` above about 1.** Bounding
+  the correction against the explicit part is attenuated by `1 / (1 + nu)` in the implicit
+  solve. The factor is `alpha ~ 2 / (nu (1 + nu))`, 0.015 at `nu = 11`, which is tissue at
+  100 um and 0.5 s.
+- **One correction through the first-order implicit operator is not second order in time.** It
+  is `O(dt h) + O(dt^2)`, so first order in `dt` on a fixed grid (orders 1.26-1.35 unlimited).
+
+An explicit corrector cannot be stable at high Courant numbers. An iterated or nonlinear
+implicit one costs a sweep per iteration, against a budget that a sweep's 12690 wavefronts
+already dominate. An extrapolated implicit Euler (three sweeps per step) gives second order in
+time, but not in space, and is no faster for the same budget.
+
+### Decided
+
+- **The scheme stays first-order upwind backward Euler**, one sweep per step, as built in Task 3.
+- **The default transport step is 0.25 s.**
+- **Accuracy gates at the default step:**
+  - time error within **3 %** of the dt/16 run (was 1 %);
+  - agreement with the frozen explicit results within **3 %** in the amounts (was 2 %);
+  - front arrival within 2 s and bolus peak within 5 % (unchanged).
+
+  All four hold at 400 um with margin (2.26 %, 2.54 %, 0.71 s, 3.04 %). The docs state the
+  default's accuracy as measured. The FEM steps at 0.5 s.
+- **Validated where it is used:** set 10 beads at 100 um, the production resolution, also meets
+  these gates.
+  - The reference is new frozen explicit extracts of set 10 beads at 100 um, bolus and infusion,
+    on CUDA in single precision. Double does not fit the card at 100 um, and single is within
+    1e-5 of double. They are generated before Task 6 deletes the explicit scheme.
+  - The comparison runs with the CUDA sweep, once it exists: the time error against dt/16 and
+    the agreement against these extracts.
+- **The time-order gate stays 1.0 +- 0.15.**
+- **The candidate steps** 0.1, 0.25, 0.5 and 1 s stay in the table, for the record and for later
+  plans.
+- **Performance at 0.25 s, estimated:** 1200 steps of 12690 wavefronts on set 10 beads at 100 um
+  is about 15 s of synchronisation plus about 8 s of memory traffic. That is within the 40 s
+  transport budget. Task 5b's persistent kernel remains the fallback if launch gaps dominate.
+- **No second-order correction** is built in this plan. Task 4b and rulings P9 and P10 are void.
+
+## Amendment 2 (2026-12-06): comparisons are measurements, not gates
+
+Decided by the user on 2026-12-06: the goal is speed and scale-up to large trees at high
+resolution, not agreement with the earlier simulators. The FEM comparison is dropped from the
+roadmap, sets 10 and 100 included.
+
+- The 100 um check of Amendment 1 is measured once and recorded in the PR; it does not stop the
+  plan. Its reference is the bolus extract of set 10 beads at 100 um only: the infusion case was
+  refused on device memory and is not regenerated.
+- What stays as tests: balance, positivity and range, the time order, determinism across threads,
+  GPU equal to CPU bit for bit in double, and the pinned 1000 um extracts in CI.
+- A transport's device memory must be freed when it is dropped (Task 5, Step 6c).
+
+## Amendment 3 (2026-12-06): the sweep's memory layout
+
+Task 5 built the GPU sweep, correct and bit for bit equal to the CPU in double, and measured it on
+set 10 beads at 100 um: 296 ms a step, 355 s for 1200 steps of 0.25 s, against the 40 s budget.
+At 200 um it meets the budget (25.7 ms a step for beads, 33.4 ms for trees).
+
+- **Why it is slow.** The launch gaps are 0.19 % of the step, so the earlier estimate of the
+  synchronisation was right in kind but the memory traffic was not. The big wavefronts (1213 of
+  them above 32k cells) take 56 % of the step at 0.4 cells/ns: a front's cells and their upwind
+  neighbours are scattered over the grid in voxel order, and at 100 um their sectors do not stay
+  in the 72 MB L2. Each front also pays a floor of about 3 us, about 40 ms a step.
+- **Decided (controller ruling P23).** Task 5b changes from "a persistent kernel if launch gaps
+  show" to two measured changes:
+  1. A wavefront-local memory layout: device slots in wavefront order, or voxels in bricks,
+     whichever is faster within the memory gates (at most 100 B per voxel in single; set 1000
+     trees at 100 um with at least 10 % of the card free).
+  2. The persistent schedule with integer ready flags, which removes the per-front floor.
+- **The arithmetic does not change.** GPU double still equals the CPU bit for bit.
+- **The budget stays 40 s.** If both changes together still miss it, the numbers go in the PR,
+  and the scale-up plan revisits it. It is no stop.
