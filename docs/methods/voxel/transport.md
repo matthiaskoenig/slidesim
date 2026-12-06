@@ -131,9 +131,54 @@ through 4912 tissue cells and 2434 nodes in 17 runs: an inflow tree descent, lon
 tissue, hops through the ball voxels above a terminal's pressure, and the venous ascent. The values
 are those of the CPU's order (measured on 32 threads of a machine with 256 cores); the CUDA
 perfusion gives the same \(N_w\) for set 10 at 100 um, as the order follows from the stored
-pressures. The depth pass is sequential and the sort parallel: the order takes 158 s for set 10 with
-beads at 100 um (3 s of them the sort), 9 s for set 10 trees at 200 um and 307 s for set 1000 at 100
-um.
+pressures. On the CPU the depth pass is sequential and the sort parallel: the order takes 158 s for
+set 10 with beads at 100 um (3 s of them the sort), 9 s for set 10 trees at 200 um and 307 s for set
+1000 at 100 um.
+
+**On the GPU.** A run on a CUDA device builds the order and the flows the fields' sweeps share on
+the device, **the build of the flows**, from the perfusion's pressures and conductances, which are
+copied to the device after the solve and freed as the build goes (`transport/device_plan.rs`,
+`kernels/plan.cu`, the scans in `kernels/scan.cuh`):
+
+1. each cell gets a 64-bit key that sorts ascending as its pressure descends in the total order of
+   doubles (the CPU's `f64::total_cmp`), with its id beside it: a tissue cell's id is its voxel's
+   index, a node's the voxels' count plus its index, so the ids ascend as the CPU's cells do. A
+   least significant digit radix sort of 8 passes of 8 bits sorts them: per tile of 4096 keys the
+   digits are counted, the counts scanned digit by digit and tile by tile, and each tile's keys
+   written to their places in their order, so the sort is stable and equal pressures keep the order
+   of the ids;
+2. the depth pass takes a thread per cell in the sorted order. Its blocks take an integer ticket as
+   they start and their cells by it, so a block's cells come after those of every block already
+   running. A cell reads the flag of each upwind cell (its depth plus one, one 32-bit word, 0 until
+   written), takes one more than the deepest and writes its own flag; an upwind cell has the higher
+   pressure, so it sorts earlier and its block runs, and a chain of waits ends at a cell whose
+   upwind cells are all done. No lane of a warp ever blocks: a cell whose upwind cells are not all
+   done tries again in the warp's next round. A ball's node, whose upwind voxels are many, takes its
+   warp for them: the voxels of its wells' links into the node are listed per row of each box before
+   the pass, and the warp reads 32 of them at a time and combines them by a maximum of their depths
+   and an OR of their cycle flags through the warp's shuffles and votes. An upwind cell whose
+   pressure is not above the cell's is a flow against the pressures: the first in the sorted order
+   is kept by an integer minimum and named in the error as on the CPU;
+3. the same stable radix sort orders the cells by their depth, from the order of their ids, in as
+   many passes of 8 bits as the depth needs: a counting sort per pass, so each wavefront's cells
+   ascend by their index, as the CPU's do. The cells take their slots in that order, a wavefront one
+   range of slots;
+4. the flows of the faces, \(g\,(p_a - p_b)\) in double rounded once to the precision's type, and
+   the rows of the slots: the tissue cells' neighbours and residuals, the well links' table in
+   compressed rows (**The wells** in [On the GPU](#on-the-gpu)) and the nodes' rows. A node's warp
+   sums the flows of its wells' links in the order of the voxels: the lanes take 32 voxels of a box
+   row and every lane adds their flows one after the other, read through the shuffles, which is the
+   CPU's sum in its order.
+
+The order equals the CPU's, and in double every flow and residual too, bit for bit (in single the
+flows are the CPU's rounded once): the keys and the stable sorts give the CPU's ties, the depth is a
+maximum and the cycle an OR over the upwind cells, the same in whatever order the threads find them,
+no flow or sum uses a float atomic operation, and the kernels are compiled without fused
+multiply-adds, so each flow and each sum rounds as on the CPU. The tests compare the depth, every
+wavefront and every flow and residual with the CPU's plan in double for set 10 at 1000 and 400 um,
+with trees and with beads. On one RTX 4090 (measured on 2026-12-06) the build of the flows takes 1.9
+s for set 10 with beads at 100 um and 3.9 s for set 1000 in the trees mode, against the CPU's 158 s
+and 307 s for the order alone, at a peak of 69 and 88 bytes per voxel, below the sweep's.
 
 ## The implicit step
 
@@ -335,7 +380,11 @@ buffer, so one graph serves every step.
 **The wells.** A well link of the trees mode is stored once, in a table of 8 bytes per link (an
 index and the flow) in the order the wells give: each voxel's links whose flow runs from the node
 into it, in the wells' order, and each ball row's links whose flow runs from a voxel into its node.
-The table is built on the host in batches and copied to the device as it goes. A node that some
+The table is built on the device in the build of the flows ([The upwind graph and its
+order](#the-upwind-graph-and-its-order)): the links into each tissue cell are counted at its slot
+and those into each ball's node per row of its box, the counts scanned into the start of each
+slot's links and, after them, of each row's, one table of compressed rows for both, and each link
+written in its place with its flow in double rounded once. A node that some
 ball's links flow into takes the sum over them in **tasks**: a task is a warp over 32 rows of the
 ball's box, which sums its rows in a fixed tree, and the last task of the node to finish (an integer
 counter, no float atomics) combines the tasks' sums in the same tree and finishes the node, as the
@@ -347,8 +396,9 @@ cell's **remainder register** of the next step, \(R_c = (S_c + \Delta t\, q_{\te
 u_c')\) for the value \(u_c''\) in double and its rounding \(u_c'\), so that the cell does not lose
 the same increment in every step (the balance drifted to some 6e-6 in a minute without it). The
 continuity residual of a cell is held in `float`, which moves the balance by about 1e-14 of the
-amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card with 97.0 bytes per voxel).
-In double the GPU equals the CPU to the bit, and two runs give the same bits in either precision.
+amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card with 97.0 bytes per voxel,
+estimated and measured). In double the GPU equals the CPU to the bit, and two runs give the same
+bits in either precision.
 
 **Measured.** Runs of the release build of the command line tool on 2026-12-06 on one RTX 4090
 (single, 32 host threads, 300 s in 1200 steps of 0.25 s with seven output times; the steps' time
@@ -366,13 +416,14 @@ repository:
 | set 1000 trees, 100 um | 181.9 M | 7346 | 133 ms | **159 s** | 183 s |
 
 The design's targets are **not met**: 40 s for the plan and the steps of set 10 with beads at 100 um
-(106 s, of which the plan 2.6 s), 78 s for that run end to end (116 s) and 20 s for set 10 with
-trees at 200 um end to end (35 s). The steps are 89 % and 94 % of these two runs, so no part of the
-run outside them can close the gap. Set 100 and set 1000 at 100 um run in two and three minutes,
-within the design's aim of minutes. Before the layout the step of set 10 with beads at 100 um was
-296 ms (355 s). The time is not bandwidth: the step moves some 156 bytes a cell (plus 8 for the
-start of its links and 12 per well link in the trees mode), 31 GB for set 10 with beads at 100 um,
-which is 36 % of the card's 1008 GB/s at best, below the design's 50 %; by the bytes the sweep
+(106 s, of which the plan phase of the summary 2.6 s: the build of the flows 1.9 s and the field's
+arrays and the graph of its step about 0.7 s), 78 s for that run end to end (116 s) and 20 s for set
+10 with trees at 200 um end to end (35 s). The steps are 89 % and 94 % of these two runs, so no part
+of the run outside them can close the gap. Set 100 and set 1000 at 100 um run in two and three
+minutes, within the design's aim of minutes. Before the layout the step of set 10 with beads at 100
+um was 296 ms (355 s). The time is not bandwidth: the step moves some 156 bytes a cell (plus 8 for
+the start of its links and 12 per well link in the trees mode), 31 GB for set 10 with beads at 100
+um, which is 36 % of the card's 1008 GB/s at best, below the design's 50 %; by the bytes the sweep
 holds, the least a step reads, it is 17 %. The card's performance counters are open to its
 administrators only, so the share of the memory's bandwidth is counted from these bytes and the
 times measured:
@@ -406,17 +457,17 @@ Three things bound it:
   its large fronts.
 
 Meeting 40 s asks for a shallower order, fewer and larger fronts (which changes the scheme), or a
-card of a higher double rate and a larger cache. The memory of the sweep is 72.1 bytes per voxel
-(set 10 trees at 200 um), 72.5 for set 10 with beads at 100 um (14.5 GB) and 97.0 for set 1000 with
-trees at 100 um (19.4 GB, of which the table of the links 6.2 GB: 5.4 GB of links at 8 bytes, 0.7 GB
-of link starts, 4 bytes for each of the 1.8e8 cells and one more, and 0.1 GB of the boxes' rows'
-starts and the padding), at most 100 as the design allows; a transport that is dropped gives its
-memory back to the driver. The figures at 100 um are the estimates of the sweep's buffers, and the
-runs measured them: during the steps the device held, over the CUDA context of 0.4 GB, 81.7 bytes
-per voxel for set 10 with beads at 100 um and 106.0 for set 1000, the sweep's (72.7 and 97.0) and
-the 9 of the output's levels ([Result store](store.md#writing-while-the-transport-steps)). The least
-free memory of set 1000's run, the minimum of samples of `nvidia-smi` every 100 ms, was about 3.6 GB
-of the card's 25.3 GB, 14 %.
+card of a higher double rate and a larger cache. The memory of the sweep in single precision is 72.1
+bytes per voxel for set 10 trees at 200 um (measured). At 100 um the estimate from the sizes of its
+buffers is 72.5 for set 10 with beads (14.5 GB) and 97.0 for set 1000 with trees (19.4 GB, of which
+the table of the links 6.2 GB: 5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each
+of the 1.8e8 cells and one more, and 0.1 GB of the boxes' rows' starts and the padding), and the
+runs measured 72.7 and 97.0: during the steps the device held, over the CUDA context of 0.4 GB, 81.7
+and 106.0 bytes per voxel, the sweep's and the 9 of the output's levels ([Result
+store](store.md#writing-while-the-transport-steps)). Each is at most 100, as the design allows; a
+transport that is dropped gives its memory back to the driver. The least free memory of set 1000's
+run, the minimum of samples of `nvidia-smi` every 100 ms, was about 3.6 GB of the card's 25.3 GB, 14
+%.
 
 ## Precision, balance and determinism
 
@@ -452,23 +503,31 @@ takes a sliver of a step. At an output time the run hands the concentration in t
 voxel, with its coarse levels, and in the trees mode the concentration in the lumen of each vessel
 piece to the store's writer, which writes them on threads of its own while the transport steps on
 ([Result store](store.md#writing-while-the-transport-steps)); the totals are the amounts in the
-blood and in the lumen, the amount that entered and left through each tag since time 0 (the roots
-of a tree summed), the continuity amount and the balance residual
-\(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
-\text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\). The summary records per
-field also the wall times of the plan, the steps and the wait for its output.
+blood and in the lumen, the amount that entered and left through each tag since time 0 (the roots of
+a tree summed), the continuity amount and the balance residual \(\bigl(\text{amount}(t) -
+\text{amount}(0) - \text{inflow} + \text{outflow} - \text{continuity}\bigr) / \bigl(\text{amount}(0)
++ \text{inflow}\bigr)\). The summary records per field also the wall times of its plan phase (the
+build of the flows, for the first field, and the field's arrays and the graph of its step), the
+steps and the wait for its output.
 
-The device needs 72.1 bytes per voxel in `float` for set 10 at 200 um (trees mode), 72.7 for set 10
-with beads at 100 um and 97.0 for set 1000 with trees at 100 um (measured); with the output's levels
-set 1000 leaves 14 % of the card free ([On the GPU](#on-the-gpu)); in double the sweep needs some
-100 bytes per voxel (an estimate from the sizes of its buffers, not a measurement). The output's
-levels take some 9 bytes per voxel more ([Result
+The sweep needs 72.1 bytes per voxel in `float` for set 10 at 200 um in the trees mode (measured);
+at 100 um set 10 with beads 72.5 and set 1000 with trees 97.0 by the estimate, 72.7 and 97.0
+measured ([On the GPU](#on-the-gpu)); with the output's levels set 1000 left about 14 % of the card
+free. In double the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers,
+not a measurement). The output's levels take some 9 bytes per voxel more ([Result
 store](store.md#writing-while-the-transport-steps)). The perfusion's arrays are released when its
-solve ends, so the transport has the card to itself. The run checks its need against the free memory
-right after the perfusion problem is assembled, before the solve, and refuses a grid too large with
-an error naming the transport of the field and the bytes needed and free. A 24 GB card so takes some
-2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees mode at 100 um (2e8 voxels,
-6.7e8 well links) fit. The host needs at least 210 bytes per voxel on the CPU and 47 with a GPU
-([Usage](../../usage.md#the-voxel-engine)). On a GPU the plan and the order are built on the device,
-at 100 um in 1.9 s for set 10 with beads and 3.9 s for set 1000 in the trees mode; larger grids are
-the subject of the windows and the multi-GPU runs of a later stage.
+solve ends, all but the pressures and the faces' conductances (32 bytes per voxel), which the build
+of the flows takes and frees, so the transport has the card to itself. The run checks its need
+against the free memory right after the perfusion problem is assembled, before the solve: the higher
+of the build of the flows and of the sweep with its output, the graph of a step counted at eight
+times \(n_x + n_y + n_z\) wavefronts, a margin over the depths measured, at most 7.1 times that
+([The upwind graph and its order](#the-upwind-graph-and-its-order)). It refuses a grid too large
+with an error naming the transport of the field and the bytes needed and free. The build and each
+field's transport check their own need again before they allocate, with the counts and the depth of
+the order, so a deeper order is refused there, after the solve, before the sweep allocates. A 24 GB
+card so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees mode at 100
+um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 210 bytes per voxel on the CPU and 47
+with a GPU ([Usage](../../usage.md#the-voxel-engine)). On a GPU the build of the flows takes 1.9 s
+at 100 um for set 10 with beads and 3.9 s for set 1000 in the trees mode ([The upwind graph and its
+order](#the-upwind-graph-and-its-order)); larger grids are the subject of the windows and the
+multi-GPU runs of a later stage.

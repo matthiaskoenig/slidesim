@@ -253,7 +253,8 @@ where the device holds it with room to spare: per link only its ball and the vox
 inside, 4 bytes, from which the link follows by the same operations ([Linear
 solver](solver.md#on-the-gpu)). The list is the solve's own, freed with it, not the one the
 transport's plan builds from the pressures: kept for the plan it would add 3.5 GB to the plan's
-peak on set 1000 at 100 um for at most the 0.2 s the plan takes to build its own.
+peak on set 1000 at 100 um for at most the 0.2 s in which the build of the transport's flows makes
+its own.
 
 **Limits.** The ball must be at least twice the lumen radius, \(R \ge 2 r_w\): at
 \(R = \tfrac65 r_w\) the conductance is infinite, and below \(2 r_w\) the lumen fills a large

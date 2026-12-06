@@ -241,16 +241,16 @@ keys, the study's `voxel` options and the checks of a study are in
 [Usage](../../usage.md#the-voxel-engine).
 
 The tests of the engine run with `cargo test -p voxel`. The tests of the GPU (`perfusion_cuda`,
-`sweep_cuda` and `run_cuda`) pass with a message where no CUDA device opens; on a machine
-with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p voxel` makes a missing device an error.
+`device_plan`, `sweep_cuda` and `run_cuda`) pass with a message where no CUDA device opens; on a
+machine with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p voxel` makes a missing device an error.
 
 | Page | Code (`crates/voxel/`) | Tests (`crates/voxel/tests/`) |
 | --- | --- | --- |
 | [Grid and geometry](geometry.md) | `src/grid.rs`, `src/clip.rs`, `src/graph.rs`, `src/fractions.rs` | `grid.rs`, `graph.rs`, `fractions.rs` |
 | [Perfusion](perfusion.md) | `src/problem.rs` | `problem.rs`, `perfusion.rs` |
 | [Linear solver](solver.md) | `src/perfusion/` (`cpu.rs`, `tree.rs`, `multigrid.rs`, `cuda.rs`), `src/cuda/`, `kernels/`, `src/device.rs` (the device and precision of a solve) | `perfusion.rs`, `perfusion_cuda.rs` |
-| [Transport](transport.md) | `src/transport/` (`plan.rs`, `order.rs`, `sweep.rs`, `slots.rs`, `gpu.rs`), `kernels/sweep.cu`, `src/run/transport.rs` | `order.rs`, `sweep.rs`, `accuracy.rs`, `transport.rs`, `sweep_cuda.rs`, `run_cuda.rs` |
-| [Result store](store.md) | `src/store/`, `src/run.rs` | `store.rs` |
+| [Transport](transport.md) | `src/transport/` (`plan.rs`, `order.rs`, `wells.rs`, `sweep.rs`, `device_plan.rs`, `device_plan/view.rs`, `gpu.rs`, `pyramid.rs`), `kernels/` (`plan.cu`, `sweep.cu`, `pyramid.cu`, `scan.cuh`), `src/cuda/scan.rs`, `src/run/transport.rs` | `order.rs`, `sweep.rs`, `accuracy.rs`, `transport.rs`, `device_plan.rs`, `sweep_cuda.rs`, `run_cuda.rs` |
+| [Result store](store.md) | `src/store/` (`mod.rs`, `multiscale.rs`), `src/run.rs`, `src/run/output.rs`, `src/cuda/download.rs` | `store.rs` |
 
 ## The pages
 

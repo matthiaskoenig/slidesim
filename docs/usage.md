@@ -319,34 +319,38 @@ levels hold every output time.
 
 The memory a run needs grows with the voxels of its box. On a GPU the sweep of set 10 at 200 um in
 the trees mode takes 72.1 bytes per voxel in single precision (measured); at 100 um set 10 with
-beads takes about 72.5 and set 1000 in the trees mode about 97.0 (estimates: its well links add a
-table of their compressed rows, 8 bytes per link). A 24 GB card thus holds set 10 at 100 um (2e8
-voxels, 14.5 GB) and set 1000 in the trees mode at 100 um: 2e8 voxels and the 6.7e8 well links of
-its 3003 balls of 4000 um (3.35 per voxel, their table 5.4 GB) take 19.4 GB; with the output's
-levels (9 bytes per voxel) and the CUDA context its run left 3.6 GB of the card's 25.3 GB free, 14 %
-(measured). The transport's plan, its flows and the order of its sweep, is built on the device from
-the perfusion's pressures there, at a peak of 69 bytes per voxel for set 10 with beads at 100 um and
-88 for set 1000 in the trees mode (measured), below the sweep's. A grid too large is refused right
-after the perfusion problem is assembled, before the solve, the error naming the bytes needed and
-free. The host needs at least 210 bytes per voxel on the CPU and 47 with a GPU (about 10 % below the
-peak of the run's phases measured: on the CPU the plan of the first field, the perfusion's problem
-and solution dropped before the last field's transport; on a GPU the perfusion, whose pressures stay
-on the device for the plan, the faces' conductances copied beside them, the plan and the steps
-taking 20 to 55 bytes per voxel with the store's writer, which holds the properties waiting to be
-written while the plan is built (at most 16 bytes per voxel) and two page-locked buffers of an
-output time's levels, kept to the run's end; in a study of several fields the transports of the
-fields before the last keep on the CPU the 36 bytes per voxel of the faces' flows, the tissue
-fraction and the voxels' pressures which the later fields' plans need, on a GPU the tissue fraction
-(4), and with beads the voxels' bead tags (1): 226 and 47 in all in the trees mode, 227 and 47 with
-beads); a grid the host has too little memory for is refused before the vessel set is read. The well
-links of the trees mode take no host memory that grows with them: the CPU's sweep finds them from
-the terminals' balls, and a GPU builds their table on the device. On one RTX 4090 (measured on
-2026-12-06, 32 host threads) a step of set 10 at 100 um with beads takes 86.1 ms (103 s for the 1200
-steps of 300 s, 116 s for the whole run), one of set 1000 in the trees mode at 100 um 133 ms (159 s,
-183 s for the run); the plan on the device takes 1.9 s at 100 um with beads and 3.9 s for set 1000
-in the trees mode ([the measured runs](methods/voxel/transport.md#on-the-gpu)). A tree may branch
-outside the box and enter it any number of times (set 1000's arterial tree enters its box three
-times): the vessels outside the box are vessel pieces without a voxel.
+beads takes 72.5 and set 1000 in the trees mode 97.0 by the estimate from the sizes of its buffers,
+and the runs measured 72.7 and 97.0 during the steps (set 1000's well links add a table of their
+compressed rows, 8 bytes per link). A 24 GB card thus holds set 10 at 100 um (2e8 voxels, 14.5 GB)
+and set 1000 in the trees mode at 100 um: 2e8 voxels and the 6.7e8 well links of its 3003 balls of
+4000 um (3.35 per voxel, their table 5.4 GB) take 19.4 GB; with the output's levels (9 bytes per
+voxel) and the CUDA context its run left about 3.6 GB of the card's 25.3 GB free, 14 % (measured:
+the least of samples of `nvidia-smi` every 100 ms). The transport's flows and the order of its sweep
+are built on the device from the perfusion's pressures there (the build of the flows), at a peak of
+69 bytes per voxel for set 10 with beads at 100 um and 88 for set 1000 in the trees mode (measured),
+below the sweep's. A grid too large is refused right after the perfusion problem is assembled,
+before the solve, the error naming the bytes needed and free; that check counts the graph of a step
+at a depth of eight times the grid's voxels along x, y and z together, above the depths measured (at
+most 7.1 times), and the transport checks again with its depth before it allocates. The host needs
+at least 210 bytes per voxel on the CPU and 47 with a GPU (about 10 % below the peak of the run's
+phases measured: on the CPU the plan of the first field, the perfusion's problem and solution
+dropped before the last field's transport; on a GPU the perfusion, whose pressures stay on the
+device for the plan, the faces' conductances copied beside them, the plan and the steps taking 20 to
+55 bytes per voxel with the store's writer, which holds the properties waiting to be written while
+the plan is built (at most 16 bytes per voxel) and two page-locked buffers of an output time's
+levels, kept to the run's end; in a study of several fields the transports of the fields before the
+last keep on the CPU the 36 bytes per voxel of the faces' flows, the tissue fraction and the voxels'
+pressures which the later fields' plans need, on a GPU the tissue fraction (4), and with beads the
+voxels' bead tags (1): 226 and 47 in all in the trees mode, 227 and 47 with beads); a grid the host
+has too little memory for is refused before the vessel set is read. The well links of the trees mode
+take no host memory that grows with them: the CPU's sweep finds them from the terminals' balls, and
+a GPU builds their table on the device. On one RTX 4090 (measured on 2026-12-06, 32 host threads) a
+step of set 10 at 100 um with beads takes 86.1 ms (103 s for the 1200 steps of 300 s, 116 s for the
+whole run), one of set 1000 in the trees mode at 100 um 133 ms (159 s, 183 s for the run); the build
+of the flows takes 1.9 s at 100 um with beads and 3.9 s for set 1000 in the trees mode ([the
+measured runs](methods/voxel/transport.md#on-the-gpu)). A tree may branch outside the box and enter
+it any number of times (set 1000's arterial tree enters its box three times): the vessels outside
+the box are vessel pieces without a voxel.
 
 ## Cell models
 
