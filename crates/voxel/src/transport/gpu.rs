@@ -614,7 +614,7 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         Ok((self.flows.voxel_slot.par_iter())
             .map(|&s| match s {
                 NONE => f32::NAN,
-                s => u[s as usize].to_f64() as f32,
+                s => super::as_value(u[s as usize].to_f64()),
             })
             .collect())
     }

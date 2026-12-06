@@ -33,8 +33,10 @@ pub fn cuda_or_skip() -> Option<CudaDevice> {
 /// before halved rounding up) whose level 0 is `values` with the weights `weights` (a value and a
 /// finite weight >= 0 per voxel of level 0), made on `device` by the kernels of a CUDA transport's
 /// output ([`crate::transport::Transport::field_levels`]) in single precision: a voxel of a NaN
-/// value is no cell, the others are cells whose tissue fraction is their weight, of a porosity 1.
-/// They are the bits of [`crate::store::multiscale::coarse_levels`] (and level 0 of `values`).
+/// value is no cell, or where `nan_cells` a cell whose value is a NaN of other bits than
+/// `f32::NAN`'s (a state that diverged), the others are cells whose tissue fraction is their
+/// weight, of a porosity 1. They are the bits of [`crate::store::multiscale::coarse_levels`] (and
+/// level 0 of `values`, its NaN `f32::NAN`).
 ///
 /// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail.
 pub fn device_pyramid(
@@ -43,13 +45,23 @@ pub fn device_pyramid(
     values: &[f32],
     weights: &[f32],
     first: usize,
+    nan_cells: bool,
 ) -> Result<Vec<Vec<f32>>, VoxelError> {
     let slot: Vec<u32> = (0..values.len() as u32)
-        .map(|n| if values[n as usize].is_nan() { NONE } else { n })
+        .map(|n| match values[n as usize].is_nan() && !nan_cells {
+            true => NONE,
+            false => n,
+        })
         .collect();
+    // A NaN with its sign and a payload, which a conversion keeps.
+    let diverged = f32::from_bits(0xffc0_0001);
     let cells: Vec<f32> = values
         .iter()
-        .map(|&v| if v.is_nan() { 0.0 } else { v })
+        .map(|&v| match (v.is_nan(), nan_cells) {
+            (false, _) => v,
+            (true, false) => 0.0,
+            (true, true) => diverged,
+        })
         .collect();
     let words: Vec<u32> = weights.iter().map(|w| w.to_bits()).collect();
     let u = Buffer::from_host(device, &cells)?;

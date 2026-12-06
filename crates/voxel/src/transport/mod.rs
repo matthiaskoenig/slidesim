@@ -459,8 +459,9 @@ impl Transport {
         &self.boundaries
     }
 
-    /// The concentration of each voxel's blood in mM ([`crate::Grid::index`] order), NaN outside
-    /// the blood compartment (a bead voxel, a voxel without tissue).
+    /// The concentration of each voxel's blood in mM ([`crate::Grid::index`] order), `f32::NAN`
+    /// outside the blood compartment (a bead voxel, a voxel without tissue) and where a value is
+    /// NaN.
     ///
     /// Errors: those of [`Transport::state`].
     pub fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
@@ -599,8 +600,9 @@ impl Transport {
     }
 }
 
-/// The concentration of each voxel's blood of the CPU's sweep `state` over `plan`, NaN where the
-/// voxel is no cell, on the threads of the rayon pool it is called in.
+/// The concentration of each voxel's blood of the CPU's sweep `state` over `plan`, `f32::NAN`
+/// where the voxel is no cell or its value is NaN ([`as_value`]), on the threads of the rayon
+/// pool it is called in.
 fn voxel_values(state: &sweep::Sweep, plan: &TransportPlan) -> Vec<f32> {
     let u = &state.u;
     (plan.voxel_cell.par_iter())
@@ -608,10 +610,18 @@ fn voxel_values(state: &sweep::Sweep, plan: &TransportPlan) -> Vec<f32> {
             if c == NONE {
                 f32::NAN
             } else {
-                u[c as usize] as f32
+                as_value(u[c as usize])
             }
         })
         .collect()
+}
+
+/// A concentration `u` as a `float` of the store, `f32::NAN`'s bits where it is NaN (the bits a
+/// conversion keeps are the CPU's or the device's own): a state that diverged has the same bits
+/// on either.
+pub(crate) fn as_value(u: f64) -> f32 {
+    let value = u as f32;
+    if value.is_nan() { f32::NAN } else { value }
 }
 
 /// Calls `step(t, h)` for each step from `start` to `t_end` in steps of `dt`, and the rest up to

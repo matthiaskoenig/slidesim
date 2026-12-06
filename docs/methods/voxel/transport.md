@@ -437,7 +437,7 @@ arrays are released when its solve ends, so the transport has the card to itself
 its need against the free memory right after the perfusion problem is assembled, before the solve,
 and refuses a grid too large with an error naming the transport of the field and the bytes needed
 and free. A 24 GB card so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in
-the trees mode at 100 um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 200 bytes per
+the trees mode at 100 um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 210 bytes per
 voxel on the CPU and 62 with a GPU ([Usage](../../usage.md#the-voxel-engine)). On a GPU the
 plan and the order are built on the device, at 100 um in 1.9 s for set 10 with beads and 3.9 s for
 set 1000 in the trees mode; larger grids are the subject of the windows and the multi-GPU runs of

@@ -83,7 +83,8 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///
 /// Every step but the summary's file runs on a rayon pool of the run's threads, but the store's
 /// writing: from the properties on it runs on a thread of its own, its chunks compressed on a
-/// pool of as many threads, while the run goes on ([`output::Writer`]), and on a CUDA device the
+/// pool of as many threads on a CUDA device and a quarter of them on the CPU, while the run goes
+/// on ([`output::Writer`]), and on a CUDA device the
 /// levels of each output time are made on the device and copied from it while the transport
 /// steps on ([`Transport::field_levels`]). The store and the numbers of the summary (but its
 /// timings) are the same on any number of threads, and on a CUDA device the same on every run of
@@ -216,8 +217,14 @@ pub fn run(
             fields: study.fields.iter().map(|f| f.id.clone()).collect(),
             properties,
         };
-        // The store is written on threads of its own from here, while the run goes on.
-        let writer = Writer::new(Store::create(out, &grid, &meta)?, threads.count);
+        // The store is written on threads of its own from here, while the run goes on: the
+        // properties wait in the host's memory to be written while the plans are built.
+        let queue = output::QUEUED_BYTES_PER_VOXEL.saturating_mul(voxels);
+        let writer = Writer::new(
+            Store::create(out, &grid, &meta)?,
+            writer_threads(&on, threads.count),
+            queue,
+        )?;
         let property = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
@@ -387,6 +394,19 @@ pub fn run(
         }
     }
     ran
+}
+
+/// The threads of the store's writer of a run of `threads` threads on `on`: as many on a CUDA
+/// device, whose steps leave the host's CPUs idle, and a quarter of them (at least one) on the
+/// CPU, whose steps take them all. Set 10 with beads at 200 um on 8 CPU threads, 120 steps and
+/// seven output times, took 126.3 s with a writer of 8 threads (100.4 s of steps, 0.8 s waiting
+/// for the output), 125.8 s with 4, 124.3 s with 2 (98.0 s, 1.3 s) and 125.4 s with 1 (98.2 s,
+/// 2.2 s).
+fn writer_threads(on: &Device, threads: usize) -> usize {
+    match on {
+        Device::Cpu { .. } => (threads / 4).max(1),
+        Device::Cuda(_) => threads,
+    }
 }
 
 /// The parts of `study` the voxel engine does not run, as the study names them: `cells`,

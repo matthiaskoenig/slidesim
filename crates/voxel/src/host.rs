@@ -102,34 +102,42 @@ impl HostPhases {
 }
 
 /// The phases of a run on the CPU, each about 10 % below the lowest of the peaks measured
-/// ([`HostPhases`]) in three runs at 200 um (2.5e7 voxels, one field, 2 s at the step 0.25 s),
-/// set 10 with beads and with trees on 8 threads and set 1000 with trees (8.9e7 well links) on
-/// 32, per voxel: the perfusion (with the properties, which take less) 164, 177 and 183, the
-/// plan 227, 222 and 225, the transport 205, 206 and 208. Set 1000's links add nothing
-/// measurable to set 10's. The vessel set and the graph come on top.
+/// ([`HostPhases`]) in three runs at 200 um (2.5e7 voxels, one field, 2 s at the step 0.25 s,
+/// three output times), set 10 with beads and with trees on 8 threads and set 1000 with trees
+/// (8.9e7 well links) on 32, per voxel: the perfusion (with the properties, which take less) 156,
+/// 169 and 175, the plan 236, 233 and 237, the transport 211, 219 and 221. Set 1000's links add
+/// nothing measurable to set 10's. The plan's and the transport's phases hold the store's writer
+/// too: the properties waiting to be written while the plan is built (at most
+/// [`crate::run::output::QUEUED_BYTES_PER_VOXEL`]), and up to two output times' levels. The
+/// vessel set and the graph come on top.
 pub const CPU_PHASES: HostPhases = HostPhases {
-    perfusion: 148,
-    plan: 200,
-    transport: 185,
+    perfusion: 141,
+    plan: 210,
+    transport: 190,
     kept: 36,
     kept_beads: 1,
 };
 
 /// The phases of a run on a CUDA device, whose solve, transport's plan and transport keep their
 /// state on the device, each about 10 % below the lowest of the peaks measured ([`HostPhases`])
-/// in five runs on an RTX 4090 in single precision with one field (2 s at the step 0.25 s, three
-/// output times), per voxel: set 10 at 200 um (2.5e7 voxels, 8 threads) with beads and with
-/// trees, the perfusion 74 and 78, the plan 38 and 38, the transport 39 and 45; set 1000 trees at
-/// 200 um (8.9e7 well links, 32 threads), 84, 51 and 46; set 10 beads at 100 um (2e8 voxels, 32
-/// threads), 69, 22 and 24; set 1000 trees at 100 um (2e8 voxels, 6.7e8 well links, 32 threads),
-/// 76, 26 and 21. The perfusion's phase is the highest; the plan's and the transport's hold the
-/// problem's tissue fraction, the table of the voxels' slots and the store's writer: the
-/// properties it writes while the plan is built, the two page-locked buffers of the output
-/// times' levels ([`crate::transport::PINNED_BUFFERS`]) and the level it compresses.
+/// in six runs on an RTX 4090 in single precision with one field, per voxel: with 2 s at the
+/// step 0.25 s and three output times, set 10 at 200 um (2.5e7 voxels, 8 threads) with beads and
+/// with trees, the perfusion 74 and 78, the plan 41 and 46, the transport 39 and 42; set 1000
+/// trees at 200 um (8.9e7 well links, 32 threads), 84, 55 and 45; set 10 beads at 100 um (2e8
+/// voxels, 32 threads), 69, 27 and 24; set 1000 trees at 100 um (2e8 voxels, 6.7e8 well links,
+/// 32 threads), 76, 33 and 20; and the shipped study of set 10 beads at 100 um (300 s, seven
+/// output times), 69, 26 and 21. The perfusion's phase is the highest; the plan's and the
+/// transport's hold the problem's tissue fraction, the table of the voxels' slots and the
+/// store's writer: the properties waiting to be written while the plan is built (at most
+/// [`crate::run::output::QUEUED_BYTES_PER_VOXEL`]), the two page-locked buffers of the output
+/// times' levels ([`crate::transport::PINNED_BUFFERS`], about 9 bytes per voxel at an output time
+/// of every level) and the levels it compresses. The buffers stay allocated with the device
+/// ([`crate::cuda::CudaDevice`]) from the first output time to the run's end, across the fields
+/// of a study of several: in its later fields' plans too.
 pub const CUDA_PHASES: HostPhases = HostPhases {
     perfusion: 62,
-    plan: 20,
-    transport: 19,
+    plan: 23,
+    transport: 18,
     kept: 4,
     kept_beads: 1,
 };

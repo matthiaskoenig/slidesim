@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta};
 use rayon::ThreadPoolBuilder;
@@ -717,14 +719,14 @@ fn a_store_refuses_what_its_attributes_do_not_name() {
 #[test]
 fn the_store_does_not_depend_on_the_writer_threads() {
     // A CPU run of set 10 with beads at 1000 um (two levels) over 10 s, its outputs at 0, 5 and
-    // 10 s, with the store's writer on 1 and on 4 threads: every file of the store has the same
-    // bytes.
+    // 10 s, on 1 and on 8 threads, the store's writer on 1 and on 2: every file of the store has
+    // the same bytes.
     let dir = scratch("writer-threads");
     let study = common::studies::shipped_study(&dir, "beads", 1000.0, |study| {
         study["time"]["end"] = Value::from(10.0);
         study["time"]["outputs"] = json!([0.0, 5.0, 10.0]);
     });
-    let stores = [1, 4].map(|threads| {
+    let stores = [1, 8].map(|threads| {
         let out = dir.join(format!("threads-{threads}"));
         run(&study, &out, DeviceChoice::Cpu, Some(threads)).unwrap();
         files(&out.join(RESULT_STORE))
@@ -787,7 +789,7 @@ fn an_output_error_in_the_background_fails_the_run() {
         levels.extend(multiscale::coarse_levels(&dims, &values, None, 1));
         PendingLevels::ready(0, levels)
     };
-    let writer = Writer::new(store, 2);
+    let writer = Writer::new(store, 2, 0).unwrap();
     // The writer holds 2 jobs unwritten: the third submit waits for the first job, which fails.
     let error = (0..3)
         .find_map(|time| {
@@ -811,5 +813,43 @@ fn an_output_error_in_the_background_fails_the_run() {
     for e in [&after, &finished] {
         assert!(e.to_string().contains("writer stopped"), "{e}");
     }
+    eprintln!("{error}");
+}
+
+#[test]
+fn an_output_error_in_the_background_fails_a_run() {
+    // A CPU run of set 10 with beads at 1000 um, the directories of its field made read-only by
+    // a thread of the test as soon as the store's writer has written the first property (the
+    // store created, the field's chunks not yet written): the write of the field's first output
+    // time fails on the writer's thread, and the run returns its error, `VoxelError::Store`,
+    // within a minute instead of waiting for the writer.
+    let dir = scratch("read-only-run");
+    let study = common::studies::shipped_study(&dir, "beads", 1000.0, |study| {
+        study["time"]["end"] = Value::from(60.0);
+        study["time"]["outputs"] = json!([0.0, 60.0]);
+    });
+    let out = dir.join("out");
+    let store = out.join(RESULT_STORE);
+    let watched = store.clone();
+    let watcher = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !watched.join("properties/pressure/0/c").exists() {
+            assert!(Instant::now() < deadline, "the run wrote no property");
+            std::thread::yield_now();
+        }
+        ReadOnly::new(watched.join("fields/ged"))
+    });
+    let (sent, received) = channel();
+    std::thread::spawn(move || {
+        let ran = run(&study, &out, DeviceChoice::Cpu, Some(2)).map(|_| ());
+        sent.send(ran).unwrap();
+    });
+    let ran =
+        (received.recv_timeout(Duration::from_secs(60))).expect("the run ends within a minute");
+    let field = watcher.join().unwrap();
+    drop(field);
+    let error = ran.expect_err("the run fails");
+    assert!(matches!(error, VoxelError::Store(_)), "{error}");
+    assert!(error.to_string().contains("fields/ged"), "{error}");
     eprintln!("{error}");
 }

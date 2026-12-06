@@ -3,7 +3,7 @@
 // `store::multiscale::coarse_levels` operation for operation, so each level is its bits.
 //
 // Level 0 is the concentration of each voxel's blood as a `float` (the value of its cell's slot,
-// NaN where the voxel is no cell). A coarse voxel holds the weighted mean of the up to 8 voxels of
+// `f32::NAN`'s bits where the voxel is no cell or its value is NaN). A coarse voxel holds the weighted mean of the up to 8 voxels of
 // the finer level in its block: the weight of a voxel of level 0 is its blood volume fraction
 // `(float)(porosity * tissue)` (its tissue fraction the bits of its slot's word), none for a NaN
 // value or no cell, and the weight of a coarse voxel is the sum of those of its block. The sums
@@ -64,7 +64,12 @@ __device__ Mean level_one(const Top& a, u64 i, u64 j, u64 k) {
                 if (s != NONE) {
                     value = (float)a.u[s];
                     const double tissue = (double)__uint_as_float(a.word[s]);
-                    wn = isnan(value) ? 0.0 : (double)(float)(a.porosity * tissue);
+                    // A NaN concentration (a state that diverged) is the host's NaN, unweighted.
+                    if (isnan(value)) {
+                        value = nan_f();
+                    } else {
+                        wn = (double)(float)(a.porosity * tissue);
+                    }
                 }
                 if (a.out0 != nullptr) a.out0[n] = value;
                 if (wn > 0.0) {

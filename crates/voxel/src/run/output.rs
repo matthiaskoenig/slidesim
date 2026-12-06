@@ -1,10 +1,14 @@
 //! The writer of a run's store on threads of its own ([`Writer`]), so the transport steps on
 //! while an output time's levels are copied from the device, compressed and written.
 
+use std::any::Any;
+use std::panic::AssertUnwindSafe;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use rayon::ThreadPool;
 
 use crate::store::Store;
 use crate::transport::{PINNED_BUFFERS, PendingLevels};
@@ -46,9 +50,51 @@ pub enum OutputJob {
         /// The concentration of each node, mM.
         values: Vec<f32>,
     },
+    /// A job whose writing panics, for the tests of the writer's thread, counted as an output
+    /// time's levels.
+    #[cfg(test)]
+    Panic,
 }
 
+/// The host bytes per voxel of the grid the jobs which hold no output time's levels (the
+/// properties, the vessels, the lumen concentrations) may hold while they wait to be written
+/// ([`Writer::submit`]): the four properties of a run (pressure, lumen and tissue fractions, bead
+/// tags, 4 bytes per voxel each) wait without holding the run up.
+pub const QUEUED_BYTES_PER_VOXEL: u64 = 16;
+
 impl OutputJob {
+    /// Whether the job holds an output time's levels, which count against [`PINNED_BUFFERS`].
+    fn holds_levels(&self) -> bool {
+        match self {
+            OutputJob::Field { .. } => true,
+            // A panicking job stands for levels, so that the run's third waits for the first.
+            #[cfg(test)]
+            OutputJob::Panic => true,
+            _ => false,
+        }
+    }
+
+    /// The host bytes a job which holds no output time's levels holds while it waits (0 for a
+    /// field's levels).
+    fn bytes(&self) -> u64 {
+        let bytes = match self {
+            OutputJob::Property { values, .. } | OutputJob::Lumen { values, .. } => {
+                size_of_val(values.as_slice())
+            }
+            OutputJob::Vessels { graph, flows } => {
+                size_of_val(graph.nodes.as_slice())
+                    + size_of_val(graph.edges.as_slice())
+                    + size_of_val(graph.roots.as_slice())
+                    + size_of_val(graph.terminals.as_slice())
+                    + size_of_val(flows.as_slice())
+            }
+            OutputJob::Field { .. } => 0,
+            #[cfg(test)]
+            OutputJob::Panic => 0,
+        };
+        bytes as u64
+    }
+
     /// Writes the job to `store`.
     ///
     /// Errors: those of the store's call, and of [`PendingLevels::wait`].
@@ -64,6 +110,8 @@ impl OutputJob {
             OutputJob::Lumen { name, time, values } => {
                 store.write_vessel_field(&name, time, &values)
             }
+            #[cfg(test)]
+            OutputJob::Panic => panic!("a job that panics"),
         }
     }
 }
@@ -71,8 +119,10 @@ impl OutputJob {
 /// What the run's thread and the writer's share.
 #[derive(Default)]
 struct State {
-    /// The jobs submitted and not yet written.
-    pending: usize,
+    /// The jobs submitted which hold an output time's levels and are not yet written.
+    levels: usize,
+    /// The host bytes of the other jobs submitted and not yet written.
+    queued: u64,
     /// The first error of a job, until the run takes it.
     error: Option<VoxelError>,
     /// Whether a job failed: the writer writes no job after it.
@@ -100,10 +150,11 @@ impl Shared {
 /// The writer of a run's store: it owns the store and writes the jobs submitted to it
 /// ([`Writer::submit`]) one after the other in their order on a thread of its own, each on a
 /// rayon pool of its own threads (the chunks' compression), so the store is the same byte for
-/// byte on any number of them. It holds at most [`PINNED_BUFFERS`] jobs unwritten: a field's
-/// levels copied from a CUDA device are read into the host's memory as their job starts, giving
-/// their page-locked buffer back for the next output time. The first error of a job ends the
-/// writing: the run's next call returns it.
+/// byte on any number of them. It holds at most [`PINNED_BUFFERS`] output times' levels
+/// unwritten: a field's levels copied from a CUDA device are read into the host's memory as their
+/// job starts, giving their page-locked buffer back for the next output time. The other jobs
+/// wait up to a bound of host bytes ([`QUEUED_BYTES_PER_VOXEL`]). The first error of a job, or
+/// its panic, ends the writing: the run's next call returns it.
 pub struct Writer {
     /// The jobs to the writer's thread; `None` once it is told to finish.
     jobs: Option<Sender<OutputJob>>,
@@ -111,6 +162,8 @@ pub struct Writer {
     thread: Option<JoinHandle<Store>>,
     /// The state the threads share.
     shared: Arc<Shared>,
+    /// The host bytes the jobs without levels may hold while they wait.
+    queue: u64,
 }
 
 /// The error of a call after the writer stopped at an error the run has taken.
@@ -120,39 +173,64 @@ fn stopped() -> VoxelError {
 
 impl Writer {
     /// The writer of `store` on a thread of its own, the chunks compressed on a pool of
-    /// `threads` threads (where the pool cannot be built, the first job's error says so).
-    pub fn new(store: Store, threads: usize) -> Writer {
+    /// `threads` threads; the jobs without an output time's levels hold at most `queue` host
+    /// bytes while they wait (one such job larger than it waits alone).
+    ///
+    /// Errors: [`VoxelError::Store`] where the pool or the thread cannot be started.
+    pub fn new(store: Store, threads: usize, queue: u64) -> Result<Writer, VoxelError> {
+        let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads))
+            .thread_name(|i| format!("voxel-store-{i}"))
+            .build()
+            .map_err(|e| {
+                VoxelError::Store(format!(
+                    "the store's writer: a pool of {threads} threads: {e}"
+                ))
+            })?;
         let shared = Arc::new(Shared::default());
         let (jobs, received) = channel();
         let theirs = shared.clone();
         let thread = std::thread::Builder::new()
             .name("voxel-store".into())
-            .spawn(move || write_jobs(store, threads, &received, &theirs))
-            .expect("the system starts a thread");
-        Writer {
+            .spawn(move || write_jobs(store, &pool, &received, &theirs))
+            .map_err(|e| VoxelError::Store(format!("the store's writer: a thread: {e}")))?;
+        Ok(Writer {
             jobs: Some(jobs),
             thread: Some(thread),
             shared,
-        }
+            queue,
+        })
     }
 
-    /// Submits `job`, written after the jobs before it; waits while [`PINNED_BUFFERS`] jobs are
-    /// unwritten.
+    /// Submits `job`, written after the jobs before it. Waits while [`PINNED_BUFFERS`] output
+    /// times' levels are unwritten where `job` holds levels, and else while the jobs without
+    /// levels unwritten and it would hold more host bytes than the writer's bound.
     ///
     /// Errors: the first error of a job written before ([`VoxelError::Store`] where the store
-    /// cannot be written, [`VoxelError::Cuda`] where a copy from the device failed), once; then
-    /// [`VoxelError::Store`] saying the writer stopped.
+    /// cannot be written or the writer panicked, [`VoxelError::Cuda`] where a copy from the
+    /// device failed), once; then [`VoxelError::Store`] saying the writer stopped.
     pub fn submit(&self, job: OutputJob) -> Result<(), VoxelError> {
         let waiting = Instant::now();
+        let (levels, bytes) = (job.holds_levels(), job.bytes());
+        let full = |state: &State| {
+            if levels {
+                state.levels >= PINNED_BUFFERS
+            } else {
+                state.queued > 0 && state.queued + bytes > self.queue
+            }
+        };
         let mut state = self.shared.lock();
-        while state.pending >= PINNED_BUFFERS && !state.failed {
+        while full(&state) && !state.failed {
             state = (self.shared.written.wait(state)).unwrap_or_else(|e| e.into_inner());
         }
         state.waited += waiting.elapsed();
         if state.failed {
             return Err(state.error.take().unwrap_or_else(stopped));
         }
-        state.pending += 1;
+        if levels {
+            state.levels += 1;
+        } else {
+            state.queued += bytes;
+        }
         drop(state);
         let jobs = self
             .jobs
@@ -171,15 +249,14 @@ impl Writer {
         let waiting = Instant::now();
         drop(self.jobs.take());
         let thread = self.thread.take().expect("joined once");
-        let store = thread
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        let joined = thread.join();
         let mut state = self.shared.lock();
         state.waited += waiting.elapsed();
-        if state.failed {
-            return Err(state.error.take().unwrap_or_else(stopped));
+        match joined {
+            _ if state.failed => Err(state.error.take().unwrap_or_else(stopped)),
+            Ok(store) => Ok((store, state.waited.as_secs_f64())),
+            Err(panic) => Err(panicked(&*panic)),
         }
-        Ok((store, state.waited.as_secs_f64()))
     }
 }
 
@@ -193,30 +270,58 @@ impl Drop for Writer {
     }
 }
 
-/// The writer's thread: writes the jobs `jobs` to `store` in their order on a pool of `threads`
-/// threads until the run stops sending them, none after the first error; gives the store back.
+/// The error of a panic on the writer's thread, its message where it has one.
+fn panicked(panic: &(dyn Any + Send)) -> VoxelError {
+    let message = (panic.downcast_ref::<&str>().copied())
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    VoxelError::Store(format!("the store's writer panicked: {message}"))
+}
+
+/// Marks the writing failed where the writer's thread unwinds past it, so that the run's calls
+/// waiting on the writer return instead of waiting for ever.
+struct Unwinding<'a>(&'a Shared);
+
+impl Drop for Unwinding<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let mut state = self.0.lock();
+            if !state.failed {
+                state.failed = true;
+                state.error = Some(VoxelError::Store("the store's writer panicked".into()));
+            }
+            drop(state);
+            self.0.written.notify_all();
+        }
+    }
+}
+
+/// The writer's thread: writes the jobs `jobs` to `store` in their order on `pool` until the run
+/// stops sending them, none after the first error or panic of one; gives the store back.
 fn write_jobs(
     mut store: Store,
-    threads: usize,
+    pool: &ThreadPool,
     jobs: &Receiver<OutputJob>,
     shared: &Shared,
 ) -> Store {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(|i| format!("voxel-store-{i}"))
-        .build();
+    let _unwinding = Unwinding(shared);
     for job in jobs {
+        let (levels, bytes) = (job.holds_levels(), job.bytes());
         let failed = shared.lock().failed;
-        let written = match (&pool, failed) {
+        let written = if failed {
             // A job after an error is dropped, its levels' buffer given back.
-            (_, true) => Ok(()),
-            (Ok(pool), false) => pool.install(|| job.write(&mut store)),
-            (Err(e), false) => Err(VoxelError::Solver(format!(
-                "a pool of {threads} threads of the store's writer: {e}"
-            ))),
+            Ok(())
+        } else {
+            // A panic of the job (of the store or the codecs) ends the writing as its error does.
+            std::panic::catch_unwind(AssertUnwindSafe(|| pool.install(|| job.write(&mut store))))
+                .unwrap_or_else(|panic| Err(panicked(&*panic)))
         };
         let mut state = shared.lock();
-        state.pending -= 1;
+        if levels {
+            state.levels -= 1;
+        } else {
+            state.queued -= bytes;
+        }
         if let Err(e) = written
             && !state.failed
         {
@@ -227,4 +332,58 @@ fn write_jobs(
         shared.written.notify_all();
     }
     store
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta};
+
+    use super::{OutputJob, Writer};
+    use crate::store::Store;
+    use crate::{Grid, VoxelError};
+
+    #[test]
+    fn a_panic_on_the_writers_thread_fails_the_run_without_a_hang() {
+        // Two jobs whose writing panics fill the writer's levels: the third submit waits for
+        // the first, whose panic ends the writing with an error instead of leaving the run
+        // waiting for ever; the finish after it says the writer stopped. All of it within a
+        // minute.
+        let out = std::env::temp_dir().join(format!("voxel-writer-panic-{}", std::process::id()));
+        let grid = Grid::new([[0.0; 3], [40.0, 30.0, 20.0]], 10.0).unwrap();
+        let meta = Result3Meta {
+            contract: RESULT_3_CONTRACT.to_string(),
+            grid: GridMeta {
+                min_um: grid.min_um,
+                voxel_um: grid.voxel_um,
+                dims: grid.dims,
+            },
+            times: vec![0.0],
+            fields: vec!["c".into()],
+            properties: vec![],
+        };
+        let store = Store::create(&out, &grid, &meta).unwrap();
+        let (sent, received) = channel();
+        std::thread::spawn(move || {
+            let writer = Writer::new(store, 2, 0).unwrap();
+            let error = (0..3).find_map(|_| writer.submit(OutputJob::Panic).err());
+            sent.send((error, writer.finish().err())).unwrap();
+        });
+        let (error, finished) = (received.recv_timeout(Duration::from_secs(60)))
+            .expect("the writer's panic ends the run within a minute");
+        std::fs::remove_dir_all(&out).unwrap();
+        let error = error.expect("a submit returns the panic");
+        assert!(matches!(error, VoxelError::Store(_)), "{error}");
+        assert!(
+            error.to_string().contains("panicked: a job that panics"),
+            "{error}"
+        );
+        let finished = finished.expect("the finish fails");
+        assert!(
+            finished.to_string().contains("writer stopped"),
+            "{finished}"
+        );
+    }
 }

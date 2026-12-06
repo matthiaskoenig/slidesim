@@ -327,23 +327,24 @@ the card free. The transport's plan, its flows and the order of its sweep, is bu
 from the perfusion's pressures there, at a peak of 69 bytes per voxel for set 10 with beads at 100
 um and 88 for set 1000 in the trees mode (measured), below the sweep's. A grid too large is refused
 right after the perfusion problem is assembled, before the solve, the error naming the bytes needed
-and free. The host needs at least 200 bytes per voxel on the CPU and 62 with a GPU (about 10 %
+and free. The host needs at least 210 bytes per voxel on the CPU and 62 with a GPU (about 10 %
 below the peak of the run's phases measured: on the CPU the plan of the first field, the
 perfusion's problem and solution dropped before the last field's transport; on a GPU the perfusion,
 whose pressures and conductances are copied to the device for the plan, the plan and the steps
-taking 21 to 51 bytes per voxel with the store's writer, which writes the properties while the plan
-is built and keeps two page-locked buffers of an output time's levels; in a study of several fields
-the transports of the fields before the last keep on the CPU the 36 bytes per voxel of the faces'
-flows, the tissue fraction and the voxels' pressures which the later fields' plans need, on a GPU
-the tissue fraction (4), and with beads the voxels' bead tags (1): 221 and 62 in all in the trees
-mode, 222 and 62 with beads); a grid the host has too little memory for is refused before the
-vessel set is read. The well links of the trees mode take no host memory that grows with them: the
-CPU's sweep finds them from the terminals' balls, and a GPU builds their table on the device. On an
-RTX 4090 a step of set 10 at 100 um with beads takes 87.7 ms (105 s for the 1200 steps of 300 s),
-one of set 1000 in the trees mode at 100 um 136 ms (163 s); the plan on the device takes 1.9 s at
-100 um with beads and 3.9 s for set 1000 in the trees mode. A tree may branch outside the box and
-enter it any number of times (set 1000's arterial tree enters its box three times): the vessels
-outside the box are vessel pieces without a voxel.
+taking 20 to 55 bytes per voxel with the store's writer, which holds the properties waiting to be
+written while the plan is built (at most 16 bytes per voxel) and two page-locked buffers of an
+output time's levels, kept to the run's end; in a study of several fields the transports of the
+fields before the last keep on the CPU the 36 bytes per voxel of the faces' flows, the tissue
+fraction and the voxels' pressures which the later fields' plans need, on a GPU the tissue fraction
+(4), and with beads the voxels' bead tags (1): 226 and 62 in all in the trees mode, 227 and 62 with
+beads); a grid the host has too little memory for is refused before the vessel set is read. The
+well links of the trees mode take no host memory that grows with them: the CPU's sweep finds them
+from the terminals' balls, and a GPU builds their table on the device. On an RTX 4090 a step of set
+10 at 100 um with beads takes 87.7 ms (105 s for the 1200 steps of 300 s), one of set 1000 in the
+trees mode at 100 um 136 ms (163 s); the plan on the device takes 1.9 s at 100 um with beads and
+3.9 s for set 1000 in the trees mode. A tree may branch outside the box and enter it any number of
+times (set 1000's arterial tree enters its box three times): the vessels outside the box are vessel
+pieces without a voxel.
 
 ## Cell models
 
