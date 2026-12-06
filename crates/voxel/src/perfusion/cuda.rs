@@ -655,8 +655,37 @@ struct Gpu<'a, R> {
     rhs_n: Vec<f64>,
     /// The first tree solve's node values.
     first_n: Vec<f64>,
-    /// The thread that drops the host's tissue block after the build, if it runs.
-    tissue_drop: Option<std::thread::JoinHandle<()>>,
+    /// The thread that drops the host's tissue block after the build, joined in
+    /// [`Gpu::finish`] or, where the solve fails, when the solve is dropped.
+    tissue_drop: TissueDrop,
+}
+
+/// The thread that drops the host's tissue block once it is on the device ([`Gpu::new`]), if
+/// one runs: joined by [`TissueDrop::join`] or on drop, so it never outlives the solve, on an
+/// error's path as on success.
+#[derive(Default)]
+struct TissueDrop(Option<std::thread::JoinHandle<()>>);
+
+impl TissueDrop {
+    /// Drops `tissue` on a thread of its own; where no thread starts, here.
+    fn spawn(tissue: Tissue) -> Self {
+        let builder = std::thread::Builder::new().name("perfusion-tissue-drop".into());
+        TissueDrop(builder.spawn(move || drop(tissue)).ok())
+    }
+
+    /// Waits until the block is dropped.
+    fn join(&mut self) {
+        if let Some(dropping) = self.0.take() {
+            // A drop does not panic; were it to, the block is gone with the thread all the same.
+            let _ = dropping.join();
+        }
+    }
+}
+
+impl Drop for TissueDrop {
+    fn drop(&mut self) {
+        self.join();
+    }
 }
 
 /// The buffers of a solve kept on the device after it ([`solve_timed`]), of a value per voxel in
@@ -961,7 +990,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             magnitudes: Buffer::zeros(device, 2)?,
             rhs_n: vec![0.0; nodes_len],
             first_n: vec![0.0; nodes_len],
-            tissue_drop: None,
+            tissue_drop: TissueDrop::default(),
         };
         gpu.build(&tissue)?;
         gpu.n[B].copy_from_slice(&gpu.nodes.rhs);
@@ -970,11 +999,9 @@ impl<'a, R: Real> Gpu<'a, R> {
         device.note_free_memory()?;
         // The tissue block is on the device: the host's copy goes on a thread of its own, as
         // giving back its pages takes a while, joined before the solution's pressures are
-        // allocated ([`Gpu::finish`]). Where no thread starts, the closure and the block with it
-        // are dropped here.
-        gpu.tissue_drop = (std::thread::Builder::new().name("perfusion-tissue-drop".into()))
-            .spawn(move || drop(tissue))
-            .ok();
+        // allocated ([`Gpu::finish`]), or when the solve is dropped on an error. Where no thread
+        // starts, the closure and the block with it are dropped here.
+        gpu.tissue_drop = TissueDrop::spawn(tissue);
         log::debug!(
             "perfusion on the GPU: the system built in {:.3} s",
             start.elapsed().as_secs_f64()
@@ -1542,10 +1569,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             }
         }
         // The host's tissue block is gone before its peak's other part, the pressures, comes.
-        if let Some(dropping) = self.tissue_drop.take() {
-            // A drop does not panic; were it to, the block is gone with the thread all the same.
-            let _ = dropping.join();
-        }
+        self.tissue_drop.join();
         // Zero bits are 0.0: every value is written by the download.
         let mut tissue_pa = Arc::<[f64]>::from(vec![0.0; 0]);
         if voxels > 0 {
@@ -1718,22 +1742,16 @@ mod tests {
             "fits, but no headroom"
         );
         assert!(!stores_links(&with, 2000, free, total), "does not fit");
-        // Set 1000 trees at 100 um on an RTX 4090 (24564 MiB), its context taken: 2.29e10 bytes
-        // in single with the links leave less than a tenth of the card.
-        let card = 24_564u64 << 20;
+        // Set 1000 trees at 100 um on an RTX 4090, measured: the card's total and the memory
+        // free at solve time (its context taken) from the run's log on hu-gpu, "the wells'
+        // 672773679 links found from the balls at each use: the solve takes 22940745728 bytes
+        // with them of the 24836308992 bytes free, the card 25250627584". In single the links
+        // leave 1.9e9 bytes, 7.5 % of the card; without them the solve's 1.94e10 bytes leave more
+        // than a tenth.
+        let (card, free) = (25_250_627_584, 24_836_308_992);
         let set_1000 = sizes(3003, 672_773_679);
-        assert!(!stores_links(
-            &set_1000,
-            22_940_745_728,
-            card - (400 << 20),
-            card
-        ));
-        assert!(stores_links(
-            &set_1000,
-            20_000_000_000,
-            card - (400 << 20),
-            card
-        ));
+        assert!(!stores_links(&set_1000, 22_940_745_728, free, card));
+        assert!(stores_links(&set_1000, 19_440_599_040, free, card));
     }
 
     #[test]
