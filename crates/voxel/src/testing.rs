@@ -17,11 +17,25 @@ pub fn trim_pool(device: &CudaDevice) -> Result<(), VoxelError> {
     device.release_memory()
 }
 
-/// Makes every later snapshot of an observation taking the curves on a CUDA device fail with a
-/// [`VoxelError::Cuda`], in this process: a run fails in its observation at its first stop, after
-/// it has created its store.
-pub fn fail_device_snapshots() {
+/// Makes every snapshot of an observation taking the curves on a CUDA device fail with a
+/// [`VoxelError::Cuda`] in this process while the guard it returns lives: a run fails in its
+/// observation at its first stop, after it has created its store. Dropped, the guard lets the
+/// snapshots be again, so a test cannot leave the failure to the tests after it in its process.
+#[must_use = "the snapshots fail only while the guard lives"]
+pub fn fail_device_snapshots() -> FailingSnapshots {
     crate::observe::gpu::FAIL_SNAPSHOTS.store(true, std::sync::atomic::Ordering::Relaxed);
+    FailingSnapshots(())
+}
+
+/// The guard of [`fail_device_snapshots`]: while it lives, every snapshot of an observation on a
+/// CUDA device fails; dropped, none does.
+#[derive(Debug)]
+pub struct FailingSnapshots(());
+
+impl Drop for FailingSnapshots {
+    fn drop(&mut self) {
+        crate::observe::gpu::FAIL_SNAPSHOTS.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// The environment variable which, set to `1`, makes a test that needs a CUDA device fail where
@@ -91,6 +105,39 @@ pub fn device_pyramid(
     );
     let pyramid = Pyramid::new(device, Precision::Single, levels.to_vec(), slot, word)?;
     let pending = pyramid.levels(u, 1.0, first)?;
+    pending.wait()
+}
+
+/// The levels from `first` on of an image of the levels `levels` (finest first, each the one
+/// before halved rounding up) whose level 0 is `values`, written on `device` and averaged there
+/// by the run's pyramid ([`crate::observe::Snapshot::images`]) per `weight`: every voxel a cell
+/// whose tissue fraction is `tissue`, of a field of `porosity`. They are the bits of
+/// [`crate::observe::Observation::image_levels`] of the same level 0 (`values` itself where
+/// `first` is 0, its NaN `f32::NAN`).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail.
+pub fn device_image(
+    device: &CudaDevice,
+    levels: &[[usize; 3]],
+    values: &[f32],
+    tissue: &[f32],
+    weight: crate::observe::ImageWeight,
+    porosity: f64,
+    first: usize,
+) -> Result<Vec<Vec<f32>>, VoxelError> {
+    let slot: Vec<u32> = (0..values.len() as u32).collect();
+    let words: Vec<u32> = tissue.iter().map(|t| t.to_bits()).collect();
+    let word = Buffer::from_host(device, &words)?;
+    let slot = Buffer::from_host(device, &slot)?;
+    let stream = device.stream();
+    let (word, slot) = (address(&word, stream), address(&slot, stream));
+    let pyramid = Pyramid::new(device, Precision::Single, levels.to_vec(), slot, word)?;
+    let pending = pyramid.image(weight, porosity, first, |level0| {
+        // SAFETY: level 0 of the pyramid holds a `float` per voxel of `values`; the pyramid's
+        // kernels, which the stream runs after the copy, read it.
+        unsafe { cudarc::driver::result::memcpy_htod_async(level0, values, stream.cu_stream()) }
+            .map_err(|e| crate::cuda::cuda_error("an image's level 0 to the device", e))
+    })?;
     pending.wait()
 }
 

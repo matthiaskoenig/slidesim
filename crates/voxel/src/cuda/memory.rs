@@ -66,14 +66,17 @@
 //! and region the partial sums of its quantities ([`observe_buffers`]), in three buffers; its
 //! images take the run's pyramid. It makes them before the perfusion, the pool trimmed, and the
 //! driver takes the [`POOL_MINIMUM`] for them ([`observe_bytes`]); its kernels take no local
-//! memory, a region's sums a launch each, so the driver reserves none for them whatever the
-//! regions. With the cells its buffers stay within [`CELLS_BYTES_PER_VOXEL_MAX`].
+//! memory, the sums of a region and a part of its quantities (a field's, the MRI's or the CT's,
+//! at most six) a launch each, so the driver reserves none for them whatever the regions and the
+//! fields (none measured with 1 to 1000 regions, and with three fields, in either precision).
+//! With the cells its buffers stay within [`CELLS_BYTES_PER_VOXEL_MAX`].
 //!
 //! The flows are built on the device from the perfusion's pressures and conductances
 //! ([`device_perfusion_bytes`], 32 bytes per voxel), which it frees as it goes; its peak
 //! ([`plan_build_bytes`]) is the highest of its phases: the order (the cells' sort keys and ids
-//! in two buffers each), the faces and the rows. A run checks the higher of the build's peak and
-//! the sweep's with its output, the graph of a step at a depth from the grid's span
+//! in two buffers each), the faces and the rows. A run checks the higher of the build's peak with
+//! the observation's arrays, which it holds from before the perfusion, and the sweep's with its
+//! output, the cells' and the observation's, the graph of a step at a depth from the grid's span
 //! ([`early_depth`]), before the perfusion is solved ([`ensure_transport_fits`]); the build and
 //! each field's transport check their own need again before they allocate.
 
@@ -743,7 +746,9 @@ pub fn observe_bytes(observe: &ObserveSizes) -> u64 {
 /// where `beads`), the cells of the cell model `cells` where the run has them and its
 /// observation of the counts `observe` where it observes regions, MRI or CT, fit in `free` bytes
 /// of device memory in `precision`: the most of the build of their flows ([`plan_build_bytes`],
-/// the perfusion on the device included) and of their arrays, which the run holds at once (the
+/// the perfusion on the device included) with the observation's arrays ([`observe_bytes`]),
+/// which the run makes before the perfusion and holds through it and the build, and of their
+/// arrays, which the run holds at once after the build (the
 /// flows and the output's images once, [`flows_bytes`] and [`output_bytes`]; per field its
 /// buffers ([`transport_buffers`]) and the graph of a step of [`early_depth`] wavefronts
 /// ([`sweep_graph_bytes`]); the cells' [`cells_bytes`]; the observation's [`observe_bytes`]), as
@@ -792,7 +797,11 @@ pub fn ensure_transport_fits(
         .saturating_add(field.saturating_mul(fields.len() as u64))
         .saturating_add(cells.map_or(0, |model| cells_bytes(sizes, model, precision)))
         .saturating_add(observe.map_or(0, observe_bytes));
-    let needed = plan_build_bytes(sizes, beads, precision).max(arrays);
+    // The observation holds its arrays from before the perfusion; the cells make theirs after the
+    // build.
+    let build = (plan_build_bytes(sizes, beads, precision))
+        .saturating_add(observe.map_or(0, observe_bytes));
+    let needed = build.max(arrays);
     fits(&part, needed, free)
 }
 

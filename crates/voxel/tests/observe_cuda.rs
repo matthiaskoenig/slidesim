@@ -448,6 +448,45 @@ fn the_device_images_equal_the_host_images_bit_for_bit() {
     assert!(weights.contains(&ImageWeight::Cells) && weights.contains(&ImageWeight::Plain));
 }
 
+#[test]
+fn a_blood_image_on_the_device_averages_a_block_by_the_porosity_times_the_tissue_fraction() {
+    // A grid of 66 x 1 x 1 voxels, two levels (the second of 33, each the block of two): the
+    // blocks of voxels 0 and 1 (tissue 1 and 0.5), 2 and 3 (a NaN value beside tissue 0.25), 4
+    // and 5 (no tissue) and the rest (tissue 1, values 0). The run's pyramid (`Pyramid::image`)
+    // weights the blood by `porosity * t`: at porosity 0.5 block 0's mean is
+    // (0.5 * 1 + 0.25 * 4) / 0.75 = 2 where the plain mean is 2.5, block 1 the one value, block 2
+    // NaN without blood where the plain mean is 3.5; at porosity 1 the cells have no volume and
+    // their image is NaN in every coarse voxel. From level 0 and from level 1 alike.
+    let Some(dev) = cuda_or_skip() else { return };
+    let levels = [[66, 1, 1], [33, 1, 1]];
+    let mut tissue = vec![1.0f32; 66];
+    tissue[1] = 0.5;
+    tissue[3] = 0.25;
+    (tissue[4], tissue[5]) = (0.0, 0.0);
+    let mut values = vec![0.0f32; 66];
+    values[..6].copy_from_slice(&[1.0, 4.0, f32::NAN, 3.0, 3.0, 4.0]);
+    let image = |weight: ImageWeight, porosity: f64, first: usize| {
+        voxel::testing::device_image(&dev, &levels, &values, &tissue, weight, porosity, first)
+            .unwrap()
+    };
+    let float_bits = |values: &[f32]| values.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+    let blood = image(ImageWeight::Blood, 0.5, 0);
+    assert_eq!(blood.len(), 2);
+    assert_eq!(float_bits(&blood[0]), float_bits(&values));
+    assert_eq!(blood[1][..2], [2.0, 3.0]);
+    assert!(blood[1][2].is_nan(), "{:?}", &blood[1][..3]);
+    assert!(blood[1][3..].iter().all(|&x| x == 0.0));
+    let coarse = image(ImageWeight::Blood, 0.5, 1);
+    assert_eq!(coarse.len(), 1);
+    assert_eq!(float_bits(&coarse[0]), float_bits(&blood[1]));
+    let plain = image(ImageWeight::Plain, 0.5, 1);
+    assert_eq!(plain[0][..3], [2.5, 3.0, 3.5]);
+    let all_blood = image(ImageWeight::Blood, 1.0, 1);
+    assert_eq!(float_bits(&all_blood[0]), float_bits(&blood[1]));
+    let no_cells = image(ImageWeight::Cells, 1.0, 1);
+    assert!(no_cells[0].iter().all(|x| x.is_nan()));
+}
+
 /// The bits of a [`Taken`]: the curves, the signals and the images.
 fn taken_bits(taken: &Taken) -> Vec<u64> {
     let mut all: Vec<u64> = taken.curves.iter().map(|(_, x)| x.to_bits()).collect();
@@ -682,27 +721,63 @@ fn slabs(count: usize) -> Vec<VoxelRegion> {
 
 #[test]
 fn the_observation_kernels_take_no_local_memory() {
-    // Set 10 trees at 1000 um with the cells, MRI and CT, with 1, 4 and 40 regions besides
-    // `all`, in either precision: no kernel of the observation takes local memory, which the
-    // driver would reserve for every thread the device holds at once, so the observation takes
-    // of the device what `observe_bytes` counts whatever its regions.
+    // Set 10 trees at 1000 um with the cells, MRI and CT, with 1, 4, 40 and the most regions
+    // besides `all` (`contracts::REGIONS_LIMIT`, the same box under each id), and with 1, 2 and
+    // 3 fields, each an agent of the MRI and of the CT, in either precision: no kernel of the
+    // observation takes local memory, which the driver would reserve for every thread the
+    // device holds at once, so the observation takes of the device what `observe_bytes` counts
+    // whatever its regions and its fields; its program compiles with the most regions.
     let Some(dev) = cuda_or_skip() else { return };
     let model = gadoxetate().0;
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"), true);
-    for count in [1, 4, 40] {
-        let options = VoxelOptions {
-            regions: slabs(count),
-            ..perfused.options.clone()
-        };
-        let observation = on_threads(THREADS, || {
-            let fields = std::slice::from_ref(&perfused.field);
-            Observation::new(&perfused.problem, &options, fields, Some(&model)).unwrap()
-        });
-        for precision in [Precision::Double, Precision::Single] {
-            let local = observation.kernels_local_bytes(&dev, precision).unwrap();
-            eprintln!("{count} regions, {precision:?}: local bytes per thread {local:?}");
-            for (kernel, bytes) in &local {
-                assert_eq!(*bytes, 0, "{count} regions, {precision:?}: {kernel}");
+    let most = (0..contracts::REGIONS_LIMIT)
+        .map(|i| VoxelRegion {
+            id: format!("r{i}"),
+            ..slabs(1).remove(0)
+        })
+        .collect();
+    let field = |id: &str| -> FieldSpec {
+        serde_json::from_value(json!({"id": id, "diffusion": 300.0, "porosity": 0.5})).unwrap()
+    };
+    let fields = [perfused.field.clone(), field("second"), field("third")];
+    for (count, regions) in [
+        (1, slabs(1)),
+        (4, slabs(4)),
+        (40, slabs(40)),
+        (contracts::REGIONS_LIMIT, most),
+    ] {
+        for n in [1, 2, 3] {
+            if n > 1 && count != 4 {
+                continue;
+            }
+            let fields = &fields[..n];
+            let mut options = VoxelOptions {
+                regions: regions.clone(),
+                ..perfused.options.clone()
+            };
+            let (mri, ct) = (options.mri.as_mut().unwrap(), options.ct.as_mut().unwrap());
+            for other in &fields[1..] {
+                let mut agent = mri.agents[0].clone();
+                (agent.field, agent.cell_species) = (other.id.clone(), None);
+                mri.agents.push(agent);
+                let mut agent = ct.agents[0].clone();
+                (agent.field, agent.cell_species) = (other.id.clone(), None);
+                ct.agents.push(agent);
+            }
+            let observation = on_threads(THREADS, || {
+                Observation::new(&perfused.problem, &options, fields, Some(&model)).unwrap()
+            });
+            for precision in [Precision::Double, Precision::Single] {
+                let local = observation.kernels_local_bytes(&dev, precision).unwrap();
+                eprintln!(
+                    "{count} regions, {n} fields, {precision:?}: local bytes per thread {local:?}"
+                );
+                for (kernel, bytes) in &local {
+                    assert_eq!(
+                        *bytes, 0,
+                        "{count} regions, {n} fields, {precision:?}: {kernel}"
+                    );
+                }
             }
         }
     }
@@ -802,18 +877,19 @@ fn a_failed_observation_on_the_device_leaves_no_store() {
     // Set 10 beads at 1000 um with the cells, a region, MRI and CT on the device, its snapshots
     // made to fail (`voxel::testing::fail_device_snapshots`): the run fails at its first stop,
     // after it has created its store, with the snapshot's error, and leaves neither the store
-    // nor a summary behind.
+    // nor a summary behind. The guard dropped, the same run observes and writes both.
     let Some(_dev) = cuda_or_skip() else { return };
     let dir = scratch("observe_cuda", "failed");
     let regions = json!([{"id": "left", "min_um": [0, 0, 0], "max_um": [50000, 100000, 20000]}]);
     let study = observed_study(&dir, "beads", regions, 1);
-    voxel::testing::fail_device_snapshots();
+    let failing = voxel::testing::fail_device_snapshots();
     let out = dir.join("out");
     let created = AtomicBool::new(false);
     let error = run_with(&study, &out, DeviceChoice::Cuda, Some(THREADS), |store| {
         created.store(store.is_dir(), Ordering::Relaxed);
     })
     .unwrap_err();
+    drop(failing);
     eprintln!("{error}");
     assert!(
         matches!(&error, VoxelError::Cuda(m) if m.contains("as the tests asked")),
@@ -828,4 +904,6 @@ fn a_failed_observation_on_the_device_leaves_no_store() {
         !out.join(SUMMARY_FILE).exists(),
         "the failed run left a summary"
     );
+    run(&study, &out, DeviceChoice::Cuda, Some(THREADS)).unwrap();
+    assert!(out.join(RESULT_STORE).is_dir() && out.join(SUMMARY_FILE).is_file());
 }

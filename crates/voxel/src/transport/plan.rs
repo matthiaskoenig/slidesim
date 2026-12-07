@@ -16,6 +16,8 @@
 //! beads and the field alone: a run checks every field's step against it before any is built
 //! ([`check_step`]).
 
+use std::sync::Arc;
+
 use contracts::{
     Condition, ContractError, FieldSpec, VoxelField, VoxelOptions, VoxelTerminals, voxel_field,
 };
@@ -219,8 +221,9 @@ pub struct TransportPlan {
     /// The voxels of the grid along x, y and z.
     pub(crate) dims: [usize; 3],
     /// The tissue fraction of each voxel, of which a tissue cell's storage and its tissue faces'
-    /// diffusive conductances follow ([`TissueCoefficients`]).
-    pub(crate) tissue: Vec<f32>,
+    /// diffusive conductances follow ([`TissueCoefficients`]): the problem's
+    /// ([`crate::Fractions::tissue`]), shared by every field's plan and the observation.
+    pub(crate) tissue: Arc<[f32]>,
     /// The field's porosity: a voxel's blood volume fraction is `porosity * tissue`.
     pub(crate) porosity: f64,
     /// The grid: its voxels' volume and their `(i, j, k)` for the cells coupled to the transport.
@@ -646,7 +649,7 @@ impl TransportPlan {
             voxel_cell,
             tissue_cells,
             dims: problem.grid.dims,
-            tissue: problem.fractions.tissue.clone(),
+            tissue: Arc::clone(&problem.fractions.tissue),
             porosity: tissue.porosity,
             grid: problem.grid,
             storage,

@@ -212,69 +212,79 @@ __device__ double voxel_signal(const Observe& a, u64 v, bool mri) {
     return agent_rate(a, x, OBS_HU0, OBS_CT_N, OBS_CT_FIELD, OBS_CT_CELL, OBS_CT_K);
 }
 
-// The quantities of the voxel v (the CPU's `View::voxel`), `x[k]` where `present[k]`: per field
-// the blood's amount and volume, the lumen's of the pieces the voxel holds, and for the cells'
-// field the hepatocytes' amount over the voxel volume and their share of the voxel; then the
-// MRI's signal and a count of 1 where it is finite, and the CT's.
-__device__ void quantities(const Observe& a, u64 v, double* x, bool* present) {
-    const u32 slot = a.voxel_slot[v];
-    const double t = slot != OBS_NONE ? (double)__uint_as_float(a.word[slot]) : 0.0;
-    const u64 pieces = obs_find(a.piece_voxels, a.groups, (u32)v);
-    int q = 0;
-    for (int f = 0; f < OBS_FIELDS; f++) {
-        if (slot != OBS_NONE) {
-            const double s = OBS_POROSITY[f] * t * OBS_VOLUME;
-            x[q] = amount_of(a, f, s, slot);
-            x[q + 1] = s;
-            present[q] = present[q + 1] = true;
-        }
-        if (pieces < a.groups) {
-            const double* g = a.group_sums + 2 * ((u64)f * a.groups + pieces);
-            x[q + 2] = g[0];
-            x[q + 3] = g[1];
-            present[q + 2] = present[q + 3] = true;
-        }
-        q += 4;
-        if (f == OBS_CELLS_FIELD) {
-            if (slot != OBS_NONE && a.y != nullptr) {
-                double sum = 0.0;
-                for (int i = 0; i < OBS_IN_CELLS_N; i++) {
-                    sum += OBS_IN_CELLS_W[i] * (double)a.y[(u64)OBS_IN_CELLS_J[i] * a.slots + slot];
-                }
-                x[q] = sum;
-                x[q + 1] = (1.0 - OBS_CELLS_POROSITY) * t * OBS_VOLUME;
-                present[q] = present[q + 1] = true;
-            }
-            q += 2;
-        }
-    }
-    if (OBS_MRI) {
-        const double s = voxel_signal(a, v, true);
-        if (isfinite(s)) {
-            x[q] = s;
-            x[q + 1] = 1.0;
-            present[q] = present[q + 1] = true;
-        }
-        q += 2;
-    }
-    if (OBS_CT) {
-        const double s = voxel_signal(a, v, false);
-        if (isfinite(s)) {
-            x[q] = s;
-            x[q + 1] = 1.0;
-            present[q] = present[q + 1] = true;
-        }
+// The parts of the quantities a launch of `sums` sums at once: per field its own (4, or 6 for the
+// field of the cells), then the MRI's and the CT's (2 each); at most OBS_PART_Q quantities, so a
+// thread's sums take as many registers whatever the fields.
+constexpr int OBS_PARTS = OBS_FIELDS + OBS_MRI + OBS_CT;
+constexpr int OBS_PART_Q = 6;
+
+// The first quantity of the part p and its count.
+__device__ __forceinline__ void part_range(int p, int* first, int* count) {
+    if (p < OBS_FIELDS) {
+        *first = 4 * p + (OBS_CELLS_FIELD >= 0 && p > OBS_CELLS_FIELD ? 2 : 0);
+        *count = p == OBS_CELLS_FIELD ? 6 : 4;
+    } else {
+        // The MRI's, then the CT's, last.
+        *first = OBS_Q - 2 * (OBS_PARTS - p);
+        *count = 2;
     }
 }
 
-// The sums of the quantities of the region r per fixed brick, a warp per brick (the bricks
-// numbered x fastest), a launch per region: per brick and quantity k its compensated sum over the
-// voxels of the region in the brick, `partials[2 ((brick OBS_REGIONS + r) OBS_Q + k)]` and the
-// compensation after it, in the shape of reduce.cuh (the CPU's `observe::cpu::region_sums`):
-// each lane's voxels of the region ascending, the lanes merged in order; where the brick does not
-// meet the region its sums 0 unmerged. A thread holds the sums of one region alone, so no kernel
-// takes local memory however many regions the study has.
-extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS) sums(const Observe a, const u32 r) {
+// The quantities of the part p of the voxel v (the CPU's `View::voxel`), `x[k]` where
+// `present[k]`, k from 0 in the part: of a field f the blood's amount and volume, the lumen's of
+// the pieces the voxel holds, and for the cells' field the hepatocytes' amount over the voxel
+// volume and their share of the voxel; of the MRI its signal and a count of 1 where it is finite,
+// and of the CT the same.
+__device__ void part_quantities(const Observe& a, u64 v, int p, double* x, bool* present) {
+    if (p < OBS_FIELDS) {
+        const int f = p;
+        const u32 slot = a.voxel_slot[v];
+        const double t = slot != OBS_NONE ? (double)__uint_as_float(a.word[slot]) : 0.0;
+        const u64 pieces = obs_find(a.piece_voxels, a.groups, (u32)v);
+        if (slot != OBS_NONE) {
+            const double s = OBS_POROSITY[f] * t * OBS_VOLUME;
+            x[0] = amount_of(a, f, s, slot);
+            x[1] = s;
+            present[0] = present[1] = true;
+        }
+        if (pieces < a.groups) {
+            const double* g = a.group_sums + 2 * ((u64)f * a.groups + pieces);
+            x[2] = g[0];
+            x[3] = g[1];
+            present[2] = present[3] = true;
+        }
+        if (f == OBS_CELLS_FIELD && slot != OBS_NONE && a.y != nullptr) {
+            double sum = 0.0;
+            for (int i = 0; i < OBS_IN_CELLS_N; i++) {
+                sum += OBS_IN_CELLS_W[i] * (double)a.y[(u64)OBS_IN_CELLS_J[i] * a.slots + slot];
+            }
+            x[4] = sum;
+            x[5] = (1.0 - OBS_CELLS_POROSITY) * t * OBS_VOLUME;
+            present[4] = present[5] = true;
+        }
+        return;
+    }
+    // The MRI's part comes before the CT's.
+    const bool mri = OBS_MRI && p == OBS_FIELDS;
+    const double s = voxel_signal(a, v, mri);
+    if (isfinite(s)) {
+        x[0] = s;
+        x[1] = 1.0;
+        present[0] = present[1] = true;
+    }
+}
+
+// The sums of the quantities of the part p (`part_range`) of the region r per fixed brick, a warp
+// per brick (the bricks numbered x fastest), a launch per region and part: per brick and quantity
+// k of the part its compensated sum over the voxels of the region in the brick,
+// `partials[2 ((brick OBS_REGIONS + r) OBS_Q + k)]` and the compensation after it, in the shape
+// of reduce.cuh (the CPU's `observe::cpu::region_sums`): each lane's voxels of the region
+// ascending, the lanes merged in order; where the brick does not meet the region its sums 0
+// unmerged. Each quantity's sums are its own, so the parts give the bits one launch would. A
+// thread holds the sums of one part of one region alone, at most OBS_PART_Q, so no kernel takes
+// local memory however many regions and fields the study has.
+extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS)
+    sums(const Observe a, const u32 r, const u32 p) {
     const u64 thread = obs_thread();
     const u64 brick = thread / LANES;
     const unsigned lane = (unsigned)(thread % LANES);
@@ -282,6 +292,8 @@ extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS) sums(const Observe
               bz = (a.nz + BRICK - 1) / BRICK;
     // A warp's threads leave together: the launch is of whole warps, a warp per brick.
     if (brick >= bx * by * bz) return;
+    int first, count;
+    part_range((int)p, &first, &count);
     const unsigned int origin[3] = {(unsigned)((brick % bx) * BRICK),
                                     (unsigned)((brick / bx % by) * BRICK),
                                     (unsigned)((brick / (bx * by)) * BRICK)};
@@ -291,18 +303,18 @@ extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS) sums(const Observe
         const u64 end = min((u64)origin[d] + BRICK, (u64)dims[d]);
         meets = meets && OBS_BOX[6 * r + d] < end && origin[d] < OBS_BOX[6 * r + 3 + d];
     }
-    double* partials = a.partials + 2 * ((brick * OBS_REGIONS + r) * OBS_Q);
+    double* partials = a.partials + 2 * ((brick * OBS_REGIONS + r) * OBS_Q + first);
     // `meets` is the brick's, the same in every lane: the warp leaves or merges together.
     if (!meets) {
         if (lane == 0) {
-            for (int k = 0; k < 2 * OBS_Q; k++) partials[k] = 0.0;
+            for (int k = 0; k < 2 * count; k++) partials[k] = 0.0;
         }
         return;
     }
-    Neumaier acc[OBS_Q];
-    for (int k = 0; k < OBS_Q; k++) acc[k] = neumaier_zero();
-    double x[OBS_Q];
-    bool present[OBS_Q];
+    Neumaier acc[OBS_PART_Q];
+    for (int k = 0; k < OBS_PART_Q; k++) acc[k] = neumaier_zero();
+    double x[OBS_PART_Q];
+    bool present[OBS_PART_Q];
     for (unsigned int q = lane; q < REDUCE_BRICK_VOXELS; q += LANES) {
         unsigned long long v;
         if (!brick_voxel(origin, dims, q, &v)) continue;
@@ -313,13 +325,15 @@ extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS) sums(const Observe
             in = in && OBS_BOX[6 * r + d] <= ijk[d] && ijk[d] < OBS_BOX[6 * r + 3 + d];
         }
         if (!in) continue;
-        for (int k = 0; k < OBS_Q; k++) present[k] = false;
-        quantities(a, v, x, present);
-        for (int k = 0; k < OBS_Q; k++) {
+        for (int k = 0; k < OBS_PART_Q; k++) present[k] = false;
+        part_quantities(a, v, (int)p, x, present);
+        for (int k = 0; k < OBS_PART_Q; k++) {
             if (present[k]) neumaier_add(&acc[k], x[k]);
         }
     }
-    for (int k = 0; k < OBS_Q; k++) {
+    for (int k = 0; k < OBS_PART_Q; k++) {
+        // `count` is the launch's, the same in every lane: the warp merges together.
+        if (k >= count) break;
         const Neumaier total = brick_merge_lanes(acc[k]);
         if (lane == 0) {
             partials[2 * k] = total.sum;

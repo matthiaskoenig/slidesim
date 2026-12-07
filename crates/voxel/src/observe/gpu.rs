@@ -13,7 +13,8 @@
 //! snapshot), the amount and volume of each group, the sums of the pieces outside the box and per
 //! fixed brick the sums of each region's quantities. A snapshot ([`DeviceView`]) computes the
 //! groups' amounts and volumes; its curves sum the quantities per brick on the device, a launch
-//! per region (no kernel takes local memory), and combine the bricks on the host by
+//! per region and part of the quantities (each field's, the MRI's, the CT's: no kernel takes
+//! local memory however many regions and fields), and combine the bricks on the host by
 //! [`tree_combine`], the CPU's shape ([`crate::reduce`]); its images write level 0 of
 //! the MRI and the CT into the run's one pyramid ([`crate::transport::pyramid::Pyramid::image`]).
 
@@ -464,13 +465,19 @@ impl<'a> DeviceView<'a> {
         unsafe { builder.launch(linear(fields, OBSERVE_THREADS)) }
             .map_err(|e| cuda_error("the kernel outside", e))?;
         let brick_count = bricks(of.grid.dims).iter().product::<usize>();
+        // The parts of the quantities (`observe.cu`'s `OBS_PARTS`): each field's, the MRI's and
+        // the CT's, a launch each per region, so a thread's sums do not grow with the fields.
+        let parts = fields + usize::from(of.mri.is_some()) + usize::from(of.ct.is_some());
         for r in 0..of.regions.len() as u32 {
-            let mut builder = stream.launch_builder(&on.k.sums);
-            builder.arg(arg).arg(&r);
-            // SAFETY: as the groups' launch, and `r` a region: a warp per brick, two values per
-            // brick, region and quantity in the partials.
-            unsafe { builder.launch(linear(LANES * brick_count, OBSERVE_THREADS)) }
-                .map_err(|e| cuda_error("the kernel sums", e))?;
+            for p in 0..parts as u32 {
+                let mut builder = stream.launch_builder(&on.k.sums);
+                builder.arg(arg).arg(&r).arg(&p);
+                // SAFETY: as the groups' launch, `r` a region and `p` a part of its quantities: a
+                // warp per brick, two values per brick, region and quantity of the part in the
+                // partials.
+                unsafe { builder.launch(linear(LANES * brick_count, OBSERVE_THREADS)) }
+                    .map_err(|e| cuda_error("the kernel sums", e))?;
+            }
         }
         let what = "the observation's sums from the device";
         let [_, outside_at, partials_at] = on.sum_starts;

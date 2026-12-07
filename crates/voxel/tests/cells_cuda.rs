@@ -586,7 +586,8 @@ fn a_failing_cell_model_on_the_gpu_names_its_voxel_and_status_as_the_cpu() {
         ),
     ];
     let thin_box = |problem: &mut PerfusionProblem| {
-        problem.fractions.tissue[problem.grid.index(thin)] = 0.01;
+        let at = problem.grid.index(thin);
+        std::sync::Arc::make_mut(&mut problem.fractions.tissue)[at] = 0.01;
     };
     for (model, expected) in cases {
         let model = Arc::new(model);

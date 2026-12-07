@@ -34,7 +34,7 @@ use contracts::{
     voxel_field,
 };
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::cells::{CellCompartment, CellModel, Cells};
 use crate::cuda::CudaDevice;
@@ -185,8 +185,8 @@ struct Column {
 pub struct Observation {
     /// The grid.
     grid: Grid,
-    /// The tissue fraction of each voxel.
-    tissue: Vec<f32>,
+    /// The tissue fraction of each voxel, the problem's ([`crate::Fractions::tissue`]).
+    tissue: Arc<[f32]>,
     /// The bead tag of each voxel with beads; empty in the trees mode.
     beads: Vec<u8>,
     /// The study's fields.
@@ -321,7 +321,7 @@ impl Observation {
         let regions = Regions::new(&grid, &options.regions);
         let mut observation = Observation {
             grid,
-            tissue: tissue.clone(),
+            tissue: Arc::clone(tissue),
             beads: problem.bead_tag.clone(),
             fields,
             lumen,
@@ -849,5 +849,88 @@ impl Snapshot<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, OnceLock};
+
+    use super::{CellsOf, ImageWeight, LumenMap, Observation, Regions};
+    use crate::Grid;
+
+    /// An observation of a grid of 66 x 1 x 1 voxels (two levels, the second of 33 voxels, each
+    /// the block of two) with the tissue fractions `tissue` and cells coupled to a field of
+    /// `porosity`, no regions, MRI or CT.
+    fn observation(tissue: Vec<f32>, porosity: f64) -> Observation {
+        let grid = Grid {
+            min_um: [0.0; 3],
+            voxel_um: 10.0,
+            dims: [66, 1, 1],
+        };
+        Observation {
+            grid,
+            tissue: Arc::from(tissue),
+            beads: Vec::new(),
+            fields: Vec::new(),
+            lumen: LumenMap::default(),
+            regions: Regions::new(&grid, &[]),
+            mri: None,
+            ct: None,
+            mri_level: None,
+            cells: Some(CellsOf {
+                porosity,
+                images: Vec::new(),
+                in_cells: Vec::new(),
+            }),
+            columns: Vec::new(),
+            device: OnceLock::new(),
+        }
+    }
+
+    #[test]
+    fn a_blood_image_averages_a_block_by_the_porosity_times_the_tissue_fraction() {
+        // The blocks of level 1: voxels 0 and 1 (tissue 1 and 0.5), 2 and 3 (a NaN value
+        // beside tissue 0.25), 4 and 5 (no tissue) and the rest (tissue 1, values 0). At
+        // porosity 0.5 the blood's weights are 0.5 and 0.25, so block 0's mean is
+        // (0.5 * 1 + 0.25 * 4) / 0.75 = 2 where the plain mean is 2.5; block 1 the one value;
+        // block 2 has no blood, NaN, where the plain mean is 3.5.
+        let mut tissue = vec![1.0f32; 66];
+        tissue[1] = 0.5;
+        tissue[3] = 0.25;
+        (tissue[4], tissue[5]) = (0.0, 0.0);
+        let mut values = vec![0.0f32; 66];
+        values[..6].copy_from_slice(&[1.0, 4.0, f32::NAN, 3.0, 3.0, 4.0]);
+        let of = observation(tissue.clone(), 0.5);
+        let levels = of.image_levels(values.clone(), ImageWeight::Blood, 0);
+        assert_eq!(levels.len(), 2);
+        assert_eq!(levels[0].len(), 66);
+        assert_eq!(levels[1].len(), 33);
+        assert_eq!(levels[1][..2], [2.0, 3.0]);
+        assert!(levels[1][2].is_nan(), "{:?}", &levels[1][..3]);
+        assert!(levels[1][3..].iter().all(|&x| x == 0.0));
+        let plain = of.image_levels(values.clone(), ImageWeight::Plain, 0);
+        assert_eq!(plain[1][..3], [2.5, 3.0, 3.5]);
+        // From level 1 alone: the same level 1.
+        let coarse = of.image_levels(values.clone(), ImageWeight::Blood, 1);
+        assert_eq!(coarse.len(), 1);
+        assert!(
+            coarse[0]
+                .iter()
+                .zip(&levels[1])
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        // At porosity 1 the blood is the whole tissue (the same means) and the cells have none:
+        // the cells' image is NaN in every coarse voxel.
+        let all_blood = observation(tissue, 1.0);
+        let blood = all_blood.image_levels(values.clone(), ImageWeight::Blood, 1);
+        assert!(
+            blood[0]
+                .iter()
+                .zip(&levels[1])
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        let cells = all_blood.image_levels(values, ImageWeight::Cells, 1);
+        assert!(cells[0].iter().all(|x| x.is_nan()));
     }
 }

@@ -63,22 +63,23 @@ pub struct HostPhases {
     /// What the index of each tissue voxel's cell adds to the transport's phase, the voxel of
     /// the cell ([`HostRun::cells`]): 4 bytes (a `u32`) on the CPU; none on a CUDA device.
     pub cell_index: u64,
-    /// What the observation holds from before the perfusion to the run's end, in every phase
-    /// ([`HostRun::observation`]): its copy of the tissue fractions (4 bytes), with beads their
-    /// tags, and the lumen map of the voxels with lumen.
+    /// What the observation adds to the transport's phase ([`HostRun::observation`]): its images
+    /// at an output time, one image's level 0 at a time with its weights and levels on the CPU,
+    /// on a CUDA device the levels of one image at a time, made there
+    /// ([`crate::observe::Snapshot::images`]) and copied from it as a field's are, the writer
+    /// holding up to two output times' levels; its lumen map and, with beads, its copy of the
+    /// bead tags; on a CUDA device the problem's tissue fractions, which it keeps once the
+    /// problem is dropped (4 bytes; on the CPU the plans keep them, which the observation
+    /// shares). In the perfusion's and the plan's phases it shares the problem's tissue
+    /// fractions and adds its lumen map alone, at most 1.3 bytes per voxel measured (none
+    /// without regions, MRI and CT): not counted.
     pub observation: u64,
-    /// What the observation's images at an output time add to the transport's phase: one
-    /// image's level 0 at a time with its weights and levels, the writer holding up to two
-    /// output times' levels; on a CUDA device the levels of one image at a time, made there
-    /// ([`crate::observe::Snapshot::images`]) and copied from it as a field's are.
-    pub images: u64,
 }
 
 impl HostPhases {
     /// The highest of the phases of `run` in bytes per voxel: the perfusion, the plan of the last
     /// field with the transports of the fields before it, and the steps of every field's
-    /// transport with the cells and the observation's images, each with what the observation
-    /// holds, saturating.
+    /// transport with the cells and the observation, saturating.
     pub const fn per_voxel(&self, run: &HostRun) -> u64 {
         let more = self
             .field
@@ -89,15 +90,11 @@ impl HostPhases {
             }
             None => 0,
         };
-        let (held, images) = if run.observation {
-            (self.observation, self.images)
-        } else {
-            (0, 0)
-        };
-        let perfusion = self.perfusion.saturating_add(held);
-        let plan = self.plan.saturating_add(more).saturating_add(held);
-        let transport = (self.transport.saturating_add(more).saturating_add(cells))
-            .saturating_add(held.saturating_add(images));
+        let observation = if run.observation { self.observation } else { 0 };
+        let perfusion = self.perfusion;
+        let plan = self.plan.saturating_add(more);
+        let transport =
+            (self.transport.saturating_add(more).saturating_add(cells)).saturating_add(observation);
         let first = if perfusion > plan { perfusion } else { plan };
         if first > transport { first } else { transport }
     }
@@ -113,29 +110,30 @@ impl HostPhases {
 /// three output times), set 10 with beads and with trees on 8 threads and set 1000 with trees
 /// (8.9e7 well links) on 32, per voxel: the perfusion (with the properties, which take less) 156,
 /// 169 and 175, the plan 236, 233 and 237, the transport 211, 219 and 221. Set 1000's links add
-/// nothing measurable to set 10's. The plan's and the transport's phases hold the store's writer
+/// nothing measurable to set 10's. Since the plans share the problem's tissue fractions
+/// ([`crate::Fractions::tissue`]) set 10 with trees measured 168.7, 220.8 and 209.2 in the
+/// lowest of two runs. The plan's and the transport's phases hold the store's writer
 /// too: the properties waiting to be written while the plan is built (at most
 /// [`crate::run::output::QUEUED_BYTES_PER_VOXEL`]), and up to two output times' levels. The
 /// vessel set and the graph come on top. A field's own transport is the growth of the run's
 /// peak (`/usr/bin/time`'s largest resident size) from one field to two, set 10 on 8 threads over
 /// 1 s: at 200 um (2.5e7 voxels) 170.0 bytes per voxel with beads and 169.6 with trees, at 400 um
-/// (3.1e6 voxels) 221 and 184. A cell's values are its step and its stored states in double, its
-/// index its voxel's. The observation's terms are the growth of each phase's peak from set 10
-/// trees at 200 um over 2 s on 8 threads without cells and without an observation, two runs
-/// each: with 4 regions, MRI and CT (no cells) the perfusion grew by 5.2 and 5.2 bytes per
-/// voxel (its copy of the tissue fractions and the lumen map), the steps by 12.9 and 10.9; with
-/// the gadoxetate model's cells (three stored states, their images alone) the perfusion by 4.2
-/// and 4.1, the steps by 16.9 and 33.5 beside the cells' own 36; the images the steps' growth
-/// less the copies'.
+/// (3.1e6 voxels) 221 and 184, while each plan kept its own copy of the tissue fractions (4 bytes),
+/// which the plans now share. A cell's values are its step and its stored states in double, its
+/// index its voxel's. The observation's term is the growth of the steps' peak from set 10 trees
+/// at 200 um over 2 s on 8 threads without cells and without an observation, two runs each:
+/// with 4 regions, MRI and CT (no cells) 3.8 and 8.5 bytes per voxel; with the gadoxetate
+/// model's cells (three stored states, their images alone) 9.5 and 12.2 beside the cells' own
+/// 36; with both 13.8 and 15.1. The perfusion's peak grew by at most 1.3, the plan's by at most
+/// 2.3 beside the cells'.
 pub const CPU_PHASES: HostPhases = HostPhases {
     perfusion: 141,
-    plan: 210,
+    plan: 200,
     transport: 190,
     field: 152,
     cell_value: 8,
     cell_index: 4,
     observation: 3,
-    images: 5,
 };
 
 /// The phases of a run on a CUDA device, whose solve, transport's plan and transport keep their
@@ -153,15 +151,13 @@ pub const CPU_PHASES: HostPhases = HostPhases {
 /// times' levels ([`crate::transport::PINNED_BUFFERS`], about 9 bytes per voxel at an output time
 /// of every level) and the levels it compresses. The buffers stay allocated with the device
 /// ([`crate::cuda::CudaDevice`]) from the first output time to the run's end, across the fields
-/// of a study of several: in its later fields' plans too. The observation's terms are the
-/// growth of each phase's peak from set 10 trees at 200 um over 2 s (three output times, 8
-/// threads, single precision) without cells and without an observation, two runs each, the
-/// images made on the device and only their levels copied from it, as a field's are: with 4
-/// regions, MRI and CT (no cells) the perfusion grew by 6.8 and 4.8 bytes per voxel (the copy of
-/// the tissue fractions and the lumen map), the steps by 8.4 and 7.0; with the gadoxetate model's
-/// cells (three stored states, their images alone) the perfusion by 4.0 and 4.0, the steps by 7.0
-/// and 8.2; with both by 4.7 and 4.8, and 6.9 and 9.1. The images are the steps' growth less the
-/// perfusion's, at least 1.6; the perfusion's phase stays the highest.
+/// of a study of several: in its later fields' plans too. The observation's term is the growth
+/// of the steps' peak from set 10 trees at 200 um over 2 s (three output times, 8 threads,
+/// single precision) without cells and without an observation, two runs each, the images made
+/// on the device and only their levels copied from it, as a field's are: with 4 regions, MRI
+/// and CT (no cells) 7.8 and 10.4 bytes per voxel; with the gadoxetate model's cells (three
+/// stored states, their images alone) 8.0 and 7.0; with both 9.5 and 10.2. The perfusion's peak
+/// grew by at most 0.9 and the plan's by at most 1.7: the perfusion's phase stays the highest.
 pub const CUDA_PHASES: HostPhases = HostPhases {
     perfusion: 47,
     plan: 23,
@@ -169,8 +165,7 @@ pub const CUDA_PHASES: HostPhases = HostPhases {
     field: 0,
     cell_value: 0,
     cell_index: 0,
-    observation: 3,
-    images: 1,
+    observation: 6,
 };
 
 /// The least host memory in bytes `run` takes on `device`: the peak of its phases
@@ -330,7 +325,9 @@ mod tests {
     }
 
     #[test]
-    fn the_observation_adds_its_copies_to_every_phase_and_its_images_to_the_steps() {
+    fn the_observation_adds_to_the_steps_alone() {
+        // It shares the problem's tissue fractions before the steps, and its lumen map there is
+        // below the margin of the phases' figures: it adds to the transport's phase alone.
         for phases in [CPU_PHASES, CUDA_PHASES] {
             for plain in [run(1, 1, None), run(1, 2, Some(3))] {
                 let observed = HostRun {
@@ -341,12 +338,17 @@ mod tests {
                 let cells = plain.cells.map_or(0, |stored| {
                     phases.cell_value * (stored as u64 + 1) + phases.cell_index
                 });
-                let held = phases.observation;
-                let expected = (phases.perfusion + held)
-                    .max(phases.plan + more + held)
-                    .max(phases.transport + more + cells + held + phases.images);
+                let expected = (phases.perfusion)
+                    .max(phases.plan + more)
+                    .max(phases.transport + more + cells + phases.observation);
                 assert_eq!(phases.per_voxel(&observed), expected);
-                assert!(phases.per_voxel(&observed) > phases.per_voxel(&plain));
+                // It raises the peak where the steps are the highest phase.
+                let steps = phases.transport + more + cells;
+                if steps >= phases.per_voxel(&plain) {
+                    assert_eq!(phases.per_voxel(&observed), steps + phases.observation);
+                } else {
+                    assert!(phases.per_voxel(&observed) >= phases.per_voxel(&plain));
+                }
             }
         }
     }

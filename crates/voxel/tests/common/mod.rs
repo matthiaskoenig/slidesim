@@ -110,7 +110,7 @@ pub fn beads_past_32_bit_indices() -> PerfusionProblem {
         root_pa: Vec::new(),
         fractions: Fractions {
             lumen: Vec::new(),
-            tissue: Vec::new(),
+            tissue: Vec::new().into(),
         },
     }
 }

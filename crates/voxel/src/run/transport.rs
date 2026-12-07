@@ -32,12 +32,13 @@ pub(super) fn check_steps(
 /// Checks, from the assembled `problem` before its perfusion is solved, that the transports of
 /// the fields `fields`, the cells of the cell model `cells` where the run has them and the
 /// observation of the counts `observe` where it takes curves fit the device's free memory `free`
-/// in `precision` ([`ensure_transport_fits`]: the build of their flows and their arrays, the
-/// output's images once, the graph of a step at a depth from the grid's span,
-/// [`crate::cuda::memory::early_depth`], the cells' [`crate::cuda::memory::cells_bytes`] and the
-/// observation's [`crate::cuda::memory::observe_bytes`]). Every field's transport has the same
-/// cells and faces on the same flows, and the run holds them all at once with the cells and the
-/// observation, from the cells' start to the end of the steps.
+/// in `precision` ([`ensure_transport_fits`]: the build of their flows with the observation's
+/// arrays, which the run makes before the perfusion, and their arrays, the output's images once,
+/// the graph of a step at a depth from the grid's span, [`crate::cuda::memory::early_depth`], the
+/// cells' [`crate::cuda::memory::cells_bytes`] and the observation's
+/// [`crate::cuda::memory::observe_bytes`]). Every field's transport has the same cells and faces
+/// on the same flows, and the run holds them all at once with the cells and the observation,
+/// from the cells' start to the end of the steps.
 ///
 /// Errors: [`VoxelError::Memory`] naming the transport of the fields, the cells and the
 /// observation, where they do not fit.
@@ -398,13 +399,13 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
 mod tests {
     use contracts::{FieldSpec, Precision};
 
-    use super::{Stop, ensure_fields_fit, stops, wall};
+    use super::{Stop, ensure_fields_fit, ensure_transport_fits, stops, wall};
     use crate::VoxelError;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, GRANULE, ObserveSizes, cells_bytes, early_depth, flows_bytes, observe_bytes,
-        output_bytes, plan_build_bytes, sweep_budget_bytes, sweep_bytes, transport_bytes,
-        voxel_map_bytes,
+        FlowCounts, GRANULE, ObserveSizes, POOL_MINIMUM, cells_bytes, early_depth, flows_bytes,
+        observe_bytes, output_bytes, plan_build_bytes, sweep_budget_bytes, sweep_bytes,
+        transport_bytes, voxel_map_bytes,
     };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
@@ -536,7 +537,11 @@ mod tests {
                         "{arrays} < {late} at {wavefronts} wavefronts"
                     );
                 }
-                let bound = plan_build_bytes(&sizes, false, precision).max(arrays);
+                // The build of the flows with the observation's arrays, which the run makes
+                // before the perfusion; the cells make theirs after the build.
+                let build = plan_build_bytes(&sizes, false, precision)
+                    + observe.map_or(0, |o| observe_bytes(&o));
+                let bound = build.max(arrays);
                 let fit =
                     |free| ensure_fields_fit(&problem, &fields, cells, observe, precision, free);
                 assert!(fit(bound).is_ok());
@@ -562,6 +567,50 @@ mod tests {
                 }
             }
             assert!(ensure_fields_fit(&problem, &[], None, None, precision, 0).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_early_check_counts_the_observation_beside_the_build_of_the_flows() {
+        // A grid of 2^24 voxels with few cells, whose build of the flows (its voxels' order and
+        // pressures) outweighs the arrays the run holds after it: the observation, which the
+        // run makes before the perfusion and holds through the build, counts with the build,
+        // so the transport fits in exactly the build's bytes and the observation's, not in one
+        // less; without an observation in the build's alone.
+        let (problem, _) = block();
+        let sizes = PlanSizes {
+            voxels: 1 << 24,
+            dims: [256, 256, 256],
+            cells: 1 << 16,
+            ..PlanSizes::of(&problem)
+        };
+        let observed = ObserveSizes {
+            dims: sizes.dims,
+            lumen_voxels: 1 << 20,
+            groups: 1 << 16,
+            pieces: 1 << 16,
+            outside: 5,
+            fields: 1,
+            regions: 5,
+            quantities: 8,
+            beads: false,
+        };
+        for precision in [Precision::Single, Precision::Double] {
+            let build = plan_build_bytes(&sizes, false, precision);
+            // At least the pool's minimum, which the driver takes for the observation.
+            let observe = observe_bytes(&observed);
+            assert!(observe >= POOL_MINIMUM, "{observe}");
+            let fit = |observed: Option<&ObserveSizes>, free: u64| {
+                ensure_transport_fits(&sizes, false, &["ged"], None, observed, precision, free)
+            };
+            for (observed, bound) in [(Some(&observed), build + observe), (None, build)] {
+                assert!(fit(observed, bound).is_ok());
+                let refused = fit(observed, bound - 1);
+                let Err(VoxelError::Memory { needed, free, .. }) = refused else {
+                    panic!("{refused:?}");
+                };
+                assert_eq!((needed, free), (bound, bound - 1));
+            }
         }
     }
 

@@ -333,7 +333,7 @@ pub fn run_with(
             "lumen_fraction",
             std::mem::take(&mut problem.fractions.lumen),
         )?;
-        property("tissue_fraction", problem.fractions.tissue.clone())?;
+        property("tissue_fraction", problem.fractions.tissue.to_vec())?;
         if beads {
             property(
                 "bead_tag",
@@ -564,7 +564,8 @@ fn writer_threads(on: &Device, threads: usize) -> usize {
 pub fn parts_not_run(study: &Study) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(cells) = &study.cells {
-        // The voxel engine integrates the cells by Rodas3 and writes their totals alone so far.
+        // The voxel engine integrates the cells by Rodas3 and writes their totals and the images
+        // of their species states, not the model's outputs.
         if cells.solver == CellSolverKind::Engine {
             parts.push("cells.solver".into());
         }

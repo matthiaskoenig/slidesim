@@ -149,7 +149,7 @@ fn fractions_are_between_zero_and_one() {
     let fractions = on_threads(1, || Fractions::new(&grid, &capsules, true));
     assert_eq!(fractions.lumen.len(), grid.len());
     assert_eq!(fractions.tissue.len(), grid.len());
-    for (&lumen, &tissue) in fractions.lumen.iter().zip(&fractions.tissue) {
+    for (&lumen, &tissue) in fractions.lumen.iter().zip(fractions.tissue.iter()) {
         assert!((0.0..=1.0).contains(&lumen), "lumen fraction {lumen}");
         assert_eq!(tissue, 1.0 - lumen, "the tissue is the rest of the voxel");
     }
@@ -169,7 +169,7 @@ fn uncarved_lumen_leaves_every_voxel_tissue() {
     let (grid, capsules) = mixed();
     let fractions = on_threads(1, || Fractions::new(&grid, &capsules, false));
     assert_eq!(fractions.lumen, vec![0.0; grid.len()]);
-    assert_eq!(fractions.tissue, vec![1.0; grid.len()]);
+    assert_eq!(*fractions.tissue, vec![1.0; grid.len()]);
 }
 
 #[test]
