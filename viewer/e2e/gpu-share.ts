@@ -12,9 +12,11 @@
 // (which names the processes), not in a timeout. What they used is read from Linux's DRM client
 // statistics (the `drm-engine-*` times of each open device file in /proc/<pid>/fdinfo,
 // docs.kernel.org/gpu/drm-usage-stats.html; the `drm-cycles-*` of xe), of every process but
-// those of this test (the browsers it launched). Where no DRM client is seen at all (not Linux,
-// /proc mounted with hidepid, a container, a driver without the statistics such as NVIDIA's) the
-// share is unknown, said so, and the gate measures as it is.
+// those of this test (the browsers it launched). Where no DRM client of another process is seen
+// (not Linux, /proc mounted with hidepid or the other users' processes not readable, a container,
+// a driver without the statistics such as NVIDIA's) the share is unknown, said so, and the gate
+// measures as it is: the desktop's compositor has a client wherever the GPU drives a display, so
+// none at all is a GPU whose other users cannot be seen, not one without them.
 import { readdir, readFile, readlink } from 'node:fs/promises'
 import { pid } from 'node:process'
 
@@ -93,9 +95,8 @@ export function parseFdinfo(text: string): DrmClient | undefined {
 export interface Snapshot {
   /** performance.now(), the middle of the reads */
   at: number
+  /** none: nothing is known of the other processes (this test's own clients are not in it) */
   clients: Map<string, { name: string; client: DrmClient }>
-  /** the DRM clients seen, this test's own among them: none, nothing is known */
-  seen: number
 }
 
 /** What the other processes used of the GPU between two snapshots. */
@@ -110,7 +111,7 @@ export interface Share {
  * What the clients of `after` used of the GPU since `before`: per engine, the sum over the clients
  * of their busy time over the time between (over its cycles for xe), the largest of the engines;
  * and per process name, the sum over its clients of their largest share of an engine. Undefined
- * where no DRM client was seen in either (nothing is known).
+ * where no DRM client of another process was seen in either (nothing is known).
  *
  * A client (or an engine of one) of `after` alone opened in the window: all its time so far
  * counts, no more than it can have used in the window (the safe side), at most the whole engine;
@@ -118,7 +119,7 @@ export interface Share {
  * closed in the window: what it used of the window is not known, left out.
  */
 export function shareBetween(before: Snapshot, after: Snapshot): Share | undefined {
-  if (before.seen === 0 && after.seen === 0) return undefined
+  if (before.clients.size === 0 && after.clients.size === 0) return undefined
   const ns = (after.at - before.at) * 1e6
   const engines = new Map<string, number>()
   const users = new Map<string, number>()
@@ -232,7 +233,6 @@ export async function snapshot(
     return false
   }
   const clients = new Map<string, { name: string; client: DrmClient }>()
-  const seen = new Set<string>()
   await Promise.all(
     [...all].map(async ([proc, { name }]) => {
       const dir = `${fs.root}/${String(proc)}`
@@ -242,21 +242,19 @@ export async function snapshot(
       } catch {
         return
       }
-      const mine = own(proc)
+      if (own(proc)) return
       for (const fd of fds) {
         try {
           if (!(await fs.readlink(`${dir}/fd/${fd}`)).startsWith('/dev/dri/')) continue
           const client = parseFdinfo(await fs.readFile(`${dir}/fdinfo/${fd}`))
-          if (!client) continue
-          seen.add(client.key)
-          if (!mine) clients.set(client.key, { name, client })
+          if (client) clients.set(client.key, { name, client })
         } catch {
           // closed meanwhile, or not ours to read
         }
       }
     }),
   )
-  return { at: (start + now()) / 2, clients, seen: seen.size }
+  return { at: (start + now()) / 2, clients }
 }
 
 /** A measurement of `QuietGpu`. */

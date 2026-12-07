@@ -40,14 +40,14 @@ function xe(id: number, cycles: number, total: number): string {
   ].join('\n')
 }
 
-/** A snapshot at `at` ms of the clients `[process name, fdinfo]`, besides `own` of this test. */
-function snap(at: number, clients: [string, string][], own = 1): Snapshot {
+/** A snapshot at `at` ms of the clients `[process name, fdinfo]` of the other processes. */
+function snap(at: number, clients: [string, string][]): Snapshot {
   const map = new Map<string, { name: string; client: DrmClient }>()
   for (const [name, text] of clients) {
     const client = parseFdinfo(text)
     if (client) map.set(client.key, { name, client })
   }
-  return { at, clients: map, seen: map.size + own }
+  return { at, clients: map }
 }
 
 describe('fdinfo', () => {
@@ -160,23 +160,24 @@ describe('the share between two snapshots', () => {
     const before: Snapshot = {
       at: 0,
       clients: new Map([[was.key, { name: 'p', client: was }]]),
-      seen: 1,
     }
     const after: Snapshot = {
       at: 1000,
       clients: new Map([[now.key, { name: 'p', client: now }]]),
-      seen: 1,
     }
     expect(shareBetween(before, after)?.share).toBeCloseTo(0.4)
   })
 
-  test('no_client_seen_is_unknown_not_none', () => {
-    const nothing = shareBetween(snap(0, [], 0), snap(1000, [], 0))
+  test('no_client_of_another_process_is_unknown_not_none', () => {
+    const nothing = shareBetween(snap(0, []), snap(1000, []))
     expect(nothing).toBeUndefined()
     expect(sharedBy(nothing)).toBe("the GPU's other users unknown (no DRM client statistics)")
-    // the test's own browser seen, no other: none
-    const own = shareBetween(snap(0, [], 1), snap(1000, [], 1))
-    expect(sharedBy(own)).toBe('other processes used 0 % of the GPU (none)')
+    // another process's client seen, idle: none
+    const idle = shareBetween(
+      snap(0, [['gnome-shell', i915(26, 1e9)]]),
+      snap(1000, [['gnome-shell', i915(26, 1e9)]]),
+    )
+    expect(sharedBy(idle)).toBe('other processes used 0 % of the GPU (none)')
   })
 })
 
@@ -220,7 +221,7 @@ function fakeProc(
 }
 
 describe('snapshot', () => {
-  test('reads_the_clients_of_the_other_processes_and_counts_its_own_as_seen', async () => {
+  test('reads_the_clients_of_the_other_processes_but_not_its_own', async () => {
     const fs = fakeProc({
       1: [0, 'systemd', {}],
       // the test (100), its browser (101) and the browser's GPU process (102)
@@ -256,9 +257,24 @@ describe('snapshot', () => {
       'firefox-bin',
       'gnome-shell',
     ])
-    expect(taken.seen).toBe(3)
     // the middle of the reads
     expect(taken.at).toBe(25)
+  })
+
+  test('its_own_clients_alone_visible_is_unknown', async () => {
+    // /proc with hidepid, or the other users' processes not readable: the test's own browser alone
+    const fs = fakeProc({
+      100: [1, 'node', {}],
+      102: [100, 'chrome (gpu)', { '30': ['/dev/dri/renderD128', i915(90, 5e9)] }],
+      200: 'denied',
+      300: 'denied',
+    })
+    const before = await snapshot(fs, 100)
+    const after = await snapshot(fs, 100)
+    expect(before.clients.size).toBe(0)
+    expect(sharedBy(shareBetween(before, after))).toBe(
+      "the GPU's other users unknown (no DRM client statistics)",
+    )
   })
 
   test('no_proc_is_no_client_seen', async () => {
@@ -269,7 +285,7 @@ describe('snapshot', () => {
       readlink: () => Promise.reject(new Error('ENOENT')),
     }
     const taken = await snapshot(fs, 100)
-    expect(taken.seen).toBe(0)
+    expect(taken.clients.size).toBe(0)
     expect(shareBetween(taken, taken)).toBeUndefined()
   })
 })
@@ -288,9 +304,7 @@ function machine(ms = 3_000, seen = 1) {
   const deps: QuietDeps = {
     snapshot: () => {
       state.snapshots++
-      return Promise.resolve(
-        seen ? snap(state.clock, [['firefox-bin', i915(51, state.ns)]]) : snap(state.clock, [], 0),
-      )
+      return Promise.resolve(snap(state.clock, seen ? [['firefox-bin', i915(51, state.ns)]] : []))
     },
     sleep: (by) => {
       advance(by)
