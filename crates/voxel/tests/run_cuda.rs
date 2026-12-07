@@ -19,7 +19,10 @@ use contracts::{Precision, Study, VoxelSummary, voxel_field};
 use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
-use voxel::cuda::memory::{CELLS_BYTES_PER_VOXEL_MAX, POOL_MINIMUM, cells_bytes};
+use voxel::cuda::memory::{
+    CELLS_BYTES_PER_VOXEL_MAX, POOL_MINIMUM, cells_bytes, observe_buffers, observe_bytes,
+};
+use voxel::observe::Observation;
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
 use voxel::store::{FieldLevels, RESULT_STORE, multiscale};
 use voxel::testing::{cuda_or_skip, device_pyramid};
@@ -669,8 +672,9 @@ fn a_failed_cell_model_on_the_gpu_leaves_no_store() {
     }
 }
 
-/// A case of the device memory of the cells: the study of set 10 in `mode` at `voxel_um` with
-/// the cells ([`cells_study`]) changed by `cells`.
+/// A case of the device memory of the cells and the observation: the study of set 10 in `mode`
+/// at `voxel_um` with the cells ([`cells_study`]) changed by `cells`, its `voxel` section by
+/// `voxel` (the observation's regions, MRI and CT).
 struct BytesCase {
     /// The case's name.
     name: &'static str,
@@ -680,15 +684,44 @@ struct BytesCase {
     voxel_um: f64,
     /// The change of the study's `cells` section.
     cells: fn(&mut Value),
+    /// The change of the study's `voxel` section.
+    voxel: fn(&mut Value),
 }
 
-/// The cases of [`the_cells_take_at_most_30_bytes_per_voxel`].
-const BYTES_CASES: [BytesCase; 1] = [BytesCase {
-    name: "gadoxetate",
-    mode: "trees",
-    voxel_um: 200.0,
-    cells: |_| {},
-}];
+/// The observation of the gadoxetate cells' study: four regions, MRI at level 1 and CT, the
+/// agent's cell species `ged`.
+fn observe_all(voxel: &mut Value) {
+    let options = common::observe::options(1, true, common::observe::four_regions());
+    voxel["regions"] = serde_json::to_value(options.regions).unwrap();
+    voxel["mri"] = serde_json::to_value(options.mri).unwrap();
+    voxel["ct"] = serde_json::to_value(options.ct).unwrap();
+}
+
+/// The cases of [`the_cells_and_the_observation_take_at_most_30_bytes_per_voxel`]: the cells
+/// alone, and with the observation in each mode.
+const BYTES_CASES: [BytesCase; 3] = [
+    BytesCase {
+        name: "gadoxetate",
+        mode: "trees",
+        voxel_um: 200.0,
+        cells: |_| {},
+        voxel: |_| {},
+    },
+    BytesCase {
+        name: "gadoxetate-mri-ct-four-regions",
+        mode: "trees",
+        voxel_um: 200.0,
+        cells: |_| {},
+        voxel: observe_all,
+    },
+    BytesCase {
+        name: "gadoxetate-mri-ct-four-regions-beads",
+        mode: "beads",
+        voxel_um: 200.0,
+        cells: |_| {},
+        voxel: observe_all,
+    },
+];
 
 /// The prefix of the run's line of the device's peak from the transports' build to the end of
 /// their steps.
@@ -714,8 +747,8 @@ fn peaks() -> (u64, u64) {
 }
 
 /// The device's peak of the steps of a run of `case` over 5 s in single precision, with the
-/// cells or without them, and its summary: the run's peak from the build of its flows on, the
-/// build's peak below the steps' (checked).
+/// cells and the observation or without them, and its summary: the run's peak from the build of
+/// its flows on, the build's peak below the steps' (checked).
 fn bytes_of_a_run(case: &BytesCase, with_cells: bool) -> (u64, VoxelSummary, PathBuf) {
     let dir = scratch(&format!("cells-bytes-{}-{with_cells}", case.name));
     let study = cells_study(
@@ -728,6 +761,7 @@ fn bytes_of_a_run(case: &BytesCase, with_cells: bool) -> (u64, VoxelSummary, Pat
     let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
     if with_cells {
         (case.cells)(&mut doc["cells"]);
+        (case.voxel)(&mut doc["voxel"]);
     } else {
         doc.as_object_mut().unwrap().remove("cells");
     }
@@ -743,11 +777,12 @@ fn bytes_of_a_run(case: &BytesCase, with_cells: bool) -> (u64, VoxelSummary, Pat
 }
 
 #[test]
-fn the_cells_take_at_most_30_bytes_per_voxel() {
+fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
     // Per case, single precision: the device's peak from the transports' build to the end of
-    // their steps of a run with the cells less that of the run without them, over the voxels,
-    // is at most CELLS_BYTES_PER_VOXEL_MAX; the cells' estimate (`cells_bytes`, from the sizes
-    // of the problem) is at or above what they added and within 2 % of it.
+    // their steps of a run with the cells and the observation less that of the run without them,
+    // over the voxels, is at most CELLS_BYTES_PER_VOXEL_MAX; their estimate (`cells_bytes` and
+    // `observe_bytes`, from the sizes of the problem) is at or above what they added and within
+    // 2 % of it.
     let Some(_dev) = cuda_or_skip() else { return };
     keep_lines();
     for case in &BYTES_CASES {
@@ -761,26 +796,39 @@ fn the_cells_take_at_most_30_bytes_per_voxel() {
             )
         });
         let per_voxel = added as f64 / voxels as f64;
-        let spec = Study::load(&study).unwrap().cells.unwrap();
-        let model = CellModel::load(&spec, study.parent().unwrap()).unwrap();
+        let loaded = Study::load(&study).unwrap();
+        let model =
+            CellModel::load(loaded.cells.as_ref().unwrap(), study.parent().unwrap()).unwrap();
         let (spec, perfusion_spec, _, raw) = set_10(case.mode, case.voxel_um);
-        let sizes = rayon::ThreadPoolBuilder::new()
+        let (sizes, observe) = rayon::ThreadPoolBuilder::new()
             .num_threads(THREADS)
             .build()
             .unwrap()
             .install(|| {
-                PlanSizes::of(&PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap())
+                let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
+                let options = loaded.voxel.clone().unwrap_or_default();
+                let observation =
+                    Observation::new(&problem, &options, &loaded.fields, Some(&model)).unwrap();
+                // The run's observation on the device where it takes the curves, as the run
+                // counts it; the cells' images alone take the run's pyramid.
+                let observe = (observation.takes_curves()).then(|| observation.device_sizes());
+                (PlanSizes::of(&problem), observe)
             });
         assert_eq!(sizes.voxels as usize, voxels, "{}", case.name);
-        let counted = cells_bytes(&sizes, &model, Precision::Single);
+        let cells = cells_bytes(&sizes, &model, Precision::Single);
+        let observed = observe.map_or(0, |o| observe_bytes(&sizes, &o));
+        let buffers = observe.map_or(0, |o| observe_buffers(&sizes, &o).iter().sum::<u64>());
+        let counted = cells + observed;
         eprintln!(
             "{}: the steps' peak {without} bytes without the cells, {with} with them: {added} \
              bytes added, {per_voxel:.3} per voxel ({:.3} per cell); counted {counted} ({:.3} \
-             per voxel, {:+.3} % of the added)",
+             per voxel, {:+.3} % of the added), the observation's {observed} ({:.3} per voxel, its \
+             buffers {buffers})",
             case.name,
             added as f64 / sizes.cells as f64,
             counted as f64 / voxels as f64,
-            100.0 * (counted as f64 / added as f64 - 1.0)
+            100.0 * (counted as f64 / added as f64 - 1.0),
+            observed as f64 / voxels as f64
         );
         assert!(
             per_voxel <= CELLS_BYTES_PER_VOXEL_MAX as f64,

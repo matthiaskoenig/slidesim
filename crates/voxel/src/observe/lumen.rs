@@ -148,6 +148,27 @@ impl LumenMap {
             .map(|g| g as u32)
     }
 
+    /// The voxels holding pieces, ascending: a group each.
+    pub(crate) fn piece_voxels(&self) -> &[u32] {
+        &self.piece_voxels
+    }
+
+    /// Where the pieces of each group start among [`LumenMap::pieces`], and the end of the last.
+    pub(crate) fn offsets(&self) -> &[u32] {
+        &self.offsets
+    }
+
+    /// The pieces of the groups, ascending within each.
+    pub(crate) fn pieces(&self) -> &[u32] {
+        &self.pieces
+    }
+
+    /// The group of each voxel with lumen ([`LumenMap::lumen_voxels`]), `u32::MAX` where it has
+    /// none.
+    pub(crate) fn voxel_groups(&self) -> &[u32] {
+        &self.groups
+    }
+
     /// The pieces of the group `group`, ascending.
     pub(crate) fn group(&self, group: u32) -> &[u32] {
         let g = group as usize;

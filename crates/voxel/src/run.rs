@@ -110,13 +110,10 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// store and the numbers of the summary (but its timings) are the same on any number of threads,
 /// and on a CUDA device the same on every run of the same build.
 ///
-/// The observation (the regions' curves, the MRI and the CT) runs on the CPU alone so far: a
-/// study with `voxel.regions`, `voxel.mri` or `voxel.ct` is refused on a CUDA device.
+/// The observation (the regions' curves, the MRI and the CT, the cells' images) runs where the
+/// transport does: on a CUDA device its sums and images are made there ([`Observation::at`]).
 ///
-/// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens, and for
-/// a study with regions, MRI or CT on a CUDA device (with [`DeviceChoice::Cuda`] before the
-/// device is opened and the cell model loaded, with [`DeviceChoice::Auto`] once it has opened
-/// one);
+/// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// and for a study or scene that cannot be read or is not a voxel study; [`VoxelError::Cells`]
 /// for a cell model the voxel engine refuses, before the device ([`VoxelError::Contract`] for
@@ -129,7 +126,7 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// [`VoxelError::Step`] for a `time.dt` above the diffusion bound of a field, once the problem is
 /// assembled and before the perfusion is solved ([`crate::transport::check_step`]);
 /// [`VoxelError::Memory`] on a CUDA device for a transport, with cells the transports and the
-/// cells, its free memory cannot hold, from their arrays
+/// cells, with regions, MRI or CT the observation, its free memory cannot hold, from their arrays
 /// ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is assembled and before the
 /// perfusion is solved, else from each one's whole need before it allocates;
 /// [`VoxelError::CellStep`] where the cell model of a voxel fails in a split step, naming the
@@ -172,9 +169,6 @@ pub fn run_with(
     };
     let options = study.voxel.clone().unwrap_or_default();
     let precision = options.precision;
-    if device == DeviceChoice::Cuda && observe::observes(&options) {
-        return Err(observation_on_cuda());
-    }
     let not_run = parts_not_run(&study);
     if !not_run.is_empty() {
         eprintln!(
@@ -215,10 +209,6 @@ pub fn run_with(
         Device::Cpu { .. } => VoxelDevice::Cpu,
         Device::Cuda(_) => VoxelDevice::Cuda,
     };
-    if used == VoxelDevice::Cuda && observe::observes(&options) {
-        // `auto` found a CUDA device.
-        return Err(observation_on_cuda());
-    }
     if let Some(model) = &cell_model {
         // The build of the cell model for the device now, before the vessel set is read and
         // anything is solved: a compiler which fails (C++ on the CPU, NVRTC on a CUDA device)
@@ -247,14 +237,6 @@ pub fn run_with(
         // beads decide: a step too long for any field is refused now, before the solve and the
         // first field's steps.
         check_steps(&problem, &study.fields, study.time.dt)?;
-        if let Device::Cuda(gpu) = &on {
-            // The transport's arrays and the cells' on the device, from the problem's cells and
-            // faces before the perfusion is solved: a grid whose transport and cells cannot fit
-            // is refused now, not after the solve and the properties.
-            let free = gpu.free_memory()?;
-            let cells = cell_model.as_deref();
-            ensure_fields_fit(&problem, &study.fields, cells, precision, free)?;
-        }
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
         // The observation of the regions, the MRI and the CT, and the images of the cells, from
@@ -268,6 +250,18 @@ pub fn run_with(
             None
         };
         let observation_setup = observing.elapsed().as_secs_f64();
+        if let Device::Cuda(gpu) = &on {
+            // The transport's arrays, the cells' and the observation's on the device, from the
+            // problem's cells and faces and the observation's lumen map before the perfusion is
+            // solved: a grid whose transport, cells and observation cannot fit is refused now,
+            // not after the solve and the properties.
+            let free = gpu.free_memory()?;
+            let cells = cell_model.as_deref();
+            let observe = (observation.as_ref())
+                .filter(|o| o.takes_curves())
+                .map(Observation::device_sizes);
+            ensure_fields_fit(&problem, &study.fields, cells, observe, precision, free)?;
+        }
         // The cell model's code generated and built in the setup is the cells' phase, the
         // observation's setup its own.
         let setup = started.elapsed().as_secs_f64() - generated - observation_setup;
@@ -553,16 +547,6 @@ fn writer_threads(on: &Device, threads: usize) -> usize {
         Device::Cpu { .. } => (threads / 4).max(1),
         Device::Cuda(_) => threads,
     }
-}
-
-/// The refusal of a run on a CUDA device of a study with regions, MRI or CT
-/// ([`observe::observes`]): the observation runs on the CPU alone so far.
-fn observation_on_cuda() -> VoxelError {
-    VoxelError::Cuda(
-        "the observation of voxel.regions, voxel.mri and voxel.ct runs on the CPU alone so far: \
-         run the study with --device cpu"
-            .into(),
-    )
 }
 
 /// The parts of `study` the voxel engine does not run, as the study names them:

@@ -996,9 +996,10 @@ with a finite signal, units `1`) and `region.<r>.ct` (the mean attenuation, HU),
 protocols. Each sum runs over the voxels per fixed brick of 16^3 voxels combined in a fixed tree
 (the pieces of a voxel and those outside the box in the order of their indices), so the curves are
 the same bits on any number of threads; `all`'s blood and lumen amounts are those of the field's
-totals to rounding (1e-12 relative). The observation runs on the CPU alone so far:
-a run on a CUDA device of a study with regions, MRI or CT is refused before the device is opened
-(`--device cuda`) or once it has opened one (`auto`), naming the reason. An agent's
+totals to rounding (1e-12 relative). A run on a CUDA device observes there in the same fixed
+order and without atomics: in double its region amounts, volumes and means and its CT are the
+CPU's bits, its MRI signals within 1e-13 of the CPU's (the device's `exp`); in either precision
+two runs give the same bits. Its images are made on the device as the fields' are. An agent's
 `cell_species` that is no species state of the cell model in `cells.volumes.cells` is refused as
 the model loads, before the run touches its outputs.
 

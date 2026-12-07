@@ -29,7 +29,10 @@ use cudarc::driver::{
 use rayon::prelude::*;
 
 use super::plan::{NONE, PlanSizes};
-use crate::cuda::memory::{Buffer, FlowCounts, Released, plan_build_bytes};
+use super::pyramid::Pyramid;
+use crate::cuda::memory::{
+    Buffer, FlowCounts, OUTPUT_PART, Released, output_bytes, plan_build_bytes,
+};
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, WellsArg, wells_source};
 use crate::cuda::{CudaDevice, DOT_BLOCKS, Real, cuda_error, linear};
@@ -405,6 +408,9 @@ pub(crate) struct Flows<R: Real> {
     cell_slots: OnceLock<Vec<u32>>,
     /// The wavefronts.
     pub(crate) wavefronts: Vec<Wavefront>,
+    /// The run's one pyramid: the multiscale images of every field, every cell state and the
+    /// observation at the output times, one after the other.
+    pub(crate) pyramid: Pyramid,
     /// The sizes of the plan ([`PlanSizes::of`] of its problem).
     pub(crate) sizes: PlanSizes,
     /// The counts its buffers hold beside the sizes.
@@ -477,6 +483,82 @@ pub(crate) enum FlowsIn {
     Single(Arc<Flows<f32>>),
     /// In double precision.
     Double(Arc<Flows<f64>>),
+}
+
+/// The device addresses of the arrays of flows the observation reads ([`FlowsIn::arrays`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FlowArrays {
+    /// The slot of each voxel ([`Flows::voxel_slots`]).
+    pub(crate) voxel_slots: u64,
+    /// The word of each slot ([`Flows::word`]).
+    pub(crate) word: u64,
+    /// The slot of each node ([`Flows::node_slots`]).
+    pub(crate) node_slots: u64,
+    /// The storage of each node ([`Flows::node_storage`]).
+    pub(crate) node_storage: u64,
+    /// The slots.
+    pub(crate) slots: u64,
+}
+
+impl FlowsIn {
+    /// The run's one pyramid ([`Flows::pyramid`]).
+    pub(crate) fn pyramid(&self) -> &Pyramid {
+        match self {
+            FlowsIn::Single(f) => &f.pyramid,
+            FlowsIn::Double(f) => &f.pyramid,
+        }
+    }
+
+    /// The device of the flows.
+    pub(crate) fn device(&self) -> &CudaDevice {
+        match self {
+            FlowsIn::Single(f) => &f.device,
+            FlowsIn::Double(f) => &f.device,
+        }
+    }
+
+    /// The precision of the flows.
+    pub(crate) fn precision(&self) -> Precision {
+        match self {
+            FlowsIn::Single(_) => Precision::Single,
+            FlowsIn::Double(_) => Precision::Double,
+        }
+    }
+
+    /// The sizes of the flows' plan.
+    pub(crate) fn sizes(&self) -> &PlanSizes {
+        match self {
+            FlowsIn::Single(f) => &f.sizes,
+            FlowsIn::Double(f) => &f.sizes,
+        }
+    }
+
+    /// The device addresses of the arrays the observation reads.
+    pub(crate) fn arrays(&self) -> FlowArrays {
+        fn of<R: Real>(f: &Flows<R>) -> FlowArrays {
+            let s = f.device.stream();
+            FlowArrays {
+                voxel_slots: address(&f.voxel_slots, s),
+                word: address(&f.word, s),
+                node_slots: address(&f.node_slots, s),
+                node_storage: address(&f.node_storage, s),
+                slots: f.cells as u64,
+            }
+        }
+        match self {
+            FlowsIn::Single(f) => of(f),
+            FlowsIn::Double(f) => of(f),
+        }
+    }
+
+    /// Whether `self` and `other` are the same flows.
+    pub(crate) fn same(&self, other: &FlowsIn) -> bool {
+        match (self, other) {
+            (FlowsIn::Single(a), FlowsIn::Single(b)) => Arc::ptr_eq(a, b),
+            (FlowsIn::Double(a), FlowsIn::Double(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 impl DeviceFlows {
@@ -1381,6 +1463,15 @@ impl<R: Real> Flows<R> {
         let storage: Vec<f64> = problem.graph.nodes.iter().map(|n| n.volume_um3).collect();
         let what = "the boundary faces";
         let bound_of_host = download(device, &faces.bound_of, 0..faces.count, what)?;
+        // The run's one pyramid, once the build's scratch is given back.
+        device.ensure_fits(OUTPUT_PART, output_bytes(&sizes))?;
+        let pyramid = Pyramid::new(
+            device,
+            R::PRECISION,
+            contracts::level_dims(grid.dims),
+            address(&order.index, s),
+            address(&rows.word, s),
+        )?;
         let flows = Flows {
             device: device.clone(),
             cells,
@@ -1407,6 +1498,7 @@ impl<R: Real> Flows<R> {
             node_slot: order.node_slot,
             cell_slots: OnceLock::new(),
             wavefronts,
+            pyramid,
             sizes,
             counts,
             _released: Released(device.clone()),

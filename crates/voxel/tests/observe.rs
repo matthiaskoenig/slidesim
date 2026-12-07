@@ -8,25 +8,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use contracts::{
-    CtAgent, CtProtocol, FieldSpec, MriAgent, MriProtocol, Precision, RESULT_3_CONTRACT,
-    Result3Meta, Shares, VoxelOptions, VoxelRegion, VoxelSummary,
+    FieldSpec, Precision, RESULT_3_CONTRACT, Result3Meta, VoxelOptions, VoxelRegion, VoxelSummary,
 };
 use rayon::ThreadPoolBuilder;
 use serde_json::{Value, json};
 use vessels::Capsule;
 use voxel::cells::{CellCompartment, CellModel, Cells};
 use voxel::observe::signal::{MriConstants, spgr};
-use voxel::observe::{Image, ImageWeight, LumenMap, Observation};
+use voxel::observe::{ImageWeight, LumenMap, Observation};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run};
 use voxel::store::{FieldLevels, RESULT_STORE, Store};
 use voxel::transport::Transport;
-use voxel::{Fractions, PerfusionProblem, VoxelError};
+use voxel::{Fractions, PerfusionProblem};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
-use common::cells::{bolus, cells_section, gadoxetate};
-use common::studies::{scratch, shipped_study};
+use common::cells::gadoxetate;
+use common::observe::{HU0, K, R2S, mri, observed_study, options};
+use common::studies::scratch;
 use common::sweep::random_state;
 use common::transport::{ONE, plan_at, set_10_flow_at, tube, tube_in};
 
@@ -42,66 +42,9 @@ fn one_thread() {
 /// The step of the transports in s.
 const DT: f64 = 0.25;
 
-/// The field strength of the protocols in T: gadoxetate's r1 in blood 6.4 1/(mM s) there.
-const FIELD_T: f64 = 3.0;
-
-/// The attenuation of the tissue without agent in HU.
-const HU0: f64 = 40.0;
-
-/// The CT's HU per mM in the blood, the lumen and the cells.
-const K: [f64; 3] = [25.0, 27.0, 31.0];
-
-/// The r2* of the MRI's agent in 1/(mM s) in the blood, the lumen and the cells.
-const R2S: [f64; 3] = [5.0, 6.0, 20.0];
-
 /// An empty directory for the test `name`.
 fn dir(name: &str) -> PathBuf {
     scratch("observe", name)
-}
-
-/// The MRI protocol at [`FIELD_T`] and `level` with the agent `ged`, its cell species
-/// `cell_species`, the default r1 and the r2* of [`R2S`].
-fn mri(level: u32, cell_species: Option<&str>) -> MriProtocol {
-    MriProtocol {
-        level,
-        field_t: Some(FIELD_T),
-        agents: vec![MriAgent {
-            field: "ged".into(),
-            cell_species: cell_species.map(String::from),
-            r1: Shares::default(),
-            r2s: Shares {
-                blood: Some(R2S[0]),
-                lumen: Some(R2S[1]),
-                cells: Some(R2S[2]),
-            },
-        }],
-        ..MriProtocol::default()
-    }
-}
-
-/// The CT protocol of [`HU0`] with the agent `ged`, its cell species `cell_species`, of [`K`].
-fn ct(cell_species: Option<&str>) -> CtProtocol {
-    CtProtocol {
-        hu0: HU0,
-        agents: vec![CtAgent {
-            field: "ged".into(),
-            cell_species: cell_species.map(String::from),
-            k: K,
-        }],
-    }
-}
-
-/// The options of an observation with MRI at `level`, CT and the regions `regions`, the agent's
-/// cell species `ged` where `cells`.
-fn options(level: u32, cells: bool, regions: Vec<VoxelRegion>) -> VoxelOptions {
-    let species = cells.then_some("ged");
-    VoxelOptions {
-        precision: Precision::Double,
-        regions,
-        mri: Some(mri(level, species)),
-        ct: Some(ct(species)),
-        ..VoxelOptions::default()
-    }
 }
 
 /// A perfused problem with its transport of the study's field on one thread, the cells of the
@@ -240,7 +183,7 @@ impl Observed {
         let now = (self.observation)
             .at(&transports, self.cells.as_ref())
             .unwrap();
-        let signals = now.signals();
+        let signals = now.signals().unwrap();
         (signals.mri.unwrap(), signals.ct.unwrap())
     }
 
@@ -253,19 +196,24 @@ impl Observed {
         self.observation
             .names()
             .into_iter()
-            .zip(now.curves())
+            .zip(now.curves().unwrap())
             .collect()
     }
 
-    /// The images now at an output time of `levels`.
-    fn images(&self, levels: FieldLevels) -> Vec<Image> {
+    /// The images now at an output time of `levels`, their levels read.
+    fn images(&self, levels: FieldLevels) -> Vec<Made> {
         let transports = self.transports();
         let now = (self.observation)
             .at(&transports, self.cells.as_ref())
             .unwrap();
         let mut images = Vec::new();
         now.images(levels, &mut |image| {
-            images.push(image);
+            images.push(Made {
+                name: image.name,
+                weight: image.weight,
+                first: image.first,
+                levels: image.levels.wait()?,
+            });
             Ok(())
         })
         .unwrap();
@@ -277,6 +225,18 @@ impl Observed {
         let stored = self.cells.as_ref().unwrap().stored().unwrap();
         stored[0].iter().map(|y| !y.is_nan()).collect()
     }
+}
+
+/// An image of the observation ([`voxel::observe::Image`]) with its levels read.
+struct Made {
+    /// Its name.
+    name: String,
+    /// How its coarse levels average a block.
+    weight: ImageWeight,
+    /// Its first level.
+    first: usize,
+    /// Its levels from its first on.
+    levels: Vec<Vec<f32>>,
 }
 
 /// The value of the curve `name` of `curves`.
@@ -711,11 +671,12 @@ fn observation_is_bitwise_alike_on_one_and_four_threads() {
             let now = observation
                 .at(&transports, observed.cells.as_ref())
                 .unwrap();
-            let (curves, signals) = (now.curves(), now.signals());
+            let (curves, signals) = (now.curves().unwrap(), now.signals().unwrap());
             let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
             let mut images: Vec<(String, Vec<u32>)> = Vec::new();
             now.images(FieldLevels::All, &mut |image| {
-                let bits = image.levels.iter().flatten().map(|x| x.to_bits()).collect();
+                let levels = image.levels.wait()?;
+                let bits = levels.iter().flatten().map(|x| x.to_bits()).collect();
                 images.push((image.name, bits));
                 Ok(())
             })
@@ -749,7 +710,7 @@ fn a_cell_state_is_weighted_by_its_compartment() {
     let observed = Observed::set_10("beads", 1000.0, true, options(0, true, Vec::new()));
     let model = observed.model.as_ref().unwrap();
     let images = observed.images(FieldLevels::All);
-    for Image { name, weight, .. } in &images {
+    for Made { name, weight, .. } in &images {
         let expected = match name.strip_prefix("cells.") {
             Some(state) => {
                 let k = (model.source.state_ids.iter())
@@ -886,25 +847,6 @@ fn the_mean_in_the_cells_is_the_hepatocytes_amount_over_their_volume() {
     }
 }
 
-/// The shipped study of set 10 in `mode` at 1000 um with the cells, the bolus, the regions
-/// `regions`, MRI at `level` and CT, from 0 to 20 s with outputs at 0, 10 and 20 s, in double,
-/// written into `dir`.
-fn observed_study(dir: &Path, mode: &str, regions: Value, level: u32) -> PathBuf {
-    shipped_study(dir, mode, 1000.0, |study| {
-        study["cells"] = cells_section();
-        study["time"]["end"] = Value::from(20.0);
-        study["time"]["outputs"] = json!([0.0, 10.0, 20.0]);
-        study["voxel"] = json!({
-            "precision": "double",
-            "inflow": bolus(mode),
-            "curve_dt": 5.0,
-            "regions": regions,
-            "mri": serde_json::to_value(mri(level, Some("ged"))).unwrap(),
-            "ct": serde_json::to_value(ct(Some("ged"))).unwrap(),
-        });
-    })
-}
-
 /// The total `name` of the store in `out`.
 fn total(out: &Path, name: &str) -> Vec<f64> {
     let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
@@ -1011,19 +953,5 @@ fn a_cell_species_outside_the_cells_is_refused_before_the_outputs() {
     assert_eq!(
         std::fs::read_to_string(out.join(SUMMARY_FILE)).unwrap(),
         "earlier"
-    );
-}
-
-#[test]
-fn a_cuda_run_with_observation_is_refused_before_the_device() {
-    // The observation runs on the CPU alone so far: a CUDA run of a study with regions, MRI or
-    // CT is refused before a device is opened, saying so.
-    let dir = dir("cuda");
-    let study = observed_study(&dir, "beads", json!([]), 0);
-    let e = run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(1)).unwrap_err();
-    assert!(
-        matches!(&e, VoxelError::Cuda(m) if m.contains("voxel.regions, voxel.mri and voxel.ct")
-            && m.contains("--device cpu")),
-        "{e}"
     );
 }

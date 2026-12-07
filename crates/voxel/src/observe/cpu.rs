@@ -43,7 +43,7 @@ impl<'a> View<'a> {
         }
         let on_device = || {
             invalid(
-                "the observation runs on the CPU alone so far: its transports and cells are on \
+                "the observation on the CPU takes transports and cells on the CPU, these are on \
                  a CUDA device"
                     .into(),
             )
@@ -152,18 +152,8 @@ impl<'a> View<'a> {
             .collect()
     }
 
-    /// The quantities of each region summed: per field the blood's amount and volume, the
-    /// lumen's, and for the cells' field the hepatocytes' (the amount of the law's species in
-    /// them over the voxel volume, and their share of the voxel); then the
-    /// MRI's sum and count of finite signals, and the CT's.
-    fn quantities(&self) -> usize {
-        let per_field: usize = (self.of.fields.iter())
-            .map(|f| if f.cells { 6 } else { 4 })
-            .sum();
-        per_field + 2 * usize::from(self.of.mri.is_some()) + 2 * usize::from(self.of.ct.is_some())
-    }
-
-    /// The quantities of the voxel `v` ([`View::quantities`]), `None` for one it adds nothing to.
+    /// The quantities of the voxel `v` ([`Observation::quantities`]), `None` for one it adds
+    /// nothing to.
     fn voxel(&self, v: u64, x: &mut [Option<f64>]) {
         let of = self.of;
         let vi = v as usize;
@@ -208,52 +198,21 @@ impl<'a> View<'a> {
     /// The curves now ([`super::Snapshot::curves`]).
     pub(super) fn curves(&self) -> Vec<f64> {
         let of = self.of;
-        let q = self.quantities();
-        let mut sums = region_sums(of.grid.dims, &of.regions, q, |v, x| self.voxel(v, x));
-        // The pieces outside the box count in `all` alone, ascending.
-        let mut at = 0;
-        for (f, field) in of.fields.iter().enumerate() {
-            let (u, plan) = self.fields[f];
-            let (mut amount, mut volume) = (Neumaier::default(), Neumaier::default());
-            for &n in of.lumen.outside() {
-                let s = of.lumen.storage()[n as usize];
-                amount.add(s * u[plan.tissue_cells + n as usize]);
-                volume.add(s);
-            }
-            sums[at + 2].merge(amount);
-            sums[at + 3].merge(volume);
-            at += if field.cells { 6 } else { 4 };
-        }
-        let volume = of.grid.voxel_volume_um3();
-        let mean = |amount: f64, volume: f64| {
-            if volume > 0.0 {
-                amount / volume
-            } else {
-                f64::NAN
-            }
-        };
-        let mut curves = Vec::new();
-        for r in 0..of.regions.len() {
-            let sums: Vec<f64> = sums[r * q..(r + 1) * q].iter().map(|s| s.value()).collect();
-            let mut at = 0;
-            for field in &of.fields {
-                let x = &sums[at..];
-                if field.cells {
-                    let cells = volume * x[4];
-                    curves.extend([x[0], x[2], cells]);
-                    curves.extend([mean(x[0], x[1]), mean(x[2], x[3]), mean(cells, x[5])]);
-                    at += 6;
-                } else {
-                    curves.extend([x[0], x[2], mean(x[0], x[1]), mean(x[2], x[3])]);
-                    at += 4;
+        let q = of.quantities();
+        let sums = region_sums(of.grid.dims, &of.regions, q, |v, x| self.voxel(v, x));
+        // The pieces outside the box, ascending.
+        let outside: Vec<[Neumaier; 2]> = (self.fields.iter())
+            .map(|&(u, plan)| {
+                let (mut amount, mut volume) = (Neumaier::default(), Neumaier::default());
+                for &n in of.lumen.outside() {
+                    let s = of.lumen.storage()[n as usize];
+                    amount.add(s * u[plan.tissue_cells + n as usize]);
+                    volume.add(s);
                 }
-            }
-            for _ in (of.mri.iter().map(|_| ())).chain(of.ct.iter().map(|_| ())) {
-                curves.push(mean(sums[at], sums[at + 1]));
-                at += 2;
-            }
-        }
-        curves
+                [amount, volume]
+            })
+            .collect();
+        of.curves_from(sums, &outside)
     }
 }
 

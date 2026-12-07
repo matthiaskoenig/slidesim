@@ -1,0 +1,345 @@
+// The observation of a voxel run on the device (crates/voxel/src/observe/gpu.rs): the MRI signal
+// and the CT attenuation of each voxel, the sums of the region curves per fixed brick of the grid
+// (kernels/reduce.cuh), and level 0 of the images `mri` and `ct`; the CPU's `observe::cpu`
+// operation for operation, in double whatever REAL is. Compiled without fused multiply-adds
+// (--fmad=false), so each product and sum rounds as the CPU's do: in double the amounts and the
+// CT are the CPU's bits, the MRI theirs but where `exp` differs from the host's. No float atomic
+// and no value written by two threads: the same bits on every run.
+//
+// The program is common.cuh, the observation's constants the engine writes (observe/gpu.rs
+// `program`), reduce.cuh and this file. The constants:
+// - OBS_FIELDS, the study's fields; OBS_POROSITY[f], each one's porosity; OBS_VOLUME, the volume
+//   of a voxel in um^3; OBS_TREES, whether the lumen is transported (the trees mode, no beads);
+// - OBS_CELLS_FIELD, the field the cells couple to (-1: no cells); OBS_CELLS_POROSITY, its
+//   porosity; OBS_IN_CELLS_N terms OBS_IN_CELLS_J[i] (a stored state) and OBS_IN_CELLS_W[i] (its
+//   coefficient), the coupled law's species in the hepatocytes;
+// - OBS_REGIONS, the regions (`all` first); OBS_BOX[6 r], region r's voxel indices from (x, y, z)
+//   to (x, y, z) exclusive; OBS_Q, the quantities summed per region;
+// - OBS_MRI (0 or 1), OBS_MRI_N agents, OBS_MRI_FIELD[i], OBS_MRI_CELL[i] (a stored state, -1
+//   none), OBS_MRI_R1[3 i] and OBS_MRI_R2S[3 i] (blood, lumen, cells), the protocol's OBS_M0,
+//   OBS_SIN_A, OBS_COS_A, OBS_TR, OBS_TE, OBS_R1_0 and OBS_R2S_0;
+// - OBS_CT (0 or 1), OBS_CT_N agents, OBS_CT_FIELD[i], OBS_CT_CELL[i], OBS_CT_K[3 i], OBS_HU0.
+//
+// A voxel holds its blood (`porosity t` of a field, t its tissue fraction, the bits of its slot's
+// word), its cells (`(1 - porosity) t`, where it holds a cell) and in the trees mode its lumen (`1
+// - t`, the concentration of its group of the lumen map); a voxel without a slot holds no tissue
+// (the transport's tissue cells are the voxels with tissue but the beads'), a bead voxel no
+// signal (NaN). The lumen map is the host's (`observe::LumenMap`), as it is: the voxels with lumen
+// ascending with their group (OBS_NONE where none), the voxels holding pieces ascending (a group
+// each) with their pieces in compressed rows, the pieces outside the box ascending.
+
+constexpr u32 OBS_NONE = 0xffffffffu;
+
+// Whether the values are in single precision, with a register per slot.
+constexpr bool OBS_SINGLE = sizeof(REAL) == 4;
+
+// The threads of a block of every kernel, whole warps (`sums` is a warp per brick).
+#ifndef OBSERVE_THREADS
+#error "the engine defines OBSERVE_THREADS, the threads of a block of the observation's kernels"
+#endif
+
+// The arguments of the kernels: the Rust `observe::gpu::ObserveArg`, field for field, 8 bytes
+// each.
+struct Observe {
+    u64 nx, ny, nz;              // the voxels along x, y and z
+    const u32* voxel_slot;       // per voxel: its slot, OBS_NONE where it is no cell
+    const u32* word;             // per slot: a tissue cell's fraction's bits
+    const u32* node_slot;        // per node: its slot
+    const double* node_storage;  // per node: its storage in um^3
+    const REAL* y;               // per stored state and slot: the cells' states, null without
+    u64 slots;                   // the slots
+    const u32* lumen_voxels;     // the voxels with lumen, ascending
+    u64 lumen_n;                 // their count
+    const u32* lumen_groups;     // per voxel with lumen: its group, OBS_NONE where none
+    const u32* piece_voxels;     // per group: the voxel holding its pieces, ascending
+    u64 groups;                  // the groups
+    const u32* offsets;          // per group: where its pieces start, and the end of the last
+    const u32* pieces;           // the pieces of the groups
+    const u32* outside;          // the pieces outside the box, ascending
+    u64 outside_n;               // their count
+    const u32* beads;            // a bit per voxel, set for a bead's; null in the trees mode
+    const u64* fields;           // per field: the addresses of its values and its registers
+    double* group_sums;          // per field and group: the amount and the volume of its pieces
+    double* outside_sums;        // per field: the compensated sums of the pieces outside the box
+    double* partials;            // per brick, region and quantity: a compensated sum
+};
+static_assert(sizeof(Observe) == 23 * 8, "the Rust ObserveArg");
+
+// The NaN of the host: `f32::NAN` and `f64::NAN`, the bits Rust writes.
+__device__ __forceinline__ float obs_nan_f() { return __int_as_float(0x7fc00000); }
+__device__ __forceinline__ double obs_nan_d() {
+    return __longlong_as_double(0x7ff8000000000000ll);
+}
+
+// The thread's index over the launch.
+__device__ __forceinline__ u64 obs_thread() { return (u64)blockIdx.x * blockDim.x + threadIdx.x; }
+
+// The values of field f.
+__device__ __forceinline__ const REAL* field_u(const Observe& a, int f) {
+    return (const REAL*)a.fields[2 * f];
+}
+
+// The amount `S u` of a cell of the storage `s` at slot `slot` of field f, with its register in
+// single precision (the transport's amounts, kernels/sweep.cu).
+__device__ __forceinline__ double amount_of(const Observe& a, int f, double s, u32 slot) {
+    double value = s * (double)field_u(a, f)[slot];
+    if (OBS_SINGLE) value = value + ((const double*)a.fields[2 * f + 1])[slot];
+    return value;
+}
+
+// The place of `key` among the ascending `values[0..n]`, or n where it is none.
+__device__ __forceinline__ u64 obs_find(const u32* values, u64 n, u32 key) {
+    u64 lo = 0, hi = n;
+    while (lo < hi) {
+        const u64 mid = lo + (hi - lo) / 2;
+        if (values[mid] < key) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo < n && values[lo] == key ? lo : n;
+}
+
+// The amount and the volume of the pieces of each group per field, a thread per field and group
+// (`group_sums[2 (f groups + g)]` and the volume after it): the CPU's plain sums over the pieces
+// in their order.
+extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS) groups(const Observe a) {
+    const u64 t = obs_thread();
+    if (t >= (u64)OBS_FIELDS * a.groups) return;
+    const int f = (int)(t / a.groups);
+    const u64 g = t % a.groups;
+    double amount = 0.0, volume = 0.0;
+    for (u32 i = a.offsets[g]; i < a.offsets[g + 1]; i++) {
+        const u32 n = a.pieces[i];
+        const double s = a.node_storage[n];
+        amount += amount_of(a, f, s, a.node_slot[n]);
+        volume += s;
+    }
+    a.group_sums[2 * t] = amount;
+    a.group_sums[2 * t + 1] = volume;
+}
+
+// The amount and the volume of the pieces outside the box per field as compensated sums over them
+// ascending, a thread per field: `outside_sums[4 f ..]` the amount's sum and compensation, then
+// the volume's.
+extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS) outside(const Observe a) {
+    const u64 f = obs_thread();
+    if (f >= (u64)OBS_FIELDS) return;
+    Neumaier amount = neumaier_zero(), volume = neumaier_zero();
+    for (u64 i = 0; i < a.outside_n; i++) {
+        const u32 n = a.outside[i];
+        const double s = a.node_storage[n];
+        neumaier_add(&amount, amount_of(a, (int)f, s, a.node_slot[n]));
+        neumaier_add(&volume, s);
+    }
+    a.outside_sums[4 * f] = amount.sum;
+    a.outside_sums[4 * f + 1] = amount.compensation;
+    a.outside_sums[4 * f + 2] = volume.sum;
+    a.outside_sums[4 * f + 3] = volume.compensation;
+}
+
+// A voxel as the signal sees it: its slot, its tissue fraction, its lumen's share and the group
+// of its lumen.
+struct Voxel {
+    u32 slot;
+    double t;
+    double lumen;
+    u32 group;
+};
+
+// Whether the voxel v is a bead's.
+__device__ __forceinline__ bool bead(const Observe& a, u64 v) {
+    return a.beads != nullptr && ((a.beads[v >> 5] >> (v & 31)) & 1u) != 0;
+}
+
+// The voxel v (no bead's).
+__device__ __forceinline__ Voxel voxel_of(const Observe& a, u64 v) {
+    Voxel x;
+    x.slot = a.voxel_slot[v];
+    // A voxel that is no cell and no bead's has no tissue.
+    x.t = x.slot != OBS_NONE ? (double)__uint_as_float(a.word[x.slot]) : 0.0;
+    // The lumen is transported in the trees mode alone.
+    x.lumen = OBS_TREES ? 1.0 - x.t : 0.0;
+    x.group = OBS_NONE;
+    if (x.lumen > 0.0) {
+        const u64 l = obs_find(a.lumen_voxels, a.lumen_n, (u32)v);
+        if (l < a.lumen_n) x.group = a.lumen_groups[l];
+    }
+    return x;
+}
+
+// `base` and the terms `(k v) C` of the n agents of the fields `field`, the cell states `cell`
+// and the coefficients `k` (three per agent) in the voxel x, added in order: per agent its blood,
+// its lumen and its cells (the CPU's `signal::rate`).
+__device__ double agent_rate(const Observe& a, const Voxel& x, double base, int n, const int* field,
+                             const int* cell, const double* k) {
+    double sum = base;
+    for (int i = 0; i < n; i++) {
+        const int f = field[i];
+        const double p = OBS_POROSITY[f];
+        const double blood = x.slot == OBS_NONE ? 0.0 : (double)field_u(a, f)[x.slot];
+        double in_lumen = 0.0;
+        if (x.group != OBS_NONE) {
+            const double* g = a.group_sums + 2 * ((u64)f * a.groups + x.group);
+            in_lumen = g[0] / g[1];
+        }
+        double in_cells = 0.0;
+        if (cell[i] >= 0 && a.y != nullptr && x.slot != OBS_NONE) {
+            in_cells = (double)a.y[(u64)cell[i] * a.slots + x.slot] / ((1.0 - p) * x.t);
+        }
+        sum = sum + k[3 * i] * (p * x.t) * blood;
+        sum = sum + k[3 * i + 1] * x.lumen * in_lumen;
+        sum = sum + k[3 * i + 2] * ((1.0 - p) * x.t) * in_cells;
+    }
+    return sum;
+}
+
+// The MRI signal (mri) or the CT attenuation of the voxel v, NaN in a bead voxel (the CPU's
+// `View::signal`).
+__device__ double voxel_signal(const Observe& a, u64 v, bool mri) {
+    if (bead(a, v)) return obs_nan_d();
+    const Voxel x = voxel_of(a, v);
+    if (mri) {
+        const double r1 = agent_rate(a, x, OBS_R1_0, OBS_MRI_N, OBS_MRI_FIELD, OBS_MRI_CELL,
+                                     OBS_MRI_R1);
+        const double r2s = agent_rate(a, x, OBS_R2S_0, OBS_MRI_N, OBS_MRI_FIELD, OBS_MRI_CELL,
+                                      OBS_MRI_R2S);
+        // The spoiled gradient echo (`signal::spgr`).
+        const double e1 = exp(-OBS_TR * r1);
+        return OBS_M0 * OBS_SIN_A * (1.0 - e1) / (1.0 - OBS_COS_A * e1) * exp(-OBS_TE * r2s);
+    }
+    return agent_rate(a, x, OBS_HU0, OBS_CT_N, OBS_CT_FIELD, OBS_CT_CELL, OBS_CT_K);
+}
+
+// The quantities of the voxel v (the CPU's `View::voxel`), `x[k]` where `present[k]`: per field
+// the blood's amount and volume, the lumen's of the pieces the voxel holds, and for the cells'
+// field the hepatocytes' amount over the voxel volume and their share of the voxel; then the
+// MRI's signal and a count of 1 where it is finite, and the CT's.
+__device__ void quantities(const Observe& a, u64 v, double* x, bool* present) {
+    const u32 slot = a.voxel_slot[v];
+    const double t = slot != OBS_NONE ? (double)__uint_as_float(a.word[slot]) : 0.0;
+    const u64 pieces = obs_find(a.piece_voxels, a.groups, (u32)v);
+    int q = 0;
+    for (int f = 0; f < OBS_FIELDS; f++) {
+        if (slot != OBS_NONE) {
+            const double s = OBS_POROSITY[f] * t * OBS_VOLUME;
+            x[q] = amount_of(a, f, s, slot);
+            x[q + 1] = s;
+            present[q] = present[q + 1] = true;
+        }
+        if (pieces < a.groups) {
+            const double* g = a.group_sums + 2 * ((u64)f * a.groups + pieces);
+            x[q + 2] = g[0];
+            x[q + 3] = g[1];
+            present[q + 2] = present[q + 3] = true;
+        }
+        q += 4;
+        if (f == OBS_CELLS_FIELD) {
+            if (slot != OBS_NONE && a.y != nullptr) {
+                double sum = 0.0;
+                for (int i = 0; i < OBS_IN_CELLS_N; i++) {
+                    sum += OBS_IN_CELLS_W[i] * (double)a.y[(u64)OBS_IN_CELLS_J[i] * a.slots + slot];
+                }
+                x[q] = sum;
+                x[q + 1] = (1.0 - OBS_CELLS_POROSITY) * t * OBS_VOLUME;
+                present[q] = present[q + 1] = true;
+            }
+            q += 2;
+        }
+    }
+    if (OBS_MRI) {
+        const double s = voxel_signal(a, v, true);
+        if (isfinite(s)) {
+            x[q] = s;
+            x[q + 1] = 1.0;
+            present[q] = present[q + 1] = true;
+        }
+        q += 2;
+    }
+    if (OBS_CT) {
+        const double s = voxel_signal(a, v, false);
+        if (isfinite(s)) {
+            x[q] = s;
+            x[q + 1] = 1.0;
+            present[q] = present[q + 1] = true;
+        }
+    }
+}
+
+// The sums of the quantities of each region per fixed brick, a warp per brick (the bricks
+// numbered x fastest): per brick, region r and quantity k its compensated sum over the voxels of
+// the region in the brick, `partials[2 ((brick OBS_REGIONS + r) OBS_Q + k)]` and the
+// compensation after it, in the shape of reduce.cuh (the CPU's `observe::cpu::region_sums`):
+// each lane's voxels ascending, each voxel's quantities computed once for every region, the
+// lanes merged in order; a region the brick does not meet its sum 0 unmerged.
+extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS) sums(const Observe a) {
+    const u64 thread = obs_thread();
+    const u64 brick = thread / LANES;
+    const unsigned lane = (unsigned)(thread % LANES);
+    const u64 bx = (a.nx + BRICK - 1) / BRICK, by = (a.ny + BRICK - 1) / BRICK,
+              bz = (a.nz + BRICK - 1) / BRICK;
+    // A warp's threads leave together: the launch is of whole warps, a warp per brick.
+    if (brick >= bx * by * bz) return;
+    const unsigned int origin[3] = {(unsigned)((brick % bx) * BRICK),
+                                    (unsigned)((brick / bx % by) * BRICK),
+                                    (unsigned)((brick / (bx * by)) * BRICK)};
+    const unsigned long long dims[3] = {a.nx, a.ny, a.nz};
+    bool meets[OBS_REGIONS];
+    for (int r = 0; r < OBS_REGIONS; r++) {
+        meets[r] = true;
+        for (int d = 0; d < 3; d++) {
+            const u64 end = min((u64)origin[d] + BRICK, (u64)dims[d]);
+            meets[r] = meets[r] && OBS_BOX[6 * r + d] < end && origin[d] < OBS_BOX[6 * r + 3 + d];
+        }
+    }
+    Neumaier acc[OBS_REGIONS * OBS_Q];
+    for (int i = 0; i < OBS_REGIONS * OBS_Q; i++) acc[i] = neumaier_zero();
+    double x[OBS_Q];
+    bool present[OBS_Q];
+    for (unsigned int q = lane; q < REDUCE_BRICK_VOXELS; q += LANES) {
+        unsigned long long v;
+        if (!brick_voxel(origin, dims, q, &v)) continue;
+        for (int k = 0; k < OBS_Q; k++) present[k] = false;
+        quantities(a, v, x, present);
+        const unsigned int ijk[3] = {origin[0] + q % BRICK, origin[1] + (q / BRICK) % BRICK,
+                                     origin[2] + q / (BRICK * BRICK)};
+        for (int r = 0; r < OBS_REGIONS; r++) {
+            bool in = meets[r];
+            for (int d = 0; d < 3; d++) {
+                in = in && OBS_BOX[6 * r + d] <= ijk[d] && ijk[d] < OBS_BOX[6 * r + 3 + d];
+            }
+            if (!in) continue;
+            for (int k = 0; k < OBS_Q; k++) {
+                if (present[k]) neumaier_add(&acc[r * OBS_Q + k], x[k]);
+            }
+        }
+    }
+    for (int r = 0; r < OBS_REGIONS; r++) {
+        for (int k = 0; k < OBS_Q; k++) {
+            // `meets` is the brick's, the same in every lane: the warp merges together.
+            Neumaier total = neumaier_zero();
+            if (meets[r]) total = brick_merge_lanes(acc[r * OBS_Q + k]);
+            if (lane == 0) {
+                const u64 at = 2 * ((brick * OBS_REGIONS + r) * OBS_Q + k);
+                a.partials[at] = total.sum;
+                a.partials[at + 1] = total.compensation;
+            }
+        }
+    }
+}
+
+// The MRI signal (`mri` 1) or the CT attenuation of each of the `voxels` voxels, a thread each:
+// as a `float` to `level` (`f32::NAN`'s bits where it is NaN, the CPU's `as_value`) and in double
+// to `values`, each where it is not null.
+extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS)
+    signal_level(const Observe a, u64 voxels, u64 mri, float* level, double* values) {
+    const u64 v = obs_thread();
+    if (v >= voxels) return;
+    const double s = voxel_signal(a, v, mri != 0);
+    if (level != nullptr) {
+        const float f = (float)s;
+        level[v] = isnan(f) ? obs_nan_f() : f;
+    }
+    if (values != nullptr) values[v] = s;
+}

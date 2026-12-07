@@ -10,8 +10,8 @@ use super::coupling::{CellScratch, CellState, HostIntegrator, Voxel, couple};
 use super::{CellAmounts, CellInitial, CellModel, CellStats, EachState, failure, size};
 use crate::VoxelError;
 use crate::reduce::{Accumulator, Neumaier, grid_sum};
-use crate::transport::TransportPlan;
 use crate::transport::plan::NONE;
+use crate::transport::{TransportPlan, as_value};
 
 /// The cells of a block, the unit of work of the pool.
 const BLOCK: usize = 16;
@@ -218,7 +218,7 @@ impl CpuCells {
                         None => f32::NAN,
                         Some(y) => {
                             let t = f64::from(plan.tissue[v]);
-                            (y[j] / size(model, plan.porosity, k, t)) as f32
+                            as_value(y[j] / size(model, plan.porosity, k, t))
                         }
                     })
                     .collect()

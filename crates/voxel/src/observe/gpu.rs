@@ -1,0 +1,626 @@
+//! The observation on a CUDA device ([`DeviceView`]): the CPU's ([`super::cpu`]) operation for
+//! operation over the transports' and the cells' states there (`kernels/observe.cu`).
+//!
+//! The program is the observation's constants (its fields' porosities, the cells' coupled law in
+//! the hepatocytes, the regions' boxes of voxel indices, the protocols' agents and constants; each
+//! double as the hexadecimal literal of its bits), `kernels/reduce.cuh` and
+//! `kernels/observe.cu`, compiled through [`CudaDevice::module`] under the name `observe-<the
+//! first 16 hexadecimal digits of the SHA-256 of the program>` in the precision of the flows.
+//!
+//! Its arrays ([`DeviceObservation`], [`crate::cuda::memory::observe_buffers`]), made at the
+//! first snapshot of transports on a device: the host's lumen map as it is, with beads a bit per
+//! voxel, per field the addresses of its values and registers (written at each snapshot), the
+//! amount and volume of each group, the sums of the pieces outside the box and per fixed brick
+//! the sums of each region's quantities. A snapshot ([`DeviceView`]) computes the groups' amounts
+//! and volumes; its curves sum the quantities per brick on the device and combine the bricks on
+//! the host by [`tree_combine`], the CPU's shape ([`crate::reduce`]); its images write level 0 of
+//! the MRI and the CT into the run's one pyramid ([`crate::transport::pyramid::Pyramid::image`]).
+
+use std::sync::{Mutex, MutexGuard, TryLockError};
+
+use cudarc::driver::{CudaFunction, DeviceRepr, PushKernelArg};
+use sha2::{Digest, Sha256};
+
+use super::{Agent, ImageWeight, Observation, invalid};
+use crate::VoxelError;
+use crate::cells::Cells;
+use crate::cuda::memory::{Buffer, OBSERVE_PART, Released, observe_bytes};
+use crate::cuda::{CudaDevice, array, cuda_error, linear, literal};
+use crate::reduce::{LANES, Neumaier, bricks, tree_combine};
+use crate::transport::device_plan::{FlowsIn, address, download};
+use crate::transport::{PendingLevels, Transport};
+
+/// The kernels of the observation, after its constants and the fixed-brick sums.
+const SOURCE: &str = include_str!("../../kernels/observe.cu");
+
+/// The fixed-brick sums the kernels include.
+const REDUCE: &str = include_str!("../../kernels/reduce.cuh");
+
+/// The threads of a block of the kernels (`observe.cu`'s `OBSERVE_THREADS`), whole warps: the
+/// sums are a warp per brick.
+const OBSERVE_THREADS: u32 = 256;
+
+const _: () = assert!(OBSERVE_THREADS.is_multiple_of(32));
+
+/// The arguments of the kernels: `observe.cu`'s `Observe`, field for field, every field 8 bytes;
+/// an address of 0 for an array there is none of.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct ObserveArg {
+    nx: u64,
+    ny: u64,
+    nz: u64,
+    voxel_slot: u64,
+    word: u64,
+    node_slot: u64,
+    node_storage: u64,
+    y: u64,
+    slots: u64,
+    lumen_voxels: u64,
+    lumen_n: u64,
+    lumen_groups: u64,
+    piece_voxels: u64,
+    groups: u64,
+    offsets: u64,
+    pieces: u64,
+    outside: u64,
+    outside_n: u64,
+    beads: u64,
+    fields: u64,
+    group_sums: u64,
+    outside_sums: u64,
+    partials: u64,
+}
+
+// The kernels' `Observe` holds 23 fields of 8 bytes.
+const _: () = assert!(std::mem::size_of::<ObserveArg>() == 23 * 8);
+
+// SAFETY: plain old data of the kernels' `Observe`, field for field.
+unsafe impl DeviceRepr for ObserveArg {}
+
+/// The kernels of the observation.
+struct Kernels {
+    /// The amount and volume of each group per field.
+    groups: CudaFunction,
+    /// The sums of the pieces outside the box per field.
+    outside: CudaFunction,
+    /// The sums of the regions' quantities per brick.
+    sums: CudaFunction,
+    /// The signal of each voxel, to a level 0 or in double.
+    signal_level: CudaFunction,
+}
+
+/// The parts of the lumen map's buffer: the voxels with lumen, their groups, the groups' voxels,
+/// their pieces' starts, the pieces, those outside the box, the beads.
+const MAP_PARTS: usize = 7;
+
+/// The parts of the sums' buffer: the groups', those of the pieces outside the box, the bricks'.
+const SUM_PARTS: usize = 3;
+
+/// The starts of parts of `lengths` values one after the other, each at least one value, and
+/// their total.
+fn starts<const N: usize>(lengths: [usize; N]) -> ([usize; N], usize) {
+    let mut at = 0;
+    let starts = lengths.map(|n| {
+        let start = at;
+        at += n.max(1);
+        start
+    });
+    (starts, at)
+}
+
+/// The arrays and kernels of an observation on a CUDA device, for the flows it was made for
+/// ([`super::Observation::at`]): a buffer each of the lumen map, the fields' addresses and the
+/// sums ([`crate::cuda::memory::observe_buffers`]), so the pool rounds each once.
+pub(super) struct DeviceObservation {
+    /// The device.
+    device: CudaDevice,
+    /// The device address of the slot of each voxel of the flows it was made for: which flows.
+    voxel_slots: u64,
+    /// The kernels.
+    k: Kernels,
+    /// The lumen map and the beads, one after the other from [`MAP_PARTS`]' starts: the voxels
+    /// with lumen ascending, the group of each, the voxels holding pieces (a group each), where
+    /// each group's pieces start and the end of the last, the pieces of the groups, those
+    /// outside the box, and a bit per voxel set for a bead's (one word unread in the trees mode).
+    map: Buffer<u32>,
+    /// Where each part of `map` starts.
+    map_starts: [usize; MAP_PARTS],
+    /// Per field the addresses of its values and its registers, written at each snapshot: held
+    /// by a snapshot while it lives, one at a time.
+    fields: Mutex<Buffer<u64>>,
+    /// The sums, one after the other from [`SUM_PARTS`]' starts: per field and group the amount
+    /// and the volume of its pieces, per field the compensated sums of the amount and the volume
+    /// of the pieces outside the box, per brick, region and quantity a compensated sum.
+    sums: Buffer<f64>,
+    /// Where each part of `sums` starts.
+    sum_starts: [usize; SUM_PARTS],
+    /// The voxels with lumen, the groups and the pieces outside the box.
+    counts: [usize; 3],
+    /// Whether the problem has beads.
+    with_beads: bool,
+    /// The device memory of the buffers given back when they are dropped: the last field.
+    _released: Released,
+}
+
+impl std::fmt::Debug for DeviceObservation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceObservation")
+            .field("device", &self.device)
+            .field("lumen_voxels", &self.counts[0])
+            .field("groups", &self.counts[1])
+            .finish()
+    }
+}
+
+impl DeviceObservation {
+    /// The arrays and kernels of `of` on the device of `flows`, in their precision: its program
+    /// compiled (or found), its lumen map and beads uploaded, its sums allocated, checked against
+    /// the free memory before any is ([`observe_bytes`]).
+    ///
+    /// Errors: [`VoxelError::Memory`] where they do not fit; [`VoxelError::Cuda`] where NVRTC or
+    /// the driver fail.
+    fn new(of: &Observation, flows: &FlowsIn) -> Result<DeviceObservation, VoxelError> {
+        let device = flows.device().clone();
+        let sizes = of.device_sizes();
+        device.ensure_fits(OBSERVE_PART, observe_bytes(flows.sizes(), &sizes))?;
+        let (name, program) = program(of)?;
+        let threads = format!("-DOBSERVE_THREADS={OBSERVE_THREADS}");
+        let module = device.module(&name, &program, flows.precision(), &[threads.as_str()])?;
+        let k = Kernels {
+            groups: module.function("groups")?,
+            outside: module.function("outside")?,
+            sums: module.function("sums")?,
+            signal_level: module.function("signal_level")?,
+        };
+        let lumen = &of.lumen;
+        let beads: Vec<u32> = if of.beads.is_empty() {
+            Vec::new()
+        } else {
+            let mut words = vec![0u32; of.beads.len().div_ceil(32)];
+            for (v, &tag) in of.beads.iter().enumerate() {
+                if tag != 0 {
+                    words[v / 32] |= 1 << (v % 32);
+                }
+            }
+            words
+        };
+        let fields = of.fields.len();
+        let groups = lumen.groups();
+        let brick_count = bricks(of.grid.dims).iter().product::<usize>();
+        let q = of.quantities();
+        // The buffers in the order of `observe_buffers`.
+        let parts: [&[u32]; MAP_PARTS] = [
+            lumen.lumen_voxels(),
+            lumen.voxel_groups(),
+            lumen.piece_voxels(),
+            lumen.offsets(),
+            lumen.pieces(),
+            lumen.outside(),
+            &beads,
+        ];
+        let (map_starts, total) = starts(parts.map(<[u32]>::len));
+        let mut values = vec![0u32; total];
+        for (part, &start) in parts.iter().zip(&map_starts) {
+            values[start..start + part.len()].copy_from_slice(part);
+        }
+        let map = Buffer::from_host(&device, &values)?;
+        let fields_buffer = Buffer::zeros(&device, 2 * fields)?;
+        let (sum_starts, total) = starts([
+            2 * groups * fields,
+            4 * fields,
+            2 * brick_count * of.regions.len() * q,
+        ]);
+        let sums = Buffer::zeros(&device, total)?;
+        Ok(DeviceObservation {
+            voxel_slots: flows.arrays().voxel_slots,
+            k,
+            map,
+            map_starts,
+            fields: Mutex::new(fields_buffer),
+            sums,
+            sum_starts,
+            counts: [lumen.lumen_voxels().len(), groups, lumen.outside().len()],
+            with_beads: !beads.is_empty(),
+            device: device.clone(),
+            _released: Released(device),
+        })
+    }
+}
+
+/// An observation's snapshot of states on a CUDA device ([`super::Snapshot`]).
+pub(super) struct DeviceView<'a> {
+    /// The observation.
+    of: &'a Observation,
+    /// The flows of the transports, where the observation takes the curves.
+    flows: Option<&'a FlowsIn>,
+    /// The observation's arrays on the device, held for the snapshot, and the kernels'
+    /// arguments, where it takes the curves.
+    observed: Option<Observed<'a>>,
+}
+
+/// The observation's arrays a snapshot holds and the kernels' arguments.
+struct Observed<'a> {
+    /// The arrays and kernels.
+    on: &'a DeviceObservation,
+    /// The addresses of the fields' values, held while the snapshot lives.
+    _fields: MutexGuard<'a, Buffer<u64>>,
+    /// The kernels' arguments.
+    arg: ObserveArg,
+}
+
+impl<'a> DeviceView<'a> {
+    /// The snapshot of `of` over the transports `transports` (one per field of the study in
+    /// their order where it takes the curves) and the cells `cells`, all on a CUDA device: where
+    /// it takes the curves, its arrays made at the first (for the transports' flows), the
+    /// addresses of the fields' values written and the amounts and volumes of the lumen map's
+    /// groups computed, after the steps queued.
+    ///
+    /// Errors: [`VoxelError::Contract`] for transports other than one per field where it takes
+    /// the curves, transports or cells on other flows than each other's or than those it made
+    /// its arrays for, and a snapshot while another lives; those of [`DeviceObservation::new`];
+    /// [`VoxelError::Cuda`] where a copy or a launch fails.
+    pub(super) fn new(
+        of: &'a Observation,
+        transports: &[&'a Transport],
+        cells: Option<&'a Cells>,
+    ) -> Result<DeviceView<'a>, VoxelError> {
+        let bloods: Vec<_> = (transports.iter())
+            .map(|t| t.device_blood().expect("transports on a device"))
+            .collect();
+        let flows = bloods.first().map(|&(_, flows)| flows);
+        if let Some(flows) = flows
+            && !bloods.iter().all(|(_, f)| f.same(flows))
+        {
+            return Err(invalid(
+                "the observation takes transports on the same flows of a CUDA device".into(),
+            ));
+        }
+        let cells = cells.map(|c| c.on_device().expect("cells on a device"));
+        if let (Some(cells), Some(flows)) = (cells, flows)
+            && cells.states_address().1 != flows.arrays().voxel_slots
+        {
+            return Err(invalid(
+                "the observation takes cells on the flows of its transports".into(),
+            ));
+        }
+        let mut view = DeviceView {
+            of,
+            flows,
+            observed: None,
+        };
+        if !of.takes_curves() {
+            return Ok(view);
+        }
+        let ids: Vec<&str> = transports.iter().map(|t| t.field()).collect();
+        let expected: Vec<&str> = of.fields.iter().map(|f| f.id.as_str()).collect();
+        if ids != expected {
+            return Err(invalid(format!(
+                "the observation takes a transport per field of the study, {expected:?}, got \
+                 {ids:?}"
+            )));
+        }
+        let flows = flows.expect("a transport per field");
+        let on = match of.device.get() {
+            Some(on) => on,
+            None => {
+                let made = DeviceObservation::new(of, flows)?;
+                // A snapshot made at once on another thread may have set it: either is the same.
+                let _ = of.device.set(made);
+                of.device.get().expect("set")
+            }
+        };
+        let arrays = flows.arrays();
+        if on.voxel_slots != arrays.voxel_slots {
+            return Err(invalid(
+                "the observation's arrays on the device were made for other flows".into(),
+            ));
+        }
+        let mut fields = match on.fields.try_lock() {
+            Ok(fields) => fields,
+            Err(TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Err(invalid(
+                    "the observation takes one snapshot at a time on a CUDA device".into(),
+                ));
+            }
+        };
+        let stream = on.device.stream();
+        let addresses: Vec<u64> = (bloods.iter())
+            .flat_map(|(blood, _)| [blood.u, blood.register])
+            .collect();
+        (stream.memcpy_htod(&addresses, &mut fields.slice))
+            .map_err(|e| cuda_error("the fields' addresses to the device", e))?;
+        let [nx, ny, nz] = of.grid.dims.map(|n| n as u64);
+        let [lumen_n, groups, outside_n] = on.counts.map(|n| n as u64);
+        let (map_at, sums_at) = (address(&on.map, stream), address(&on.sums, stream));
+        let map = |k: usize| map_at + 4 * on.map_starts[k] as u64;
+        let sum = |k: usize| sums_at + 8 * on.sum_starts[k] as u64;
+        let arg = ObserveArg {
+            nx,
+            ny,
+            nz,
+            voxel_slot: arrays.voxel_slots,
+            word: arrays.word,
+            node_slot: arrays.node_slots,
+            node_storage: arrays.node_storage,
+            y: cells.map_or(0, |c| c.states_address().0),
+            slots: arrays.slots,
+            lumen_voxels: map(0),
+            lumen_n,
+            lumen_groups: map(1),
+            piece_voxels: map(2),
+            groups,
+            offsets: map(3),
+            pieces: map(4),
+            outside: map(5),
+            outside_n,
+            beads: if on.with_beads { map(6) } else { 0 },
+            fields: address(&fields, stream),
+            group_sums: sum(0),
+            outside_sums: sum(1),
+            partials: sum(2),
+        };
+        let mut builder = stream.launch_builder(&on.k.groups);
+        builder.arg(&arg);
+        // SAFETY: the argument is the kernels' `Observe`: the flows' arrays of the transports
+        // borrowed for the snapshot, the observation's own of their sizes (a pair of amount and
+        // volume per field and group), the fields' addresses of a value and a register buffer
+        // per slot each.
+        unsafe { builder.launch(linear(of.fields.len() * on.counts[1], OBSERVE_THREADS)) }
+            .map_err(|e| cuda_error("the kernel groups", e))?;
+        view.observed = Some(Observed {
+            on,
+            _fields: fields,
+            arg,
+        });
+        Ok(view)
+    }
+
+    /// The observation's arrays and the kernels' arguments.
+    fn observed(&self) -> &Observed<'a> {
+        self.observed
+            .as_ref()
+            .expect("a snapshot taking the curves")
+    }
+
+    /// The curves now ([`super::Snapshot::curves`]): none where the observation takes none.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy fails.
+    pub(super) fn curves(&self) -> Result<Vec<f64>, VoxelError> {
+        let Some(Observed { on, arg, .. }) = &self.observed else {
+            return Ok(Vec::new());
+        };
+        let of = self.of;
+        let stream = on.device.stream();
+        let fields = of.fields.len();
+        let mut builder = stream.launch_builder(&on.k.outside);
+        builder.arg(arg);
+        // SAFETY: as the groups' launch ([`DeviceView::new`]): four sums per field.
+        unsafe { builder.launch(linear(fields, OBSERVE_THREADS)) }
+            .map_err(|e| cuda_error("the kernel outside", e))?;
+        let brick_count = bricks(of.grid.dims).iter().product::<usize>();
+        let mut builder = stream.launch_builder(&on.k.sums);
+        builder.arg(arg);
+        // SAFETY: as the groups' launch: a warp per brick, two values per brick, region and
+        // quantity in the partials.
+        unsafe { builder.launch(linear(LANES * brick_count, OBSERVE_THREADS)) }
+            .map_err(|e| cuda_error("the kernel sums", e))?;
+        let what = "the observation's sums from the device";
+        let [_, outside_at, partials_at] = on.sum_starts;
+        let outside = download(
+            &on.device,
+            &on.sums,
+            outside_at..outside_at + 4 * fields,
+            what,
+        )?;
+        let n = of.regions.len() * of.quantities();
+        let partials = partials_at..partials_at + 2 * brick_count * n;
+        let parts = download(&on.device, &on.sums, partials, what)?;
+        let sums: Vec<Neumaier> = (0..n)
+            .map(|k| {
+                let column: Vec<Neumaier> = (0..brick_count)
+                    .map(|b| {
+                        Neumaier::from_parts(parts[2 * (b * n + k)], parts[2 * (b * n + k) + 1])
+                    })
+                    .collect();
+                tree_combine(&column)
+            })
+            .collect();
+        let outside: Vec<[Neumaier; 2]> = (outside.chunks(4))
+            .map(|s| {
+                [
+                    Neumaier::from_parts(s[0], s[1]),
+                    Neumaier::from_parts(s[2], s[3]),
+                ]
+            })
+            .collect();
+        Ok(of.curves_from(sums, &outside))
+    }
+
+    /// Launches the kernel `signal_level` for the MRI (`mri`) or the CT of every voxel into the
+    /// `float`s at the device address `level` and the doubles at `values` (0 for none).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the launch fails.
+    fn signal_level(&self, mri: bool, level: u64, values: u64) -> Result<(), VoxelError> {
+        let Observed { on, arg, .. } = self.observed();
+        let voxels = self.of.grid.len() as u64;
+        let mri = u64::from(mri);
+        let mut builder = on.device.stream().launch_builder(&on.k.signal_level);
+        builder
+            .arg(arg)
+            .arg(&voxels)
+            .arg(&mri)
+            .arg(&level)
+            .arg(&values);
+        // SAFETY: the arguments are the kernel's, in number, type and order; `arg` as the groups'
+        // launch, and `level` and `values` (where not 0) hold a value per voxel of the grid.
+        unsafe { builder.launch(linear(voxels as usize, OBSERVE_THREADS)) }
+            .map(|_| ())
+            .map_err(|e| cuda_error("the kernel signal_level", e))
+    }
+
+    /// The MRI signal (`mri`) or the CT attenuation of every voxel in double
+    /// ([`super::Snapshot::signals`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the allocation, the launch or the copy fails.
+    pub(super) fn signal_values(&self, mri: bool) -> Result<Vec<f64>, VoxelError> {
+        let on = self.observed().on;
+        let voxels = self.of.grid.len();
+        let values: Buffer<f64> = Buffer::zeros(&on.device, voxels)?;
+        self.signal_level(mri, 0, address(&values, on.device.stream()))?;
+        download(
+            &on.device,
+            &values,
+            0..voxels,
+            "the signals from the device",
+        )
+    }
+
+    /// The levels from `first` on of the image of the MRI signal (`mri`) or the CT attenuation,
+    /// level 0 written into the run's one pyramid, plain ([`super::Snapshot::images`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch, the copy or a host buffer's allocation fails.
+    pub(super) fn image(&self, mri: bool, first: usize) -> Result<PendingLevels, VoxelError> {
+        let flows = self
+            .flows
+            .expect("the flows of a snapshot taking the curves");
+        (flows.pyramid()).image(ImageWeight::Plain, 0.0, first, |level| {
+            self.signal_level(mri, level, 0)
+        })
+    }
+}
+
+/// The program of the observation `of`: its name and its source (see the module documentation).
+///
+/// Errors: [`VoxelError::Cells`] for a constant which is not finite (the study's checks refuse
+/// one).
+fn program(of: &Observation) -> Result<(String, String), VoxelError> {
+    let ints = |values: &mut dyn Iterator<Item = i64>| -> Vec<String> {
+        values.map(|v| v.to_string()).collect()
+    };
+    let doubles = |values: &mut dyn Iterator<Item = f64>| {
+        values
+            .map(|v| literal(v, "a constant of the observation"))
+            .collect::<Result<Vec<String>, VoxelError>>()
+    };
+    let number = |v: f64| literal(v, "a constant of the observation");
+    let mut c = String::from(
+        "\n// The observation's constants (crates/voxel/src/observe/gpu.rs writes them).\n",
+    );
+    let cells_field = (of.fields.iter()).position(|f| f.cells);
+    let (cells_porosity, in_cells) = match &of.cells {
+        Some(cells) => (cells.porosity, cells.in_cells.clone()),
+        None => (0.0, Vec::new()),
+    };
+    for (name, value) in [
+        ("OBS_FIELDS", of.fields.len() as i64),
+        ("OBS_CELLS_FIELD", cells_field.map_or(-1, |f| f as i64)),
+        ("OBS_IN_CELLS_N", in_cells.len() as i64),
+        ("OBS_REGIONS", of.regions.len() as i64),
+        ("OBS_Q", of.quantities() as i64),
+        ("OBS_TREES", i64::from(of.beads.is_empty())),
+        ("OBS_MRI", i64::from(of.mri.is_some())),
+        ("OBS_CT", i64::from(of.ct.is_some())),
+    ] {
+        c += &format!("constexpr int {name} = {value};\n");
+    }
+    c += &format!(
+        "constexpr double OBS_VOLUME = {};\nconstexpr double OBS_CELLS_POROSITY = {};\n",
+        number(of.grid.voxel_volume_um3())?,
+        number(cells_porosity)?
+    );
+    c += &array(
+        "double",
+        "OBS_POROSITY",
+        &doubles(&mut of.fields.iter().map(|f| f.porosity))?,
+    );
+    c += &array(
+        "int",
+        "OBS_IN_CELLS_J",
+        &ints(&mut in_cells.iter().map(|&(j, _)| j as i64)),
+    );
+    c += &array(
+        "double",
+        "OBS_IN_CELLS_W",
+        &doubles(&mut in_cells.iter().map(|&(_, w)| w))?,
+    );
+    let boxes = (0..of.regions.len()).flat_map(|r| {
+        let b = of.regions.index_box(r);
+        [
+            b[0].start, b[1].start, b[2].start, b[0].end, b[1].end, b[2].end,
+        ]
+    });
+    c += &array("u32", "OBS_BOX", &ints(&mut boxes.map(|i| i as i64)));
+    let none: (f64, Vec<Agent>) = (0.0, Vec::new());
+    let agents = |prefix: &str, agents: &[Agent], second: bool| -> Result<String, VoxelError> {
+        let mut c = format!("constexpr int {prefix}_N = {};\n", agents.len());
+        c += &array(
+            "int",
+            &format!("{prefix}_FIELD"),
+            &ints(&mut agents.iter().map(|a| a.field as i64)),
+        );
+        c += &array(
+            "int",
+            &format!("{prefix}_CELL"),
+            &ints(&mut agents.iter().map(|a| a.cell.map_or(-1, |j| j as i64))),
+        );
+        let first = if second { "R1" } else { "K" };
+        c += &array(
+            "double",
+            &format!("{prefix}_{first}"),
+            &doubles(&mut agents.iter().flat_map(|a| a.first))?,
+        );
+        if second {
+            c += &array(
+                "double",
+                &format!("{prefix}_R2S"),
+                &doubles(&mut agents.iter().flat_map(|a| a.second))?,
+            );
+        }
+        Ok(c)
+    };
+    match &of.mri {
+        Some((m, list)) => {
+            c += &agents("OBS_MRI", list, true)?;
+            for (name, value) in [
+                ("OBS_M0", m.m0),
+                ("OBS_SIN_A", m.sin_a),
+                ("OBS_COS_A", m.cos_a),
+                ("OBS_TR", m.tr),
+                ("OBS_TE", m.te),
+                ("OBS_R1_0", m.r1_0),
+                ("OBS_R2S_0", m.r2s_0),
+            ] {
+                c += &format!("constexpr double {name} = {};\n", number(value)?);
+            }
+        }
+        None => {
+            c += &agents("OBS_MRI", &none.1, true)?;
+            for name in [
+                "OBS_M0",
+                "OBS_SIN_A",
+                "OBS_COS_A",
+                "OBS_TR",
+                "OBS_TE",
+                "OBS_R1_0",
+                "OBS_R2S_0",
+            ] {
+                c += &format!("constexpr double {name} = 0.0;\n");
+            }
+        }
+    }
+    let (hu0, list) = match &of.ct {
+        Some((hu0, list)) => (*hu0, list.as_slice()),
+        None => (none.0, none.1.as_slice()),
+    };
+    c += &agents("OBS_CT", list, false)?;
+    c += &format!("constexpr double OBS_HU0 = {};\n", number(hu0)?);
+    let program = format!("{c}\n{REDUCE}\n{SOURCE}");
+    let mut hash = Sha256::new();
+    hash.update(program.as_bytes());
+    let digest: String = (hash.finalize().iter().take(8))
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok((format!("observe-{digest}"), program))
+}

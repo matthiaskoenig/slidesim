@@ -251,6 +251,14 @@ impl Cells {
         }
     }
 
+    /// The cells on a CUDA device, `None` on the CPU.
+    pub(crate) fn on_device(&self) -> Option<&DeviceCells> {
+        match self {
+            Cells::Cpu(_) => None,
+            Cells::Cuda(cells) => Some(cells),
+        }
+    }
+
     /// The counts of the split steps so far.
     pub fn stats(&self) -> CellStats {
         match self {

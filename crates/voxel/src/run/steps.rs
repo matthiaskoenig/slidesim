@@ -19,7 +19,7 @@ use crate::VoxelError;
 use crate::cells::{CellModel, Cells};
 use crate::observe::Observation;
 use crate::store::{FieldLevels, Total};
-use crate::transport::{PendingLevels, Transport};
+use crate::transport::Transport;
 
 /// The transport of a field of a run, as [`steps`] takes it.
 pub(super) struct FieldRun<'a> {
@@ -199,14 +199,14 @@ pub(super) struct Stepped {
 /// the vessel pieces, and steps on while the writer writes them, with a line of each field's
 /// progress and of the cells' on stderr. On a CUDA device the cells' field waits for its steps
 /// queued before the cells step, counted as its own, and the cells' time is the device's
-/// ([`Cells::device_time`]).
+/// ([`Cells::device_time`]); the observation's sums and images are made there, its curves
+/// copied from it at every stop.
 ///
 /// Errors: those of [`Transport::advance_with`], [`Transport::amounts`],
 /// [`Transport::boundary`], [`Transport::field_levels`], [`Transport::nodes`], of the cells
 /// ([`Cells::step`], [`Cells::amounts`]: a [`VoxelError::CellStep`] where the cell model of a
 /// voxel fails), of the observation ([`Observation::at`],
-/// [`crate::observe::Snapshot::images`]) and of
-/// `writer`.
+/// [`crate::observe::Snapshot::curves`], [`crate::observe::Snapshot::images`]) and of `writer`.
 pub(super) fn steps(
     run: &Steps<'_>,
     fields: Vec<FieldRun<'_>>,
@@ -290,7 +290,7 @@ pub(super) fn steps(
             let taking = Instant::now();
             let now = observation.at(&transports, of_cells)?;
             if observation.takes_curves() {
-                curves.push(now.curves());
+                curves.push(now.curves()?);
             }
             curves_time += taking.elapsed().as_secs_f64();
             if let Some(i) = stop.output {
@@ -306,7 +306,7 @@ pub(super) fn steps(
                     writer.submit(OutputJob::Image {
                         name: image.name,
                         time: i,
-                        levels: PendingLevels::ready(image.first, image.levels),
+                        levels: image.levels,
                     })?;
                     writing += submitting.elapsed().as_secs_f64();
                     Ok(())

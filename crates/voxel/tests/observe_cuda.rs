@@ -1,0 +1,606 @@
+//! The observation on a CUDA device ([`voxel::observe`]): set 10 in the trees and the beads mode
+//! at 1000 and 400 um, its transport on the device and on the CPU at the same state. In double the
+//! region amounts and the CT are the CPU's bits and the MRI within 1e-13 of the CPU's (its `exp`);
+//! the images made on the device from a level 0 written there are the host's levels of that level
+//! 0; two observations give the same bits; a CUDA run with the cells observes the regions, the
+//! MRI and the CT within 1e-10 of the CPU's run.
+//!
+//! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
+//! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use common::cells::gadoxetate;
+use common::observe::{four_regions, observed_study, options};
+use common::reference::{Case, DEFAULT_DT};
+use common::studies::scratch;
+use common::sweep::{on_cuda, random_state};
+use common::transport::set_10;
+use contracts::{FieldSpec, Precision, VoxelOptions, VoxelSummary};
+use serde_json::{Value, json};
+use voxel::cells::{CellModel, Cells};
+use voxel::observe::{ImageWeight, Observation};
+use voxel::perfusion::{self, PerfusionSolution};
+use voxel::run::{DeviceChoice, run};
+use voxel::store::{FieldLevels, RESULT_STORE};
+use voxel::testing::cuda_or_skip;
+use voxel::transport::{Transport, TransportPlan};
+use voxel::{CudaDevice, Device, PerfusionProblem};
+use zarrs::array::Array;
+use zarrs::filesystem::FilesystemStore;
+
+/// The threads of the host's work: the problems, the plans, the CPU's sweep and cells, the runs.
+const THREADS: usize = 8;
+
+/// The split step of the cells in s.
+const SPLIT: f64 = 1.0;
+
+/// `f` on a pool of `threads` threads.
+fn on_threads<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap()
+        .install(f)
+}
+
+/// The bolus cases of set 10: the trees and the beads at 1000 and 400 um.
+fn cases() -> impl Iterator<Item = Case> {
+    Case::ALL.into_iter().filter(|c| c.bolus)
+}
+
+/// The bolus case of set 10 trees at 400 um.
+fn trees_400() -> Case {
+    Case::named("set10_trees_400um_bolus")
+}
+
+/// Set 10 of a case perfused on the device in double, with the case's bolus and the four
+/// regions, MRI at level 1 and CT (the agent's cell species `ged` where with the cells).
+struct Perfused {
+    /// The problem.
+    problem: PerfusionProblem,
+    /// Its perfusion, in double.
+    flow: PerfusionSolution,
+    /// The study's field.
+    field: FieldSpec,
+    /// The case's options with the observation's.
+    options: VoxelOptions,
+}
+
+impl Perfused {
+    /// Set 10 of `case` perfused on `dev`, the observation's agent with the cell species `ged`
+    /// where `cells`, on the host's [`THREADS`] threads.
+    fn on(dev: &CudaDevice, case: &Case, cells: bool) -> Perfused {
+        on_threads(THREADS, || {
+            let (spec, perfusion_spec, field, raw) = set_10(case.mode, case.voxel_um);
+            let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
+            let device = Device::Cuda(dev.clone());
+            let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+            let observed = options(1, cells, four_regions());
+            let options = VoxelOptions {
+                regions: observed.regions,
+                mri: observed.mri,
+                ct: observed.ct,
+                ..case.options()
+            };
+            Perfused {
+                problem,
+                flow,
+                field,
+                options,
+            }
+        })
+    }
+
+    /// The transport at the default step on `dev` in `precision`.
+    fn gpu(&self, dev: &CudaDevice, precision: Precision) -> Transport {
+        on_threads(THREADS, || {
+            let p = self;
+            on_cuda(
+                &p.problem, &p.flow, &p.field, &p.options, DEFAULT_DT, dev, precision,
+            )
+        })
+    }
+
+    /// The transport at the default step on the CPU's [`THREADS`] threads.
+    fn cpu(&self) -> Transport {
+        let plan = on_threads(THREADS, || {
+            TransportPlan::new(&self.problem, &self.flow, &self.field, &self.options)
+                .unwrap()
+                .with_step(DEFAULT_DT)
+                .unwrap()
+        });
+        Transport::new(plan, THREADS).unwrap()
+    }
+
+    /// The observation of the options with the cell model `model`.
+    fn observation(&self, model: Option<&CellModel>) -> Observation {
+        on_threads(THREADS, || {
+            let fields = std::slice::from_ref(&self.field);
+            Observation::new(&self.problem, &self.options, fields, model).unwrap()
+        })
+    }
+}
+
+/// The same random state of the seed `seed` on each of `transports`: the blood and the lumen.
+fn randomize(transports: &mut [&mut Transport], seed: u64) {
+    let n = transports[0].cells();
+    let state = random_state(n, seed);
+    for transport in transports {
+        transport.set_state(&state).unwrap();
+    }
+}
+
+/// The curves, the MRI and the CT per voxel and the images of the snapshot of `observation` of
+/// `transport` and `cells` now, on the host's [`THREADS`] threads.
+struct Taken {
+    /// The curves by their names.
+    curves: Vec<(String, f64)>,
+    /// The MRI signal per voxel.
+    mri: Vec<f64>,
+    /// The CT attenuation per voxel.
+    ct: Vec<f64>,
+    /// The images at an output time of every level: the name, the weight and the levels.
+    images: Vec<(String, ImageWeight, Vec<Vec<f32>>)>,
+}
+
+/// [`Taken`] of `observation` over `transport` and `cells`, the images of `levels`.
+fn take(
+    observation: &Observation,
+    transport: &Transport,
+    cells: Option<&Cells>,
+    levels: FieldLevels,
+) -> Taken {
+    on_threads(THREADS, || {
+        let now = observation.at(&[transport], cells).unwrap();
+        let curves = observation.names().into_iter();
+        let curves = curves.zip(now.curves().unwrap()).collect();
+        let signals = now.signals().unwrap();
+        let mut images = Vec::new();
+        now.images(levels, &mut |image| {
+            images.push((image.name, image.weight, image.levels.wait()?));
+            Ok(())
+        })
+        .unwrap();
+        Taken {
+            curves,
+            mri: signals.mri.unwrap(),
+            ct: signals.ct.unwrap(),
+            images,
+        }
+    })
+}
+
+/// The bits of `values`.
+fn bits(values: &[f64]) -> Vec<u64> {
+    values.iter().map(|x| x.to_bits()).collect()
+}
+
+#[test]
+fn gpu_region_amounts_equal_the_cpu_bit_for_bit_in_double() {
+    // The same random blood and lumen on the CPU and the device in double: every region's
+    // amounts and means (no libm in them) and the CT's means are the CPU's bits, the MRI's means
+    // within 1e-13 of the CPU's.
+    let Some(dev) = cuda_or_skip() else { return };
+    for case in cases() {
+        let name = case.name();
+        let perfused = Perfused::on(&dev, &case, false);
+        let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
+        randomize(&mut [&mut cpu, &mut gpu], 11);
+        let observation = perfused.observation(None);
+        let on_cpu = take(&observation, &cpu, None, FieldLevels::All).curves;
+        let on_gpu = take(&observation, &gpu, None, FieldLevels::All).curves;
+        assert_eq!(on_cpu.len(), on_gpu.len());
+        assert!(on_cpu.len() > 5 * 4, "{name}: {} curves", on_cpu.len());
+        let mut worst_mri = 0.0f64;
+        for ((curve, c), (_, g)) in on_cpu.iter().zip(&on_gpu) {
+            if curve.ends_with(".mri") {
+                worst_mri = worst_mri.max((g - c).abs() / c.abs());
+                assert!((g - c).abs() <= 1e-13 * c.abs(), "{name}: {curve} {g} {c}");
+            } else {
+                assert_eq!(g.to_bits(), c.to_bits(), "{name}: {curve} {g} {c}");
+            }
+        }
+        let amount = curve_of(&on_cpu, "region.core.ged.amount.lumen");
+        assert_eq!(
+            amount > 0.0,
+            case.mode == "trees",
+            "{name}: the core's lumen {amount}"
+        );
+        eprintln!(
+            "{name}: {} curves, the amounts and the CT the CPU's bits, the MRI within {worst_mri:.3e}",
+            on_cpu.len()
+        );
+    }
+}
+
+/// The value of the curve `name` of `curves`.
+fn curve_of(curves: &[(String, f64)], name: &str) -> f64 {
+    (curves.iter())
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no curve {name}"))
+        .1
+}
+
+/// The largest difference of `actual` from `expected` relative to each expected value, and the
+/// voxels compared: both NaN at the same voxels (the beads'), which count for nothing.
+fn worst_relative(actual: &[f64], expected: &[f64]) -> (f64, usize) {
+    assert_eq!(actual.len(), expected.len());
+    let mut worst = 0.0f64;
+    let mut compared = 0;
+    for (v, (&a, &e)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(a.is_nan(), e.is_nan(), "voxel {v}: {a} {e}");
+        if !e.is_nan() {
+            compared += 1;
+            worst = worst.max((a - e).abs() / e.abs());
+        }
+    }
+    (worst, compared)
+}
+
+#[test]
+fn gpu_mri_within_1e_13_of_the_cpu_in_double() {
+    // The same random blood and lumen on the CPU and the device in double: each voxel's MRI
+    // signal within 1e-13 of the CPU's (the device's `exp` is not the host's), NaN at the same
+    // voxels.
+    let Some(dev) = cuda_or_skip() else { return };
+    for case in cases() {
+        let name = case.name();
+        let perfused = Perfused::on(&dev, &case, false);
+        let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
+        randomize(&mut [&mut cpu, &mut gpu], 12);
+        let observation = perfused.observation(None);
+        let on_cpu = take(&observation, &cpu, None, FieldLevels::All);
+        let on_gpu = take(&observation, &gpu, None, FieldLevels::All);
+        let (worst, compared) = worst_relative(&on_gpu.mri, &on_cpu.mri);
+        let differing = (on_gpu.mri.iter().zip(&on_cpu.mri))
+            .filter(|(g, c)| g.to_bits() != c.to_bits() && !c.is_nan())
+            .count();
+        eprintln!(
+            "{name}: {compared} voxels with a signal, {differing} not the CPU's bits, the worst \
+             {worst:.3e}"
+        );
+        assert!(compared > 0, "{name}");
+        assert!(worst <= 1e-13, "{name}: {worst}");
+    }
+}
+
+#[test]
+fn gpu_ct_equals_the_cpu_bit_for_bit_in_double() {
+    // The same random blood and lumen on the CPU and the device in double: each voxel's CT
+    // attenuation is the CPU's bits, NaN at the same voxels.
+    let Some(dev) = cuda_or_skip() else { return };
+    for case in cases() {
+        let name = case.name();
+        let perfused = Perfused::on(&dev, &case, false);
+        let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
+        randomize(&mut [&mut cpu, &mut gpu], 13);
+        let observation = perfused.observation(None);
+        let on_cpu = take(&observation, &cpu, None, FieldLevels::All);
+        let on_gpu = take(&observation, &gpu, None, FieldLevels::All);
+        let beads = on_cpu.ct.iter().filter(|x| x.is_nan()).count();
+        eprintln!(
+            "{name}: {} voxels, {beads} of them beads' (NaN)",
+            on_cpu.ct.len()
+        );
+        assert_eq!(beads > 0, case.mode == "beads", "{name}");
+        assert!(
+            bits(&on_gpu.ct) == bits(&on_cpu.ct),
+            "{name}: the CT differs"
+        );
+    }
+}
+
+/// The transport of `perfused` on `dev` in `precision` with the cells of `model`, after `end` s
+/// of the bolus in split steps of [`SPLIT`] s.
+fn with_cells(
+    dev: &CudaDevice,
+    perfused: &Perfused,
+    model: &Arc<CellModel>,
+    precision: Precision,
+    end: f64,
+) -> (Transport, Cells) {
+    let mut transport = perfused.gpu(dev, precision);
+    let mut cells = Cells::new(Arc::clone(model), &mut transport, THREADS, precision).unwrap();
+    let mut t = 0.0;
+    while t < end {
+        transport.advance(t + SPLIT / 2.0).unwrap();
+        cells.step(&mut transport, t, t + SPLIT).unwrap();
+        transport.advance(t + SPLIT).unwrap();
+        t += SPLIT;
+    }
+    (transport, cells)
+}
+
+#[test]
+fn the_device_images_equal_the_host_images_bit_for_bit() {
+    // Set 10 trees at 400 um with the cells after 10 s of the bolus, in double: every image made
+    // on the device (the cells' states, the MRI and the CT), with every level and from its first
+    // at a coarse output time, is the host's levels of the device's level 0
+    // (`Observation::image_levels`, weighted as the image is); level 0 of a cell state is the
+    // host's state as written (`Cells::states`), and the MRI's and the CT's the signals per
+    // voxel as `float`.
+    let Some(dev) = cuda_or_skip() else { return };
+    let model = Arc::new(gadoxetate().0);
+    let perfused = Perfused::on(&dev, &trees_400(), true);
+    let (transport, cells) = with_cells(&dev, &perfused, &model, Precision::Double, 10.0);
+    let observation = perfused.observation(Some(&model));
+    let all = take(&observation, &transport, Some(&cells), FieldLevels::All);
+    let coarse = take(&observation, &transport, Some(&cells), FieldLevels::Coarse);
+    let names: Vec<&str> = all.images.iter().map(|(n, _, _)| n.as_str()).collect();
+    assert_eq!(names, observation.images());
+    let states = cells.states().unwrap();
+    let as_float = |values: &[f64]| -> Vec<u32> {
+        (values.iter())
+            .map(|&x| {
+                let f = x as f32;
+                if f.is_nan() { f32::NAN } else { f }.to_bits()
+            })
+            .collect()
+    };
+    let float_bits = |values: &[f32]| values.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+    let (mut weights, mut valued) = (Vec::new(), 0);
+    for ((name, weight, levels), (_, _, from_first)) in all.images.iter().zip(&coarse.images) {
+        weights.push(*weight);
+        let level0 = &levels[0];
+        let host = observation.image_levels(level0.clone(), *weight, 0);
+        assert_eq!(levels.len(), host.len(), "{name}");
+        for (k, (device, host)) in levels.iter().zip(&host).enumerate() {
+            assert!(float_bits(device) == float_bits(host), "{name}: level {k}");
+        }
+        let first = observation.first_level(name, FieldLevels::Coarse);
+        let host = observation.image_levels(level0.clone(), *weight, first);
+        assert_eq!(from_first.len(), host.len(), "{name} from {first}");
+        for (k, (device, host)) in from_first.iter().zip(&host).enumerate() {
+            assert!(
+                float_bits(device) == float_bits(host),
+                "{name}: level {} from {first}",
+                first + k
+            );
+        }
+        let expected = match name.as_str() {
+            "mri" => as_float(&all.mri),
+            "ct" => as_float(&all.ct),
+            state => {
+                let id = state.strip_prefix("cells.").unwrap();
+                let j = (model.stored.iter())
+                    .position(|&k| model.source.state_ids[k] == id)
+                    .unwrap();
+                float_bits(&states[j])
+            }
+        };
+        assert!(float_bits(level0) == expected, "{name}: level 0");
+        assert!(level0.iter().any(|x| x.is_finite()), "{name}: no value");
+        valued += usize::from(level0.iter().any(|x| x.is_finite() && *x != 0.0));
+        eprintln!(
+            "{name} ({weight:?}): {} levels the host's bits, from level {first} at a coarse \
+             output time too",
+            levels.len()
+        );
+    }
+    // Values other than 0 in the cells' images (the bile's may still be 0), the MRI and the CT.
+    assert!(valued >= 3, "{valued} images with values other than 0");
+    // A weighted image of the cells and the plain ones.
+    assert!(weights.contains(&ImageWeight::Cells) && weights.contains(&ImageWeight::Plain));
+}
+
+/// The bits of a [`Taken`]: the curves, the signals and the images.
+fn taken_bits(taken: &Taken) -> Vec<u64> {
+    let mut all: Vec<u64> = taken.curves.iter().map(|(_, x)| x.to_bits()).collect();
+    all.extend(bits(&taken.mri));
+    all.extend(bits(&taken.ct));
+    for (_, _, levels) in &taken.images {
+        all.extend(levels.iter().flatten().map(|x| u64::from(x.to_bits())));
+    }
+    all
+}
+
+#[test]
+fn two_gpu_observations_give_the_same_bits() {
+    // Set 10 trees and beads at 400 um with the cells after 10 s of the bolus in single
+    // precision: two observations of the same states, and two snapshots of one, give the same
+    // bits in every curve, signal and image.
+    let Some(dev) = cuda_or_skip() else { return };
+    let model = Arc::new(gadoxetate().0);
+    for case in cases().filter(|c| c.voxel_um == 400.0) {
+        let name = case.name();
+        let perfused = Perfused::on(&dev, &case, true);
+        let (transport, cells) = with_cells(&dev, &perfused, &model, Precision::Single, 10.0);
+        let first = perfused.observation(Some(&model));
+        let second = perfused.observation(Some(&model));
+        let a = taken_bits(&take(&first, &transport, Some(&cells), FieldLevels::All));
+        let b = taken_bits(&take(&second, &transport, Some(&cells), FieldLevels::All));
+        let c = taken_bits(&take(&first, &transport, Some(&cells), FieldLevels::All));
+        eprintln!("{name}: {} values compared", a.len());
+        assert!(a == b, "{name}: two observations differ");
+        assert!(a == c, "{name}: two snapshots differ");
+    }
+}
+
+/// The totals of the store in `out` by their names.
+fn totals(out: &Path) -> BTreeMap<String, Vec<f64>> {
+    let store = out.join(RESULT_STORE);
+    let storage = Arc::new(FilesystemStore::new(&store).unwrap());
+    (std::fs::read_dir(store.join("totals")).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .map(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let array = Array::open(storage.clone(), &format!("/totals/{name}")).unwrap();
+            let values: Vec<f64> = array.retrieve_array_subset(&array.subset_all()).unwrap();
+            (name, values)
+        })
+        .collect()
+}
+
+/// Every level of the image `name` at every output time of the store in `out`.
+fn image(out: &Path, name: &str) -> Vec<Vec<f32>> {
+    let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
+    let fields = out.join(RESULT_STORE).join("fields").join(name);
+    let levels = (std::fs::read_dir(&fields).unwrap())
+        .filter(|e| e.as_ref().unwrap().path().is_dir())
+        .count();
+    (0..levels)
+        .map(|k| {
+            let array = Array::open(storage.clone(), &format!("/fields/{name}/{k}")).unwrap();
+            array.retrieve_array_subset(&array.subset_all()).unwrap()
+        })
+        .collect()
+}
+
+/// The runs of `study` on the device and on the CPU into `dir`: their summaries and outputs.
+fn both_runs(dir: &Path, study: &Path) -> [(VoxelSummary, PathBuf); 2] {
+    [("cuda", DeviceChoice::Cuda), ("cpu", DeviceChoice::Cpu)].map(|(name, device)| {
+        let out = dir.join(name);
+        (run(study, &out, device, Some(THREADS)).unwrap(), out)
+    })
+}
+
+/// Every region curve of the run in `gpu` against the CPU's in `cpu` relative to the largest
+/// magnitude of the CPU's time course: the worst and its curve.
+fn worst_region_curve(gpu: &Path, cpu: &Path) -> (f64, String) {
+    let (on_gpu, on_cpu) = (totals(gpu), totals(cpu));
+    assert_eq!(
+        on_gpu.keys().collect::<Vec<_>>(),
+        on_cpu.keys().collect::<Vec<_>>()
+    );
+    let mut worst = (0.0f64, String::new());
+    let mut count = 0;
+    for (name, expected) in on_cpu.iter().filter(|(n, _)| n.starts_with("region.")) {
+        count += 1;
+        let actual = &on_gpu[name];
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        for (a, e) in actual.iter().zip(expected) {
+            assert_eq!(a.is_nan(), e.is_nan(), "{name}: {a} {e}");
+        }
+        let difference = (actual.iter().zip(expected))
+            .filter(|(_, e)| !e.is_nan())
+            .map(|(a, e)| (a - e).abs())
+            .fold(0.0f64, f64::max);
+        let scale = (expected.iter())
+            .filter(|e| !e.is_nan())
+            .fold(0.0f64, |m, e| m.max(e.abs()));
+        let relative = match (difference, scale) {
+            (0.0, _) => 0.0,
+            (_, 0.0) => f64::INFINITY,
+            _ => difference / scale,
+        };
+        if relative >= worst.0 {
+            worst = (relative, name.clone());
+        }
+    }
+    assert!(count > 0, "no region curves");
+    worst
+}
+
+/// The largest difference of the image `name` of the run in `gpu` from the CPU's in `cpu` over
+/// every level and output time, relative to the largest magnitude of the CPU's, both NaN at the
+/// same voxels.
+fn worst_image(gpu: &Path, cpu: &Path, name: &str) -> f64 {
+    let (on_gpu, on_cpu) = (image(gpu, name), image(cpu, name));
+    assert_eq!(on_gpu.len(), on_cpu.len(), "{name}");
+    let mut worst = 0.0f64;
+    for (g, c) in on_gpu.iter().zip(&on_cpu) {
+        let (g, c): (Vec<f64>, Vec<f64>) = (
+            g.iter().map(|&x| f64::from(x)).collect(),
+            c.iter().map(|&x| f64::from(x)).collect(),
+        );
+        let scale = (c.iter())
+            .filter(|x| !x.is_nan())
+            .fold(0.0f64, |m, x| m.max(x.abs()));
+        for (a, e) in g.iter().zip(&c) {
+            assert_eq!(a.is_nan(), e.is_nan(), "{name}");
+            if !e.is_nan() {
+                worst = worst.max((a - e).abs() / scale);
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn observation_with_cells_follows_the_cpu_to_1e_10() {
+    // Set 10 trees at 400 um with the cells, the bolus, four regions, MRI at level 1 and CT over
+    // 60 s in double, on the device and on the CPU: every region curve within 1e-10 of the
+    // CPU's, relative to the largest magnitude of its time course (each run solves its own
+    // perfusion to 1e-10); the images `mri`, `ct` and the cells' within a `float`'s rounding.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let dir = scratch("observe_cuda", "follows");
+    let regions = serde_json::to_value(four_regions()).unwrap();
+    let study = observed_study(&dir, "trees", regions, 1);
+    set_study(&study, 400.0, 60.0, &[0.0, 20.0, 60.0]);
+    let [(gpu, gpu_out), (cpu, cpu_out)] = both_runs(&dir, &study);
+    let (worst, name) = worst_region_curve(&gpu_out, &cpu_out);
+    eprintln!("the worst region curve {name}: {worst:.3e}");
+    assert!(worst <= 1e-10, "{name}: {worst}");
+    for image in ["mri", "ct", "cells.ged"] {
+        let worst = worst_image(&gpu_out, &cpu_out, image);
+        eprintln!("{image}: worst {worst:.3e} of its largest value");
+        assert!(worst <= 1e-6, "{image}: {worst}");
+    }
+    for (device, summary) in [("cuda", &gpu), ("cpu", &cpu)] {
+        let timings = &summary.observation.as_ref().unwrap().timings;
+        let stops = totals(if device == "cuda" { &gpu_out } else { &cpu_out })["time"].len();
+        eprintln!(
+            "{device}: the observation's curves {:.3} s over {stops} stops ({:.1} ms each), its \
+             images {:.3} s over 3 output times ({:.1} ms each); the run's phase {:.3} s",
+            timings.curves,
+            1e3 * timings.curves / stops as f64,
+            timings.volumes,
+            1e3 * timings.volumes / 3.0,
+            summary.phases.observation
+        );
+    }
+}
+
+/// Sets the study at `study` to `voxel_um`, its end to `end` s and its outputs to `outputs`, its
+/// scene beside it.
+fn set_study(study: &Path, voxel_um: f64, end: f64, outputs: &[f64]) {
+    let read = |path: &Path| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let mut doc = read(study);
+    doc["time"]["end"] = Value::from(end);
+    doc["time"]["outputs"] = json!(outputs);
+    std::fs::write(study, doc.to_string()).unwrap();
+    let scene_path = study.parent().unwrap().join(doc["scene"].as_str().unwrap());
+    let mut scene = read(&scene_path);
+    scene["mesh"]["voxel_um"] = Value::from(voxel_um);
+    std::fs::write(&scene_path, scene.to_string()).unwrap();
+}
+
+#[test]
+fn a_cuda_run_observes_the_regions_the_mri_and_the_ct() {
+    // Set 10 beads at 1000 um with the cells, the bolus, a region, MRI at level 1 and CT over 20
+    // s in double: the CUDA run observes (it was refused while the observation ran on the CPU
+    // alone): the store has the cells', the MRI's and the CT's images at every output time, the
+    // region curves within 1e-10 of the CPU's run, and the summary the observation.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let dir = scratch("observe_cuda", "run");
+    let regions = json!([{"id": "left", "min_um": [0, 0, 0], "max_um": [50000, 100000, 20000]}]);
+    let study = observed_study(&dir, "beads", regions, 1);
+    let [(gpu, gpu_out), (_, cpu_out)] = both_runs(&dir, &study);
+    for name in ["cells.ged", "mri", "ct"] {
+        let levels = image(&gpu_out, name);
+        assert!(
+            levels[1].iter().any(|v| v.is_finite()),
+            "{name}: no value at level 1"
+        );
+    }
+    let mri = &totals(&gpu_out)["region.left.mri"];
+    assert!(
+        mri.iter().all(|s| s.is_finite()) && mri[4] > mri[0],
+        "{mri:?}"
+    );
+    let (worst, name) = worst_region_curve(&gpu_out, &cpu_out);
+    eprintln!("the worst region curve {name}: {worst:.3e}");
+    assert!(worst <= 1e-10, "{name}: {worst}");
+    let observation = gpu.observation.as_ref().expect("an observation");
+    assert_eq!(observation.regions, ["all", "left"]);
+    assert_eq!(observation.mri_level, Some(1));
+    assert!(gpu.phases.observation > 0.0);
+}

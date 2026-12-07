@@ -8,6 +8,7 @@ use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph};
 pub mod balls;
 pub mod cells;
 pub mod entries;
+pub mod observe;
 pub mod reference;
 pub mod studies;
 pub mod sweep;

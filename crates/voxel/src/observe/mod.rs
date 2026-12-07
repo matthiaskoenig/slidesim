@@ -17,10 +17,14 @@
 //! `mri` (the protocol's `level`) is the MRI volume, each voxel the plain mean of the signals of
 //! its `2^m` voxels on a side.
 //!
-//! On the CPU, in double; every sum over voxels per fixed brick of the grid in the shape of
-//! [`crate::reduce`], so the curves are the same bits on any number of threads.
+//! On the CPU and on a CUDA device (`kernels/observe.cu`) alike, in double; every sum over voxels
+//! per fixed brick of the grid in the shape of [`crate::reduce`], so the curves are the same bits
+//! on any number of threads, and on a device in double the CPU's bits but where the MRI's `exp`
+//! differs from the host's. On a device the images are made by the run's one pyramid of its
+//! flows, level 0 written there.
 
 mod cpu;
+mod gpu;
 pub mod lumen;
 pub mod regions;
 pub mod signal;
@@ -29,9 +33,13 @@ use contracts::{
     ContractError, FieldSpec, GADOXETATE_R1_CELLS, MriProtocol, Shares, VoxelOptions, voxel_field,
 };
 
+use std::sync::OnceLock;
+
 use crate::cells::{CellCompartment, CellModel, Cells};
+use crate::cuda::memory::ObserveSizes;
+use crate::reduce::{Accumulator, Neumaier};
 use crate::store::{FieldLevels, Total};
-use crate::transport::Transport;
+use crate::transport::{PendingLevels, Transport};
 use crate::{Grid, PerfusionProblem, VoxelError};
 
 pub use lumen::LumenMap;
@@ -171,7 +179,7 @@ struct Column {
 }
 
 /// The observation of a run ([`Observation::new`]), see the module documentation.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Observation {
     /// The grid.
     grid: Grid,
@@ -195,6 +203,9 @@ pub struct Observation {
     cells: Option<CellsOf>,
     /// The curves, where the study has regions, MRI or CT.
     columns: Vec<Column>,
+    /// Its arrays and kernels on a CUDA device, made at its first snapshot of transports there
+    /// where it takes the curves ([`Observation::at`]).
+    device: OnceLock<gpu::DeviceObservation>,
 }
 
 impl Observation {
@@ -318,6 +329,7 @@ impl Observation {
             mri_level: options.mri.as_ref().map(|m| m.level),
             cells,
             columns: Vec::new(),
+            device: OnceLock::new(),
         };
         if observes(options) {
             observation.columns = observation.make_columns();
@@ -437,6 +449,81 @@ impl Observation {
         &self.lumen
     }
 
+    /// The counts of its arrays on a CUDA device ([`crate::cuda::memory::observe_bytes`]): its
+    /// lumen map's, its fields', its regions' and its quantities'; none (all 0) where it takes no
+    /// curves, which needs none.
+    pub fn device_sizes(&self) -> ObserveSizes {
+        if !self.takes_curves() {
+            return ObserveSizes::default();
+        }
+        let lumen = &self.lumen;
+        ObserveSizes {
+            lumen_voxels: lumen.lumen_voxels().len() as u64,
+            groups: lumen.groups() as u64,
+            pieces: lumen.pieces().len() as u64,
+            outside: lumen.outside().len() as u64,
+            fields: self.fields.len() as u64,
+            regions: self.regions.len() as u64,
+            quantities: self.quantities() as u64,
+            beads: !self.beads.is_empty(),
+        }
+    }
+
+    /// The quantities of each region summed over its voxels: per field the blood's amount and
+    /// volume, the lumen's, and for the cells' field the hepatocytes' (the amount of the law's
+    /// species in them over the voxel volume, and their share of the voxel); then the MRI's sum
+    /// and count of finite signals, and the CT's.
+    fn quantities(&self) -> usize {
+        let per_field: usize = (self.fields.iter())
+            .map(|f| if f.cells { 6 } else { 4 })
+            .sum();
+        per_field + 2 * usize::from(self.mri.is_some()) + 2 * usize::from(self.ct.is_some())
+    }
+
+    /// The curves ([`Snapshot::curves`]) from the sums of the quantities of each region `sums`
+    /// (region `r`'s quantity `k` at `r q + k`, [`Observation::quantities`]) and per field the
+    /// amount and the volume of the pieces outside the box `outside`, which count in `all`
+    /// alone.
+    fn curves_from(&self, mut sums: Vec<Neumaier>, outside: &[[Neumaier; 2]]) -> Vec<f64> {
+        let q = self.quantities();
+        let mut at = 0;
+        for (field, [amount, volume]) in self.fields.iter().zip(outside) {
+            sums[at + 2].merge(*amount);
+            sums[at + 3].merge(*volume);
+            at += if field.cells { 6 } else { 4 };
+        }
+        let volume = self.grid.voxel_volume_um3();
+        let mean = |amount: f64, volume: f64| {
+            if volume > 0.0 {
+                amount / volume
+            } else {
+                f64::NAN
+            }
+        };
+        let mut curves = Vec::new();
+        for r in 0..self.regions.len() {
+            let sums: Vec<f64> = sums[r * q..(r + 1) * q].iter().map(|s| s.value()).collect();
+            let mut at = 0;
+            for field in &self.fields {
+                let x = &sums[at..];
+                if field.cells {
+                    let cells = volume * x[4];
+                    curves.extend([x[0], x[2], cells]);
+                    curves.extend([mean(x[0], x[1]), mean(x[2], x[3]), mean(cells, x[5])]);
+                    at += 6;
+                } else {
+                    curves.extend([x[0], x[2], mean(x[0], x[1]), mean(x[2], x[3])]);
+                    at += 4;
+                }
+            }
+            for _ in (self.mri.iter().map(|_| ())).chain(self.ct.iter().map(|_| ())) {
+                curves.push(mean(sums[at], sums[at + 1]));
+                at += 2;
+            }
+        }
+        curves
+    }
+
     /// The first level of the image `name` written at an output time of `levels`: that of a
     /// field ([`FieldLevels::first`]), and for `mri` and `ct` at most the MRI's level, so that
     /// the MRI volume (and the CT at its resolution) is written at every output time.
@@ -506,13 +593,16 @@ fn shares(shares: &Shares, defaults: [f64; 3]) -> [f64; 3] {
 impl Observation {
     /// The observation of the transports of the study's fields `transports` (in their order) and
     /// the cells `cells` now ([`Snapshot`]): its curves, its signals and its images, the lumen of
-    /// each group of the lumen map taken once for all of them.
+    /// each group of the lumen map taken once for all of them. On the CPU over the transports'
+    /// and the cells' states on the host; on a CUDA device over theirs there, its arrays
+    /// uploaded at its first snapshot there where it takes the curves (checked against the
+    /// device's free memory, [`crate::cuda::memory::observe_bytes`]), one snapshot at a time.
     ///
     /// Errors: [`VoxelError::Contract`] for transports other than one per field of the study
-    /// where the study has regions, MRI or CT, cells missing where the study has them, and a
-    /// transport or cells on a CUDA device where the study has regions, MRI or CT (their
-    /// observation runs on the CPU alone so far; the cells' images are taken from a CUDA device
-    /// too).
+    /// where the study has regions, MRI or CT, cells missing where the study has them,
+    /// transports and cells not all on the CPU or all on the same flows of a CUDA device, and a
+    /// second snapshot on a device while one lives; [`VoxelError::Memory`] where its arrays do
+    /// not fit the device; [`VoxelError::Cuda`] where NVRTC, a copy or a launch fail.
     pub fn at<'a>(
         &'a self,
         transports: &[&'a Transport],
@@ -521,23 +611,35 @@ impl Observation {
         if self.cells.is_some() && cells.is_none() {
             return Err(invalid("the observation needs the cells".into()));
         }
-        // The view of the transports and the cells on the CPU where the study has regions, MRI
-        // or CT; the cells' images alone need none.
-        let view = if self.takes_curves() {
-            Some(cpu::View::new(self, transports, cells)?)
+        let on_device = (transports.iter())
+            .map(|t| t.device_blood().is_some())
+            .chain(cells.map(|c| c.on_device().is_some()));
+        let on_device: Vec<bool> = on_device.collect();
+        let now = if on_device.iter().any(|&d| d) {
+            if !on_device.iter().all(|&d| d) {
+                return Err(invalid(
+                    "the observation takes transports and cells all on the CPU or all on a CUDA \
+                     device"
+                        .into(),
+                ));
+            }
+            Now::Cuda(gpu::DeviceView::new(self, transports, cells)?)
+        } else if self.takes_curves() {
+            // The view of the transports and the cells on the CPU where the study has regions,
+            // MRI or CT; the cells' images alone need none.
+            Now::Cpu(Some(cpu::View::new(self, transports, cells)?))
         } else {
-            None
+            Now::Cpu(None)
         };
         Ok(Snapshot {
             of: self,
             cells,
-            view,
+            now,
         })
     }
 }
 
 /// An image of the store besides the fields' at an output time ([`Snapshot::images`]).
-#[derive(Debug, Clone, PartialEq)]
 pub struct Image {
     /// Its name ([`Observation::images`]).
     pub name: String,
@@ -545,8 +647,18 @@ pub struct Image {
     pub weight: ImageWeight,
     /// The first of its levels ([`Observation::first_level`]).
     pub first: usize,
-    /// Its levels from `first` on ([`Observation::image_levels`]).
-    pub levels: Vec<Vec<f32>>,
+    /// Its levels from `first` on ([`Observation::image_levels`]): made on the host, or made on
+    /// a CUDA device and on their way to the host.
+    pub levels: PendingLevels,
+}
+
+/// The states a snapshot observes, where they are.
+enum Now<'a> {
+    /// On the CPU: the view of the transports and the cells where the study has regions, MRI or
+    /// CT.
+    Cpu(Option<cpu::View<'a>>),
+    /// On a CUDA device.
+    Cuda(gpu::DeviceView<'a>),
 }
 
 /// The observation of a run's states at one time ([`Observation::at`]).
@@ -555,9 +667,8 @@ pub struct Snapshot<'a> {
     of: &'a Observation,
     /// The cells, where the study has them.
     cells: Option<&'a Cells>,
-    /// The view of the transports and the cells on the CPU, where the study has regions, MRI
-    /// or CT.
-    view: Option<cpu::View<'a>>,
+    /// The states.
+    now: Now<'a>,
 }
 
 impl Snapshot<'_> {
@@ -568,23 +679,37 @@ impl Snapshot<'_> {
     /// species in the hepatocytes (`cells.volumes.cells`, each by its coefficient in the law);
     /// each mean the amount over the compartment's volume (NaN where it is 0); the MRI's and the
     /// CT's the mean over the region's voxels of their finite values. On the threads of the
-    /// rayon pool it is called in; the same bits on any number of them.
-    pub fn curves(&self) -> Vec<f64> {
-        self.view.as_ref().map_or_else(Vec::new, cpu::View::curves)
+    /// rayon pool it is called in; the same bits on any number of them. On a CUDA device summed
+    /// there per brick (a blood or lumen amount in single precision with its cell's register)
+    /// and the bricks combined on the host in the CPU's tree.
+    ///
+    /// Errors: none on the CPU; [`VoxelError::Cuda`] where a launch or a copy fails.
+    pub fn curves(&self) -> Result<Vec<f64>, VoxelError> {
+        match &self.now {
+            Now::Cpu(view) => Ok(view.as_ref().map_or_else(Vec::new, cpu::View::curves)),
+            Now::Cuda(view) => view.curves(),
+        }
     }
 
     /// The MRI signal and the CT attenuation of every voxel, in double, NaN in a bead voxel;
-    /// `None` each where the study has no such protocol.
-    pub fn signals(&self) -> Signals {
+    /// `None` each where the study has no such protocol. On a CUDA device made there in a buffer
+    /// of a double per voxel, freed once copied.
+    ///
+    /// Errors: none on the CPU; [`VoxelError::Cuda`] where an allocation, a launch or a copy
+    /// fails.
+    pub fn signals(&self) -> Result<Signals, VoxelError> {
         let of = self.of;
-        let values = |mri: bool| {
-            let view = self.view.as_ref().expect("a view with MRI or CT");
-            view.signal_values(mri)
+        let values = |mri: bool| match &self.now {
+            Now::Cpu(view) => {
+                let view = view.as_ref().expect("a view with MRI or CT");
+                Ok(view.signal_values(mri))
+            }
+            Now::Cuda(view) => view.signal_values(mri),
         };
-        Signals {
-            mri: of.mri.is_some().then(|| values(true)),
-            ct: of.ct.is_some().then(|| values(false)),
-        }
+        Ok(Signals {
+            mri: of.mri.is_some().then(|| values(true)).transpose()?,
+            ct: of.ct.is_some().then(|| values(false)).transpose()?,
+        })
     }
 
     /// The images ([`Observation::images`], in its order) at an output time of `levels`, each
@@ -592,41 +717,63 @@ impl Snapshot<'_> {
     /// state of the cells its concentration in its compartment ([`Cells::each_state`], NaN in a
     /// voxel without a cell), its coarse levels weighted by its compartment's volume (plain for
     /// one of a fixed size); the MRI signal and the CT attenuation as `float`, plain. Each from
-    /// its first level ([`Observation::first_level`]).
+    /// its first level ([`Observation::first_level`]). On a CUDA device each made there by the
+    /// run's one pyramid of the flows, from a level 0 written there, and on its way to the host
+    /// as it is handed on.
     ///
-    /// Errors: those of [`Cells::each_state`] and of `each`.
+    /// Errors: those of [`Cells::each_state`] and of `each`; on a CUDA device
+    /// [`VoxelError::Cuda`] where a launch, a copy or a host buffer's allocation fails.
     pub fn images(
         &self,
         levels: FieldLevels,
         each: &mut dyn FnMut(Image) -> Result<(), VoxelError>,
     ) -> Result<(), VoxelError> {
         let of = self.of;
-        let mut make = |name: &str, values: Vec<f32>, weight: ImageWeight| {
-            let first = of.first_level(name, levels);
-            each(Image {
-                name: name.to_string(),
-                weight,
-                first,
-                levels: of.image_levels(values, weight, first),
-            })
+        let image = |name: &str, weight: ImageWeight, levels: PendingLevels| Image {
+            name: name.to_string(),
+            weight,
+            first: levels.first(),
+            levels,
         };
-        if let (Some(cells_of), Some(cells)) = (&of.cells, self.cells) {
-            let states: Vec<usize> = cells_of.images.iter().map(|&(_, j, _)| j).collect();
-            cells.each_state(&states, &mut |j, values| {
-                let (name, _, weight) = (cells_of.images.iter())
-                    .find(|&&(_, k, _)| k == j)
-                    .expect("a state of the images");
-                make(name, values, *weight)
-            })?;
-        }
-        for (mri, present) in [(true, of.mri.is_some()), (false, of.ct.is_some())] {
-            if present {
-                let view = self.view.as_ref().expect("a view with MRI or CT");
-                make(
-                    if mri { "mri" } else { "ct" },
-                    view.signal_floats(mri),
-                    ImageWeight::Plain,
-                )?;
+        match &self.now {
+            Now::Cpu(view) => {
+                let mut make = |name: &str, values: Vec<f32>, weight: ImageWeight| {
+                    let first = of.first_level(name, levels);
+                    let made = of.image_levels(values, weight, first);
+                    each(image(name, weight, PendingLevels::ready(first, made)))
+                };
+                if let (Some(cells_of), Some(cells)) = (&of.cells, self.cells) {
+                    let states: Vec<usize> = cells_of.images.iter().map(|&(_, j, _)| j).collect();
+                    cells.each_state(&states, &mut |j, values| {
+                        let (name, _, weight) = (cells_of.images.iter())
+                            .find(|&&(_, k, _)| k == j)
+                            .expect("a state of the images");
+                        make(name, values, *weight)
+                    })?;
+                }
+                for (mri, present) in [(true, of.mri.is_some()), (false, of.ct.is_some())] {
+                    if present {
+                        let view = view.as_ref().expect("a view with MRI or CT");
+                        let name = if mri { "mri" } else { "ct" };
+                        make(name, view.signal_floats(mri), ImageWeight::Plain)?;
+                    }
+                }
+            }
+            Now::Cuda(view) => {
+                if let (Some(cells_of), Some(cells)) = (&of.cells, self.cells) {
+                    let cells = cells.on_device().expect("cells on the device");
+                    for (name, j, weight) in &cells_of.images {
+                        let first = of.first_level(name, levels);
+                        each(image(name, *weight, cells.image(*j, *weight, first)?))?;
+                    }
+                }
+                for (mri, present) in [(true, of.mri.is_some()), (false, of.ct.is_some())] {
+                    if present {
+                        let name = if mri { "mri" } else { "ct" };
+                        let first = of.first_level(name, levels);
+                        each(image(name, ImageWeight::Plain, view.image(mri, first)?))?;
+                    }
+                }
             }
         }
         Ok(())

@@ -445,6 +445,38 @@ impl CudaDevice {
     }
 }
 
+/// The literal of `x` in a CUDA C source: the hexadecimal floating literal of its bits, which
+/// every compiler reads as `x` exactly.
+///
+/// Errors: [`VoxelError::Cells`] for a value which is not finite, naming it as `what`.
+pub(crate) fn literal(x: f64, what: &str) -> Result<String, VoxelError> {
+    if !x.is_finite() {
+        return Err(VoxelError::Cells(format!(
+            "{what} is {x}, which the device takes finite only"
+        )));
+    }
+    let bits = x.to_bits();
+    let sign = if bits >> 63 == 1 { "-" } else { "" };
+    let exponent = ((bits >> 52) & 0x7ff) as i64;
+    let mantissa = bits & ((1 << 52) - 1);
+    Ok(match exponent {
+        0 if mantissa == 0 => format!("{sign}0.0"),
+        0 => format!("{sign}0x0.{mantissa:013x}p-1022"),
+        e => format!("{sign}0x1.{mantissa:013x}p{}", e - 1023),
+    })
+}
+
+/// A constant array `name` of the type `ty` holding `values` (one 0 where there are none, which
+/// no kernel reads).
+pub(crate) fn array(ty: &str, name: &str, values: &[String]) -> String {
+    let values = if values.is_empty() {
+        "0".to_string()
+    } else {
+        values.join(", ")
+    };
+    format!("__constant__ {ty} {name}[] = {{{values}}};\n")
+}
+
 /// Kernels compiled and loaded on a device.
 #[derive(Debug)]
 pub struct Module {

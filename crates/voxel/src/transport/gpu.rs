@@ -35,7 +35,6 @@ use rayon::prelude::*;
 
 use super::device_plan::{Flows, Wavefront, address, download};
 use super::plan::{Boundary, NONE, TissueCoefficients};
-use super::pyramid::Pyramid;
 use super::sweep::{CONTINUITY_LANES, merged};
 use super::{DeviceBlood, PendingLevels};
 use crate::VoxelError;
@@ -289,8 +288,6 @@ pub(crate) struct Sweep<R: Real> {
     /// The free device memory the capture of the graph took, its instantiation and upload
     /// included.
     graph_memory: u64,
-    /// The field's multiscale image at the output times.
-    pyramid: Pyramid,
     /// The field's diffusion bound in s, the least over the tissue cells.
     bound: f64,
     /// The greatest rate `q_in / S` over the cells in 1/s, 0 where the field is not advected.
@@ -315,10 +312,11 @@ impl<R: Real> Sweep<R> {
     /// The sweep of the field of the tissue coefficients `coefficients` (advected where
     /// `advect`) on `flows`, every cell at `initial`, a step captured into a graph, the field's
     /// diffusive conductances computed on the device; its diffusion bound and its greatest rate
-    /// ([`Sweep::bounds`]) computed there as fixed-order extrema; its output's image allocated.
+    /// ([`Sweep::bounds`]) computed there as fixed-order extrema. Its output's levels are made by
+    /// the flows' one pyramid ([`Flows::pyramid`]).
     ///
-    /// Errors: [`VoxelError::Memory`] where the sweep and its output do not fit the device's free
-    /// memory beside its flows ([`transport_bytes`]), checked before anything is allocated;
+    /// Errors: [`VoxelError::Memory`] where the sweep does not fit the device's free memory
+    /// beside its flows ([`transport_bytes`]), checked before anything is allocated;
     /// [`VoxelError::Cuda`] where NVRTC or the driver fail.
     pub(crate) fn new(
         flows: Arc<Flows<R>>,
@@ -388,11 +386,6 @@ impl<R: Real> Sweep<R> {
             arrays: ArraysArg::default(),
             graph: None,
             graph_memory: 0,
-            pyramid: Pyramid::new(
-                &device,
-                R::PRECISION,
-                contracts::level_dims(flows.sizes.dims),
-            )?,
             bound: f64::INFINITY,
             rate: 0.0,
             flows,
@@ -663,11 +656,8 @@ impl<R: Real> DeviceTransport for Sweep<R> {
     }
 
     fn field_levels(&mut self, first: usize) -> Result<PendingLevels, VoxelError> {
-        let stream = self.device.stream();
-        let u = address(&self.u[self.current], stream);
-        let word = address(&self.flows.word, stream);
-        let slot = address(&self.flows.voxel_slots, stream);
-        (self.pyramid).levels(u, word, slot, self.arrays.porosity, first)
+        let u = address(&self.u[self.current], self.device.stream());
+        (self.flows.pyramid).levels(u, self.arrays.porosity, first)
     }
 
     fn set_state(&mut self, values: &[f64]) -> Result<(), VoxelError> {

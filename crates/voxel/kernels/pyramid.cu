@@ -1,20 +1,24 @@
-// The levels of a field's multiscale image at an output time, made on the device from the
-// transport's values (crates/voxel/src/transport/pyramid.rs): the host's
-// `store::multiscale::coarse_levels` operation for operation, so each level is its bits.
+// The levels of a multiscale image at an output time, made on the device (crates/voxel/src/
+// transport/pyramid.rs): the host's `store::multiscale::coarse_levels` operation for operation,
+// so each level is its bits. The run's one pyramid makes them for every image in turn: a field's
+// from the transport's values, and an image whose level 0 another kernel wrote into the
+// pyramid's level 0 (a cell state's, the MRI's, the CT's).
 //
-// Level 0 is the concentration of each voxel's blood as a `float` (the value of its cell's slot,
-// `f32::NAN`'s bits where the voxel is no cell or its value is NaN). A coarse voxel holds the
-// weighted mean of the up to 8 voxels of the finer level in its block: the weight of a voxel of
-// level 0 is its blood volume fraction `(float)(porosity * tissue)` (its tissue fraction the bits
-// of its slot's word), none for a NaN value or no cell, and the weight of a coarse voxel is the sum
-// of those of its block. The sums run in double over the block in z, then y, then x, as the host's;
-// a level is written as `float`, NaN where its weight is 0. Compiled without fused multiply-adds
+// A field's level 0 is the concentration of each voxel's blood as a `float` (the value of its
+// cell's slot, `f32::NAN`'s bits where the voxel is no cell or its value is NaN); an image's
+// level 0 is as written. A coarse voxel holds the weighted mean of the up to 8 voxels of the finer
+// level in its block: the weight of a voxel of level 0 is, for a field, its blood volume fraction
+// `(float)(porosity * tissue)`, for an image `(float)(share * tissue)` (the share of its
+// compartment) or 1 for a plain one (its tissue fraction the bits of its slot's word), none for
+// a NaN value or (but plain) no cell; the weight of a coarse voxel is the sum of those of its
+// block. The sums run in double over the block in z, then y, then x, as the host's; a level is
+// written as `float`, NaN where its weight is 0. Compiled without fused multiply-adds
 // (--fmad=false), so each product and sum rounds as the CPU's do. No value is written by two
 // threads and there is no atomic: the levels are the same bits on every run.
 //
-// `top` makes levels 0, 1 and 2, a thread per voxel of level 2 (its 4 x 4 x 4 voxels of level 0),
-// level 1 recomputed by each thread from level 0 and kept in no buffer; `coarser` makes each
-// further level from the one before, kept in double.
+// `top` makes levels 0 (of a field), 1 and 2, a thread per voxel of level 2 (its 4 x 4 x 4
+// voxels of level 0), level 1 recomputed by each thread from level 0 and kept in no buffer;
+// `coarser` makes each further level from the one before, kept in double.
 
 #ifndef PYRAMID_THREADS
 #error "the engine defines PYRAMID_THREADS, the threads of a block of the pyramid's kernels"
@@ -30,10 +34,12 @@ __device__ __forceinline__ double nan_d() { return __longlong_as_double(0x7ff800
 
 // The arguments of `top`: the Rust `transport::pyramid::TopArg`, field for field, 8 bytes each.
 struct Top {
-    const REAL* u;     // per slot: the concentration
+    const REAL* u;     // per slot: the field's concentration, or null for an image
+    const float* in0;  // an image's level 0, or null for a field
     const u32* slot;   // per voxel of level 0: its slot, NONE where it is no cell
     const u32* word;   // per slot: a tissue cell's fraction's bits
-    double porosity;   // the field's porosity
+    double share;      // the share of the tissue fraction a weight is: a field's porosity
+    u64 plain;         // 1 where an image's coarse levels are plain means
     u64 nx, ny, nz;    // the voxels of level 0 along x, y and z
     float* out0;       // level 0, or null where it is not written
     float* out1;       // level 1, or null
@@ -41,6 +47,7 @@ struct Top {
     double* v2;        // level 2's means in double, or null where no level follows it
     double* w2;        // level 2's weights in double, or null
 };
+static_assert(sizeof(Top) == 14 * 8, "the Rust TopArg");
 
 // A mean and its weight.
 struct Mean {
@@ -61,14 +68,26 @@ __device__ Mean level_one(const Top& a, u64 i, u64 j, u64 k) {
                 const u32 s = a.slot[n];
                 float value = nan_f();
                 double wn = 0.0;
-                if (s != NONE) {
+                if (a.in0 != nullptr) {
+                    // An image: its level 0 as written, each voxel weighted by its compartment
+                    // (none where it holds no cell) or plainly.
+                    value = a.in0[n];
+                    if (!isnan(value)) {
+                        if (a.plain != 0) {
+                            wn = 1.0;
+                        } else if (s != NONE) {
+                            const double tissue = (double)__uint_as_float(a.word[s]);
+                            wn = (double)(float)(a.share * tissue);
+                        }
+                    }
+                } else if (s != NONE) {
                     value = (float)a.u[s];
                     const double tissue = (double)__uint_as_float(a.word[s]);
                     // A NaN concentration (a state that diverged) is the host's NaN, unweighted.
                     if (isnan(value)) {
                         value = nan_f();
                     } else {
-                        wn = (double)(float)(a.porosity * tissue);
+                        wn = (double)(float)(a.share * tissue);
                     }
                 }
                 if (a.out0 != nullptr) a.out0[n] = value;

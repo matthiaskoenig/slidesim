@@ -69,7 +69,8 @@ pub struct HostPhases {
     pub observation: u64,
     /// What the observation's images at an output time add to the transport's phase: one
     /// image's level 0 at a time with its weights and levels, the writer holding up to two
-    /// output times' levels; on a CUDA device the cells copied from it one state at a time.
+    /// output times' levels; on a CUDA device the levels of one image at a time, made there
+    /// ([`crate::observe::Snapshot::images`]) and copied from it as a field's are.
     pub images: u64,
 }
 
@@ -155,11 +156,12 @@ pub const CPU_PHASES: HostPhases = HostPhases {
 /// of a study of several: in its later fields' plans too. The observation's terms are the
 /// growth of each phase's peak from set 10 trees at 200 um over 2 s (three output times, 8
 /// threads) without cells to the gadoxetate model's cells (three stored states in single
-/// precision, their images alone; the regions, the MRI and the CT run on the CPU alone so far),
-/// two runs each: the perfusion grew by 4.1 and 3.9 bytes per voxel (the copy of the tissue
-/// fractions), the steps by 21.0 and 22.3 (the slots' words and one state at a time copied
-/// from the device, its image, weights and levels, and the writer's two output times' images),
-/// so the perfusion's phase stays the highest.
+/// precision, their images alone), two runs each, while each state was copied from the device and
+/// its levels made on the host: the perfusion grew by 4.1 and 3.9 bytes per voxel (the copy of
+/// the tissue fractions), the steps by 21.0 and 22.3 (the slots' words and one state at a time
+/// copied from the device, its image, weights and levels, and the writer's two output times'
+/// images), so the perfusion's phase stays the highest. The images of the cells, the MRI and
+/// the CT are now made on the device and only their levels copied from it, as a field's are.
 pub const CUDA_PHASES: HostPhases = HostPhases {
     perfusion: 47,
     plan: 23,

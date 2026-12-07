@@ -33,11 +33,12 @@ use super::{
 };
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, CELL_COUNTS, Released, cells_bytes, cells_part};
-use crate::cuda::{CudaDevice, Module, Real, cuda_error, linear};
+use crate::cuda::{CudaDevice, Module, Real, array, cuda_error, linear, literal};
+use crate::observe::ImageWeight;
 use crate::reduce::{Accumulator, LANES, Neumaier, bricks, tree_combine};
-use crate::transport::DeviceBlood;
 use crate::transport::device_plan::{Flows, FlowsIn, address, download};
 use crate::transport::plan::NONE;
+use crate::transport::{DeviceBlood, PendingLevels, as_value};
 
 /// The kernels of the cells, after the model's source and constants.
 const SOURCE: &str = include_str!("../../kernels/cells.cu");
@@ -140,6 +141,17 @@ trait OnDevice: std::fmt::Debug + Send + Sync {
 
     /// [`DeviceCells::module`].
     fn module(&self) -> &Arc<Module>;
+
+    /// [`DeviceCells::image`].
+    fn image(
+        &self,
+        j: usize,
+        weight: ImageWeight,
+        first: usize,
+    ) -> Result<PendingLevels, VoxelError>;
+
+    /// [`DeviceCells::states_address`].
+    fn states_address(&self) -> (u64, u64);
 }
 
 impl DeviceCells {
@@ -230,6 +242,30 @@ impl DeviceCells {
     pub fn module(&self) -> &Arc<Module> {
         self.inner.module()
     }
+
+    /// The levels from `first` on of the image of the stored state `j` (a place among
+    /// [`CellModel::stored`]), made on the device by the run's one pyramid of the cells' flows
+    /// ([`crate::transport::pyramid::Pyramid::image`]): level 0 its concentration in its
+    /// compartment per voxel as [`DeviceCells::each_state`] gives it (`kernels/cells.cu`'s
+    /// `state_level`), each coarse level weighted per `weight` by the voxels' share of the
+    /// cells' field's porosity; on their way to the host.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch, the copy or a host buffer's allocation fails.
+    pub(crate) fn image(
+        &self,
+        j: usize,
+        weight: ImageWeight,
+        first: usize,
+    ) -> Result<PendingLevels, VoxelError> {
+        self.inner.image(j, weight, first)
+    }
+
+    /// The device address of the stored states, `y[j * slots + s]` for the stored state `j` and
+    /// the slot `s` of the cells' flows, in the precision of the flows; and that of the flows'
+    /// slot of each voxel, which names the flows.
+    pub(crate) fn states_address(&self) -> (u64, u64) {
+        self.inner.states_address()
+    }
 }
 
 /// The kernels of the cells.
@@ -240,6 +276,8 @@ struct Kernels {
     couple: CudaFunction,
     /// The amounts per brick.
     amounts: CudaFunction,
+    /// Level 0 of a stored state's image.
+    state_level: CudaFunction,
 }
 
 /// The time a device runs the kernels of the cells, from a pair of CUDA events recorded around
@@ -365,6 +403,7 @@ impl<R: CellsReal> GpuCells<R> {
             start: module.function("start")?,
             couple: module.function("couple")?,
             amounts: module.function("amounts")?,
+            state_level: module.function("state_level")?,
         };
         let slots = flows.cells;
         let brick_count = bricks(flows.sizes.dims).iter().product::<usize>();
@@ -562,7 +601,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
     fn each_state(&self, states: &[usize], each: &mut EachState<'_>) -> Result<(), VoxelError> {
         let (model, porosity) = (&self.model, self.porosity);
         let value =
-            |j: usize, y: R, t| (y.to_f64() / size(model, porosity, model.stored[j], t)) as f32;
+            |j: usize, y: R, t| as_value(y.to_f64() / size(model, porosity, model.stored[j], t));
         self.per_voxel(states, f32::NAN, value, each)
     }
 
@@ -592,6 +631,39 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
 
     fn module(&self) -> &Arc<Module> {
         &self.module
+    }
+
+    fn image(
+        &self,
+        j: usize,
+        weight: ImageWeight,
+        first: usize,
+    ) -> Result<PendingLevels, VoxelError> {
+        assert!(j < self.model.stored.len(), "a stored state");
+        let stream = self.device.stream();
+        let arg = self.arg(0, 0, 0.0);
+        let slot = address(&self.flows.voxel_slots, stream);
+        let voxels = self.flows.sizes.voxels;
+        let j = j as u64;
+        (self.flows.pyramid).image(weight, self.porosity, first, |out| {
+            let mut builder = stream.launch_builder(&self.k.state_level);
+            builder.arg(&arg).arg(&slot).arg(&voxels).arg(&j).arg(&out);
+            // SAFETY: the arguments are the kernel's, in number, type and order; the voxels'
+            // slots hold one per voxel of the grid, the stored states one per stored state (`j`
+            // among them) and slot, the words one per slot, and `out` the pyramid's level 0 a
+            // `float` per voxel.
+            unsafe { builder.launch(linear(voxels as usize, AMOUNT_THREADS)) }
+                .map(|_| ())
+                .map_err(|e| cuda_error("the kernel state_level", e))
+        })
+    }
+
+    fn states_address(&self) -> (u64, u64) {
+        let stream = self.device.stream();
+        (
+            address(&self.y, stream),
+            address(&self.flows.voxel_slots, stream),
+        )
     }
 }
 
@@ -627,38 +699,6 @@ fn other_blood() -> VoxelError {
     ))
 }
 
-/// The literal of `x` in a CUDA C source: the hexadecimal floating literal of its bits, which
-/// every compiler reads as `x` exactly.
-///
-/// Errors: [`VoxelError::Cells`] for a value which is not finite, naming it as `what`.
-fn literal(x: f64, what: &str) -> Result<String, VoxelError> {
-    if !x.is_finite() {
-        return Err(VoxelError::Cells(format!(
-            "{what} of the cell model is {x}, which the device takes finite only"
-        )));
-    }
-    let bits = x.to_bits();
-    let sign = if bits >> 63 == 1 { "-" } else { "" };
-    let exponent = ((bits >> 52) & 0x7ff) as i64;
-    let mantissa = bits & ((1 << 52) - 1);
-    Ok(match exponent {
-        0 if mantissa == 0 => format!("{sign}0.0"),
-        0 => format!("{sign}0x0.{mantissa:013x}p-1022"),
-        e => format!("{sign}0x1.{mantissa:013x}p{}", e - 1023),
-    })
-}
-
-/// A constant array `name` of the type `ty` holding `values` (one 0 where there are none, which
-/// no kernel reads).
-fn array(ty: &str, name: &str, values: &[String]) -> String {
-    let values = if values.is_empty() {
-        "0".to_string()
-    } else {
-        values.join(", ")
-    };
-    format!("__constant__ {ty} {name}[] = {{{values}}};\n")
-}
-
 /// The program of the cells of `model`, its name and its defines (see the module documentation).
 ///
 /// Errors: [`VoxelError::Cells`] for a constant of the model which is not finite.
@@ -668,7 +708,7 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
     };
     let doubles = |values: &mut dyn Iterator<Item = f64>, what: &str| {
         values
-            .map(|v| literal(v, what))
+            .map(|v| literal(v, &format!("{what} of the cell model")))
             .collect::<Result<Vec<String>, VoxelError>>()
     };
     let laws: Vec<&Vec<(usize, f64)>> = std::iter::once(&model.law)
@@ -717,8 +757,8 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
     }
     constants += &format!(
         "constexpr double CELL_RTOL = {};\nconstexpr double CELL_ATOL = {};\n",
-        literal(model.rtol, "the relative tolerance")?,
-        literal(model.atol, "the absolute tolerance")?
+        literal(model.rtol, "the relative tolerance of the cell model")?,
+        literal(model.atol, "the absolute tolerance of the cell model")?
     );
     constants += &array("int", "CELL_STORED", &ints(&mut stored.iter().copied()));
     constants += &array(
@@ -789,7 +829,7 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
 
 #[cfg(test)]
 mod tests {
-    use super::literal;
+    use crate::cuda::literal;
 
     #[test]
     fn a_literal_reads_back_as_its_double() {

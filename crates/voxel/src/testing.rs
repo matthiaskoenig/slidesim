@@ -68,14 +68,14 @@ pub fn device_pyramid(
     let u = Buffer::from_host(device, &cells)?;
     let word = Buffer::from_host(device, &words)?;
     let slot = Buffer::from_host(device, &slot)?;
-    let pyramid = Pyramid::new(device, Precision::Single, levels.to_vec())?;
     let stream = device.stream();
     let (u, word, slot) = (
         address(&u, stream),
         address(&word, stream),
         address(&slot, stream),
     );
-    let pending = pyramid.levels(u, word, slot, 1.0, first)?;
+    let pyramid = Pyramid::new(device, Precision::Single, levels.to_vec(), slot, word)?;
+    let pending = pyramid.levels(u, 1.0, first)?;
     pending.wait()
 }
 

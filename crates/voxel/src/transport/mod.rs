@@ -513,6 +513,15 @@ impl Transport {
         }
     }
 
+    /// On a CUDA device the blood of the tissue cells and the nodes after the steps queued
+    /// ([`DeviceBlood`]) and the flows; `None` on the CPU.
+    pub(crate) fn device_blood(&self) -> Option<(DeviceBlood, &FlowsIn)> {
+        match &self.backend {
+            Backend::Cpu { .. } => None,
+            Backend::Cuda { state, flows } => Some((state.blood(), flows)),
+        }
+    }
+
     /// The id of the field.
     pub fn field(&self) -> &str {
         &self.field
