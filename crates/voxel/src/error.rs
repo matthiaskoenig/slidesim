@@ -123,6 +123,20 @@ pub enum VoxelError {
     /// ([`crate::cells::CellModel::load`]); or its host build fails. The message names the cause.
     #[error("the cell model: {0}")]
     Cells(String),
+    /// The cell model of a voxel failed in a split step ([`crate::cells::Cells::step`]): its
+    /// step fell below `1e-10` of the interval, or it made the most step attempts
+    /// ([`crate::cells::CELL_MAX_STEPS`]). On the CPU the lowest failing voxel.
+    #[error("the cell model of voxel {voxel:?} failed between {t0} s and {t1} s: {reason}")]
+    CellStep {
+        /// The voxel along x, y and z.
+        voxel: [usize; 3],
+        /// The start of the split step in s.
+        t0: f64,
+        /// The end of the split step in s.
+        t1: f64,
+        /// Why: `its step fell below 1e-10 of the interval` or `it made 10000 step attempts`.
+        reason: String,
+    },
     /// The CUDA driver, NVRTC or a kernel failed.
     #[error("CUDA: {0}")]
     Cuda(String),

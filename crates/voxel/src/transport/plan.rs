@@ -223,6 +223,8 @@ pub struct TransportPlan {
     pub(crate) tissue: Vec<f32>,
     /// The field's porosity: a voxel's blood volume fraction is `porosity * tissue`.
     pub(crate) porosity: f64,
+    /// The volume of a voxel in um^3, the grid's ([`crate::Grid::voxel_volume_um3`]).
+    pub(crate) volume: f64,
     /// The storage of each cell in um^3: a voxel's blood volume, a node's lumen.
     pub(crate) storage: Vec<f64>,
     /// The faces between cells: the tissue faces (the first [`TransportPlan::tissue_faces`]),
@@ -648,6 +650,7 @@ impl TransportPlan {
             dims: problem.grid.dims,
             tissue: problem.fractions.tissue.clone(),
             porosity: tissue.porosity,
+            volume: tissue.volume,
             storage,
             faces,
             tissue_faces: tissue_face_count,

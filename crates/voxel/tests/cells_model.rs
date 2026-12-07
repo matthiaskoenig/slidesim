@@ -6,26 +6,12 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use contracts::{CellParameter, CellsSpec, Coefficient, Precision, SpeciesLink, Study, VolumeLink};
-use sbmlsim_abi::{IntegratorSettings, Tolerance};
-use sbmlsim_c::{CModel, Library};
-use sbmlsim_engine::Stepper;
+use common::cells::{POROSITY, engine_states, gadoxetate, study_cells};
+use contracts::{CellParameter, CellsSpec, Coefficient, Precision, SpeciesLink, VolumeLink};
 use voxel::VoxelError;
 use voxel::cells::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel};
-
-/// The blood's share of the tissue in the study of set 10.
-const POROSITY: f64 = 0.15;
-
-/// The cells section of the gadoxetate study of set 10 and the study's directory.
-fn study_cells() -> (CellsSpec, PathBuf) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/studies/vessels/vessels_10_ged.study.json");
-    let study = Study::load(&path).unwrap();
-    (study.cells.unwrap(), path.parent().unwrap().to_path_buf())
-}
 
 #[test]
 fn the_gadoxetate_model_couples_ged_ext_with_ged_and_ged_lumen_and_holds_ged_bi_in_a_law_of_its_own()
@@ -115,50 +101,6 @@ fn tissue_fractions() -> Vec<f64> {
     (0..64).map(|i| 0.05 + 0.95 * i as f64 / 63.0).collect()
 }
 
-/// The states of the gadoxetate model after 30 min from 0.5 mM of ged_ext in the blood at each
-/// tissue fraction: sbmlsim-core's engine on the C target at rtol 1e-10 (one stepper per point,
-/// as `crates/cells/src/engine.rs` builds them), in the order of the CUDA source's states; and
-/// its states at the start.
-fn engine_states(model: &CellModel, sbml: &str) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
-    let c = sbmlsim_c::generate(sbml).unwrap();
-    let library = Library::build(&c.code).unwrap();
-    let engine = CModel::new(library, &c.description).unwrap();
-    let description = Arc::new(c.description);
-    let settings = IntegratorSettings {
-        relative_tolerance: 1e-10,
-        absolute_tolerance: Tolerance::Scalar(1e-16),
-        ..IntegratorSettings::default()
-    };
-    let order: Vec<usize> = model
-        .source
-        .state_ids
-        .iter()
-        .map(|id| description.states.iter().position(|s| &s.id == id).unwrap())
-        .collect();
-    let end = 1800.0 / model.time_unit_s;
-    let (mut starts, mut ends) = (Vec::new(), Vec::new());
-    for t in tissue_fractions() {
-        let changes = [
-            ("Vext".to_string(), POROSITY * t),
-            ("Vli".to_string(), (1.0 - POROSITY) * t),
-            ("f_metabolism".to_string(), model.parameters[0]),
-            ("[ged_ext]".to_string(), 0.5),
-        ];
-        let mut stepper = Stepper::new(
-            Box::new(engine.clone()),
-            Arc::clone(&description),
-            settings.clone(),
-            &changes,
-        )
-        .unwrap();
-        let y0 = stepper.state().to_vec();
-        stepper.advance(&y0, 0.0, end).unwrap();
-        starts.push(order.iter().map(|&k| y0[k]).collect());
-        ends.push(order.iter().map(|&k| stepper.state()[k]).collect());
-    }
-    (starts, ends)
-}
-
 /// The start of a point of the CUDA source at the tissue fraction `t`: each state from its
 /// [`CellInitial`] in its compartment of the voxel, ged_ext at 0.5 mM in the blood.
 fn cuda_start(model: &CellModel, t: f64) -> Vec<f64> {
@@ -184,10 +126,10 @@ fn cuda_start(model: &CellModel, t: f64) -> Vec<f64> {
 /// engine over 30 min in split steps of 5 s, each point's step kept from one to the next: per
 /// state, the largest difference over the points relative to the state's largest value there.
 fn worst_against_the_engine<R: Real>(rtol: f64) -> f64 {
-    let (spec, dir) = study_cells();
-    let model = CellModel::load(&spec, &dir).unwrap();
-    let sbml = std::fs::read_to_string(dir.join(&spec.model)).unwrap();
-    let (starts, ends) = engine_states(&model, &sbml);
+    let (model, sbml) = gadoxetate();
+    // The states of the gadoxetate model after 30 min from 0.5 mM of ged_ext in the blood at
+    // each tissue fraction.
+    let (starts, ends) = engine_states(&model, &sbml, &tissue_fractions(), 0.5, 1800.0);
     let library = model.host_library(R::PRECISION).unwrap();
     // SAFETY: the signature the source writes for the per-point entry with `REAL` `R`, the
     // library built with it

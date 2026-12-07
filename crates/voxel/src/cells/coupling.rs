@@ -1,0 +1,314 @@
+//! The coupled step of one voxel's cell model over a split step ([`couple`]), the reference the
+//! CUDA kernel repeats operation for operation.
+//!
+//! The cell model of a voxel holds the voxel's blood amount of the coupled field as its coupled
+//! species, `y[link] = A / volume` in the model's units (its compartments are the voxel's volume
+//! shares). Before the step the total `T_j` of every conservation law of the model is taken in
+//! double; after the integration each species below 0 goes to 0, each law is projected back onto
+//! its total by scaling its states but the coupled one, and the blood gets what the coupled law
+//! leaves for it: `A' = volume (T - sum_{k in law, k != link} w_k y_k) / w_link`. So the voxel's
+//! total of the law is exact by construction in double, and the exchange with the blood is
+//! `A - A'`. In single precision the blood's concentration is a `float`, and the register of the
+//! voxel keeps what its rounding leaves out of `A'`.
+
+use std::fmt;
+use std::sync::Arc;
+
+use contracts::Precision;
+use sbmlsim_c::Library;
+
+use super::CellModel;
+use crate::VoxelError;
+
+/// The floating type `REAL` of a host build of the cell model, `f64` or `f32`.
+pub trait CellReal: Copy + Default + PartialOrd + Send + Sync + Into<f64> + 'static {
+    /// The precision of the build.
+    const PRECISION: Precision;
+
+    /// The value of the type nearest `value`.
+    fn of(value: f64) -> Self;
+}
+
+impl CellReal for f64 {
+    const PRECISION: Precision = Precision::Double;
+
+    fn of(value: f64) -> f64 {
+        value
+    }
+}
+
+impl CellReal for f32 {
+    const PRECISION: Precision = Precision::Single;
+
+    fn of(value: f64) -> f32 {
+        value as f32
+    }
+}
+
+/// `<prefix>rodas3_host` of a host build with `REAL` `R` ([`sbmlsim_c::CudaSource::host_function`]):
+/// `n`, `t0`, `t1`, the states, the parameters, the steps, the status, the step attempts, `rtol`,
+/// `atol` and the most step attempts.
+type HostRodas3<R> =
+    unsafe extern "C" fn(i64, R, R, *mut R, *const R, *mut R, *mut i32, *mut i32, R, R, i32);
+
+/// The integrator of a cell model on the host: the loop over the points of its CUDA source
+/// ([`sbmlsim_c::CudaSource::host_function`]) compiled with `REAL` `R`
+/// ([`CellModel::host_library`]), called for one point at a time.
+#[derive(Clone)]
+pub struct HostIntegrator<R: CellReal> {
+    /// The library, which the function lives in.
+    _library: Arc<Library>,
+    /// The loop over the points.
+    rodas3: HostRodas3<R>,
+    /// The states of a point.
+    states: usize,
+    /// The parameters of a point.
+    parameters: usize,
+}
+
+impl<R: CellReal> fmt::Debug for HostIntegrator<R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostIntegrator")
+            .field("precision", &R::PRECISION)
+            .field("states", &self.states)
+            .field("parameters", &self.parameters)
+            .finish()
+    }
+}
+
+/// The end of one point's integration: its status (0 at `t1`, 1 where its step fell below
+/// `1e-10` of the interval, 2 where it made the most step attempts) and its step attempts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Integrated {
+    /// The status.
+    status: i32,
+    /// The accepted step attempts.
+    accepted: u64,
+    /// The rejected step attempts.
+    rejected: u64,
+}
+
+impl<R: CellReal> HostIntegrator<R> {
+    /// The integrator of `model`, its source built on the host in the precision of `R`.
+    ///
+    /// Errors: [`VoxelError::Cells`] where the build fails or the library lacks the function.
+    pub fn new(model: &CellModel) -> Result<HostIntegrator<R>, VoxelError> {
+        let library = model.host_library(R::PRECISION)?;
+        // SAFETY: the signature the source writes for its loop over the points with `REAL` `R`,
+        // the library built with it and kept as long as the function
+        let rodas3 = unsafe { library.symbol::<HostRodas3<R>>(&model.source.host_function) }
+            .map_err(|e| VoxelError::Cells(e.to_string()))?;
+        Ok(HostIntegrator {
+            _library: library,
+            rodas3,
+            states: model.source.state_ids.len(),
+            parameters: model.source.parameter_ids.len(),
+        })
+    }
+
+    /// Integrates the states `y` of one point of the parameters `p` from `t0` to `t1` in the
+    /// model's time, starting with the step `h` (0 for an estimate), which becomes the step its
+    /// next interval starts with; at `rtol` and `atol` with at most `max_steps` step attempts.
+    ///
+    /// # Panics
+    ///
+    /// Where `y` or `p` is not of the sizes of the model's point.
+    #[allow(clippy::too_many_arguments)]
+    fn integrate(
+        &self,
+        [t0, t1]: [R; 2],
+        y: &mut [R],
+        p: &[R],
+        h: &mut R,
+        rtol: R,
+        atol: R,
+        max_steps: i32,
+    ) -> Integrated {
+        assert_eq!(y.len(), self.states, "the states of a point");
+        assert_eq!(p.len(), self.parameters, "the parameters of a point");
+        let (mut status, mut steps) = (0i32, [0i32; 2]);
+        // SAFETY: the arrays of one point (`n = 1`), of the sizes of the source, checked above
+        unsafe {
+            (self.rodas3)(
+                1,
+                t0,
+                t1,
+                y.as_mut_ptr(),
+                p.as_ptr(),
+                h,
+                &mut status,
+                steps.as_mut_ptr(),
+                rtol,
+                atol,
+                max_steps,
+            );
+        }
+        Integrated {
+            status,
+            accepted: steps[0] as u64,
+            rejected: steps[1] as u64,
+        }
+    }
+}
+
+/// What the coupling of a voxel reads of the voxel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Voxel {
+    /// The voxel's tissue fraction.
+    pub tissue: f32,
+    /// The field's porosity: the blood's share of the tissue.
+    pub porosity: f64,
+    /// The volume of a voxel in um^3.
+    pub volume: f64,
+}
+
+/// What the coupling of a voxel changes: its blood and its cell.
+#[derive(Debug)]
+pub struct CellState<'a, R> {
+    /// The concentration of the voxel's blood in mM.
+    pub u: &'a mut R,
+    /// The register: in single precision the amount in mM um^3 the rounding of `u` to `REAL`
+    /// left out; 0 in double.
+    pub register: &'a mut f64,
+    /// The stored states of the cell ([`CellModel::stored`]), in the model's units.
+    pub stored: &'a mut [R],
+    /// The step of the cell in the model's time, 0 for an estimate.
+    pub h: &'a mut R,
+}
+
+/// The end of the coupled step of a voxel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Coupled {
+    /// The status of the integration: 0 at the end of the split step, 1 where its step fell
+    /// below `1e-10` of the interval, 2 where it made the most step attempts
+    /// ([`CellModel::max_steps`]). A voxel which fails changes nothing but its step counts.
+    pub status: i32,
+    /// The accepted step attempts.
+    pub accepted: u64,
+    /// The rejected step attempts.
+    pub rejected: u64,
+    /// The largest `|T_j / s_j - 1|` of the projection onto the laws, 0 where no law was
+    /// projected.
+    pub projection: f64,
+}
+
+/// The step of the cell `cell` of `model` in the voxel `voxel` from `t0` s to `t1` s, integrated
+/// by `integrator` (see the module documentation), in the order of operations the CUDA kernel
+/// repeats, `R` the cell model's `REAL`:
+///
+/// ```text
+/// t     = the voxel's tissue fraction (f32 to f64); S = porosity * t * volume
+/// p     = [porosity * t, (1 - porosity) * t, parameters...]        each to REAL
+/// A     = S * u + register                                         double
+/// y     = [stored states], y[link] = REAL(A / volume)
+/// T_j   = sum_{k in law j} w_k * y_k                               double, k ascending
+/// integrate y from REAL(t0 / time_unit_s) to REAL(t1 / time_unit_s), the cell's step h
+/// species states below 0 -> 0
+/// each law j: s_j = sum_{k in j} w_k * y_k (double); if s_j > 0: y_k = REAL(y_k * (T_j / s_j))
+///       for k in j but link; the projection the largest |T_j / s_j - 1|
+/// A'    = volume * (T - sum_{k in law, k != link} w_k * y_k) / w_link   (double)
+/// u     = A' <= 0 ? 0 : REAL(A' / S);  register = A' - S * u (single only)
+/// store y_k for k != link
+/// ```
+///
+/// A failing integration ([`Coupled::status`] not 0) leaves the blood, the register, the
+/// stored states and the step as they were.
+///
+/// # Panics
+///
+/// Where `integrator` is not of `model`'s sizes or `cell.stored` is not of its stored states.
+pub fn couple<R: CellReal>(
+    model: &CellModel,
+    integrator: &HostIntegrator<R>,
+    t0: f64,
+    t1: f64,
+    voxel: Voxel,
+    cell: CellState<'_, R>,
+) -> Coupled {
+    assert_eq!(cell.stored.len(), model.stored.len(), "the stored states");
+    let n = model.source.state_ids.len();
+    let t = f64::from(voxel.tissue);
+    let storage = voxel.porosity * t * voxel.volume;
+    let p: Vec<R> = [voxel.porosity * t, (1.0 - voxel.porosity) * t]
+        .into_iter()
+        .chain(model.parameters.iter().copied())
+        .map(R::of)
+        .collect();
+    let amount = storage * (*cell.u).into() + *cell.register;
+    let mut y = vec![R::default(); n];
+    for (&k, &value) in model.stored.iter().zip(cell.stored.iter()) {
+        y[k] = value;
+    }
+    y[model.link] = R::of(amount / voxel.volume);
+    let laws = || std::iter::once(&model.law).chain(&model.other_laws);
+    let totals: Vec<f64> = laws().map(|law| law_sum(law, &y)).collect();
+    let mut h = *cell.h;
+    let time = [t0, t1].map(|t| R::of(t / model.time_unit_s));
+    let run = integrator.integrate(
+        time,
+        &mut y,
+        &p,
+        &mut h,
+        R::of(model.rtol),
+        R::of(model.atol),
+        model.max_steps(),
+    );
+    let mut coupled = Coupled {
+        status: run.status,
+        accepted: run.accepted,
+        rejected: run.rejected,
+        projection: 0.0,
+    };
+    if run.status != 0 {
+        return coupled;
+    }
+    for (value, &species) in y.iter_mut().zip(&model.species) {
+        if species && *value < R::default() {
+            *value = R::default();
+        }
+    }
+    for (law, &total) in laws().zip(&totals) {
+        let sum = law_sum(law, &y);
+        if sum > 0.0 {
+            let ratio = total / sum;
+            for &(k, _) in law {
+                if k != model.link {
+                    y[k] = R::of(y[k].into() * ratio);
+                }
+            }
+            coupled.projection = coupled.projection.max((ratio - 1.0).abs());
+        }
+    }
+    let mut rest = 0.0;
+    let mut w_link = 0.0;
+    for &(k, w) in &model.law {
+        if k == model.link {
+            w_link = w;
+        } else {
+            rest += w * y[k].into();
+        }
+    }
+    let blood = voxel.volume * (totals[0] - rest) / w_link;
+    *cell.u = if blood <= 0.0 {
+        R::default()
+    } else {
+        R::of(blood / storage)
+    };
+    if R::PRECISION == Precision::Single {
+        *cell.register = blood - storage * (*cell.u).into();
+    }
+    for (&k, value) in model.stored.iter().zip(cell.stored.iter_mut()) {
+        *value = y[k];
+    }
+    *cell.h = h;
+    coupled
+}
+
+/// `sum_{k in law} w_k y_k` in double, the states ascending.
+fn law_sum<R: CellReal>(law: &[(usize, f64)], y: &[R]) -> f64 {
+    let mut sum = 0.0;
+    for &(k, w) in law {
+        sum += w * y[k].into();
+    }
+    sum
+}

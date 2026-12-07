@@ -78,6 +78,9 @@ pub struct CellModel {
     pub rtol: f64,
     /// The absolute tolerance of the integration.
     pub atol: f64,
+    /// The most step attempts of a voxel in a split step: [`CELL_MAX_STEPS`] but in a test
+    /// ([`CellModel::with_max_steps_for_tests`]).
+    max_steps: i32,
 }
 
 impl CellModel {
@@ -168,7 +171,21 @@ impl CellModel {
             rtol: spec.rtol,
             atol: spec.atol,
             source,
+            max_steps: CELL_MAX_STEPS,
         })
+    }
+
+    /// The most step attempts of the cell model of one voxel in one split step,
+    /// [`CELL_MAX_STEPS`].
+    pub fn max_steps(&self) -> i32 {
+        self.max_steps
+    }
+
+    /// The model with at most `max_steps` step attempts per voxel and split step: for the tests
+    /// of a voxel out of step attempts alone.
+    #[doc(hidden)]
+    pub fn with_max_steps_for_tests(self, max_steps: i32) -> CellModel {
+        CellModel { max_steps, ..self }
     }
 
     /// The source compiled on the host as C++17 with `REAL` the floating type of `precision`

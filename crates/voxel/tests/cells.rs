@@ -1,0 +1,501 @@
+//! The cells of a voxel run on the CPU ([`voxel::cells::Cells`]): the gadoxetate cell model in
+//! every tissue voxel, coupled to the voxel's blood by Strang splitting. A closed voxel follows
+//! sbmlsim-core's engine; the step conserves each voxel's total; no state goes negative, a voxel
+//! without agent stays without it, voxels without tissue hold no cell; a failing cell model
+//! names its voxel; and the step is the same bit for bit on any number of threads.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::box_with_bead_faces;
+use common::cells::{POROSITY, engine_states, gadoxetate, study_cells};
+use common::reference::Case;
+use common::sweep::random_state;
+use common::transport::{field, plan_at, set_10_flow};
+use contracts::{CellsSpec, Coefficient, Precision, SpeciesLink, VolumeLink, VoxelOptions};
+use voxel::cells::coupling::{CellState, HostIntegrator, Voxel, couple};
+use voxel::cells::{CELL_MAX_STEPS, CellCompartment, CellModel, Cells};
+use voxel::perfusion::{self, PerfusionSolution};
+use voxel::transport::Transport;
+use voxel::{Device, PerfusionProblem, VoxelError};
+
+/// The voxels of the box along x, y and z: beads at `x = 0` and `x = 5`, 64 inner voxels.
+const BOX: [usize; 3] = [6, 4, 4];
+
+/// The edge of a voxel in um.
+const VOXEL_UM: f64 = 1000.0;
+
+/// The split step in s of the shipped studies.
+const SPLIT: f64 = 5.0;
+
+/// The tissue fractions of 64 voxels, 0.05 to 1, each a `float` (as the grid holds them).
+fn tissue_fractions() -> Vec<f64> {
+    (0..64)
+        .map(|i| f64::from((0.05 + 0.95 * i as f64 / 63.0) as f32))
+        .collect()
+}
+
+/// The inner voxels of `problem`, which are no bead, in the order of their index.
+fn inner(problem: &PerfusionProblem) -> Vec<usize> {
+    (0..problem.grid.len())
+        .filter(|&v| problem.bead_tag[v] == 0)
+        .collect()
+}
+
+/// The box of [`BOX`] voxels of [`VOXEL_UM`], the `i`-th inner voxel at the tissue fraction
+/// `tissue(i)`, and its perfusion on one thread.
+fn tissue_box(tissue: impl Fn(usize) -> f64) -> (PerfusionProblem, PerfusionSolution) {
+    let mut problem = box_with_bead_faces(BOX, VOXEL_UM, 0.0, 100.0);
+    for (i, v) in inner(&problem).into_iter().enumerate() {
+        problem.fractions.tissue[v] = tissue(i) as f32;
+    }
+    let device = Device::Cpu { threads: 1 };
+    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    (problem, flow)
+}
+
+/// The transport of `problem` with its perfusion `flow` on `threads` threads of a field that
+/// neither flows nor diffuses, at `initial` mM: every voxel closed but for its cell.
+fn closed(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    initial: f64,
+    threads: usize,
+) -> Transport {
+    let mut still = field(initial, false, &[], 0.0);
+    still.diffusion = Coefficient::Constant(0.0);
+    let plan = plan_at(problem, flow, &still, &VoxelOptions::default(), SPLIT);
+    Transport::new(plan, threads).unwrap()
+}
+
+/// Set 10 beads at 1000 um, as `change` leaves its problem, with the bolus of the extracts (0.5
+/// mM for 20 s at both inflow tags): the transport of the study's field on `threads` threads in
+/// steps of 0.25 s, and the problem.
+fn set_10_bolus(
+    threads: usize,
+    change: impl FnOnce(&mut PerfusionProblem),
+) -> (Transport, PerfusionProblem) {
+    let (mut problem, flow, ged) = set_10_flow("beads");
+    change(&mut problem);
+    let case = (Case::ALL.iter())
+        .find(|c| c.mode == "beads" && c.voxel_um == 1000.0 && c.bolus)
+        .unwrap();
+    let plan = plan_at(&problem, &flow, &ged, &case.options(), 0.25);
+    (Transport::new(plan, threads).unwrap(), problem)
+}
+
+/// One split step of `tau` s from `t` s: the transport to the half, the cells over the whole
+/// step, the transport to its end.
+fn split_step(
+    transport: &mut Transport,
+    cells: &mut Cells,
+    t: f64,
+    tau: f64,
+) -> Result<(), VoxelError> {
+    transport.advance(t + tau / 2.0)?;
+    cells.step(transport, t, t + tau)?;
+    transport.advance(t + tau)
+}
+
+/// The size of the compartment of the state `k` of `model` in a voxel of the tissue fraction
+/// `t`: the value of a state over it is its concentration (1 for a state which is no species).
+fn size(model: &CellModel, k: usize, t: f64) -> f64 {
+    match model.compartment[k] {
+        CellCompartment::Blood => POROSITY * t,
+        CellCompartment::Cells => (1.0 - POROSITY) * t,
+        CellCompartment::Fixed(size) => size,
+        CellCompartment::None => 1.0,
+    }
+}
+
+/// `sum_{k in law, k != link} w_k y_k` of the stored states `stored` of `model`: the coupled
+/// law's amount in the cell.
+fn in_cell(model: &CellModel, stored: &[f64]) -> f64 {
+    let mut sum = 0.0;
+    for &(k, w) in &model.law {
+        if k != model.link {
+            sum += w * stored[model.stored.iter().position(|&s| s == k).unwrap()];
+        }
+    }
+    sum
+}
+
+#[test]
+fn a_closed_voxel_follows_the_cell_model() {
+    let fractions = tissue_fractions();
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let mut transport = closed(&problem, &flow, 0.5, 1);
+    let (model, sbml) = gadoxetate();
+    let model = Arc::new(model);
+    let mut cells = Cells::new(Arc::clone(&model), &mut transport, 1, Precision::Double).unwrap();
+    for s in 0..360 {
+        split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
+    }
+    let (_, ends) = engine_states(&model, &sbml, &fractions, 0.5, 1800.0);
+    let blood = transport.tissue().unwrap();
+    let states = cells.states().unwrap();
+    let voxels = inner(&problem);
+    // The blood's concentration, then that of each stored state, per voxel against the engine:
+    // the largest difference over the voxels relative to the largest value there.
+    let quantities = std::iter::once((model.link, &blood))
+        .chain(model.stored.iter().copied().zip(states.iter()));
+    let mut worst = (0.0f64, String::new());
+    for (k, ours) in quantities {
+        let (mut difference, mut scale) = (0.0f64, 0.0f64);
+        for (i, &v) in voxels.iter().enumerate() {
+            let engine = ends[i][k] / size(&model, k, fractions[i]);
+            difference = difference.max((f64::from(ours[v]) - engine).abs());
+            scale = scale.max(engine.abs());
+        }
+        let relative = match (difference, scale) {
+            (0.0, _) => 0.0,
+            (_, 0.0) => f64::INFINITY,
+            _ => difference / scale,
+        };
+        let id = &model.source.state_ids[k];
+        eprintln!("{id}: largest {scale:.6e}, worst relative difference {relative:.3e}");
+        if relative >= worst.0 {
+            worst = (relative, id.clone());
+        }
+    }
+    eprintln!("worst: {:.3e} ({})", worst.0, worst.1);
+    assert!(worst.0 <= 1e-5, "{worst:?}");
+}
+
+#[test]
+fn the_cell_step_conserves_each_voxel_to_1e_12() {
+    let (model, _) = gadoxetate();
+    let volume = VOXEL_UM.powi(3);
+    let fractions = tissue_fractions();
+    // Each voxel alone through the step of the reference, `couple`: random blood and random
+    // amounts of the species in the cell, one split step.
+    let integrator = HostIntegrator::<f64>::new(&model).unwrap();
+    let m = model.stored.len();
+    let random = random_state(fractions.len() * (m + 1), 11);
+    let mut worst = 0.0f64;
+    for (i, &t) in fractions.iter().enumerate() {
+        let mut u = random[i];
+        let mut stored: Vec<f64> = (model.stored.iter().enumerate())
+            .map(|(j, &k)| match model.species[k] {
+                true => 0.1 * t * random[fractions.len() + i * m + j],
+                false => 0.0,
+            })
+            .collect();
+        let (mut register, mut h) = (0.0, 0.0);
+        let storage = POROSITY * t * volume;
+        let before = storage * u + volume * in_cell(&model, &stored);
+        let voxel = Voxel {
+            tissue: t as f32,
+            porosity: POROSITY,
+            volume,
+        };
+        let cell = CellState {
+            u: &mut u,
+            register: &mut register,
+            stored: &mut stored,
+            h: &mut h,
+        };
+        let coupled = couple(&model, &integrator, 0.0, SPLIT, voxel, cell);
+        assert_eq!(coupled.status, 0, "voxel {i}");
+        let after = storage * u + volume * in_cell(&model, &stored);
+        worst = worst.max(((after - before) / before).abs());
+    }
+    eprintln!("per voxel: worst relative change of the total {worst:.3e}");
+    assert!(worst <= 1e-12, "{worst:e}");
+    // All voxels of the box through the cells: the blood and the cells' amount of the law.
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let mut transport = closed(&problem, &flow, 0.0, 1);
+    transport
+        .set_state(&random_state(transport.cells(), 13))
+        .unwrap();
+    let mut cells = Cells::new(Arc::new(model), &mut transport, 1, Precision::Double).unwrap();
+    let total = |transport: &Transport, cells: &Cells| {
+        transport.amounts().unwrap().blood + cells.amounts().unwrap().coupled
+    };
+    let before = total(&transport, &cells);
+    split_step(&mut transport, &mut cells, 0.0, SPLIT).unwrap();
+    let after = total(&transport, &cells);
+    let relative = ((after - before) / before).abs();
+    eprintln!("the box: relative change of the total {relative:.3e}");
+    assert!(cells.amounts().unwrap().coupled > 0.0);
+    assert!(relative <= 1e-12, "{relative:e}");
+}
+
+#[test]
+fn the_single_cell_step_keeps_the_rounding_of_its_blood_in_the_register() {
+    let (model, _) = gadoxetate();
+    let volume = VOXEL_UM.powi(3);
+    let fractions = tissue_fractions();
+    let integrator = HostIntegrator::<f32>::new(&model).unwrap();
+    let w_link = model.law.iter().find(|&&(k, _)| k == model.link).unwrap().1;
+    let random = random_state(fractions.len(), 17);
+    let (mut worst, mut without) = (0.0f64, 0.0f64);
+    for (i, &t) in fractions.iter().enumerate() {
+        let mut u = random[i] as f32;
+        let mut stored = vec![0.0f32; model.stored.len()];
+        let (mut register, mut h) = (0.0, 0.0f32);
+        let storage = POROSITY * t * volume;
+        // The cell's total of the law: the blood's amount as a `float` of the cell model.
+        let amount = storage * f64::from(u) + register;
+        let total = w_link * f64::from((amount / volume) as f32);
+        let voxel = Voxel {
+            tissue: t as f32,
+            porosity: POROSITY,
+            volume,
+        };
+        let cell = CellState {
+            u: &mut u,
+            register: &mut register,
+            stored: &mut stored,
+            h: &mut h,
+        };
+        let coupled = couple(&model, &integrator, 0.0, SPLIT, voxel, cell);
+        assert_eq!(coupled.status, 0, "voxel {i}");
+        let stored: Vec<f64> = stored.iter().map(|&y| f64::from(y)).collect();
+        let blood = storage * f64::from(u);
+        let after = blood + register + volume * in_cell(&model, &stored);
+        worst = worst.max(((after - volume * total) / (volume * total)).abs());
+        without = without.max(((after - register - volume * total) / (volume * total)).abs());
+    }
+    eprintln!("the total with the register {worst:.3e}, without it {without:.3e}");
+    assert!(worst <= 1e-12, "{worst:e}");
+    assert!(without > 1e-10, "the register holds nothing: {without:e}");
+}
+
+#[test]
+fn no_state_goes_negative() {
+    let (mut transport, _) = set_10_bolus(1, |_| {});
+    let (mut model, _) = gadoxetate();
+    model.rtol = 1e-4;
+    let model = Arc::new(model);
+    let mut cells = Cells::new(Arc::clone(&model), &mut transport, 1, Precision::Double).unwrap();
+    for s in 0..12 {
+        split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
+        let blood = transport.state().unwrap();
+        assert!(
+            blood.iter().all(|&u| u.is_finite() && u >= 0.0),
+            "split step {s}: a blood value below 0"
+        );
+        for (j, values) in cells.states().unwrap().iter().enumerate() {
+            let id = &model.source.state_ids[model.stored[j]];
+            assert!(
+                values.iter().all(|&y| y.is_nan() || y >= 0.0),
+                "split step {s}: {id} below 0"
+            );
+            assert!(
+                values.iter().any(|&y| y.is_finite()),
+                "split step {s}: {id} has no value"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_voxel_without_agent_stays_without_agent() {
+    let fractions = tissue_fractions();
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let plan = plan_at(
+        &problem,
+        &flow,
+        &field(0.0, true, &[], 0.0),
+        &VoxelOptions::default(),
+        0.25,
+    );
+    let mut transport = Transport::new(plan, 1).unwrap();
+    let (model, _) = gadoxetate();
+    let model = Arc::new(model);
+    let mut cells = Cells::new(Arc::clone(&model), &mut transport, 1, Precision::Double).unwrap();
+    for s in 0..5 {
+        split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
+        assert!(transport.state().unwrap().iter().all(|&u| u == 0.0));
+        let states = cells.states().unwrap();
+        let amounts = cells.amounts().unwrap();
+        assert_eq!(amounts.coupled, 0.0, "split step {s}");
+        for (j, &k) in model.stored.iter().enumerate() {
+            let id = &model.source.state_ids[k];
+            let values: Vec<f32> = (inner(&problem).iter()).map(|&v| states[j][v]).collect();
+            assert!(values.iter().all(|y| y.is_finite()), "split step {s}: {id}");
+            if model.species[k] {
+                assert!(values.iter().all(|&y| y == 0.0), "split step {s}: {id}");
+                assert_eq!(amounts.states[j], 0.0, "split step {s}: {id}");
+            }
+        }
+    }
+    assert_eq!(cells.stats().projection, 0.0);
+    assert_eq!(cells.stats().split_steps, 5);
+}
+
+#[test]
+fn voxels_without_tissue_hold_no_cell() {
+    // A thin voxel beside an arterial bead, which the bolus reaches first, and a voxel all lumen.
+    let (mut thin, mut lumen) = (0, 0);
+    let (mut transport, problem) = set_10_bolus(1, |problem| {
+        let grid = problem.grid;
+        let beside_artery = |v: usize| {
+            let ijk = grid.ijk(v);
+            (0..3).any(|d| {
+                (ijk[d] > 0
+                    && problem.bead_tag[v - [1, grid.dims[0], grid.dims[0] * grid.dims[1]][d]] == 1)
+                    || (ijk[d] + 1 < grid.dims[d]
+                        && problem.bead_tag[v + [1, grid.dims[0], grid.dims[0] * grid.dims[1]][d]]
+                            == 1)
+            })
+        };
+        let tissue = |v: usize| problem.bead_tag[v] == 0 && problem.fractions.tissue[v] > 0.0;
+        thin = (0..grid.len())
+            .find(|&v| tissue(v) && beside_artery(v))
+            .unwrap();
+        lumen = (0..grid.len()).rev().find(|&v| tissue(v)).unwrap();
+        problem.fractions.tissue[thin] = 1e-6;
+        problem.fractions.tissue[lumen] = 0.0;
+    });
+    let beads = problem.bead_tag.iter().filter(|&&b| b != 0).count();
+    assert!(beads > 0);
+    let (model, _) = gadoxetate();
+    let mut cells = Cells::new(Arc::new(model), &mut transport, 1, Precision::Double).unwrap();
+    let mut largest = 0.0f32;
+    for s in 0..12 {
+        split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
+        let blood = transport.tissue().unwrap();
+        assert!(
+            blood[thin].is_finite() && blood[thin] >= 0.0,
+            "{}",
+            blood[thin]
+        );
+        let states = cells.states().unwrap();
+        for values in &states {
+            for (v, &y) in values.iter().enumerate() {
+                let cell = problem.bead_tag[v] == 0 && problem.fractions.tissue[v] > 0.0;
+                assert_eq!(y.is_nan(), !cell, "split step {s}, voxel {v}");
+            }
+            assert!(values[thin] >= 0.0, "split step {s}: {}", values[thin]);
+            largest = largest.max(values[thin]);
+        }
+    }
+    assert!(largest > 0.0, "the thin voxel took up nothing");
+}
+
+/// A cell model whose state `y` grows without bound in finite time, `y' = 1e-6 y^3 / Vb^4` from
+/// 1, at `Vb^4 / 2e-6` min: at the blood fraction 0.15 of a voxel of tissue after 253 min, at
+/// that of a voxel of 1 % tissue (0.0015) after 1.5e-4 s. (Not `y' = a y^2`, which Rodas3 steps
+/// across its pole.) The coupled species `S` (in `Vb`) goes into the cells (`P` in `Vc`).
+fn cubic() -> String {
+    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
+    let species = |id: &str, c: &str| {
+        format!(
+            r#"<species id="{id}" compartment="{c}" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
+        )
+    };
+    let reference = |id: &str| {
+        format!(r#"<speciesReference species="{id}" stoichiometry="1" constant="true"/>"#)
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="cubic"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{}{}</listOfSpecies><listOfParameters><parameter id="k" value="1" constant="true"/><parameter id="c" value="1e-6" constant="true"/><parameter id="y" value="1" constant="false"/></listOfParameters><listOfRules><rateRule variable="y"><math {math}><apply><divide/><apply><times/><ci>c</ci><ci>y</ci><ci>y</ci><ci>y</ci></apply><apply><times/><ci>Vb</ci><ci>Vb</ci><ci>Vb</ci><ci>Vb</ci></apply></apply></math></rateRule></listOfRules><listOfReactions><reaction id="uptake" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts><kineticLaw><math {math}><apply><times/><ci>k</ci><ci>S</ci></apply></math></kineticLaw></reaction></listOfReactions></model></sbml>"#,
+        species("S", "Vb"),
+        species("P", "Vc"),
+        reference("S"),
+        reference("P"),
+    )
+}
+
+/// The cell model [`cubic`], coupling `S` to the field `ged`, written into a scratch directory.
+fn cubic_model() -> CellModel {
+    let dir = common::studies::scratch("cells", "cubic");
+    std::fs::write(dir.join("model.xml"), cubic()).unwrap();
+    let (study, _) = study_cells();
+    let spec = CellsSpec {
+        model: "model.xml".into(),
+        species: vec![SpeciesLink {
+            species: "S".into(),
+            field: "ged".into(),
+        }],
+        volumes: VolumeLink {
+            blood: "Vb".into(),
+            cells: "Vc".into(),
+        },
+        parameters: Vec::new(),
+        outputs: Vec::new(),
+        ..study
+    };
+    CellModel::load(&spec, &dir).unwrap()
+}
+
+/// The error of the first split step of the closed box at 0.5 mM on `threads` threads with the
+/// cell model `model`, the inner voxels `thin` of 1 % tissue and the others of tissue alone.
+fn first_split_step(model: &Arc<CellModel>, thin: &[[usize; 3]], threads: usize) -> VoxelError {
+    let (mut problem, flow) = tissue_box(|_| 1.0);
+    for &ijk in thin {
+        problem.fractions.tissue[problem.grid.index(ijk)] = 0.01;
+    }
+    let mut transport = closed(&problem, &flow, 0.5, threads);
+    let mut cells = Cells::new(
+        Arc::clone(model),
+        &mut transport,
+        threads,
+        Precision::Double,
+    )
+    .unwrap();
+    split_step(&mut transport, &mut cells, 0.0, SPLIT).unwrap_err()
+}
+
+#[test]
+fn a_failing_cell_model_names_its_voxel() {
+    // A voxel of 1 % tissue fails, the others step on: with the budget of step attempts its step
+    // falls below 1e-10 of the interval (after about 200 attempts), with 100 attempts it runs out
+    // of them first (the others take about 30).
+    for (max_steps, reason) in [
+        (CELL_MAX_STEPS, "its step fell below 1e-10 of the interval"),
+        (100, "it made 100 step attempts"),
+    ] {
+        let model = Arc::new(cubic_model().with_max_steps_for_tests(max_steps));
+        for threads in [1, 4] {
+            for (thin, named) in [
+                (vec![[3, 2, 2]], [3, 2, 2]),
+                (vec![[3, 2, 2], [2, 1, 1]], [2, 1, 1]),
+            ] {
+                let error = first_split_step(&model, &thin, threads);
+                let message = error.to_string();
+                eprintln!("{threads} threads, thin {thin:?}: {message}");
+                assert!(
+                    matches!(&error, VoxelError::CellStep { voxel, t0, t1, reason: r }
+                        if *voxel == named && *t0 == 0.0 && *t1 == SPLIT && r == reason),
+                    "{error:?}"
+                );
+                assert_eq!(
+                    message,
+                    format!(
+                        "the cell model of voxel {named:?} failed between 0 s and 5 s: {reason}"
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_cell_step_is_bitwise_alike_on_one_and_four_threads() {
+    let run = |threads: usize| {
+        let (mut transport, _) = set_10_bolus(threads, |_| {});
+        let (model, _) = gadoxetate();
+        let mut cells =
+            Cells::new(Arc::new(model), &mut transport, threads, Precision::Double).unwrap();
+        for s in 0..12 {
+            split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
+        }
+        let amounts = cells.amounts().unwrap();
+        let stats = cells.stats();
+        let mut bits: Vec<u64> = (transport.state().unwrap().iter())
+            .map(|u| u.to_bits())
+            .collect();
+        bits.extend(amounts.states.iter().map(|x| x.to_bits()));
+        bits.push(amounts.coupled.to_bits());
+        for values in cells.states().unwrap() {
+            bits.extend(values.iter().map(|y| u64::from(y.to_bits())));
+        }
+        bits.extend([stats.split_steps, stats.accepted, stats.rejected]);
+        bits.push(stats.projection.to_bits());
+        bits
+    };
+    assert!(run(1) == run(4), "the cells differ on one and four threads");
+}
