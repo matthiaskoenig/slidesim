@@ -1,6 +1,7 @@
 //! Helpers of the cell tests: the gadoxetate cell model of the study of set 10, and its states
 //! from sbmlsim-core's engine on the C target, the reference the voxels' cell models are held to.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -70,13 +71,27 @@ pub fn size(model: &CellModel, k: usize, t: f64) -> f64 {
 }
 
 /// The cell model of `sbml`, coupling its species `S` (in `Vb`, the cells in `Vc`) to the field
-/// `ged`, written into a scratch directory of the test `name` of the test binary `binary`.
+/// `ged`, written into the directory `name` of the test binary `binary` under the target's
+/// temporary directory. Several tests (one process each under nextest, or threads of one) load
+/// the same model at once: the file is named by its content and written whole by a rename, never
+/// removed, so no test sees another's half-written or removed file.
 pub fn inline_model(binary: &str, name: &str, sbml: &str) -> CellModel {
-    let dir = super::studies::scratch(binary, name);
-    std::fs::write(dir.join("model.xml"), sbml).unwrap();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voxel-{binary}-{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut hasher = DefaultHasher::new();
+    sbml.hash(&mut hasher);
+    let file = format!("model-{:016x}.xml", hasher.finish());
+    let thread = format!("{:?}", std::thread::current().id());
+    let partial = dir.join(format!(
+        "{file}.{}.{}",
+        std::process::id(),
+        thread.replace(['(', ')'], "")
+    ));
+    std::fs::write(&partial, sbml).unwrap();
+    std::fs::rename(&partial, dir.join(&file)).unwrap();
     let (study, _) = study_cells();
     let spec = CellsSpec {
-        model: "model.xml".into(),
+        model: file.into(),
         species: vec![SpeciesLink {
             species: "S".into(),
             field: "ged".into(),
