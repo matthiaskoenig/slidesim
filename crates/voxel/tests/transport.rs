@@ -207,7 +207,7 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
     // `phi theta h^3` are 37500 and 150000 um^3.
     let grid = Grid::new([[0.0; 3], [200.0, 100.0, 100.0]], 100.0).unwrap();
     let mut fractions = Fractions::new(&grid, &[], false);
-    fractions.tissue = vec![0.25, 1.0];
+    fractions.tissue = vec![0.25, 1.0].into();
     let problem = PerfusionProblem {
         grid,
         face_g: std::array::from_fn(|_| vec![0.0; 2]),

@@ -23,10 +23,10 @@ pub enum OutputJob {
         /// Its value per voxel.
         values: Vec<f32>,
     },
-    /// A field's levels at an output time ([`Store::write_field_levels`]), once they have come
-    /// ([`PendingLevels::wait`]).
-    Field {
-        /// The field's id.
+    /// The levels of an image of `fields` at an output time ([`Store::write_field_levels`]): a
+    /// field's, a cell state's or a signal's, once they have come ([`PendingLevels::wait`]).
+    Image {
+        /// The image's name: a field's id, `cells.<state>`, `mri` or `ct`.
         name: String,
         /// The index of the output time.
         time: usize,
@@ -75,7 +75,7 @@ impl OutputJob {
     /// Whether the job holds an output time's levels, which count against [`PINNED_BUFFERS`].
     fn holds_levels(&self) -> bool {
         match self {
-            OutputJob::Field { .. } => true,
+            OutputJob::Image { .. } => true,
             // A panicking job stands for levels, so that the run's third waits for the first.
             #[cfg(test)]
             OutputJob::Panic => true,
@@ -97,7 +97,7 @@ impl OutputJob {
                     + size_of_val(graph.terminals.as_slice())
                     + size_of_val(flows.as_slice())
             }
-            OutputJob::Field { .. } => 0,
+            OutputJob::Image { .. } => 0,
             #[cfg(test)]
             OutputJob::Panic | OutputJob::Gate { .. } => 0,
         };
@@ -110,7 +110,7 @@ impl OutputJob {
     fn write(self, store: &mut Store) -> Result<(), VoxelError> {
         match self {
             OutputJob::Property { name, values } => store.write_property(&name, &values, None),
-            OutputJob::Field { name, time, levels } => {
+            OutputJob::Image { name, time, levels } => {
                 let first = levels.first();
                 let levels = levels.wait()?;
                 store.write_field_levels(&name, time, &levels, first)
@@ -381,6 +381,7 @@ mod tests {
             times: vec![0.0],
             fields: vec!["c".into()],
             properties: vec!["p".into()],
+            mri_level: None,
         };
         Store::create(&out.0, &grid, &meta).unwrap()
     }

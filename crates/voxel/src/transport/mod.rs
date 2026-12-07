@@ -489,6 +489,15 @@ impl Transport {
         }
     }
 
+    /// On the CPU the concentration of each cell (mM, in the order of [`Transport::state`]) and
+    /// the plan; `None` on a CUDA device.
+    pub(crate) fn on_cpu(&self) -> Option<(&[f64], &TransportPlan)> {
+        match &self.backend {
+            Backend::Cpu { state, plan, .. } => Some((&state.u, plan)),
+            Backend::Cuda { .. } => None,
+        }
+    }
+
     /// The blood of the tissue cells, for the cells to exchange with: on a CUDA device after the
     /// steps queued.
     pub(crate) fn blood(&mut self) -> Blood<'_> {
@@ -501,6 +510,15 @@ impl Transport {
                 blood: state.blood(),
                 flows,
             },
+        }
+    }
+
+    /// On a CUDA device the blood of the tissue cells and the nodes after the steps queued
+    /// ([`DeviceBlood`]) and the flows; `None` on the CPU.
+    pub(crate) fn device_blood(&self) -> Option<(DeviceBlood, &FlowsIn)> {
+        match &self.backend {
+            Backend::Cpu { .. } => None,
+            Backend::Cuda { state, flows } => Some((state.blood(), flows)),
         }
     }
 
@@ -570,7 +588,7 @@ impl Transport {
     /// Errors: [`VoxelError::Cuda`] where a launch, the copy or a host buffer's allocation fails
     /// on a CUDA device.
     pub fn field_levels(&mut self, levels: FieldLevels) -> Result<PendingLevels, VoxelError> {
-        let dims = multiscale::level_dims(self.dims);
+        let dims = contracts::level_dims(self.dims);
         let first = levels.first(dims.len());
         match &mut self.backend {
             Backend::Cpu { pool, state, plan } => Ok(PendingLevels::ready(

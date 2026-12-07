@@ -8,6 +8,7 @@ use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph};
 pub mod balls;
 pub mod cells;
 pub mod entries;
+pub mod observe;
 pub mod reference;
 pub mod studies;
 pub mod sweep;
@@ -109,7 +110,7 @@ pub fn beads_past_32_bit_indices() -> PerfusionProblem {
         root_pa: Vec::new(),
         fractions: Fractions {
             lumen: Vec::new(),
-            tissue: Vec::new(),
+            tissue: Vec::new().into(),
         },
     }
 }

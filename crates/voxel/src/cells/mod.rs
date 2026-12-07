@@ -24,6 +24,7 @@ use crate::VoxelError;
 use crate::transport::{Blood, Transport};
 
 pub use cpu::CpuCells;
+pub(crate) use cpu::{coupled, coupled_terms};
 pub use gpu::DeviceCells;
 pub use model::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel};
 
@@ -54,6 +55,10 @@ pub struct CellStats {
     /// the voxels and the split steps ([`coupling::couple`]).
     pub projection: f64,
 }
+
+/// What [`Cells::each_state`] hands each state's values to: the state's place among the stored
+/// states and its concentration per voxel.
+pub type EachState<'a> = dyn FnMut(usize, Vec<f32>) -> Result<(), VoxelError> + 'a;
 
 /// The cells of a transport, where it runs.
 #[derive(Debug)]
@@ -171,13 +176,30 @@ impl Cells {
 
     /// Per stored state ([`CellModel::stored`]) its concentration in its compartment per voxel
     /// ([`crate::Grid::index`] order): a species' amount over its compartment's share of the
-    /// voxel (or its fixed size), another state's value; NaN in a voxel without a cell.
+    /// voxel (or its fixed size), another state's value; NaN in a voxel without a cell. Every
+    /// state at once ([`Cells::each_state`] holds one at a time).
     ///
     /// Errors: none on the CPU; [`VoxelError::Cuda`] where a copy fails.
     pub fn states(&self) -> Result<Vec<Vec<f32>>, VoxelError> {
+        let all: Vec<usize> = (0..self.model().stored.len()).collect();
+        let mut states = Vec::with_capacity(all.len());
+        self.each_state(&all, &mut |_, values| {
+            states.push(values);
+            Ok(())
+        })?;
+        Ok(states)
+    }
+
+    /// The concentration per voxel of each stored state of `states` (places among
+    /// [`CellModel::stored`]) as [`Cells::states`] gives it, handed to `each` with its place one
+    /// state after the other in the order of `states`, so the host holds one state's values at a
+    /// time (on a CUDA device each state copied from it in turn).
+    ///
+    /// Errors: those of `each`; [`VoxelError::Cuda`] where a copy from a CUDA device fails.
+    pub fn each_state(&self, states: &[usize], each: &mut EachState<'_>) -> Result<(), VoxelError> {
         match self {
-            Cells::Cpu(cells) => Ok(cells.states()),
-            Cells::Cuda(cells) => cells.states(),
+            Cells::Cpu(cells) => cells.each_state(states, each),
+            Cells::Cuda(cells) => cells.each_state(states, each),
         }
     }
 
@@ -191,6 +213,49 @@ impl Cells {
         match self {
             Cells::Cpu(cells) => Ok(cells.stored_values()),
             Cells::Cuda(cells) => cells.stored(),
+        }
+    }
+
+    /// Sets the value of each stored state ([`CellModel::stored`]) per voxel to `values`, as
+    /// [`Cells::stored`] gives them, a voxel without a cell left out: a state of the tests'
+    /// choosing.
+    ///
+    /// Errors: [`VoxelError::Contract`] for other than a value per voxel of each stored state,
+    /// and on a CUDA device.
+    ///
+    /// For the tests alone (the observation of a cell state set from outside), not part of the
+    /// crate's API.
+    #[doc(hidden)]
+    pub fn set_stored(&mut self, values: &[Vec<f64>]) -> Result<(), VoxelError> {
+        match self {
+            Cells::Cpu(cells) => cells.set_stored(values),
+            Cells::Cuda(_) => Err(invalid(
+                "the tests set the cells' states on the CPU alone".into(),
+            )),
+        }
+    }
+
+    /// The cell model of the cells.
+    pub fn model(&self) -> &CellModel {
+        match self {
+            Cells::Cpu(cells) => cells.model(),
+            Cells::Cuda(cells) => cells.model(),
+        }
+    }
+
+    /// The cells on the CPU, `None` on a CUDA device.
+    pub(crate) fn on_cpu(&self) -> Option<&CpuCells> {
+        match self {
+            Cells::Cpu(cells) => Some(cells),
+            Cells::Cuda(_) => None,
+        }
+    }
+
+    /// The cells on a CUDA device, `None` on the CPU.
+    pub(crate) fn on_device(&self) -> Option<&DeviceCells> {
+        match self {
+            Cells::Cpu(_) => None,
+            Cells::Cuda(cells) => Some(cells),
         }
     }
 

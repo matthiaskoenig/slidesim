@@ -338,7 +338,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
         root_pa: Vec::new(),
         fractions: Fractions {
             lumen: Vec::new(),
-            tissue: Vec::new(),
+            tissue: Vec::new().into(),
         },
     };
     let gpu = Device::Cuda(dev);

@@ -339,8 +339,8 @@ fn voxels_without_tissue_hold_no_cell() {
             .find(|&v| tissue(v) && beside_artery(v))
             .unwrap();
         lumen = (0..grid.len()).rev().find(|&v| tissue(v)).unwrap();
-        problem.fractions.tissue[thin] = 1e-6;
-        problem.fractions.tissue[lumen] = 0.0;
+        std::sync::Arc::make_mut(&mut problem.fractions.tissue)[thin] = 1e-6;
+        std::sync::Arc::make_mut(&mut problem.fractions.tissue)[lumen] = 0.0;
     });
     let beads = problem.bead_tag.iter().filter(|&&b| b != 0).count();
     assert!(beads > 0);
@@ -373,7 +373,8 @@ fn voxels_without_tissue_hold_no_cell() {
 fn first_split_step(model: &Arc<CellModel>, thin: &[[usize; 3]], threads: usize) -> VoxelError {
     let (mut problem, flow) = tissue_box(|_| 1.0);
     for &ijk in thin {
-        problem.fractions.tissue[problem.grid.index(ijk)] = 0.01;
+        let at = problem.grid.index(ijk);
+        std::sync::Arc::make_mut(&mut problem.fractions.tissue)[at] = 0.01;
     }
     let mut transport = closed(&problem, &flow, 0.5, threads);
     let mut cells = Cells::new(

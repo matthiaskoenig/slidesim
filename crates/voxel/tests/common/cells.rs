@@ -53,7 +53,7 @@ pub fn tissue_box_at(
 ) -> (PerfusionProblem, PerfusionSolution) {
     let mut problem = box_with_bead_faces(BOX, voxel_um, 0.0, 100.0);
     for (i, v) in inner(&problem).into_iter().enumerate() {
-        problem.fractions.tissue[v] = tissue(i) as f32;
+        std::sync::Arc::make_mut(&mut problem.fractions.tissue)[v] = tissue(i) as f32;
     }
     let device = Device::Cpu { threads: 1 };
     let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();

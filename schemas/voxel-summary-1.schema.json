@@ -336,6 +336,72 @@
         }
       ]
     },
+    "VoxelObservationSummary": {
+      "additionalProperties": false,
+      "description": "The observation of a voxel run: the region curves at every output and curve time, and the\nimages of the MRI signal and the CT attenuation at every output time.",
+      "properties": {
+        "lumen_unreached": {
+          "description": "The lumen voxels that reach no voxel holding vessel pieces through lumen voxels: their\nlumen counts with concentration 0.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "lumen_voxels": {
+          "description": "The voxels which hold lumen (a tissue fraction below 1, in the trees mode), each with the\nvessel pieces whose concentration is its lumen's.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mri_level": {
+          "description": "The level of the image `mri` that is the MRI volume, `voxel.mri.level`; `None` (`null`)\nwithout MRI.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "regions": {
+          "description": "The regions of the curves, `all` (the whole grid) first, then the study's\n`voxel.regions` in their order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "timings": {
+          "$ref": "#/$defs/VoxelObservationTimings",
+          "description": "The time of the observation."
+        }
+      },
+      "required": [
+        "regions",
+        "lumen_voxels",
+        "lumen_unreached",
+        "timings"
+      ],
+      "type": "object"
+    },
+    "VoxelObservationTimings": {
+      "additionalProperties": false,
+      "description": "The wall time in s of the observation of a voxel run.",
+      "properties": {
+        "curves": {
+          "description": "The region curves at the output and curve times.",
+          "format": "double",
+          "type": "number"
+        },
+        "volumes": {
+          "description": "The images at the output times: the signals, the attenuation and the cells' states per\nvoxel and their levels (handing them to the store's writer counts as output).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "curves",
+        "volumes"
+      ],
+      "type": "object"
+    },
     "VoxelPerfusionSummary": {
       "additionalProperties": false,
       "description": "The steady perfusion of a voxel run. Flows in um^3/s, positive into the tissue and the trees\nfrom outside the domain.",
@@ -415,6 +481,11 @@
           "format": "double",
           "type": "number"
         },
+        "observation": {
+          "description": "The observation: its setup (the regions, the lumen map), its curves at the stops\n([`VoxelObservationTimings::curves`]) and its images at the output times\n([`VoxelObservationTimings::volumes`]); with cells and without regions, MRI or CT their\nimages alone.",
+          "format": "double",
+          "type": "number"
+        },
         "output": {
           "description": "The wall time the run waited for its store: the properties and the vessels (in the beads\nmode with the trees' graph) handed to the store's writer, the fields at the output times\n(their levels made and handed to it, the steps going on while it writes them), the wait\nfor the writer to finish and the totals.",
           "format": "double",
@@ -446,6 +517,7 @@
         "perfusion",
         "transport",
         "cells",
+        "observation",
         "output",
         "total"
       ],
@@ -575,6 +647,17 @@
     "grid": {
       "$ref": "#/$defs/GridMeta",
       "description": "The voxel grid."
+    },
+    "observation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VoxelObservationSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The observation of the study's `voxel.regions`, `voxel.mri` and `voxel.ct`; `None`\n(`null`) for a study without any of them."
     },
     "perfusion": {
       "$ref": "#/$defs/VoxelPerfusionSummary",

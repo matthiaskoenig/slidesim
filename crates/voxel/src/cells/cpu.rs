@@ -7,11 +7,11 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use super::coupling::{CellScratch, CellState, HostIntegrator, Voxel, couple};
-use super::{CellAmounts, CellInitial, CellModel, CellStats, failure, size};
+use super::{CellAmounts, CellInitial, CellModel, CellStats, EachState, failure, size};
 use crate::VoxelError;
 use crate::reduce::{Accumulator, Neumaier, grid_sum};
-use crate::transport::TransportPlan;
 use crate::transport::plan::NONE;
+use crate::transport::{TransportPlan, as_value};
 
 /// The cells of a block, the unit of work of the pool.
 const BLOCK: usize = 16;
@@ -165,8 +165,13 @@ impl CpuCells {
         Ok(())
     }
 
+    /// The cell model.
+    pub(crate) fn model(&self) -> &CellModel {
+        &self.model
+    }
+
     /// The stored states of the cell in the voxel `v`, `None` where it holds none.
-    fn stored(&self, v: u64) -> Option<&[f64]> {
+    pub(crate) fn stored(&self, v: u64) -> Option<&[f64]> {
         let c = self.plan.voxel_cell[v as usize];
         let width = self.model.stored.len() + 1;
         (c != NONE).then(|| &self.cells[c as usize * width + 1..(c as usize + 1) * width])
@@ -176,15 +181,7 @@ impl CpuCells {
     pub(crate) fn amounts(&self) -> CellAmounts {
         let model = &self.model;
         let (dims, volume) = (self.plan.dims, self.plan.grid.voxel_volume_um3());
-        let w_link = (model.law.iter())
-            .find(|&&(k, _)| k == model.link)
-            .map(|&(_, w)| w)
-            .expect("the coupled species is in its law (CellModel::load)");
-        // The coupled law's states in the cell, by their place among the stored states.
-        let terms: Vec<(usize, f64)> = (model.law.iter())
-            .filter(|&&(k, _)| k != model.link)
-            .map(|&(k, w)| (stored_index(model, k), w / w_link))
-            .collect();
+        let terms = coupled_terms(model);
         self.pool.install(|| {
             let states = (model.stored.iter().enumerate())
                 .filter(|&(_, &k)| model.species[k])
@@ -192,15 +189,8 @@ impl CpuCells {
                     volume * grid_sum::<Neumaier>(dims, |v| self.stored(v).map(|y| y[j])).value()
                 })
                 .collect();
-            let coupled = grid_sum::<Neumaier>(dims, |v| {
-                self.stored(v).map(|y| {
-                    let mut sum = 0.0;
-                    for &(j, w) in &terms {
-                        sum += w * y[j];
-                    }
-                    sum
-                })
-            });
+            let coupled =
+                grid_sum::<Neumaier>(dims, |v| self.stored(v).map(|y| coupled(&terms, y)));
             CellAmounts {
                 states,
                 coupled: volume * coupled.value(),
@@ -208,26 +198,34 @@ impl CpuCells {
         })
     }
 
-    /// The concentration of each stored state in its compartment per voxel, NaN where the voxel
-    /// holds no cell ([`super::Cells::states`]).
-    pub(crate) fn states(&self) -> Vec<Vec<f32>> {
+    /// The concentration in its compartment per voxel of each stored state of `states`, NaN
+    /// where the voxel holds no cell, handed to `each` one state after the other
+    /// ([`super::Cells::each_state`]).
+    ///
+    /// Errors: those of `each`.
+    pub(crate) fn each_state(
+        &self,
+        states: &[usize],
+        each: &mut EachState<'_>,
+    ) -> Result<(), VoxelError> {
         let (model, plan) = (&self.model, &self.plan);
-        self.pool.install(|| {
-            (model.stored.iter().enumerate())
-                .map(|(j, &k)| {
-                    (0..plan.voxel_cell.len())
-                        .into_par_iter()
-                        .map(|v| match self.stored(v as u64) {
-                            None => f32::NAN,
-                            Some(y) => {
-                                let t = f64::from(plan.tissue[v]);
-                                (y[j] / size(model, plan.porosity, k, t)) as f32
-                            }
-                        })
-                        .collect()
-                })
-                .collect()
-        })
+        for &j in states {
+            let k = model.stored[j];
+            let values = self.pool.install(|| {
+                (0..plan.voxel_cell.len())
+                    .into_par_iter()
+                    .map(|v| match self.stored(v as u64) {
+                        None => f32::NAN,
+                        Some(y) => {
+                            let t = f64::from(plan.tissue[v]);
+                            as_value(y[j] / size(model, plan.porosity, k, t))
+                        }
+                    })
+                    .collect()
+            });
+            each(j, values)?;
+        }
+        Ok(())
     }
 
     /// The value of each stored state per voxel, NaN where the voxel holds none
@@ -249,6 +247,50 @@ impl CpuCells {
     pub(crate) fn stats(&self) -> CellStats {
         self.stats
     }
+
+    /// Sets the stored states of every cell to `values`, a value per voxel of each stored
+    /// state as [`CpuCells::stored_values`] gives them (a voxel without a cell left out).
+    ///
+    /// Errors: [`VoxelError::Contract`] for other than a value per voxel of each stored state.
+    pub(crate) fn set_stored(&mut self, values: &[Vec<f64>]) -> Result<(), VoxelError> {
+        let voxels = self.plan.voxel_cell.len();
+        if values.len() != self.model.stored.len() || values.iter().any(|v| v.len() != voxels) {
+            return Err(super::invalid(format!(
+                "the cells' stored states are {} values of each of {voxels} voxels",
+                self.model.stored.len()
+            )));
+        }
+        let width = self.model.stored.len() + 1;
+        for (c, &v) in self.voxels.iter().enumerate() {
+            for (j, state) in values.iter().enumerate() {
+                self.cells[c * width + 1 + j] = state[v as usize];
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The states of the conservation law of the coupled species of `model` but that species, by
+/// their place among the stored states, each with its coefficient over the coupled species'.
+pub(crate) fn coupled_terms(model: &CellModel) -> Vec<(usize, f64)> {
+    let w_link = (model.law.iter())
+        .find(|&&(k, _)| k == model.link)
+        .map(|&(_, w)| w)
+        .expect("the coupled species is in its law (CellModel::load)");
+    (model.law.iter())
+        .filter(|&&(k, _)| k != model.link)
+        .map(|&(k, w)| (stored_index(model, k), w / w_link))
+        .collect()
+}
+
+/// The coupled field's amount in a cell of the stored states `y` over the voxel's volume: the
+/// sum of `w y_j` over `terms` ([`coupled_terms`]) in their order.
+pub(crate) fn coupled(terms: &[(usize, f64)], y: &[f64]) -> f64 {
+    let mut sum = 0.0;
+    for &(j, w) in terms {
+        sum += w * y[j];
+    }
+    sum
 }
 
 /// The place of the state `k` of `model` among its stored states.

@@ -4,8 +4,9 @@
 //! perfusion (the flows by the roots, the beads and the terminals, the solver's iterations,
 //! residual and imbalance), the transport of each field (its step, the step's diffusion bound,
 //! the steps taken, the depth of its sweep, its Courant number, its balance and timings), the
-//! cells coupled to a field (the model, its split steps and their integration) and the wall time
-//! of each phase. Units: flows um^3/s, pressures Pa, times s.
+//! cells coupled to a field (the model, its split steps and their integration), the observation
+//! (the regions of the curves, the MRI's level, the lumen map) and the wall time of each phase.
+//! Units: flows um^3/s, pressures Pa, times s.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,9 @@ pub struct VoxelSummary {
     /// The cells of the study's `cells` section, coupled to the blood of a field; `None` (`null`)
     /// for a study without them.
     pub cells: Option<VoxelCellsSummary>,
+    /// The observation of the study's `voxel.regions`, `voxel.mri` and `voxel.ct`; `None`
+    /// (`null`) for a study without any of them.
+    pub observation: Option<VoxelObservationSummary>,
     /// The time of each phase.
     pub phases: VoxelPhases,
 }
@@ -79,6 +83,11 @@ pub struct VoxelPhases {
     /// 0 for a study without them. There the copies of the cells' counts and amounts between
     /// the host and the device count in no phase.
     pub cells: f64,
+    /// The observation: its setup (the regions, the lumen map), its curves at the stops
+    /// ([`VoxelObservationTimings::curves`]) and its images at the output times
+    /// ([`VoxelObservationTimings::volumes`]); with cells and without regions, MRI or CT their
+    /// images alone.
+    pub observation: f64,
     /// The wall time the run waited for its store: the properties and the vessels (in the beads
     /// mode with the trees' graph) handed to the store's writer, the fields at the output times
     /// (their levels made and handed to it, the steps going on while it writes them), the wait
@@ -264,6 +273,38 @@ pub struct VoxelCellsTimings {
     /// the output and the curve times: on a CUDA device the time the device ran their kernels,
     /// from CUDA events around each launch, the copies of their counts and amounts aside.
     pub steps: f64,
+}
+
+/// The observation of a voxel run: the region curves at every output and curve time, and the
+/// images of the MRI signal and the CT attenuation at every output time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelObservationSummary {
+    /// The regions of the curves, `all` (the whole grid) first, then the study's
+    /// `voxel.regions` in their order.
+    pub regions: Vec<String>,
+    /// The level of the image `mri` that is the MRI volume, `voxel.mri.level`; `None` (`null`)
+    /// without MRI.
+    pub mri_level: Option<u32>,
+    /// The voxels which hold lumen (a tissue fraction below 1, in the trees mode), each with the
+    /// vessel pieces whose concentration is its lumen's.
+    pub lumen_voxels: u64,
+    /// The lumen voxels that reach no voxel holding vessel pieces through lumen voxels: their
+    /// lumen counts with concentration 0.
+    pub lumen_unreached: u64,
+    /// The time of the observation.
+    pub timings: VoxelObservationTimings,
+}
+
+/// The wall time in s of the observation of a voxel run.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelObservationTimings {
+    /// The region curves at the output and curve times.
+    pub curves: f64,
+    /// The images at the output times: the signals, the attenuation and the cells' states per
+    /// voxel and their levels (handing them to the store's writer counts as output).
+    pub volumes: f64,
 }
 
 /// The JSON schema of [`VoxelSummary`].

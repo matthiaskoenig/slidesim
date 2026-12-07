@@ -434,8 +434,8 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
         Precision::Single,
     )
     .unwrap();
-    // The bytes the buffers of the flows, the transport and its output hold are those counted,
-    // with the counts of the build.
+    // The bytes the buffers of the flows with the run's output, and the transport hold are those
+    // counted, with the counts of the build.
     let held = dev.live_bytes() - before;
     let counts = flows.counts();
     let exact: u64 = (flows_buffers(&sizes, &counts, Precision::Single).iter())
@@ -488,6 +488,7 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
     );
     let early = sweep_bytes(&sizes, early_depth(&sizes), Precision::Single) + output_bytes(&sizes);
     let late = flows_bytes(&sizes, &counts, Precision::Single)
+        + output_bytes(&sizes)
         + transport_bytes(&sizes, &counts, depth, Precision::Single);
     assert!(
         early >= late,

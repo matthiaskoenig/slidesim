@@ -16,6 +16,7 @@ pub mod fractions;
 mod graph;
 mod grid;
 pub mod host;
+pub mod observe;
 pub mod perfusion;
 pub mod problem;
 pub mod reduce;

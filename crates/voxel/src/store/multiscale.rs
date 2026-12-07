@@ -13,26 +13,12 @@
 //! weight is 0. The sums run in `f64` over the block in a fixed order (z, then y, then x), so a
 //! level is the same bit for bit on any number of threads.
 
+use contracts::CHUNK;
 use rayon::prelude::*;
-
-/// The edge of a chunk of a level, in voxels.
-pub const CHUNK: usize = 64;
 
 /// The most voxels along an axis of a shard of a level: [`SHARD`] / [`CHUNK`] = 4 chunks
 /// ([`shard_dims`]).
 pub const SHARD: usize = 256;
-
-/// The voxels along x, y and z of each level of an image of `dims` voxels: level 0 is `dims`,
-/// each next one halves every axis rounding up, and the last is the first that fits a chunk.
-pub fn level_dims(dims: [usize; 3]) -> Vec<[usize; 3]> {
-    let mut levels = vec![dims];
-    let mut d = dims;
-    while d.iter().any(|&n| n > CHUNK) {
-        d = d.map(|n| n.div_ceil(2));
-        levels.push(d);
-    }
-    levels
-}
 
 /// The voxels along x, y and z of a shard of a level of `dims` voxels: [`SHARD`] (4 chunks) per
 /// axis, or the whole chunks the level needs where fewer, so a shard never reaches far past its
@@ -98,7 +84,7 @@ pub(crate) fn coarsen(
 }
 
 /// The levels from `first` on of an image of the levels `levels` (their dims, finest first:
-/// [`level_dims`] for a store's) whose level 0 is `values`, as a store writes them
+/// [`contracts::level_dims`] for a store's) whose level 0 is `values`, as a store writes them
 /// ([`super::Store::write_field_levels`]): `values` itself where `first` is 0, then the coarse
 /// levels ([`coarse_levels`], weighted by `weight` or plain where it is `None`).
 pub fn levels_from(
@@ -117,11 +103,11 @@ pub fn levels_from(
 }
 
 /// The levels from `first` on, at least from 1, of an image of the levels `levels` (their dims,
-/// finest first: [`level_dims`] for a store's) whose level 0 is `values` (a value per voxel of
-/// `levels[0]`, NaN where it has none), each a `f32` per voxel of its level: each coarse level
-/// made from the sums of the one before over its blocks, weighted by `weight` (a weight per voxel
-/// of level 0, none for a NaN value) or plain where it is `None`, in `f64`, and rounded to `f32`
-/// (NaN where its weight is 0) once made. Empty for an image of one level.
+/// finest first: [`contracts::level_dims`] for a store's) whose level 0 is `values` (a value per
+/// voxel of `levels[0]`, NaN where it has none), each a `f32` per voxel of its level: each
+/// coarse level made from the sums of the one before over its blocks, weighted by `weight` (a
+/// weight per voxel of level 0, none for a NaN value) or plain where it is `None`, in `f64`, and
+/// rounded to `f32` (NaN where its weight is 0) once made. Empty for an image of one level.
 pub fn coarse_levels(
     levels: &[[usize; 3]],
     values: &[f32],

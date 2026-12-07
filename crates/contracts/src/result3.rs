@@ -43,19 +43,26 @@ pub struct Result3Meta {
     pub grid: GridMeta,
     /// The output times in s, strictly increasing: the indices along `t` of every field.
     pub times: Vec<f64>,
-    /// The names of the images `fields/<name>`, which change over time, in order.
+    /// The names of the images `fields/<name>`, which change over time, in order: the study's
+    /// fields, then with cells `cells.<state>` per species state the cells store, then `mri` and
+    /// `ct` where the study has those protocols.
     pub fields: Vec<String>,
     /// The names of the images `properties/<name>`, fixed over the run, in order.
     pub properties: Vec<String>,
+    /// The level of the image `fields/mri` that is the MRI volume (its voxel `2^m` voxels of the
+    /// grid on a side), one of the grid's levels ([`crate::level_dims`]); `None` (`null`) without
+    /// the image.
+    pub mri_level: Option<u32>,
 }
 
 impl Result3Meta {
     /// Whether the attributes are those of a `result/3` store: the contract, a grid of positive
     /// voxel size and dims and a finite corner, finite output times strictly increasing, and the
     /// names of the fields and of the properties each unique among them, none empty and none
-    /// holding `/` (a name is a node of the store), and no field named as an array of the
-    /// vessel pieces (`start`, `end`, `radius`, `tree`, `flow`), beside which `vessels/<field>`
-    /// holds its lumen concentrations.
+    /// holding `/` (a name is a node of the store), no field named as an array of the vessel
+    /// pieces (`start`, `end`, `radius`, `tree`, `flow`), beside which `vessels/<field>` holds
+    /// its lumen concentrations, and an `mri_level` exactly beside the image `mri`, at most the
+    /// coarsest level of the grid.
     ///
     /// Errors: [`ContractError::UnsupportedVersion`] for another contract,
     /// [`ContractError::Invalid`] naming what is wrong otherwise.
@@ -116,6 +123,26 @@ impl Result3Meta {
                  beside which vessels/<field> holds a field's lumen concentrations"
             )));
         }
+        let has_mri = self.fields.iter().any(|f| f == "mri");
+        if has_mri && self.mri_level.is_none() {
+            return Err(invalid(
+                "fields: the image 'mri' without an mri_level, the level that is the MRI volume"
+                    .into(),
+            ));
+        }
+        if let Some(m) = self.mri_level {
+            if !has_mri {
+                return Err(invalid(format!(
+                    "mri_level {m}: the fields have no image 'mri' whose level it names"
+                )));
+            }
+            let coarsest = crate::level_dims(dims).len() - 1;
+            if m as usize > coarsest {
+                return Err(invalid(format!(
+                    "mri_level {m} is above the coarsest level {coarsest} of the grid"
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -150,6 +177,7 @@ mod tests {
             times: vec![0.0, 1.0],
             fields: vec!["ged".into()],
             properties: vec!["pressure".into(), "tissue_fraction".into()],
+            mri_level: None,
         }
     }
 

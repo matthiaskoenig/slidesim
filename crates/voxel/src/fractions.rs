@@ -10,6 +10,7 @@
 //! capsules or of the threads.
 
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use vessels::Capsule;
@@ -49,8 +50,9 @@ pub struct Fractions {
     /// The share of each voxel the vessels' lumen fills, in `[0, 1]`: a multiple of 1/64, the
     /// share of its samples inside a capsule ([`lumen_fraction`]).
     pub lumen: Vec<f32>,
-    /// The share of each voxel the tissue fills, `1 - lumen`.
-    pub tissue: Vec<f32>,
+    /// The share of each voxel the tissue fills, `1 - lumen`: shared with the run's observation
+    /// ([`crate::observe::Observation`]), which keeps it after the problem is dropped.
+    pub tissue: Arc<[f32]>,
 }
 
 impl Fractions {

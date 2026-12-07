@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use contracts::{
-    AxialSpec, Coefficient, Condition, ContractError, Inflow, MeshSource, Polygons, Precision,
-    ResultMeta, Scene, Study, Table, TerminalKind, VesselSize, VesselSpec, VoxelOptions, VoxelSpec,
-    VoxelTerminals, check_fem, check_maps, check_voxels, grid_dims, names_voxel_scene,
+    AxialSpec, Coefficient, Condition, ContractError, Inflow, MeshSource, MriProtocol, Polygons,
+    Precision, ResultMeta, Scene, Study, Table, TerminalKind, VesselSize, VesselSpec, VoxelOptions,
+    VoxelSpec, VoxelTerminals, check_fem, check_maps, check_voxels, grid_dims, names_voxel_scene,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -249,10 +249,12 @@ fn schemas_are_current() {
     }
 }
 
-/// A `voxel-summary/1` of a run of one field on the CPU in `phases` with the cells `cells`.
+/// A `voxel-summary/1` of a run of one field on the CPU in `phases` with the cells `cells` and the
+/// observation `observation`.
 fn voxel_summary(
     phases: contracts::VoxelPhases,
     cells: Option<contracts::VoxelCellsSummary>,
+    observation: Option<contracts::VoxelObservationSummary>,
 ) -> contracts::VoxelSummary {
     contracts::VoxelSummary {
         version: contracts::VOXEL_SUMMARY_VERSION.into(),
@@ -296,6 +298,7 @@ fn voxel_summary(
             },
         }],
         cells,
+        observation,
         phases,
     }
 }
@@ -345,8 +348,9 @@ fn the_voxel_summary_schema_has_the_cells() {
         perfusion: 1.0,
         transport: 2.0,
         cells: 3.0,
+        observation: 0.5,
         output: 0.25,
-        total: 7.0,
+        total: 7.5,
     };
     let cells = contracts::VoxelCellsSummary {
         model: "../../models/gdeobdtpa_liver.xml".into(),
@@ -367,8 +371,8 @@ fn the_voxel_summary_schema_has_the_cells() {
         },
     };
     for summary in [
-        voxel_summary(phases, Some(cells)),
-        voxel_summary(phases, None),
+        voxel_summary(phases, Some(cells), None),
+        voxel_summary(phases, None, None),
     ] {
         let doc = serde_json::to_value(&summary).unwrap();
         let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
@@ -376,12 +380,147 @@ fn the_voxel_summary_schema_has_the_cells() {
         let read: contracts::VoxelSummary = serde_json::from_value(doc).unwrap();
         assert_eq!(read, summary);
     }
-    let mut doc = serde_json::to_value(voxel_summary(phases, None)).unwrap();
+    let mut doc = serde_json::to_value(voxel_summary(phases, None, None)).unwrap();
     assert_eq!(doc["cells"], serde_json::Value::Null);
     doc["phases"].as_object_mut().unwrap().remove("cells");
     assert!(
         !validator.is_valid(&doc),
         "a summary without the phase of the cells"
+    );
+}
+
+/// The schema of `voxel-summary/1` has the observation of a run, `null` without regions, MRI or
+/// CT, every key of its required but the MRI's level (`null` without MRI), and the wall time of
+/// the phase `observation`, required: a summary with an observation and one without validate,
+/// one without the phase does not.
+#[test]
+fn the_voxel_summary_schema_has_the_observation() {
+    let schema = contracts::schema_voxel_summary();
+    let required = |def: &serde_json::Value| -> Vec<String> {
+        serde_json::from_value(def["required"].clone()).unwrap()
+    };
+    assert_eq!(
+        schema["properties"]["observation"]["anyOf"],
+        serde_json::json!([{"$ref": "#/$defs/VoxelObservationSummary"}, {"type": "null"}]),
+        "{schema}"
+    );
+    let defs = &schema["$defs"];
+    assert!(required(&defs["VoxelPhases"]).contains(&"observation".to_string()));
+    assert_eq!(
+        required(&defs["VoxelObservationSummary"]),
+        ["regions", "lumen_voxels", "lumen_unreached", "timings"]
+    );
+    assert_eq!(
+        defs["VoxelObservationSummary"]["properties"]["mri_level"]["type"],
+        serde_json::json!(["integer", "null"])
+    );
+    assert_eq!(
+        required(&defs["VoxelObservationTimings"]),
+        ["curves", "volumes"]
+    );
+    for def in ["VoxelObservationSummary", "VoxelObservationTimings"] {
+        assert_eq!(defs[def]["additionalProperties"], false, "{def}");
+    }
+
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let phases = contracts::VoxelPhases {
+        setup: 0.5,
+        perfusion: 1.0,
+        transport: 2.0,
+        cells: 0.0,
+        observation: 0.75,
+        output: 0.25,
+        total: 4.5,
+    };
+    let observation = contracts::VoxelObservationSummary {
+        regions: vec!["all".into(), "left".into()],
+        mri_level: Some(1),
+        lumen_voxels: 1200,
+        lumen_unreached: 0,
+        timings: contracts::VoxelObservationTimings {
+            curves: 0.5,
+            volumes: 0.25,
+        },
+    };
+    let without_mri = contracts::VoxelObservationSummary {
+        mri_level: None,
+        ..observation.clone()
+    };
+    for summary in [
+        voxel_summary(phases, None, Some(observation)),
+        voxel_summary(phases, None, Some(without_mri)),
+        voxel_summary(phases, None, None),
+    ] {
+        let doc = serde_json::to_value(&summary).unwrap();
+        let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+        assert!(errors.is_empty(), "{errors:?}\n{doc}");
+        let read: contracts::VoxelSummary = serde_json::from_value(doc).unwrap();
+        assert_eq!(read, summary);
+    }
+    let mut doc = serde_json::to_value(voxel_summary(phases, None, None)).unwrap();
+    assert_eq!(doc["observation"], serde_json::Value::Null);
+    doc["phases"].as_object_mut().unwrap().remove("observation");
+    assert!(
+        !validator.is_valid(&doc),
+        "a summary without the phase of the observation"
+    );
+}
+
+/// The root attributes of `result/3` take the level of the MRI volume in `fields/mri`, `null`
+/// without MRI: the schema validates both; a level without the image `mri`, or above the coarsest
+/// level of the grid, is refused naming the key.
+#[test]
+fn result3_meta_takes_the_mri_level() {
+    let meta = |fields: &[&str], mri_level: Option<u32>| contracts::Result3Meta {
+        contract: contracts::RESULT_3_CONTRACT.into(),
+        grid: contracts::GridMeta {
+            min_um: [0.0; 3],
+            voxel_um: 400.0,
+            dims: [250, 250, 50],
+        },
+        times: vec![0.0, 60.0],
+        fields: fields.iter().map(|f| f.to_string()).collect(),
+        properties: vec!["pressure".into()],
+        mri_level,
+    };
+    let schema = contracts::schema_result3();
+    assert_eq!(
+        schema["properties"]["mri_level"]["type"],
+        serde_json::json!(["integer", "null"]),
+        "{schema}"
+    );
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    // Set 10 at 400 um has the levels 0 to 2.
+    for m in [
+        meta(&["ged", "cells.ged", "mri", "ct"], Some(2)),
+        meta(&["ged", "mri"], Some(0)),
+        meta(&["ged"], None),
+    ] {
+        m.check().unwrap();
+        let doc = serde_json::to_value(&m).unwrap();
+        assert!(validator.is_valid(&doc), "{doc}");
+        assert_eq!(doc["mri_level"], serde_json::json!(m.mri_level));
+        let read: contracts::Result3Meta = serde_json::from_value(doc).unwrap();
+        assert_eq!(read, m);
+    }
+    let e = meta(&["ged"], Some(0)).check().unwrap_err().to_string();
+    assert!(
+        e.contains("mri_level") && e.contains("no image 'mri'"),
+        "{e}"
+    );
+    let e = meta(&["ged", "mri"], Some(3))
+        .check()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("mri_level 3") && e.contains("coarsest level 2"),
+        "{e}"
+    );
+    // An image `mri` names its level: without one a reader cannot tell the MRI volume.
+    let e = meta(&["ged", "mri"], None).check().unwrap_err().to_string();
+    assert!(
+        e.contains("'mri'") && e.contains("without an mri_level"),
+        "{e}"
     );
 }
 
@@ -2866,4 +3005,348 @@ fn a_voxel_cell_species_names_a_field_of_the_study() {
         ),
         "{error}"
     );
+}
+
+/// The beads study of set 10 (a grid of 250 x 250 x 50 voxels of 400 um, 3 levels) with the
+/// `voxel` section `voxel`, as JSON.
+fn observation_study_json(voxel: serde_json::Value) -> (serde_json::Value, Scene) {
+    let (study, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    let mut value = serde_json::to_value(&study).unwrap();
+    value["voxel"] = voxel;
+    (value, scene)
+}
+
+/// The error of `check_voxels` for the beads study with the `voxel` section `voxel`.
+fn observation_err(voxel: serde_json::Value) -> String {
+    let (value, scene) = observation_study_json(voxel);
+    check_voxels_json(value, &scene).unwrap_err().to_string()
+}
+
+/// The same for the beads study with the cells of `voxel_cells_study` (its field 'ged' coupled).
+fn observation_cells_err(voxel: serde_json::Value) -> String {
+    let mut value = serde_json::to_value(voxel_cells_study()).unwrap();
+    value["voxel"] = voxel;
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels_json(value, &scene).unwrap_err().to_string()
+}
+
+fn box_region(id: &str, min: [f64; 3], max: [f64; 3]) -> serde_json::Value {
+    serde_json::json!({"id": id, "min_um": min, "max_um": max})
+}
+
+#[test]
+fn a_region_id_must_be_a_plain_name_given_once() {
+    let plain = "the id must be non-empty, not 'all' (the whole grid) and hold neither '/' nor '.'";
+    for id in ["", "all", "a/b", "a.b"] {
+        let error =
+            observation_err(serde_json::json!({"regions": [box_region(id, [0.0; 3], [800.0; 3])]}));
+        assert!(
+            error.contains(&format!("voxel.regions[0] '{id}': {plain}")),
+            "{id}: {error}"
+        );
+    }
+    let ok = box_region("a", [0.0; 3], [800.0; 3]);
+    let error = observation_err(serde_json::json!({"regions": [ok.clone(), ok]}));
+    assert!(
+        error.contains("voxel.regions[1] 'a': a second region of the same id"),
+        "{error}"
+    );
+}
+
+/// At most `REGIONS_LIMIT` regions: their boxes are constants of the observation's program on a
+/// CUDA device, which NVRTC refuses past 64 KiB. A study at the limit loads; one more is refused
+/// naming the key, the limit and the count.
+#[test]
+fn a_study_holds_at_most_the_limit_of_regions() {
+    let regions = |count: usize| -> Vec<serde_json::Value> {
+        (0..count)
+            .map(|i| box_region(&format!("r{i}"), [0.0; 3], [800.0; 3]))
+            .collect()
+    };
+    let (value, scene) =
+        observation_study_json(serde_json::json!({"regions": regions(contracts::REGIONS_LIMIT)}));
+    check_voxels_json(value, &scene).unwrap();
+    let error =
+        observation_err(serde_json::json!({"regions": regions(contracts::REGIONS_LIMIT + 1)}));
+    assert!(
+        error.contains("voxel.regions: at most 1000 regions, got 1001"),
+        "{error}"
+    );
+}
+
+/// Two agents of one protocol for the same field would add their terms silently: refused, in
+/// MRI and in CT, naming the second agent and its field; one agent per protocol and field loads.
+#[test]
+fn a_second_agent_of_the_same_field_is_refused() {
+    let error = observation_err(serde_json::json!({
+        "mri": {"field_t": 3.0, "agents": [{"field": "ged"}, {"field": "ged"}]}
+    }));
+    assert!(
+        error.contains("voxel.mri.agents[1] (field 'ged'): a second agent of the same field"),
+        "{error}"
+    );
+    let error = observation_err(serde_json::json!({
+        "ct": {"hu0": 40, "agents": [{"field": "ged", "k": [1, 1, 1]}, {"field": "ged", "k": [2, 2, 2]}]}
+    }));
+    assert!(
+        error.contains("voxel.ct.agents[1] (field 'ged'): a second agent of the same field"),
+        "{error}"
+    );
+    let (value, scene) = observation_study_json(serde_json::json!({
+        "mri": {"field_t": 3.0, "agents": [{"field": "ged"}]},
+        "ct": {"hu0": 40, "agents": [{"field": "ged", "k": [1, 1, 1]}]}
+    }));
+    check_voxels_json(value, &scene).unwrap();
+}
+
+#[test]
+fn a_region_box_needs_min_below_max_on_every_axis() {
+    let error = observation_err(
+        serde_json::json!({"regions": [box_region("a", [0.0, 800.0, 0.0], [800.0, 800.0, 800.0])]}),
+    );
+    assert!(error.contains("voxel.regions[0]"), "{error}");
+    assert!(
+        error.contains("min_um") && error.contains("on y"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_region_box_holding_no_voxel_centre_is_refused() {
+    // Voxel centres lie at 200, 600, ...: [210, 590) holds none on x; [0, 100000) all.
+    let error = observation_err(
+        serde_json::json!({"regions": [box_region("a", [210.0, 0.0, 0.0], [590.0, 800.0, 800.0])]}),
+    );
+    assert!(error.contains("voxel.regions[0]"), "{error}");
+    assert!(
+        error.contains("no voxel centre") && error.contains("on x"),
+        "{error}"
+    );
+    // A box past the grid holds none either.
+    let error = observation_err(
+        serde_json::json!({"regions": [box_region("a", [0.0, 0.0, 30000.0], [800.0, 800.0, 40000.0])]}),
+    );
+    assert!(
+        error.contains("no voxel centre") && error.contains("on z"),
+        "{error}"
+    );
+    // The upper bound is open: [0, 200) holds no centre, [0, 200.5) the first.
+    let error = observation_err(
+        serde_json::json!({"regions": [box_region("a", [0.0; 3], [200.0, 800.0, 800.0])]}),
+    );
+    assert!(error.contains("no voxel centre"), "{error}");
+    let (value, scene) = observation_study_json(serde_json::json!({
+        "regions": [box_region("a", [0.0; 3], [200.5, 800.0, 800.0])]
+    }));
+    check_voxels_json(value, &scene).unwrap();
+}
+
+#[test]
+fn an_agent_names_a_field_of_the_study() {
+    let error = observation_err(
+        serde_json::json!({"mri": {"field_t": 3.0, "agents": [{"field": "nope"}]}}),
+    );
+    assert!(
+        error.contains("voxel.mri.agents[0]") && error.contains("'nope'"),
+        "{error}"
+    );
+    assert!(error.contains("[ged]"), "{error}");
+    let error = observation_err(
+        serde_json::json!({"ct": {"hu0": 40, "agents": [{"field": "nope", "k": [1, 1, 1]}]}}),
+    );
+    assert!(
+        error.contains("voxel.ct.agents[0]") && error.contains("'nope'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn cell_species_is_refused_without_cells_and_required_for_the_coupled_field() {
+    let error = observation_err(serde_json::json!({
+        "mri": {"field_t": 3.0, "agents": [{"field": "ged", "cell_species": "S"}]}
+    }));
+    assert!(
+        error.contains("voxel.mri.agents[0]") && error.contains("cell_species"),
+        "{error}"
+    );
+    assert!(error.contains("no cells"), "{error}");
+    let error = observation_err(serde_json::json!({
+        "ct": {"hu0": 40, "agents": [{"field": "ged", "cell_species": "S", "k": [1, 1, 1]}]}
+    }));
+    assert!(
+        error.contains("voxel.ct.agents[0]") && error.contains("no cells"),
+        "{error}"
+    );
+    // With cells the coupled field needs its species, in MRI and CT alike.
+    let error = observation_cells_err(serde_json::json!({
+        "mri": {"field_t": 3.0, "agents": [{"field": "ged"}]}
+    }));
+    assert!(
+        error.contains("voxel.mri.agents[0]") && error.contains("cell_species"),
+        "{error}"
+    );
+    let error = observation_cells_err(serde_json::json!({
+        "ct": {"hu0": 40, "agents": [{"field": "ged", "k": [1, 1, 1]}]}
+    }));
+    assert!(
+        error.contains("voxel.ct.agents[0]") && error.contains("cell_species"),
+        "{error}"
+    );
+    // With it both load.
+    let mut value = serde_json::to_value(voxel_cells_study()).unwrap();
+    value["voxel"] = serde_json::json!({
+        "mri": {"field_t": 3.0, "agents": [{"field": "ged", "cell_species": "S"}]}
+    });
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels_json(value, &scene).unwrap();
+}
+
+/// `cell_species` belongs to the agent of the field the cells take up alone: the cells' amount
+/// is that field's, so on another field's agent it would count the cells' species twice, at the
+/// other field's porosity.
+#[test]
+fn cell_species_is_refused_on_an_agent_of_another_field() {
+    let mut value = serde_json::to_value(voxel_cells_study()).unwrap();
+    let mut other = value["fields"][0].clone();
+    other["id"] = "other".into();
+    value["fields"].as_array_mut().unwrap().push(other);
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    for (key, protocol) in [
+        (
+            "mri",
+            serde_json::json!({"field_t": 3.0, "agents": [
+                {"field": "ged", "cell_species": "S"},
+                {"field": "other", "cell_species": "S"},
+            ]}),
+        ),
+        (
+            "ct",
+            serde_json::json!({"hu0": 40, "agents": [
+                {"field": "ged", "cell_species": "S", "k": [1, 1, 1]},
+                {"field": "other", "cell_species": "S", "k": [1, 1, 1]},
+            ]}),
+        ),
+    ] {
+        let mut study = value.clone();
+        study["voxel"] = serde_json::json!({ key: protocol });
+        let error = check_voxels_json(study.clone(), &scene)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("voxel.{key}.agents[1] (field 'other')"))
+                && error.contains("cell_species")
+                && error.contains("cells.species[0].field 'ged'"),
+            "{error}"
+        );
+        // Without it on the other field's agent the study loads.
+        let agents = study["voxel"][key]["agents"].as_array_mut().unwrap();
+        agents[1].as_object_mut().unwrap().remove("cell_species");
+        check_voxels_json(study, &scene).unwrap();
+    }
+}
+
+#[test]
+fn the_mri_field_strength_is_required_without_a_blood_r1_and_tabulated() {
+    let error = observation_err(serde_json::json!({"mri": {"agents": [{"field": "ged"}]}}));
+    assert!(
+        error.contains("voxel.mri.field_t") && error.contains("r1.blood"),
+        "{error}"
+    );
+    // r1.blood alone does without a field strength.
+    let (value, scene) = observation_study_json(serde_json::json!({
+        "mri": {"agents": [{"field": "ged", "r1": {"blood": 7.0}}]}
+    }));
+    check_voxels_json(value, &scene).unwrap();
+    let error = observation_err(serde_json::json!({"mri": {"field_t": 2.0}}));
+    assert!(error.contains("voxel.mri.field_t 2"), "{error}");
+    for (t, _) in contracts::ZIEMIAN_2021_BLOOD_R1 {
+        assert!(error.contains(&t.to_string()), "{t}: {error}");
+    }
+}
+
+#[test]
+fn the_mri_level_is_one_of_the_grids() {
+    let (value, scene) = observation_study_json(serde_json::json!({"mri": {"level": 2}}));
+    check_voxels_json(value, &scene).unwrap();
+    let error = observation_err(serde_json::json!({"mri": {"level": 3}}));
+    assert!(
+        error.contains("voxel.mri.level 3") && error.contains("coarsest level 2"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_mri_sequence_numbers_are_finite_positive_and_the_flip_angle_is_below_180() {
+    for key in ["tr_s", "te_s", "t1_s", "t2s_s", "m0"] {
+        for bad in [0.0, -1.0] {
+            let error = observation_err(serde_json::json!({"mri": {key: bad}}));
+            assert!(
+                error.contains(&format!("voxel.mri.{key}")),
+                "{key} {bad}: {error}"
+            );
+        }
+    }
+    for bad in [0.0, 180.0, -5.0, 200.0] {
+        let error = observation_err(serde_json::json!({"mri": {"flip_deg": bad}}));
+        assert!(error.contains("voxel.mri.flip_deg"), "{bad}: {error}");
+    }
+}
+
+#[test]
+fn a_field_named_like_a_result_array_is_refused() {
+    // A `cells.*` name no field takes: ids hold no '.' at load.
+    for name in ["mri", "ct"] {
+        let (study, scene) = voxel_study("vessels_10_ged_beads.study.json");
+        let mut value = serde_json::to_value(&study).unwrap();
+        value["fields"][0]["id"] = name.into();
+        let error = check_voxels_json(value, &scene).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("field '{name}'")),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[test]
+fn the_mri_defaults_are_the_gadoxetate_models() {
+    let mri: MriProtocol = serde_json::from_str(r#"{"field_t": 3.0}"#).unwrap();
+    assert_eq!(mri.level, 0);
+    assert_eq!(mri.tr_s, 0.1);
+    assert_eq!(mri.te_s, 0.005);
+    assert_eq!(mri.flip_deg, 80.0);
+    assert_eq!(mri.m0, 1.0);
+    assert_eq!(mri.t1_s, 0.55);
+    assert_eq!(mri.t2s_s, 0.045);
+    assert_eq!(
+        mri,
+        MriProtocol {
+            field_t: Some(3.0),
+            ..MriProtocol::default()
+        }
+    );
+    assert_eq!(mri.blood_r1(), Some(6.4));
+    assert_eq!(MriProtocol::default().blood_r1(), None);
+    let off = MriProtocol {
+        field_t: Some(2.0),
+        ..MriProtocol::default()
+    };
+    assert_eq!(off.blood_r1(), None);
+    let agent: contracts::MriAgent = serde_json::from_str(r#"{"field": "ged"}"#).unwrap();
+    assert_eq!(agent.r1, contracts::Shares::default());
+    assert_eq!(agent.r2s, contracts::Shares::default());
+    assert_eq!(contracts::GADOXETATE_R1_CELLS, 14.6);
+    for (t, r1) in contracts::ZIEMIAN_2021_BLOOD_R1 {
+        let mri = MriProtocol {
+            field_t: Some(t),
+            ..MriProtocol::default()
+        };
+        assert_eq!(mri.blood_r1(), Some(r1));
+    }
+    // A protocol with the defaults loads.
+    let (value, scene) = observation_study_json(serde_json::json!({
+        "regions": [box_region("lobe", [0.0; 3], [8000.0; 3])],
+        "mri": {"field_t": 3.0, "agents": [{"field": "ged"}]},
+        "ct": {"hu0": 40, "agents": [{"field": "ged", "k": [1, 1, 1]}]}
+    }));
+    check_voxels_json(value, &scene).unwrap();
 }

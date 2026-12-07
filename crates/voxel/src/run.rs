@@ -12,8 +12,8 @@ use std::time::Instant;
 use contracts::{
     CellSolverKind, ContractError, GridMeta, MeshOptions, MeshSource, RESULT_3_CONTRACT,
     Result3Meta, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource, ThreadsSummary,
-    VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelPerfusionSummary, VoxelPhases, VoxelSummary,
-    VoxelTerminals, check_voxels,
+    VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelObservationSummary, VoxelObservationTimings,
+    VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTerminals, check_voxels,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
@@ -23,6 +23,7 @@ use self::steps::{CellRun, FieldRun, Steps, steps};
 use self::transport::{check_steps, ensure_fields_fit, plan_field, stops};
 use crate::cells::{CellModel, Cells};
 use crate::host::HostRun;
+use crate::observe::{self, Observation};
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
 use crate::store::{RESULT_STORE, Store, Total};
@@ -77,6 +78,13 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///   the blood: a bead, no tissue), every coarse level the mean weighted by the blood volume
 ///   `porosity * tissue_fraction`; at an output time not in `voxel.full_resolution_times` (where
 ///   the study lists them) without levels 0 and 1 ([`crate::store::FieldLevels::Coarse`]);
+/// - with cells, the images `cells.<state>` of each species state the cells store at every
+///   output time (its concentration in its compartment, NaN in a voxel without a cell, every
+///   coarse level weighted by its compartment's volume, plain for one of a fixed size), and with
+///   `voxel.mri` and `voxel.ct` the images `mri` and `ct` of the MRI signal and the CT
+///   attenuation ([`Observation`]), every coarse level the plain mean, so that level
+///   `voxel.mri.level` is the MRI volume, written at every output time; their levels as a
+///   field's otherwise;
 /// - the vessel pieces of the trees with the flow into each from the side of its tree's root (in
 ///   um^3/s, negative where the blood flows towards the root, as in the venous tree) and each
 ///   field's concentration in their lumen at every output time; with beads, which do not
@@ -91,7 +99,8 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///   continuity residual added, and the balance residual `amount - amount(0) - inflow +
 ///   outflow - continuity` relative to `amount(0) + inflow`, the amount being that in the
 ///   blood, the lumen and the cells; with cells, after their field's, the field's amount in the
-///   cells and the amount of each species state the cells store.
+///   cells and the amount of each species state the cells store; and with `voxel.regions`,
+///   `voxel.mri` or `voxel.ct` the curves of the regions ([`Observation::names`]).
 ///
 /// Every step but the summary's file runs on a rayon pool of the run's threads, but the store's
 /// writing: from the properties on it runs on a thread of its own, its chunks compressed on a
@@ -101,10 +110,15 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// store and the numbers of the summary (but its timings) are the same on any number of threads,
 /// and on a CUDA device the same on every run of the same build.
 ///
+/// The observation (the regions' curves, the MRI and the CT, the cells' images) runs where the
+/// transport does: on a CUDA device its sums and images are made there ([`Observation::at`]).
+///
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// and for a study or scene that cannot be read or is not a voxel study; [`VoxelError::Cells`]
-/// for a cell model the voxel engine refuses, before the device, and for its host build which
+/// for a cell model the voxel engine refuses, before the device ([`VoxelError::Contract`] for
+/// an agent's `cell_species` that is no species state of the model in its cells,
+/// [`observe::check_cell_species`], as early), and for its host build which
 /// fails on the CPU, before the vessel set is read ([`VoxelError::Cuda`] for its build by NVRTC
 /// which fails on a CUDA device, as early);
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
@@ -112,7 +126,7 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// [`VoxelError::Step`] for a `time.dt` above the diffusion bound of a field, once the problem is
 /// assembled and before the perfusion is solved ([`crate::transport::check_step`]);
 /// [`VoxelError::Memory`] on a CUDA device for a transport, with cells the transports and the
-/// cells, its free memory cannot hold, from their arrays
+/// cells, with regions, MRI or CT the observation, its free memory cannot hold, from their arrays
 /// ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is assembled and before the
 /// perfusion is solved, else from each one's whole need before it allocates;
 /// [`VoxelError::CellStep`] where the cell model of a voxel fails in a split step, naming the
@@ -170,6 +184,9 @@ pub fn run_with(
         Some(spec) => Some(Arc::new(CellModel::load(spec, study_dir)?)),
         None => None,
     };
+    if let Some(model) = &cell_model {
+        observe::check_cell_species(&options, model)?;
+    }
     let mut generated = generating.elapsed().as_secs_f64();
     let on = match device {
         DeviceChoice::Cuda => Device::Cuda(CudaDevice::open(0)?),
@@ -206,6 +223,7 @@ pub fn run_with(
         voxels,
         fields: study.fields.len(),
         cells: cell_model.as_ref().map(|model| model.stored.len()),
+        observation: cell_model.is_some() || observe::observes(&options),
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
@@ -219,18 +237,40 @@ pub fn run_with(
         // beads decide: a step too long for any field is refused now, before the solve and the
         // first field's steps.
         check_steps(&problem, &study.fields, study.time.dt)?;
-        if let Device::Cuda(gpu) = &on {
-            // The transport's arrays and the cells' on the device, from the problem's cells and
-            // faces before the perfusion is solved: a grid whose transport and cells cannot fit
-            // is refused now, not after the solve and the properties.
-            let free = gpu.free_memory()?;
-            let cells = cell_model.as_deref();
-            ensure_fields_fit(&problem, &study.fields, cells, precision, free)?;
-        }
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
-        // The cell model's code generated and built in the setup is the cells' phase.
-        let setup = started.elapsed().as_secs_f64() - generated;
+        // The observation of the regions, the MRI and the CT, and the images of the cells, from
+        // the problem's grid, tissue and vessel pieces.
+        let observing = Instant::now();
+        let observation = if cell_model.is_some() || observe::observes(&options) {
+            log::info!("voxel run: observation: setup");
+            let model = cell_model.as_deref();
+            Some(Observation::new(&problem, &options, &study.fields, model)?)
+        } else {
+            None
+        };
+        let observation_setup = observing.elapsed().as_secs_f64();
+        if let Device::Cuda(gpu) = &on {
+            // The transport's arrays, the cells' and the observation's on the device, from the
+            // problem's cells and faces and the observation's lumen map before the perfusion is
+            // solved: a grid whose transport, cells and observation cannot fit is refused now,
+            // not after the solve and the properties.
+            let free = gpu.free_memory()?;
+            let cells = cell_model.as_deref();
+            let observe = (observation.as_ref())
+                .filter(|o| o.takes_curves())
+                .map(Observation::device_sizes);
+            ensure_fields_fit(&problem, &study.fields, cells, observe, precision, free)?;
+            // The observation's program built and its arrays made on the device now, before the
+            // perfusion: a compiler which fails or arrays which do not fit stop the run before
+            // the solve.
+            if let Some(observation) = observation.as_ref().filter(|o| o.takes_curves()) {
+                observation.on_device(gpu, precision)?;
+            }
+        }
+        // The cell model's code generated and built in the setup is the cells' phase, the
+        // observation's setup its own.
+        let setup = started.elapsed().as_secs_f64() - generated - observation_setup;
 
         log::info!("voxel run: perfusion");
         let solving = Instant::now();
@@ -264,8 +304,11 @@ pub fn run_with(
                 dims: grid.dims,
             },
             times: study.time.outputs.clone(),
-            fields: study.fields.iter().map(|f| f.id.clone()).collect(),
+            fields: (study.fields.iter().map(|f| f.id.clone()))
+                .chain(observation.iter().flat_map(Observation::images))
+                .collect(),
             properties,
+            mri_level: options.mri.as_ref().map(|m| m.level),
         };
         // The store is written on threads of its own from here, while the run goes on: the
         // properties wait in the host's memory to be written while the plans are built.
@@ -290,7 +333,7 @@ pub fn run_with(
             "lumen_fraction",
             std::mem::take(&mut problem.fractions.lumen),
         )?;
-        property("tissue_fraction", problem.fractions.tissue.clone())?;
+        property("tissue_fraction", problem.fractions.tissue.to_vec())?;
         if beads {
             property(
                 "bead_tag",
@@ -425,6 +468,7 @@ pub fn run_with(
             stops: &stops,
             terminals: spec.terminals,
             lumen: !beads,
+            observation: observation.as_ref(),
         };
         let stepped = steps(&run, fields, cells, &writer)?;
         if let Device::Cuda(gpu) = &on {
@@ -458,11 +502,24 @@ pub fn run_with(
             perfusion: perfusion_summary,
             transport: stepped.transport,
             cells: stepped.cells,
+            observation: (observation.as_ref())
+                .filter(|_| observe::observes(&options))
+                .map(|observation| VoxelObservationSummary {
+                    regions: observation.regions().ids().to_vec(),
+                    mri_level: observation.mri_level(),
+                    lumen_voxels: observation.lumen().lumen_voxels().len() as u64,
+                    lumen_unreached: observation.lumen().unreached(),
+                    timings: VoxelObservationTimings {
+                        curves: stepped.curves_time,
+                        volumes: stepped.volumes_time,
+                    },
+                }),
             phases: VoxelPhases {
                 setup,
                 perfusion: solve,
                 transport: stepped.transport_time,
                 cells: stepped.cells_time,
+                observation: observation_setup + stepped.curves_time + stepped.volumes_time,
                 output,
                 total: started.elapsed().as_secs_f64(),
             },
@@ -500,14 +557,15 @@ fn writer_threads(on: &Device, threads: usize) -> usize {
 
 /// The parts of `study` the voxel engine does not run, as the study names them:
 /// `cells.solver` where it is `engine` and `cells.outputs` where it is not empty (the engine
-/// integrates the cells by Rodas3 and writes their totals; the model's states per voxel come
-/// later), `result.raster`,
+/// integrates the cells by Rodas3 and writes their totals and the images of their species
+/// states; the model's other outputs do not come), `result.raster`,
 /// `time.adaptive` where it is true (the step is `time.dt`), and the finite elements' `solver`
 /// and `mesh` options where the study sets them. The run prints them in one line on stderr.
 pub fn parts_not_run(study: &Study) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(cells) = &study.cells {
-        // The voxel engine integrates the cells by Rodas3 and writes their totals alone so far.
+        // The voxel engine integrates the cells by Rodas3 and writes their totals and the images
+        // of their species states, not the model's outputs.
         if cells.solver == CellSolverKind::Engine {
             parts.push("cells.solver".into());
         }
