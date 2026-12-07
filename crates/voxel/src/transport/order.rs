@@ -181,7 +181,7 @@ fn pressures(plan: &TransportPlan, flow: &PerfusionSolution) -> Result<Vec<f64>,
 
 /// The cells by `pressures` descending and then by the cell ascending, sorted on the threads of
 /// the rayon pool.
-fn visit_order(pressures: &[f64]) -> Vec<u32> {
+pub(crate) fn visit_order(pressures: &[f64]) -> Vec<u32> {
     let mut keys: Vec<(f64, u32)> = (pressures.par_iter().enumerate())
         .map(|(c, &p)| (p, c as u32))
         .collect();

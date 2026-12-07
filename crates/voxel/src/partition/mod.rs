@@ -1,0 +1,377 @@
+//! The partition of the voxel grid between several cards ([`Partition`]): slabs along one axis,
+//! one per card, each cut again into blocks, every cut at a multiple of [`ALIGN`] voxels.
+//!
+//! A slab is a box of whole voxels, the layers `range` of the grid along the partition's axis
+//! ([`Slab`]). The cuts sit at multiples of `ALIGN = 2^ALIGN_LEVELS` voxels, the levels of the
+//! output and of the multigrid a card makes of its own slab, so that no voxel of those levels
+//! straddles two cards. Inside a card the slab is cut again into `K` blocks by the same rule,
+//! which the card sweeps as chains of their own. Part `p` of the `cards * K` parts is block
+//! `p % K` of card `p / K`, the parts along the axis in this order.
+//!
+//! The cuts balance the tissue: the layers along the axis fall into groups of `ALIGN` (a shorter
+//! remainder joins the last group), and each cut `k` of `n` parts falls after the group whose
+//! prefix of the weights is closest to `k / n` of their sum ([`Partition::new`]). The weight of a
+//! layer is its tissue cells ([`layer_weights`]). How many passes a sweep cut by a partition
+//! needs is counted by [`passes`].
+
+pub mod passes;
+
+use std::ops::Range;
+
+use contracts::ContractError;
+use rayon::prelude::*;
+
+use crate::transport::plan::free;
+use crate::{PerfusionProblem, VoxelError};
+
+/// The pyramid levels a card makes of its own slab: the output's levels `0..=ALIGN_LEVELS` and
+/// the multigrid's levels below it; the cuts sit at multiples of `2^ALIGN_LEVELS` voxels.
+pub const ALIGN_LEVELS: usize = 4;
+
+/// The voxels the cuts of a partition sit at multiples of, `2^ALIGN_LEVELS` = 16: every part is
+/// a run of whole groups of `ALIGN` layers (the last group of the grid with its remainder).
+pub const ALIGN: usize = 1 << ALIGN_LEVELS;
+
+/// The axis a run's partition cuts along by default, provisionally x: the measured passes
+/// ([`passes`]; the table in `docs/methods/voxel/transport.md`, "Across several cards") are far
+/// above the scale-up's stop rule of 8 on every axis measured, and the axis awaits the ruling on
+/// the partition.
+///
+/// ```text
+/// passes, 5 cards, K = 1           x      y      z
+/// set 10 beads, 100 um           157    197   >256
+/// set 10 trees, 100 um           228    181   >256
+/// set 1000 trees, 100 um         160    145    209
+/// set 1000 trees, 50 um         >256      -      -   (2 cards along x: 191)
+/// ```
+pub const DEFAULT_AXIS: Axis = Axis::X;
+
+/// An axis of the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Axis {
+    /// The first axis, the fastest of the voxels' linear index.
+    X,
+    /// The second axis.
+    Y,
+    /// The third axis, the slowest of the voxels' linear index.
+    Z,
+}
+
+impl Axis {
+    /// The three axes, x, y and z.
+    pub const ALL: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
+
+    /// The index of the axis in a voxel's `[i, j, k]`: 0, 1 or 2.
+    pub fn index(self) -> usize {
+        match self {
+            Axis::X => 0,
+            Axis::Y => 1,
+            Axis::Z => 2,
+        }
+    }
+
+    /// The letter of the axis: `x`, `y` or `z`.
+    pub fn letter(self) -> char {
+        match self {
+            Axis::X => 'x',
+            Axis::Y => 'y',
+            Axis::Z => 'z',
+        }
+    }
+}
+
+/// The tissue cells of the transport (the free voxels: some tissue, no bead) in each layer of
+/// `problem`'s grid along `axis`, counted one layer along z at a time on the threads of the rayon
+/// pool: the weights the cuts of a [`Partition`] balance.
+pub fn layer_weights(problem: &PerfusionProblem, axis: Axis) -> Vec<u64> {
+    let grid = &problem.grid;
+    let [nx, ny, nz] = grid.dims;
+    let a = axis.index();
+    let layer = nx * ny;
+    (0..nz)
+        .into_par_iter()
+        .fold(
+            || vec![0u64; grid.dims[a]],
+            |mut weights, k| {
+                for v in k * layer..(k + 1) * layer {
+                    if free(problem, v) {
+                        let ijk = [v % nx, v / nx % ny, k];
+                        weights[ijk[a]] += 1;
+                    }
+                }
+                weights
+            },
+        )
+        .reduce(
+            || vec![0u64; grid.dims[a]],
+            |mut a, b| {
+                a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+                a
+            },
+        )
+}
+
+/// The cut of a grid into `cards * blocks` parts along one axis: a slab of whole layers per card,
+/// each cut into `blocks` blocks, every cut at a multiple of [`ALIGN`] layers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Partition {
+    /// The voxels of the grid along x, y and z.
+    dims: [usize; 3],
+    /// The axis of the cuts.
+    axis: Axis,
+    /// The cards: the slabs.
+    cards: usize,
+    /// The blocks of each card.
+    blocks: usize,
+    /// The first layer of each part along the axis, and the end of the last: `parts + 1`.
+    cuts: Vec<usize>,
+}
+
+/// The slab of one card: the layers `range` of the grid along `axis`, a box of whole voxels
+/// without the halo of its neighbours.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slab {
+    /// The axis of the partition.
+    pub axis: Axis,
+    /// The layers of the slab along the axis.
+    pub range: Range<usize>,
+    /// The voxel of the grid at the slab's lower corner: `range.start` along the axis, 0 along
+    /// the others.
+    pub origin: [usize; 3],
+    /// The voxels of the slab along x, y and z: `range.len()` along the axis, the grid's along the
+    /// others.
+    pub dims: [usize; 3],
+    /// The voxels of the whole grid along x, y and z.
+    pub grid: [usize; 3],
+}
+
+impl Slab {
+    /// The voxels of the slab.
+    pub fn voxels(&self) -> u64 {
+        self.dims.iter().map(|&n| n as u64).product()
+    }
+
+    /// Whether a slab lies below this one along the axis: a halo layer below it.
+    pub fn halo_below(&self) -> bool {
+        self.range.start > 0
+    }
+
+    /// Whether a slab lies above this one along the axis: a halo layer above it.
+    pub fn halo_above(&self) -> bool {
+        self.range.end < self.grid[self.axis.index()]
+    }
+}
+
+impl Partition {
+    /// The partition of a grid of `dims` voxels along `axis` into `cards` slabs, each cut into
+    /// `blocks` blocks, balancing the layers' `weights` (one per layer along the axis,
+    /// [`layer_weights`]).
+    ///
+    /// The layers fall into `G = floor(n / ALIGN)` groups of [`ALIGN`] layers, the remainder of
+    /// `n` joining the last; `W_g` is the weight of group `g` and `W` their sum. The cards' cuts
+    /// come first: cut `k` of `cards` falls after the group `g_k` in `(g_{k-1} + blocks - 1,
+    /// G - blocks (cards - k)]`, so that every slab holds a group per block, whose prefix weight
+    /// `W_1 + .. + W_{g_k}` is closest to `k W / cards`, the lower of two as close. Each slab is
+    /// then cut into its blocks by the same rule on its own layers (a group per block). One part
+    /// takes the whole axis, whatever its length.
+    ///
+    /// Errors: [`VoxelError::Partition`] where `cards * blocks` exceeds `G` (more than one part,
+    /// naming the axis and its voxels); [`VoxelError::Contract`] for no card or no block, or
+    /// weights that are not one per layer along the axis.
+    pub fn new(
+        dims: [usize; 3],
+        axis: Axis,
+        cards: usize,
+        blocks: usize,
+        weights: &[u64],
+    ) -> Result<Partition, VoxelError> {
+        let n = dims[axis.index()];
+        if cards == 0 || blocks == 0 {
+            return Err(VoxelError::Contract(ContractError::Invalid(format!(
+                "a partition into {cards} cards of {blocks} blocks: at least one of each"
+            ))));
+        }
+        if weights.len() != n {
+            return Err(VoxelError::Contract(ContractError::Invalid(format!(
+                "{} layer weights for the {n} layers along {}",
+                weights.len(),
+                axis.letter()
+            ))));
+        }
+        let parts = cards * blocks;
+        if parts > 1 && n / ALIGN < parts {
+            return Err(VoxelError::Partition {
+                axis: axis.letter(),
+                voxels: n,
+                parts,
+            });
+        }
+        let slabs = cut(weights, cards, blocks);
+        let mut cuts = Vec::with_capacity(parts + 1);
+        for slab in slabs.windows(2) {
+            let inner = cut(&weights[slab[0]..slab[1]], blocks, 1);
+            cuts.extend(inner[..blocks].iter().map(|&c| slab[0] + c));
+        }
+        cuts.push(n);
+        Ok(Partition {
+            dims,
+            axis,
+            cards,
+            blocks,
+            cuts,
+        })
+    }
+
+    /// The partition of a grid of `dims` voxels into one part on one card, along
+    /// [`DEFAULT_AXIS`].
+    pub fn whole(dims: [usize; 3]) -> Partition {
+        Partition {
+            dims,
+            axis: DEFAULT_AXIS,
+            cards: 1,
+            blocks: 1,
+            cuts: vec![0, dims[DEFAULT_AXIS.index()]],
+        }
+    }
+
+    /// The axis of the cuts.
+    pub fn axis(&self) -> Axis {
+        self.axis
+    }
+
+    /// The cards, one slab each.
+    pub fn cards(&self) -> usize {
+        self.cards
+    }
+
+    /// The blocks of each card's slab.
+    pub fn blocks(&self) -> usize {
+        self.blocks
+    }
+
+    /// The parts, `cards * blocks`: part `p` is block `p % blocks` of card `p / blocks`.
+    pub fn parts(&self) -> usize {
+        self.cards * self.blocks
+    }
+
+    /// The layers of part `p` along the axis.
+    ///
+    /// # Panics
+    ///
+    /// Where `p` is not below [`Partition::parts`].
+    pub fn part_range(&self, p: usize) -> Range<usize> {
+        self.cuts[p]..self.cuts[p + 1]
+    }
+
+    /// The part of the voxel `ijk`.
+    ///
+    /// # Panics
+    ///
+    /// Where `ijk` lies outside the grid along the axis.
+    pub fn part_of(&self, ijk: [usize; 3]) -> usize {
+        let layer = ijk[self.axis.index()];
+        assert!(
+            layer < self.dims[self.axis.index()],
+            "voxel {ijk:?} outside the grid"
+        );
+        self.cuts.partition_point(|&c| c <= layer) - 1
+    }
+
+    /// The part of each layer along the axis.
+    pub(crate) fn layer_parts(&self) -> Vec<usize> {
+        (0..self.parts())
+            .flat_map(|p| self.part_range(p).map(move |_| p))
+            .collect()
+    }
+
+    /// The slab of `card`: its blocks' layers together.
+    ///
+    /// # Panics
+    ///
+    /// Where `card` is not below [`Partition::cards`].
+    pub fn slab(&self, card: usize) -> Slab {
+        let a = self.axis.index();
+        let range = self.cuts[card * self.blocks]..self.cuts[(card + 1) * self.blocks];
+        let mut origin = [0; 3];
+        origin[a] = range.start;
+        let mut dims = self.dims;
+        dims[a] = range.len();
+        Slab {
+            axis: self.axis,
+            range,
+            origin,
+            dims,
+            grid: self.dims,
+        }
+    }
+
+    /// The voxels of the grid along x, y and z.
+    pub fn dims(&self) -> [usize; 3] {
+        self.dims
+    }
+}
+
+/// The cuts of the layers of `weights` into `parts` parts of at least `least` groups of [`ALIGN`]
+/// layers each (the rule of [`Partition::new`]): the first layer of each part relative to the
+/// first of `weights`, and their end, `parts + 1` in all. One part takes them all.
+///
+/// # Panics
+///
+/// Where the layers hold fewer than `parts * least` groups and `parts > 1`.
+fn cut(weights: &[u64], parts: usize, least: usize) -> Vec<usize> {
+    let n = weights.len();
+    if parts == 1 {
+        return vec![0, n];
+    }
+    let groups = n / ALIGN;
+    assert!(groups >= parts * least, "{groups} groups for {parts} parts");
+    // The weight of the first `g` groups, the last group with the remainder.
+    let mut prefix = vec![0u64; groups + 1];
+    for (layer, &w) in weights.iter().enumerate() {
+        prefix[(layer / ALIGN + 1).min(groups)] += w;
+    }
+    for g in 1..=groups {
+        prefix[g] += prefix[g - 1];
+    }
+    let total = u128::from(prefix[groups]);
+    let mut cuts = vec![0];
+    let mut before = 0;
+    for k in 1..parts {
+        let target = k as u128 * total;
+        let off = |g: usize| (parts as u128 * u128::from(prefix[g])).abs_diff(target);
+        let range = before + least..=groups - least * (parts - k);
+        // The first of the closest: `min_by_key` keeps the first of equal keys.
+        let g = range.min_by_key(|&g| off(g)).expect("a group to cut after");
+        cuts.push(g * ALIGN);
+        before = g;
+    }
+    cuts.push(n);
+    cuts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ten_group_axis_of_skewed_weights_keeps_a_group_per_block_in_every_slab() {
+        // All the weight in the first group: the slabs still hold three groups each.
+        let mut weights = vec![0u64; 160];
+        weights[..16].fill(1);
+        let partition = Partition::new([160, 1, 1], Axis::X, 3, 3, &weights).unwrap();
+        for card in 0..3 {
+            assert!(partition.slab(card).range.len() >= 3 * ALIGN, "card {card}");
+        }
+        for p in 0..9 {
+            assert!(partition.part_range(p).len() >= ALIGN, "part {p}");
+        }
+    }
+
+    #[test]
+    fn one_part_takes_an_axis_shorter_than_a_group() {
+        let partition = Partition::new([5, 3, 2], Axis::X, 1, 1, &[1; 5]).unwrap();
+        assert_eq!(partition.part_range(0), 0..5);
+        assert!(!partition.slab(0).halo_below() && !partition.slab(0).halo_above());
+        assert_eq!(partition.layer_parts(), vec![0; 5]);
+    }
+}

@@ -24,6 +24,22 @@ pub enum VoxelError {
         /// What sets the limit, after the limit: "a 32-bit index holds".
         within: &'static str,
     },
+    /// The grid cannot be cut into the parts asked for along an axis: every part is a run of
+    /// whole groups of [`crate::partition::ALIGN`] layers, and the axis has fewer groups than
+    /// parts ([`crate::partition::Partition::new`]).
+    #[error(
+        "cannot cut the {voxels} voxels along {axis} into {parts} parts at multiples of {align} \
+         voxels: each part needs at least {align}",
+        align = crate::partition::ALIGN
+    )]
+    Partition {
+        /// The axis, `x`, `y` or `z`.
+        axis: char,
+        /// The voxels along the axis that are cut.
+        voxels: usize,
+        /// The parts asked for.
+        parts: usize,
+    },
     /// A tree's graph is not a tree the engine can simulate; the message names the nodes or
     /// segments.
     #[error("tree {}: {message}", tree.letter())]

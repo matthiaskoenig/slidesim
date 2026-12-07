@@ -553,3 +553,90 @@ with a GPU ([Usage](../../usage.md#the-voxel-engine)). On a GPU the build of the
 at 100 um for set 10 with beads and 3.9 s for set 1000 in the trees mode ([The upwind graph and its
 order](#the-upwind-graph-and-its-order)); larger grids are the subject of the windows and the
 multi-GPU runs of a later stage.
+
+## Across several cards
+
+A run on several cards cuts the grid into **slabs** along one axis, one per card, each a box of
+whole voxels (`crates/voxel/src/partition`). Every cut sits at a multiple of \(2^4 = 16\) voxels
+(`ALIGN`, `ALIGN_LEVELS = 4`), the levels of the output (0 to 4) and of the multigrid (0 to 3) a
+card makes of its own slab, so no voxel of those levels straddles two cards. A card's slab may be
+cut again into \(K\) **blocks** by the same rule, which the card sweeps as chains of their own; the
+\(n = \text{cards} \cdot K\) parts follow each other along the axis, part \(p\) on card
+\(\lfloor p / K \rfloor\).
+
+**The cuts.** The layers along the axis fall into \(G = \lfloor n_a / 16 \rfloor\) groups of 16,
+the remainder joining the last, so every part has at least 16 layers; one part takes the whole axis
+whatever its length. A partition of more parts than groups is refused before anything is allocated,
+naming the axis, its voxels and the alignment (set 10 at 400 um has 50 voxels along z: at most 3
+slabs). The weight of a layer is its tissue cells, the transport's cells. The cards' cut \(k\)
+falls after the group whose prefix weight is closest to \(k / \text{cards}\) of the total (the lower
+of two as close), among the groups that leave every slab a group per block; each slab is then cut
+into its blocks by the same rule on its own layers.
+
+**Passes.** Each part sweeps its own cells in the order of the upwind graph ([The upwind graph and
+its order](#the-upwind-graph-and-its-order)); what flows into a part from another is known only
+after the other's sweep. A cell whose upwind paths cross the cuts at most \(x\) times is final after
+\(x + 1\) passes of all the parts. The count (`partition::passes`, without the transport's plan, so
+it fits set 1000 at 50 um on the host) visits the cells in the sweep order's sort, by pressure
+descending, and takes for a tissue cell \(v\) in part \(Q\) and for the copy on part \(Q\) of each
+node \(n\) (a node has a copy on every part)
+
+\[
+x_v = \max_{u \to v} \begin{cases} x_u + [\,\text{part}(u) \neq Q\,] & u \text{ tissue} \\
+x_{u,Q} & u \text{ a node} \end{cases}
+\qquad
+x_{n,Q} = \max_{u \to n} \begin{cases} x_{u,Q} & \text{an edge from node } u \\
+x_u + [\,\text{part}(u) \neq Q\,] & \text{a ball link from voxel } u \end{cases}
+\]
+
+over the upwind cells \(u\) whose flow into the cell is above 0, 0 without one. The passes are
+\(1 + \max_v x_v\) over the tissue cells, and pass \(p > 1\) revisits the tissue cells of
+\(x_v \ge p - 1\). A node upwind of no tissue (the venous tree) adds no pass. The example
+`cut_passes` prints the count of a study for every axis, number of cards and \(K\).
+
+**Measured** on hu-gpu (2026-12-07, 32 threads; the perfusion on one RTX 4090 in single, at 50 um
+on the CPU in double), the passes for \(K = 1\) unless stated, the mean of the tissue cells a
+repeated pass revisits and the imbalance of the slabs' tissue cells (the largest over the mean) for
+5 cards; ">256" is a cell with more crossings than the count's byte holds:
+
+| Case | Axis | 2 cards | 3 cards | 4 cards | 5 cards | 5 cards, K = 2 | 5 cards, K = 4 | revisited (5 cards) | imbalance (5 cards) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| set 10 beads, 200 um | x | 11 | 42 | 58 | 131 | 149 | 175 | 26.80 % | 1.121 |
+| set 10 beads, 200 um | y | 62 | 49 | 95 | 97 | 137 | 169 | 32.15 % | 1.120 |
+| set 10 beads, 200 um | z | 179 | 218 | 222 | 231 | refused | refused | 26.87 % | 1.597 |
+| set 10 trees, 200 um | x | 26 | 47 | 45 | 117 | 182 | 250 | 27.97 % | 1.120 |
+| set 10 trees, 200 um | y | 42 | 32 | 66 | 68 | 107 | 180 | 14.75 % | 1.107 |
+| set 10 trees, 200 um | z | 218 | 220 | >256 | >256 | refused | refused | - | 1.486 |
+| set 10 beads, 100 um | x | 5 | 79 | 123 | 157 | 181 | >256 | 22.64 % | 1.040 |
+| set 10 beads, 100 um | y | 200 | 105 | 240 | 197 | >256 | >256 | 28.37 % | 1.040 |
+| set 10 beads, 100 um | z | >256 | >256 | >256 | >256 | >256 | refused | - | 1.200 |
+| set 10 trees, 100 um | x | 59 | 102 | 129 | 228 | >256 | >256 | 30.47 % | 1.043 |
+| set 10 trees, 100 um | y | 76 | 68 | 147 | 181 | >256 | >256 | 13.19 % | 1.027 |
+| set 10 trees, 100 um | z | >256 | >256 | >256 | >256 | >256 | refused | - | 1.207 |
+| set 1000 trees, 100 um | x | 101 | 154 | 167 | 160 | 168 | 217 | 9.21 % | 1.033 |
+| set 1000 trees, 100 um | y | 95 | 99 | 104 | 145 | 162 | 182 | 11.75 % | 1.040 |
+| set 1000 trees, 100 um | z | 128 | 162 | 162 | 209 | >256 | refused | 21.38 % | 1.216 |
+| set 1000 trees, 50 um | x | 191 | >256 | >256 | >256 | >256 | - | - | 1.023 |
+
+The passes are far above the few a slab partition was planned for, and they are not the work of
+negligible flows: on set 10 at 400 um (counted on the workstation), dropping every face flow below
+\(10^{-4}\) of the largest (\(8 \cdot 10^{-6}\) of the face flow in the trees mode) leaves 67 of
+the 77 passes of 5 slabs along x; only dropping 3 to 4 % of the face flow brings them down to 4 to
+12. The downhill paths run along the cuts and cross them back and forth, through the tissue and
+through the balls of the terminals. Set 1000 at 50 um (1.45e9 tissue cells) needs 191 passes for 2
+slabs along x and more than 256 for 3 to 5; along y and z the count takes some 80 min per axis on
+the host and had not finished when this was written, and at 100 um the best axis for 5 slabs needs
+145 passes (y). The scale-up's stop rule (more than 8 passes for set 1000 at 50 um on the best axis
+stops the build for a ruling) has fired: the partition awaits that ruling, and `DEFAULT_AXIS` stays
+x until then.
+
+**One-card baseline** (main at `a6ee70f`, release CLI, one RTX 4090, single, 300 s; 2026-12-07,
+the shared machine at a load of 60 to 80): the phases from `summary.json`, the device's peak from
+`nvidia-smi` sampled every 0.2 s (the whole card, the CUDA context included). The scale-up's
+one-card path may not be slower than this.
+
+| Case | Steps | Setup | Perfusion | Transport (plan, steps) | Output | Total | Device peak |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| set 10 beads, 100 um | 1200 of 0.25 s | 2.1 s | 5.3 s | 108.5 s (3.2 s, 105.4 s) | 5.8 s | 123.1 s | 17 870 MiB |
+| set 10 trees, 200 um | 1200 of 0.25 s | 0.7 s | 1.2 s | 33.9 s (0.8 s, 33.1 s) | 0.6 s | 36.7 s | 2798 MiB |
+| set 1000 trees, 100 um | 600 of 0.5 s | 8.7 s | 8.1 s | 86.4 s (4.7 s, 81.6 s) | 3.5 s | 107.7 s | 20 610 MiB |

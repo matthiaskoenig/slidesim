@@ -964,14 +964,14 @@ fn check_flow(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Result<()
 }
 
 /// Whether the voxel `v` of `problem` is a cell: free, some tissue and no bead.
-fn free(problem: &PerfusionProblem, v: usize) -> bool {
+pub(crate) fn free(problem: &PerfusionProblem, v: usize) -> bool {
     problem.fractions.tissue[v] > 0.0 && problem.bead_tag.get(v).is_none_or(|&t| t == 0)
 }
 
 /// The cell of each voxel of `problem` ([`NONE`] for a bead voxel or a voxel without tissue)
 /// and the number of tissue cells, counted one layer of voxels at a time on the threads of the
 /// rayon pool.
-fn cells_of_voxels(problem: &PerfusionProblem) -> (Vec<u32>, usize) {
+pub(crate) fn cells_of_voxels(problem: &PerfusionProblem) -> (Vec<u32>, usize) {
     let grid = &problem.grid;
     let layer = grid.dims[0] * grid.dims[1];
     let free = |v: usize| free(problem, v);
