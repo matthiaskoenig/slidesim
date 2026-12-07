@@ -755,7 +755,7 @@ impl Study {
         }
         self.time.validate()?;
         if let Some(v) = &self.voxel {
-            v.validate(&self.fields, &self.time)?;
+            v.validate(&self.fields, &self.time, self.cells.as_ref())?;
         }
         Ok(())
     }

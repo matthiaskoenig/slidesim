@@ -10,8 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion, Scene, Study,
-    TimeSpec, VESSEL_ARRAYS,
+    CellsSpec, Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion, Scene,
+    Study, TimeSpec, VESSEL_ARRAYS,
 };
 
 fn invalid(message: String) -> ContractError {
@@ -221,6 +221,22 @@ pub fn grid_dims(bounds_um: [[f64; 3]; 2], voxel_um: f64) -> Result<[usize; 3], 
     Ok(dims)
 }
 
+/// The edge of a chunk of a level of the multiscale image of the voxel grid, in voxels.
+pub const CHUNK: usize = 64;
+
+/// The voxels along x, y and z of each level of an image of `dims` voxels: level 0 is `dims`,
+/// each next one halves every axis rounding up, and the last is the first that fits a chunk
+/// ([`CHUNK`] voxels per axis).
+pub fn level_dims(dims: [usize; 3]) -> Vec<[usize; 3]> {
+    let mut levels = vec![dims];
+    let mut d = dims;
+    while d.iter().any(|&n| n > CHUNK) {
+        d = d.map(|n| n.div_ceil(2));
+        levels.push(d);
+    }
+    levels
+}
+
 impl VoxelSpec {
     /// Whether the grid is a whole number of voxels and the terminal sizes suit the mode. What
     /// only the vessel set can tell (a terminal outside the box) is checked when it is read.
@@ -336,6 +352,192 @@ pub struct VoxelOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub curve_dt: Option<f64>,
+    /// Boxes of the grid whose totals the run reports besides the whole grid's `all`: each id
+    /// non-empty, not `all`, free of `/` and `.`, and given once; each box holds a voxel centre.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<VoxelRegion>,
+    /// The MRI protocol: the signal image of the run and its curves per region. Absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mri: Option<MriProtocol>,
+    /// The CT protocol: the attenuation image of the run and its curves per region. Absent:
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ct: Option<CtProtocol>,
+}
+
+/// A box of the voxel grid, a region of the totals' and the signals' time courses. A voxel
+/// belongs to it where its centre lies in `[min_um, max_um)` on every axis; the whole grid is
+/// the implicit region `all`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelRegion {
+    /// The name of the region: non-empty, not `all`, holding neither `/` nor `.`, unique among
+    /// the regions.
+    pub id: String,
+    /// The lower corner `[x, y, z]` in um, finite and below `max_um` on every axis.
+    pub min_um: [f64; 3],
+    /// The upper corner `[x, y, z]` in um.
+    pub max_um: [f64; 3],
+}
+
+/// Gadoxetate's r1 in rat blood at 37 C per field strength: pairs `(field in T, r1 in 1/(mM
+/// s))`, transcribed from Table 2 of Ziemian et al. 2021 (NMR Biomed 34:e4401,
+/// doi:10.1002/nbm.4401), the row `Blood` (rat blood of Mrp2-knockout rats, measured at 37 +- 3
+/// C at 1.41, 1.5, 3, 4.7 and 7 T; the values in L/(mmol s) are the same numbers).
+pub const ZIEMIAN_2021_BLOOD_R1: [(f64, f64); 5] =
+    [(1.41, 7.5), (1.5, 8.1), (3.0, 6.4), (4.7, 6.4), (7.0, 6.2)];
+
+/// The relaxivity r1 of the cell model's gadoxetate in the tissue's compartments, in 1/(mM s):
+/// the model's `r1_ged`.
+pub const GADOXETATE_R1_CELLS: f64 = 14.6;
+
+fn default_mri_tr_s() -> f64 {
+    0.1
+}
+fn default_mri_te_s() -> f64 {
+    0.005
+}
+fn default_mri_flip_deg() -> f64 {
+    80.0
+}
+fn default_mri_m0() -> f64 {
+    1.0
+}
+fn default_mri_t1_s() -> f64 {
+    0.55
+}
+fn default_mri_t2s_s() -> f64 {
+    0.045
+}
+
+/// The protocol of a spoiled gradient echo signal of the tissue: the sequence, the tissue's
+/// relaxation without agent and the relaxivities of each agent in each compartment. Defaults are
+/// the gadoxetate model's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MriProtocol {
+    /// The level of the result pyramid the signal is computed on, 0 (default, the voxel grid) up
+    /// to the coarsest level of the grid ([`level_dims`]).
+    #[serde(default)]
+    pub level: u32,
+    /// The field strength in T, one of the strengths of [`ZIEMIAN_2021_BLOOD_R1`]: the blood's
+    /// r1 of every agent without `r1.blood`. Required where an agent leaves `r1.blood` out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_t: Option<f64>,
+    /// The repetition time in s, finite and > 0 (default 0.1).
+    #[serde(default = "default_mri_tr_s")]
+    pub tr_s: f64,
+    /// The echo time in s, finite and > 0 (default 0.005).
+    #[serde(default = "default_mri_te_s")]
+    pub te_s: f64,
+    /// The flip angle in degrees, in (0, 180) (default 80).
+    #[serde(default = "default_mri_flip_deg")]
+    pub flip_deg: f64,
+    /// The proton density, finite and > 0 (default 1).
+    #[serde(default = "default_mri_m0")]
+    pub m0: f64,
+    /// The T1 in s of the tissue without agent, finite and > 0 (default 0.55).
+    #[serde(default = "default_mri_t1_s")]
+    pub t1_s: f64,
+    /// The T2* in s of the tissue without agent, finite and > 0 (default 0.045).
+    #[serde(default = "default_mri_t2s_s")]
+    pub t2s_s: f64,
+    /// The agents, each a field of the study with its relaxivities.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<MriAgent>,
+}
+
+impl Default for MriProtocol {
+    fn default() -> Self {
+        Self {
+            level: 0,
+            field_t: None,
+            tr_s: default_mri_tr_s(),
+            te_s: default_mri_te_s(),
+            flip_deg: default_mri_flip_deg(),
+            m0: default_mri_m0(),
+            t1_s: default_mri_t1_s(),
+            t2s_s: default_mri_t2s_s(),
+            agents: Vec::new(),
+        }
+    }
+}
+
+impl MriProtocol {
+    /// Gadoxetate's r1 in blood at `field_t` from [`ZIEMIAN_2021_BLOOD_R1`], in 1/(mM s).
+    ///
+    /// Panics where `field_t` is absent or not one of the table's strengths, which
+    /// [`VoxelOptions`]' checks refuse where an agent needs it.
+    pub fn blood_r1(&self) -> f64 {
+        let t = self.field_t.expect("mri.field_t is absent");
+        ZIEMIAN_2021_BLOOD_R1
+            .iter()
+            .find(|&&(field, _)| field == t)
+            .map(|&(_, r1)| r1)
+            .unwrap_or_else(|| panic!("mri.field_t {t} is no field strength of the table"))
+    }
+}
+
+/// A field as an MRI contrast agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MriAgent {
+    /// Id of a field of the study.
+    pub field: String,
+    /// The species of the cell model whose amount in the cells is the agent's concentration
+    /// there: required for the field the cells couple to (`cells.species`), refused without
+    /// `cells`; a species state in `cells.volumes.cells`, checked when the model loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_species: Option<String>,
+    /// The r1 in 1/(mM s) per compartment. Defaults: cells [`GADOXETATE_R1_CELLS`], blood the
+    /// table's at `field_t` ([`MriProtocol::blood_r1`]), lumen the blood's.
+    #[serde(default)]
+    pub r1: Shares,
+    /// The r2* in 1/(mM s) per compartment. Default 0 in each: the model fixes T2*.
+    #[serde(default)]
+    pub r2s: Shares,
+}
+
+/// A value per compartment of a voxel: the blood of its tissue, the lumen of its vessels and its
+/// cells; each absent one takes its default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Shares {
+    /// In the blood of the tissue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blood: Option<f64>,
+    /// In the lumen of the vessels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lumen: Option<f64>,
+    /// In the cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<f64>,
+}
+
+/// The protocol of a CT attenuation image: the tissue's attenuation without agent and what each
+/// agent adds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CtProtocol {
+    /// The attenuation in HU of the tissue without agent, finite.
+    pub hu0: f64,
+    /// The agents, each a field of the study with its attenuation per concentration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<CtAgent>,
+}
+
+/// A field as a CT contrast agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CtAgent {
+    /// Id of a field of the study.
+    pub field: String,
+    /// The species of the cell model whose amount in the cells is the agent's concentration
+    /// there, as for [`MriAgent::cell_species`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_species: Option<String>,
+    /// The attenuation in HU per mM in the blood, the lumen and the cells, finite.
+    pub k: [f64; 3],
 }
 
 impl VoxelOptions {
@@ -346,6 +548,7 @@ impl VoxelOptions {
         &self,
         fields: &[FieldSpec],
         time: &TimeSpec,
+        cells: Option<&CellsSpec>,
     ) -> Result<(), ContractError> {
         if let Some(curve_dt) = self.curve_dt {
             if !(curve_dt.is_finite() && curve_dt > 0.0) {
@@ -404,6 +607,139 @@ impl VoxelOptions {
                     "voxel.full_resolution_times must be strictly increasing, got {} after {}",
                     w[1], w[0]
                 )));
+            }
+        }
+        self.validate_observation(fields, cells)
+    }
+
+    /// The checks of `regions`, `mri` and `ct` that need the study alone.
+    fn validate_observation(
+        &self,
+        fields: &[FieldSpec],
+        cells: Option<&CellsSpec>,
+    ) -> Result<(), ContractError> {
+        let mut ids = HashSet::new();
+        for (n, r) in self.regions.iter().enumerate() {
+            let at = format!("voxel.regions[{n}] '{}'", r.id);
+            if r.id.is_empty() || r.id == "all" || r.id.contains(['/', '.']) {
+                return Err(invalid(format!(
+                    "{at}: the id must be non-empty, not 'all' (the whole grid) and hold neither \
+                     '/' nor '.'"
+                )));
+            }
+            if !ids.insert(r.id.as_str()) {
+                return Err(invalid(format!("{at}: a second region of the same id")));
+            }
+            for (a, axis) in ["x", "y", "z"].into_iter().enumerate() {
+                let (lo, hi) = (r.min_um[a], r.max_um[a]);
+                if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+                    return Err(invalid(format!(
+                        "{at}: min_um must be finite and below max_um on {axis}, got {lo} and {hi}"
+                    )));
+                }
+            }
+        }
+        let coupled = cells
+            .and_then(|c| c.species.first())
+            .map(|l| l.field.as_str());
+        let agent_checks = |key: &str,
+                            n: usize,
+                            field: &str,
+                            cell_species: &Option<String>|
+         -> Result<(), ContractError> {
+            let at = format!("voxel.{key}.agents[{n}] (field '{field}')");
+            if !fields.iter().any(|f| f.id == field) {
+                let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
+                return Err(invalid(format!(
+                    "{at}: the study has no field '{field}', its fields are [{}]",
+                    ids.join(", ")
+                )));
+            }
+            match (cell_species, cells) {
+                (Some(_), None) => Err(invalid(format!(
+                    "{at}: cell_species is given but the study has no cells"
+                ))),
+                (None, Some(_)) if coupled == Some(field) => Err(invalid(format!(
+                    "{at}: the field is the one the cells take up (cells.species[0].field): \
+                     cell_species names the species whose amount in the cells is its \
+                     concentration there"
+                ))),
+                _ => Ok(()),
+            }
+        };
+        if let Some(mri) = &self.mri {
+            for (what, v) in [
+                ("tr_s", mri.tr_s),
+                ("te_s", mri.te_s),
+                ("t1_s", mri.t1_s),
+                ("t2s_s", mri.t2s_s),
+                ("m0", mri.m0),
+            ] {
+                if !(v.is_finite() && v > 0.0) {
+                    return Err(invalid(format!(
+                        "voxel.mri.{what} must be finite and > 0, got {v}"
+                    )));
+                }
+            }
+            if !(mri.flip_deg > 0.0 && mri.flip_deg < 180.0) {
+                return Err(invalid(format!(
+                    "voxel.mri.flip_deg must be in (0, 180), got {}",
+                    mri.flip_deg
+                )));
+            }
+            let strengths = || {
+                ZIEMIAN_2021_BLOOD_R1
+                    .iter()
+                    .map(|(t, _)| t.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            if let Some(t) = mri.field_t
+                && !ZIEMIAN_2021_BLOOD_R1.iter().any(|&(f, _)| f == t)
+            {
+                return Err(invalid(format!(
+                    "voxel.mri.field_t {t} is no field strength of the blood r1 table (Ziemian \
+                     et al. 2021), which has [{}] T",
+                    strengths()
+                )));
+            }
+            for (n, a) in mri.agents.iter().enumerate() {
+                agent_checks("mri", n, &a.field, &a.cell_species)?;
+                if mri.field_t.is_none() && a.r1.blood.is_none() {
+                    return Err(invalid(format!(
+                        "voxel.mri.field_t is absent while voxel.mri.agents[{n}].r1.blood is: \
+                         give field_t, one of [{}] T, or r1.blood",
+                        strengths()
+                    )));
+                }
+                for (what, shares) in [("r1", &a.r1), ("r2s", &a.r2s)] {
+                    for v in [shares.blood, shares.lumen, shares.cells]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if !v.is_finite() {
+                            return Err(invalid(format!(
+                                "voxel.mri.agents[{n}].{what} must be finite, got {v}"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ct) = &self.ct {
+            if !ct.hu0.is_finite() {
+                return Err(invalid(format!(
+                    "voxel.ct.hu0 must be finite, got {}",
+                    ct.hu0
+                )));
+            }
+            for (n, a) in ct.agents.iter().enumerate() {
+                agent_checks("ct", n, &a.field, &a.cell_species)?;
+                if let Some(v) = a.k.iter().find(|v| !v.is_finite()) {
+                    return Err(invalid(format!(
+                        "voxel.ct.agents[{n}].k must be finite, got {v}"
+                    )));
+                }
             }
         }
         Ok(())
@@ -482,6 +818,16 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
             inflow_only(&format!("field '{}': boundary", f.id), &b.tag)?;
         }
         voxel_field(f)?;
+        if f.id == "mri" || f.id == "ct" {
+            return Err(invalid(format!(
+                "field '{}': the name is one of the result's own arrays (mri, ct; a field id holds no '.', so the cells.* arrays clash with none): \
+                 name the field otherwise",
+                f.id
+            )));
+        }
+    }
+    if let Some(options) = &study.voxel {
+        check_observation_grid(options, spec)?;
     }
     if study.cells.is_some() {
         // Before the default curve step, the split step with cells: a split step it refuses is
@@ -499,6 +845,40 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     }
     for (n, inflow) in study.voxel.iter().flat_map(|v| &v.inflow).enumerate() {
         inflow_only(&format!("voxel.inflow[{n}]"), &inflow.tag)?;
+    }
+    Ok(())
+}
+
+/// The checks of `voxel.regions` and `voxel.mri.level` against the grid: each region's box holds
+/// a voxel centre (on every axis one of `min + (i + 1/2) voxel_um`, in `[min_um, max_um)`), and the
+/// level is one of the grid's ([`level_dims`]).
+fn check_observation_grid(options: &VoxelOptions, spec: &VoxelSpec) -> Result<(), ContractError> {
+    let dims = spec.dims()?;
+    for (n, r) in options.regions.iter().enumerate() {
+        for (a, axis) in ["x", "y", "z"].into_iter().enumerate() {
+            let centre = |i: usize| spec.bounds_um[0][a] + (i as f64 + 0.5) * spec.voxel_um;
+            if !(0..dims[a]).any(|i| (r.min_um[a]..r.max_um[a]).contains(&centre(i))) {
+                return Err(invalid(format!(
+                    "voxel.regions[{n}] '{}': the box [{}, {}) um on {axis} holds no voxel \
+                     centre of the grid",
+                    r.id, r.min_um[a], r.max_um[a]
+                )));
+            }
+        }
+    }
+    if let Some(mri) = &options.mri {
+        let levels = level_dims(dims).len();
+        if mri.level as usize >= levels {
+            return Err(invalid(format!(
+                "voxel.mri.level {} is above the coarsest level {} of the grid ({} x {} x {} \
+                 voxels, {levels} levels)",
+                mri.level,
+                levels - 1,
+                dims[0],
+                dims[1],
+                dims[2]
+            )));
+        }
     }
     Ok(())
 }
@@ -848,7 +1228,10 @@ mod tests {
                 }],
                 ..VoxelOptions::default()
             };
-            let error = options.validate(&fields, &time).unwrap_err().to_string();
+            let error = options
+                .validate(&fields, &time, None)
+                .unwrap_err()
+                .to_string();
             assert!(error.contains("voxel.inflow[0]"), "{point:?}: {error}");
             assert!(error.contains("finite"), "{point:?}: {error}");
         }

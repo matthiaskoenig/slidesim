@@ -355,12 +355,12 @@ pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Prec
 /// The bytes of each buffer of a field's output on the device of a plan of `sizes`
 /// ([`crate::transport::Transport::field_levels`]), in the order its transport allocates them
 /// (each at least one value), saturating at `u64::MAX`: every level of the field's image
-/// ([`crate::store::multiscale::level_dims`]) as `float`, and the means and weights in double of
+/// ([`contracts::level_dims`]) as `float`, and the means and weights in double of
 /// the levels from 2 that another follows, from which the next is made. Some 4.9 bytes per voxel:
 /// 4.6 and 0.3 (the slot of each voxel is the flows', [`flows_buffers`]).
 pub fn output_buffers(sizes: &PlanSizes) -> Vec<u64> {
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
-    let levels = crate::store::multiscale::level_dims(sizes.dims);
+    let levels = contracts::level_dims(sizes.dims);
     let voxels = |d: &[usize; 3]| d.iter().map(|&n| n as u64).product::<u64>();
     let all = levels.iter().map(voxels).sum::<u64>();
     let kept = (levels.iter().enumerate())

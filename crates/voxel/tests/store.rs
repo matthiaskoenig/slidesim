@@ -94,12 +94,12 @@ fn pyramid_levels_halve_until_one_chunk() {
     // 300 x 200 x 100 voxels: each level halves every axis, rounding up, until the image fits
     // one chunk of 64 voxels per axis.
     let expected = vec![[300, 200, 100], [150, 100, 50], [75, 50, 25], [38, 25, 13]];
-    assert_eq!(multiscale::level_dims([300, 200, 100]), expected);
+    assert_eq!(contracts::level_dims([300, 200, 100]), expected);
     // One chunk is one level; a voxel past it is a second.
-    assert_eq!(multiscale::level_dims([64, 64, 64]), vec![[64, 64, 64]]);
-    assert_eq!(multiscale::level_dims([1, 1, 1]), vec![[1, 1, 1]]);
+    assert_eq!(contracts::level_dims([64, 64, 64]), vec![[64, 64, 64]]);
+    assert_eq!(contracts::level_dims([1, 1, 1]), vec![[1, 1, 1]]);
     assert_eq!(
-        multiscale::level_dims([65, 1, 3]),
+        contracts::level_dims([65, 1, 3]),
         vec![[65, 1, 3], [33, 1, 2]]
     );
 
@@ -154,7 +154,7 @@ fn coarse_level_is_the_weighted_mean_and_nan_without_weight() {
 
     // The reference: the mean over the voxels of level 0 of each block of 2^level voxels per
     // axis, weighted (the weights of NaN voxels left out) or plain (of the voxels not NaN).
-    for (level, dims) in multiscale::level_dims(grid.dims).into_iter().enumerate() {
+    for (level, dims) in contracts::level_dims(grid.dims).into_iter().enumerate() {
         let block = 1 << level;
         let [nx, ny, nz] = dims;
         let (shape, plain) = read::<f32>(&out, &format!("/properties/plain/{level}"));
@@ -360,7 +360,7 @@ fn shards_hold_up_to_four_chunks_per_axis_clamped_to_the_level() {
             .unwrap();
         store.finish().unwrap();
     });
-    assert_eq!(multiscale::level_dims(grid.dims).len(), 4);
+    assert_eq!(contracts::level_dims(grid.dims).len(), 4);
     for (path, shard, chunk) in [
         ("properties/p/0", json!([64, 128, 256]), json!([64, 64, 64])),
         ("properties/p/3", json!([64, 64, 64]), json!([64, 64, 64])),
@@ -784,7 +784,7 @@ fn an_output_error_in_the_background_fails_the_run() {
     let field = ReadOnly::new(out.join(RESULT_STORE).join("fields/c"));
     let values = per_voxel(&grid, |[i, j, k]| (i + j + k) as f32);
     let levels = || {
-        let dims = multiscale::level_dims(grid.dims);
+        let dims = contracts::level_dims(grid.dims);
         let mut levels = vec![values.clone()];
         levels.extend(multiscale::coarse_levels(&dims, &values, None, 1));
         PendingLevels::ready(0, levels)

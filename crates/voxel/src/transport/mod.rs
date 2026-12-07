@@ -570,7 +570,7 @@ impl Transport {
     /// Errors: [`VoxelError::Cuda`] where a launch, the copy or a host buffer's allocation fails
     /// on a CUDA device.
     pub fn field_levels(&mut self, levels: FieldLevels) -> Result<PendingLevels, VoxelError> {
-        let dims = multiscale::level_dims(self.dims);
+        let dims = contracts::level_dims(self.dims);
         let first = levels.first(dims.len());
         match &mut self.backend {
             Backend::Cpu { pool, state, plan } => Ok(PendingLevels::ready(

@@ -1,6 +1,6 @@
 //! A field's multiscale image at an output time made on a CUDA device ([`Pyramid`]) and copied
 //! to the host while the sweep steps on: the levels of the store
-//! ([`crate::store::multiscale::level_dims`]) from the values of the slots, each the bits of the
+//! ([`contracts::level_dims`]) from the values of the slots, each the bits of the
 //! host's [`crate::store::multiscale::coarse_levels`] (`kernels/pyramid.cu`).
 
 use std::sync::Arc;

@@ -244,6 +244,60 @@
       ],
       "type": "object"
     },
+    "CtAgent": {
+      "additionalProperties": false,
+      "description": "A field as a CT contrast agent.",
+      "properties": {
+        "cell_species": {
+          "description": "The species of the cell model whose amount in the cells is the agent's concentration\nthere, as for [`MriAgent::cell_species`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "field": {
+          "description": "Id of a field of the study.",
+          "type": "string"
+        },
+        "k": {
+          "description": "The attenuation in HU per mM in the blood, the lumen and the cells, finite.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "field",
+        "k"
+      ],
+      "type": "object"
+    },
+    "CtProtocol": {
+      "additionalProperties": false,
+      "description": "The protocol of a CT attenuation image: the tissue's attenuation without agent and what each\nagent adds.",
+      "properties": {
+        "agents": {
+          "description": "The agents, each a field of the study with its attenuation per concentration.",
+          "items": {
+            "$ref": "#/$defs/CtAgent"
+          },
+          "type": "array"
+        },
+        "hu0": {
+          "description": "The attenuation in HU of the tissue without agent, finite.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "hu0"
+      ],
+      "type": "object"
+    },
     "Direction": {
       "additionalProperties": false,
       "description": "The flow direction: that of the gradient of a scene map (e.g. a zonation coordinate).",
@@ -910,6 +964,102 @@
         }
       ]
     },
+    "MriAgent": {
+      "additionalProperties": false,
+      "description": "A field as an MRI contrast agent.",
+      "properties": {
+        "cell_species": {
+          "description": "The species of the cell model whose amount in the cells is the agent's concentration\nthere: required for the field the cells couple to (`cells.species`), refused without\n`cells`; a species state in `cells.volumes.cells`, checked when the model loads.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "field": {
+          "description": "Id of a field of the study.",
+          "type": "string"
+        },
+        "r1": {
+          "$ref": "#/$defs/Shares",
+          "default": {},
+          "description": "The r1 in 1/(mM s) per compartment. Defaults: cells [`GADOXETATE_R1_CELLS`], blood the\ntable's at `field_t` ([`MriProtocol::blood_r1`]), lumen the blood's."
+        },
+        "r2s": {
+          "$ref": "#/$defs/Shares",
+          "default": {},
+          "description": "The r2* in 1/(mM s) per compartment. Default 0 in each: the model fixes T2*."
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "type": "object"
+    },
+    "MriProtocol": {
+      "additionalProperties": false,
+      "description": "The protocol of a spoiled gradient echo signal of the tissue: the sequence, the tissue's\nrelaxation without agent and the relaxivities of each agent in each compartment. Defaults are\nthe gadoxetate model's.",
+      "properties": {
+        "agents": {
+          "description": "The agents, each a field of the study with its relaxivities.",
+          "items": {
+            "$ref": "#/$defs/MriAgent"
+          },
+          "type": "array"
+        },
+        "field_t": {
+          "description": "The field strength in T, one of the strengths of [`ZIEMIAN_2021_BLOOD_R1`]: the blood's\nr1 of every agent without `r1.blood`. Required where an agent leaves `r1.blood` out.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "flip_deg": {
+          "default": 80.0,
+          "description": "The flip angle in degrees, in (0, 180) (default 80).",
+          "format": "double",
+          "type": "number"
+        },
+        "level": {
+          "default": 0,
+          "description": "The level of the result pyramid the signal is computed on, 0 (default, the voxel grid) up\nto the coarsest level of the grid ([`level_dims`]).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "m0": {
+          "default": 1.0,
+          "description": "The proton density, finite and > 0 (default 1).",
+          "format": "double",
+          "type": "number"
+        },
+        "t1_s": {
+          "default": 0.55,
+          "description": "The T1 in s of the tissue without agent, finite and > 0 (default 0.55).",
+          "format": "double",
+          "type": "number"
+        },
+        "t2s_s": {
+          "default": 0.045,
+          "description": "The T2* in s of the tissue without agent, finite and > 0 (default 0.045).",
+          "format": "double",
+          "type": "number"
+        },
+        "te_s": {
+          "default": 0.005,
+          "description": "The echo time in s, finite and > 0 (default 0.005).",
+          "format": "double",
+          "type": "number"
+        },
+        "tr_s": {
+          "default": 0.1,
+          "description": "The repetition time in s, finite and > 0 (default 0.1).",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
     "PartitionSummary": {
       "additionalProperties": false,
       "description": "How the mesh is split over the processes (see the module documentation).",
@@ -1254,6 +1404,37 @@
         "units",
         "mesh"
       ],
+      "type": "object"
+    },
+    "Shares": {
+      "additionalProperties": false,
+      "description": "A value per compartment of a voxel: the blood of its tissue, the lumen of its vessels and its\ncells; each absent one takes its default.",
+      "properties": {
+        "blood": {
+          "description": "In the blood of the tissue.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cells": {
+          "description": "In the cells.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "lumen": {
+          "description": "In the lumen of the vessels.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "SizeField": {
@@ -1632,6 +1813,17 @@
       "additionalProperties": false,
       "description": "The options of the voxel engine (`voxel` of a study), for a scene of `format: \"voxels\"`\nonly: the finite elements refuse them ([`check_fem`]).\n\nWhere the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by\nthe tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table\nfor the tag, or else from the field's constant `dirichlet` boundary on that tag. The step of\nthe transport is the study's `time.dt`, which every field's diffusion bounds.",
       "properties": {
+        "ct": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CtProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The CT protocol: the attenuation image of the run and its curves per region. Absent:\nnone."
+        },
         "curve_dt": {
           "description": "The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0\nand give at most a million curve times over `time.end` ([`CURVE_TIMES_LIMIT`]); with\ncells a whole multiple of `cells.split_step`, so that no curve time cuts a split step.\nAbsent: `cells.split_step` with cells, else [`DEFAULT_CURVE_DT`] ([`Study::curve_dt`]).",
           "exclusiveMinimum": 0,
@@ -1659,12 +1851,66 @@
           },
           "type": "array"
         },
+        "mri": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MriProtocol"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The MRI protocol: the signal image of the run and its curves per region. Absent: none."
+        },
         "precision": {
           "$ref": "#/$defs/Precision",
           "default": "single",
           "description": "The precision of the states on a GPU, `single` (default) or `double`."
+        },
+        "regions": {
+          "description": "Boxes of the grid whose totals the run reports besides the whole grid's `all`: each id\nnon-empty, not `all`, free of `/` and `.`, and given once; each box holds a voxel centre.",
+          "items": {
+            "$ref": "#/$defs/VoxelRegion"
+          },
+          "type": "array"
         }
       },
+      "type": "object"
+    },
+    "VoxelRegion": {
+      "additionalProperties": false,
+      "description": "A box of the voxel grid, a region of the totals' and the signals' time courses. A voxel\nbelongs to it where its centre lies in `[min_um, max_um)` on every axis; the whole grid is\nthe implicit region `all`.",
+      "properties": {
+        "id": {
+          "description": "The name of the region: non-empty, not `all`, holding neither `/` nor `.`, unique among\nthe regions.",
+          "type": "string"
+        },
+        "max_um": {
+          "description": "The upper corner `[x, y, z]` in um.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "min_um": {
+          "description": "The lower corner `[x, y, z]` in um, finite and below `max_um` on every axis.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "min_um",
+        "max_um"
+      ],
       "type": "object"
     },
     "VoxelTerminals": {

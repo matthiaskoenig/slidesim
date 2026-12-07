@@ -9,7 +9,7 @@
 //!   2^k / 2` past the grid's corner (its `translation`); the time axis is in seconds where the
 //!   output times are uniform (scale the step, translation the first time), else the index of
 //!   the output time (scale 1, translation 0). The levels halve each axis until one fits a
-//!   chunk ([`multiscale::level_dims`]); a coarse voxel is the weighted mean of its block
+//!   chunk ([`contracts::level_dims`]); a coarse voxel is the weighted mean of its block
 //!   ([`multiscale`]). Each array is in chunks of 64^3 voxels (one time each), in shards of up to
 //!   4 chunks per space axis, the whole chunks the level needs where fewer
 //!   ([`multiscale::shard_dims`]), the chunks of a shard in C order, zstd level 3 within; a
@@ -50,7 +50,7 @@ use zarrs::filesystem::FilesystemStore;
 use zarrs::group::GroupBuilder;
 
 use crate::{Grid, VesselGraph, VoxelError};
-use multiscale::CHUNK;
+use contracts::CHUNK;
 
 /// The name of the store in the output directory.
 pub const RESULT_STORE: &str = "result.zarr";
@@ -278,14 +278,14 @@ impl Store {
         levels: FieldLevels,
     ) -> Result<(), VoxelError> {
         self.check_values(&format!("/fields/{name}"), values, weight)?;
-        let dims = multiscale::level_dims(self.grid.dims);
+        let dims = contracts::level_dims(self.grid.dims);
         let first = levels.first(dims.len());
         let written = multiscale::levels_from(&dims, values.to_vec(), weight, first);
         self.write_field_levels(name, time_index, &written, first)
     }
 
     /// Writes the field `name` at the output time `time_index` from its levels from `first` on,
-    /// `levels[k - first]` the value of each voxel of level `k` ([`multiscale::level_dims`], in
+    /// `levels[k - first]` the value of each voxel of level `k` ([`contracts::level_dims`], in
     /// the order of [`Grid::index`] over its dims, NaN where it has none), and its range at that
     /// time; the levels below `first` stay NaN at the time, their range `null`.
     ///
@@ -585,7 +585,7 @@ impl Store {
     /// Makes the multiscale image group `path` named `name` and the arrays of its levels, with
     /// the time axis of the output times for a field (`time`).
     fn image(&self, path: &str, name: &str, time: bool) -> Result<Image, VoxelError> {
-        let dims = multiscale::level_dims(self.grid.dims);
+        let dims = contracts::level_dims(self.grid.dims);
         let space = [("z", 2), ("y", 1), ("x", 0)];
         let mut axes = Vec::new();
         if time {
