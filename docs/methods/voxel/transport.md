@@ -617,6 +617,8 @@ repeated pass revisits and the imbalance of the slabs' tissue cells (the largest
 | set 1000 trees, 100 um | y | 95 | 99 | 104 | 145 | 162 | 182 | 11.75 % | 1.040 |
 | set 1000 trees, 100 um | z | 128 | 162 | 162 | 209 | >256 | refused | 21.38 % | 1.216 |
 | set 1000 trees, 50 um | x | 191 | >256 | >256 | >256 | >256 | - | - | 1.023 |
+| set 1000 trees, 50 um | y | 195 | 179 | 238 | >256 | >256 | - | - | 1.007 |
+| set 1000 trees, 50 um | z | 236 | >256 | >256 | >256 | >256 | - | - | 1.076 |
 
 The passes are far above the few a slab partition was planned for, and they are not the work of
 negligible flows: on set 10 at 400 um (counted on the workstation), dropping every face flow below
@@ -624,9 +626,9 @@ negligible flows: on set 10 at 400 um (counted on the workstation), dropping eve
 the 77 passes of 5 slabs along x; only dropping 3 to 4 % of the face flow brings them down to 4 to
 12. The downhill paths run along the cuts and cross them back and forth, through the tissue and
 through the balls of the terminals. Set 1000 at 50 um (1.45e9 tissue cells) needs 191 passes for 2
-slabs along x and more than 256 for 3 to 5; along y and z the count takes some 80 min per axis on
-the host and had not finished when this was written, and at 100 um the best axis for 5 slabs needs
-145 passes (y). The scale-up's stop rule (more than 8 passes for set 1000 at 50 um on the best axis
+slabs along x and more than 256 for 3 to 5, along y 179 to 238 for 2 to 4 slabs and more than 256
+for 5, along z 236 for 2 and more than 256 for more; at 100 um the best axis for 5 slabs needs 145
+passes (y). The scale-up's stop rule (more than 8 passes for set 1000 at 50 um on the best axis
 stops the build for a ruling) has fired: the partition awaits that ruling, and `DEFAULT_AXIS` stays
 x until then.
 
