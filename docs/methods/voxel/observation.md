@@ -10,8 +10,8 @@
 
 The outputs that compare with imaging are computed from the concentrations of every voxel of the
 grid at every curve and output time: an MRI signal and a CT attenuation per voxel, averaged over
-the blocks of voxels that make an imaging voxel (an MRI voxel of 100 to 200 um holds 5^3 to 10^3
-voxels of 20 um), and summed over named regions as time courses.
+the blocks of voxels that make an imaging voxel (\(2^m\) voxels on a side: an MRI voxel of 80 or
+160 um holds 4^3 or 8^3 voxels of 20 um), and summed over named regions as time courses.
 
 ## The compartments of a voxel
 
@@ -128,8 +128,10 @@ holds, at most 1000 regions, and the whole grid `all` besides them. At every cur
 region and per field:
 
 - the amounts in the blood and in the lumen, and for the field of the cells the field's amount in
-  the hepatocytes (the species of the coupled species' conservation law in the cells, each
-  weighted by its coefficient, the concentration the MRI and the CT see there);
+  the hepatocytes: the species of the coupled species' conservation law in the cells, each
+  weighted by its coefficient. The MRI and the CT see the agent's `cell_species` alone in the
+  cells (the table above); the two coincide where the law has one species in the cells, as
+  gadoxetate's has (`ged`), and differ for a model whose law holds several there;
 - the mean concentrations, each amount over the volume of its compartment in the region (NaN
   where that volume is 0);
 - the mean MRI signal and the mean attenuation over the region's voxels with a finite signal.
@@ -149,16 +151,18 @@ amounts, volumes, means and CT are the CPU's bits and its MRI signals within 1e-
 where the device's `exp` differs from the host's; in either precision two runs give the same
 bits. `all`'s amounts in the blood and in the lumen are the field's totals to 1e-12.
 
-**The shipped studies.** The cell studies of set 10 (`testdata/studies/voxels/
-vessels_10_ged_beads_cells.study.json` and `vessels_10_ged_trees_cells.study.json`) observe MRI
-at 3 T and two regions of 8 mm: `periportal`, the box from (16, 6, 6) to (24, 14, 14) mm around
-the arterial terminal of row 0 of the set's `T.arrow` at (20, 10, 10) mm, whose nearest venous
-terminal lies 14 mm away; and `pericentral`, the box from (0, 32.5, 8) to (7, 40.5, 16) mm around
-the venous terminal of row 0 at (2.8, 36.5, 11.8) mm, whose nearest arterial or portal terminal
-lies 22 mm away. The beads mode puts a bead on each of these terminals, the trees mode the well
-of a terminal. At 1000 um over the first 30 s of the constant infusion, the periportal signal
-rises at once, from 0.171 to 0.291 with beads and to 0.330 with trees, and the pericentral one
-only once the blood has crossed the tissue, to 0.194 and 0.283 (the test
+**The shipped studies.** The cell studies of set 10, `vessels_10_ged_beads_cells.study.json` and
+`vessels_10_ged_trees_cells.study.json` of `testdata/studies/voxels`, observe the MRI at 3 T and two
+regions: `periportal`, the box of 8 x 8 x 8 mm from (16, 6, 6) to (24, 14, 14) mm around the
+arterial terminal of row 0 of the set's `T.arrow` at (20, 10, 10) mm, whose nearest venous terminal
+lies 14 mm away; and `pericentral`, the box of 7 x 8 x 8 mm (cut at x = 0) from (0, 32.5, 8) to (7,
+40.5, 16) mm around the venous terminal of row 0 at (2.8, 36.5, 11.8) mm, whose nearest arterial or
+portal terminal lies 22 mm away. The beads mode puts a bead on each of these terminals, the trees
+mode the well of a terminal, a ball of 4 mm radius which the periportal box circumscribes. The
+periportal box stands for zone 1, where the inflow reaches the hepatocytes at once and their uptake
+alone shows, in either mode. At 1000 um over the first 30 s of the constant infusion, the periportal
+signal rises at once, from 0.171 to 0.291 with beads and to 0.330 with trees, and the pericentral
+one only once the blood has crossed the tissue, to 0.194 and 0.283 (the test
 `the_shipped_cell_studies_run_on_the_cpu_at_1000_um`).
 
 ## References

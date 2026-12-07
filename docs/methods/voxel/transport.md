@@ -510,8 +510,8 @@ piece to the store's writer, which writes them on threads of its own while the t
 blood, in the lumen and, for the field of the cells, in the cells, the amount that entered and left
 through each tag since time 0 (the roots of a tree summed), the continuity amount and the balance
 residual \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
-\text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\), the amount that of all
-these compartments together. The summary records per field also the wall times of its plan phase
+\text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\), with the amount summed
+over these compartments. The summary records per field also the wall times of its plan phase
 (the build of the flows, for the first field, and the field's arrays and the graph of its step), the
 steps and the wait for its output, and with cells their split steps, the steps of their integrator
 and their wall time.

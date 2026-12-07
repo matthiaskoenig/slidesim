@@ -235,13 +235,13 @@ slidesim run testdata/studies/voxels/vessels_10_ged_beads_cells.study.json --out
 slidesim run testdata/studies/voxels/vessels_10_ged_trees_cells.study.json --out out --device cpu
 ```
 
-The times are those of a release build, measured on 2026-12-06 on 8 threads of an AMD EPYC 7763 and
-on one RTX 4090 with 32 host threads (set 10 at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). A run
-tells its progress on stderr: a line at the start of each phase and, during a field's transport, at
-each output time and at most every 30 s, with the simulated time, the steps, the wall time and the
-time left ([The voxel engine](../../usage.md#the-voxel-engine)). The cell studies were timed on
-2026-12-07 with a release build on 8 threads of that CPU (167 s with beads, 182 s with trees, about
-1 GB of memory each).
+The times are those of a release build (set 10 at 400 um, 3.1e6 voxels, 1200 steps of 0.25 s). The
+first three studies were measured on 2026-12-06 on 8 threads of an AMD EPYC 7763 and on one RTX 4090
+with 32 host threads; the two cell studies on 2026-12-07 on the CPU only, on 8 threads of an Intel
+Core i7-12700 (167 s with beads, 182 s with trees, about 1 GB of memory each). A run tells its
+progress on stderr: a line at the start of each phase and, during a field's transport, at each
+output time and at most every 30 s, with the simulated time, the steps, the wall time and the time
+left ([The voxel engine](../../usage.md#the-voxel-engine)).
 
 `--device auto` (the default) runs on CUDA device 0 where one opens and otherwise on the CPU, with
 one line on stderr that says why; `--device cpu` and `--device cuda` choose. Once a device has
