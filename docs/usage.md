@@ -356,8 +356,9 @@ time, after them: the field and the cells' three species, 0.8 GB of values each 
 the MRI, which starts at level 2, 12.5 MB. The transport's own time is the same with the cells
 as without. The steps' peak on the device grows by 20.2 and 19.5 bytes per voxel to 100.9 and
 100.2 (the cells 20.0 and 18.9, the observation's arrays 0.2 and 0.6). With the cells the steps
-are the run's peak on the card, 2.0 GB above the perfusion's solve with beads and 0.3 GB with
-trees, whose well links take the solve to 20.0 GB (without the cells the solve is the peak), and
+are the run's peak on the card, 2.0 GB above the perfusion's solve with beads and about equal to
+it with trees, whose well links take the solve to 20.0 GB (without the cells the solve is the
+peak), and
 leave at least 5.0 and 5.1 GB of the card's 25.3 GB free, 20 % (the least of samples of
 `nvidia-smi` every 100 ms). The phases of `summary.json` add up to the total to within 1.3 s.
 
