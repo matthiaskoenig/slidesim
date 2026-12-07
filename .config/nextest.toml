@@ -183,7 +183,8 @@ test(=parallel_on_2_processes) \
 | (binary_id(slidesim::driven) & (test(=cell_failure_in_pass_stops_all) \
                                   | test(=unaccepted_step_is_an_error) \
                                   | test(=driven_non_negative_on_2_processes) \
-                                  | test(=driven_non_negative_3d_on_2_processes)))\
+                                  | test(=driven_non_negative_3d_on_2_processes))) \
+| (binary_id(voxel::exit_cuda) & test(=a_process_exiting_as_a_pool_thread_that_loaded_kernels_ends_keeps_its_heap_intact))\
 """
 threads-required = 2
 
@@ -262,6 +263,8 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 #   coarse lobule (20 to 40 s each) and the builds of the summary on the generated lobule (12 s
 #   locally; its conservation, front, outputs and errors stay, on the toy lobule and on the tiny
 #   3D lobule, 6 to 8 s each locally; its non-negativity there, 13 to 25 s, does not).
+# - the exit of 80 processes as a pool's thread which loaded kernels ends (voxel's exit_cuda, 20 s
+#   on an RTX 4090; without a GPU it skips).
 # - the stores of the tiny 3D lobule on 1 and 2 processes, as meshed and refined once (12 s and
 #   44 s locally; the runs of the small 3D lobule of slidesim's mesh3d check its store on one
 #   process).
@@ -322,6 +325,7 @@ not (
   | ((binary_id(mesh::mesh) | binary_id(mesh::volume) | binary_id(pde::flow) \
       | binary_id(pde::multigrid)) \
      & test(=parallel_on_2_processes))
+  | binary_id(voxel::exit_cuda)
 )
 """
 
@@ -456,6 +460,7 @@ filter = """
    | (binary_id(slidesim::driven) & (test(=cell_failure_in_pass_stops_all) \
                                      | test(=unaccepted_step_is_an_error) \
                                      | test(=driven_non_negative_on_2_processes) \
-                                     | test(=driven_non_negative_3d_on_2_processes))))\
+                                     | test(=driven_non_negative_3d_on_2_processes))) \
+   | (binary_id(voxel::exit_cuda) & test(=a_process_exiting_as_a_pool_thread_that_loaded_kernels_ends_keeps_its_heap_intact)))\
 """
 threads-required = "num-test-threads"
