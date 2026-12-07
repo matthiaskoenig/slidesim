@@ -188,8 +188,8 @@ jobs:
         # asset of a prerelease of slidesim, example-vessels-ged-<short sha>. A new store is a new
         # release and a new pin here: the download must have the sha256 pinned.
         env:
-          VESSELS_URL: https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-8968a65/vessels-ged-8968a65.result.zarr.tar
-          VESSELS_SHA256: 9117434506b03b233048196e14b0169023f0f1128070415d38d5e410385485bb
+          VESSELS_URL: https://github.com/matthiaskoenig/slidesim/releases/download/example-vessels-ged-c9ac6eb/vessels-ged-c9ac6eb.result.zarr.tar
+          VESSELS_SHA256: 8e0482b120ac938e5a13fcd5af309f2f5a4b9c570f00d4bd114c431324a0d39a
         run: |
           dir="$RUNNER_TEMP/vessels"
           mkdir -p "$dir"

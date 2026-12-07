@@ -402,7 +402,7 @@ time. The site carries the store of this run:
 [the viewer's page of the vessel tree example](viewer/vessels/index.html) opens it on SI at 300 s,
 the block cut across z through 12 of the terminal beads
 ([The vessel tree example](viewer.md#the-vessel-tree-example)). The published store and the
-figures above use slidesim 0.1.0 (`8968a65e140b`) and sbmlsim-core 0.69.0, with the original
+figures above use slidesim 0.1.0 (`c9ac6ebf0c96`) and sbmlsim-core 0.72.3, with the original
 study and all seven output times through 300 s.
 
 The study takes a fixed step of 0.5 s and a `linear_rtol` of 1e-4, both measured rather than
