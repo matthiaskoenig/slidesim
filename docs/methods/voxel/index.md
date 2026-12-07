@@ -125,7 +125,7 @@ The flows of the steady perfusion then drive the transport over every split step
 | Perfusion solve on an NVIDIA GPU (CUDA; conjugate gradient in double, multigrid in single or double) | [Linear solver](solver.md#on-the-gpu) | implemented |
 | `result/3` with the properties, the fields over time, the vessels with their lumen concentrations and the totals; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
 | Transport: implicit upwind sweep, CPU and GPU, in `slidesim run` | [Transport](transport.md) | implemented |
-| Cell models and their coupling | [Cell models](cells.md) | coupling by Strang splitting on the CPU and on the GPU implemented (integrator from sbmlsim-core 0.72.3) |
+| Cell models and their coupling | [Cell models](cells.md) | coupling by Strang splitting on the CPU and on the GPU implemented (integrator from sbmlsim-core 0.74.0) |
 | MRI and CT signal, region curves, on the CPU and on the GPU | [Observation](observation.md) | implemented |
 | 3D viewer of the pyramids | [Result store](store.md#reading-the-pyramids) | planned |
 | 20 um windows, performance | - | planned |
