@@ -52,6 +52,15 @@ const _: () = assert!(COARSEST.pow(3) <= COARSEST_THREADS as usize);
 /// compiled without it.
 pub const FIXED_OPTIONS: [&str; 1] = ["--fmad=false"];
 
+/// The NVRTC options of every module in single precision (`-DREAL=float`), after the
+/// [`FIXED_OPTIONS`]: subnormal floats flushed to zero (`--ftz=true`). A `float` converted to
+/// `double` reads a subnormal as a zero of its sign, a `double` rounded to `float` gives one
+/// below the smallest normal as that zero, float arithmetic does the same with its operands and
+/// results, and a comparison of floats sees a subnormal as zero. A run in single precision has no
+/// subnormal values, which the device handles slowly and which carry no resolution worth having.
+/// Double precision is left as it is, its bits the CPU's.
+pub const SINGLE_OPTIONS: [&str; 1] = ["--ftz=true"];
+
 /// The constants every kernel source is compiled with (`-D<name>=<value>`), so the kernels and
 /// the launches agree and the constants enter the PTX cache's key.
 fn defines() -> [String; 6] {
@@ -370,8 +379,9 @@ impl CudaDevice {
 
     /// The module `name` of the kernel source `source` (without the common definitions, which
     /// are put before it) compiled for `precision` (`-DREAL=float` or `-DREAL=double`) and the
-    /// device's compute capability, without fused multiply-adds ([`FIXED_OPTIONS`]), with the
-    /// further NVRTC options `flags`, and loaded: compiled with NVRTC on its first use on any
+    /// device's compute capability, without fused multiply-adds ([`FIXED_OPTIONS`]), in single
+    /// precision with subnormals flushed to zero ([`SINGLE_OPTIONS`]), with the further NVRTC
+    /// options `flags`, and loaded: compiled with NVRTC on its first use on any
     /// device of the same capability, then read from the PTX cache, and kept per device by its
     /// name, precision and flags (a module of other flags is another module).
     ///
@@ -404,8 +414,8 @@ impl CudaDevice {
         Ok(module)
     }
 
-    /// The PTX of `source` for `precision` with the [`FIXED_OPTIONS`] and the options `flags`,
-    /// from the cache or compiled (and then cached).
+    /// The PTX of `source` for `precision` with the [`FIXED_OPTIONS`], in single precision the
+    /// [`SINGLE_OPTIONS`], and the options `flags`, from the cache or compiled (and then cached).
     fn ptx(
         &self,
         name: &str,
@@ -424,6 +434,9 @@ impl CudaDevice {
         let arch = nvrtc_arch(archs, self.inner.capability)?;
         let mut options = vec![format!("-DREAL={real}")];
         options.extend(FIXED_OPTIONS.iter().map(|option| option.to_string()));
+        if precision == Precision::Single {
+            options.extend(SINGLE_OPTIONS.iter().map(|option| option.to_string()));
+        }
         options.extend(defines());
         options.push(format!("--gpu-architecture={arch}"));
         options.extend(flags.iter().map(|flag| flag.to_string()));
@@ -711,6 +724,27 @@ mod tests {
             .unwrap();
             assert!(body(&plain).contains("fma."), "{precision:?}: {plain}");
         }
+    }
+
+    /// A double rounded to `REAL`, a float converted to double and a comparison of floats.
+    const CONVERTS: &str = r#"extern "C" __global__ void convert(REAL* x, double* y) {
+        x[0] = (REAL)(y[0] * 0.5);
+        y[1] = (double)x[1];
+        if (x[2] > (REAL)0) y[2] = 1.0;
+    }"#;
+
+    #[test]
+    fn single_modules_flush_subnormals_to_zero() {
+        // In single precision every conversion and comparison of a float flushes a subnormal
+        // (`.ftz`), with no flag of the call's; in double nothing does, the CPU's bits kept.
+        let Some(dev) = cuda_or_skip() else { return };
+        let body = |ptx: &str| ptx[ptx.find(".entry convert").unwrap()..].to_string();
+        let single = body(&dev.ptx("ftz", CONVERTS, Precision::Single, &[]).unwrap());
+        for op in ["cvt.rn.ftz.f32.f64", "cvt.ftz.f64.f32", ".ftz.f32"] {
+            assert!(single.contains(op), "{op}: {single}");
+        }
+        let double = body(&dev.ptx("ftz", CONVERTS, Precision::Double, &[]).unwrap());
+        assert!(!double.contains(".ftz"), "{double}");
     }
 
     #[test]

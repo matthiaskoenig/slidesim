@@ -36,7 +36,8 @@ fn the_parted_sweep_settles_on_the_one_card_bits_in_double() {
         let (problem, flow, field) = set_10_flow_at(mode, 400.0);
         let plan = plan_at(&problem, &flow, &field, &Default::default(), DT);
         let dims = problem.grid.dims;
-        let parted: Vec<Partition> = partitions(mode, dims, |a| layer_weights(&problem, a));
+        let parted: Vec<Partition> =
+            pool.install(|| partitions(mode, dims, |axis| layer_weights(&problem, axis)));
         pool.install(|| {
             let whole_partition = Partition::whole(dims);
             let whole = PartedSweep::new(&plan, &whole_partition, Precision::Double).unwrap();
@@ -81,21 +82,28 @@ fn the_parted_sweep_settles_on_the_one_card_bits_in_single() {
     let (problem, flow, field) = set_10_flow_at("trees", 400.0);
     let plan = plan_at(&problem, &flow, &field, &Default::default(), DT);
     let dims = problem.grid.dims;
-    let weights = layer_weights(&problem, Axis::X);
+    let weights = pool.install(|| layer_weights(&problem, Axis::X));
     let partition = Partition::new(dims, Axis::X, 3, 1, &weights).unwrap();
     pool.install(|| {
         let whole_partition = Partition::whole(dims);
         let whole = PartedSweep::new(&plan, &whole_partition, Precision::Single).unwrap();
         let parted = PartedSweep::new(&plan, &partition, Precision::Single).unwrap();
         let mut state: EmulatedState = whole.initial();
+        let mut most = 0;
         for k in 0..STEPS {
             let t = k as f64 * DT;
             let (next, _) = whole.step(&state, t, DT).unwrap();
-            let (cut, _) = parted.step(&state, t, DT).unwrap();
+            let (cut, passes) = parted.step(&state, t, DT).unwrap();
             assert!(cut.same_bits(&next), "step {k}");
             assert!(next.u.iter().all(|&u| u == u as f32 as f64), "float values");
+            assert!(
+                (next.u.iter()).all(|&u| !(u as f32).is_subnormal()),
+                "no subnormal values"
+            );
+            most = most.max(passes.passes);
             state = next;
         }
+        assert!(most > 1, "the cuts were crossed: {most} passes");
         assert!(
             state.reg.iter().any(|&r| r != 0.0),
             "a register carries a rounding"
@@ -109,9 +117,10 @@ fn the_passes_counted_where_values_differ_are_those_of_the_full_passes() {
     let (problem, flow, field) = set_10_flow_at("trees", 400.0);
     let plan = plan_at(&problem, &flow, &field, &Default::default(), DT);
     let dims = problem.grid.dims;
+    let weights = |axis| pool.install(|| layer_weights(&problem, axis));
     let cuts = [
-        Partition::new(dims, Axis::X, 5, 1, &layer_weights(&problem, Axis::X)).unwrap(),
-        Partition::new(dims, Axis::Y, 3, 2, &layer_weights(&problem, Axis::Y)).unwrap(),
+        Partition::new(dims, Axis::X, 5, 1, &weights(Axis::X)).unwrap(),
+        Partition::new(dims, Axis::Y, 3, 2, &weights(Axis::Y)).unwrap(),
     ];
     pool.install(|| {
         for precision in [Precision::Double, Precision::Single] {

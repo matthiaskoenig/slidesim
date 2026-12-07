@@ -14,8 +14,10 @@
 //!
 //! In double the values and sums are the CPU sweep's ([`crate::transport`]). In single the
 //! emulation holds what a device's sweep holds (`kernels/sweep.cu`): the values and every flow
-//! and diffusive conductance rounded to `float`, the sums and the update in double, and the
-//! rounding of each new value to `float` carried in the cell's register into its next step (R26).
+//! and diffusive conductance rounded to `float` with subnormals flushed to zero ([`float`]), the
+//! sums and the update in double, and the rounding of each new value to `float` carried in the
+//! cell's register into its next step (R26); a test on a CUDA device checks the bits against the
+//! device's sweep.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -60,6 +62,29 @@ pub struct Change {
     pub abs: f64,
     /// The largest change relative to the larger magnitude of the two values.
     pub rel: f64,
+}
+
+impl Change {
+    /// The change from `old` to `new`, values that differ in their bits: relative to the larger
+    /// magnitude, 0 between the zeros of the two signs (the only values of different bits that
+    /// are equal), never NaN.
+    fn of(new: f64, old: f64) -> Change {
+        let abs = (new - old).abs();
+        let rel = if abs == 0.0 {
+            0.0
+        } else {
+            abs / new.abs().max(old.abs())
+        };
+        Change { abs, rel }
+    }
+
+    /// The larger of `self` and `other` in each of the two.
+    fn max(self, other: Change) -> Change {
+        Change {
+            abs: self.abs.max(other.abs),
+            rel: self.rel.max(other.rel),
+        }
+    }
 }
 
 /// The passes of one emulated step.
@@ -219,9 +244,10 @@ impl<'a> PartedSweep<'a> {
         self.plan.tissue_cells + (self.plan.cells() - self.plan.tissue_cells) * self.parts
     }
 
-    /// `x` as a value is held: rounded to `float` in single precision.
+    /// `x` as a value is held and read: in single precision rounded to `float` and a subnormal
+    /// flushed to zero ([`float`]).
     fn round(&self, x: f64) -> f64 {
-        if self.single { x as f32 as f64 } else { x }
+        if self.single { float(x) } else { x }
     }
 
     /// The state after the step of `h` s from `t` from `state`, and its passes.
@@ -254,20 +280,12 @@ impl<'a> PartedSweep<'a> {
                     if new.to_bits() == old.to_bits() {
                         (false, Change::default())
                     } else {
-                        let abs = (new - old).abs();
-                        let rel = abs / new.abs().max(old.abs());
-                        (true, Change { abs, rel })
+                        (true, Change::of(new, old))
                     }
                 })
                 .reduce(
                     || (false, Change::default()),
-                    |a, b| {
-                        let change = Change {
-                            abs: a.1.abs.max(b.1.abs),
-                            rel: a.1.rel.max(b.1.rel),
-                        };
-                        (a.0 || b.0, change)
-                    },
+                    |a, b| (a.0 || b.0, a.1.max(b.1)),
                 );
             changes.push(change);
             if !changed {
@@ -512,13 +530,7 @@ impl<'a> PartedSweep<'a> {
                 .map(|&u| (value_in(cur, pass, u, u), value_in(prev, pass - 1, u, u)))
                 .filter(|(new, old)| new.to_bits() != old.to_bits())
                 .fold(None, |acc: Option<Change>, (new, old)| {
-                    let abs = (new - old).abs();
-                    let rel = abs / new.abs().max(old.abs());
-                    let c = acc.unwrap_or_default();
-                    Some(Change {
-                        abs: c.abs.max(abs),
-                        rel: c.rel.max(rel),
-                    })
+                    Some(acc.unwrap_or_default().max(Change::of(new, old)))
                 });
             changes.push(change.unwrap_or_default());
             if change.is_none() {
@@ -526,6 +538,8 @@ impl<'a> PartedSweep<'a> {
                 break;
             }
             if changes.len() as u32 >= MAX_PASSES {
+                // The stamps of this step's passes stay below those of the scratch's next step.
+                scratch.pass = pass;
                 return Err(VoxelError::Solver(format!(
                     "the emulated sweep of {p} parts did not settle in {MAX_PASSES} passes"
                 )));
@@ -592,7 +606,21 @@ impl<'a> PartedSweep<'a> {
         if value < 0.0 {
             value = 0.0;
         }
-        let out = value as f32 as f64;
+        let out = float(value);
         (out, den * (value - out))
+    }
+}
+
+/// `x` rounded to `float` and read back as a device in single precision does
+/// ([`crate::cuda::SINGLE_OPTIONS`]): a result below the smallest normal float is a zero of its
+/// sign (`cvt.rn.ftz.f32.f64`), and so is a subnormal float read as a double (`cvt.ftz.f64.f32`).
+/// The sweep's kernels do no arithmetic in float: they convert and compare floats (`setp.ftz`,
+/// which sees a subnormal as the zero it is flushed to here) and compute in double.
+pub fn float(x: f64) -> f64 {
+    let f = x as f32;
+    if f.is_subnormal() {
+        0.0f32.copysign(f) as f64
+    } else {
+        f as f64
     }
 }
