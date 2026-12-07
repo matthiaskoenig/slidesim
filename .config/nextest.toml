@@ -191,6 +191,17 @@ priority = 50
 filter = "binary_id(mesher::volume) & test(/^edge_specs_mesh_or_refuse_at_height_/)"
 priority = 40
 
+# Tests which take more than a minute: reported as slow after two minutes, ended after ten as
+# every other test. The time error and the pinned amounts of the default step at 1000 um take 79
+# s locally on 4 threads. The profile ci inherits this entry (the overrides of a profile's
+# ancestors, above).
+[[profile.default.overrides]]
+filter = """
+binary_id(voxel::accuracy) \
+& test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um)\
+"""
+slow-timeout = { period = "120s", terminate-after = 5 }
+
 # The fast tests (`--profile fast`, `scripts/check.sh --fast`, after each change; CI runs them in
 # the profile ci below). The default profile, the full suite, runs locally before a pull request
 # (scripts/check.sh). Local only are, measured on the Open MPI leg of CI (4 CPUs):

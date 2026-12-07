@@ -9,7 +9,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use contracts::{CellsSpec, Precision, SpeciesLink, Study, VolumeLink};
+use contracts::{CellParameter, CellsSpec, Coefficient, Precision, SpeciesLink, Study, VolumeLink};
 use sbmlsim_abi::{IntegratorSettings, Tolerance};
 use sbmlsim_c::{CModel, Library};
 use sbmlsim_engine::Stepper;
@@ -28,7 +28,8 @@ fn study_cells() -> (CellsSpec, PathBuf) {
 }
 
 #[test]
-fn the_gadoxetate_model_couples_ged_ext_in_one_law_of_its_four_species() {
+fn the_gadoxetate_model_couples_ged_ext_with_ged_and_ged_lumen_and_holds_ged_bi_in_a_law_of_its_own()
+ {
     let (spec, dir) = study_cells();
     let model = CellModel::load(&spec, &dir).unwrap();
     let ids = &model.source.state_ids;
@@ -49,8 +50,10 @@ fn the_gadoxetate_model_couples_ged_ext_in_one_law_of_its_four_species() {
     law.sort_by_key(|&(k, _)| k);
     assert_eq!(model.law, law);
     assert_eq!(model.other_laws, [vec![(state("ged_bi"), 1.0)]]);
-    let stored: Vec<usize> = (0..ids.len()).filter(|&k| k != model.link).collect();
-    assert_eq!(model.stored, stored);
+    let mut stored: Vec<&str> = model.stored.iter().map(|&k| ids[k].as_str()).collect();
+    assert!(model.stored.windows(2).all(|w| w[0] < w[1]), "{stored:?}");
+    stored.sort();
+    assert_eq!(stored, ["ged", "ged_bi", "ged_lumen", "tsim"]);
     for (k, id) in ids.iter().enumerate() {
         assert_eq!(model.species[k], id != "tsim", "{id}");
     }
@@ -271,16 +274,25 @@ fn the_cuda_target_follows_the_engine_in_float() {
 /// The namespace declaration of MathML.
 const MATH: &str = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
 
-/// A model of the compartments `Vb` (the blood) and `Vc` (the cells) of size 1, with the
-/// species `species` (each `id` in its compartment `c` at 1 mM), the parameter `k = 1` (not
-/// constant), the reactions `reactions` (each a `(reactants, products)` of mass action at the
-/// rate `k` times its first reactant) and the SBML `rest` after the reactions.
-fn inline_model(species: &[(&str, &str)], reactions: &[(&[&str], &[&str])], rest: &str) -> String {
+/// A model of the compartments `compartments` (each `id` of its size), with the species
+/// `species` (each `id` in its compartment `c` at its initial concentration), the parameter
+/// `k = 1` (not constant), the reactions `reactions` (each a `(reactants, products)` of mass
+/// action at the rate `k` times its first reactant) and the SBML `rest` after the reactions.
+fn inline_model(
+    compartments: &[(&str, f64)],
+    species: &[(&str, &str, f64)],
+    reactions: &[(&[&str], &[&str])],
+    rest: &str,
+) -> String {
+    let compartments: String = compartments
+        .iter()
+        .map(|(id, size)| format!(r#"<compartment id="{id}" size="{size}" constant="true"/>"#))
+        .collect();
     let species: String = species
         .iter()
-        .map(|(id, c)| {
+        .map(|(id, c, concentration)| {
             format!(
-                r#"<species id="{id}" compartment="{c}" initialConcentration="1" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
+                r#"<species id="{id}" compartment="{c}" initialConcentration="{concentration}" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
             )
         })
         .collect();
@@ -307,13 +319,21 @@ fn inline_model(species: &[(&str, &str)], reactions: &[(&[&str], &[&str])], rest
         })
         .collect();
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="inline"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{species}</listOfSpecies><listOfParameters><parameter id="k" value="1" constant="false"/></listOfParameters><listOfReactions>{reactions}</listOfReactions>{rest}</model></sbml>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="inline"><listOfCompartments>{compartments}</listOfCompartments><listOfSpecies>{species}</listOfSpecies><listOfParameters><parameter id="k" value="1" constant="false"/></listOfParameters><listOfReactions>{reactions}</listOfReactions>{rest}</model></sbml>"#
     )
 }
 
-/// The refusal of `sbml` as the cell model of a study coupling its species `S` (in `Vb`) to the
-/// field `ged`, its volumes `Vb` and `Vc`: the message of the [`VoxelError::Cells`].
-fn refusal(name: &str, sbml: &str) -> String {
+/// The compartments `Vb` and `Vc` of size 1.
+const UNIT: [(&str, f64); 2] = [("Vb", 1.0), ("Vc", 1.0)];
+
+/// The cell model of `sbml`, written into a scratch directory of the test `name`, for a study
+/// coupling its species `S` (in `Vb`) to the field `ged`, its volumes `Vb` and `Vc`, its
+/// parameters `parameters`.
+fn load_inline(
+    name: &str,
+    sbml: &str,
+    parameters: Vec<CellParameter>,
+) -> Result<CellModel, VoxelError> {
     let dir = common::studies::scratch("cells_model", name);
     std::fs::write(dir.join("model.xml"), sbml).unwrap();
     let (study, _) = study_cells();
@@ -327,11 +347,16 @@ fn refusal(name: &str, sbml: &str) -> String {
             blood: "Vb".into(),
             cells: "Vc".into(),
         },
-        parameters: Vec::new(),
+        parameters,
         outputs: Vec::new(),
         ..study
     };
-    let error = CellModel::load(&spec, &dir).unwrap_err();
+    CellModel::load(&spec, &dir)
+}
+
+/// The message of the refusal `result`, a [`VoxelError::Cells`].
+fn refusal(result: Result<CellModel, VoxelError>) -> String {
+    let error = result.unwrap_err();
     let message = error.to_string();
     eprintln!("{message}");
     assert!(
@@ -341,20 +366,64 @@ fn refusal(name: &str, sbml: &str) -> String {
     message
 }
 
+/// S (blood, 1 mM) -> P (cells, 2 mM) -> Q (`Vf`, 4 mM), the blood of size 5, the cells of 3
+/// and `Vf` of 7.
+fn chain() -> String {
+    inline_model(
+        &[("Vb", 5.0), ("Vc", 3.0), ("Vf", 7.0)],
+        &[("S", "Vb", 1.0), ("P", "Vc", 2.0), ("Q", "Vf", 4.0)],
+        &[(&["S"], &["P"]), (&["P"], &["Q"])],
+        "",
+    )
+}
+
+#[test]
+fn a_species_starts_at_its_initial_concentration_in_each_compartment() {
+    let model = load_inline("chain", &chain(), Vec::new()).unwrap();
+    let ids = &model.source.state_ids;
+    let state = |id: &str| ids.iter().position(|s| s == id).unwrap();
+    assert_eq!(model.compartment[state("S")], CellCompartment::Blood);
+    assert_eq!(model.compartment[state("P")], CellCompartment::Cells);
+    assert_eq!(model.compartment[state("Q")], CellCompartment::Fixed(7.0));
+    // The amounts at the defaults are 5, 6 and 28: each over its own compartment's size.
+    assert_eq!(model.initial[state("S")], CellInitial::Concentration(1.0));
+    assert_eq!(model.initial[state("P")], CellInitial::Concentration(2.0));
+    assert_eq!(model.initial[state("Q")], CellInitial::Concentration(4.0));
+}
+
+#[test]
+fn a_parameter_setting_the_size_of_a_fixed_compartment_is_refused() {
+    let vf = CellParameter {
+        id: "Vf".into(),
+        value: Coefficient::Constant(7.0),
+        replace: None,
+    };
+    let message = refusal(load_inline("fixed_parameter", &chain(), vec![vf]));
+    assert!(
+        message.contains("the parameter 'Vf' sets the size of the compartment of the species 'Q'"),
+        "{message}"
+    );
+}
+
 #[test]
 fn a_model_with_an_event_is_refused_naming_events() {
     let event = format!(
         r#"<listOfEvents><event id="e" useValuesFromTriggerTime="true"><trigger initialValue="false" persistent="true"><math {MATH}><apply><gt/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol><cn>1</cn></apply></math></trigger><listOfEventAssignments><eventAssignment variable="k"><math {MATH}><cn>2</cn></math></eventAssignment></listOfEventAssignments></event></listOfEvents>"#
     );
-    let sbml = inline_model(&[("S", "Vb"), ("P", "Vc")], &[(&["S"], &["P"])], &event);
-    let message = refusal("event", &sbml);
+    let sbml = inline_model(
+        &UNIT,
+        &[("S", "Vb", 1.0), ("P", "Vc", 1.0)],
+        &[(&["S"], &["P"])],
+        &event,
+    );
+    let message = refusal(load_inline("event", &sbml, Vec::new()));
     assert!(message.contains("events"), "{message}");
 }
 
 #[test]
 fn a_linked_species_in_no_law_is_refused() {
-    let sbml = inline_model(&[("S", "Vb")], &[(&["S"], &[])], "");
-    let message = refusal("decay", &sbml);
+    let sbml = inline_model(&UNIT, &[("S", "Vb", 1.0)], &[(&["S"], &[])], "");
+    let message = refusal(load_inline("decay", &sbml, Vec::new()));
     assert!(
         message.contains(
             "'S' is in no conservation law of the model: the closed voxel and the balance need \
@@ -368,15 +437,43 @@ fn a_linked_species_in_no_law_is_refused() {
 fn overlapping_laws_are_refused() {
     // S -> B + C conserves S + B and S + C, which share S.
     let sbml = inline_model(
-        &[("S", "Vb"), ("B", "Vc"), ("C", "Vc")],
+        &UNIT,
+        &[("S", "Vb", 1.0), ("B", "Vc", 1.0), ("C", "Vc", 1.0)],
         &[(&["S"], &["B", "C"])],
         "",
     );
-    let message = refusal("overlap", &sbml);
+    let message = refusal(load_inline("overlap", &sbml, Vec::new()));
     assert!(
-        message.contains("'S'")
+        message.contains("the state 'S' is in two conservation laws of the model")
             && message
                 .contains("the voxel engine projects onto disjoint laws with coefficients >= 0"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_law_with_a_negative_coefficient_is_refused() {
+    // C -> S + B at the rate k C and D + C -> D at the rate k D (D a catalyst, constant) conserve
+    // S - B and D: no laws of coefficients >= 0 span them, so the basis is the reduced row
+    // echelon form, with a negative coefficient. (Two rates of the same expression would be one
+    // term and conserve 2 S + C and 2 B + C.)
+    let sbml = inline_model(
+        &UNIT,
+        &[
+            ("S", "Vb", 1.0),
+            ("B", "Vc", 1.0),
+            ("C", "Vc", 1.0),
+            ("D", "Vc", 1.0),
+        ],
+        &[(&["C"], &["S", "B"]), (&["D", "C"], &["D"])],
+        "",
+    );
+    let message = refusal(load_inline("negative", &sbml, Vec::new()));
+    assert!(
+        message.contains(
+            "the conservation law S - B of the model has the negative coefficient -1 of 'B'"
+        ) && message
+            .contains("the voxel engine projects onto disjoint laws with coefficients >= 0"),
         "{message}"
     );
 }

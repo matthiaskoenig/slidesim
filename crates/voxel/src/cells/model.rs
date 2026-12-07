@@ -13,7 +13,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use contracts::{CellsSpec, Coefficient, Precision};
+use contracts::{CellParameter, CellsSpec, Coefficient, Precision};
 use sbmlsim_abi::{Entity, EntityKind};
 use sbmlsim_c::{BuildOptions, ConservationLaw, CudaSource, Library, generate_cuda};
 
@@ -88,9 +88,10 @@ impl CellModel {
     /// (events, delays, algebraic rules), with its message; a spec which couples other than
     /// one species or sets a parameter to other than a number; a coupled species which is no
     /// state or a state which stores its concentration; a coupled species in no conservation
-    /// law; laws with a negative coefficient or sharing a state; and a species in a compartment
-    /// which a rule changes, other than the two of the voxel, or of a default size which is no
-    /// positive number.
+    /// law; laws with a negative coefficient or sharing a state; a species in a compartment
+    /// other than the two of the voxel which a rule changes or a parameter of the study sets
+    /// (the voxel engine holds it at its default size); and a species in a compartment of a
+    /// default size which is no positive number.
     pub fn load(spec: &CellsSpec, study_dir: &Path) -> Result<CellModel, VoxelError> {
         let path = study_dir.join(&spec.model);
         let sbml = std::fs::read_to_string(&path)
@@ -123,33 +124,35 @@ impl CellModel {
         let link = link_state(states, &coupled.species)?;
         let (law, other_laws) = laws(&source.conservation, link, &source.state_ids)?;
         let compartments = &source.description.parameters;
-        let mut compartment = Vec::with_capacity(states.len());
-        let mut initial = Vec::with_capacity(states.len());
+        let n = states.len();
+        let (mut species, mut compartment, mut initial) = (
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+            Vec::with_capacity(n),
+        );
         for state in states {
-            match amount_of(state) {
+            let amount = amount_of(state);
+            let place = match amount {
+                None => CellCompartment::None,
+                Some(c) if c == blood => CellCompartment::Blood,
+                Some(c) if c == cells => CellCompartment::Cells,
                 Some(c) => {
-                    let (place, size) = if c == blood {
-                        (
-                            CellCompartment::Blood,
-                            default_size(compartments, &state.id, c)?,
-                        )
-                    } else if c == cells {
-                        (
-                            CellCompartment::Cells,
-                            default_size(compartments, &state.id, c)?,
-                        )
-                    } else {
-                        let size = fixed_size(compartments, &state.id, c)?;
-                        (CellCompartment::Fixed(size), size)
-                    };
-                    compartment.push(place);
-                    initial.push(CellInitial::Concentration(state.initial / size));
+                    let size = fixed_size(compartments, &spec.parameters, &state.id, c)?;
+                    CellCompartment::Fixed(size)
                 }
-                None => {
-                    compartment.push(CellCompartment::None);
-                    initial.push(CellInitial::Value(state.initial));
+            };
+            let start = match (amount, place) {
+                (None, _) => CellInitial::Value(state.initial),
+                (Some(_), CellCompartment::Fixed(size)) => {
+                    CellInitial::Concentration(state.initial / size)
                 }
-            }
+                (Some(c), _) => CellInitial::Concentration(
+                    state.initial / default_size(compartments, &state.id, c)?,
+                ),
+            };
+            species.push(amount.is_some());
+            compartment.push(place);
+            initial.push(start);
         }
         Ok(CellModel {
             link,
@@ -157,7 +160,7 @@ impl CellModel {
             law,
             other_laws,
             stored: (0..states.len()).filter(|&k| k != link).collect(),
-            species: states.iter().map(|s| amount_of(s).is_some()).collect(),
+            species,
             compartment,
             initial,
             parameters,
@@ -171,10 +174,14 @@ impl CellModel {
     /// The source compiled on the host as C++17 with `REAL` the floating type of `precision`
     /// (`#define REAL double` or `float` first), with the flags and the cache of sbmlsim-core's
     /// C target ([`BuildOptions::from_env`]) and the compiler `$CXX -x c++ -std=c++17` (`c++`
-    /// where `CXX` is unset): it exports [`CudaSource::point_function`], the CPU reference of
-    /// the device's integration.
+    /// where `CXX` is unset or blank): it exports [`CudaSource::point_function`], the CPU
+    /// reference of the device's integration.
     pub fn host_library(&self, precision: Precision) -> Result<Arc<Library>, VoxelError> {
-        let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".to_string());
+        let cxx = std::env::var("CXX")
+            .map(|c| c.trim().to_string())
+            .ok()
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| "c++".to_string());
         let options = BuildOptions {
             compiler: format!("{cxx} -x c++ -std=c++17"),
             ..BuildOptions::from_env().map_err(|e| refused(e.to_string()))?
@@ -248,15 +255,22 @@ fn laws(
         )));
     };
     let written = |law: &ConservationLaw| -> String {
-        let terms: Vec<String> = law
-            .terms
+        law.terms
             .iter()
-            .map(|&(k, w)| match w {
-                1.0 => ids[k].clone(),
-                _ => format!("{w} {}", ids[k]),
+            .enumerate()
+            .map(|(i, &(k, w))| {
+                let sign = match (i, w < 0.0) {
+                    (0, false) => "",
+                    (0, true) => "-",
+                    (_, false) => " + ",
+                    (_, true) => " - ",
+                };
+                match w.abs() {
+                    1.0 => format!("{sign}{}", ids[k]),
+                    w => format!("{sign}{w} {}", ids[k]),
+                }
             })
-            .collect();
-        terms.join(" + ")
+            .collect()
     };
     let disjoint = "the voxel engine projects onto disjoint laws with coefficients >= 0";
     let mut holder: Vec<Option<usize>> = vec![None; ids.len()];
@@ -310,8 +324,13 @@ fn default_size(compartments: &[Entity], species: &str, c: &str) -> Result<f64, 
 /// The size of the compartment `c` of the species `species`, neither of the two of the voxel,
 /// in every voxel: its default size ([`default_size`]), which no rule changes (it is a parameter
 /// of the model which a change may set, not a state of a rate rule or the target of an
-/// assignment rule).
-fn fixed_size(compartments: &[Entity], species: &str, c: &str) -> Result<f64, VoxelError> {
+/// assignment rule) and no parameter of the study's `parameters` sets.
+fn fixed_size(
+    compartments: &[Entity],
+    parameters: &[CellParameter],
+    species: &str,
+    c: &str,
+) -> Result<f64, VoxelError> {
     if !compartments.iter().any(|p| p.id == c && p.settable) {
         return Err(refused(format!(
             "the species '{species}' is in the compartment '{c}', which a rule changes: a \
@@ -319,5 +338,13 @@ fn fixed_size(compartments: &[Entity], species: &str, c: &str) -> Result<f64, Vo
              rule changes"
         )));
     }
-    default_size(compartments, species, c)
+    let size = default_size(compartments, species, c)?;
+    if parameters.iter().any(|p| p.id == c) {
+        return Err(refused(format!(
+            "the parameter '{c}' sets the size of the compartment of the species '{species}', \
+             which the voxel engine holds at its default size {size} in every voxel: a \
+             parameter sets no compartment but volumes.blood and volumes.cells"
+        )));
+    }
+    Ok(size)
 }
