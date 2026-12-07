@@ -50,7 +50,7 @@ three modes:
 | --- | --- | --- |
 | `check` | `-O2 -g` with PETSc's debugging checks, no `-march=native` | the tests and CI (portable, so CI can cache it) |
 | `debug` | `-O0 -g` with PETSc's debugging | gdb sessions |
-| `opt` | `-O3 -march=native` (or `-march=$MARCH`) without PETSc's debugging | production runs and benchmarks |
+| `opt` | `-O3 -march=native` (or `-march=$DEPS_MARCH`) without PETSc's debugging | production runs and benchmarks |
 
 Every mode compiles with `-ffp-contract=off -fno-fast-math`: no FMA contraction, no fast math,
 so that the numbers are the same on every target.

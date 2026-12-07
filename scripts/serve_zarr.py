@@ -31,6 +31,9 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         # A run written again into the same directory must not be read from the cache.
         self.send_header("Cache-Control", "no-store")
+        # Chrome's preflight before a public page (Neuroglancer's) reads from 127.0.0.1.
+        if self.headers.get("Access-Control-Request-Private-Network"):
+            self.send_header("Access-Control-Allow-Private-Network", "true")
         super().end_headers()
 
     def do_OPTIONS(self):
@@ -46,21 +49,27 @@ class Handler(SimpleHTTPRequestHandler):
             super().log_message(format, *args)
 
     def send_head(self):
+        # The length of the range copyfile sends; None for a whole file.
+        self._remaining = None
         path = self.translate_path(self.path)
         header = self.headers.get("Range")
         if header is None or not os.path.isfile(path):
             return super().send_head()
         m = RANGE.match(header.strip())
-        if not m or (m.group(1) == "" and m.group(2) == ""):
+        first, last = m.groups() if m else ("", "")
+        # A range this server cannot read, or an invalid one (`bytes=5-3`), is ignored: the
+        # whole file, 200 (RFC 9110).
+        if (first == "" and last == "") or (first and last and int(last) < int(first)):
             return super().send_head()
         size = os.path.getsize(path)
-        if m.group(1) == "":
-            length = min(int(m.group(2)), size)
+        if first == "":
+            length = min(int(last), size)
             start, end = size - length, size - 1
         else:
-            start = int(m.group(1))
-            end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+            start = int(first)
+            end = min(int(last), size - 1) if last else size - 1
         if start >= size or start > end:
+            # Past the end, or an empty suffix (`bytes=-0`): not satisfiable.
             self.send_response(416)
             self.send_header("Content-Range", f"bytes */{size}")
             self.send_header("Content-Length", "0")

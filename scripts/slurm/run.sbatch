@@ -4,14 +4,16 @@
 #SBATCH --ntasks=1
 # One voxel run of slidesim on one GPU (docs/slurm.md).
 # Usage: run.sbatch STUDY OUT [PRECISION [VOXEL_UM]], or the same as the environment variables
-# STUDY, OUT, PRECISION and VOXEL_UM; DEVICE (default cuda) is the run's --device.
+# SLIDESIM_STUDY, SLIDESIM_OUT, SLIDESIM_PRECISION and SLIDESIM_VOXEL_UM; SLIDESIM_DEVICE
+# (default cuda) is the run's --device.
 # STUDY is a study/1 file of a voxels scene; OUT the output directory, a relative one under the
 # site's RUNS_DIR; PRECISION single or double sets the study's voxel.precision, VOXEL_UM the
 # scene's voxel edge in um (`-` or empty keeps the file's). Writes OUT/input/ (the study and scene
 # that ran, derive_study.py), OUT/result.zarr and OUT/summary.json (slidesim), OUT/nvidia-smi.txt
 # and OUT/gpu.csv (the card, and its memory and load every second), and at the end OUT/run.log,
-# the job's log. Submit it with scripts/slurm/submit.sh run, which adds the site's partition,
-# GRES, CPUs, memory and time.
+# the job's log. A run into the OUT of an earlier one first removes all of these but the store,
+# which slidesim replaces once the study passes its checks. Submit it with
+# scripts/slurm/submit.sh run, which adds the site's partition, GRES, CPUs, memory and time.
 set -euo pipefail
 
 REPO="${SLIDESIM_REPO:-$(git -C "${SLURM_SUBMIT_DIR:-$PWD}" rev-parse --show-toplevel)}"
@@ -19,15 +21,16 @@ REPO="${SLIDESIM_REPO:-$(git -C "${SLURM_SUBMIT_DIR:-$PWD}" rev-parse --show-top
 . "$REPO/scripts/slurm/lib.sh"
 site_load "$REPO"
 
-STUDY="${1:-${STUDY:-}}"
-OUT="${2:-${OUT:-}}"
-PRECISION="${3:-${PRECISION:-}}"
-VOXEL_UM="${4:-${VOXEL_UM:-}}"
-DEVICE="${DEVICE:-cuda}"
+STUDY="${1:-${SLIDESIM_STUDY:-}}"
+OUT="${2:-${SLIDESIM_OUT:-}}"
+PRECISION="${3:-${SLIDESIM_PRECISION:-}}"
+VOXEL_UM="${4:-${SLIDESIM_VOXEL_UM:-}}"
+DEVICE="${SLIDESIM_DEVICE:-cuda}"
 [[ -n "$STUDY" && -n "$OUT" ]] || {
   echo "usage: run.sbatch STUDY OUT [PRECISION [VOXEL_UM]]" >&2
   exit 2
 }
+check_run "$STUDY" "$PRECISION" "$VOXEL_UM"
 [[ "$OUT" == /* ]] || OUT="$RUNS_DIR/$OUT"
 [[ "$PRECISION" != - ]] || PRECISION=
 [[ "$VOXEL_UM" != - ]] || VOXEL_UM=
@@ -35,6 +38,8 @@ DEVICE="${DEVICE:-cuda}"
 site_modules
 site_env
 mkdir -p "$OUT"
+# Nothing of an earlier run in OUT is reported as this one's: its summary, logs and input go.
+rm -rf "$OUT/summary.json" "$OUT/run.log" "$OUT/gpu.csv" "$OUT/nvidia-smi.txt" "$OUT/input"
 
 # The job's log (Slurm's StdOut of this job) copied beside the store when the job ends, however
 # it ends.
@@ -45,15 +50,22 @@ copy_log() {
   # array, for which scontrol shows every task.
   [[ -z "${SLURM_ARRAY_JOB_ID:-}" ]] || job="${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}"
   log="$(scontrol show job "$job" 2>/dev/null | sed -n 's/^ *StdOut=//p')" || true
-  [[ -z "$log" || ! -f "$log" ]] || cp "$log" "$OUT/run.log"
+  [[ -n "$log" && -f "$log" ]] || return 0
+  # A failed copy must not fail a good run: the log stays where Slurm wrote it.
+  cp "$log" "$OUT/run.log" || echo "warning: could not copy $log to $OUT/run.log" >&2
 }
 SAMPLER=
+LOCAL_DIR=
 # shellcheck disable=SC2329 # run by the trap below, and after the run
 stop_sampler() {
   [[ -z "$SAMPLER" ]] || kill "$SAMPLER" 2>/dev/null || true
   SAMPLER=
 }
-trap 'stop_sampler; copy_log' EXIT
+# shellcheck disable=SC2329 # run by the trap below
+drop_local() {
+  [[ -z "$LOCAL_DIR" ]] || rm -rf "$LOCAL_DIR"
+}
+trap 'stop_sampler; drop_local; copy_log' EXIT
 
 echo "slidesim run on $(hostname) at $(date -Is): job ${SLURM_JOB_ID:-none}," \
   "$(git -C "$REPO" rev-parse --short HEAD) of $REPO"
@@ -74,13 +86,36 @@ if [[ "$DEVICE" != cpu ]] && command -v nvidia-smi >/dev/null; then
 fi
 
 threads="${SLURM_CPUS_PER_TASK:-$(nproc)}"
+echo "CPUs: $threads asked for, $(nproc) granted to the job"
+# RUN_LOCAL=1: the run writes to the node's local disk ($TMPDIR, which Slurm may remove at the
+# job's end) and its store is copied to OUT after it; a job killed at its time limit loses it.
+target="$OUT"
+if [[ "${RUN_LOCAL:-0}" == 1 ]]; then
+  target="$(mktemp -d "${TMPDIR:-/tmp}/slidesim-run.XXXXXXXX")"
+  LOCAL_DIR="$target"
+  echo "the run writes to $target, then copies to $OUT"
+fi
 status=0
-/usr/bin/time -v "$SLIDESIM_BIN" run "$study" --out "$OUT" --device "$DEVICE" \
+# The host's peak (Maximum resident set size) by GNU time where the node has it.
+timer=()
+[[ ! -x /usr/bin/time ]] || timer=(/usr/bin/time -v)
+"${timer[@]}" "$SLIDESIM_BIN" run "$study" --out "$target" --device "$DEVICE" \
   --threads "$threads" || status=$?
 stop_sampler
+if [[ -n "$LOCAL_DIR" ]]; then
+  start=$SECONDS
+  rm -rf "$OUT/result.zarr"
+  # The store and the summary, whatever the run left of them.
+  for item in result.zarr summary.json; do
+    [[ ! -e "$LOCAL_DIR/$item" ]] || cp -a "$LOCAL_DIR/$item" "$OUT/" || status=1
+  done
+  echo "copied the run from $LOCAL_DIR to $OUT in $((SECONDS - start)) s"
+  rm -rf "$LOCAL_DIR"
+  LOCAL_DIR=
+fi
 
 # The run's figures: the phases of summary.json and the card's most memory used.
-python3 - "$OUT" <<'PY' || true
+[[ ! -f "$OUT/summary.json" ]] || python3 - "$OUT" <<'PY' || true
 import csv, json, os, sys
 
 out = sys.argv[1]

@@ -8,7 +8,8 @@
 # libnvrtc when a run starts, so the same binary runs on every GPU of the cluster and on the CPU.
 # Then removes the dependencies' build trees (deps/build), keeping the installation, the sources,
 # the cargo caches and targets. Submit it with scripts/slurm/submit.sh build (the site's
-# partition, CPUs, memory and time); scripts/slurm/setup.sh fetched what it needs.
+# partition, CPUs, memory and time). It needs no network: scripts/slurm/setup.sh, which submits
+# it, fetched what it needs.
 set -euo pipefail
 
 REPO="${SLIDESIM_REPO:-$(git -C "${SLURM_SUBMIT_DIR:-$PWD}" rev-parse --show-toplevel)}"
@@ -34,17 +35,23 @@ echo "slidesim build on $(hostname) at $(date -Is): $(git rev-parse --short HEAD
 echo "compilers: $(mpicc --version | head -1), $(rustc --version)"
 
 # The dependencies are built again only where what they are built from changed: their versions,
-# their build scripts and patches, the -march and the modules (a stamp in the installation).
+# the scripts and patches of the native build, the -march, and the compiler, MPI and CMake the
+# modules resolve to (a stamp in the installation, which the build log shows).
+toolchain="$(mpicc --version | head -1); $(mpicc -show); $(mpiexec --version 2>&1 | head -1);"
+toolchain+=" $(cmake --version | head -1); -march=$DEPS_MARCH"
+echo "toolchain of the dependencies: $toolchain"
+mapfile -t patches < <(find scripts/deps/patches -name '*.patch' ! -name '*-wasi-*' | sort)
 stamp="$({
-  cat deps/versions.env scripts/deps/*.sh scripts/deps/patches/*
-  echo "$DEPS_MARCH $MODULES"
+  cat deps/versions.env scripts/deps/build-native.sh scripts/deps/fetch.sh scripts/deps/lib.sh \
+    "${patches[@]}"
+  echo "$toolchain"
 } | sha256sum | cut -d' ' -f1)"
 stamp_file=deps/install/native-opt/slurm-build.stamp
 start=$SECONDS
 if [[ -f "$stamp_file" && "$(cat "$stamp_file")" == "$stamp" ]]; then
   echo "the dependencies in deps/install/native-opt are up to date"
 else
-  MARCH="$DEPS_MARCH" scripts/deps/build-native.sh opt
+  DEPS_MARCH="$DEPS_MARCH" scripts/deps/build-native.sh opt
   echo "$stamp" >"$stamp_file"
 fi
 deps_s=$((SECONDS - start))
@@ -52,7 +59,14 @@ deps_s=$((SECONDS - start))
 start=$SECONDS
 # shellcheck source=/dev/null
 . deps/install/native-opt/env.sh
-cargo build --release --locked -p slidesim -j "$JOBS"
+# Offline: compute nodes may have no network. setup.sh fetched the crates of this checkout; after
+# a git pull it must run again (it fetches, then submits this build).
+export CARGO_NET_OFFLINE=true
+cargo build --release --locked --offline -p slidesim -j "$JOBS" || {
+  echo "error: the build of slidesim failed; if a crate is missing offline, run" \
+    "scripts/slurm/setup.sh again after a git pull: it fetches the crates and the sources" >&2
+  exit 1
+}
 cli_s=$((SECONDS - start))
 
 # The binary finds PETSc, PT-Scotch and libCEED by its RUNPATH, and MPI and the C++ runtime by

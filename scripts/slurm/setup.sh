@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# One-time setup of slidesim on a Slurm cluster (docs/slurm.md), on the login node: installs
+# The setup of slidesim on a Slurm cluster (docs/slurm.md), on the login node: installs
 # rustup with the toolchain of rust-toolchain.toml and wasi-sdk into SLIDESIM_PREFIX of the site
 # settings (scripts/slurm/site.env), fetches the pinned sources of the native dependencies and the
 # crates, then submits the build job (build.sbatch). Only downloads run here; the build runs on a
-# compute node. Running it again skips what is there, and submits a new build.
+# compute node, which needs no network. Running it again skips what is there, fetches what a git
+# pull changed and submits a new build: run it after every pull.
 # Usage: scripts/slurm/setup.sh [--no-build]
 set -euo pipefail
 
@@ -39,17 +40,22 @@ echo "==> Rust toolchain of rust-toolchain.toml"
 (cd "$REPO" && rustup toolchain install && rustc --version)
 
 # wasi-sdk at the version and sha256 of deps/versions.env: bindgen uses its libclang for the
-# native bindings too (docs/installation.md).
+# native bindings too (docs/installation.md). Unpacked beside its place and moved there whole, with
+# a stamp of what it is, so that neither a broken download nor a version bump leaves a wrong one.
 # shellcheck source=SCRIPTDIR/../../deps/versions.env
 . "$REPO/deps/versions.env"
-if [[ ! -x "$WASI_SDK_PATH/bin/clang" ]]; then
+wasi_stamp="wasi-sdk $WASI_SDK_VERSION $WASI_SDK_SHA256"
+if [[ "$(cat "$WASI_SDK_PATH/slidesim.stamp" 2>/dev/null || true)" != "$wasi_stamp" ]]; then
   echo "==> wasi-sdk $WASI_SDK_VERSION into $WASI_SDK_PATH"
-  archive="$(mktemp "$SLIDESIM_PREFIX/wasi-sdk.XXXXXXXX.tar.gz")"
-  curl -fsSL -o "$archive" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz"
-  echo "$WASI_SDK_SHA256  $archive" | sha256sum --check --quiet
-  mkdir -p "$WASI_SDK_PATH"
-  tar xzf "$archive" --strip-components=1 -C "$WASI_SDK_PATH"
-  rm -f "$archive"
+  tmp="$(mktemp -d "$SLIDESIM_PREFIX/wasi-sdk.XXXXXXXX")"
+  curl -fsSL -o "$tmp/wasi-sdk.tar.gz" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz"
+  echo "$WASI_SDK_SHA256  $tmp/wasi-sdk.tar.gz" | sha256sum --check --quiet
+  mkdir "$tmp/wasi-sdk"
+  tar xzf "$tmp/wasi-sdk.tar.gz" --strip-components=1 -C "$tmp/wasi-sdk"
+  echo "$wasi_stamp" >"$tmp/wasi-sdk/slidesim.stamp"
+  rm -rf "$WASI_SDK_PATH"
+  mv "$tmp/wasi-sdk" "$WASI_SDK_PATH"
+  rm -rf "$tmp"
 fi
 
 # The pinned sources of PETSc, libCEED and their packages, and the crates: the build job then
