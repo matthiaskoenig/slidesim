@@ -7,7 +7,7 @@
 // the tissue opaque (the caps on the cut face) and see-through at 35 % (every tube in the box
 // seen), the vessels opaque and see-through at 50 %, from the default view and from near the
 // middle of the trees (their tubes filling the canvas). The volume mode with the trees, and the
-// box without them: printed.
+// box without them: printed. Each measured on a GPU the other processes leave alone (gpu-share.ts).
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +15,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { fixtureBox3d, fixtureTrees } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
+import { gateMessage, QuietGpu } from './gpu-share'
 
 const FRAMES = 60
 const WARM = 10
@@ -100,6 +101,7 @@ test(`turning ${String(N ** 3 * 6)} tets with 10^4 vessel segments < 16 ms per f
   test.setTimeout(300_000)
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const quiet = new QuietGpu(hardware)
   try {
     // without the trees first: the tissue's own time, printed
     for (const [tissue, vop, mode, zoom] of [
@@ -131,15 +133,17 @@ test(`turning ${String(N ** 3 * 6)} tets with 10^4 vessel segments < 16 ms per f
         'data-look',
         new RegExp(` opacity:${tissue} `),
       )
-      const { median, text } = summary(await turn(page))
+      const turned = await quiet.measure(() => turn(page))
+      const { median, text } = summary(turned.value)
       const what = `tissue ${tissue}, vessels ${vop || '1'}, ${mode}${zoom ? ', near' : ''}`
       const gated = mode === 'cutaway' && vop !== 'none'
       console.log(
-        `turning with 10^4 vessel segments (${what}; ${adapter ?? 'no adapter'}): ${text}`,
+        `turning with 10^4 vessel segments (${what}; ${adapter ?? 'no adapter'}): ${text}; ` +
+          turned.others,
       )
       expect(errors).toEqual([])
       if (gated) {
-        if (hardware) expect(median, what).toBeLessThan(TURN_GATE_MS)
+        if (hardware) expect(median, gateMessage(turned, what)).toBeLessThan(TURN_GATE_MS)
         else console.log(`not gated: the ${String(TURN_GATE_MS)} ms are those of a GPU`)
       }
       await page.close()
