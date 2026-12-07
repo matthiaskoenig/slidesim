@@ -2,7 +2,7 @@
 
 !!! success "Implemented on the GPU and on the CPU"
 
-    The `cuda` target of sbmlsim-core, available since 0.69.0 (current release 0.72.3), generates
+    The `cuda` target of sbmlsim-core, available since 0.69.0 (current release 0.74.0), generates
     the Rodas3 kernel described below from an SBML model. Its coupling to the voxel transport
     (Strang splitting, the closed voxel, the conservation projection) runs where the transport
     runs: on a CUDA GPU a thread per tissue voxel in the run's precision, the model's source and
@@ -30,10 +30,19 @@ Each voxel \(v\) integrates its own initial value problem
 
 with the states \(\mathbf{y}_v\) of the model and the parameters \(\lambda_v\) of the
 voxel.
-The model's compartments take the voxel's volumes, as the finite element study maps them: the
-plasma volume `Vext` is the voxel's blood volume \(\phi\, \theta\, h^3\), the liver volume `Vli`
-its cell volume \((1 - \phi)\, \theta\, h^3\). The species `ged_ext` of the model is the blood
-concentration of the field `ged`; the bile and the intestinal lumen stay internal states.
+The model's compartments take the voxel's shares, not its volumes, as the finite element study
+maps them: the plasma `Vext` is the voxel's blood share \(\phi\, \theta\), the liver `Vli` its
+cell share \((1 - \phi)\, \theta\). The model's amounts are thus per voxel volume \(H = h^3\):
+the voxel's blood volume is \(\phi\, \theta\, H\) and its cell volume \((1 - \phi)\, \theta\,
+H\). The species `ged_ext` of the model is the blood concentration of the field `ged`.
+
+A species of any other compartment sits in a compartment of a fixed size, the model's default:
+gadoxetate's bile `ged_bi` in `Vbi` = 1 and its intestinal lumen `ged_lumen` in `Vlumen` = 0.1,
+beside the shares below 1 of the blood and the cells. These species stay internal states of the
+voxel, and they and their images `cells.ged_bi` and `cells.ged_lumen`
+([result/3](../../contracts.md#result3)) are model-internal amounts over that default size, not
+physical concentrations. A planned project, the biliary phase, gives the bile a share of the
+voxel of its own and makes the compartments physical volumes.
 
 ## Rodas3
 
