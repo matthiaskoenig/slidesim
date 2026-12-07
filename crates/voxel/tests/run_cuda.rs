@@ -780,9 +780,12 @@ fn bytes_of_a_run(case: &BytesCase, with_cells: bool) -> (u64, VoxelSummary, Pat
 fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
     // Per case, single precision: the device's peak from the transports' build to the end of
     // their steps of a run with the cells and the observation less that of the run without them,
-    // over the voxels, is at most CELLS_BYTES_PER_VOXEL_MAX; their estimate (`cells_bytes` and
-    // `observe_bytes`, from the sizes of the problem) is at or above what they added and within
-    // 2 % of it.
+    // over the voxels, is at most CELLS_BYTES_PER_VOXEL_MAX. The engine's count of their buffers
+    // (`cells_bytes` and the observation's buffers, `observe_buffers`, from the sizes of the
+    // problem) is at or above what they added and within 2 % of it; their estimate of the run's
+    // check (`cells_bytes` and `observe_bytes`) at or above that count, with what the driver
+    // takes beyond the observation's buffers (the pool's 32 MiB at the least, measured by
+    // `the_observation_takes_of_the_driver_what_it_counts`).
     let Some(_dev) = cuda_or_skip() else { return };
     keep_lines();
     for case in &BYTES_CASES {
@@ -816,14 +819,14 @@ fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
             });
         assert_eq!(sizes.voxels as usize, voxels, "{}", case.name);
         let cells = cells_bytes(&sizes, &model, Precision::Single);
-        let observed = observe.map_or(0, |o| observe_bytes(&sizes, &o));
-        let buffers = observe.map_or(0, |o| observe_buffers(&sizes, &o).iter().sum::<u64>());
-        let counted = cells + observed;
+        let observed = observe.map_or(0, |o| observe_bytes(&o));
+        let buffers = observe.map_or(0, |o| observe_buffers(&o).iter().sum::<u64>());
+        let (counted, estimate) = (cells + buffers, cells + observed);
         eprintln!(
             "{}: the steps' peak {without} bytes without the cells, {with} with them: {added} \
              bytes added, {per_voxel:.3} per voxel ({:.3} per cell); counted {counted} ({:.3} \
-             per voxel, {:+.3} % of the added), the observation's {observed} ({:.3} per voxel, its \
-             buffers {buffers})",
+             per voxel, {:+.3} % of the added), the observation's buffers {buffers}, its \
+             estimate {observed} ({:.3} per voxel)",
             case.name,
             added as f64 / sizes.cells as f64,
             counted as f64 / voxels as f64,
@@ -840,5 +843,6 @@ fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
             "{}: counted {counted}, added {added}",
             case.name
         );
+        assert!(estimate >= counted, "{}: estimate {estimate}", case.name);
     }
 }

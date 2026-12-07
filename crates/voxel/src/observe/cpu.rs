@@ -4,7 +4,7 @@
 use rayon::prelude::*;
 
 use super::signal::{hounsfield, rate, spgr};
-use super::{Agent, Observation, Regions, invalid};
+use super::{Agent, Observation, RegionSums, Regions, invalid};
 use crate::cells::{Cells, CpuCells, coupled};
 use crate::reduce::{Accumulator, BRICK, LANES, Neumaier, bricks, tree_combine};
 use crate::transport::plan::NONE;
@@ -195,8 +195,8 @@ impl<'a> View<'a> {
         }
     }
 
-    /// The curves now ([`super::Snapshot::curves`]).
-    pub(super) fn curves(&self) -> Vec<f64> {
+    /// The sums now ([`super::Snapshot::sums`]).
+    pub(super) fn sums(&self) -> RegionSums {
         let of = self.of;
         let q = of.quantities();
         let sums = region_sums(of.grid.dims, &of.regions, q, |v, x| self.voxel(v, x));
@@ -212,7 +212,10 @@ impl<'a> View<'a> {
                 [amount, volume]
             })
             .collect();
-        of.curves_from(sums, &outside)
+        RegionSums {
+            regions: sums,
+            outside,
+        }
     }
 }
 

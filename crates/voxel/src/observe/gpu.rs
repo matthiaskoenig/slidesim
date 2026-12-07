@@ -7,21 +7,24 @@
 //! `kernels/observe.cu`, compiled through [`CudaDevice::module`] under the name `observe-<the
 //! first 16 hexadecimal digits of the SHA-256 of the program>` in the precision of the flows.
 //!
-//! Its arrays ([`DeviceObservation`], [`crate::cuda::memory::observe_buffers`]), made at the
-//! first snapshot of transports on a device: the host's lumen map as it is, with beads a bit per
-//! voxel, per field the addresses of its values and registers (written at each snapshot), the
-//! amount and volume of each group, the sums of the pieces outside the box and per fixed brick
-//! the sums of each region's quantities. A snapshot ([`DeviceView`]) computes the groups' amounts
-//! and volumes; its curves sum the quantities per brick on the device and combine the bricks on
-//! the host by [`tree_combine`], the CPU's shape ([`crate::reduce`]); its images write level 0 of
+//! Its arrays ([`DeviceObservation`], [`crate::cuda::memory::observe_buffers`]), made by
+//! [`Observation::on_device`] (a run's before its perfusion): the host's lumen map as it is, with
+//! beads a bit per voxel, per field the addresses of its values and registers (written at each
+//! snapshot), the amount and volume of each group, the sums of the pieces outside the box and per
+//! fixed brick the sums of each region's quantities. A snapshot ([`DeviceView`]) computes the
+//! groups' amounts and volumes; its curves sum the quantities per brick on the device, a launch
+//! per region (no kernel takes local memory), and combine the bricks on the host by
+//! [`tree_combine`], the CPU's shape ([`crate::reduce`]); its images write level 0 of
 //! the MRI and the CT into the run's one pyramid ([`crate::transport::pyramid::Pyramid::image`]).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
+use contracts::Precision;
 use cudarc::driver::{CudaFunction, DeviceRepr, PushKernelArg};
 use sha2::{Digest, Sha256};
 
-use super::{Agent, ImageWeight, Observation, invalid};
+use super::{Agent, ImageWeight, Observation, RegionSums, invalid};
 use crate::VoxelError;
 use crate::cells::Cells;
 use crate::cuda::memory::{Buffer, OBSERVE_PART, Released, observe_bytes};
@@ -29,6 +32,10 @@ use crate::cuda::{CudaDevice, array, cuda_error, linear, literal};
 use crate::reduce::{LANES, Neumaier, bricks, tree_combine};
 use crate::transport::device_plan::{FlowsIn, address, download};
 use crate::transport::{PendingLevels, Transport};
+
+/// Whether every snapshot taking the curves on a device fails: the tests' hook to fail a run in
+/// its observation ([`crate::testing::fail_device_snapshots`]).
+pub(crate) static FAIL_SNAPSHOTS: AtomicBool = AtomicBool::new(false);
 
 /// The kernels of the observation, after its constants and the fixed-brick sums.
 const SOURCE: &str = include_str!("../../kernels/observe.cu");
@@ -90,6 +97,57 @@ struct Kernels {
     signal_level: CudaFunction,
 }
 
+impl Kernels {
+    /// The names of the kernels, in the order of [`Kernels::each`].
+    const NAMES: [&str; 4] = ["groups", "outside", "sums", "signal_level"];
+
+    /// The kernels of the program of `of` on `device` in `precision`, compiled or found.
+    ///
+    /// Errors: [`VoxelError::Contract`] for a constant which is not finite; [`VoxelError::Cuda`]
+    /// where NVRTC or the driver fail.
+    fn of(
+        of: &Observation,
+        device: &CudaDevice,
+        precision: Precision,
+    ) -> Result<Kernels, VoxelError> {
+        let (name, program) = program(of)?;
+        let threads = format!("-DOBSERVE_THREADS={OBSERVE_THREADS}");
+        let module = device.module(&name, &program, precision, &[threads.as_str()])?;
+        let [groups, outside, sums, signal_level] = Kernels::NAMES.map(|n| module.function(n));
+        Ok(Kernels {
+            groups: groups?,
+            outside: outside?,
+            sums: sums?,
+            signal_level: signal_level?,
+        })
+    }
+
+    /// The kernels in the order of [`Kernels::NAMES`].
+    fn each(&self) -> [&CudaFunction; 4] {
+        [&self.groups, &self.outside, &self.sums, &self.signal_level]
+    }
+}
+
+/// The bytes of local memory per thread of each kernel of the program of `of` on `device` in
+/// `precision`, by its name ([`Observation::kernels_local_bytes`]).
+///
+/// Errors: those of [`Kernels::of`]; [`VoxelError::Cuda`] where the driver fails.
+pub(super) fn kernels_local_bytes(
+    of: &Observation,
+    device: &CudaDevice,
+    precision: Precision,
+) -> Result<Vec<(String, i32)>, VoxelError> {
+    let k = Kernels::of(of, device, precision)?;
+    (Kernels::NAMES.iter().zip(k.each()))
+        .map(|(name, f)| {
+            let bytes = f.local_size_bytes();
+            bytes
+                .map(|b| (name.to_string(), b))
+                .map_err(|e| cuda_error(&format!("the local memory of the kernel {name}"), e))
+        })
+        .collect()
+}
+
 /// The parts of the lumen map's buffer: the voxels with lumen, their groups, the groups' voxels,
 /// their pieces' starts, the pieces, those outside the box, the beads.
 const MAP_PARTS: usize = 7;
@@ -115,8 +173,6 @@ fn starts<const N: usize>(lengths: [usize; N]) -> ([usize; N], usize) {
 pub(super) struct DeviceObservation {
     /// The device.
     device: CudaDevice,
-    /// The device address of the slot of each voxel of the flows it was made for: which flows.
-    voxel_slots: u64,
     /// The kernels.
     k: Kernels,
     /// The lumen map and the beads, one after the other from [`MAP_PARTS`]' starts: the voxels
@@ -139,6 +195,8 @@ pub(super) struct DeviceObservation {
     counts: [usize; 3],
     /// Whether the problem has beads.
     with_beads: bool,
+    /// The precision of the program, that of the flows it observes.
+    precision: Precision,
     /// The device memory of the buffers given back when they are dropped: the last field.
     _released: Released,
 }
@@ -154,25 +212,21 @@ impl std::fmt::Debug for DeviceObservation {
 }
 
 impl DeviceObservation {
-    /// The arrays and kernels of `of` on the device of `flows`, in their precision: its program
-    /// compiled (or found), its lumen map and beads uploaded, its sums allocated, checked against
-    /// the free memory before any is ([`observe_bytes`]).
+    /// The arrays and kernels of `of` on `device` in `precision` ([`Observation::on_device`]):
+    /// its program compiled (or found), checked against the free memory
+    /// ([`observe_bytes`]) before its lumen map and beads are uploaded and its sums allocated.
     ///
-    /// Errors: [`VoxelError::Memory`] where they do not fit; [`VoxelError::Cuda`] where NVRTC or
-    /// the driver fail.
-    fn new(of: &Observation, flows: &FlowsIn) -> Result<DeviceObservation, VoxelError> {
-        let device = flows.device().clone();
-        let sizes = of.device_sizes();
-        device.ensure_fits(OBSERVE_PART, observe_bytes(flows.sizes(), &sizes))?;
-        let (name, program) = program(of)?;
-        let threads = format!("-DOBSERVE_THREADS={OBSERVE_THREADS}");
-        let module = device.module(&name, &program, flows.precision(), &[threads.as_str()])?;
-        let k = Kernels {
-            groups: module.function("groups")?,
-            outside: module.function("outside")?,
-            sums: module.function("sums")?,
-            signal_level: module.function("signal_level")?,
-        };
+    /// Errors: [`VoxelError::Contract`] for a constant which is not finite; [`VoxelError::Memory`]
+    /// where they do not fit; [`VoxelError::Cuda`] where NVRTC or the driver fail.
+    pub(super) fn new(
+        of: &Observation,
+        device: &CudaDevice,
+        precision: Precision,
+    ) -> Result<DeviceObservation, VoxelError> {
+        let device = device.clone();
+        let k = Kernels::of(of, &device, precision)?;
+        device.ensure_fits(OBSERVE_PART, observe_bytes(&of.device_sizes()))?;
+        let (free, held) = (device.free_memory()?, device.live_bytes());
         let lumen = &of.lumen;
         let beads: Vec<u32> = if of.beads.is_empty() {
             Vec::new()
@@ -212,8 +266,14 @@ impl DeviceObservation {
             2 * brick_count * of.regions.len() * q,
         ]);
         let sums = Buffer::zeros(&device, total)?;
+        device.synchronize()?;
+        log::info!(
+            "voxel run: the observation's arrays on the device: {} bytes held, the device's free \
+             memory {} bytes less",
+            device.live_bytes() - held,
+            free.saturating_sub(device.free_memory()?)
+        );
         Ok(DeviceObservation {
-            voxel_slots: flows.arrays().voxel_slots,
             k,
             map,
             map_starts,
@@ -222,6 +282,7 @@ impl DeviceObservation {
             sum_starts,
             counts: [lumen.lumen_voxels().len(), groups, lumen.outside().len()],
             with_beads: !beads.is_empty(),
+            precision,
             device: device.clone(),
             _released: Released(device),
         })
@@ -301,21 +362,24 @@ impl<'a> DeviceView<'a> {
             )));
         }
         let flows = flows.expect("a transport per field");
-        let on = match of.device.get() {
-            Some(on) => on,
-            None => {
-                let made = DeviceObservation::new(of, flows)?;
-                // A snapshot made at once on another thread may have set it: either is the same.
-                let _ = of.device.set(made);
-                of.device.get().expect("set")
-            }
-        };
-        let arrays = flows.arrays();
-        if on.voxel_slots != arrays.voxel_slots {
-            return Err(invalid(
-                "the observation's arrays on the device were made for other flows".into(),
+        if FAIL_SNAPSHOTS.load(Ordering::Relaxed) {
+            return Err(VoxelError::Cuda(
+                "the observation's snapshot on the device fails as the tests asked".into(),
             ));
         }
+        let on = of.device.get().ok_or_else(|| {
+            invalid(
+                "the observation's arrays are not on the device (Observation::on_device)".into(),
+            )
+        })?;
+        if !on.device.same(flows.device()) || on.precision != flows.precision() {
+            return Err(invalid(
+                "the observation's arrays are on another device or in another precision than \
+                 the transports"
+                    .into(),
+            ));
+        }
+        let arrays = flows.arrays();
         let mut fields = match on.fields.try_lock() {
             Ok(fields) => fields,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
@@ -384,12 +448,12 @@ impl<'a> DeviceView<'a> {
             .expect("a snapshot taking the curves")
     }
 
-    /// The curves now ([`super::Snapshot::curves`]): none where the observation takes none.
+    /// The sums now ([`super::Snapshot::sums`]): none where the observation takes no curves.
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch or a copy fails.
-    pub(super) fn curves(&self) -> Result<Vec<f64>, VoxelError> {
+    pub(super) fn sums(&self) -> Result<RegionSums, VoxelError> {
         let Some(Observed { on, arg, .. }) = &self.observed else {
-            return Ok(Vec::new());
+            return Ok(RegionSums::default());
         };
         let of = self.of;
         let stream = on.device.stream();
@@ -400,12 +464,14 @@ impl<'a> DeviceView<'a> {
         unsafe { builder.launch(linear(fields, OBSERVE_THREADS)) }
             .map_err(|e| cuda_error("the kernel outside", e))?;
         let brick_count = bricks(of.grid.dims).iter().product::<usize>();
-        let mut builder = stream.launch_builder(&on.k.sums);
-        builder.arg(arg);
-        // SAFETY: as the groups' launch: a warp per brick, two values per brick, region and
-        // quantity in the partials.
-        unsafe { builder.launch(linear(LANES * brick_count, OBSERVE_THREADS)) }
-            .map_err(|e| cuda_error("the kernel sums", e))?;
+        for r in 0..of.regions.len() as u32 {
+            let mut builder = stream.launch_builder(&on.k.sums);
+            builder.arg(arg).arg(&r);
+            // SAFETY: as the groups' launch, and `r` a region: a warp per brick, two values per
+            // brick, region and quantity in the partials.
+            unsafe { builder.launch(linear(LANES * brick_count, OBSERVE_THREADS)) }
+                .map_err(|e| cuda_error("the kernel sums", e))?;
+        }
         let what = "the observation's sums from the device";
         let [_, outside_at, partials_at] = on.sum_starts;
         let outside = download(
@@ -435,7 +501,10 @@ impl<'a> DeviceView<'a> {
                 ]
             })
             .collect();
-        Ok(of.curves_from(sums, &outside))
+        Ok(RegionSums {
+            regions: sums,
+            outside,
+        })
     }
 
     /// Launches the kernel `signal_level` for the MRI (`mri`) or the CT of every voxel into the
@@ -493,18 +562,20 @@ impl<'a> DeviceView<'a> {
 
 /// The program of the observation `of`: its name and its source (see the module documentation).
 ///
-/// Errors: [`VoxelError::Cells`] for a constant which is not finite (the study's checks refuse
-/// one).
+/// Errors: [`VoxelError::Contract`] for a constant which is not finite (the study's checks
+/// refuse one).
 fn program(of: &Observation) -> Result<(String, String), VoxelError> {
     let ints = |values: &mut dyn Iterator<Item = i64>| -> Vec<String> {
         values.map(|v| v.to_string()).collect()
     };
+    // The study's checks refuse a protocol or a region which is not finite: a constant which is
+    // not is an observation the contract does not allow.
+    let number = |v: f64| literal(v, "a constant of the observation").map_err(invalid);
     let doubles = |values: &mut dyn Iterator<Item = f64>| {
         values
-            .map(|v| literal(v, "a constant of the observation"))
+            .map(number)
             .collect::<Result<Vec<String>, VoxelError>>()
     };
-    let number = |v: f64| literal(v, "a constant of the observation");
     let mut c = String::from(
         "\n// The observation's constants (crates/voxel/src/observe/gpu.rs writes them).\n",
     );

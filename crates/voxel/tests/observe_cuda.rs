@@ -13,6 +13,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::cells::gadoxetate;
 use common::observe::{four_regions, observed_study, options};
@@ -20,16 +21,18 @@ use common::reference::{Case, DEFAULT_DT};
 use common::studies::scratch;
 use common::sweep::{on_cuda, random_state};
 use common::transport::set_10;
-use contracts::{FieldSpec, Precision, VoxelOptions, VoxelSummary};
+use contracts::{FieldSpec, Precision, VoxelOptions, VoxelRegion, VoxelSummary};
 use serde_json::{Value, json};
 use voxel::cells::{CellModel, Cells};
-use voxel::observe::{ImageWeight, Observation};
+use voxel::cuda::memory::{observe_buffers, observe_bytes};
+use voxel::observe::{ImageWeight, Observation, RegionSums};
 use voxel::perfusion::{self, PerfusionSolution};
-use voxel::run::{DeviceChoice, run};
+use voxel::reduce::{Accumulator, Neumaier};
+use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
 use voxel::store::{FieldLevels, RESULT_STORE};
 use voxel::testing::cuda_or_skip;
 use voxel::transport::{Transport, TransportPlan};
-use voxel::{CudaDevice, Device, PerfusionProblem};
+use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
@@ -117,8 +120,21 @@ impl Perfused {
         Transport::new(plan, THREADS).unwrap()
     }
 
-    /// The observation of the options with the cell model `model`.
-    fn observation(&self, model: Option<&CellModel>) -> Observation {
+    /// The observation of the options with the cell model `model`, its arrays on `dev` in
+    /// `precision`.
+    fn observation(
+        &self,
+        dev: &CudaDevice,
+        model: Option<&CellModel>,
+        precision: Precision,
+    ) -> Observation {
+        let observation = self.host_observation(model);
+        observation.on_device(dev, precision).unwrap();
+        observation
+    }
+
+    /// The observation of the options with the cell model `model`, on the host alone.
+    fn host_observation(&self, model: Option<&CellModel>) -> Observation {
         on_threads(THREADS, || {
             let fields = std::slice::from_ref(&self.field);
             Observation::new(&self.problem, &self.options, fields, model).unwrap()
@@ -146,6 +162,8 @@ struct Taken {
     ct: Vec<f64>,
     /// The images at an output time of every level: the name, the weight and the levels.
     images: Vec<(String, ImageWeight, Vec<Vec<f32>>)>,
+    /// The sums the curves are made of, with their compensations.
+    sums: RegionSums,
 }
 
 /// [`Taken`] of `observation` over `transport` and `cells`, the images of `levels`.
@@ -159,6 +177,7 @@ fn take(
         let now = observation.at(&[transport], cells).unwrap();
         let curves = observation.names().into_iter();
         let curves = curves.zip(now.curves().unwrap()).collect();
+        let sums = now.sums().unwrap();
         let signals = now.signals().unwrap();
         let mut images = Vec::new();
         now.images(levels, &mut |image| {
@@ -171,6 +190,7 @@ fn take(
             mri: signals.mri.unwrap(),
             ct: signals.ct.unwrap(),
             images,
+            sums,
         }
     })
 }
@@ -180,20 +200,60 @@ fn bits(values: &[f64]) -> Vec<u64> {
     values.iter().map(|x| x.to_bits()).collect()
 }
 
+/// The bits of the running sum and the compensation of `sum`.
+fn parts_bits(sum: Neumaier) -> (u64, u64) {
+    let (s, c) = sum.parts();
+    (s.to_bits(), c.to_bits())
+}
+
 #[test]
 fn gpu_region_amounts_equal_the_cpu_bit_for_bit_in_double() {
-    // The same random blood and lumen on the CPU and the device in double: every region's
-    // amounts and means (no libm in them) and the CT's means are the CPU's bits, the MRI's means
-    // within 1e-13 of the CPU's.
+    // The same random blood and lumen on the CPU and the device in double: every sum of a
+    // region's quantity but the MRI signal's (no libm in them), its running sum and its
+    // compensation each, and the sums of the pieces outside the box are the CPU's bits, so the
+    // bricks are combined in the CPU's order; every region's amounts and means and the CT's
+    // means are the CPU's bits, the MRI's means within 1e-13 of the CPU's.
     let Some(dev) = cuda_or_skip() else { return };
     for case in cases() {
         let name = case.name();
         let perfused = Perfused::on(&dev, &case, false);
         let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
         randomize(&mut [&mut cpu, &mut gpu], 11);
-        let observation = perfused.observation(None);
-        let on_cpu = take(&observation, &cpu, None, FieldLevels::All).curves;
-        let on_gpu = take(&observation, &gpu, None, FieldLevels::All).curves;
+        let observation = perfused.observation(&dev, None, Precision::Double);
+        let (on_cpu, on_gpu) = (
+            take(&observation, &cpu, None, FieldLevels::All),
+            take(&observation, &gpu, None, FieldLevels::All),
+        );
+        let (sums_cpu, sums_gpu) = (&on_cpu.sums, &on_gpu.sums);
+        assert_eq!(sums_cpu.regions.len(), sums_gpu.regions.len());
+        // Per region the field's four quantities, then the MRI's sum and count and the CT's.
+        let q = sums_cpu.regions.len() / 5;
+        assert_eq!(q, 4 + 2 + 2, "{name}");
+        for (i, (c, g)) in sums_cpu.regions.iter().zip(&sums_gpu.regions).enumerate() {
+            let (r, k) = (i / q, i % q);
+            if k == q - 4 {
+                let (c, g) = (c.value(), g.value());
+                assert!(
+                    (g - c).abs() <= 1e-13 * c.abs(),
+                    "{name}: region {r}, the MRI's sum"
+                );
+            } else {
+                assert_eq!(
+                    parts_bits(*g),
+                    parts_bits(*c),
+                    "{name}: region {r}, quantity {k}"
+                );
+            }
+        }
+        assert_eq!(sums_cpu.outside.len(), 1);
+        for (c, g) in sums_cpu.outside[0].iter().zip(&sums_gpu.outside[0]) {
+            assert_eq!(
+                parts_bits(*g),
+                parts_bits(*c),
+                "{name}: the pieces outside the box"
+            );
+        }
+        let (on_cpu, on_gpu) = (on_cpu.curves, on_gpu.curves);
         assert_eq!(on_cpu.len(), on_gpu.len());
         assert!(on_cpu.len() > 5 * 4, "{name}: {} curves", on_cpu.len());
         let mut worst_mri = 0.0f64;
@@ -253,7 +313,7 @@ fn gpu_mri_within_1e_13_of_the_cpu_in_double() {
         let perfused = Perfused::on(&dev, &case, false);
         let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
         randomize(&mut [&mut cpu, &mut gpu], 12);
-        let observation = perfused.observation(None);
+        let observation = perfused.observation(&dev, None, Precision::Double);
         let on_cpu = take(&observation, &cpu, None, FieldLevels::All);
         let on_gpu = take(&observation, &gpu, None, FieldLevels::All);
         let (worst, compared) = worst_relative(&on_gpu.mri, &on_cpu.mri);
@@ -279,7 +339,7 @@ fn gpu_ct_equals_the_cpu_bit_for_bit_in_double() {
         let perfused = Perfused::on(&dev, &case, false);
         let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
         randomize(&mut [&mut cpu, &mut gpu], 13);
-        let observation = perfused.observation(None);
+        let observation = perfused.observation(&dev, None, Precision::Double);
         let on_cpu = take(&observation, &cpu, None, FieldLevels::All);
         let on_gpu = take(&observation, &gpu, None, FieldLevels::All);
         let beads = on_cpu.ct.iter().filter(|x| x.is_nan()).count();
@@ -328,7 +388,7 @@ fn the_device_images_equal_the_host_images_bit_for_bit() {
     let model = Arc::new(gadoxetate().0);
     let perfused = Perfused::on(&dev, &trees_400(), true);
     let (transport, cells) = with_cells(&dev, &perfused, &model, Precision::Double, 10.0);
-    let observation = perfused.observation(Some(&model));
+    let observation = perfused.observation(&dev, Some(&model), Precision::Double);
     let all = take(&observation, &transport, Some(&cells), FieldLevels::All);
     let coarse = take(&observation, &transport, Some(&cells), FieldLevels::Coarse);
     let names: Vec<&str> = all.images.iter().map(|(n, _, _)| n.as_str()).collect();
@@ -410,8 +470,8 @@ fn two_gpu_observations_give_the_same_bits() {
         let name = case.name();
         let perfused = Perfused::on(&dev, &case, true);
         let (transport, cells) = with_cells(&dev, &perfused, &model, Precision::Single, 10.0);
-        let first = perfused.observation(Some(&model));
-        let second = perfused.observation(Some(&model));
+        let first = perfused.observation(&dev, Some(&model), Precision::Single);
+        let second = perfused.observation(&dev, Some(&model), Precision::Single);
         let a = taken_bits(&take(&first, &transport, Some(&cells), FieldLevels::All));
         let b = taken_bits(&take(&second, &transport, Some(&cells), FieldLevels::All));
         let c = taken_bits(&take(&first, &transport, Some(&cells), FieldLevels::All));
@@ -603,4 +663,169 @@ fn a_cuda_run_observes_the_regions_the_mri_and_the_ct() {
     assert_eq!(observation.regions, ["all", "left"]);
     assert_eq!(observation.mri_level, Some(1));
     assert!(gpu.phases.observation > 0.0);
+}
+
+/// `count` regions of set 10's box: slabs along x, each a sixtieth of the box wider than the last.
+fn slabs(count: usize) -> Vec<VoxelRegion> {
+    (0..count)
+        .map(|i| VoxelRegion {
+            id: format!("slab{i}"),
+            min_um: [1000.0 * i as f64, 0.0, 0.0],
+            max_um: [
+                1000.0 * (i + 1) as f64 + 600.0 * i as f64,
+                100_000.0,
+                20_000.0,
+            ],
+        })
+        .collect()
+}
+
+#[test]
+fn the_observation_kernels_take_no_local_memory() {
+    // Set 10 trees at 1000 um with the cells, MRI and CT, with 1, 4 and 40 regions besides
+    // `all`, in either precision: no kernel of the observation takes local memory, which the
+    // driver would reserve for every thread the device holds at once, so the observation takes
+    // of the device what `observe_bytes` counts whatever its regions.
+    let Some(dev) = cuda_or_skip() else { return };
+    let model = gadoxetate().0;
+    let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"), true);
+    for count in [1, 4, 40] {
+        let options = VoxelOptions {
+            regions: slabs(count),
+            ..perfused.options.clone()
+        };
+        let observation = on_threads(THREADS, || {
+            let fields = std::slice::from_ref(&perfused.field);
+            Observation::new(&perfused.problem, &options, fields, Some(&model)).unwrap()
+        });
+        for precision in [Precision::Double, Precision::Single] {
+            let local = observation.kernels_local_bytes(&dev, precision).unwrap();
+            eprintln!("{count} regions, {precision:?}: local bytes per thread {local:?}");
+            for (kernel, bytes) in &local {
+                assert_eq!(*bytes, 0, "{count} regions, {precision:?}: {kernel}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_observation_takes_of_the_driver_what_it_counts() {
+    // Set 10 trees at 400 um, four regions, MRI and CT, in double. The device's free memory
+    // falls by no more than `observe_bytes` when the observation makes its arrays (as a run
+    // does, before the perfusion, the pool trimmed), and by nothing when a snapshot then takes
+    // the curves and the images (no local memory, no buffer): every cost the observation causes
+    // the driver is counted.
+    let Some(dev) = cuda_or_skip() else { return };
+    let perfused = Perfused::on(&dev, &trees_400(), false);
+    let observation = perfused.host_observation(None);
+    let sizes = observation.device_sizes();
+    let (counted, buffers) = (observe_bytes(&sizes), observe_buffers(&sizes));
+    voxel::testing::trim_pool(&dev).unwrap();
+    let before = dev.free_memory().unwrap();
+    observation.on_device(&dev, Precision::Double).unwrap();
+    let made = before.saturating_sub(dev.free_memory().unwrap());
+    let mut gpu = perfused.gpu(&dev, Precision::Double);
+    randomize(&mut [&mut gpu], 14);
+    voxel::testing::trim_pool(&dev).unwrap();
+    let before = dev.free_memory().unwrap();
+    on_threads(THREADS, || {
+        let now = observation.at(&[&gpu], None).unwrap();
+        assert!(!now.curves().unwrap().is_empty());
+        now.images(FieldLevels::All, &mut |image| {
+            image.levels.wait()?;
+            Ok(())
+        })
+        .unwrap();
+    });
+    let snapshot = before.saturating_sub(dev.free_memory().unwrap());
+    eprintln!(
+        "the observation's buffers {} bytes ({buffers:?}), counted {counted}; the device's free \
+         memory fell by {made} as it made them, by {snapshot} at its first snapshot",
+        buffers.iter().sum::<u64>()
+    );
+    assert!(made <= counted, "made {made}, counted {counted}");
+    assert_eq!(
+        snapshot, 0,
+        "the first snapshot took {snapshot} bytes of the driver"
+    );
+}
+
+#[test]
+fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
+    // Set 10 trees at 1000 um with the cells in double: a transport on the device with cells on
+    // the CPU, and a transport on the CPU with cells on the device, are refused; all on the
+    // device are observed.
+    let Some(dev) = cuda_or_skip() else { return };
+    let model = Arc::new(gadoxetate().0);
+    let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"), true);
+    let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
+    let on_cpu = Cells::new(Arc::clone(&model), &mut cpu, THREADS, Precision::Double).unwrap();
+    let on_gpu = Cells::new(Arc::clone(&model), &mut gpu, THREADS, Precision::Double).unwrap();
+    let observation = perfused.observation(&dev, Some(&model), Precision::Double);
+    for (transport, cells) in [(&gpu, &on_cpu), (&cpu, &on_gpu)] {
+        let Err(e) = observation.at(&[transport], Some(cells)) else {
+            panic!("a mix of the CPU and the device observed");
+        };
+        assert!(
+            matches!(&e, VoxelError::Contract(_))
+                && e.to_string()
+                    .contains("all on the CPU or all on a CUDA device"),
+            "{e}"
+        );
+    }
+    assert!(observation.at(&[&gpu], Some(&on_gpu)).is_ok());
+}
+
+#[test]
+fn a_second_live_snapshot_on_the_device_is_refused() {
+    // Set 10 trees at 1000 um in double: while a snapshot on the device lives, a second is
+    // refused; once it is dropped, the next is taken.
+    let Some(dev) = cuda_or_skip() else { return };
+    let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"), false);
+    let gpu = perfused.gpu(&dev, Precision::Double);
+    let observation = perfused.observation(&dev, None, Precision::Double);
+    let first = observation.at(&[&gpu], None).unwrap();
+    let Err(e) = observation.at(&[&gpu], None) else {
+        panic!("a second snapshot while the first lives");
+    };
+    assert!(
+        matches!(&e, VoxelError::Contract(_)) && e.to_string().contains("one snapshot at a time"),
+        "{e}"
+    );
+    drop(first);
+    let again = observation.at(&[&gpu], None).unwrap();
+    assert!(!again.curves().unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_observation_on_the_device_leaves_no_store() {
+    // Set 10 beads at 1000 um with the cells, a region, MRI and CT on the device, its snapshots
+    // made to fail (`voxel::testing::fail_device_snapshots`): the run fails at its first stop,
+    // after it has created its store, with the snapshot's error, and leaves neither the store
+    // nor a summary behind.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let dir = scratch("observe_cuda", "failed");
+    let regions = json!([{"id": "left", "min_um": [0, 0, 0], "max_um": [50000, 100000, 20000]}]);
+    let study = observed_study(&dir, "beads", regions, 1);
+    voxel::testing::fail_device_snapshots();
+    let out = dir.join("out");
+    let created = AtomicBool::new(false);
+    let error = run_with(&study, &out, DeviceChoice::Cuda, Some(THREADS), |store| {
+        created.store(store.is_dir(), Ordering::Relaxed);
+    })
+    .unwrap_err();
+    eprintln!("{error}");
+    assert!(
+        matches!(&error, VoxelError::Cuda(m) if m.contains("as the tests asked")),
+        "{error:?}"
+    );
+    assert!(created.load(Ordering::Relaxed), "no store");
+    assert!(
+        !out.join(RESULT_STORE).exists(),
+        "the failed run left its store"
+    );
+    assert!(
+        !out.join(SUMMARY_FILE).exists(),
+        "the failed run left a summary"
+    );
 }

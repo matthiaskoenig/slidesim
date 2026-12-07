@@ -66,6 +66,11 @@ impl Neumaier {
     pub fn from_parts(sum: f64, compensation: f64) -> Neumaier {
         Neumaier { sum, compensation }
     }
+
+    /// The running sum and the rounding errors of its additions ([`Neumaier::from_parts`]).
+    pub fn parts(self) -> (f64, f64) {
+        (self.sum, self.compensation)
+    }
 }
 
 impl Accumulator for Neumaier {

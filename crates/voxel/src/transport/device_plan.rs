@@ -525,14 +525,6 @@ impl FlowsIn {
         }
     }
 
-    /// The sizes of the flows' plan.
-    pub(crate) fn sizes(&self) -> &PlanSizes {
-        match self {
-            FlowsIn::Single(f) => &f.sizes,
-            FlowsIn::Double(f) => &f.sizes,
-        }
-    }
-
     /// The device addresses of the arrays the observation reads.
     pub(crate) fn arrays(&self) -> FlowArrays {
         fn of<R: Real>(f: &Flows<R>) -> FlowArrays {

@@ -155,13 +155,13 @@ pub const CPU_PHASES: HostPhases = HostPhases {
 /// ([`crate::cuda::CudaDevice`]) from the first output time to the run's end, across the fields
 /// of a study of several: in its later fields' plans too. The observation's terms are the
 /// growth of each phase's peak from set 10 trees at 200 um over 2 s (three output times, 8
-/// threads) without cells to the gadoxetate model's cells (three stored states in single
-/// precision, their images alone), two runs each, while each state was copied from the device and
-/// its levels made on the host: the perfusion grew by 4.1 and 3.9 bytes per voxel (the copy of
-/// the tissue fractions), the steps by 21.0 and 22.3 (the slots' words and one state at a time
-/// copied from the device, its image, weights and levels, and the writer's two output times'
-/// images), so the perfusion's phase stays the highest. The images of the cells, the MRI and
-/// the CT are now made on the device and only their levels copied from it, as a field's are.
+/// threads, single precision) without cells and without an observation, two runs each, the
+/// images made on the device and only their levels copied from it, as a field's are: with 4
+/// regions, MRI and CT (no cells) the perfusion grew by 6.8 and 4.8 bytes per voxel (the copy of
+/// the tissue fractions and the lumen map), the steps by 8.4 and 7.0; with the gadoxetate model's
+/// cells (three stored states, their images alone) the perfusion by 4.0 and 4.0, the steps by 7.0
+/// and 8.2; with both by 4.7 and 4.8, and 6.9 and 9.1. The images are the steps' growth less the
+/// perfusion's, at least 1.6; the perfusion's phase stays the highest.
 pub const CUDA_PHASES: HostPhases = HostPhases {
     perfusion: 47,
     plan: 23,
@@ -170,7 +170,7 @@ pub const CUDA_PHASES: HostPhases = HostPhases {
     cell_value: 0,
     cell_index: 0,
     observation: 3,
-    images: 15,
+    images: 1,
 };
 
 /// The least host memory in bytes `run` takes on `device`: the peak of its phases

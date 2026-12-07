@@ -451,6 +451,7 @@ mod tests {
         };
         // An observation of four regions, MRI and CT with a lumen.
         let observed = ObserveSizes {
+            dims: PlanSizes::of(&problem).dims,
             lumen_voxels: 40,
             groups: 3,
             pieces: 12,
@@ -521,7 +522,7 @@ mod tests {
                 // The flows and the output's images once, each field's own arrays as many times
                 // as there are fields, the cells and the observation once.
                 let coupled = cells.map_or(0, |model| cells_bytes(&sizes, model, precision))
-                    + observe.map_or(0, |o| observe_bytes(&sizes, &o));
+                    + observe.map_or(0, |o| observe_bytes(&o));
                 let arrays = flows + output + n * (one - flows) + coupled;
                 // The arrays hold the transports' own checks, with their flows' and their pools
                 // as the run allocates them, for every order of at most the early depth.

@@ -24,18 +24,20 @@
 //! flows, level 0 written there.
 
 mod cpu;
-mod gpu;
+pub(crate) mod gpu;
 pub mod lumen;
 pub mod regions;
 pub mod signal;
 
 use contracts::{
-    ContractError, FieldSpec, GADOXETATE_R1_CELLS, MriProtocol, Shares, VoxelOptions, voxel_field,
+    ContractError, FieldSpec, GADOXETATE_R1_CELLS, MriProtocol, Precision, Shares, VoxelOptions,
+    voxel_field,
 };
 
 use std::sync::OnceLock;
 
 use crate::cells::{CellCompartment, CellModel, Cells};
+use crate::cuda::CudaDevice;
 use crate::cuda::memory::ObserveSizes;
 use crate::reduce::{Accumulator, Neumaier};
 use crate::store::{FieldLevels, Total};
@@ -203,8 +205,8 @@ pub struct Observation {
     cells: Option<CellsOf>,
     /// The curves, where the study has regions, MRI or CT.
     columns: Vec<Column>,
-    /// Its arrays and kernels on a CUDA device, made at its first snapshot of transports there
-    /// where it takes the curves ([`Observation::at`]).
+    /// Its arrays and kernels on a CUDA device where it takes the curves there
+    /// ([`Observation::on_device`]).
     device: OnceLock<gpu::DeviceObservation>,
 }
 
@@ -458,6 +460,7 @@ impl Observation {
         }
         let lumen = &self.lumen;
         ObserveSizes {
+            dims: self.grid.dims,
             lumen_voxels: lumen.lumen_voxels().len() as u64,
             groups: lumen.groups() as u64,
             pieces: lumen.pieces().len() as u64,
@@ -591,18 +594,58 @@ fn shares(shares: &Shares, defaults: [f64; 3]) -> [f64; 3] {
 }
 
 impl Observation {
+    /// Makes the observation's arrays and kernels on the CUDA device `device` in `precision`, that
+    /// of the transports it is to observe there: its program compiled, its lumen map uploaded and
+    /// its sums allocated, checked against the device's free memory before
+    /// ([`crate::cuda::memory::observe_bytes`]). A run makes them before it solves the perfusion,
+    /// where the study has regions, MRI or CT; the cells' images alone need none.
+    ///
+    /// Errors: [`VoxelError::Contract`] where the observation takes no curves or is on a device
+    /// already, or for a constant of its program which is not finite; [`VoxelError::Memory`]
+    /// where its arrays do not fit the device; [`VoxelError::Cuda`] where NVRTC or the driver
+    /// fail.
+    pub fn on_device(&self, device: &CudaDevice, precision: Precision) -> Result<(), VoxelError> {
+        if !self.takes_curves() {
+            return Err(invalid(
+                "the observation takes no curves: the cells' images need no arrays of its own"
+                    .into(),
+            ));
+        }
+        if self.device.get().is_some() {
+            return Err(invalid("the observation is on a device already".into()));
+        }
+        let made = gpu::DeviceObservation::new(self, device, precision)?;
+        self.device
+            .set(made)
+            .map_err(|_| invalid("the observation is on a device already".into()))
+    }
+
+    /// The bytes of local memory per thread of each kernel of the observation's program on
+    /// `device` in `precision`, by the kernel's name: for the tests, which hold them to none.
+    ///
+    /// Errors: those of [`Observation::on_device`]'s compilation; [`VoxelError::Cuda`] where the
+    /// driver fails.
+    #[doc(hidden)]
+    pub fn kernels_local_bytes(
+        &self,
+        device: &CudaDevice,
+        precision: Precision,
+    ) -> Result<Vec<(String, i32)>, VoxelError> {
+        gpu::kernels_local_bytes(self, device, precision)
+    }
+
     /// The observation of the transports of the study's fields `transports` (in their order) and
     /// the cells `cells` now ([`Snapshot`]): its curves, its signals and its images, the lumen of
     /// each group of the lumen map taken once for all of them. On the CPU over the transports'
-    /// and the cells' states on the host; on a CUDA device over theirs there, its arrays
-    /// uploaded at its first snapshot there where it takes the curves (checked against the
-    /// device's free memory, [`crate::cuda::memory::observe_bytes`]), one snapshot at a time.
+    /// and the cells' states on the host; on a CUDA device over theirs there, with its arrays
+    /// there ([`Observation::on_device`]) where it takes the curves, one snapshot at a time.
     ///
     /// Errors: [`VoxelError::Contract`] for transports other than one per field of the study
     /// where the study has regions, MRI or CT, cells missing where the study has them,
-    /// transports and cells not all on the CPU or all on the same flows of a CUDA device, and a
-    /// second snapshot on a device while one lives; [`VoxelError::Memory`] where its arrays do
-    /// not fit the device; [`VoxelError::Cuda`] where NVRTC, a copy or a launch fail.
+    /// transports and cells not all on the CPU or all on the same flows of a CUDA device, the
+    /// observation's arrays not on the transports' device in their precision, and a second
+    /// snapshot on a device while one lives; [`VoxelError::Cuda`] where a copy or a launch
+    /// fails.
     pub fn at<'a>(
         &'a self,
         transports: &[&'a Transport],
@@ -637,6 +680,17 @@ impl Observation {
             now,
         })
     }
+}
+
+/// The sums of a snapshot before they are made curves ([`Snapshot::sums`]): for the tests.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RegionSums {
+    /// Per region and quantity ([`Observation::quantities`]) the sum over its voxels, region `r`'s
+    /// quantity `k` at `r q + k`.
+    pub regions: Vec<Neumaier>,
+    /// Per field the amount and the volume of the pieces outside the box.
+    pub outside: Vec<[Neumaier; 2]>,
 }
 
 /// An image of the store besides the fields' at an output time ([`Snapshot::images`]).
@@ -685,18 +739,36 @@ impl Snapshot<'_> {
     ///
     /// Errors: none on the CPU; [`VoxelError::Cuda`] where a launch or a copy fails.
     pub fn curves(&self) -> Result<Vec<f64>, VoxelError> {
+        if !self.of.takes_curves() {
+            return Ok(Vec::new());
+        }
+        let RegionSums { regions, outside } = self.sums()?;
+        Ok(self.of.curves_from(regions, &outside))
+    }
+
+    /// The sums the curves are made of ([`Snapshot::curves`]), each with its compensation: for
+    /// the tests, which compare a device's bits with the CPU's before the curves round them.
+    /// None where the study has no regions, MRI or CT.
+    ///
+    /// Errors: none on the CPU; [`VoxelError::Cuda`] where a launch or a copy fails.
+    #[doc(hidden)]
+    pub fn sums(&self) -> Result<RegionSums, VoxelError> {
         match &self.now {
-            Now::Cpu(view) => Ok(view.as_ref().map_or_else(Vec::new, cpu::View::curves)),
-            Now::Cuda(view) => view.curves(),
+            Now::Cpu(view) => Ok(view
+                .as_ref()
+                .map_or_else(RegionSums::default, cpu::View::sums)),
+            Now::Cuda(view) => view.sums(),
         }
     }
 
     /// The MRI signal and the CT attenuation of every voxel, in double, NaN in a bead voxel;
-    /// `None` each where the study has no such protocol. On a CUDA device made there in a buffer
-    /// of a double per voxel, freed once copied.
+    /// `None` each where the study has no such protocol: for the tests, which a run never calls.
+    /// On a CUDA device made there in a buffer of a double per voxel, freed once copied, which
+    /// [`crate::cuda::memory::observe_bytes`] does not count.
     ///
     /// Errors: none on the CPU; [`VoxelError::Cuda`] where an allocation, a launch or a copy
     /// fails.
+    #[doc(hidden)]
     pub fn signals(&self) -> Result<Signals, VoxelError> {
         let of = self.of;
         let values = |mri: bool| match &self.now {

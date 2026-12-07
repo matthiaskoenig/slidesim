@@ -9,6 +9,21 @@ use crate::transport::plan::NONE;
 use crate::transport::pyramid::Pyramid;
 use crate::{CudaDevice, PerfusionProblem, VoxelError};
 
+/// Gives the driver back the device memory `device`'s pool holds beyond its buffers, as a run's
+/// parts do before they allocate ([`CudaDevice::free_memory`] then counts it).
+///
+/// Errors: [`VoxelError::Cuda`] where the stream's work or the driver failed.
+pub fn trim_pool(device: &CudaDevice) -> Result<(), VoxelError> {
+    device.release_memory()
+}
+
+/// Makes every later snapshot of an observation taking the curves on a CUDA device fail with a
+/// [`VoxelError::Cuda`], in this process: a run fails in its observation at its first stop, after
+/// it has created its store.
+pub fn fail_device_snapshots() {
+    crate::observe::gpu::FAIL_SNAPSHOTS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The environment variable which, set to `1`, makes a test that needs a CUDA device fail where
 /// none opens instead of skipping: set on the machines with a GPU (hu-gpu).
 pub const REQUIRE_CUDA_ENV: &str = "SLIDESIM_REQUIRE_CUDA";

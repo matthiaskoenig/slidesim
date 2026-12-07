@@ -279,6 +279,11 @@ impl CudaDevice {
         }
     }
 
+    /// Whether `other` is a clone of this device, sharing its context and stream.
+    pub(crate) fn same(&self, other: &CudaDevice) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// The bytes the engine's buffers hold on the device now.
     pub fn live_bytes(&self) -> u64 {
         self.inner.live.load(Ordering::SeqCst)
@@ -448,12 +453,11 @@ impl CudaDevice {
 /// The literal of `x` in a CUDA C source: the hexadecimal floating literal of its bits, which
 /// every compiler reads as `x` exactly.
 ///
-/// Errors: [`VoxelError::Cells`] for a value which is not finite, naming it as `what`.
-pub(crate) fn literal(x: f64, what: &str) -> Result<String, VoxelError> {
+/// Errors: for a value which is not finite the message naming it as `what`, which its caller
+/// makes the error of its part.
+pub(crate) fn literal(x: f64, what: &str) -> Result<String, String> {
     if !x.is_finite() {
-        return Err(VoxelError::Cells(format!(
-            "{what} is {x}, which the device takes finite only"
-        )));
+        return Err(format!("{what} is {x}, which the device takes finite only"));
     }
     let bits = x.to_bits();
     let sign = if bits >> 63 == 1 { "-" } else { "" };

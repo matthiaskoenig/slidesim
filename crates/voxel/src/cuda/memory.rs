@@ -63,8 +63,11 @@
 //! The observation of a run's regions, MRI and CT ([`crate::observe::Observation`]) keeps on the
 //! device its lumen map (8 bytes per voxel with lumen, 12 per vessel piece at most), with beads a
 //! bit per voxel, per field and group of the lumen map its amount and volume, and per fixed brick
-//! and region the partial sums of its quantities ([`observe_buffers`]); its images take the run's
-//! pyramid. With the cells it stays within [`CELLS_BYTES_PER_VOXEL_MAX`].
+//! and region the partial sums of its quantities ([`observe_buffers`]), in three buffers; its
+//! images take the run's pyramid. It makes them before the perfusion, the pool trimmed, and the
+//! driver takes the [`POOL_MINIMUM`] for them ([`observe_bytes`]); its kernels take no local
+//! memory, a region's sums a launch each, so the driver reserves none for them whatever the
+//! regions. With the cells its buffers stay within [`CELLS_BYTES_PER_VOXEL_MAX`].
 //!
 //! The flows are built on the device from the perfusion's pressures and conductances
 //! ([`device_perfusion_bytes`], 32 bytes per voxel), which it frees as it goes; its peak
@@ -515,19 +518,12 @@ const RADIX_KEYS_PER_TILE: u64 = 16;
 /// (the pool places them side by side in its granules), at least the [`POOL_MINIMUM`],
 /// saturating at `u64::MAX`.
 fn pool_bytes(buffers: &[u64]) -> u64 {
-    granule_bytes(buffers).max(POOL_MINIMUM)
-}
-
-/// The device memory in bytes the buffers `buffers` take from a pool which already holds more
-/// than the [`POOL_MINIMUM`]: each of a [`GRANULE`] or more rounded up to the granule, the
-/// smaller ones together rounded up to it, saturating at `u64::MAX`.
-fn granule_bytes(buffers: &[u64]) -> u64 {
     let rounded = |bytes: u64| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX);
     let large = (buffers.iter().filter(|&&b| b >= GRANULE))
         .map(|&b| rounded(b))
         .fold(0, u64::saturating_add);
     let small = (buffers.iter().filter(|&&b| b < GRANULE)).sum::<u64>();
-    large.saturating_add(rounded(small))
+    large.saturating_add(rounded(small)).max(POOL_MINIMUM)
 }
 
 /// The tasks of the nodes whose balls flow into them the implicit sweep of a plan of `sizes` holds
@@ -667,6 +663,8 @@ pub fn sweep_budget_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precisi
 /// lumen map, its regions and its quantities ([`crate::observe::Observation::device_sizes`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ObserveSizes {
+    /// The voxels of the grid along each axis.
+    pub dims: [usize; 3],
     /// The voxels with lumen.
     pub lumen_voxels: u64,
     /// The groups of the lumen map: the voxels holding vessel pieces.
@@ -685,8 +683,8 @@ pub struct ObserveSizes {
     pub beads: bool,
 }
 
-/// The bytes of each buffer of a run's observation of the counts `observe` on the device of a
-/// plan of `sizes` (`observe::gpu`), in the order it allocates them, saturating at `u64::MAX`:
+/// The bytes of each buffer of a run's observation of the counts `observe` on a device
+/// (`observe::gpu`), in the order it allocates them, saturating at `u64::MAX`:
 /// the lumen map, the fields' addresses and the sums, each part of a buffer at least one value.
 /// The lumen map: per voxel with lumen its index and its group, 8 bytes; the lumen map's groups
 /// (their voxels and where their pieces start), its pieces in and outside the box; with beads a
@@ -695,13 +693,13 @@ pub struct ObserveSizes {
 /// box; per fixed brick of the grid ([`crate::reduce::BRICK`]) a compensated sum of each
 /// quantity of each region. Some 0.6 bytes per voxel on set 10 trees at 400 um with four
 /// regions, MRI and CT.
-pub fn observe_buffers(sizes: &PlanSizes, observe: &ObserveSizes) -> Vec<u64> {
+pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
     let o = observe;
     let total = |parts: &[u64]| (parts.iter()).fold(0u64, |n, &p| n.saturating_add(p.max(1)));
-    let bricks =
-        (crate::reduce::bricks(sizes.dims).iter()).fold(1u64, |n, &b| n.saturating_mul(b as u64));
+    let count = |dims: [usize; 3]| (dims.iter()).fold(1u64, |n, &b| n.saturating_mul(b as u64));
+    let bricks = count(crate::reduce::bricks(o.dims));
     let beads = if o.beads {
-        sizes.voxels.div_ceil(32)
+        count(o.dims).div_ceil(32)
     } else {
         0
     };
@@ -728,15 +726,17 @@ pub fn observe_buffers(sizes: &PlanSizes, observe: &ObserveSizes) -> Vec<u64> {
     ]
 }
 
-/// The device memory in bytes of a run's observation of the counts `observe` on the device of a
-/// plan of `sizes` ([`observe_buffers`]) as the pool takes them, saturating at `u64::MAX`: each
-/// buffer of a [`GRANULE`] or more rounded up to it, the smaller ones together, without the
-/// [`POOL_MINIMUM`] of a pool's first buffers (the observation allocates at the run's first stop,
-/// from the pool the flows and the transports grew). Checked with the transport's before the
-/// perfusion is solved ([`ensure_transport_fits`]) and against the free memory before the
-/// observation allocates any.
-pub fn observe_bytes(sizes: &PlanSizes, observe: &ObserveSizes) -> u64 {
-    granule_bytes(&observe_buffers(sizes, observe))
+/// The device memory in bytes of a run's observation of the counts `observe` on a device
+/// ([`observe_buffers`]) as the driver's pool takes them (each buffer of a [`GRANULE`] or more
+/// rounded up to it, the smaller ones together, at least the [`POOL_MINIMUM`]), saturating at
+/// `u64::MAX`: checked with the transport's before the perfusion is solved
+/// ([`ensure_transport_fits`]) and against the free memory before the observation allocates any.
+/// The observation makes its arrays before the perfusion, in the pool its check trimmed: on an
+/// RTX 4090 the device's free memory fell by the 32 MiB of the [`POOL_MINIMUM`] for its 2.6 MB on
+/// set 10 trees at 400 um, and by nothing more at its first snapshot (its kernels take no local
+/// memory, so the driver reserves none for them).
+pub fn observe_bytes(observe: &ObserveSizes) -> u64 {
+    pool_bytes(&observe_buffers(observe))
 }
 
 /// Checks that the transport of the fields `fields` through a problem of `sizes` (with beads
@@ -791,7 +791,7 @@ pub fn ensure_transport_fits(
         .saturating_add(output_bytes(sizes))
         .saturating_add(field.saturating_mul(fields.len() as u64))
         .saturating_add(cells.map_or(0, |model| cells_bytes(sizes, model, precision)))
-        .saturating_add(observe.map_or(0, |o| observe_bytes(sizes, o)));
+        .saturating_add(observe.map_or(0, observe_bytes));
     let needed = plan_build_bytes(sizes, beads, precision).max(arrays);
     fits(&part, needed, free)
 }

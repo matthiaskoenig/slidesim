@@ -267,13 +267,14 @@ __device__ void quantities(const Observe& a, u64 v, double* x, bool* present) {
     }
 }
 
-// The sums of the quantities of each region per fixed brick, a warp per brick (the bricks
-// numbered x fastest): per brick, region r and quantity k its compensated sum over the voxels of
-// the region in the brick, `partials[2 ((brick OBS_REGIONS + r) OBS_Q + k)]` and the
+// The sums of the quantities of the region r per fixed brick, a warp per brick (the bricks
+// numbered x fastest), a launch per region: per brick and quantity k its compensated sum over the
+// voxels of the region in the brick, `partials[2 ((brick OBS_REGIONS + r) OBS_Q + k)]` and the
 // compensation after it, in the shape of reduce.cuh (the CPU's `observe::cpu::region_sums`):
-// each lane's voxels ascending, each voxel's quantities computed once for every region, the
-// lanes merged in order; a region the brick does not meet its sum 0 unmerged.
-extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS) sums(const Observe a) {
+// each lane's voxels of the region ascending, the lanes merged in order; where the brick does not
+// meet the region its sums 0 unmerged. A thread holds the sums of one region alone, so no kernel
+// takes local memory however many regions the study has.
+extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS) sums(const Observe a, const u32 r) {
     const u64 thread = obs_thread();
     const u64 brick = thread / LANES;
     const unsigned lane = (unsigned)(thread % LANES);
@@ -285,46 +286,44 @@ extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS) sums(const Observe
                                     (unsigned)((brick / bx % by) * BRICK),
                                     (unsigned)((brick / (bx * by)) * BRICK)};
     const unsigned long long dims[3] = {a.nx, a.ny, a.nz};
-    bool meets[OBS_REGIONS];
-    for (int r = 0; r < OBS_REGIONS; r++) {
-        meets[r] = true;
-        for (int d = 0; d < 3; d++) {
-            const u64 end = min((u64)origin[d] + BRICK, (u64)dims[d]);
-            meets[r] = meets[r] && OBS_BOX[6 * r + d] < end && origin[d] < OBS_BOX[6 * r + 3 + d];
-        }
+    bool meets = true;
+    for (int d = 0; d < 3; d++) {
+        const u64 end = min((u64)origin[d] + BRICK, (u64)dims[d]);
+        meets = meets && OBS_BOX[6 * r + d] < end && origin[d] < OBS_BOX[6 * r + 3 + d];
     }
-    Neumaier acc[OBS_REGIONS * OBS_Q];
-    for (int i = 0; i < OBS_REGIONS * OBS_Q; i++) acc[i] = neumaier_zero();
+    double* partials = a.partials + 2 * ((brick * OBS_REGIONS + r) * OBS_Q);
+    // `meets` is the brick's, the same in every lane: the warp leaves or merges together.
+    if (!meets) {
+        if (lane == 0) {
+            for (int k = 0; k < 2 * OBS_Q; k++) partials[k] = 0.0;
+        }
+        return;
+    }
+    Neumaier acc[OBS_Q];
+    for (int k = 0; k < OBS_Q; k++) acc[k] = neumaier_zero();
     double x[OBS_Q];
     bool present[OBS_Q];
     for (unsigned int q = lane; q < REDUCE_BRICK_VOXELS; q += LANES) {
         unsigned long long v;
         if (!brick_voxel(origin, dims, q, &v)) continue;
-        for (int k = 0; k < OBS_Q; k++) present[k] = false;
-        quantities(a, v, x, present);
         const unsigned int ijk[3] = {origin[0] + q % BRICK, origin[1] + (q / BRICK) % BRICK,
                                      origin[2] + q / (BRICK * BRICK)};
-        for (int r = 0; r < OBS_REGIONS; r++) {
-            bool in = meets[r];
-            for (int d = 0; d < 3; d++) {
-                in = in && OBS_BOX[6 * r + d] <= ijk[d] && ijk[d] < OBS_BOX[6 * r + 3 + d];
-            }
-            if (!in) continue;
-            for (int k = 0; k < OBS_Q; k++) {
-                if (present[k]) neumaier_add(&acc[r * OBS_Q + k], x[k]);
-            }
+        bool in = true;
+        for (int d = 0; d < 3; d++) {
+            in = in && OBS_BOX[6 * r + d] <= ijk[d] && ijk[d] < OBS_BOX[6 * r + 3 + d];
+        }
+        if (!in) continue;
+        for (int k = 0; k < OBS_Q; k++) present[k] = false;
+        quantities(a, v, x, present);
+        for (int k = 0; k < OBS_Q; k++) {
+            if (present[k]) neumaier_add(&acc[k], x[k]);
         }
     }
-    for (int r = 0; r < OBS_REGIONS; r++) {
-        for (int k = 0; k < OBS_Q; k++) {
-            // `meets` is the brick's, the same in every lane: the warp merges together.
-            Neumaier total = neumaier_zero();
-            if (meets[r]) total = brick_merge_lanes(acc[r * OBS_Q + k]);
-            if (lane == 0) {
-                const u64 at = 2 * ((brick * OBS_REGIONS + r) * OBS_Q + k);
-                a.partials[at] = total.sum;
-                a.partials[at + 1] = total.compensation;
-            }
+    for (int k = 0; k < OBS_Q; k++) {
+        const Neumaier total = brick_merge_lanes(acc[k]);
+        if (lane == 0) {
+            partials[2 * k] = total.sum;
+            partials[2 * k + 1] = total.compensation;
         }
     }
 }

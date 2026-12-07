@@ -709,7 +709,8 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
     let doubles = |values: &mut dyn Iterator<Item = f64>, what: &str| {
         values
             .map(|v| literal(v, &format!("{what} of the cell model")))
-            .collect::<Result<Vec<String>, VoxelError>>()
+            .collect::<Result<Vec<String>, String>>()
+            .map_err(VoxelError::Cells)
     };
     let laws: Vec<&Vec<(usize, f64)>> = std::iter::once(&model.law)
         .chain(&model.other_laws)
@@ -757,8 +758,10 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
     }
     constants += &format!(
         "constexpr double CELL_RTOL = {};\nconstexpr double CELL_ATOL = {};\n",
-        literal(model.rtol, "the relative tolerance of the cell model")?,
-        literal(model.atol, "the absolute tolerance of the cell model")?
+        literal(model.rtol, "the relative tolerance of the cell model")
+            .map_err(VoxelError::Cells)?,
+        literal(model.atol, "the absolute tolerance of the cell model")
+            .map_err(VoxelError::Cells)?
     );
     constants += &array("int", "CELL_STORED", &ints(&mut stored.iter().copied()));
     constants += &array(

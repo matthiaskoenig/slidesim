@@ -261,6 +261,12 @@ pub fn run_with(
                 .filter(|o| o.takes_curves())
                 .map(Observation::device_sizes);
             ensure_fields_fit(&problem, &study.fields, cells, observe, precision, free)?;
+            // The observation's program built and its arrays made on the device now, before the
+            // perfusion: a compiler which fails or arrays which do not fit stop the run before
+            // the solve.
+            if let Some(observation) = observation.as_ref().filter(|o| o.takes_curves()) {
+                observation.on_device(gpu, precision)?;
+            }
         }
         // The cell model's code generated and built in the setup is the cells' phase, the
         // observation's setup its own.
