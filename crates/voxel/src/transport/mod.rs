@@ -166,7 +166,12 @@ enum Backend {
         plan: Arc<TransportPlan>,
     },
     /// A CUDA device, in the precision of its flows.
-    Cuda(Box<dyn gpu::DeviceTransport>),
+    Cuda {
+        /// The sweep.
+        state: Box<dyn gpu::DeviceTransport>,
+        /// Its flows, shared with the cells coupled to the transport.
+        flows: FlowsIn,
+    },
 }
 
 /// A transport of a field, advanced in steps of its step, each one sweep: on the CPU over its
@@ -222,6 +227,40 @@ pub(crate) enum Blood<'a> {
         /// The plan of the transport.
         plan: &'a Arc<TransportPlan>,
     },
+    /// On a CUDA device: the buffers of the blood and the flows they are of.
+    Cuda {
+        /// The buffers.
+        blood: DeviceBlood,
+        /// The flows of the transport.
+        flows: &'a FlowsIn,
+    },
+}
+
+/// The blood of a transport's tissue cells on a CUDA device, which the cells exchange with
+/// ([`Blood::Cuda`]): the device addresses of its buffers after the steps queued and the field's
+/// constants. A slot is a tissue cell where its word is no node's ([`device_plan::NODE`]); its
+/// storage is `porosity * tissue * volume`, its tissue fraction the `float` of its word's bits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DeviceBlood {
+    /// The concentration of each slot in mM, in the precision's `REAL`: the buffer of the current
+    /// values, which the next step reads.
+    pub u: u64,
+    /// The register of each slot in double (single precision alone): the amount in mM um^3 the
+    /// rounding of its value to `float` left out.
+    pub register: u64,
+    /// The word of each slot (`u32`).
+    pub word: u64,
+    /// The slot of each voxel (`u32`, [`plan::NONE`] where it is no cell): the flows' one map
+    /// ([`device_plan::Flows::voxel_slots`]).
+    pub voxel_slot: u64,
+    /// The slots.
+    pub slots: u64,
+    /// The field's porosity.
+    pub porosity: f64,
+    /// The volume of a voxel in um^3.
+    pub volume: f64,
+    /// Whether the values are in single precision, with a register per slot.
+    pub single: bool,
 }
 
 /// Errors: [`VoxelError::Contract`] with `message`.
@@ -336,7 +375,10 @@ impl Transport {
             (false, _) => 1,
         };
         Ok(Transport {
-            backend: Backend::Cuda(state),
+            backend: Backend::Cuda {
+                state,
+                flows: flows.inner.clone(),
+            },
             field: field.id.clone(),
             dt,
             bound,
@@ -395,7 +437,7 @@ impl Transport {
                     count(t, h, &|| Ok(()))
                 })
             })?,
-            Backend::Cuda(state) => steps_to(start, t_end, dt, |t, h| {
+            Backend::Cuda { state, .. } => steps_to(start, t_end, dt, |t, h| {
                 state.step(boundaries, t, h)?;
                 count(t, h, &|| state.synchronize())
             })?,
@@ -419,7 +461,7 @@ impl Transport {
     pub fn graph_memory(&self) -> Option<u64> {
         match &self.backend {
             Backend::Cpu { .. } => None,
-            Backend::Cuda(state) => Some(state.graph_memory()),
+            Backend::Cuda { state, .. } => Some(state.graph_memory()),
         }
     }
 
@@ -432,23 +474,22 @@ impl Transport {
     pub fn plan(&self) -> Option<&TransportPlan> {
         match &self.backend {
             Backend::Cpu { plan, .. } => Some(plan),
-            Backend::Cuda(_) => None,
+            Backend::Cuda { .. } => None,
         }
     }
 
-    /// The blood of the tissue cells, for the cells to exchange with.
-    ///
-    /// # Panics
-    ///
-    /// On a CUDA device, whose blood the cells do not take yet: the cells refuse such a transport
-    /// before they ask for its blood ([`crate::cells::Cells::new`], [`crate::cells::Cells::step`]).
+    /// The blood of the tissue cells, for the cells to exchange with: on a CUDA device after the
+    /// steps queued.
     pub(crate) fn blood(&mut self) -> Blood<'_> {
         match &mut self.backend {
             Backend::Cpu { state, plan, .. } => Blood::Cpu {
                 u: &mut state.u[..plan.tissue_cells],
                 plan,
             },
-            Backend::Cuda(_) => panic!("the blood of a transport on a CUDA device"),
+            Backend::Cuda { state, flows } => Blood::Cuda {
+                blood: state.blood(),
+                flows,
+            },
         }
     }
 
@@ -478,7 +519,7 @@ impl Transport {
     pub fn courant(&self) -> f64 {
         match &self.backend {
             Backend::Cpu { plan, pool, .. } => pool.install(|| plan.courant(self.dt)),
-            Backend::Cuda(_) => self.courant,
+            Backend::Cuda { .. } => self.courant,
         }
     }
 
@@ -500,7 +541,7 @@ impl Transport {
     pub fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
         match &self.backend {
             Backend::Cpu { state, plan, pool } => Ok(pool.install(|| voxel_values(state, plan))),
-            Backend::Cuda(state) => state.tissue(),
+            Backend::Cuda { state, .. } => state.tissue(),
         }
     }
 
@@ -531,7 +572,7 @@ impl Transport {
                     multiscale::levels_from(&dims, values, Some(&weights), first)
                 }),
             )),
-            Backend::Cuda(state) => state.field_levels(first),
+            Backend::Cuda { state, .. } => state.field_levels(first),
         }
     }
 
@@ -543,7 +584,7 @@ impl Transport {
             Backend::Cpu { state, plan, .. } => Ok((state.u[plan.tissue_cells..].iter())
                 .map(|&u| u as f32)
                 .collect()),
-            Backend::Cuda(state) => state.nodes(),
+            Backend::Cuda { state, .. } => state.nodes(),
         }
     }
 
@@ -555,7 +596,7 @@ impl Transport {
     pub fn state(&self) -> Result<Vec<f64>, VoxelError> {
         match &self.backend {
             Backend::Cpu { state, .. } => Ok(state.u.clone()),
-            Backend::Cuda(state) => state.state(),
+            Backend::Cuda { state, .. } => state.state(),
         }
     }
 
@@ -581,7 +622,7 @@ impl Transport {
         }
         match &mut self.backend {
             Backend::Cpu { state, .. } => state.u.copy_from_slice(values),
-            Backend::Cuda(state) => state.set_state(values)?,
+            Backend::Cuda { state, .. } => state.set_state(values)?,
         }
         Ok(())
     }
@@ -592,7 +633,7 @@ impl Transport {
     pub fn amounts(&self) -> Result<Amounts, VoxelError> {
         let (blood, lumen) = match &self.backend {
             Backend::Cpu { pool, state, plan } => pool.install(|| state.amounts(plan)),
-            Backend::Cuda(state) => state.amounts()?,
+            Backend::Cuda { state, .. } => state.amounts()?,
         };
         Ok(Amounts { blood, lumen })
     }
@@ -617,7 +658,7 @@ impl Transport {
                 let (inflow, outflow) = state.totals(plan);
                 (inflow, outflow, state.continuity())
             }
-            Backend::Cuda(state) => state.totals()?,
+            Backend::Cuda { state, .. } => state.totals()?,
         };
         Ok(BoundaryTotals {
             inflow,

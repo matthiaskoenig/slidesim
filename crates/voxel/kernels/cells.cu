@@ -1,0 +1,246 @@
+// The cells of a voxel run on the device (crates/voxel/src/cells/gpu.rs): the coupled step of
+// each voxel's cell model over a split step, one thread per slot, the CPU's reference
+// `cells::coupling::couple` operation for operation (in double the same operations, so the same
+// bits but where the cell model's libm calls differ from the host's); the start of the stored
+// states; and the amounts in the cells per fixed brick of the grid (kernels/reduce.cuh), the
+// CPU's `grid_sum` shape. Compiled without fused multiply-adds (--fmad=false).
+//
+// The program is the cell model's CUDA source (sbmlsim-core's `cuda` target, its per-point entry
+// CELL_POINT a `static inline __host__ __device__` function of this translation unit), the
+// model's constants the engine writes after it (the laws, the stored states, the parameters,
+// CELL_RTOL, CELL_ATOL; crates/voxel/src/cells/gpu.rs), reduce.cuh and this file; common.cuh
+// before them all. The engine defines CELL_POINT, CELL_N (the states), CELL_LINK (the state of
+// the coupled species) and CELL_MAX_STEPS (the most step attempts of a voxel in a split step).
+//
+// The slots are the transport's (kernels/sweep.cu): a slot whose word has the NODE bit is a node
+// of the trees and holds no cell; a tissue cell's word is the bits of its tissue fraction, a
+// `float` above 0, and its storage `porosity * tissue * volume` in double. The stored states of
+// the cells are `y[j * slots + s]` for the stored state j (the states but CELL_LINK, ascending)
+// and the slot s, each cell's step `h[s]`, in REAL.
+//
+// A split step of the cells (`couple`): per tissue cell its blood amount `A = S u + R` in double
+// (R the register, single precision alone), the coupled species `y[CELL_LINK] = REAL(A /
+// volume)` for the integrator, each law's total in double with the coupled term `w_link * A /
+// volume`, the integration over `[0, span]` of the model's time from the cell's step, the
+// species below 0 set to 0, each law projected back onto its total by scaling its states but
+// the coupled one, the blood `A' = volume (T - sum_{k != link} w_k y_k) / w_link`, `u =
+// REAL(A' / S)` (0 where A' <= 0) and in single the register `A' - S u`. A cell whose integration
+// fails changes nothing. The counts of the split step are integer atomics (`counts`): the
+// failure as the least `slot << 2 | status` (status 1 where the step fell below its least, 2
+// where the step attempts ran out, 3 for a status the integrator does not define), the accepted
+// and rejected step attempts, and the largest projection `|T / s - 1|` as the bits of a
+// non-negative double, whose order is that of the doubles. No atomic adds a float and no value is
+// written by two threads: a split step gives the same bits on every run.
+
+#if !defined(CELL_POINT) || !defined(CELL_N) || !defined(CELL_LINK) || !defined(CELL_MAX_STEPS)
+#error "CELL_POINT, CELL_N, CELL_LINK, CELL_MAX_STEPS: undefined (the engine defines them)"
+#endif
+
+// Whether the values are in single precision, with a register per slot.
+constexpr bool CELL_SINGLE = sizeof(REAL) == 4;
+
+// A slot's word: a node's bit (`transport::device_plan::NODE`); no slot (`transport::plan::NONE`).
+constexpr u32 CELL_NODE = 0x80000000u;
+constexpr u32 CELL_NONE = 0xffffffffu;
+
+// The words of `counts`: the failure, the accepted and the rejected step attempts, the largest
+// projection's bits (`cuda::memory::CELL_COUNTS`).
+constexpr unsigned CELL_FAILURE = 0, CELL_ACCEPTED = 1, CELL_REJECTED = 2, CELL_PROJECTION = 3;
+
+// The arguments of the kernels: the Rust `cells::gpu::CellsArg`, field for field, 8 bytes each.
+struct Cells {
+    u64 slots;         // the slots
+    double porosity;   // the field's porosity
+    double volume;     // the volume of a voxel in um^3
+    double span;       // the split step in the model's time, (t1 - t0) / time_unit_s
+    REAL* u;           // per slot: the blood's concentration in mM
+    double* reg;       // per slot: the register (single precision alone)
+    const u32* word;   // per slot: its word
+    REAL* y;           // per stored state and slot: the stored states
+    REAL* h;           // per slot: the cell's step in the model's time, 0 for an estimate
+    u64* counts;       // the counts of the split step (above)
+};
+static_assert(sizeof(Cells) == 10 * 8, "the Rust CellsArg");
+
+// The size of the compartment of the stored state j in a cell of the tissue fraction t: the
+// blood's share `porosity t`, the hepatocytes' `(1 - porosity) t`, a fixed size, or 1 for a state
+// which is no species (the CPU's `cells::cpu::size`).
+__device__ __forceinline__ double cell_size(const Cells& a, int j, double t) {
+    switch (CELL_COMPARTMENT[j]) {
+        case 1:
+            return a.porosity * t;
+        case 2:
+            return (1.0 - a.porosity) * t;
+        case 3:
+            return CELL_FIXED[j];
+        default:
+            return 1.0;
+    }
+}
+
+// The stored states of each tissue cell at their start (a species at its concentration in its
+// compartment of the voxel, another state at its value) and its step 0, which the allocation
+// gave: a thread per slot.
+extern "C" __global__ void start(const Cells a) {
+    const u64 s = (u64)blockIdx.x * blockDim.x + threadIdx.x;
+    if (s >= a.slots) return;
+    const u32 w = a.word[s];
+    if (w & CELL_NODE) return;
+    const double t = (double)__uint_as_float(w);
+    for (int j = 0; j < CELL_STORED_N; j++) {
+        const double value = CELL_START_CONCENTRATION[j] ? CELL_START[j] * cell_size(a, j, t)
+                                                         : CELL_START[j];
+        a.y[(u64)j * a.slots + s] = (REAL)value;
+    }
+}
+
+// What the coupled step of a cell gives the counts.
+struct Counted {
+    u64 accepted;       // the accepted step attempts
+    u64 rejected;       // the rejected step attempts
+    double projection;  // the largest |T / s - 1| of its projection, 0 for none
+};
+
+// The coupled step of the tissue cell in slot `s` of the tissue fraction `t`, the CPU's `couple`
+// (see the top of the file); a failure joins the counts' least.
+__device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
+    Counted counted = {0, 0, 0.0};
+    const double t = (double)t32;
+    const double storage = a.porosity * t * a.volume;
+    REAL p[CELL_P];
+    p[0] = (REAL)(a.porosity * t);
+    p[1] = (REAL)((1.0 - a.porosity) * t);
+    for (int i = 2; i < CELL_P; i++) p[i] = (REAL)CELL_PARAMETER[i - 2];
+    const double amount = storage * (double)a.u[s] + (CELL_SINGLE ? a.reg[s] : 0.0);
+    REAL y[CELL_N];
+    for (int k = 0; k < CELL_N; k++) y[k] = (REAL)0;
+    for (int j = 0; j < CELL_STORED_N; j++) y[CELL_STORED[j]] = a.y[(u64)j * a.slots + s];
+    // The coupled term of each total is the blood's amount in double, not y[CELL_LINK] (in
+    // single its rounding to `float` would move the voxel's total every split step).
+    const double linked = amount / a.volume;
+    y[CELL_LINK] = (REAL)linked;
+    double totals[CELL_LAWS];
+    for (int l = 0; l < CELL_LAWS; l++) {
+        double total = 0.0;
+        for (int i = CELL_LAW_START[l]; i < CELL_LAW_START[l + 1]; i++) {
+            const int k = CELL_LAW_STATE[i];
+            total += CELL_LAW_W[i] * (k == CELL_LINK ? linked : (double)y[k]);
+        }
+        totals[l] = total;
+    }
+    REAL h = a.h[s];
+    int status = 0;
+    int steps[2] = {0, 0};
+    CELL_POINT(0, 1, (REAL)0, (REAL)a.span, y, p, &h, &status, steps, (REAL)CELL_RTOL,
+               (REAL)CELL_ATOL, CELL_MAX_STEPS);
+    counted.accepted = (u64)steps[0];
+    counted.rejected = (u64)steps[1];
+    if (status != 0) {
+        const u64 code = (status == 1 || status == 2) ? (u64)status : 3;
+        atomicMin(&a.counts[CELL_FAILURE], (s << 2) | code);
+        return counted;
+    }
+    for (int k = 0; k < CELL_N; k++) {
+        if (CELL_SPECIES[k] && y[k] < (REAL)0) y[k] = (REAL)0;
+    }
+    for (int l = 0; l < CELL_LAWS; l++) {
+        double sum = 0.0;
+        for (int i = CELL_LAW_START[l]; i < CELL_LAW_START[l + 1]; i++) {
+            sum += CELL_LAW_W[i] * (double)y[CELL_LAW_STATE[i]];
+        }
+        if (sum > 0.0) {
+            const double ratio = totals[l] / sum;
+            for (int i = CELL_LAW_START[l]; i < CELL_LAW_START[l + 1]; i++) {
+                const int k = CELL_LAW_STATE[i];
+                if (k != CELL_LINK) y[k] = (REAL)((double)y[k] * ratio);
+            }
+            counted.projection = fmax(counted.projection, fabs(ratio - 1.0));
+        }
+    }
+    double rest = 0.0, w_link = 0.0;
+    for (int i = CELL_LAW_START[0]; i < CELL_LAW_START[1]; i++) {
+        const int k = CELL_LAW_STATE[i];
+        if (k == CELL_LINK) {
+            w_link = CELL_LAW_W[i];
+        } else {
+            rest += CELL_LAW_W[i] * (double)y[k];
+        }
+    }
+    const double blood = a.volume * (totals[0] - rest) / w_link;
+    const REAL u = blood <= 0.0 ? (REAL)0 : (REAL)(blood / storage);
+    a.u[s] = u;
+    if (CELL_SINGLE) a.reg[s] = blood - storage * (double)u;
+    for (int j = 0; j < CELL_STORED_N; j++) a.y[(u64)j * a.slots + s] = y[CELL_STORED[j]];
+    a.h[s] = h;
+    return counted;
+}
+
+// A split step of every tissue cell, a thread per slot: the counts of a warp summed (integers)
+// and maxed (the projection) across its lanes, then joined to `counts` by its lane 0.
+extern "C" __global__ void couple(const Cells a) {
+    const u64 s = (u64)blockIdx.x * blockDim.x + threadIdx.x;
+    Counted counted = {0, 0, 0.0};
+    if (s < a.slots) {
+        const u32 w = a.word[s];
+        if (!(w & CELL_NODE)) counted = couple_cell(a, s, __uint_as_float(w));
+    }
+    // Every thread of the warp is here: the launch is of whole warps.
+    for (int offset = 16; offset > 0; offset /= 2) {
+        counted.accepted += __shfl_down_sync(0xffffffffu, counted.accepted, offset);
+        counted.rejected += __shfl_down_sync(0xffffffffu, counted.rejected, offset);
+        counted.projection =
+            fmax(counted.projection, __shfl_down_sync(0xffffffffu, counted.projection, offset));
+    }
+    if (threadIdx.x % 32 == 0) {
+        if (counted.accepted > 0) atomicAdd(&a.counts[CELL_ACCEPTED], counted.accepted);
+        if (counted.rejected > 0) atomicAdd(&a.counts[CELL_REJECTED], counted.rejected);
+        if (counted.projection > 0.0) {
+            atomicMax(&a.counts[CELL_PROJECTION], (u64)__double_as_longlong(counted.projection));
+        }
+    }
+}
+
+// The value of the amount q of the cell in slot `s`: a species' stored state, or (q =
+// CELL_AMOUNTS - 1) the coupled law's states in the cell, `sum_{k in law, k != link} (w_k /
+// w_link) y_k`, in the order of the law.
+__device__ __forceinline__ double cell_amount(const Cells& a, u64 s, int q) {
+    if (q < CELL_AMOUNTS - 1) return (double)a.y[(u64)CELL_AMOUNT_STORED[q] * a.slots + s];
+    double sum = 0.0;
+    for (int i = 0; i < CELL_COUPLED_N; i++) {
+        sum += CELL_COUPLED_W[i] * (double)a.y[(u64)CELL_COUPLED_STORED[i] * a.slots + s];
+    }
+    return sum;
+}
+
+// The amounts in the cells per fixed brick of the grid of nx by ny by nz voxels, a warp per
+// brick (the bricks numbered x fastest): per brick and amount q its compensated sum over the
+// voxels that hold a cell, `partials[2 (brick CELL_AMOUNTS + q)]` and the compensation after it,
+// in the shape of reduce.cuh. `voxel_slot` is the slot of each voxel, CELL_NONE where it is no
+// cell.
+extern "C" __global__ void amounts(const Cells a, const u32* voxel_slot, u64 nx, u64 ny, u64 nz,
+                                   double* partials) {
+    const u64 thread = (u64)blockIdx.x * blockDim.x + threadIdx.x;
+    const u64 brick = thread / LANES;
+    const unsigned lane = (unsigned)(thread % LANES);
+    const u64 bx = (nx + BRICK - 1) / BRICK, by = (ny + BRICK - 1) / BRICK,
+              bz = (nz + BRICK - 1) / BRICK;
+    // A warp's threads leave together: the launch is of whole warps, a warp per brick.
+    if (brick >= bx * by * bz) return;
+    const unsigned int origin[3] = {(unsigned)((brick % bx) * BRICK),
+                                    (unsigned)((brick / bx % by) * BRICK),
+                                    (unsigned)((brick / (bx * by)) * BRICK)};
+    const unsigned long long dims[3] = {nx, ny, nz};
+    for (int q = 0; q < CELL_AMOUNTS; q++) {
+        const Neumaier sum = brick_lane_sum(origin, dims, lane, [&](u64 v, bool* present) {
+            const u32 s = voxel_slot[v];
+            *present = s != CELL_NONE;
+            return *present ? cell_amount(a, s, q) : 0.0;
+        });
+        const Neumaier total = brick_merge_lanes(sum);
+        if (lane == 0) {
+            const u64 at = 2 * (brick * CELL_AMOUNTS + q);
+            partials[at] = total.sum;
+            partials[at + 1] = total.compensation;
+        }
+    }
+}

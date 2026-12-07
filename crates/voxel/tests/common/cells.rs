@@ -4,14 +4,101 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use contracts::{CellsSpec, Study};
+use contracts::CellsSpec;
+use contracts::{Coefficient, FieldSpec, Precision, SpeciesLink, Study, VolumeLink};
 use sbmlsim_abi::{IntegratorSettings, Tolerance};
 use sbmlsim_c::{CModel, Library};
 use sbmlsim_engine::Stepper;
-use voxel::cells::CellModel;
+use voxel::cells::{CellCompartment, CellModel};
+use voxel::perfusion::{self, PerfusionSolution};
+use voxel::{Device, PerfusionProblem};
+
+use super::box_with_bead_faces;
+use super::transport::field;
 
 /// The blood's share of the tissue in the study of set 10.
 pub const POROSITY: f64 = 0.15;
+
+/// The voxels of the tissue box along x, y and z: beads at `x = 0` and `x = 5`, 64 inner voxels.
+pub const BOX: [usize; 3] = [6, 4, 4];
+
+/// The edge of a voxel of the tissue box in um.
+pub const VOXEL_UM: f64 = 1000.0;
+
+/// The tissue fractions of 64 voxels, 0.05 to 1, each a `float` (as the grid holds them).
+pub fn tissue_fractions() -> Vec<f64> {
+    (0..64)
+        .map(|i| f64::from((0.05 + 0.95 * i as f64 / 63.0) as f32))
+        .collect()
+}
+
+/// The inner voxels of `problem`, which are no bead, in the order of their index.
+pub fn inner(problem: &PerfusionProblem) -> Vec<usize> {
+    (0..problem.grid.len())
+        .filter(|&v| problem.bead_tag[v] == 0)
+        .collect()
+}
+
+/// The box of [`BOX`] voxels of [`VOXEL_UM`], the `i`-th inner voxel at the tissue fraction
+/// `tissue(i)`, and its perfusion on one thread.
+pub fn tissue_box(tissue: impl Fn(usize) -> f64) -> (PerfusionProblem, PerfusionSolution) {
+    let mut problem = box_with_bead_faces(BOX, VOXEL_UM, 0.0, 100.0);
+    for (i, v) in inner(&problem).into_iter().enumerate() {
+        problem.fractions.tissue[v] = tissue(i) as f32;
+    }
+    let device = Device::Cpu { threads: 1 };
+    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    (problem, flow)
+}
+
+/// The field of the gadoxetate studies at `initial` mM which neither flows nor diffuses: every
+/// voxel closed but for its cell.
+pub fn still_field(initial: f64) -> FieldSpec {
+    let mut still = field(initial, false, &[], 0.0);
+    still.diffusion = Coefficient::Constant(0.0);
+    still
+}
+
+/// The size of the compartment of the state `k` of `model` in a voxel of the tissue fraction
+/// `t`: the value of a state over it is its concentration (1 for a state which is no species).
+pub fn size(model: &CellModel, k: usize, t: f64) -> f64 {
+    match model.compartment[k] {
+        CellCompartment::Blood => POROSITY * t,
+        CellCompartment::Cells => (1.0 - POROSITY) * t,
+        CellCompartment::Fixed(size) => size,
+        CellCompartment::None => 1.0,
+    }
+}
+
+/// The cell model of `sbml`, coupling its species `S` (in `Vb`, the cells in `Vc`) to the field
+/// `ged`, written into a scratch directory of the test `name` of the test binary `binary`.
+pub fn inline_model(binary: &str, name: &str, sbml: &str) -> CellModel {
+    let dir = super::studies::scratch(binary, name);
+    std::fs::write(dir.join("model.xml"), sbml).unwrap();
+    let (study, _) = study_cells();
+    let spec = CellsSpec {
+        model: "model.xml".into(),
+        species: vec![SpeciesLink {
+            species: "S".into(),
+            field: "ged".into(),
+        }],
+        volumes: VolumeLink {
+            blood: "Vb".into(),
+            cells: "Vc".into(),
+        },
+        parameters: Vec::new(),
+        outputs: Vec::new(),
+        ..study
+    };
+    CellModel::load(&spec, &dir).unwrap()
+}
+
+/// The cell model [`cubic`] at `c = 1e-6` of the test binary `binary`: its state `y` grows
+/// without bound at the blood fraction 0.15 of a voxel of tissue after 253 min, at that of a
+/// voxel of 1 % tissue (0.0015) after 1.5e-4 s.
+pub fn cubic_model(binary: &str) -> CellModel {
+    inline_model(binary, "cubic", &cubic(1e-6))
+}
 
 /// The cells section of the gadoxetate study of set 10 and the study's directory.
 pub fn study_cells() -> (CellsSpec, PathBuf) {

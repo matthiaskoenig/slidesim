@@ -7,10 +7,13 @@
 //! bead voxels and voxels all lumen hold none, keep no state and exchange nothing. A cell keeps
 //! its stored states ([`CellModel::stored`]) and its step between split steps; its coupled
 //! species is the voxel's blood, which the transport holds. A split step of the cells
-//! ([`Cells::step`]) is [`coupling::couple`] in every tissue voxel.
+//! ([`Cells::step`]) is [`coupling::couple`] in every tissue voxel: on the CPU in blocks of
+//! cells on a pool of threads, in double ([`CpuCells`]); on a CUDA device one thread per cell,
+//! in the precision of the transport ([`DeviceCells`]), in double within 1e-10 of the CPU.
 
 pub mod coupling;
 mod cpu;
+mod gpu;
 pub mod model;
 
 use std::sync::Arc;
@@ -21,6 +24,7 @@ use crate::VoxelError;
 use crate::transport::{Blood, Transport};
 
 pub use cpu::CpuCells;
+pub use gpu::DeviceCells;
 pub use model::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel};
 
 /// The amounts in the cells, in mM um^3, each a sum over the voxels per fixed brick of the grid
@@ -56,6 +60,8 @@ pub struct CellStats {
 pub enum Cells {
     /// On the CPU, in double precision.
     Cpu(CpuCells),
+    /// On a CUDA device, in the precision of the transport's flows.
+    Cuda(DeviceCells),
 }
 
 /// Errors: [`VoxelError::Contract`] with `message`.
@@ -64,22 +70,25 @@ fn invalid(message: String) -> VoxelError {
 }
 
 impl Cells {
-    /// The cells of the tissue cells of `transport` with the cell model `model` on `threads`
-    /// threads in `precision`: each cell's stored states from [`CellModel::initial`] in its
+    /// The cells of the tissue cells of `transport` with the cell model `model` in `precision`,
+    /// where the transport runs (on the CPU on `threads` threads, on a CUDA device in the
+    /// precision of its flows): each cell's stored states from [`CellModel::initial`] in its
     /// voxel (a species' concentration times its compartment's share of the voxel), its step 0.
     ///
     /// Errors: [`VoxelError::Contract`] for a transport of another field than the model's, 0
-    /// threads, and single precision on the CPU, which runs the transport and the cells in
-    /// double; [`VoxelError::Cuda`] for a transport on a CUDA device, whose blood the cells do
-    /// not take yet; [`VoxelError::Cells`] where the host build of the model fails;
-    /// [`VoxelError::Solver`] where the pool cannot be built.
+    /// threads on the CPU, single precision on the CPU (which runs the transport and the cells in
+    /// double) and on a CUDA device another precision than the flows'; [`VoxelError::Cells`]
+    /// where the host build of the model fails or a constant of the model is not finite (on a
+    /// device); [`VoxelError::Solver`] where the pool cannot be built; [`VoxelError::Memory`]
+    /// where the cells do not fit the device's free memory
+    /// ([`crate::cuda::memory::cells_bytes`]), checked before they allocate; [`VoxelError::Cuda`]
+    /// where NVRTC or the driver fail.
     pub fn new(
         model: Arc<CellModel>,
         transport: &mut Transport,
         threads: usize,
         precision: Precision,
     ) -> Result<Cells, VoxelError> {
-        on_the_cpu(transport)?;
         if transport.field() != model.field {
             return Err(invalid(format!(
                 "the cell model couples the field '{}', the transport is of the field '{}'",
@@ -87,78 +96,155 @@ impl Cells {
                 transport.field()
             )));
         }
-        if threads == 0 {
-            return Err(invalid(
-                "the cells on the CPU need at least 1 thread, got 0 threads".into(),
-            ));
+        match transport.blood() {
+            Blood::Cpu { plan, .. } => {
+                if threads == 0 {
+                    return Err(invalid(
+                        "the cells on the CPU need at least 1 thread, got 0 threads".into(),
+                    ));
+                }
+                if precision != Precision::Double {
+                    return Err(invalid(format!(
+                        "the cells on the CPU run in double precision, as the transport, got \
+                         {precision:?}"
+                    )));
+                }
+                Ok(Cells::Cpu(CpuCells::new(model, Arc::clone(plan), threads)?))
+            }
+            Blood::Cuda { blood, flows } => {
+                let theirs = if blood.single {
+                    Precision::Single
+                } else {
+                    Precision::Double
+                };
+                if precision != theirs {
+                    return Err(invalid(format!(
+                        "the cells on a CUDA device run in the precision of the transport, \
+                         {theirs:?}, got {precision:?}"
+                    )));
+                }
+                Ok(Cells::Cuda(DeviceCells::new(model, &blood, flows)?))
+            }
         }
-        if precision != Precision::Double {
-            return Err(invalid(format!(
-                "the cells on the CPU run in double precision, as the transport, got {precision:?}"
-            )));
-        }
-        let Blood::Cpu { plan, .. } = transport.blood();
-        Ok(Cells::Cpu(CpuCells::new(model, Arc::clone(plan), threads)?))
     }
 
     /// The split step of every cell from `t0` s to `t1` s, exchanging with the blood of
-    /// `transport` ([`coupling::couple`] per tissue voxel).
+    /// `transport` ([`coupling::couple`] per tissue voxel); on a CUDA device after the steps of
+    /// the transport queued, its counts read back.
     ///
     /// Errors: [`VoxelError::Contract`] for a transport other than the cells', and an interval
-    /// which is not finite or ends before it starts; [`VoxelError::Cuda`] for a transport on a
-    /// CUDA device; [`VoxelError::CellStep`] where the cell model of a voxel fails, naming the
-    /// voxel, the interval and the reason (on the CPU the lowest failing voxel);
-    /// [`VoxelError::Solver`] where the integrator ends with a status it does not define. After
-    /// a `CellStep` or `Solver` error the cells and the transport's blood are left partly
-    /// stepped: the run cannot continue from them.
+    /// which is not finite or ends before it starts; [`VoxelError::CellStep`] where the cell
+    /// model of a voxel fails, naming the voxel, the interval and the reason (on the CPU the
+    /// lowest failing voxel, on a CUDA device the voxel of the lowest failing slot, in the order
+    /// of the sweep: the two may name different voxels where several fail);
+    /// [`VoxelError::Solver`] where the integrator ends with a status it does not define;
+    /// [`VoxelError::Cuda`] where a launch or a copy fails. After a `CellStep` or `Solver` error
+    /// the cells and the transport's blood are left partly stepped: the run cannot continue
+    /// from them.
     pub fn step(&mut self, transport: &mut Transport, t0: f64, t1: f64) -> Result<(), VoxelError> {
-        on_the_cpu(transport)?;
         if !(t0.is_finite() && t1.is_finite() && t1 >= t0) {
             return Err(invalid(format!(
                 "a split step of the cells runs from a time to a later one, got {t0} s to {t1} s"
             )));
         }
-        let Cells::Cpu(cells) = self;
-        let Blood::Cpu { u, plan } = transport.blood();
-        if !Arc::ptr_eq(plan, cells.plan()) {
-            return Err(invalid(
-                "the cells step with the blood of the transport they were made for".into(),
-            ));
+        match (self, transport.blood()) {
+            (Cells::Cpu(cells), Blood::Cpu { u, plan }) => {
+                if !Arc::ptr_eq(plan, cells.plan()) {
+                    return Err(other_transport());
+                }
+                cells.step(u, t0, t1)
+            }
+            (Cells::Cuda(cells), Blood::Cuda { blood, flows }) => cells.step(&blood, flows, t0, t1),
+            _ => Err(other_transport()),
         }
-        cells.step(u, t0, t1)
     }
 
     /// The amounts in the cells ([`CellAmounts`]).
     ///
-    /// Errors: none on the CPU.
+    /// Errors: none on the CPU; [`VoxelError::Cuda`] where a launch or a copy fails.
     pub fn amounts(&self) -> Result<CellAmounts, VoxelError> {
-        let Cells::Cpu(cells) = self;
-        Ok(cells.amounts())
+        match self {
+            Cells::Cpu(cells) => Ok(cells.amounts()),
+            Cells::Cuda(cells) => cells.amounts(),
+        }
     }
 
     /// Per stored state ([`CellModel::stored`]) its concentration in its compartment per voxel
     /// ([`crate::Grid::index`] order): a species' amount over its compartment's share of the
     /// voxel (or its fixed size), another state's value; NaN in a voxel without a cell.
     ///
-    /// Errors: none on the CPU.
+    /// Errors: none on the CPU; [`VoxelError::Cuda`] where a copy fails.
     pub fn states(&self) -> Result<Vec<Vec<f32>>, VoxelError> {
-        let Cells::Cpu(cells) = self;
-        Ok(cells.states())
+        match self {
+            Cells::Cpu(cells) => Ok(cells.states()),
+            Cells::Cuda(cells) => cells.states(),
+        }
+    }
+
+    /// Per stored state ([`CellModel::stored`]) its value per voxel ([`crate::Grid::index`]
+    /// order) in double, as the cells hold it (a species' amount in the model's units, another
+    /// state's value; on a CUDA device in single precision the `float` widened); NaN in a voxel
+    /// without a cell.
+    ///
+    /// Errors: none on the CPU; [`VoxelError::Cuda`] where a copy fails.
+    pub fn stored(&self) -> Result<Vec<Vec<f64>>, VoxelError> {
+        match self {
+            Cells::Cpu(cells) => Ok(cells.stored_values()),
+            Cells::Cuda(cells) => cells.stored(),
+        }
     }
 
     /// The counts of the split steps so far.
     pub fn stats(&self) -> CellStats {
-        let Cells::Cpu(cells) = self;
-        cells.stats()
+        match self {
+            Cells::Cpu(cells) => cells.stats(),
+            Cells::Cuda(cells) => cells.stats(),
+        }
     }
 }
 
-/// Errors: [`VoxelError::Cuda`] for a transport on a CUDA device.
-fn on_the_cpu(transport: &Transport) -> Result<(), VoxelError> {
-    match transport.plan() {
-        Some(_) => Ok(()),
-        None => Err(VoxelError::Cuda(
-            "the cells take the blood of a transport on the CPU only".into(),
-        )),
+/// The error of a step with the blood of a transport other than the cells'.
+fn other_transport() -> VoxelError {
+    invalid("the cells step with the blood of the transport they were made for".into())
+}
+
+/// The error of the cell model of the voxel `voxel` of `model` which ended its integration from
+/// `t0` s to `t1` s with the status `status` (not 0): [`VoxelError::CellStep`] for its step below
+/// `1e-10` of the interval (1) and its step attempts run out (2), [`VoxelError::Solver`] for a
+/// status the integrator does not define.
+pub(crate) fn failure(
+    model: &CellModel,
+    voxel: [usize; 3],
+    t0: f64,
+    t1: f64,
+    status: i32,
+) -> VoxelError {
+    let reason = match status {
+        1 => "its step fell below 1e-10 of the interval".to_string(),
+        2 => format!("it made {} step attempts", model.max_steps),
+        status => {
+            return VoxelError::Solver(format!(
+                "the integrator of the cell model of voxel {voxel:?} ended between {t0} s and \
+                 {t1} s with the status {status}, which it does not define"
+            ));
+        }
+    };
+    VoxelError::CellStep {
+        voxel,
+        t0,
+        t1,
+        reason,
+    }
+}
+
+/// The size of the compartment of the state `k` of `model` in a voxel of the tissue fraction `t`
+/// of a field of the porosity `porosity`: the voxel's blood or hepatocytes as their share of the
+/// voxel, a fixed size, or 1 for a state which is no species.
+pub(crate) fn size(model: &CellModel, porosity: f64, k: usize, t: f64) -> f64 {
+    match model.compartment[k] {
+        CellCompartment::Blood => porosity * t,
+        CellCompartment::Cells => (1.0 - porosity) * t,
+        CellCompartment::Fixed(size) => size,
+        CellCompartment::None => 1.0,
     }
 }

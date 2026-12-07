@@ -51,11 +51,12 @@ fn voxels(dims: &[usize; 3]) -> usize {
     dims.iter().product()
 }
 
-/// The multiscale image of a field on a CUDA device: per voxel of level 0 its slot, every level as
-/// `float` one after the other, and the means and weights in double of the levels from 2 that
-/// another follows, in the order of [`crate::cuda::memory::output_buffers`]. Its levels at an
-/// output time ([`Pyramid::levels`]) are made on the engine's stream and copied to the host on
-/// the device's stream of the copies ([`Downloads`]).
+/// The multiscale image of a field on a CUDA device: every level as `float` one after the other,
+/// and the means and weights in double of the levels from 2 that another follows, in the order of
+/// [`crate::cuda::memory::output_buffers`]; the voxels' slots are the flows' one map
+/// ([`super::device_plan::Flows::voxel_slots`]). Its levels at an output time
+/// ([`Pyramid::levels`]) are made on the engine's stream and copied to the host on the device's
+/// stream of the copies ([`Downloads`]).
 pub(crate) struct Pyramid {
     /// The device.
     device: CudaDevice,
@@ -68,8 +69,6 @@ pub(crate) struct Pyramid {
     /// Where the means and weights of each level from 2 that another follows start in theirs,
     /// level `k`'s at `kept[k - 2]`.
     kept: Vec<usize>,
-    /// The slot of each voxel of level 0, [`super::plan::NONE`] where it is no cell.
-    slot: Buffer<u32>,
     /// Every level as `float`.
     out: Buffer<f32>,
     /// The means of the levels kept in double.
@@ -84,17 +83,14 @@ pub(crate) struct Pyramid {
 
 impl Pyramid {
     /// The image of the levels `levels` (finest first, each the one before halved rounding up)
-    /// over the slots `voxel_slot` (one per voxel of level 0) of values in `precision`, its
-    /// buffers allocated and its kernels compiled.
+    /// of values in `precision`, its buffers allocated and its kernels compiled.
     ///
     /// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail.
     pub(crate) fn new(
         device: &CudaDevice,
         precision: Precision,
         levels: Vec<[usize; 3]>,
-        voxel_slot: &[u32],
     ) -> Result<Pyramid, VoxelError> {
-        debug_assert_eq!(voxel_slot.len(), voxels(&levels[0]));
         let threads = format!("-DPYRAMID_THREADS={PYRAMID_THREADS}");
         let module = device.module("pyramid", SOURCE, precision, &[threads.as_str()])?;
         let mut offsets = vec![0];
@@ -109,7 +105,6 @@ impl Pyramid {
         Ok(Pyramid {
             device: device.clone(),
             downloads: device.downloads()?,
-            slot: Buffer::from_host(device, voxel_slot)?,
             out: Buffer::zeros(device, *offsets.last().unwrap())?,
             means: Buffer::zeros(device, held)?,
             weights: Buffer::zeros(device, held)?,
@@ -123,7 +118,8 @@ impl Pyramid {
 
     /// The levels from `first` on of the values at the device address `u` (one in the
     /// precision's `REAL` per slot) with the slots' words at `word` (a tissue cell's its tissue
-    /// fraction's bits) and the field's `porosity`: made on the engine's stream after what is
+    /// fraction's bits), the slot of each voxel of level 0 at `slot` ([`super::plan::NONE`] where
+    /// it is no cell) and the field's `porosity`: made on the engine's stream after what is
     /// queued on it, once the copies before have read the last levels, and copied to the host on
     /// the stream of the copies, which the engine's stream does not wait for.
     ///
@@ -133,6 +129,7 @@ impl Pyramid {
         &self,
         u: u64,
         word: u64,
+        slot: u64,
         porosity: f64,
         first: usize,
     ) -> Result<PendingLevels, VoxelError> {
@@ -147,7 +144,7 @@ impl Pyramid {
         let [nx, ny, nz] = self.levels[0];
         let top = TopArg {
             u,
-            slot: address(&self.slot, stream),
+            slot,
             word,
             porosity,
             nx: nx as u64,
@@ -163,9 +160,9 @@ impl Pyramid {
         let mut builder = stream.launch_builder(&self.top);
         builder.arg(&top);
         // SAFETY: the argument is the kernel's `Top`; its buffers hold every value it reads and
-        // writes (the slots per voxel of level 0, the levels at their offsets, the means and
-        // weights of level 2 where another follows it), alive while the pyramid is, and `u` and
-        // `word` the caller's values and words of every slot the slots name.
+        // writes (the levels at their offsets, the means and weights of level 2 where another
+        // follows it), alive while the pyramid is, and `u`, `word` and `slot` the caller's values
+        // and words of every slot the slots name and its slot per voxel of level 0.
         unsafe { builder.launch(linear(voxels(&quarter), PYRAMID_THREADS)) }
             .map_err(|e| cuda_error("the kernel top", e))?;
         for k in 2..n.saturating_sub(1) {
