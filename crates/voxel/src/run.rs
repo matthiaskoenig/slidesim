@@ -420,10 +420,11 @@ fn writer_threads(on: &Device, threads: usize) -> usize {
     }
 }
 
-/// The parts of `study` the voxel engine does not run, as the study names them: `cells`,
-/// `result.raster`, `time.adaptive` where it is true (the step is `time.dt`), and the finite
-/// elements' `solver` and `mesh` options where the study sets them. The run prints them in one
-/// line on stderr.
+/// The parts of `study` the voxel engine does not run, as the study names them:
+/// `cells.solver` where it is `engine` and `cells.outputs` where it is not empty (the engine
+/// integrates the cells by Rodas3 on its device and writes the model's states), `result.raster`,
+/// `time.adaptive` where it is true (the step is `time.dt`), and the finite elements' `solver`
+/// and `mesh` options where the study sets them. The run prints them in one line on stderr.
 pub fn parts_not_run(study: &Study) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(cells) = &study.cells {

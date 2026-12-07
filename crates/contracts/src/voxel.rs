@@ -515,9 +515,10 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
 pub const SINGLE_CELLS_RTOL_MIN: f64 = 1e-4;
 
 /// Checks the `cells` section of a voxel study (none: nothing to check): one species of the
-/// cell model linked to one field, no area tags, parameters which are numbers, a `split_step`
-/// of `2 k time.dt` for an integer `k >= 1` (the cells run between two halves of whole
-/// transport steps), and in single `precision` a `rtol` of at least [`SINGLE_CELLS_RTOL_MIN`].
+/// cell model linked to one field of the study, no area tags, parameters which are numbers, a
+/// `split_step` of `2 k time.dt` for an integer `k >= 1` (the cells run between two halves of
+/// whole transport steps), and in single `precision` a `rtol` of at least
+/// [`SINGLE_CELLS_RTOL_MIN`].
 /// [`check_voxels`] runs it.
 pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), ContractError> {
     let Some(cells) = &study.cells else {
@@ -528,6 +529,13 @@ pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), Cont
             "cells.species: the voxel engine couples one species of the cell model with one \
              field, got {}",
             cells.species.len()
+        )));
+    }
+    let link = &cells.species[0];
+    if !study.fields.iter().any(|f| f.id == link.field) {
+        return Err(invalid(format!(
+            "cells.species[0].field '{0}': the study has no field '{0}'",
+            link.field
         )));
     }
     if cells.areas.is_some() {
@@ -545,6 +553,7 @@ pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), Cont
     }
     let (s, dt) = (cells.split_step, study.time.dt);
     let k = (s / (2.0 * dt)).round();
+    // Written as a negation so that a NaN split step is refused too.
     if !(k >= 1.0 && (s - 2.0 * k * dt).abs() <= 1e-9 * s.abs()) {
         return Err(invalid(format!(
             "cells.split_step ({s}) must be an even multiple of time.dt ({dt}): the cells run \

@@ -2649,3 +2649,12 @@ fn the_fem_cells_study_is_unchanged() {
     assert!(study.cells.is_some());
     contracts::check_cells(&study, &scene).unwrap();
 }
+
+#[test]
+fn a_voxel_cell_species_names_a_field_of_the_study() {
+    let error = voxel_cells_err(|c| c.species[0].field = "nope".into(), Precision::Single);
+    assert!(
+        error.contains("cells.species[0].field 'nope': the study has no field 'nope'"),
+        "{error}"
+    );
+}

@@ -442,7 +442,7 @@ blood alone: its coefficients are constants (no table over a map), with a diffus
 coefficient > 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
 cell's uptake belongs to the cell models), an `initial` concentration >= 0 and `dirichlet`
 boundaries alone; a study of another is refused before the vessel set is read. A `cells`
-section is checked with the study and holds exactly one `species` link, no `areas` (a voxel
+section is checked with the study and holds exactly one `species` link to a field of the study, no `areas` (a voxel
 grid has no area tags, every tissue voxel holds a cell), `parameters` which are numbers (no
 table over a map, no `replace`), and a `split_step` of `2 k time.dt` for an integer k >= 1 (the
 cells run between two halves of whole transport steps). With `voxel.precision` single, `rtol` is
