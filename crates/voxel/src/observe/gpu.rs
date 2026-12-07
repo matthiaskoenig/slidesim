@@ -15,7 +15,8 @@
 //! groups' amounts and volumes; its curves sum the quantities per brick on the device, a launch
 //! per region and part of the quantities (each field's, the MRI's, the CT's: no kernel takes
 //! local memory however many regions and fields), and combine the bricks on the host by
-//! [`tree_combine`], the CPU's shape ([`crate::reduce`]); its images write level 0 of
+//! [`tree_combine`], the CPU's shape ([`crate::reduce`]), a quantity's column per task of the
+//! rayon pool; its images write level 0 of
 //! the MRI and the CT into the run's one pyramid ([`crate::transport::pyramid::Pyramid::image`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,7 @@ use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use contracts::Precision;
 use cudarc::driver::{CudaFunction, DeviceRepr, PushKernelArg};
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
 use super::{Agent, ImageWeight, Observation, RegionSums, invalid};
@@ -490,7 +492,11 @@ impl<'a> DeviceView<'a> {
         let n = of.regions.len() * of.quantities();
         let partials = partials_at..partials_at + 2 * brick_count * n;
         let parts = download(&on.device, &on.sums, partials, what)?;
+        // Each quantity's column of bricks combined on its own, the columns on the threads of
+        // the rayon pool (some 20 ms on one thread for 24 columns of the 51 597 bricks of 100
+        // um, at each of a run's stops).
         let sums: Vec<Neumaier> = (0..n)
+            .into_par_iter()
             .map(|k| {
                 let column: Vec<Neumaier> = (0..brick_count)
                     .map(|b| {

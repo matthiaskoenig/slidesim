@@ -20,7 +20,7 @@ use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    CELLS_BYTES_PER_VOXEL_MAX, POOL_MINIMUM, cells_bytes, observe_buffers, observe_bytes,
+    CELLS_BYTES_PER_VOXEL_MAX, POOL_CHUNK, cells_bytes, observe_buffers, observe_bytes,
 };
 use voxel::observe::Observation;
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
@@ -213,8 +213,8 @@ fn keep_lines() {
 #[test]
 fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     // Set 10 trees at 400 um, whose transport's flows and arrays need 239 MB of device memory at
-    // the higher of their build's peak and the sweep's, seven times the driver pool's least
-    // (`POOL_MINIMUM`), with all the device's memory but 64 MiB taken by a buffer of the test:
+    // the higher of their build's peak and the sweep's, seven times the driver pool's step
+    // (`POOL_CHUNK`), with all the device's memory but 64 MiB taken by a buffer of the test:
     // the run is refused with the transport's need and
     // the free bytes once the problem is assembled, before the perfusion is solved (no progress
     // line of it), and leaves no output. The free memory is the device's: the test runs alone
@@ -244,7 +244,7 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
         "the transport of field 'ged' (the build of its flows and its arrays, before the depth of \
          its sweep is known)"
     );
-    assert!(free < needed && *needed > 4 * POOL_MINIMUM, "{error}");
+    assert!(free < needed && *needed > 4 * POOL_CHUNK, "{error}");
     let lines = LINES.lock().unwrap().clone();
     assert_eq!(lines, ["voxel run: setup"]);
     assert!(

@@ -403,7 +403,7 @@ mod tests {
     use crate::VoxelError;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, GRANULE, ObserveSizes, POOL_MINIMUM, cells_bytes, early_depth, flows_bytes,
+        FlowCounts, GRANULE, ObserveSizes, POOL_CHUNK, cells_bytes, early_depth, flows_bytes,
         observe_bytes, output_bytes, plan_build_bytes, sweep_budget_bytes, sweep_bytes,
         transport_bytes, voxel_map_bytes,
     };
@@ -597,9 +597,9 @@ mod tests {
         };
         for precision in [Precision::Single, Precision::Double] {
             let build = plan_build_bytes(&sizes, false, precision);
-            // At least the pool's minimum, which the driver takes for the observation.
+            // At least the pool's step, which the driver takes for the observation at the least.
             let observe = observe_bytes(&observed);
-            assert!(observe >= POOL_MINIMUM, "{observe}");
+            assert!(observe >= POOL_CHUNK, "{observe}");
             let fit = |observed: Option<&ObserveSizes>, free: u64| {
                 ensure_transport_fits(&sizes, false, &["ged"], None, observed, precision, free)
             };

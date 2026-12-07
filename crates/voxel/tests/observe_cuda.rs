@@ -2,8 +2,9 @@
 //! at 1000 and 400 um, its transport on the device and on the CPU at the same state. In double the
 //! region amounts and the CT are the CPU's bits and the MRI within 1e-13 of the CPU's (its `exp`);
 //! the images made on the device from a level 0 written there are the host's levels of that level
-//! 0; two observations give the same bits; a CUDA run with the cells observes the regions, the
-//! MRI and the CT within 1e-10 of the CPU's run.
+//! 0; with two and three fields the region sums are the CPU's bits too; two observations give the
+//! same bits; a CUDA run with the cells observes the regions, the MRI and the CT within 1e-10 of
+//! the CPU's run; at 400 and at 100 um the observation takes of the driver no more than it counts.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -19,7 +20,7 @@ use common::cells::gadoxetate;
 use common::observe::{four_regions, observed_study, options};
 use common::reference::{Case, DEFAULT_DT};
 use common::studies::scratch;
-use common::sweep::{on_cuda, random_state};
+use common::sweep::{fields_on_cuda, on_cuda, random_state};
 use common::transport::set_10;
 use contracts::{FieldSpec, Precision, VoxelOptions, VoxelRegion, VoxelSummary};
 use serde_json::{Value, json};
@@ -109,10 +110,31 @@ impl Perfused {
         })
     }
 
+    /// The transports of `fields` at the default step on the same flows on `dev` in
+    /// `precision`.
+    fn gpus_of(
+        &self,
+        fields: &[FieldSpec],
+        dev: &CudaDevice,
+        precision: Precision,
+    ) -> Vec<Transport> {
+        on_threads(THREADS, || {
+            let p = self;
+            fields_on_cuda(
+                &p.problem, &p.flow, fields, &p.options, DEFAULT_DT, dev, precision,
+            )
+        })
+    }
+
     /// The transport at the default step on the CPU's [`THREADS`] threads.
     fn cpu(&self) -> Transport {
+        self.cpu_of(&self.field)
+    }
+
+    /// The transport of `field` at the default step on the CPU's [`THREADS`] threads.
+    fn cpu_of(&self, field: &FieldSpec) -> Transport {
         let plan = on_threads(THREADS, || {
-            TransportPlan::new(&self.problem, &self.flow, &self.field, &self.options)
+            TransportPlan::new(&self.problem, &self.flow, field, &self.options)
                 .unwrap()
                 .with_step(DEFAULT_DT)
                 .unwrap()
@@ -275,6 +297,121 @@ fn gpu_region_amounts_equal_the_cpu_bit_for_bit_in_double() {
             "{name}: {} curves, the amounts and the CT the CPU's bits, the MRI within {worst_mri:.3e}",
             on_cpu.len()
         );
+    }
+}
+
+/// `field` and two more of its boundaries, `second` of porosity 0.5 and `third` of porosity 0.3.
+fn three_fields(field: &FieldSpec) -> [FieldSpec; 3] {
+    let other = |id: &str, porosity: f64| -> FieldSpec {
+        let mut spec = serde_json::to_value(field).unwrap();
+        spec["id"] = json!(id);
+        spec["porosity"] = json!(porosity);
+        serde_json::from_value(spec).unwrap()
+    };
+    [field.clone(), other("second", 0.5), other("third", 0.3)]
+}
+
+/// `options` with an agent of the MRI and of the CT for each of `fields` after the first, as the
+/// first field's agent but of no cell species.
+fn with_agents(options: &VoxelOptions, fields: &[FieldSpec]) -> VoxelOptions {
+    let mut options = options.clone();
+    let (mri, ct) = (options.mri.as_mut().unwrap(), options.ct.as_mut().unwrap());
+    for other in &fields[1..] {
+        let mut agent = mri.agents[0].clone();
+        (agent.field, agent.cell_species) = (other.id.clone(), None);
+        mri.agents.push(agent);
+        let mut agent = ct.agents[0].clone();
+        (agent.field, agent.cell_species) = (other.id.clone(), None);
+        ct.agents.push(agent);
+    }
+    options
+}
+
+#[test]
+fn gpu_region_sums_of_two_and_three_fields_equal_the_cpu_bit_for_bit_in_double() {
+    // Set 10 in both modes at 1000 and 400 um with two and three fields, each an agent of the MRI
+    // and of the CT, the same random blood and lumen per field on the CPU and the device in
+    // double: every region's sum of every quantity, its running sum and its compensation each,
+    // is the CPU's bits (the MRI's sum within 1e-13, its `exp`), and so are each field's sums of
+    // the pieces outside the box and every curve but the MRI's: the parts of the quantities
+    // (`observe.cu`'s `OBS_PARTS`, a field's each) and their bricks are combined in the CPU's
+    // order whatever the fields.
+    let Some(dev) = cuda_or_skip() else { return };
+    for case in cases() {
+        let name = case.name();
+        let perfused = Perfused::on(&dev, &case, false);
+        let fields = three_fields(&perfused.field);
+        let mut cpu: Vec<Transport> = fields.iter().map(|f| perfused.cpu_of(f)).collect();
+        let mut gpu = perfused.gpus_of(&fields, &dev, Precision::Double);
+        for (i, (c, g)) in cpu.iter_mut().zip(gpu.iter_mut()).enumerate() {
+            randomize(&mut [c, g], 21 + i as u64);
+        }
+        for n in [2, 3] {
+            let fields = &fields[..n];
+            let options = with_agents(&perfused.options, fields);
+            let observation = on_threads(THREADS, || {
+                Observation::new(&perfused.problem, &options, fields, None).unwrap()
+            });
+            observation.on_device(&dev, Precision::Double).unwrap();
+            let sums = |transports: &[Transport]| {
+                on_threads(THREADS, || {
+                    let transports: Vec<&Transport> = transports[..n].iter().collect();
+                    let now = observation.at(&transports, None).unwrap();
+                    let curves = observation.names().into_iter();
+                    let curves: Vec<(String, f64)> = curves.zip(now.curves().unwrap()).collect();
+                    (now.sums().unwrap(), curves)
+                })
+            };
+            let ((sums_cpu, curves_cpu), (sums_gpu, curves_gpu)) = (sums(&cpu), sums(&gpu));
+            // Per region each field's four quantities, then the MRI's sum and count and the CT's.
+            let q = 4 * n + 2 + 2;
+            assert_eq!(sums_cpu.regions.len(), 5 * q, "{name}, {n} fields");
+            assert_eq!(sums_gpu.regions.len(), 5 * q, "{name}, {n} fields");
+            for (i, (c, g)) in sums_cpu.regions.iter().zip(&sums_gpu.regions).enumerate() {
+                let (r, k) = (i / q, i % q);
+                if k == 4 * n {
+                    let (c, g) = (c.value(), g.value());
+                    assert!(
+                        (g - c).abs() <= 1e-13 * c.abs(),
+                        "{name}, {n} fields: region {r}, the MRI's sum {g} {c}"
+                    );
+                } else {
+                    assert_eq!(
+                        parts_bits(*g),
+                        parts_bits(*c),
+                        "{name}, {n} fields: region {r}, quantity {k}"
+                    );
+                }
+            }
+            assert_eq!(sums_cpu.outside.len(), n, "{name}, {n} fields");
+            assert_eq!(sums_gpu.outside.len(), n, "{name}, {n} fields");
+            for (f, (c, g)) in sums_cpu.outside.iter().zip(&sums_gpu.outside).enumerate() {
+                for (c, g) in c.iter().zip(g) {
+                    assert_eq!(
+                        parts_bits(*g),
+                        parts_bits(*c),
+                        "{name}, {n} fields: field {f}'s pieces outside the box"
+                    );
+                }
+            }
+            assert_eq!(curves_cpu.len(), curves_gpu.len());
+            for ((curve, c), (_, g)) in curves_cpu.iter().zip(&curves_gpu) {
+                if curve.ends_with(".mri") {
+                    assert!((g - c).abs() <= 1e-13 * c.abs(), "{name}: {curve} {g} {c}");
+                } else {
+                    assert_eq!(g.to_bits(), c.to_bits(), "{name}: {curve} {g} {c}");
+                }
+            }
+            // The fields differ, so a sum taken of the wrong field's states would differ too.
+            let amount =
+                |field: &str| curve_of(&curves_cpu, &format!("region.core.{field}.amount.blood"));
+            assert_ne!(amount("ged"), amount("second"), "{name}");
+            eprintln!(
+                "{name}, {n} fields: {} sums and {} curves the CPU's bits but the MRI's",
+                sums_cpu.regions.len(),
+                curves_cpu.len()
+            );
+        }
     }
 }
 
@@ -736,10 +873,7 @@ fn the_observation_kernels_take_no_local_memory() {
             ..slabs(1).remove(0)
         })
         .collect();
-    let field = |id: &str| -> FieldSpec {
-        serde_json::from_value(json!({"id": id, "diffusion": 300.0, "porosity": 0.5})).unwrap()
-    };
-    let fields = [perfused.field.clone(), field("second"), field("third")];
+    let fields = three_fields(&perfused.field);
     for (count, regions) in [
         (1, slabs(1)),
         (4, slabs(4)),
@@ -751,19 +885,10 @@ fn the_observation_kernels_take_no_local_memory() {
                 continue;
             }
             let fields = &fields[..n];
-            let mut options = VoxelOptions {
+            let options = VoxelOptions {
                 regions: regions.clone(),
-                ..perfused.options.clone()
+                ..with_agents(&perfused.options, fields)
             };
-            let (mri, ct) = (options.mri.as_mut().unwrap(), options.ct.as_mut().unwrap());
-            for other in &fields[1..] {
-                let mut agent = mri.agents[0].clone();
-                (agent.field, agent.cell_species) = (other.id.clone(), None);
-                mri.agents.push(agent);
-                let mut agent = ct.agents[0].clone();
-                (agent.field, agent.cell_species) = (other.id.clone(), None);
-                ct.agents.push(agent);
-            }
             let observation = on_threads(THREADS, || {
                 Observation::new(&perfused.problem, &options, fields, Some(&model)).unwrap()
             });
@@ -823,6 +948,66 @@ fn the_observation_takes_of_the_driver_what_it_counts() {
         snapshot, 0,
         "the first snapshot took {snapshot} bytes of the driver"
     );
+}
+
+#[test]
+fn at_100_um_the_observation_takes_of_the_driver_no_more_than_it_counts() {
+    // Set 10 in both modes at 100 um (2e8 voxels), the shipped cell studies' two regions, MRI
+    // at level 2 and CT, with the gadoxetate model's cells, in single precision as they run:
+    // the buffers exceed the pool's first step (`POOL_CHUNK`), which bounds the test at 400 um,
+    // and the device's free memory falls by no more than `observe_bytes` when the observation
+    // loads its program and makes its arrays, as a run does before the perfusion, the pool
+    // trimmed (the pool grows in steps of 32 MiB, and the program takes a granule of its own).
+    let Some(dev) = cuda_or_skip() else { return };
+    let model = gadoxetate().0;
+    let shipped = |mode: &str| -> Vec<VoxelRegion> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../testdata/studies/voxels/vessels_10_ged_{mode}_cells.study.json"
+        ));
+        let study: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        serde_json::from_value(study["voxel"]["regions"].clone()).unwrap()
+    };
+    for mode in ["trees", "beads"] {
+        let (problem, field) = on_threads(THREADS, || {
+            let (spec, perfusion_spec, field, raw) = set_10(mode, 100.0);
+            let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
+            (problem, field)
+        });
+        let options = VoxelOptions {
+            precision: Precision::Single,
+            ..options(2, true, shipped(mode))
+        };
+        let observation = on_threads(THREADS, || {
+            let fields = std::slice::from_ref(&field);
+            Observation::new(&problem, &options, fields, Some(&model)).unwrap()
+        });
+        drop(problem);
+        let sizes = observation.device_sizes();
+        let (counted, buffers) = (observe_bytes(&sizes), observe_buffers(&sizes));
+        let held: u64 = buffers.iter().sum();
+        voxel::testing::trim_pool(&dev).unwrap();
+        let before = dev.free_memory().unwrap();
+        // The program first, so the print tells its load from the arrays.
+        observation
+            .kernels_local_bytes(&dev, Precision::Single)
+            .unwrap();
+        voxel::testing::trim_pool(&dev).unwrap();
+        let loaded = before.saturating_sub(dev.free_memory().unwrap());
+        observation.on_device(&dev, Precision::Single).unwrap();
+        let made = before.saturating_sub(dev.free_memory().unwrap());
+        eprintln!(
+            "set 10 {mode} at 100 um: the observation's buffers {held} bytes ({buffers:?}), \
+             counted {counted}; the device's free memory fell by {made} as it made them, \
+             {loaded} of it at the program's load"
+        );
+        assert!(
+            held > voxel::cuda::memory::POOL_CHUNK,
+            "{mode}: {held} bytes, within the pool's first step"
+        );
+        assert!(made <= counted, "{mode}: made {made}, counted {counted}");
+        drop(observation);
+        voxel::testing::trim_pool(&dev).unwrap();
+    }
 }
 
 #[test]
