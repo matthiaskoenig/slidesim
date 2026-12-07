@@ -227,10 +227,9 @@ fn gpu_single_sweep_within_1e_5_of_double() {
 
 #[test]
 fn gpu_single_sweep_equals_its_emulation_bit_for_bit() {
-    // The device's sweep in single precision, subnormals flushed to zero, against its emulation
-    // on the CPU ([`PartedSweep`] of one part, `partition::emulate::float`): the same float bits
-    // in every cell after each of the first steps of the bolus, set 10 in both modes at 400 um,
-    // where the front has values the flush takes to 0.
+    // The device's sweep in single precision against its emulation on the CPU ([`PartedSweep`]
+    // of one part): the same float bits in every cell after each of the first steps of the
+    // bolus, set 10 in both modes at 400 um.
     const STEPS: usize = 12;
     let Some(dev) = cuda_or_skip() else { return };
     for case in cases().filter(|c| c.voxel_um == 400.0) {
@@ -247,7 +246,6 @@ fn gpu_single_sweep_equals_its_emulation_bit_for_bit() {
         let emulation = PartedSweep::new(&plan, &whole, Precision::Single).unwrap();
         let mut state = emulation.initial();
         let mut transport = perfused.gpu(&dev, Precision::Single, DEFAULT_DT);
-        let mut flushed = 0;
         for k in 0..STEPS {
             let t = k as f64 * DEFAULT_DT;
             state = on_threads(THREADS, || emulation.step(&state, t, DEFAULT_DT))
@@ -264,16 +262,8 @@ fn gpu_single_sweep_equals_its_emulation_bit_for_bit() {
                 "{name}, step {k}: {differing} of {} values differ",
                 state.u.len()
             );
-            // The float of a value of the update below the smallest normal float is 0.
-            flushed += (state.reg.iter().zip(&state.u))
-                .filter(|&(&r, &u)| u == 0.0 && r != 0.0)
-                .count();
         }
-        eprintln!("{name}: {STEPS} steps the same bits, {flushed} values flushed to 0");
-        assert!(
-            flushed > 0,
-            "{name}: the front's values below a normal float are flushed"
-        );
+        eprintln!("{name}: {STEPS} steps the same bits");
     }
 }
 

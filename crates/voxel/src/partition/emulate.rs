@@ -14,10 +14,9 @@
 //!
 //! In double the values and sums are the CPU sweep's ([`crate::transport`]). In single the
 //! emulation holds what a device's sweep holds (`kernels/sweep.cu`): the values and every flow
-//! and diffusive conductance rounded to `float` with subnormals flushed to zero ([`float`]), the
-//! sums and the update in double, and the rounding of each new value to `float` carried in the
-//! cell's register into its next step (R26); a test on a CUDA device checks the bits against the
-//! device's sweep.
+//! and diffusive conductance rounded to `float`, the sums and the update in double, and the
+//! rounding of each new value to `float` carried in the cell's register into its next step (R26);
+//! a test on a CUDA device checks the bits against the device's sweep.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -244,10 +243,9 @@ impl<'a> PartedSweep<'a> {
         self.plan.tissue_cells + (self.plan.cells() - self.plan.tissue_cells) * self.parts
     }
 
-    /// `x` as a value is held and read: in single precision rounded to `float` and a subnormal
-    /// flushed to zero ([`float`]).
+    /// `x` as a value is held: rounded to `float` in single precision.
     fn round(&self, x: f64) -> f64 {
-        if self.single { float(x) } else { x }
+        if self.single { x as f32 as f64 } else { x }
     }
 
     /// The state after the step of `h` s from `t` from `state`, and its passes.
@@ -606,21 +604,7 @@ impl<'a> PartedSweep<'a> {
         if value < 0.0 {
             value = 0.0;
         }
-        let out = float(value);
+        let out = value as f32 as f64;
         (out, den * (value - out))
-    }
-}
-
-/// `x` rounded to `float` and read back as a device in single precision does
-/// ([`crate::cuda::SINGLE_OPTIONS`]): a result below the smallest normal float is a zero of its
-/// sign (`cvt.rn.ftz.f32.f64`), and so is a subnormal float read as a double (`cvt.ftz.f64.f32`).
-/// The sweep's kernels do no arithmetic in float: they convert and compare floats (`setp.ftz`,
-/// which sees a subnormal as the zero it is flushed to here) and compute in double.
-pub fn float(x: f64) -> f64 {
-    let f = x as f32;
-    if f.is_subnormal() {
-        0.0f32.copysign(f) as f64
-    } else {
-        f as f64
     }
 }

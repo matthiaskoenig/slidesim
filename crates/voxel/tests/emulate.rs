@@ -96,10 +96,6 @@ fn the_parted_sweep_settles_on_the_one_card_bits_in_single() {
             let (cut, passes) = parted.step(&state, t, DT).unwrap();
             assert!(cut.same_bits(&next), "step {k}");
             assert!(next.u.iter().all(|&u| u == u as f32 as f64), "float values");
-            assert!(
-                (next.u.iter()).all(|&u| !(u as f32).is_subnormal()),
-                "no subnormal values"
-            );
             most = most.max(passes.passes);
             state = next;
         }

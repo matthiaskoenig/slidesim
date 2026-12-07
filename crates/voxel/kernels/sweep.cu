@@ -3,8 +3,9 @@
 // same bits, in single the values in `float` and every sum, product and update in double, the
 // rounding of each new value to `float` kept in the cell's register (R26) for its next step, so
 // the amounts close to double's rounding. Compiled without fused multiply-adds (--fmad=false), so
-// each operation rounds as the CPU's does; in single with subnormals flushed to zero (--ftz=true),
-// at every conversion and comparison of a float (crates/voxel/src/partition/emulate.rs, `float`).
+// each operation rounds as the CPU's does. Single precision keeps subnormal floats: flushing them
+// (--ftz=true) was tried, moved no pass of a cut sweep on set 1000 and cost 1.95 % of a step, and
+// was removed (docs/methods/voxel/transport.md, "Across several cards").
 //
 // The slots hold the cells in the plan's order, by wavefront, as the plan's build on the device
 // lays them out (crates/voxel/src/transport/device_plan.rs, kernels/plan.cu): a wavefront is a

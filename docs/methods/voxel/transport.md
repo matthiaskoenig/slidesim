@@ -654,7 +654,7 @@ its segment of a ball rather than the ball's values, and so a node's copy settle
 the emulation.
 
 **Measured** on hu-gpu (2026-12-07, the CPU; the perfusion on one RTX 4090 in the run's
-precision), before the flush of subnormals below: the most passes of a step over the steps
+precision): the most passes of a step over the steps
 measured, in double with the most passes of the \(2^{-24}\) stop in brackets. At 200 um every
 step of the first 60 s and every 10th to 300 s (336 of 1200), set 10 at 100 um every step of the
 first 5 s and 10, 30, 60 and 120 s (single) or 10 and 30 s (double), set 1000 at 100 um 0, 5, 30
@@ -687,29 +687,19 @@ least \(2^{-24}\) of the value, so the largest change falls below it only at 0; 
 the most passes by about a third. The two axes differ little with one block per card, and y needs
 fewer with blocks: y is the default axis (`DEFAULT_AXIS`).
 
-**Subnormals flushed to zero.** Single precision compiles every module with `--ftz=true`
-(`cuda::SINGLE_OPTIONS`; double is left as it is, the CPU's bits): the sweep's kernels do no
-arithmetic in float, and the PTX shows every conversion of a float to double
-(`cvt.ftz.f64.f32`), of a double to float (`cvt.rn.ftz.f32.f64`) and comparison of floats
-(`setp.*.ftz.f32`) flushing. The emulation flushes at the same places (`partition::emulate::float`:
-a value, flow or conductance rounded to float, a subnormal taken to the zero of its sign) and
-equals the device's sweep bit for bit; the register (R26) keeps the flushed rest of a value. Set
-1000 at 100 um in single, y with one block per card unless stated, the passes of a step before and
-after:
-
-| Time | y 2 | y 3 | y 4 | y 5 | y 5, K = 2 | y 5, K = 4 |
-| --- | --- | --- | --- | --- | --- | --- |
-| 0 s | 9 / 9 | 10 / 10 | 10 / 10 | 11 / 11 | 11 / 11 | 11 / 11 |
-| 5 s | 6 / 6 | 7 / 7 | 6 / 6 | 7 / 7 | 7 / 7 | 7 / 7 |
-| 30 s | 4 / 4 | 3 / 3 | 4 / 4 | 3 / 3 | 3 / 3 | 4 / 4 |
-
-The flush moves none of them, nor the largest change of a pass (to four digits): the passes of set
-1000 are the bolus's, in normal floats, not a tail of subnormals. It does not move a pinned result
-of the GPU tests either.
+**Subnormals flushed to zero: tried and removed.** Single precision was compiled with
+`--ftz=true` for a while (2026-12-07), every conversion and comparison of a float flushing a
+subnormal to the zero of its sign, and the emulation flushing at the same places. On set 1000 at
+100 um in single (y, 2 to 5 cards, \(K\) = 1, 2 and 4; at 0, 5 and 30 s) it moved no pass of a
+step and not the largest change of a pass to four digits: the passes of set 1000 are the
+bolus's, in normal floats, not a tail of subnormals. It cost 1.95 % of the step time (set 10 with
+beads at 200 um on one RTX 4090: 18.51 ms against 18.87 ms, the medians of 3 runs each), the
+wavefront kernel's conversions taking the flushing forms. It was removed: single precision keeps
+subnormals, and the emulation rounds to float alone.
 
 **Decision** (2026-12-07): the partition stays slabs along one axis, y by default, with passes
-repeated until the cut values settle; single precision flushes subnormals to zero on every path,
-one card included, and a run on several cards equals one card bit for bit. The passes and the time
+repeated until the cut values settle, and a run on several cards equals one card bit for bit;
+single precision keeps subnormals (the flush above was removed). The passes and the time
 of a step of set 1000 at 50 um are measured on the GPUs, and the gate of 10 min for a run is set
 from them.
 

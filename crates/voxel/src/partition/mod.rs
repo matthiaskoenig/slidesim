@@ -36,7 +36,7 @@ pub const ALIGN: usize = 1 << ALIGN_LEVELS;
 /// The axis a run's partition cuts along by default: y, the fewest passes of a step on the data
 /// of a run ([`emulate`]; the tables in `docs/methods/voxel/transport.md`, "Across several
 /// cards"). The most passes of a step over the steps measured, in single and double precision
-/// (single before the flush of subnormals; 5 cards, K blocks per card):
+/// (5 cards, K blocks per card):
 ///
 /// ```text
 /// single / double             x, K = 1  y, K = 1  x, K = 4  y, K = 4
