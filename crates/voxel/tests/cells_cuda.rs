@@ -2,7 +2,8 @@
 //! tissue voxel of set 10 with the bolus, coupled to the blood of a transport on the device. In
 //! double the blood, the cells' states and their amounts follow the CPU's within 1e-10 after
 //! every split step (the states as written, `float`s, are the CPU's or the next `float`); two
-//! runs give the same bits in either precision; a closed voxel follows sbmlsim-core's engine; a
+//! runs give the same bits in either precision; in single no concentration goes below 0; a closed
+//! voxel follows sbmlsim-core's engine and keeps its conserved pool over an hour in single; a
 //! failing cell model names its voxel; and the program of a model is compiled once per device.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
@@ -13,7 +14,8 @@ mod common;
 use std::sync::Arc;
 
 use common::cells::{
-    cubic_model, engine_states, gadoxetate, inner, size, still_field, tissue_box, tissue_fractions,
+    POROSITY, cubic_model, engine_states, gadoxetate, inner, size, still_field, tissue_box,
+    tissue_box_at, tissue_fractions,
 };
 use common::reference::{Case, DEFAULT_DT};
 use common::sweep::on_cuda;
@@ -373,6 +375,127 @@ fn gpu_cells_follow_the_engine() {
         eprintln!("{precision:?}: worst {:.3e} ({})", worst.0, worst.1);
         assert!(worst.0 <= gate, "{precision:?}: {worst:?} above {gate:e}");
     }
+}
+
+#[test]
+fn no_concentration_goes_negative_on_the_gpu() {
+    // The bolus cases in single precision over 60 s: after every split step the blood and the
+    // lumen ([`Transport::state`]) and every stored state of the cells ([`Cells::stored`]) are
+    // at or above 0.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (model, _) = gadoxetate();
+    let model = Arc::new(model);
+    let single = Precision::Single;
+    for case in cases() {
+        let name = case.name();
+        let perfused = Perfused::on(&dev, &case);
+        let mut transport = perfused.gpu(&dev, single);
+        let mut cells = Cells::new(Arc::clone(&model), &mut transport, THREADS, single).unwrap();
+        let (mut blood_low, mut states_low) = (f64::INFINITY, f64::INFINITY);
+        for s in 0..(END_S / SPLIT) as usize {
+            let t = SPLIT * s as f64;
+            split_step(&mut transport, &mut cells, t, SPLIT).unwrap();
+            let low = |values: &[f64]| {
+                (values.iter())
+                    .filter(|v| !v.is_nan())
+                    .fold(f64::INFINITY, |m, &v| m.min(v))
+            };
+            let blood = low(&transport.state().unwrap());
+            let states = (cells.stored().unwrap().iter())
+                .map(|values| low(values))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                blood >= 0.0 && states >= 0.0,
+                "{name} at {} s: the blood's least {blood:e}, the states' {states:e}",
+                t + SPLIT
+            );
+            (blood_low, states_low) = (blood_low.min(blood), states_low.min(states));
+        }
+        assert!(cells.amounts().unwrap().coupled > 0.0, "{name}: no uptake");
+        eprintln!(
+            "{name}: the least blood {blood_low:e} mM, the least stored state {states_low:e}"
+        );
+    }
+}
+
+/// The edge of a voxel of the closed box of the drift in um.
+const DRIFT_UM: f64 = 400.0;
+
+/// The conserved pool of the coupled law of each inner voxel of `problem` in mM um^3: its blood
+/// `S u + R` (the storage `S = porosity t volume`, the concentration `u`, the register `R` of
+/// single precision) and the law's other states in the units of the blood, `volume / w_link
+/// sum_{k in law, k != link} w_k y_k`.
+fn pools(
+    problem: &PerfusionProblem,
+    model: &CellModel,
+    transport: &Transport,
+    cells: &Cells,
+) -> Vec<f64> {
+    let volume = problem.grid.voxel_um.powi(3);
+    let (u, registers) = (transport.state().unwrap(), transport.registers().unwrap());
+    let stored = cells.stored().unwrap();
+    let w_link = (model.law.iter())
+        .find(|&&(k, _)| k == model.link)
+        .map(|&(_, w)| w)
+        .unwrap();
+    // The tissue cells in the order of their voxels: every inner voxel of the box.
+    (inner(problem).into_iter().enumerate())
+        .map(|(c, v)| {
+            let t = f64::from(problem.fractions.tissue[v]);
+            let storage = POROSITY * t * volume;
+            let rest: f64 = (model.law.iter())
+                .filter(|&&(k, _)| k != model.link)
+                .map(|&(k, w)| {
+                    let j = model.stored.iter().position(|&s| s == k).unwrap();
+                    w * stored[j][v]
+                })
+                .sum();
+            storage * u[c] + registers[c] + volume / w_link * rest
+        })
+        .collect()
+}
+
+#[test]
+fn conserved_pools_drift_less_than_1e_6_per_hour_in_single() {
+    // The closed box at 400 um (no advection, no diffusion: each voxel's blood exchanges with its
+    // cell alone) at tissue fractions 0.05 to 1, 0.5 mM of ged in the blood, in single precision
+    // at rtol 1e-4, in split steps of 5 s over an hour: the conserved pool of the coupled law of
+    // each voxel ([`pools`]) ends within 1e-6 of its start, relative to it.
+    let Some(dev) = cuda_or_skip() else { return };
+    let fractions = tissue_fractions();
+    let single = Precision::Single;
+    let model = Arc::new(CellModel {
+        rtol: 1e-4,
+        ..gadoxetate().0
+    });
+    let (problem, flow) = tissue_box_at(DRIFT_UM, |i| fractions[i]);
+    let options = VoxelOptions::default();
+    let mut transport = on_cuda(
+        &problem,
+        &flow,
+        &still_field(0.5),
+        &options,
+        BOX_SPLIT,
+        &dev,
+        single,
+    );
+    let mut cells = Cells::new(Arc::clone(&model), &mut transport, 1, single).unwrap();
+    let start = pools(&problem, &model, &transport, &cells);
+    for s in 0..(3600.0 / BOX_SPLIT) as usize {
+        split_step(&mut transport, &mut cells, BOX_SPLIT * s as f64, BOX_SPLIT).unwrap();
+    }
+    let end = pools(&problem, &model, &transport, &cells);
+    let drift = (start.iter().zip(&end))
+        .map(|(&a, &b)| (b - a).abs() / a)
+        .fold(0.0f64, f64::max);
+    let link = &model.source.state_ids[model.link];
+    eprintln!(
+        "the largest drift of a voxel's pool over an hour in single: {drift:.3e}; the cells' \
+         {link} at the end {:.6e} mM um^3",
+        cells.amounts().unwrap().coupled
+    );
+    assert!(cells.amounts().unwrap().coupled > 0.0, "no uptake");
+    assert!(drift <= 1e-6, "{drift:e} per hour");
 }
 
 /// `model` with an integrator which reports a failing point with the status `status` instead of

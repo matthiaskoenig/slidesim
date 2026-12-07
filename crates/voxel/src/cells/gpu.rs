@@ -15,14 +15,16 @@
 //! The cells keep per slot (the nodes' unused) their stored states and their step in `REAL`; a
 //! split step reads and writes the transport's blood ([`DeviceBlood`]) in place, after the steps
 //! queued on the engine's stream, and reads its counts back: the failure (the least slot that
-//! failed and its status), the step attempts and the largest projection, integers all. The
+//! failed and its status), the step attempts and the largest projection, integers all; CUDA
+//! events around the launches of the split steps and of the amounts time the cells' kernels
+//! alone ([`DeviceCells::device_time`]). The
 //! amounts are summed per fixed brick of the grid on the device and the bricks' sums combined on
 //! the host by [`tree_combine`], the CPU's shape ([`crate::reduce`]): in double the CPU's sums of
 //! the same values.
 
 use std::sync::{Arc, Mutex};
 
-use cudarc::driver::{CudaFunction, DeviceRepr, PushKernelArg};
+use cudarc::driver::{CudaEvent, CudaFunction, CudaStream, DeviceRepr, PushKernelArg, sys};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
@@ -128,6 +130,9 @@ trait OnDevice: std::fmt::Debug + Send + Sync {
     /// [`DeviceCells::stats`].
     fn stats(&self) -> CellStats;
 
+    /// [`DeviceCells::device_time`].
+    fn device_time(&self) -> f64;
+
     /// [`DeviceCells::module`].
     fn module(&self) -> &Arc<Module>;
 }
@@ -198,6 +203,13 @@ impl DeviceCells {
         self.inner.stats()
     }
 
+    /// The time in s the device ran the kernels of the split steps and of the amounts so far,
+    /// from CUDA events around each launch: the cells' own, not the transport's steps queued
+    /// before them, which the stream runs first.
+    pub(crate) fn device_time(&self) -> f64 {
+        self.inner.device_time()
+    }
+
     /// The module of the cells' kernels, compiled for the model's program and defines and kept
     /// by the device ([`CudaDevice::module`]): the cells of the same model on a device share it.
     pub fn module(&self) -> &Arc<Module> {
@@ -213,6 +225,62 @@ struct Kernels {
     couple: CudaFunction,
     /// The amounts per brick.
     amounts: CudaFunction,
+}
+
+/// The time a device runs the kernels of the cells, from a pair of CUDA events recorded around
+/// each launch on the engine's stream.
+struct DeviceTime {
+    /// The event before a launch.
+    start: CudaEvent,
+    /// The event after it.
+    end: CudaEvent,
+    /// The time of the launches so far in s.
+    seconds: f64,
+}
+
+impl DeviceTime {
+    /// No time yet, with the events of `device`'s context.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver fails.
+    fn new(device: &CudaDevice) -> Result<DeviceTime, VoxelError> {
+        let ctx = device.stream().context();
+        let event = || {
+            (ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT)))
+                .map_err(|e| cuda_error("an event of the cells' timing", e))
+        };
+        Ok(DeviceTime {
+            start: event()?,
+            end: event()?,
+            seconds: 0.0,
+        })
+    }
+
+    /// `launch` on `stream` between the two events; its time is added once the stream has run
+    /// past it ([`DeviceTime::add`]).
+    ///
+    /// Errors: those of `launch`; [`VoxelError::Cuda`] where an event's record fails.
+    fn around(
+        &self,
+        stream: &CudaStream,
+        launch: impl FnOnce() -> Result<(), VoxelError>,
+    ) -> Result<(), VoxelError> {
+        let record = |event: &CudaEvent| {
+            (event.record(stream)).map_err(|e| cuda_error("an event of the cells' timing", e))
+        };
+        record(&self.start)?;
+        launch()?;
+        record(&self.end)
+    }
+
+    /// Adds the time between the two events, once the stream has run past the second.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver fails.
+    fn add(&mut self) -> Result<(), VoxelError> {
+        let ms = (self.start.elapsed_ms(&self.end))
+            .map_err(|e| cuda_error("the time of the cells' kernels", e))?;
+        self.seconds += f64::from(ms) / 1e3;
+        Ok(())
+    }
 }
 
 /// The cells of a transport on a CUDA device in the precision of `R`, on its flows.
@@ -244,6 +312,8 @@ struct GpuCells<R: CellsReal> {
     partials: Mutex<Buffer<f64>>,
     /// The counts of the split steps so far.
     stats: CellStats,
+    /// The time of the kernels of the split steps and of the amounts so far.
+    time: Mutex<DeviceTime>,
     /// The device memory of the buffers given back when they are dropped: the last field.
     _released: Released,
 }
@@ -275,9 +345,7 @@ impl<R: CellsReal> GpuCells<R> {
             &cells_part(&model.field),
             cells_bytes(&flows.sizes, &model, R::PRECISION),
         )?;
-        let (name, program, defines) = program(&model)?;
-        let flags: Vec<&str> = defines.iter().map(String::as_str).collect();
-        let module = device.module(&name, &program, R::PRECISION, &flags)?;
+        let module = module(&model, &device, R::PRECISION)?;
         let k = Kernels {
             start: module.function("start")?,
             couple: module.function("couple")?,
@@ -304,6 +372,7 @@ impl<R: CellsReal> GpuCells<R> {
             counts,
             partials: Mutex::new(partials),
             stats: CellStats::default(),
+            time: Mutex::new(DeviceTime::new(&device)?),
             _released: Released(device),
         };
         let stream = cells.device.stream();
@@ -397,20 +466,26 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         (stream.memcpy_htod(&start, &mut self.counts.slice))
             .map_err(|e| cuda_error("the cells' counts to the device", e))?;
         let arg = self.arg(blood.u, blood.register, (t1 - t0) / self.model.time_unit_s);
-        let mut builder = stream.launch_builder(&self.k.couple);
-        builder.arg(&arg);
-        // SAFETY: the argument is the kernel's `Cells`: the blood's values and registers and the
-        // words are the transport's of the flows the cells keep alive, a value per slot (the
-        // registers in single precision, which alone reads them); the stored states, steps and
-        // counts the cells' own, of their sizes.
-        unsafe { builder.launch(linear(self.flows.cells, CELL_THREADS)) }
-            .map_err(|e| cuda_error("the kernel couple", e))?;
+        let mut time = (self.time.lock()).unwrap_or_else(|e| e.into_inner());
+        time.around(&stream, || {
+            let mut builder = stream.launch_builder(&self.k.couple);
+            builder.arg(&arg);
+            // SAFETY: the argument is the kernel's `Cells`: the blood's values and registers and
+            // the words are the transport's of the flows the cells keep alive, a value per slot
+            // (the registers in single precision, which alone reads them); the stored states,
+            // steps and counts the cells' own, of their sizes.
+            unsafe { builder.launch(linear(self.flows.cells, CELL_THREADS)) }
+                .map(|_| ())
+                .map_err(|e| cuda_error("the kernel couple", e))
+        })?;
         let counts = download(
             &self.device,
             &self.counts,
             0..CELL_COUNTS,
             "the cells' counts",
         )?;
+        time.add()?;
+        drop(time);
         if counts[0] != u64::MAX {
             let (slot, status) = ((counts[0] >> 32) as u32, counts[0] as u32 as i32);
             let v = (self.flows.voxel_slot.par_iter())
@@ -437,25 +512,31 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         let slot = address(&self.flows.voxel_slots, stream);
         let [nx, ny, nz] = dims.map(|n| n as u64);
         let out = address(&partials, stream);
-        let mut builder = stream.launch_builder(&self.k.amounts);
-        builder
-            .arg(&arg)
-            .arg(&slot)
-            .arg(&nx)
-            .arg(&ny)
-            .arg(&nz)
-            .arg(&out);
-        // SAFETY: the arguments are the kernel's, in number, type and order; the voxels' slots
-        // hold one per voxel of the grid of `dims`, the stored states one per stored state and
-        // slot, and the partials two per brick and amount.
-        unsafe { builder.launch(linear(LANES * brick_count, AMOUNT_THREADS)) }
-            .map_err(|e| cuda_error("the kernel amounts", e))?;
+        let mut time = (self.time.lock()).unwrap_or_else(|e| e.into_inner());
+        time.around(stream, || {
+            let mut builder = stream.launch_builder(&self.k.amounts);
+            builder
+                .arg(&arg)
+                .arg(&slot)
+                .arg(&nx)
+                .arg(&ny)
+                .arg(&nz)
+                .arg(&out);
+            // SAFETY: the arguments are the kernel's, in number, type and order; the voxels'
+            // slots hold one per voxel of the grid of `dims`, the stored states one per stored
+            // state and slot, and the partials two per brick and amount.
+            unsafe { builder.launch(linear(LANES * brick_count, AMOUNT_THREADS)) }
+                .map(|_| ())
+                .map_err(|e| cuda_error("the kernel amounts", e))
+        })?;
         let parts = download(
             &self.device,
             &partials,
             0..2 * brick_count * count,
             "the cells' amounts from the device",
         )?;
+        time.add()?;
+        drop(time);
         let pairs = parts.as_chunks::<2>().0;
         let sum = |q: usize| {
             let bricks: Vec<Neumaier> = (0..brick_count)
@@ -487,9 +568,30 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         self.stats
     }
 
+    fn device_time(&self) -> f64 {
+        (self.time.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .seconds
+    }
+
     fn module(&self) -> &Arc<Module> {
         &self.module
     }
+}
+
+/// The module of the kernels of the cells of `model` on `device` in `precision`: the model's
+/// program compiled ([`CudaDevice::module`]), or the module of the same program and defines found.
+///
+/// Errors: [`VoxelError::Cells`] for a constant of the model which is not finite;
+/// [`VoxelError::Cuda`] where NVRTC or the driver fail.
+pub(crate) fn module(
+    model: &CellModel,
+    device: &CudaDevice,
+    precision: contracts::Precision,
+) -> Result<Arc<Module>, VoxelError> {
+    let (name, program, defines) = program(model)?;
+    let flags: Vec<&str> = defines.iter().map(String::as_str).collect();
+    device.module(&name, &program, precision, &flags)
 }
 
 /// Whether `blood` is of a transport on `flows` in their precision: their words, voxels' slots

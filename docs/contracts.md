@@ -450,8 +450,8 @@ other field advances from stop to stop, as without cells, so the cells change no
 numbers. A cell model that fails
 in a voxel stops the run with an error naming the voxel `[i, j, k]`, the split step and the
 reason (its step below 1e-10 of the split step, or 10 000 step attempts), and the run leaves no
-store or summary behind. The cells run on the CPU alone so far: a study with cells on a CUDA
-device is refused. A field is carried by the
+store or summary behind. The cells run where the transport runs: on a CUDA device a thread per
+tissue voxel in the run's precision, on the CPU in double. A field is carried by the
 blood alone: its coefficients are constants (no table over a map), with a diffusion
 coefficient > 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
 cell's uptake belongs to the cell models), an `initial` concentration >= 0 and `dirichlet`
@@ -1001,7 +1001,8 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   step over the voxels, the laws and the split steps (what the integration's error moved of a
   conserved pool, which the projection puts back), and its `timings` in s: `setup` (the model's
   code generated and compiled, the cells' states made) and `steps` (the split steps with their
-  exchange and the cells' totals).
+  exchange and the cells' totals; on a CUDA device the time the device ran their kernels, from
+  CUDA events around each launch, the transport's steps queued before them aside).
 - `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the perfusion
   problem; the cell model aside), `perfusion` (the solve), `transport` (the fields' plans and
   steps), `cells` (the cells' `setup` and `steps`, 0 without cells), `output` (the wall time the

@@ -102,10 +102,10 @@ thinner than a voxel keeps its exact resistance, volume and transit time.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/run-pipeline.svg"
-<figcaption>The steps of a run. The upper box and the transport run today, the transport from
-time 0 to the end in one go; the dashed steps are planned. Once the cell models come, each split
-step couples the transport and the cell models by
-<a href="cells/#coupling-strang-splitting">Strang splitting</a>.</figcaption>
+<figcaption>The steps of a run. The upper box and the split steps run today, the dashed signal is
+planned. A study with cell models couples them to the transport in each split step by
+<a href="cells/#coupling-strang-splitting">Strang splitting</a>; one without them transports
+from stop to stop.</figcaption>
 </figure>
 
 The pressure is solved once per run: the volume fractions and the conductances do not change
@@ -123,7 +123,7 @@ The flows of the steady perfusion then drive the transport over every split step
 | Perfusion solve on an NVIDIA GPU (CUDA; conjugate gradient in double, multigrid in single or double) | [Linear solver](solver.md#on-the-gpu) | implemented |
 | `result/3` with the properties, the fields over time, the vessels with their lumen concentrations and the totals; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
 | Transport: implicit upwind sweep, CPU and GPU, in `slidesim run` | [Transport](transport.md) | implemented |
-| Cell models and their coupling | [Cell models](cells.md) | coupling by Strang splitting on the CPU implemented (integrator from sbmlsim-core 0.72.3); on the GPU planned |
+| Cell models and their coupling | [Cell models](cells.md) | coupling by Strang splitting on the CPU and on the GPU implemented (integrator from sbmlsim-core 0.72.3) |
 | MRI and CT signal, region curves | [Observation](observation.md) | planned |
 | 3D viewer of the pyramids | [Result store](store.md#reading-the-pyramids) | planned |
 | 20 um windows, performance | - | planned |

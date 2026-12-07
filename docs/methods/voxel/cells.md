@@ -1,11 +1,13 @@
 # Cell models on the GPU
 
-!!! info "Coupling on the CPU, GPU planned"
+!!! info "Coupling on the GPU and on the CPU"
 
-    The GPU integrator exists: the `cuda` target of sbmlsim-core, available since 0.69.0 (current release 0.72.3), generates
+    The `cuda` target of sbmlsim-core, available since 0.69.0 (current release 0.72.3), generates
     the Rodas3 kernel described below from an SBML model. Its coupling to the voxel transport
-    (Strang splitting, the closed voxel, the conservation projection) runs on the CPU, the same
-    source compiled on the host; on the GPU it is planned.
+    (Strang splitting, the closed voxel, the conservation projection) runs where the transport
+    runs: on a CUDA GPU a thread per tissue voxel in the run's precision, the model's source and
+    the coupling compiled together at run time; on the CPU in double, the same source compiled
+    on the host.
 
 Every voxel holds a cell model: the hepatocytes of the voxel and the blood they exchange with.
 The first model is the liver model of gadoxetate (`testdata/models/gdeobdtpa_liver.xml`, five
@@ -106,7 +108,11 @@ each voxel back onto the model's linear conservation laws, the totals the closed
 below 0 are set to 0; for each law, with \(T\) its total before the split step and \(s\) its sum
 after, the law's states other than the coupled species are scaled by \(T / s\); and the rest of
 the coupled law's total goes to the blood. In double the projection stays at the rounding; the
-double runs at rtol 1e-6 serve for validation.
+double runs at rtol 1e-6 serve for validation. On the GPU in `float` at rtol 1e-4 (a closed box of
+400 um voxels, split steps of 5 s, an hour) each voxel's pool of the coupled law, its blood with
+the register of the blood's rounding and the law's states in the cells, moved by at most 2.3e-16
+of itself: the blood's share is the rest of the total, so the pool closes to the rounding of
+double; with the blood taken from the integrator's own coupled species instead, it moved 1.5e-6.
 
 ## References
 

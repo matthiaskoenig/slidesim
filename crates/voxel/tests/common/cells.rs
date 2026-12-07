@@ -9,6 +9,7 @@ use contracts::{CellsSpec, Coefficient, FieldSpec, Precision, SpeciesLink, Study
 use sbmlsim_abi::{IntegratorSettings, Tolerance};
 use sbmlsim_c::{CModel, Library};
 use sbmlsim_engine::Stepper;
+use serde_json::{Value, json};
 use voxel::cells::{CellCompartment, CellModel};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::{Device, PerfusionProblem};
@@ -42,7 +43,15 @@ pub fn inner(problem: &PerfusionProblem) -> Vec<usize> {
 /// The box of [`BOX`] voxels of [`VOXEL_UM`], the `i`-th inner voxel at the tissue fraction
 /// `tissue(i)`, and its perfusion on one thread.
 pub fn tissue_box(tissue: impl Fn(usize) -> f64) -> (PerfusionProblem, PerfusionSolution) {
-    let mut problem = box_with_bead_faces(BOX, VOXEL_UM, 0.0, 100.0);
+    tissue_box_at(VOXEL_UM, tissue)
+}
+
+/// [`tissue_box`] of voxels of `voxel_um` um.
+pub fn tissue_box_at(
+    voxel_um: f64,
+    tissue: impl Fn(usize) -> f64,
+) -> (PerfusionProblem, PerfusionSolution) {
+    let mut problem = box_with_bead_faces(BOX, voxel_um, 0.0, 100.0);
     for (i, v) in inner(&problem).into_iter().enumerate() {
         problem.fractions.tissue[v] = tissue(i) as f32;
     }
@@ -120,6 +129,30 @@ pub fn study_cells() -> (CellsSpec, PathBuf) {
         .join("../../testdata/studies/vessels/vessels_10_ged.study.json");
     let study = Study::load(&path).unwrap();
     (study.cells.unwrap(), path.parent().unwrap().to_path_buf())
+}
+
+/// The cells section of the study of set 10 of the finite elements as a study's JSON, its model
+/// by its absolute path, at `rtol` 1e-6.
+pub fn cells_section() -> Value {
+    let (spec, study_dir) = study_cells();
+    let mut cells = serde_json::to_value(&spec).unwrap();
+    let model = study_dir.join(&spec.model).canonicalize().unwrap();
+    cells["model"] = Value::from(model.display().to_string());
+    cells["rtol"] = Value::from(1e-6);
+    cells
+}
+
+/// The bolus of the extracts at the inflow tags of `mode` as a study's `voxel.inflow`: 0.5 mM
+/// for 20 s, falling to 0 over the next second.
+pub fn bolus(mode: &str) -> Value {
+    let tags = match mode {
+        "beads" => ["A_terminal", "P_terminal"],
+        "trees" => ["A_root", "P_root"],
+        mode => panic!("no mode {mode}"),
+    };
+    (tags.iter())
+        .map(|tag| json!({"tag": tag, "field": "ged", "points": [[0.0, 0.5], [20.0, 0.5], [21.0, 0.0]]}))
+        .collect()
 }
 
 /// The gadoxetate cell model of the study of set 10 and its SBML.

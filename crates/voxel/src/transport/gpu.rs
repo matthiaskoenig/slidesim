@@ -92,6 +92,12 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
     fn state(&self) -> Result<Vec<f64>, VoxelError>;
 
+    /// The register of each cell in mM um^3 in the order of [`DeviceTransport::state`], 0 for
+    /// each in double precision.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    fn registers(&self) -> Result<Vec<f64>, VoxelError>;
+
     /// The concentration of each voxel in mM, NaN where it is no cell.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
@@ -609,6 +615,16 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         Ok((self.flows.cell_slots().par_iter())
             .map(|&s| u[s as usize].to_f64())
             .collect())
+    }
+
+    fn registers(&self) -> Result<Vec<f64>, VoxelError> {
+        let slots = self.flows.cell_slots();
+        if R::PRECISION == contracts::Precision::Double {
+            return Ok(vec![0.0; slots.len()]);
+        }
+        let what = "the registers from the device";
+        let register = download(&self.device, &self.register, 0..self.flows.cells, what)?;
+        Ok(slots.par_iter().map(|&s| register[s as usize]).collect())
     }
 
     fn tissue(&self) -> Result<Vec<f32>, VoxelError> {

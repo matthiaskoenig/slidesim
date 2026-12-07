@@ -201,6 +201,35 @@ impl Cells {
             Cells::Cuda(cells) => cells.stats(),
         }
     }
+
+    /// On a CUDA device the time in s the device ran the kernels of the split steps and of the
+    /// amounts so far, from CUDA events around each launch; `None` on the CPU, whose steps the
+    /// caller times by the wall clock.
+    pub fn device_time(&self) -> Option<f64> {
+        match self {
+            Cells::Cpu(_) => None,
+            Cells::Cuda(cells) => Some(cells.device_time()),
+        }
+    }
+}
+
+/// Builds the cells of `model` for the device `on` in `precision` ahead of [`Cells::new`], which
+/// then finds the build: on the CPU its host build in double ([`CellModel::host_library`],
+/// cached by sbmlsim-core), on a CUDA device its program compiled by NVRTC with the coupling
+/// (kept by the device, [`crate::CudaDevice::module`]). A run builds them before it reads the
+/// vessel set, so a model the compiler refuses stops it before the perfusion.
+///
+/// Errors: [`VoxelError::Cells`] where the host build fails or a constant of the model is not
+/// finite (on a device); [`VoxelError::Cuda`] where NVRTC or the driver fail.
+pub(crate) fn build(
+    model: &CellModel,
+    on: &crate::Device,
+    precision: Precision,
+) -> Result<(), VoxelError> {
+    match on {
+        crate::Device::Cpu { .. } => model.host_library(Precision::Double).map(|_| ()),
+        crate::Device::Cuda(device) => gpu::module(model, device, precision).map(|_| ()),
+    }
 }
 
 /// The error of a step with the blood of a transport other than the cells'.

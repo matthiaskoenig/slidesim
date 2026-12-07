@@ -106,8 +106,9 @@ of a run that diverged too), in a kernel on the sweep's stream after the step of
 the levels to be written (from level 0, or from level 2 at a time `voxel.full_resolution_times` does
 not list) are copied to the host on a stream of their own into one of two page-locked host buffers,
 while the sweep steps on. The writer reads them from the buffer as it starts their output time,
-which frees the buffer for the next. The levels take some 9 bytes per voxel of device memory (the
-slot of each voxel, the levels in `float`, the coarse levels' sums in double) and the two buffers
+which frees the buffer for the next. The levels take some 5 bytes per voxel of device memory (the
+levels in `float`, the coarse levels' sums in double; the slot of each voxel they read is the
+transport's flows') and the two buffers
 some 9 bytes per voxel of host memory, kept to the run's end. For set 10 with beads at 100 um on an
 RTX 4090 (2e8 voxels, about 0.9 GB of levels at an output time, the 1200 steps of 300 s and seven
 output times, 32 host threads; measured on 2026-12-06), the run waits 3.7 s in all for its store:

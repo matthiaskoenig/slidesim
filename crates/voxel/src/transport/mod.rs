@@ -446,6 +446,17 @@ impl Transport {
         Ok(())
     }
 
+    /// Waits until the steps queued have run: on a CUDA device, which runs them behind the host;
+    /// nothing on the CPU, whose steps have run when they return.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a step queued on the device failed.
+    pub(crate) fn synchronize(&self) -> Result<(), VoxelError> {
+        match &self.backend {
+            Backend::Cpu { .. } => Ok(()),
+            Backend::Cuda { state, .. } => state.synchronize(),
+        }
+    }
+
     /// The time in s.
     pub fn time(&self) -> f64 {
         self.time
@@ -597,6 +608,19 @@ impl Transport {
         match &self.backend {
             Backend::Cpu { state, .. } => Ok(state.u.clone()),
             Backend::Cuda { state, .. } => state.state(),
+        }
+    }
+
+    /// The register of each cell in mM um^3, in the order of [`Transport::state`]: in single
+    /// precision on a CUDA device the amount the rounding of its concentration to `float` left
+    /// out, so that its amount is its storage times its concentration plus its register; 0 for
+    /// each in double precision, on the CPU as on a device.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy from a CUDA device fails.
+    pub fn registers(&self) -> Result<Vec<f64>, VoxelError> {
+        match &self.backend {
+            Backend::Cpu { state, .. } => Ok(vec![0.0; state.u.len()]),
+            Backend::Cuda { state, .. } => state.registers(),
         }
     }
 

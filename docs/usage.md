@@ -312,7 +312,8 @@ transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep de
 A study with `cells` couples one species of its cell model to one field: every tissue voxel holds
 a cell, which takes up the field from the voxel's blood by Strang splitting (half a split step
 `cells.split_step` of the transport, the cells over the whole split step by Rodas3, the other
-half), on the CPU alone so far ([Cells](methods/voxel/cells.md)). The totals get the field's
+half), on the run's device: on a GPU a thread per tissue voxel in the study's precision, on the
+CPU in double ([Cells](methods/voxel/cells.md)). The totals get the field's
 amount in the cells (`<id>.amount.cells`, in its balance) and each species' amount in them
 (`cells.<state>.amount`), the summary gets `cells`, and the run prints a line of the cells:
 
@@ -320,8 +321,10 @@ amount in the cells (`<id>.amount.cells`, in its balance) and each species' amou
 cells of ged: 12 split steps of at most 5.000e0 s, 7716 steps accepted and 0 rejected (rtol 1.0e-6), largest projection 2.220e-16
 ```
 
-The voxel engine compiles the cell model as C++17 with `$CXX -x c++ -std=c++17` (or `c++`) at the
-start of the run, before the perfusion is solved, cached as below.
+The voxel engine compiles the cell model at the start of the run, before the perfusion is solved:
+on the CPU as C++17 with `$CXX -x c++ -std=c++17` (or `c++`), cached as below; on a GPU with NVRTC,
+the model and its coupling in one program, its PTX cached in `$XDG_CACHE_HOME/slidesim/nvrtc` (or
+`~/.cache/slidesim/nvrtc`) as the engine's other kernels.
 
 A line on stderr lists the parts of the study the engine does not run (`cells.solver` where it is
 `engine`, a non-empty `cells.outputs`, `result.raster`, `time.adaptive`, the finite elements'
@@ -332,15 +335,20 @@ all: `voxel.full_resolution_times` keeps those two levels to the times it lists,
 levels hold every output time.
 
 The memory a run needs grows with the voxels of its box. On a GPU the sweep of set 10 at 200 um in
-the trees mode takes 72.1 bytes per voxel in single precision (measured); at 100 um set 10 with
-beads takes 72.5 and set 1000 in the trees mode 97.0 by the estimate from the sizes of its buffers,
-and the runs measured 72.7 and 97.0 during the steps (set 1000's well links add a table of their
-compressed rows, 8 bytes per link). A 24 GB card thus holds set 10 at 100 um (2e8 voxels, 14.5 GB)
-and set 1000 in the trees mode at 100 um: 2e8 voxels and the 6.7e8 well links of its 3003 balls of
-4000 um (3.35 per voxel, their table 5.4 GB) take 19.4 GB; with the output's levels (9 bytes per
-voxel) and the CUDA context its run left about 3.6 GB of the card's 25.3 GB free, 14 % (measured:
-the least of samples of `nvidia-smi` every 100 ms). The transport's flows and the order of its sweep
-are built on the device from the perfusion's pressures there (the build of the flows), at a peak of
+the trees mode takes 79.7 bytes per voxel in single precision, at 100 um set 10 with beads 76.5 and
+set 1000 in the trees mode 101.0, by the estimate from the sizes of its buffers (the slot of each
+voxel, 4 bytes, among them; set 1000's well links add a table of their compressed rows, 8 bytes per
+link); the runs hold 80.9, 80.7 and 105.4 bytes per voxel during the steps with the field's output
+(measured: the run's log line `the steps' peak on the device`). With cells the gadoxetate model
+adds 20.0 bytes per voxel of tissue (four stored states and the step in `float`), measured 18.9
+with trees and 20.0 with beads, so set 10 at 200 um holds 99.8 and 100.7 bytes per voxel with them
+and set 10 at 100 um with beads 100.7 (20.1 GB). A 24 GB card thus holds set 10 at 100 um with or
+without cells (2e8 voxels) and set 1000 in the trees mode at 100 um without them: 2e8 voxels and
+the 6.7e8 well links of its 3003 balls of 4000 um (3.35 per voxel, their table 5.4 GB) take 21.2
+GB with the output's levels, and with the CUDA context its run left about 3.6 GB of the card's 25.3
+GB free, 14 % (measured: the least of samples of `nvidia-smi` every 100 ms); with the cells, 3.6 GB
+more, its run is refused before the perfusion, needing 24.9 GB of the 24.8 GB free. The transport's
+flows and the order of its sweep are built on the device from the perfusion's pressures there (the build of the flows), at a peak of
 69 bytes per voxel for set 10 with beads at 100 um and 88 for set 1000 in the trees mode (measured),
 below the sweep's. A grid too large is refused right after the perfusion problem is assembled,
 before the solve, the error naming the bytes needed and free; that check counts the graph of a step
@@ -356,7 +364,8 @@ levels, kept to the run's end; a study of several fields holds every field's tra
 which steps them together, and each field but one adds at least 152 bytes per voxel on the CPU (its
 plan and state, measured 170 with beads and with trees at 200 um) and none on a GPU, whose fields share
 the flows; with cells each tissue voxel's cell adds 8 bytes per value on the CPU, its step and its
-stored states, and 4 for its voxel's index); a grid the host has too little memory for is refused before the vessel set is read. The well links of the trees mode
+stored states, and 4 for its voxel's index, and on a GPU, which holds the cells, at most 5 bytes per
+voxel to the plan and the steps, below the perfusion's peak); a grid the host has too little memory for is refused before the vessel set is read. The well links of the trees mode
 take no host memory that grows with them: the CPU's sweep finds them from the terminals' balls, and
 a GPU builds their table on the device. On one RTX 4090 (measured on 2026-12-06, 32 host threads) a
 step of set 10 at 100 um with beads takes 86.1 ms (103 s for the 1200 steps of 300 s, 116 s for the

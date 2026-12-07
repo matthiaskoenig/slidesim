@@ -30,23 +30,26 @@ pub(super) fn check_steps(
 }
 
 /// Checks, from the assembled `problem` before its perfusion is solved, that the transports of
-/// the fields `fields` fit the device's free memory `free` in `precision`
-/// ([`ensure_transport_fits`]: the build of their flows and their arrays, the graph of a step at
-/// a depth from the grid's span, [`crate::cuda::memory::early_depth`]). Every field's transport
-/// has the same cells and faces on the same flows, and the run holds them all at once, from the
-/// last field's transport to its end.
+/// the fields `fields`, and the cells of the cell model `cells` where the run has them, fit the
+/// device's free memory `free` in `precision` ([`ensure_transport_fits`]: the build of their
+/// flows and their arrays, the graph of a step at a depth from the grid's span,
+/// [`crate::cuda::memory::early_depth`], and the cells' [`crate::cuda::memory::cells_bytes`]).
+/// Every field's transport has the same cells and faces on the same flows, and the run holds
+/// them all at once with the cells, from the cells' start to the end of the steps.
 ///
-/// Errors: [`VoxelError::Memory`] naming the transport of the fields where it does not fit.
+/// Errors: [`VoxelError::Memory`] naming the transport of the fields, and the cells, where they
+/// do not fit.
 pub(super) fn ensure_fields_fit(
     problem: &PerfusionProblem,
     fields: &[FieldSpec],
+    cells: Option<&CellModel>,
     precision: Precision,
     free: u64,
 ) -> Result<(), VoxelError> {
     let sizes = PlanSizes::of(problem);
     let beads = !problem.bead_tag.is_empty();
     let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
-    ensure_transport_fits(&sizes, beads, &ids, precision, free)
+    ensure_transport_fits(&sizes, beads, &ids, cells, precision, free)
 }
 
 /// A time the transport of a run stops at and takes the totals at: an output time, a curve time
@@ -393,9 +396,10 @@ mod tests {
 
     use super::{Stop, ensure_fields_fit, stops, wall};
     use crate::VoxelError;
+    use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, early_depth, flows_bytes, output_bytes, plan_build_bytes, sweep_bytes,
-        transport_bytes,
+        FlowCounts, cells_bytes, early_depth, flows_bytes, output_bytes, plan_build_bytes,
+        sweep_bytes, transport_bytes,
     };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
@@ -403,10 +407,14 @@ mod tests {
     #[test]
     fn a_transport_beyond_the_free_memory_is_refused_before_the_solve_from_its_arrays() {
         // The build of the problem's flows and the arrays of the transports of its fields, held
-        // at once on the same flows, each with its output, fit in exactly the larger of their
-        // bytes and not in one less, the error naming the fields and the bytes; no field,
-        // nothing to fit.
+        // at once on the same flows, each with its output, and with cells the cells' arrays, fit
+        // in exactly the larger of their bytes and not in one less, the error naming the fields,
+        // the cells and the bytes; no field, nothing to fit.
         let (problem, _) = block();
+        let study = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/studies/vessels/vessels_10_ged.study.json");
+        let spec = contracts::Study::load(&study).unwrap().cells.unwrap();
+        let model = CellModel::load(&spec, study.parent().unwrap()).unwrap();
         let field = |id: &str| -> FieldSpec {
             serde_json::from_str(&format!(r#"{{"id": "{id}", "diffusion": 300.0}}"#)).unwrap()
         };
@@ -424,38 +432,61 @@ mod tests {
             let room = FlowCounts::room(&sizes);
             let flows = flows_bytes(&sizes, &room, precision);
             let one = sweep_bytes(&sizes, depth, precision) + output_bytes(&sizes);
-            for (fields, named) in [
+            for (fields, cells, named) in [
                 (
                     vec![field("ged")],
+                    None,
                     "the transport of field 'ged' (the build of its flows",
                 ),
                 (
                     vec![field("ged"), field("other")],
+                    None,
                     "the transport of the fields 'ged', 'other' (the build of their flows",
+                ),
+                (
+                    vec![field("ged")],
+                    Some(&model),
+                    "the transport of field 'ged' and the cells coupled to field 'ged' (the \
+                     build of its flows",
+                ),
+                (
+                    vec![field("ged"), field("other")],
+                    Some(&model),
+                    "the transport of the fields 'ged', 'other' and the cells coupled to field \
+                     'ged' (the build of their flows",
                 ),
             ] {
                 let n = fields.len() as u64;
-                // The flows once, each field's own arrays as many times as there are fields.
-                let arrays = flows + n * (one - flows);
+                // The flows once, each field's own arrays as many times as there are fields, the
+                // cells once.
+                let coupled = cells.map_or(0, |model| cells_bytes(&sizes, model, precision));
+                let arrays = flows + n * (one - flows) + coupled;
                 // The arrays hold the transports' own checks, with their flows' and their pools
                 // as the run allocates them, for every order of at most the early depth.
                 for wavefronts in [1, depth / 2, depth] {
-                    let late = flows + n * transport_bytes(&sizes, &room, wavefronts, precision);
+                    let late =
+                        flows + n * transport_bytes(&sizes, &room, wavefronts, precision) + coupled;
                     assert!(
                         arrays >= late,
                         "{arrays} < {late} at {wavefronts} wavefronts"
                     );
                 }
                 let bound = plan_build_bytes(&sizes, false, precision).max(arrays);
-                assert!(ensure_fields_fit(&problem, &fields, precision, bound).is_ok());
-                let refused = ensure_fields_fit(&problem, &fields, precision, bound - 1);
+                assert!(ensure_fields_fit(&problem, &fields, cells, precision, bound).is_ok());
+                let refused = ensure_fields_fit(&problem, &fields, cells, precision, bound - 1);
                 let Err(VoxelError::Memory { part, needed, free }) = refused else {
                     panic!("{refused:?}");
                 };
                 assert_eq!((needed, free), (bound, bound - 1));
                 assert!(part.starts_with(named), "{part}");
+                if cells.is_some() {
+                    // The cells' bytes count: without them the transports fit in one less.
+                    assert!(
+                        ensure_fields_fit(&problem, &fields, None, precision, bound - 1).is_ok()
+                    );
+                }
             }
-            assert!(ensure_fields_fit(&problem, &[], precision, 0).is_ok());
+            assert!(ensure_fields_fit(&problem, &[], None, precision, 0).is_ok());
         }
     }
 

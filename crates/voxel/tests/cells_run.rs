@@ -18,7 +18,7 @@ use voxel::store::RESULT_STORE;
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
-use common::cells::{cubic, gadoxetate, study_cells};
+use common::cells::{bolus, cells_section, cubic, gadoxetate, study_cells};
 use common::studies::{scratch, shipped_study};
 
 /// The threads of the runs.
@@ -30,30 +30,6 @@ const VOXEL_UM: f64 = 1000.0;
 /// An empty directory for the test `name`.
 fn dir(name: &str) -> PathBuf {
     scratch("cells_run", name)
-}
-
-/// The cells section of the study of set 10 of the finite elements, its model by its absolute
-/// path, at `rtol` 1e-6.
-fn cells_section() -> Value {
-    let (spec, study_dir) = study_cells();
-    let mut cells = serde_json::to_value(&spec).unwrap();
-    let model = study_dir.join(&spec.model).canonicalize().unwrap();
-    cells["model"] = Value::from(model.display().to_string());
-    cells["rtol"] = Value::from(1e-6);
-    cells
-}
-
-/// The bolus of the extracts at the inflow tags of `mode`: 0.5 mM for 20 s, falling to 0 over
-/// the next second (`voxel.inflow`).
-fn bolus(mode: &str) -> Value {
-    let tags = match mode {
-        "beads" => ["A_terminal", "P_terminal"],
-        "trees" => ["A_root", "P_root"],
-        mode => panic!("no mode {mode}"),
-    };
-    (tags.iter())
-        .map(|tag| json!({"tag": tag, "field": "ged", "points": [[0.0, 0.5], [20.0, 0.5], [21.0, 0.0]]}))
-        .collect()
 }
 
 /// The shipped study of set 10 in `mode` at 1000 um with the cells of the study of the finite

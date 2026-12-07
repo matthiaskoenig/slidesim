@@ -53,22 +53,22 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// The run takes the study and its scene (`format: "voxels"`, checked against the study by
 /// [`check_voxels`]) first, before it opens a device, so their errors are the run's whatever
 /// `device` asks for; with them the cell model of the study's `cells` ([`CellModel::load`]),
-/// built on the host once the device is known ([`CellModel::host_library`]); then the vessel
-/// set. It assembles the perfusion problem and solves it on `device`
-/// ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where it opens and
-/// else the CPU, with a line on stderr saying why) with `threads` host threads (else
+/// built for the device once it is known (on the CPU on the host, [`CellModel::host_library`];
+/// on a CUDA device by NVRTC); then the vessel set. It assembles the perfusion problem and solves
+/// it on `device` ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where
+/// it opens and else the CPU, with a line on stderr saying why) with `threads` host threads (else
 /// [`THREADS_ENV`], else the CPUs the process may use), in the study's `voxel.precision` on CUDA
 /// and in double on the CPU. Then it builds the transport of every field of the study on the
 /// same device and in the same precision, and with cells the cells of every tissue voxel of
-/// their field ([`Cells::new`]), and steps them together from time 0 to `time.end`: the
-/// implicit sweep in steps of `time.dt` (each field's step checked
-/// against its diffusion bound once the problem is assembled, before the perfusion is solved),
-/// stopping at every output and curve time, the step before a stop shortened to it; with cells
-/// Strang splitting, in split steps at the multiples of `cells.split_step` from time 0, a stop
-/// ending the last before it (an output time inside a split step ends it; the curve step is a
-/// whole multiple of the split step, so curve times end none early), each half a split step of
-/// the cells' field, the cells over the whole split step and the other half; every other field
-/// advances from stop to stop, as without cells. It writes the store:
+/// their field on that device and in that precision ([`Cells::new`]), and steps them together
+/// from time 0 to `time.end`: the implicit sweep in steps of `time.dt` (each field's step
+/// checked against its diffusion bound once the problem is assembled, before the perfusion is
+/// solved), stopping at every output and curve time, the step before a stop shortened to it;
+/// with cells Strang splitting, in split steps at the multiples of `cells.split_step` from time
+/// 0, a stop ending the last before it (an output time inside a split step ends it; the curve
+/// step is a whole multiple of the split step, so curve times end none early), each half a split
+/// step of the cells' field, the cells over the whole split step and the other half; every other
+/// field advances from stop to stop, as without cells. It writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
@@ -101,19 +101,20 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// store and the numbers of the summary (but its timings) are the same on any number of threads,
 /// and on a CUDA device the same on every run of the same build.
 ///
-/// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens, and for a
-/// study with cells on a CUDA device, which runs them on the CPU alone so far;
+/// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// and for a study or scene that cannot be read or is not a voxel study; [`VoxelError::Cells`]
 /// for a cell model the voxel engine refuses, before the device, and for its host build which
-/// fails, before the vessel set is read;
+/// fails on the CPU, before the vessel set is read ([`VoxelError::Cuda`] for its build by NVRTC
+/// which fails on a CUDA device, as early);
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
 /// ([`host::ensure_host_fits`]), before the vessel set is read;
 /// [`VoxelError::Step`] for a `time.dt` above the diffusion bound of a field, once the problem is
 /// assembled and before the perfusion is solved ([`crate::transport::check_step`]);
-/// [`VoxelError::Memory`] on a CUDA device for a transport its free memory cannot hold, from its
-/// arrays ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is assembled and
-/// before the perfusion is solved, else from its whole need before it allocates;
+/// [`VoxelError::Memory`] on a CUDA device for a transport, with cells the transports and the
+/// cells, its free memory cannot hold, from their arrays
+/// ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is assembled and before the
+/// perfusion is solved, else from each one's whole need before it allocates;
 /// [`VoxelError::CellStep`] where the cell model of a voxel fails in a split step, naming the
 /// voxel, the split step and the reason; and every error of [`PerfusionProblem::assemble`],
 /// [`perfusion::solve`], [`Cells`],
@@ -191,17 +192,12 @@ pub fn run_with(
         Device::Cpu { .. } => VoxelDevice::Cpu,
         Device::Cuda(_) => VoxelDevice::Cuda,
     };
-    if cell_model.is_some() && used == VoxelDevice::Cuda {
-        return Err(VoxelError::Cuda(
-            "the cells of a voxel study run on the CPU alone so far".into(),
-        ));
-    }
     if let Some(model) = &cell_model {
-        // The host build of the cell model now, before the vessel set is read and anything is
-        // solved: a C++ compiler which fails stops the run at once. The cells' own build after
-        // the plans finds it in sbmlsim-core's cache.
+        // The build of the cell model for the device now, before the vessel set is read and
+        // anything is solved: a compiler which fails (C++ on the CPU, NVRTC on a CUDA device)
+        // stops the run at once. The cells' own build after the plans finds it.
         let building = Instant::now();
-        model.host_library(on.precision_used(precision))?;
+        crate::cells::build(model, &on, on.precision_used(precision))?;
         generated += building.elapsed().as_secs_f64();
     }
     // The host memory the run takes at least, before it reads or allocates anything large.
@@ -224,11 +220,12 @@ pub fn run_with(
         // first field's steps.
         check_steps(&problem, &study.fields, study.time.dt)?;
         if let Device::Cuda(gpu) = &on {
-            // The transport's arrays on the device, from the problem's cells and faces before
-            // the perfusion is solved: a grid whose transport cannot fit is refused now, not
-            // after the solve and the properties.
+            // The transport's arrays and the cells' on the device, from the problem's cells and
+            // faces before the perfusion is solved: a grid whose transport and cells cannot fit
+            // is refused now, not after the solve and the properties.
             let free = gpu.free_memory()?;
-            ensure_fields_fit(&problem, &study.fields, precision, free)?;
+            let cells = cell_model.as_deref();
+            ensure_fields_fit(&problem, &study.fields, cells, precision, free)?;
         }
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
@@ -374,6 +371,9 @@ pub fn run_with(
                         );
                         flows = Some(built);
                         solution = None;
+                        // The steps' peak from here: the flows, every field's transport, the
+                        // cells and what the steps allocate.
+                        gpu.reset_peak_bytes();
                     }
                     let on_flows = flows.as_ref().expect("built for the first field");
                     let (dt, options) = (study.time.dt, &options);
@@ -426,6 +426,14 @@ pub fn run_with(
             lumen: !beads,
         };
         let stepped = steps(&run, fields, cells, &writer)?;
+        if let Device::Cuda(gpu) = &on {
+            let peak = gpu.peak_bytes();
+            log::info!(
+                "voxel run: the steps' peak on the device: {peak} bytes held, {:.1} per voxel \
+                 (the flows, the fields' transports and outputs, the cells)",
+                peak as f64 / voxels as f64
+            );
+        }
         output += stepped.output_time;
         totals.extend(stepped.totals);
 
