@@ -42,7 +42,7 @@ use crate::VoxelError;
 use crate::cuda::memory::{Buffer, Released, transport_bytes, transport_part};
 use crate::cuda::{CudaDevice, DOT_BLOCKS, Real, cuda_error, linear};
 use crate::perfusion::BLOCK;
-use crate::perfusion::balance::Neumaier;
+use crate::reduce::{Accumulator, Neumaier};
 use crate::store::multiscale;
 
 /// The source of the sweep's kernels, compiled per precision.

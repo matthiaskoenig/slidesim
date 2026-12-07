@@ -18,6 +18,7 @@ mod grid;
 pub mod host;
 pub mod perfusion;
 pub mod problem;
+pub mod reduce;
 pub mod run;
 pub mod store;
 pub mod testing;
