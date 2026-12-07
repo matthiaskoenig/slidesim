@@ -17,6 +17,10 @@ cudarc = { version = "0.19.10", default-features = false, features = ["std", "dr
 vessels = { path = "../vessels", default-features = false }
 # The voxels' volume fractions on the threads of the pool the caller runs them in.
 rayon.workspace = true
+# The cell model of a run: sbmlsim-core's CUDA target, a Rodas3 per voxel, its source compiled on
+# the host for the CPU reference too, and the description of its states.
+sbmlsim-abi.workspace = true
+sbmlsim-c.workspace = true
 # The solves' progress per iteration at the debug level, for whichever logger the caller installs.
 log = "0.4"
 serde_json = "1"
@@ -31,3 +35,5 @@ zarrs = { version = "0.23.14", default-features = false, features = ["filesystem
 # The synthetic vessel sets of `vessels::fixture` for the tests, still without the feature `mesh`:
 # a default-features dev-dependency would turn it on for the test builds.
 vessels = { path = "../vessels", default-features = false, features = ["fixture"] }
+# The engine of sbmlsim-core on the C target, the reference the tests hold the cell model to.
+sbmlsim-engine.workspace = true

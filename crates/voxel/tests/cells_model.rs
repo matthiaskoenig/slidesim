@@ -1,0 +1,382 @@
+//! The cell model of a voxel run ([`voxel::cells::CellModel`]): the gadoxetate model of the
+//! study of set 10 with its coupled species, its conservation laws and the compartments of its
+//! states; the host build of its CUDA source (sbmlsim-core's Rodas3 per point) against
+//! sbmlsim-core's engine on the C target, in double and in float; and the models the voxel
+//! engine refuses.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use contracts::{CellsSpec, Precision, SpeciesLink, Study, VolumeLink};
+use sbmlsim_abi::{IntegratorSettings, Tolerance};
+use sbmlsim_c::{CModel, Library};
+use sbmlsim_engine::Stepper;
+use voxel::VoxelError;
+use voxel::cells::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel};
+
+/// The blood's share of the tissue in the study of set 10.
+const POROSITY: f64 = 0.15;
+
+/// The cells section of the gadoxetate study of set 10 and the study's directory.
+fn study_cells() -> (CellsSpec, PathBuf) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/vessels/vessels_10_ged.study.json");
+    let study = Study::load(&path).unwrap();
+    (study.cells.unwrap(), path.parent().unwrap().to_path_buf())
+}
+
+#[test]
+fn the_gadoxetate_model_couples_ged_ext_in_one_law_of_its_four_species() {
+    let (spec, dir) = study_cells();
+    let model = CellModel::load(&spec, &dir).unwrap();
+    let ids = &model.source.state_ids;
+    let state = |id: &str| ids.iter().position(|s| s == id).unwrap();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    assert_eq!(sorted, ["ged", "ged_bi", "ged_ext", "ged_lumen", "tsim"]);
+    assert_eq!(model.link, state("ged_ext"));
+    assert_eq!(model.field, "ged");
+    // The law holding ged_ext is that of the three species ged_ext, ged and ged_lumen: the bile
+    // excretion GEDBIEX runs at the rate of GEDEX, which carries ged into the bile, so ged_bi
+    // is constant and a law of its own. The four species together are the sum of the two.
+    let mut law = vec![
+        (state("ged_ext"), 1.0),
+        (state("ged"), 1.0),
+        (state("ged_lumen"), 1.0),
+    ];
+    law.sort_by_key(|&(k, _)| k);
+    assert_eq!(model.law, law);
+    assert_eq!(model.other_laws, [vec![(state("ged_bi"), 1.0)]]);
+    let stored: Vec<usize> = (0..ids.len()).filter(|&k| k != model.link).collect();
+    assert_eq!(model.stored, stored);
+    for (k, id) in ids.iter().enumerate() {
+        assert_eq!(model.species[k], id != "tsim", "{id}");
+    }
+    assert_eq!(model.compartment[state("ged")], CellCompartment::Cells);
+    assert_eq!(model.compartment[state("ged_ext")], CellCompartment::Blood);
+    assert_eq!(
+        model.compartment[state("ged_bi")],
+        CellCompartment::Fixed(1.0)
+    );
+    // Vlumen is constant="false" in the model, but no rule changes it.
+    assert_eq!(
+        model.compartment[state("ged_lumen")],
+        CellCompartment::Fixed(0.1)
+    );
+    assert_eq!(model.compartment[state("tsim")], CellCompartment::None);
+    for (k, id) in ids.iter().enumerate() {
+        let expected = match id.as_str() {
+            "tsim" => CellInitial::Value(0.0),
+            _ => CellInitial::Concentration(0.0),
+        };
+        assert_eq!(model.initial[k], expected, "{id}");
+    }
+    assert_eq!(model.source.parameter_ids, ["Vext", "Vli", "f_metabolism"]);
+    assert_eq!(model.parameters, [1.0]);
+    assert_eq!(
+        (model.time_unit_s, model.rtol, model.atol),
+        (60.0, 1e-6, 1e-9)
+    );
+}
+
+/// The floating type of a host build of the cell model, `f64` or `f32`.
+trait Real: Copy + Default + Into<f64> {
+    /// The precision of the build.
+    const PRECISION: Precision;
+    /// The value nearest `value`.
+    fn of(value: f64) -> Self;
+}
+
+impl Real for f64 {
+    const PRECISION: Precision = Precision::Double;
+    fn of(value: f64) -> f64 {
+        value
+    }
+}
+
+impl Real for f32 {
+    const PRECISION: Precision = Precision::Single;
+    fn of(value: f64) -> f32 {
+        value as f32
+    }
+}
+
+/// `<prefix>rodas3_point` of a host build with `REAL` `R`, as the source declares it.
+type Rodas3Point<R> =
+    unsafe extern "C" fn(i64, i64, R, R, *mut R, *const R, *mut R, *mut i32, *mut i32, R, R, i32);
+
+/// The tissue fractions of the 64 points, 0.05 to 1.
+fn tissue_fractions() -> Vec<f64> {
+    (0..64).map(|i| 0.05 + 0.95 * i as f64 / 63.0).collect()
+}
+
+/// The states of the gadoxetate model after 30 min from 0.5 mM of ged_ext in the blood at each
+/// tissue fraction: sbmlsim-core's engine on the C target at rtol 1e-10 (one stepper per point,
+/// as `crates/cells/src/engine.rs` builds them), in the order of the CUDA source's states; and
+/// its states at the start.
+fn engine_states(model: &CellModel, sbml: &str) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
+    let c = sbmlsim_c::generate(sbml).unwrap();
+    let library = Library::build(&c.code).unwrap();
+    let engine = CModel::new(library, &c.description).unwrap();
+    let description = Arc::new(c.description);
+    let settings = IntegratorSettings {
+        relative_tolerance: 1e-10,
+        absolute_tolerance: Tolerance::Scalar(1e-16),
+        ..IntegratorSettings::default()
+    };
+    let order: Vec<usize> = model
+        .source
+        .state_ids
+        .iter()
+        .map(|id| description.states.iter().position(|s| &s.id == id).unwrap())
+        .collect();
+    let end = 1800.0 / model.time_unit_s;
+    let (mut starts, mut ends) = (Vec::new(), Vec::new());
+    for t in tissue_fractions() {
+        let changes = [
+            ("Vext".to_string(), POROSITY * t),
+            ("Vli".to_string(), (1.0 - POROSITY) * t),
+            ("f_metabolism".to_string(), model.parameters[0]),
+            ("[ged_ext]".to_string(), 0.5),
+        ];
+        let mut stepper = Stepper::new(
+            Box::new(engine.clone()),
+            Arc::clone(&description),
+            settings.clone(),
+            &changes,
+        )
+        .unwrap();
+        let y0 = stepper.state().to_vec();
+        stepper.advance(&y0, 0.0, end).unwrap();
+        starts.push(order.iter().map(|&k| y0[k]).collect());
+        ends.push(order.iter().map(|&k| stepper.state()[k]).collect());
+    }
+    (starts, ends)
+}
+
+/// The start of a point of the CUDA source at the tissue fraction `t`: each state from its
+/// [`CellInitial`] in its compartment of the voxel, ged_ext at 0.5 mM in the blood.
+fn cuda_start(model: &CellModel, t: f64) -> Vec<f64> {
+    let (blood, cells) = (POROSITY * t, (1.0 - POROSITY) * t);
+    (0..model.source.state_ids.len())
+        .map(|k| {
+            let size = match model.compartment[k] {
+                CellCompartment::Blood => blood,
+                CellCompartment::Cells => cells,
+                CellCompartment::Fixed(size) => size,
+                CellCompartment::None => 1.0,
+            };
+            match (k == model.link, model.initial[k]) {
+                (true, _) => 0.5 * blood,
+                (false, CellInitial::Concentration(c)) => c * size,
+                (false, CellInitial::Value(v)) => v,
+            }
+        })
+        .collect()
+}
+
+/// The worst difference of the host build in `R` at `rtol` (the study's `atol`) from the
+/// engine over 30 min in split steps of 5 s, each point's step kept from one to the next: per
+/// state, the largest difference over the points relative to the state's largest value there.
+fn worst_against_the_engine<R: Real>(rtol: f64) -> f64 {
+    let (spec, dir) = study_cells();
+    let model = CellModel::load(&spec, &dir).unwrap();
+    let sbml = std::fs::read_to_string(dir.join(&spec.model)).unwrap();
+    let (starts, ends) = engine_states(&model, &sbml);
+    let library = model.host_library(R::PRECISION).unwrap();
+    // SAFETY: the signature the source writes for the per-point entry with `REAL` `R`, the
+    // library built with it
+    let point: Rodas3Point<R> = unsafe { library.symbol(&model.source.point_function).unwrap() };
+    let n = model.source.state_ids.len();
+    let mut cuda = Vec::new();
+    for (i, t) in tissue_fractions().into_iter().enumerate() {
+        let start = cuda_start(&model, t);
+        for k in 0..n {
+            let scale = starts[i][k].abs().max(f64::MIN_POSITIVE);
+            assert!(
+                (start[k] - starts[i][k]).abs() <= 1e-15 * scale,
+                "point {i}, {}: the start {} is not the engine's {}",
+                model.source.state_ids[k],
+                start[k],
+                starts[i][k]
+            );
+        }
+        let mut y: Vec<R> = start.iter().map(|&v| R::of(v)).collect();
+        let p: Vec<R> = [POROSITY * t, (1.0 - POROSITY) * t]
+            .into_iter()
+            .chain(model.parameters.iter().copied())
+            .map(R::of)
+            .collect();
+        let (mut h, mut status, mut steps) = ([R::default()], [0i32], [0i32; 2]);
+        for s in 0..360 {
+            let (t0, t1) = (5.0 * s as f64, 5.0 * (s + 1) as f64);
+            // SAFETY: the arrays of one point, of the sizes of the source
+            unsafe {
+                point(
+                    0,
+                    1,
+                    R::of(t0 / model.time_unit_s),
+                    R::of(t1 / model.time_unit_s),
+                    y.as_mut_ptr(),
+                    p.as_ptr(),
+                    h.as_mut_ptr(),
+                    status.as_mut_ptr(),
+                    steps.as_mut_ptr(),
+                    R::of(rtol),
+                    R::of(model.atol),
+                    CELL_MAX_STEPS,
+                );
+            }
+            assert_eq!(status, [0], "point {i} from {t0} s to {t1} s");
+        }
+        cuda.push(y.iter().map(|&v| v.into()).collect::<Vec<f64>>());
+    }
+    let mut worst = (0.0f64, String::new());
+    for k in 0..n {
+        let scale = ends.iter().map(|e| e[k].abs()).fold(0.0, f64::max);
+        let difference = (0..ends.len())
+            .map(|i| (cuda[i][k] - ends[i][k]).abs())
+            .fold(0.0, f64::max);
+        let relative = match (difference, scale) {
+            (0.0, _) => 0.0,
+            (_, 0.0) => f64::INFINITY,
+            _ => difference / scale,
+        };
+        eprintln!(
+            "{}: largest {scale:.6e}, worst relative difference {relative:.3e}",
+            model.source.state_ids[k]
+        );
+        if relative >= worst.0 {
+            worst = (relative, model.source.state_ids[k].clone());
+        }
+    }
+    eprintln!("worst: {:.3e} ({})", worst.0, worst.1);
+    worst.0
+}
+
+#[test]
+fn the_cuda_target_follows_the_engine_in_double() {
+    let worst = worst_against_the_engine::<f64>(1e-6);
+    assert!(worst <= 1e-5, "{worst:e}");
+}
+
+#[test]
+fn the_cuda_target_follows_the_engine_in_float() {
+    let worst = worst_against_the_engine::<f32>(1e-4);
+    assert!(worst <= 1e-3, "{worst:e}");
+}
+
+/// The namespace declaration of MathML.
+const MATH: &str = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
+
+/// A model of the compartments `Vb` (the blood) and `Vc` (the cells) of size 1, with the
+/// species `species` (each `id` in its compartment `c` at 1 mM), the parameter `k = 1` (not
+/// constant), the reactions `reactions` (each a `(reactants, products)` of mass action at the
+/// rate `k` times its first reactant) and the SBML `rest` after the reactions.
+fn inline_model(species: &[(&str, &str)], reactions: &[(&[&str], &[&str])], rest: &str) -> String {
+    let species: String = species
+        .iter()
+        .map(|(id, c)| {
+            format!(
+                r#"<species id="{id}" compartment="{c}" initialConcentration="1" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
+            )
+        })
+        .collect();
+    let references = |ids: &[&str]| -> String {
+        ids.iter()
+            .map(|id| {
+                format!(r#"<speciesReference species="{id}" stoichiometry="1" constant="true"/>"#)
+            })
+            .collect()
+    };
+    let reactions: String = reactions
+        .iter()
+        .enumerate()
+        .map(|(i, (reactants, products))| {
+            let products = match products.is_empty() {
+                true => String::new(),
+                false => format!("<listOfProducts>{}</listOfProducts>", references(products)),
+            };
+            format!(
+                r#"<reaction id="r{i}" reversible="false"><listOfReactants>{}</listOfReactants>{products}<kineticLaw><math {MATH}><apply><times/><ci>k</ci><ci>{}</ci></apply></math></kineticLaw></reaction>"#,
+                references(reactants),
+                reactants[0]
+            )
+        })
+        .collect();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="inline"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{species}</listOfSpecies><listOfParameters><parameter id="k" value="1" constant="false"/></listOfParameters><listOfReactions>{reactions}</listOfReactions>{rest}</model></sbml>"#
+    )
+}
+
+/// The refusal of `sbml` as the cell model of a study coupling its species `S` (in `Vb`) to the
+/// field `ged`, its volumes `Vb` and `Vc`: the message of the [`VoxelError::Cells`].
+fn refusal(name: &str, sbml: &str) -> String {
+    let dir = common::studies::scratch("cells_model", name);
+    std::fs::write(dir.join("model.xml"), sbml).unwrap();
+    let (study, _) = study_cells();
+    let spec = CellsSpec {
+        model: PathBuf::from("model.xml"),
+        species: vec![SpeciesLink {
+            species: "S".into(),
+            field: "ged".into(),
+        }],
+        volumes: VolumeLink {
+            blood: "Vb".into(),
+            cells: "Vc".into(),
+        },
+        parameters: Vec::new(),
+        outputs: Vec::new(),
+        ..study
+    };
+    let error = CellModel::load(&spec, &dir).unwrap_err();
+    let message = error.to_string();
+    eprintln!("{message}");
+    assert!(
+        matches!(&error, VoxelError::Cells(m) if message == format!("the cell model: {m}")),
+        "{error:?}"
+    );
+    message
+}
+
+#[test]
+fn a_model_with_an_event_is_refused_naming_events() {
+    let event = format!(
+        r#"<listOfEvents><event id="e" useValuesFromTriggerTime="true"><trigger initialValue="false" persistent="true"><math {MATH}><apply><gt/><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol><cn>1</cn></apply></math></trigger><listOfEventAssignments><eventAssignment variable="k"><math {MATH}><cn>2</cn></math></eventAssignment></listOfEventAssignments></event></listOfEvents>"#
+    );
+    let sbml = inline_model(&[("S", "Vb"), ("P", "Vc")], &[(&["S"], &["P"])], &event);
+    let message = refusal("event", &sbml);
+    assert!(message.contains("events"), "{message}");
+}
+
+#[test]
+fn a_linked_species_in_no_law_is_refused() {
+    let sbml = inline_model(&[("S", "Vb")], &[(&["S"], &[])], "");
+    let message = refusal("decay", &sbml);
+    assert!(
+        message.contains(
+            "'S' is in no conservation law of the model: the closed voxel and the balance need \
+             its total"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn overlapping_laws_are_refused() {
+    // S -> B + C conserves S + B and S + C, which share S.
+    let sbml = inline_model(
+        &[("S", "Vb"), ("B", "Vc"), ("C", "Vc")],
+        &[(&["S"], &["B", "C"])],
+        "",
+    );
+    let message = refusal("overlap", &sbml);
+    assert!(
+        message.contains("'S'")
+            && message
+                .contains("the voxel engine projects onto disjoint laws with coefficients >= 0"),
+        "{message}"
+    );
+}

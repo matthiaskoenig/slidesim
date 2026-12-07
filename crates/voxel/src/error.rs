@@ -117,6 +117,12 @@ pub enum VoxelError {
         /// The bytes available ([`crate::host::available_host_memory`]).
         available: u64,
     },
+    /// The cell model of the study cannot be coupled to the voxels: sbmlsim-core's CUDA target
+    /// refuses it (events, delays, algebraic rules), or its coupled species, its conservation
+    /// laws or the compartments of its species are not what the voxel engine takes
+    /// ([`crate::cells::CellModel::load`]); or its host build fails. The message names the cause.
+    #[error("the cell model: {0}")]
+    Cells(String),
     /// The CUDA driver, NVRTC or a kernel failed.
     #[error("CUDA: {0}")]
     Cuda(String),
