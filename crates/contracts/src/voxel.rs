@@ -352,9 +352,11 @@ pub struct VoxelOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub curve_dt: Option<f64>,
-    /// Boxes of the grid whose totals the run reports besides the whole grid's `all`: each id
-    /// non-empty, not `all`, free of `/` and `.`, and given once; each box holds a voxel centre.
+    /// Boxes of the grid whose totals the run reports besides the whole grid's `all`, at most a
+    /// thousand ([`REGIONS_LIMIT`]): each id non-empty, not `all`, free of `/` and `.`, and given
+    /// once; each box holds a voxel centre.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = REGIONS_LIMIT))]
     pub regions: Vec<VoxelRegion>,
     /// The MRI protocol: the signal image of the run and its curves per region. Absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -442,7 +444,7 @@ pub struct MriProtocol {
     /// The T2* in s of the tissue without agent, finite and > 0 (default 0.045).
     #[serde(default = "default_mri_t2s_s")]
     pub t2s_s: f64,
-    /// The agents, each a field of the study with its relaxivities.
+    /// The agents, each a field of the study with its relaxivities, at most one per field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<MriAgent>,
 }
@@ -519,7 +521,8 @@ pub struct Shares {
 pub struct CtProtocol {
     /// The attenuation in HU of the tissue without agent, finite.
     pub hu0: f64,
-    /// The agents, each a field of the study with its attenuation per concentration.
+    /// The agents, each a field of the study with its attenuation per concentration, at most one
+    /// per field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<CtAgent>,
 }
@@ -616,6 +619,12 @@ impl VoxelOptions {
         fields: &[FieldSpec],
         cells: Option<&CellsSpec>,
     ) -> Result<(), ContractError> {
+        if self.regions.len() > REGIONS_LIMIT {
+            return Err(invalid(format!(
+                "voxel.regions: at most {REGIONS_LIMIT} regions, got {}",
+                self.regions.len()
+            )));
+        }
         let mut ids = HashSet::new();
         for (n, r) in self.regions.iter().enumerate() {
             let at = format!("voxel.regions[{n}] '{}'", r.id);
@@ -643,7 +652,8 @@ impl VoxelOptions {
         let agent_checks = |key: &str,
                             n: usize,
                             field: &str,
-                            cell_species: &Option<String>|
+                            cell_species: &Option<String>,
+                            agents: &mut HashSet<String>|
          -> Result<(), ContractError> {
             let at = format!("voxel.{key}.agents[{n}] (field '{field}')");
             if !fields.iter().any(|f| f.id == field) {
@@ -651,6 +661,12 @@ impl VoxelOptions {
                 return Err(invalid(format!(
                     "{at}: the study has no field '{field}', its fields are [{}]",
                     ids.join(", ")
+                )));
+            }
+            if !agents.insert(field.to_string()) {
+                return Err(invalid(format!(
+                    "{at}: a second agent of the same field, whose terms would add: give one \
+                     agent per field"
                 )));
             }
             match (cell_species, cells) {
@@ -707,8 +723,9 @@ impl VoxelOptions {
                     strengths()
                 )));
             }
+            let mut agents = HashSet::new();
             for (n, a) in mri.agents.iter().enumerate() {
-                agent_checks("mri", n, &a.field, &a.cell_species)?;
+                agent_checks("mri", n, &a.field, &a.cell_species, &mut agents)?;
                 if mri.field_t.is_none() && a.r1.blood.is_none() {
                     return Err(invalid(format!(
                         "voxel.mri.field_t is absent while voxel.mri.agents[{n}].r1.blood is: \
@@ -737,8 +754,9 @@ impl VoxelOptions {
                     ct.hu0
                 )));
             }
+            let mut agents = HashSet::new();
             for (n, a) in ct.agents.iter().enumerate() {
-                agent_checks("ct", n, &a.field, &a.cell_species)?;
+                agent_checks("ct", n, &a.field, &a.cell_species, &mut agents)?;
                 if let Some(v) = a.k.iter().find(|v| !v.is_finite()) {
                     return Err(invalid(format!(
                         "voxel.ct.agents[{n}].k must be finite, got {v}"
@@ -992,6 +1010,13 @@ impl Study {
 /// million, some tens of MB of totals per field, where a `curve_dt` far below the transport's
 /// step would otherwise make the run hold and take every one of them.
 pub const CURVE_TIMES_LIMIT: u64 = 1_000_000;
+
+/// The most regions of `voxel.regions`, `all` aside: a thousand. A CUDA device keeps the voxel
+/// box of each region and of `all` in the constant memory of the observation's program, 24
+/// bytes each (24 KB at the limit), within the 64 KiB a program has beside its other
+/// constants (the fields' porosities, the agents' coefficients and the protocols', about 100
+/// bytes per field), which NVRTC refuses past them.
+pub const REGIONS_LIMIT: usize = 1000;
 
 /// Checks that `curve_dt` gives at most [`CURVE_TIMES_LIMIT`] curve times over `end`: `k
 /// curve_dt` below `end` (by more than `1e-9 curve_dt`, as a run counts them) and `end`.

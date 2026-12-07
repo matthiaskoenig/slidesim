@@ -3053,6 +3053,52 @@ fn a_region_id_must_be_a_plain_name_given_once() {
     );
 }
 
+/// At most `REGIONS_LIMIT` regions: their boxes are constants of the observation's program on a
+/// CUDA device, which NVRTC refuses past 64 KiB. A study at the limit loads; one more is refused
+/// naming the key, the limit and the count.
+#[test]
+fn a_study_holds_at_most_the_limit_of_regions() {
+    let regions = |count: usize| -> Vec<serde_json::Value> {
+        (0..count)
+            .map(|i| box_region(&format!("r{i}"), [0.0; 3], [800.0; 3]))
+            .collect()
+    };
+    let (value, scene) =
+        observation_study_json(serde_json::json!({"regions": regions(contracts::REGIONS_LIMIT)}));
+    check_voxels_json(value, &scene).unwrap();
+    let error =
+        observation_err(serde_json::json!({"regions": regions(contracts::REGIONS_LIMIT + 1)}));
+    assert!(
+        error.contains("voxel.regions: at most 1000 regions, got 1001"),
+        "{error}"
+    );
+}
+
+/// Two agents of one protocol for the same field would add their terms silently: refused, in
+/// MRI and in CT, naming the second agent and its field; one agent per protocol and field loads.
+#[test]
+fn a_second_agent_of_the_same_field_is_refused() {
+    let error = observation_err(serde_json::json!({
+        "mri": {"field_t": 3.0, "agents": [{"field": "ged"}, {"field": "ged"}]}
+    }));
+    assert!(
+        error.contains("voxel.mri.agents[1] (field 'ged'): a second agent of the same field"),
+        "{error}"
+    );
+    let error = observation_err(serde_json::json!({
+        "ct": {"hu0": 40, "agents": [{"field": "ged", "k": [1, 1, 1]}, {"field": "ged", "k": [2, 2, 2]}]}
+    }));
+    assert!(
+        error.contains("voxel.ct.agents[1] (field 'ged'): a second agent of the same field"),
+        "{error}"
+    );
+    let (value, scene) = observation_study_json(serde_json::json!({
+        "mri": {"field_t": 3.0, "agents": [{"field": "ged"}]},
+        "ct": {"hu0": 40, "agents": [{"field": "ged", "k": [1, 1, 1]}]}
+    }));
+    check_voxels_json(value, &scene).unwrap();
+}
+
 #[test]
 fn a_region_box_needs_min_below_max_on_every_axis() {
     let error = observation_err(

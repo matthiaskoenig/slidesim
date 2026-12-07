@@ -281,7 +281,7 @@
       "description": "The protocol of a CT attenuation image: the tissue's attenuation without agent and what each\nagent adds.",
       "properties": {
         "agents": {
-          "description": "The agents, each a field of the study with its attenuation per concentration.",
+          "description": "The agents, each a field of the study with its attenuation per concentration, at most one\nper field.",
           "items": {
             "$ref": "#/$defs/CtAgent"
           },
@@ -1000,7 +1000,7 @@
       "description": "The protocol of a spoiled gradient echo signal of the tissue: the sequence, the tissue's\nrelaxation without agent and the relaxivities of each agent in each compartment. Defaults are\nthe gadoxetate model's.",
       "properties": {
         "agents": {
-          "description": "The agents, each a field of the study with its relaxivities.",
+          "description": "The agents, each a field of the study with its relaxivities, at most one per field.",
           "items": {
             "$ref": "#/$defs/MriAgent"
           },
@@ -1868,10 +1868,11 @@
           "description": "The precision of the states on a GPU, `single` (default) or `double`."
         },
         "regions": {
-          "description": "Boxes of the grid whose totals the run reports besides the whole grid's `all`: each id\nnon-empty, not `all`, free of `/` and `.`, and given once; each box holds a voxel centre.",
+          "description": "Boxes of the grid whose totals the run reports besides the whole grid's `all`, at most a\nthousand ([`REGIONS_LIMIT`]): each id non-empty, not `all`, free of `/` and `.`, and given\nonce; each box holds a voxel centre.",
           "items": {
             "$ref": "#/$defs/VoxelRegion"
           },
+          "maxItems": 1000,
           "type": "array"
         }
       },

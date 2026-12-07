@@ -43,9 +43,10 @@ pub use summary::{
 };
 pub use voxel::{
     CHUNK, CURVE_TIMES_LIMIT, CtAgent, CtProtocol, DEFAULT_CURVE_DT, GADOXETATE_R1_CELLS, Inflow,
-    MriAgent, MriProtocol, Precision, SINGLE_CELLS_RTOL_MIN, Shares, VoxelField, VoxelOptions,
-    VoxelRegion, VoxelSpec, VoxelTerminals, ZIEMIAN_2021_BLOOD_R1, check_fem, check_voxel_cells,
-    check_voxel_perfusion, check_voxels, grid_dims, level_dims, names_voxel_scene, voxel_field,
+    MriAgent, MriProtocol, Precision, REGIONS_LIMIT, SINGLE_CELLS_RTOL_MIN, Shares, VoxelField,
+    VoxelOptions, VoxelRegion, VoxelSpec, VoxelTerminals, ZIEMIAN_2021_BLOOD_R1, check_fem,
+    check_voxel_cells, check_voxel_perfusion, check_voxels, grid_dims, level_dims,
+    names_voxel_scene, voxel_field,
 };
 pub use voxel_summary::{
     DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION, VoxelCellsSummary,
