@@ -28,15 +28,16 @@ use cudarc::driver::{
 };
 use rayon::prelude::*;
 
-use super::plan::{NONE, PlanSizes};
+use super::plan::{NONE, PlanSizes, boundary_order};
 use super::pyramid::Pyramid;
 use crate::cuda::memory::{
     Buffer, FlowCounts, OUTPUT_PART, Released, output_bytes, plan_build_bytes,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, WellsArg, wells_source};
-use crate::cuda::{CudaDevice, DOT_BLOCKS, Real, cuda_error, linear};
+use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
 use crate::perfusion::DevicePerfusion;
+use crate::reduce::{self, LANES};
 use crate::{PerfusionProblem, VoxelError};
 
 mod view;
@@ -176,6 +177,7 @@ struct PlanArg {
     bound_of: u64,
     bound_flow: u64,
     bound_hmean: u64,
+    bound_key: u64,
     link_start: u64,
     link_index: u64,
     link_flow: u64,
@@ -184,8 +186,8 @@ struct PlanArg {
     wells: WellsArg,
 }
 
-// The kernels' `Plan`: 40 fields of 8 bytes and the wells.
-const _: () = assert!(std::mem::size_of::<PlanArg>() == 40 * 8 + 72);
+// The kernels' `Plan`: 41 fields of 8 bytes and the wells.
+const _: () = assert!(std::mem::size_of::<PlanArg>() == 41 * 8 + 72);
 
 // SAFETY: plain old data of the kernels' `Plan`, field for field.
 unsafe impl DeviceRepr for PlanArg {}
@@ -260,6 +262,7 @@ struct Kernels {
     row_fill: CudaFunction,
     node_rows: CudaFunction,
     row_voxels: CudaFunction,
+    brick_residual: CudaFunction,
 }
 
 /// The scans and sorts of the build on its device.
@@ -368,8 +371,14 @@ pub(crate) struct Flows<R: Real> {
     /// The signed flow of each slot's tissue face towards `+x`, `+y`, `+z` (an axis after the
     /// other), from the cell to its neighbour, in um^3/s; 0 where there is no face.
     pub(crate) flow: Buffer<R>,
-    /// The continuity residual of each slot of the flows in `REAL`, held in `REAL`.
+    /// The continuity residual of each cell in `REAL`, held in `REAL`, in the order of the
+    /// bricks of the grid ([`crate::reduce`]): each brick's tissue cells in ascending in-brick
+    /// position from [`Flows::brick_first`] on, then the nodes in their order. The sweeps'
+    /// compensation reads it side by side.
     pub(crate) residual: Buffer<R>,
+    /// The first of each brick's tissue cells in [`Flows::residual`], and after the last the
+    /// tissue cells: the first node's.
+    pub(crate) brick_first: Buffer<u32>,
     /// The storage of each node in um^3.
     pub(crate) node_storage: Buffer<f64>,
     /// The wells in the trees mode.
@@ -395,6 +404,9 @@ pub(crate) struct Flows<R: Real> {
     pub(crate) bound_hmean: Buffer<f64>,
     /// The boundary of each boundary face, on the host: the totals sum the faces per boundary.
     pub(crate) bound_of_host: Vec<u32>,
+    /// The boundary faces in the order the totals sum them in, on the host: the bead links by
+    /// their keys, then the roots ([`super::plan::boundary_order`]).
+    pub(crate) bound_order: Vec<u32>,
     /// The slot of each voxel, [`NONE`] where it is no cell (and a value past the last voxel's,
     /// the build's, which no kernel reads): the one map of a run, which every field's image and
     /// the cells read the voxels' slots through.
@@ -768,7 +780,7 @@ impl<'a> Builder<'a> {
         let scan_items = scan_items();
         let radix_items = format!("-DRADIX_ITEMS={RADIX_ITEMS}");
         let flags = [scan_items.as_str(), radix_items.as_str()];
-        let source = format!("{}\n{SCAN}\n{SOURCE}", wells_source());
+        let source = format!("{REDUCE}\n{}\n{SCAN}\n{SOURCE}", wells_source());
         let module = device.module("plan", &source, precision, &flags)?;
         let function = |name: &str| module.function(name);
         let k = Kernels {
@@ -792,6 +804,7 @@ impl<'a> Builder<'a> {
             row_counts: function("row_counts")?,
             row_fill: function("row_fill")?,
             node_rows: function("node_rows")?,
+            brick_residual: function("brick_residual")?,
             row_voxels: function("row_voxels")?,
         };
         Ok(Builder { device, k })
@@ -839,6 +852,8 @@ struct Faces<R: Real> {
     bound_hmean: Buffer<f64>,
     /// Where each voxel's bead links start, for the rows (beads alone).
     bead_start: Option<Buffer<u32>>,
+    /// The boundary faces in the order the totals sum them in.
+    order: Vec<u32>,
     /// The boundary faces: the bead links, then the roots.
     count: usize,
     /// The first boundary of the roots, after the beads'.
@@ -1025,15 +1040,15 @@ impl Builder<'_> {
                 down_pa: pa(down)?,
             });
         }
-        let partial = Buffer::<u32>::zeros(device, DOT_BLOCKS as usize)?;
+        let partial = Buffer::<u32>::zeros(device, EXTREMUM_BLOCKS as usize)?;
         let cfg = LaunchConfig {
-            grid_dim: (DOT_BLOCKS, 1, 1),
+            grid_dim: (EXTREMUM_BLOCKS, 1, 1),
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
         let (l, all, pa) = (a.level, ids as u64, address(&partial, s));
         launch!(s, self.k.level_max, cfg, &l, &all, &pa)?;
-        let depth = (download(device, &partial, 0..DOT_BLOCKS as usize, "the depth")?)
+        let depth = (download(device, &partial, 0..EXTREMUM_BLOCKS as usize, "the depth")?)
             .into_iter()
             .max()
             .unwrap_or(0) as usize;
@@ -1128,17 +1143,24 @@ impl Builder<'_> {
             bound_flow: Buffer::zeros(device, count)?,
             bound_hmean: Buffer::zeros(device, count)?,
             bead_start,
+            order: Vec::new(),
             count,
             first_root,
         };
+        // The bead links' keys, read back for their order and given back with the phase.
+        let keys = Buffer::<u64>::zeros(device, bead_links.max(1))?;
         a.bound_cell = address(&faces.bound_cell, s);
         a.bound_of = address(&faces.bound_of, s);
         a.bound_flow = address(&faces.bound_flow, s);
         a.bound_hmean = address(&faces.bound_hmean, s);
+        a.bound_key = address(&keys, s);
         a.flow = address(&faces.flow, s);
         launch!(s, self.k.tissue_flows, linear(voxels, THREADS), &*a)?;
         device.synchronize()?;
         device.note_free_memory()?;
+        let keys = download(device, &keys, 0..bead_links, "the bead links' keys")?;
+        a.bound_key = 0;
+        faces.order = boundary_order(&keys, count);
         // The roots after the bead links, from the host.
         if roots > 0 {
             let cell: Vec<u32> = (problem.graph.roots.iter())
@@ -1156,6 +1178,44 @@ impl Builder<'_> {
             s.memcpy_htod(&q, flow).map_err(copy)?;
         }
         Ok(faces)
+    }
+
+    /// The residuals of the slots `residual` in the order of the bricks of a grid of `dims`
+    /// voxels with `nodes` nodes ([`Flows::residual`]): `slots` the voxels' slots, the nodes'
+    /// and each brick's first cell ([`Flows::brick_first`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where an allocation or the launch fails.
+    fn brick_residual<R: Real>(
+        &self,
+        dims: [usize; 3],
+        nodes: usize,
+        slots: [&Buffer<u32>; 3],
+        residual: &Buffer<R>,
+    ) -> Result<Buffer<R>, VoxelError> {
+        let (device, s) = (self.device, self.stream());
+        let out = Buffer::<R>::zeros(device, residual.slice.len())?;
+        let bricks = reduce::brick_count(dims);
+        let [voxel_slot, node_slot, brick_first] = slots.map(|b| address(b, s));
+        let [nx, ny, nz] = dims.map(|n| n as u64);
+        let counts = [bricks as u64, nodes as u64];
+        let (from, to) = (address(residual, s), address(&out, s));
+        // A warp per brick, then a warp per LANES nodes.
+        launch!(
+            s,
+            self.k.brick_residual,
+            linear(LANES * (bricks + nodes.div_ceil(LANES)), THREADS),
+            &nx,
+            &ny,
+            &nz,
+            &counts[0],
+            &counts[1],
+            &voxel_slot,
+            &node_slot,
+            &brick_first,
+            &from,
+            &to
+        )?;
+        Ok(out)
     }
 
     /// The rows of the tissue cells of `a` (phase 3): each slot's word, neighbours and residual.
@@ -1236,6 +1296,30 @@ impl Builder<'_> {
         };
         Ok((links_of, links as u64, balls))
     }
+}
+
+/// The first of each brick's tissue cells in the order of the bricks of a grid of `dims` voxels
+/// ([`Flows::brick_first`]), the voxels' slots `voxel_slot` ([`NONE`] for no cell), and after the
+/// last brick the tissue cells: the bricks' cells counted on the threads of the rayon pool.
+fn brick_firsts(dims: [usize; 3], voxel_slot: &[u32]) -> Vec<u32> {
+    let bricks = reduce::brick_count(dims) as u64;
+    let counts: Vec<u32> = (0..bricks)
+        .into_par_iter()
+        .map(|brick| {
+            let cells =
+                reduce::brick_voxels(dims, brick).filter(|&v| voxel_slot[v as usize] != NONE);
+            // The slots are 32-bit: the cells number fewer than 2^32.
+            cells.count() as u32
+        })
+        .collect();
+    let mut first = Vec::with_capacity(counts.len() + 1);
+    let mut at = 0u32;
+    first.push(at);
+    for count in counts {
+        at += count;
+        first.push(at);
+    }
+    first
 }
 
 /// The wavefronts of the slots by wavefront `offsets`, and the tasks of the nodes `balls` whose
@@ -1409,6 +1493,18 @@ impl<R: Real> Flows<R> {
         // Of the problem's arrays the flows keep none; of the order the voxels' slots.
         drop((pressure, inputs));
 
+        // 4. The residuals in the order of the bricks, which the sweeps' compensation reads.
+        let brick_first = brick_firsts(grid.dims, &voxel_slot);
+        debug_assert_eq!(brick_first.last().copied(), Some(a.tissue_cells as u32));
+        let brick_first = Buffer::from_host(device, &brick_first)?;
+        let residual = b.brick_residual(
+            grid.dims,
+            nodes,
+            [&order.index, &order.node_slot_d, &brick_first],
+            &rows.residual,
+        )?;
+        drop(rows.residual);
+
         // The wavefronts and the balls' tasks, the nodes' in-flows, on the host.
         let (wavefronts, tasks) = wavefronts(problem, &order.offsets, &balls, &order.node_slot);
         let task_count = tasks.len() as u64;
@@ -1472,7 +1568,8 @@ impl<R: Real> Flows<R> {
             word: rows.word,
             nb: rows.nb,
             flow: faces.flow,
-            residual: rows.residual,
+            residual,
+            brick_first,
             node_storage: Buffer::from_host(device, &storage)?,
             wells,
             node_start: Buffer::from_host(device, &node_start)?,
@@ -1485,6 +1582,7 @@ impl<R: Real> Flows<R> {
             bound_flow: faces.bound_flow,
             bound_hmean: faces.bound_hmean,
             bound_of_host,
+            bound_order: faces.order,
             voxel_slots: order.index,
             voxel_slot,
             node_slot: order.node_slot,

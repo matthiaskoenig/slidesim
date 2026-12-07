@@ -34,11 +34,13 @@ use download::Downloads;
 /// The source of the definitions every kernel source starts with.
 pub(crate) const COMMON: &str = include_str!("../../kernels/common.cuh");
 
-/// The threads of a block of the dot product's first pass.
-pub(crate) const DOT_THREADS: u32 = 256;
+/// The source of the sums per fixed brick of the grid ([`crate::reduce`]), which a kernel source
+/// that sums over the voxels is put after.
+pub(crate) const REDUCE: &str = include_str!("../../kernels/reduce.cuh");
 
-/// The blocks of the dot product's first pass, and the threads of its second.
-pub(crate) const DOT_BLOCKS: u32 = 1024;
+/// The blocks of a fixed-order extremum's first pass (the transport's bounds, the build's
+/// depth), and the threads of its second.
+pub(crate) const EXTREMUM_BLOCKS: u32 = 1024;
 
 /// The threads of the block of the multigrid's coarsest level, a thread per cell.
 pub(crate) const COARSEST_THREADS: u32 = 512;
@@ -63,10 +65,9 @@ pub const SINGLE_OPTIONS: [&str; 1] = ["--ftz=true"];
 
 /// The constants every kernel source is compiled with (`-D<name>=<value>`), so the kernels and
 /// the launches agree and the constants enter the PTX cache's key.
-fn defines() -> [String; 6] {
+fn defines() -> [String; 5] {
     [
-        format!("-DDOT_THREADS={DOT_THREADS}"),
-        format!("-DDOT_BLOCKS={DOT_BLOCKS}"),
+        format!("-DEXTREMUM_BLOCKS={EXTREMUM_BLOCKS}"),
         format!("-DCOARSEST={COARSEST}"),
         format!("-DCOARSEST_THREADS={COARSEST_THREADS}"),
         format!("-DBRICK={}", crate::reduce::BRICK),

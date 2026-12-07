@@ -31,8 +31,8 @@ use super::{Agent, ImageWeight, Observation, RegionSums, invalid};
 use crate::VoxelError;
 use crate::cells::Cells;
 use crate::cuda::memory::{Buffer, OBSERVE_PART, Released, observe_bytes};
-use crate::cuda::{CudaDevice, array, cuda_error, linear, literal};
-use crate::reduce::{LANES, Neumaier, bricks, tree_combine};
+use crate::cuda::{CudaDevice, REDUCE, array, cuda_error, linear, literal};
+use crate::reduce::{LANES, Neumaier, brick_count, tree_combine};
 use crate::transport::device_plan::{FlowsIn, address, download};
 use crate::transport::{PendingLevels, Transport};
 
@@ -42,9 +42,6 @@ pub(crate) static FAIL_SNAPSHOTS: AtomicBool = AtomicBool::new(false);
 
 /// The kernels of the observation, after its constants and the fixed-brick sums.
 const SOURCE: &str = include_str!("../../kernels/observe.cu");
-
-/// The fixed-brick sums the kernels include.
-const REDUCE: &str = include_str!("../../kernels/reduce.cuh");
 
 /// The threads of a block of the kernels (`observe.cu`'s `OBSERVE_THREADS`), whole warps: the
 /// sums are a warp per brick.
@@ -244,7 +241,7 @@ impl DeviceObservation {
         };
         let fields = of.fields.len();
         let groups = lumen.groups();
-        let brick_count = bricks(of.grid.dims).iter().product::<usize>();
+        let brick_count = brick_count(of.grid.dims);
         let q = of.quantities();
         // The buffers in the order of `observe_buffers`.
         let parts: [&[u32]; MAP_PARTS] = [
@@ -466,7 +463,7 @@ impl<'a> DeviceView<'a> {
         // SAFETY: as the groups' launch ([`DeviceView::new`]): four sums per field.
         unsafe { builder.launch(linear(fields, OBSERVE_THREADS)) }
             .map_err(|e| cuda_error("the kernel outside", e))?;
-        let brick_count = bricks(of.grid.dims).iter().product::<usize>();
+        let brick_count = brick_count(of.grid.dims);
         // The parts of the quantities (`observe.cu`'s `OBS_PARTS`): each field's, the MRI's and
         // the CT's, a launch each per region, so a thread's sums do not grow with the fields.
         let parts = fields + usize::from(of.mri.is_some()) + usize::from(of.ct.is_some());

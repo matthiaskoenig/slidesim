@@ -88,10 +88,11 @@ use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
 
 use super::scan::{SCAN_ITEMS, SCAN_THREADS};
 use super::wells::wells_buffers;
-use super::{CudaDevice, DOT_BLOCKS, cuda_error, fits};
+use super::{CudaDevice, cuda_error, fits};
 use crate::cells::CellModel;
 use crate::perfusion::balance::BeadFaces;
 use crate::perfusion::multigrid::level_dims;
+use crate::reduce;
 use crate::transport::PlanSizes;
 use crate::{PerfusionProblem, VoxelError, WellSizes};
 
@@ -189,10 +190,11 @@ pub(crate) fn perfusion_buffers(
         let m = bead_voxels as u64;
         buffers.extend([m.saturating_mul(4), m.saturating_mul(8)]);
     }
-    // The dot product's partial sums and result; the magnitudes' per block of voxels and their
-    // two sums.
+    // The dot product's sums per brick of the grid and result; the magnitudes' per block of
+    // voxels and their two sums.
+    let bricks = grid_bricks(dims).max(1);
     let blocks = voxels.div_ceil(crate::perfusion::BLOCK as u64).max(1);
-    buffers.extend([8 * u64::from(DOT_BLOCKS), 8, blocks.saturating_mul(8), 16]);
+    buffers.extend([bricks.saturating_mul(8), 8, blocks.saturating_mul(8), 16]);
     buffers
 }
 
@@ -280,7 +282,8 @@ impl FlowCounts {
 /// links, per well its box's rows, the wells of each node, and per task of the nodes' balls its
 /// description. Per node its storage, its in-flows and its slot; per boundary face its cell,
 /// boundary, flow and the harmonic mean of its voxels' tissue fractions; per voxel its slot (4
-/// bytes), the run's one map, which the fields' images and the cells read.
+/// bytes), the run's one map, which the fields' images and the cells read (the last buffer);
+/// per brick of the grid its first cell in the residuals (4 bytes).
 pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
@@ -314,6 +317,7 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
         bytes(s.boundary_faces, real),
         bytes(s.boundary_faces, 8),
         bytes(s.nodes, 4),
+        grid_bricks(s.dims).saturating_add(1).saturating_mul(4),
         voxel_slots_bytes(s),
     ]);
     buffers
@@ -351,14 +355,14 @@ pub fn voxel_map_bytes(sizes: &PlanSizes, precision: Precision) -> u64 {
 /// (single precision alone) and the diffusive conductances of its three faces towards `+x`, `+y`,
 /// `+z` in `REAL`: 28 bytes per cell in single, 40 in double. In the trees mode per task of the
 /// nodes' balls its two sums and per well a node's counter. Per boundary face its diffusive
-/// conductance and its inflow and outflow as compensated sums; per block of cells the
-/// compensation's sum and the amounts' partial sums; per node its value gathered; the step's
-/// buffer.
+/// conductance and its inflow and outflow as compensated sums; per brick of the grid and per chunk
+/// of the nodes ([`crate::reduce`]) the compensation's sum and the amounts' partial sum, each
+/// compensated; per node its value gathered; the step's buffer.
 pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     let s = sizes;
-    let blocks = s.cells.div_ceil(crate::perfusion::BLOCK as u64);
+    let parts = grid_bricks(s.dims).saturating_add(reduce::chunks(s.nodes as usize) as u64);
     let register = match precision {
         Precision::Single => s.cells,
         Precision::Double => 1,
@@ -379,8 +383,8 @@ pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Prec
         bytes(s.boundary_faces, real),
         bytes(s.boundary_faces.saturating_mul(2), 8),
         bytes(s.boundary_faces.saturating_mul(2), 8),
-        bytes(blocks.saturating_mul(2), 8),
-        bytes(blocks.saturating_mul(4), 8),
+        bytes(parts.saturating_mul(2), 8),
+        bytes(parts.saturating_mul(2), 8),
         bytes(s.nodes, real),
         bytes(s.boundaries.saturating_mul(2).saturating_add(3), 8),
     ]);
@@ -456,9 +460,11 @@ pub fn device_perfusion_bytes(voxels: u64) -> u64 {
 ///   sorts and the sorts' counts, a 16th of a value per cell; the wells and the nodes' rows; in
 ///   the trees mode the voxels of the balls' links into their nodes (room for every link).
 /// - The faces' flows: the perfusion, the voxels' fractions and indices, the bead links' starts,
-///   the slots' flows and the boundary faces.
+///   the slots' flows and the boundary faces with the bead links' keys.
 /// - The rows: the voxels' pressures, fractions and indices (with beads the bead links' starts)
 ///   and the flows' buffers ([`flows_buffers`]) with the scans' sums.
+/// - The residuals in the order of the bricks: the flows' buffers and the slots' residuals in
+///   their order.
 pub fn plan_build_bytes(sizes: &PlanSizes, beads: bool, precision: Precision) -> u64 {
     let real = real_bytes(precision);
     let s = sizes;
@@ -511,6 +517,8 @@ pub fn plan_build_bytes(sizes: &PlanSizes, beads: bool, precision: Precision) ->
         v.saturating_add(1).saturating_mul(4),
         c.saturating_mul(3).saturating_mul(real),
         s.boundary_faces.max(1).saturating_mul(16 + real),
+        // The bead links' keys, read back for their order.
+        s.boundary_faces.max(1).saturating_mul(8),
     ]);
     let mut rows = problem;
     rows.push(v.saturating_mul(8));
@@ -518,13 +526,23 @@ pub fn plan_build_bytes(sizes: &PlanSizes, beads: bool, precision: Precision) ->
         // The bead links' starts, which the tissue cells' rows read.
         rows.push(v.saturating_add(1).saturating_mul(4));
     }
-    rows.extend(flows_buffers(s, &FlowCounts::room(s), precision));
+    let flows = flows_buffers(s, &FlowCounts::room(s), precision);
+    rows.extend(flows.iter().copied());
     rows.push(c.div_ceil(2048).saturating_mul(4));
-    [order, faces, rows]
+    // The residuals put in the order of the bricks: the flows' buffers and the slots' residuals
+    // twice.
+    let mut bricked = flows;
+    bricked.push(c.saturating_mul(real));
+    [order, faces, rows, bricked]
         .iter()
         .map(|phase| pool_bytes(phase))
         .max()
         .unwrap_or(0)
+}
+
+/// The bricks of a grid of `dims` voxels ([`crate::reduce::bricks`]), saturating at `u64::MAX`.
+fn grid_bricks(dims: [usize; 3]) -> u64 {
+    (reduce::bricks(dims).iter()).fold(1u64, |n, &b| n.saturating_mul(b as u64))
 }
 
 /// The keys of a tile of a radix pass of the build (`plan.cu`'s `THREADS * RADIX_ITEMS`) over 256.
@@ -638,8 +656,7 @@ pub(crate) const CELL_COUNTS: usize = 4;
 pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
-    let bricks =
-        (crate::reduce::bricks(sizes.dims).iter()).fold(1u64, |n, &b| n.saturating_mul(b as u64));
+    let bricks = grid_bricks(sizes.dims);
     let (stored, amounts) = (model.stored.len(), model.amount_count() as u64);
     vec![
         bytes(sizes.cells.saturating_mul(stored as u64), real),

@@ -24,28 +24,21 @@
 // One launch per wavefront (`wavefront`): the cells of the wavefront a thread each, but the nodes
 // whose balls flow into them, whose links are summed by tasks of a warp each: a task sums 32 rows
 // of a ball's box, a lane per row along it, and the 32 rows' sums in the tree of the CPU's
-// `row_tree_sum` (pairs of aligned blocks of rows, the rows past the last 0); the warp of the
+// `tree_combine` (pairs of aligned blocks of rows, the rows past the last 0); the warp of the
 // node's last task to finish combines its tasks' sums in the same tree, 32 at a time, and
 // finishes the node. Then the boundary faces' amounts (`book_faces`, a thread per face, R27) and
-// the compensation's amount of each block of CELL_BLOCK slots (`book_continuity`, a warp per
-// block). The step, the buffers of the values at its start and at its end, and the boundaries'
-// inflow at its start and at its end are read from the device (`Arrays::step`), so one CUDA graph
-// of these launches serves every step. No value is written by two threads, every sum runs in a
-// fixed order and no atomic adds a float (a node's tasks count their finishing with an atomic,
-// but its sum is the same whichever finishes last): a run gives the same bits on every run of
-// the same build on the same device.
+// the compensation's amount of each brick of the grid and each chunk of the nodes in the shape
+// of reduce.cuh (`book_continuity`, a warp each, through the voxels' slots). The step, the
+// buffers of the values at its start and at its end, and the boundaries' inflow at its start and
+// at its end are read from the device (`Arrays::step`), so one CUDA graph of these launches
+// serves every step. No value is written by two threads, every sum runs in a fixed order and no
+// atomic adds a float (a node's tasks count their finishing with an atomic, but its sum is the
+// same whichever finishes last): a run gives the same bits on every run of the same build on the
+// same device. The engine puts reduce.cuh before this file.
 
-#ifndef CELL_BLOCK
-#error "the engine defines CELL_BLOCK, the cells of a block of the compensation's sums"
-#endif
 #ifndef WAVEFRONT_THREADS
 #error "the engine defines WAVEFRONT_THREADS, the threads of a block of a wavefront"
 #endif
-#ifndef CONTINUITY_LANES
-#error "the engine defines CONTINUITY_LANES, the lanes of a block's compensation's sum"
-#endif
-// The CPU sums a block's compensation in as many lanes as a warp here has threads.
-static_assert(CONTINUITY_LANES == 32, "the CPU's lanes are a warp's threads");
 
 // Whether the values are in single precision, with a register per cell.
 constexpr bool SINGLE = sizeof(REAL) == 4;
@@ -83,7 +76,6 @@ struct Arrays {
     u64 cells;         // the cells, the slots
     u64 boundaries;    // the boundaries
     u64 bound_n;       // the boundary faces
-    u64 blocks;        // the blocks of CELL_BLOCK slots
     double porosity;   // a tissue cell's storage is porosity * tissue * volume
     double volume;     // the volume of a voxel in um^3
     double open;       // a tissue face's diffusive conductance is open * hmean(tissue)
@@ -96,7 +88,8 @@ struct Arrays {
     const REAL* flow;            // per axis and slot: the signed flow of its face towards +axis
     const REAL* diffusive;       // per axis and slot: the diffusive conductance of that face
     double* reg;                 // per slot: the register (single precision alone)
-    const REAL* residual;        // per slot: the continuity residual, rounded to REAL
+    const REAL* residual;        // per cell in the order of the bricks (`Parts::brick_first`,
+                                 // then the nodes): the continuity residual, rounded to REAL
     const double* node_storage;  // per node: its storage
     const u32* link_start;       // per slot and one more: its in-flowing links' start (none: beads)
     const u32* link_index;       // per link: the slot it flows from
@@ -119,9 +112,24 @@ struct Arrays {
     const double* bound_hmean;   // per boundary face: the harmonic mean of a bead link's tissue
     double* inflow;              // per boundary face: the amount entered, a compensated sum
     double* outflow;             // per boundary face: the amount left, a compensated sum
-    double* continuity;          // per block: the compensation's amount, a compensated sum
+    double* continuity;          // per brick, then per chunk of the nodes: the compensation's
+                                 // amount, a compensated sum
 };
-static_assert(sizeof(Arrays) == 38 * 8, "the Rust ArraysArg");
+static_assert(sizeof(Arrays) == 37 * 8, "the Rust ArraysArg");
+
+// The parts of the sums over the cells (reduce.cuh), for the kernels that take them alone (the
+// wavefronts' launches keep the smaller `Arrays`): the Rust `transport::gpu::PartsArg`, field for
+// field, every field 8 bytes.
+struct Parts {
+    u64 bricks;              // the bricks of the grid
+    u64 nodes;               // the nodes, the last cells
+    u64 nx, ny, nz;          // the grid's voxels along x, y and z
+    const u32* voxel_slot;   // per voxel: its slot, NONE where it is no cell
+    const u32* node_slots;   // per node: its slot
+    const u32* brick_first;  // per brick: its first cell in the order of the bricks; the cells
+                             // of the bricks after the last
+};
+static_assert(sizeof(Parts) == 8 * 8, "the Rust PartsArg");
 
 // The threads of a block of the sweep's kernels.
 constexpr u32 SWEEP_THREADS = 256;
@@ -147,13 +155,6 @@ __device__ __forceinline__ double tissue_storage(const Arrays& a, float t) {
 // The storage of the cell of the word `w` in a slot.
 __device__ __forceinline__ double storage_of(const Arrays& a, u32 w) {
     return (w & NODE) ? a.node_storage[w & ~(NODE | BALL)] : tissue_storage(a, __uint_as_float(w));
-}
-
-// `value` added to the compensated sum (`sum`, `c`): the CPU's `Neumaier::add`.
-__device__ __forceinline__ void neumaier_add(double& sum, double& c, double value) {
-    const double t = sum + value;
-    c += fabs(sum) >= fabs(value) ? (sum - t) + value : (value - t) + sum;
-    sum = t;
 }
 
 // The register of the slot `s`: read before the cell's sums, with its other loads.
@@ -278,7 +279,7 @@ __device__ void node_cell(const Arrays& a, u64 s, u64 n, double h, const REAL* u
     finish(a, s, uc, reg, storage, q_in, adv, 0.0, h, next);
 }
 
-// The values `q` and `adv` of the 32 lanes of a warp summed in the tree of `row_tree_sum`, in
+// The values `q` and `adv` of the 32 lanes of a warp summed in the tree of `tree_combine`, in
 // lane 0: the aligned pairs, round by round.
 __device__ __forceinline__ void lane_tree(u32 lane, double& q, double& adv) {
     for (u32 off = 1; off < 32; off <<= 1) {
@@ -291,7 +292,7 @@ __device__ __forceinline__ void lane_tree(u32 lane, double& q, double& adv) {
     }
 }
 
-// The sums of a ball's box's rows in the tree of `row_tree_sum`, over aligned blocks of rows
+// The sums of a ball's box's rows in the tree of `tree_combine`, over aligned blocks of rows
 // pushed one after the other (`push`, by lane 0, each of the same rows, but the last, which may
 // be short): a stack of subtrees, `stack_q` and `stack_adv` of `stack_rows` blocks each, in
 // shared memory, joined while two of as many blocks are on top.
@@ -449,82 +450,118 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) book_faces(const Arr
     const u32 s = a.bound_cell[f], b = a.bound_of[f];
     const double q = a.advect ? (double)a.bound_flow[f] : 0.0;
     const REAL d = a.bound_diffusive[f];
-    double in = a.inflow[2 * f], in_c = a.inflow[2 * f + 1];
-    double out = a.outflow[2 * f], out_c = a.outflow[2 * f + 1];
+    Neumaier in = {a.inflow[2 * f], a.inflow[2 * f + 1]};
+    Neumaier out = {a.outflow[2 * f], a.outflow[2 * f + 1]};
     if (q > 0.0) {
-        neumaier_add(in, in_c, h * (q * inflow_end(a, b)));
+        neumaier_add(&in, h * (q * inflow_end(a, b)));
     } else if (q < 0.0) {
-        neumaier_add(out, out_c, h * (-q * (double)step_next(a)[s]));
+        neumaier_add(&out, h * (-q * (double)step_next(a)[s]));
     }
     if (d > (REAL)0) {
         const double amount = h * ((double)d * (inflow_start(a, b) - (double)step_u(a)[s]));
         if (amount >= 0.0) {
-            neumaier_add(in, in_c, amount);
+            neumaier_add(&in, amount);
         } else {
-            neumaier_add(out, out_c, -amount);
+            neumaier_add(&out, -amount);
         }
     }
-    a.inflow[2 * f] = in;
-    a.inflow[2 * f + 1] = in_c;
-    a.outflow[2 * f] = out;
-    a.outflow[2 * f + 1] = out_c;
+    a.inflow[2 * f] = in.sum;
+    a.inflow[2 * f + 1] = in.compensation;
+    a.outflow[2 * f] = out.sum;
+    a.outflow[2 * f + 1] = out.compensation;
 }
 
-// The compensation's amount of the step `h d u'` of each block of CELL_BLOCK slots, a warp
-// each: the lane `j` summing the block's slots `j` apart from its first by 32 (side by side in
-// the memory, as the warp reads them), the lanes' sums merged in their order and the block's
-// merged into its sum over the steps (the CPU's `Sweep::book`).
-extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) book_continuity(const Arrays a) {
-    const u64 b = ((u64)blockIdx.x * SWEEP_THREADS + threadIdx.x) / 32;
-    const u32 lane = threadIdx.x % 32;
-    if (b >= a.blocks) return;
+// The parts of `p`: its bricks, then the chunks of its nodes (reduce.cuh).
+__device__ __forceinline__ u64 parts_of(const Parts& p) {
+    return p.bricks + (p.nodes + REDUCE_BRICK_VOXELS - 1) / REDUCE_BRICK_VOXELS;
+}
+
+// Lane `lane`'s share of the sum of `value_of(s)` over the cells of part `w` of `p`: the brick
+// `w` of the grid (its voxels' slots, those that are cells) where `w` is below the bricks, else
+// the chunk `w - bricks` of the nodes (their slots), in the shape of reduce.cuh. The CPU's
+// `brick_sum` over the voxels' cells and `chunk_sum` over the nodes.
+template <typename F>
+__device__ __forceinline__ Neumaier cells_lane_sum(const Parts& p, u64 w, u32 lane, F value_of) {
+    if (w < p.bricks) {
+        const unsigned long long dims[3] = {p.nx, p.ny, p.nz};
+        unsigned int origin[3];
+        brick_origin(w, dims, origin);
+        return brick_lane_sum(origin, dims, lane, [&](u64 v, bool* present) {
+            const u32 s = p.voxel_slot[v];
+            *present = s != NONE;
+            return *present ? value_of(s) : 0.0;
+        });
+    }
+    return chunk_lane_sum(w - p.bricks, p.nodes, lane,
+                          [&](u64 n) { return value_of(p.node_slots[n]); });
+}
+
+// The compensation's amount of the step `h d u'` of each part of `p` (the bricks of the grid,
+// then the chunks of the nodes), a warp each: the sum in the shape of reduce.cuh merged into the
+// part's sum over the steps (the CPU's `Sweep::book`). A field that is not advected has no
+// residual (its flows are 0): it adds `h 0 u'`, as the CPU's plan's residual of 0.
+//
+// The residual is read in the order of the bricks (`Parts::brick_first`), side by side with the
+// other lanes, by the rank of the cell in its brick or the node's index; only the values `u'`
+// are gathered through the slots.
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
+    book_continuity(const Arrays a, const Parts p) {
+    const u64 w = ((u64)blockIdx.x * SWEEP_THREADS + threadIdx.x) / LANES;
+    const u32 lane = threadIdx.x % LANES;
+    // A warp's threads leave together: the launch is of whole warps.
+    if (w >= parts_of(p)) return;
     const double h = step_h(a);
     const REAL* next = step_next(a);
-    const u64 first = b * CELL_BLOCK;
-    const u64 end = first + CELL_BLOCK < a.cells ? first + CELL_BLOCK : a.cells;
-    double sum = 0.0, c = 0.0;
     // The residual is held in REAL: in single, rounded to float, which moves the balance by
     // about 1e-14 of the amount (the residual is about 1e-7 of a cell's throughput).
-    // A field that is not advected has no residual (its flows are 0).
-    for (u64 s = first + lane; a.advect && s < end; s += 32) {
-        neumaier_add(sum, c, h * (double)a.residual[s] * (double)next[s]);
+    const auto term = [&](u32 s, u64 at) {
+        const double d = a.advect ? (double)a.residual[at] : 0.0;
+        return h * d * (double)next[s];
+    };
+    Neumaier sum;
+    if (w < p.bricks) {
+        const unsigned long long dims[3] = {p.nx, p.ny, p.nz};
+        unsigned int origin[3];
+        brick_origin(w, dims, origin);
+        const u64 first = p.brick_first[w];
+        sum = brick_lane_sum_ranked(
+            origin, dims, lane,
+            [&](u64 v, bool* present) {
+                const u32 s = p.voxel_slot[v];
+                *present = s != NONE;
+                return s;
+            },
+            [&](u32 s, u32 rank) { return term(s, first + rank); });
+    } else {
+        const u64 tissue = p.brick_first[p.bricks];
+        sum = chunk_lane_sum(w - p.bricks, p.nodes, lane,
+                             [&](u64 n) { return term(p.node_slots[n], tissue + n); });
     }
-    double block = 0.0, block_c = 0.0;
-    for (u32 j = 0; j < 32; ++j) {
-        const double sj = __shfl_sync(FULL, sum, j), cj = __shfl_sync(FULL, c, j);
-        neumaier_add(block, block_c, sj);
-        neumaier_add(block, block_c, cj);
-    }
+    sum = brick_merge_lanes(sum);
     if (lane != 0) return;
-    double total = a.continuity[2 * b], total_c = a.continuity[2 * b + 1];
-    neumaier_add(total, total_c, block);
-    neumaier_add(total, total_c, block_c);
-    a.continuity[2 * b] = total;
-    a.continuity[2 * b + 1] = total_c;
+    Neumaier total = {a.continuity[2 * w], a.continuity[2 * w + 1]};
+    neumaier_merge(&total, sum);
+    a.continuity[2 * w] = total.sum;
+    a.continuity[2 * w + 1] = total.compensation;
 }
 
-// The amounts `sum S u` (with the register in single precision) of the tissue cells and of the
-// nodes of each block of CELL_BLOCK slots of the values `u`, a thread each, as two compensated
-// sums into `out` (four values per block: the tissue's, then the nodes'): the CPU's
-// `Sweep::amounts`, whose blocks the host merges in their order.
+// The amounts `sum S u` (with the register in single precision) of each part of `p` (the bricks
+// of the grid, then the chunks of the nodes) of the values `u`, a warp each, as compensated sums
+// into `out` (two values each) in the shape of reduce.cuh: the CPU's `Sweep::amounts`, whose
+// bricks and chunks the host combines in the fixed tree.
 extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
-    amount_blocks(const Arrays a, const REAL* u, double* out) {
-    const u64 b = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
-    if (b >= a.blocks) return;
-    const u64 first = b * CELL_BLOCK;
-    const u64 end = first + CELL_BLOCK < a.cells ? first + CELL_BLOCK : a.cells;
-    double sums[2] = {0.0, 0.0}, c[2] = {0.0, 0.0};
-    for (u64 s = first; s < end; ++s) {
-        const u32 w = a.word[s];
-        double value = storage_of(a, w) * (double)u[s];
+    amount_bricks(const Arrays a, const Parts p, const REAL* u, double* out) {
+    const u64 w = ((u64)blockIdx.x * SWEEP_THREADS + threadIdx.x) / LANES;
+    const u32 lane = threadIdx.x % LANES;
+    if (w >= parts_of(p)) return;
+    const Neumaier sum = brick_merge_lanes(cells_lane_sum(p, w, lane, [&](u32 s) {
+        double value = storage_of(a, a.word[s]) * (double)u[s];
         if (SINGLE) value = value + a.reg[s];
-        const int k = (w & NODE) ? 1 : 0;
-        neumaier_add(sums[k], c[k], value);
-    }
-    out[4 * b] = sums[0];
-    out[4 * b + 1] = c[0];
-    out[4 * b + 2] = sums[1];
-    out[4 * b + 3] = c[1];
+        return value;
+    }));
+    if (lane != 0) return;
+    out[2 * w] = sum.sum;
+    out[2 * w + 1] = sum.compensation;
 }
 
 // The values `u` of the slots `slots[0..n]` into `out`: the nodes' values, a thread each.

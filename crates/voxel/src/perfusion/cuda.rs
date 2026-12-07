@@ -44,10 +44,11 @@ use crate::cuda::memory::{
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, wells_source};
 use crate::cuda::{
-    COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, Module, Real, check_launch_dims,
-    cuda_error, grid3, linear,
+    COARSEST_THREADS, CudaDevice, Module, REDUCE, Real, check_launch_dims, cuda_error, grid3,
+    linear,
 };
 use crate::fractions::SAMPLES;
+use crate::reduce::{LANES, brick_count};
 use crate::{PerfusionProblem, VoxelError, WellSizes};
 
 /// The source of the conjugate gradient's double precision vectors and operator.
@@ -58,6 +59,9 @@ const MULTIGRID: &str = include_str!("../../kernels/multigrid.cu");
 
 /// The threads of a block of the kernels over a vector.
 const BLOCK: u32 = 256;
+
+/// The threads of the block that combines the dot product's bricks in the fixed tree.
+const TREE_THREADS: u32 = 1024;
 
 /// The threads of a block of the magnitudes' sums, a lane per [`SUM_BLOCK`] voxels (`vector.cu`'s
 /// `MAGNITUDE_THREADS`): few, so the sums spread over the device's multiprocessors.
@@ -116,10 +120,10 @@ struct Kernels {
     axpy: CudaFunction,
     /// `y = x + b y`.
     xpby: CudaFunction,
-    /// The dot product's first pass.
-    dot_partial: CudaFunction,
-    /// The dot product's second pass.
-    dot_final: CudaFunction,
+    /// The dot product's sums per brick of the grid.
+    brick_dot: CudaFunction,
+    /// The dot product's bricks combined in the fixed tree.
+    dot_tree: CudaFunction,
     /// The magnitudes of the tissue's rows of the residual, summed per block of voxels.
     magnitude_blocks: CudaFunction,
     /// A sum of values one after the other.
@@ -151,7 +155,12 @@ struct Kernels {
 impl Kernels {
     /// The kernels on `device`, the multigrid's in `precision`.
     fn load(device: &CudaDevice, precision: Precision) -> Result<Kernels, VoxelError> {
-        let vector = device.module("vector", VECTOR, Precision::Double, &[])?;
+        let vector = device.module(
+            "vector",
+            &format!("{REDUCE}\n{VECTOR}"),
+            Precision::Double,
+            &[],
+        )?;
         let multigrid = device.module("multigrid", MULTIGRID, precision, &[])?;
         let variants = |name: &str| -> Result<Variants, VoxelError> {
             Ok(Variants {
@@ -163,8 +172,8 @@ impl Kernels {
             apply: vector.function("apply")?,
             axpy: vector.function("axpy")?,
             xpby: vector.function("xpby")?,
-            dot_partial: vector.function("dot_partial")?,
-            dot_final: vector.function("dot_final")?,
+            brick_dot: vector.function("brick_dot")?,
+            dot_tree: vector.function("dot_tree")?,
             magnitude_blocks: vector.function("magnitude_blocks")?,
             sum_in_order: vector.function("sum_in_order")?,
             pressures: vector.function("pressures")?,
@@ -642,7 +651,7 @@ struct Gpu<'a, R> {
     faces: BeadFaces,
     /// The free voxels of `faces` on the device.
     gathered: Option<Gathered>,
-    /// The dot product's partial sums.
+    /// The dot product's sums per brick of the grid ([`crate::reduce`]).
     partial: Buffer<f64>,
     /// The dot product.
     out: Buffer<f64>,
@@ -983,7 +992,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             wells,
             faces,
             gathered,
-            partial: Buffer::zeros(device, DOT_BLOCKS as usize)?,
+            partial: Buffer::zeros(device, brick_count(problem.grid.dims).max(1))?,
             out: Buffer::zeros(device, 1)?,
             blocks: Buffer::zeros(device, voxels.div_ceil(SUM_BLOCK).max(1))?,
             magnitudes: Buffer::zeros(device, 2)?,
@@ -1124,36 +1133,38 @@ impl<'a, R: Real> Gpu<'a, R> {
         upload(device, &tissue.rhs, &mut self.t[B])
     }
 
-    /// The dot product of the vectors in slots `a` and `b`: the tissue's part on the device,
-    /// then the nodes' on the host.
+    /// The dot product of the vectors in slots `a` and `b`: the tissue's part on the device, a
+    /// plain sum per brick of the grid combined in the fixed tree ([`crate::reduce`]), then the
+    /// nodes' on the host.
     fn dot(&mut self, a: usize, b: usize) -> Result<f64, VoxelError> {
         let device = self.device;
-        let n = self.t[a].slice.len() as u64;
-        let first = LaunchConfig {
-            grid_dim: (DOT_BLOCKS, 1, 1),
-            block_dim: (DOT_THREADS, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let dims = self.problem.grid.dims;
+        let bricks = brick_count(dims);
+        let [nx, ny, nz] = dims.map(|n| n as u64);
         let (ta, tb) = (&self.t[a].slice, &self.t[b].slice);
         launch!(
             device,
-            self.k.dot_partial,
-            first,
-            &n,
+            self.k.brick_dot,
+            linear(LANES * bricks, BLOCK),
+            &nx,
+            &ny,
+            &nz,
             ta,
             tb,
             &mut self.partial.slice
         )?;
-        let last = LaunchConfig {
+        let tree = LaunchConfig {
             grid_dim: (1, 1, 1),
-            block_dim: (DOT_BLOCKS, 1, 1),
+            block_dim: (TREE_THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
+        let n = bricks as u64;
         launch!(
             device,
-            self.k.dot_final,
-            last,
-            &self.partial.slice,
+            self.k.dot_tree,
+            tree,
+            &mut self.partial.slice,
+            &n,
             &mut self.out.slice
         )?;
         let mut tissue = [0.0];

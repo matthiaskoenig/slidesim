@@ -277,8 +277,10 @@ GPU:
   wells summed in the CPU's order; the solution's pressures (NaN outside the unknowns, the beads'
   at their voxels) and the terminals' flows are computed there too, and the pressures downloaded
   through page-locked buffers;
-- every reduction has a fixed shape (a first pass of 1024 blocks of 256 threads, then one
-  block), so a run gives the same bits on the same build and device;
+- every reduction has a fixed shape, so a run gives the same bits on the same build and device:
+  a dot product sums each fixed brick of \(16^3\) voxels of the grid in a warp (lane \(j\)
+  adding every 32nd voxel from \(j\), the lanes merged in order) and combines the bricks in a
+  fixed tree, a shape that does not depend on how the grid is cut between cards;
 - the memory a solve needs is computed from the grid before anything is allocated, about 92
   bytes per voxel in single precision and 103 in double (the measured peaks below, less the CUDA
   context of about 0.4 GiB, give 91 and 103 at 100 um), with wells their arrays and their links

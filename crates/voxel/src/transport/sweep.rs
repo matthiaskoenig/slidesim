@@ -21,7 +21,7 @@
 //! +x, +y, +z and its edges ascending, its well links, its boundary faces. A voxel's well links
 //! are in the order of the wells; a node's over its wells in their order, each well's terms
 //! summed along each row of its ball's box (along x, the rows by y and then z) and the rows' sums
-//! combined in the shape of a tree ([`row_tree_sum`]), the shape a device sums a node's ball in.
+//! combined in the fixed tree of [`tree_combine`], the shape a device sums a node's ball in.
 //! In single precision a device carries the rounding of each new value as a remainder (R26),
 //! `(S_c + dt q_in) (u_c'' - u_c')` of its value `u_c''` in double, into the cell's next step; in
 //! double there is none.
@@ -29,7 +29,14 @@
 //! The boundary faces' amounts are summed per face over the steps (R27): blood entering carries
 //! `dt q c_in(t + dt)` in, blood leaving `dt |q| u_c'` out, and an arterial or portal bead link's
 //! diffusion `dt D (c_in(t) - u_c)` counts as inflow where it is positive and as outflow where it
-//! is negative.
+//! is negative. A boundary's totals sum its faces in the order of their keys
+//! ([`TransportPlan::boundary_order`]).
+//!
+//! Every sum over the cells has a shape that does not depend on how the grid is cut
+//! ([`crate::reduce`]): the tissue's per fixed brick of the grid, the nodes' per chunk of 4096
+//! nodes, each combined in the fixed tree. The amounts are such sums of `S_c u_c`; the
+//! compensation's amount is per brick and per chunk a compensated sum over the steps of the
+//! step's sum of `dt d_c u_c'`, the bricks then the chunks combined in the fixed tree.
 //!
 //! The cells of a wavefront run in blocks on the threads of the rayon pool, each reading the
 //! values at `t` and the new values of the earlier wavefronts and writing its own: no cell is
@@ -40,23 +47,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rayon::prelude::*;
 
 use super::plan::TransportPlan;
-use super::wells::row_tree_sum;
 use crate::perfusion::BLOCK;
-use crate::reduce::{Accumulator, Neumaier};
+use crate::reduce::{
+    Accumulator, Neumaier, Plain, brick_count, brick_sum, chunk_sum, chunks, grid_sum, list_sum,
+    tree_combine,
+};
 
 /// The cells of a wavefront a thread of the pool takes at once: a wavefront of at most this many
 /// runs on the calling thread.
 pub(crate) const CHUNK: usize = 64;
-
-/// The lanes a block of [`BLOCK`] cells sums the compensation's amount of a step in: the width
-/// of a device's warp, which sums a block (`kernels/sweep.cu`'s `book_continuity`, which the
-/// engine compiles with this value and which asserts it is the warp's 32). The lane `j` sums the
-/// block's cells `j` apart from its first by multiples of the lanes, in their order, and the
-/// lanes' sums are merged in the order of the lanes: the CPU sums so too, so that a device's sum
-/// in double equals it bit for bit.
-pub(crate) const CONTINUITY_LANES: usize = 32;
-
-const _: () = assert!(BLOCK.is_multiple_of(CONTINUITY_LANES));
 
 /// The state of an implicit transport on the CPU.
 #[derive(Debug)]
@@ -72,11 +71,13 @@ pub(crate) struct Sweep {
     /// The amount that left through each boundary face since time 0 in mM um^3.
     outflow: Vec<Neumaier>,
     /// The amount the compensation of the continuity residual added since time 0 in mM um^3,
-    /// per block of [`BLOCK`] cells of the plan's order ([`super::SweepOrder::cells`]): each
-    /// block's a compensated sum over the steps of the block's sum of the step
-    /// ([`Sweep::book`]), so a device, whose slots hold the cells in that order, sums the blocks
-    /// apart, a warp each.
+    /// per brick of the grid and then per chunk of the nodes ([`crate::reduce`]): each a
+    /// compensated sum over the steps of the brick's or the chunk's sum of the step
+    /// ([`Sweep::book`]).
     continuity: Vec<Neumaier>,
+    /// The boundary faces in the order of their keys, which the totals sum them in
+    /// ([`TransportPlan::boundary_order`]).
+    face_order: Vec<u32>,
 }
 
 /// What a cell's step reads: the plan, the values at the step's start and at its end, the step
@@ -101,9 +102,9 @@ struct Step<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct Rows {
     /// The in-flows of each row.
-    q: Vec<f64>,
+    q: Vec<Plain>,
     /// The in-flows times their upwind values, of each row.
-    adv: Vec<f64>,
+    adv: Vec<Plain>,
 }
 
 /// The sums of the step of a cell: its in-flows `q_in`, their advected amounts `adv` and its
@@ -164,18 +165,18 @@ pub(crate) fn sums(
                 let w = w as usize;
                 let n = wells.box_rows(w);
                 rows.q.clear();
-                rows.q.resize(n, 0.0);
+                rows.q.resize(n, Plain::default());
                 rows.adv.clear();
-                rows.adv.resize(n, 0.0);
+                rows.adv.resize(n, Plain::default());
                 wells.of_well_in_rows(w, tissue, |row, link| {
                     if link.q < 0.0 {
                         let q = coefficient(-link.q);
-                        rows.q[row] += q;
-                        rows.adv[row] += q * ahead(plan.other_cell(&link, true) as usize);
+                        rows.q[row].add(q);
+                        rows.adv[row].add(q * ahead(plan.other_cell(&link, true) as usize));
                     }
                 });
-                q_in += row_tree_sum(&rows.q);
-                adv += row_tree_sum(&rows.adv);
+                q_in += tree_combine(&rows.q).value();
+                adv += tree_combine(&rows.adv).value();
             }
         }
     }
@@ -243,7 +244,8 @@ impl Sweep {
             next: (0..cells).map(|_| AtomicU64::new(0)).collect(),
             inflow: vec![Neumaier::default(); faces],
             outflow: vec![Neumaier::default(); faces],
-            continuity: vec![Neumaier::default(); cells.div_ceil(BLOCK)],
+            continuity: vec![Neumaier::default(); grid_bricks(plan) + chunks(nodes(plan))],
+            face_order: plan.boundary_order(),
         }
     }
 
@@ -281,11 +283,8 @@ impl Sweep {
 
     /// The amounts of the step of `h` s that ended the sweep: each boundary face's, with the
     /// boundaries' inflow at the step's `start` and `end`, and the compensation's `sum_c h d_c
-    /// u_c'` over each block of [`BLOCK`] cells of the plan's order merged into the block's sum
-    /// over the steps; then the new values become the cells'. A block's sum of the step is that
-    /// of a device's warp: in [`CONTINUITY_LANES`] lanes, the lane `j` a compensated sum of the
-    /// block's cells `j` apart from its first by multiples of the lanes, in their order, and the
-    /// lanes' sums merged in the order of the lanes.
+    /// u_c'` of each brick of the grid and each chunk of the nodes merged into its sum over the
+    /// steps; then the new values become the cells'.
     fn book(&mut self, plan: &TransportPlan, h: f64, start: &[f64], end: &[f64]) {
         let (u, next) = (&self.u, &self.next);
         let new = |c: usize| f64::from_bits(next[c].load(Ordering::Relaxed));
@@ -311,74 +310,75 @@ impl Sweep {
                 }
             });
         let (d, next) = (&plan.continuity, &self.next);
-        (plan.order.cells().par_chunks(BLOCK))
-            .zip(self.continuity.par_iter_mut())
-            .for_each(|(cells, total)| {
-                let mut lanes = [Neumaier::default(); CONTINUITY_LANES];
-                for (i, &c) in cells.iter().enumerate() {
-                    let c = c as usize;
-                    let value = f64::from_bits(next[c].load(Ordering::Relaxed));
-                    lanes[i % CONTINUITY_LANES].add(h * d[c] * value);
-                }
-                let mut sum = Neumaier::default();
-                for lane in lanes {
-                    sum.merge(lane);
-                }
-                total.merge(sum);
-            });
+        let term = |c: usize| h * d[c] * f64::from_bits(next[c].load(Ordering::Relaxed));
+        let (dims, tissue) = (plan.dims, plan.tissue_cells);
+        let (bricks, chunks) = self.continuity.split_at_mut(grid_bricks(plan));
+        (bricks.par_iter_mut().enumerate()).for_each(|(b, total)| {
+            total.merge(brick_sum(dims, b as u64, |v| {
+                plan.cell_of_voxel(v as usize).map(term)
+            }));
+        });
+        let nodes = nodes(plan);
+        (chunks.par_iter_mut().enumerate()).for_each(|(k, total)| {
+            total.merge(chunk_sum(nodes, k, |n| term(tissue + n)));
+        });
         (self.u.par_iter_mut())
             .zip(next.par_iter())
             .for_each(|(u, next)| *u = f64::from_bits(next.load(Ordering::Relaxed)));
     }
 
-    /// The amounts in mM um^3 of the tissue's blood and of the lumen, `sum_c S_c u_c`: per block
-    /// of [`BLOCK`] cells of the plan's order a compensated sum of each in that order, the
-    /// blocks' sums merged in their order, as a device whose slots hold the cells in that order
-    /// sums them.
+    /// The amounts in mM um^3 of the tissue's blood and of the lumen, `sum_c S_c u_c`: the
+    /// tissue's per brick of the grid, the nodes' per chunk of 4096 nodes, each a compensated sum
+    /// combined in the fixed tree ([`crate::reduce`]).
     pub(crate) fn amounts(&self, plan: &TransportPlan) -> (f64, f64) {
+        let amount = |c: usize| plan.storage[c] * self.u[c];
+        let blood: Neumaier = grid_sum(plan.dims, |v| plan.cell_of_voxel(v as usize).map(amount));
         let tissue = plan.tissue_cells;
-        let blocks: Vec<[Neumaier; 2]> = (plan.order.cells().par_chunks(BLOCK))
-            .map(|cells| {
-                let mut sums = [Neumaier::default(); 2];
-                for &c in cells {
-                    let c = c as usize;
-                    sums[usize::from(c >= tissue)].add(plan.storage[c] * self.u[c]);
-                }
-                sums
-            })
-            .collect();
-        let blood = merged(blocks.iter().map(|b| b[0]));
-        let lumen = merged(blocks.iter().map(|b| b[1]));
-        (blood, lumen)
+        let lumen: Neumaier = list_sum(nodes(plan), |n| amount(tissue + n));
+        (blood.value(), lumen.value())
     }
 
     /// The amounts in mM um^3 that entered and left through each boundary since time 0, each a
-    /// compensated sum over its faces in the plan's order.
+    /// compensated sum over its faces in the order of their keys ([`boundary_totals`]).
     pub(crate) fn totals(&self, plan: &TransportPlan) -> (Vec<f64>, Vec<f64>) {
         let n = plan.boundaries.len();
-        let mut inflow = vec![Neumaier::default(); n];
-        let mut outflow = vec![Neumaier::default(); n];
-        for (b, face) in plan.boundary_faces.iter().enumerate() {
-            inflow[face.boundary as usize].add(self.inflow[b].value());
-            outflow[face.boundary as usize].add(self.outflow[b].value());
-        }
-        let values = |sums: Vec<Neumaier>| sums.into_iter().map(Neumaier::value).collect();
-        (values(inflow), values(outflow))
+        let of = |f: usize| plan.boundary_faces[f].boundary as usize;
+        let inflow = boundary_totals(n, &self.face_order, of, |f| self.inflow[f].value());
+        let outflow = boundary_totals(n, &self.face_order, of, |f| self.outflow[f].value());
+        (inflow, outflow)
     }
 
     /// The amount in mM um^3 the compensation of the continuity residual added since time 0
-    /// (negative where it removed): the blocks' sums merged in their order.
+    /// (negative where it removed): the bricks' and then the chunks' sums combined in the fixed
+    /// tree.
     pub(crate) fn continuity(&self) -> f64 {
-        merged(self.continuity.iter().copied())
+        tree_combine(&self.continuity).value()
     }
 }
 
-/// The value of the sums `blocks` of the blocks of cells merged in their order: the
-/// compensation's amount and the amounts, the CPU's and a device's alike.
-pub(crate) fn merged(blocks: impl Iterator<Item = Neumaier>) -> f64 {
-    let mut total = Neumaier::default();
-    for block in blocks {
-        total.merge(block);
+/// The bricks of the grid of `plan` ([`crate::reduce::bricks`]).
+fn grid_bricks(plan: &TransportPlan) -> usize {
+    brick_count(plan.dims)
+}
+
+/// The nodes of `plan`, the cells after its tissue cells.
+fn nodes(plan: &TransportPlan) -> usize {
+    plan.cells() - plan.tissue_cells
+}
+
+/// The totals of `n` boundaries: per boundary a compensated sum of the `amount` of its faces
+/// (`boundary` of each face) in `order` ([`TransportPlan::boundary_order`]), the CPU's and a
+/// device's alike.
+pub(crate) fn boundary_totals(
+    n: usize,
+    order: &[u32],
+    boundary: impl Fn(usize) -> usize,
+    amount: impl Fn(usize) -> f64,
+) -> Vec<f64> {
+    let mut sums = vec![Neumaier::default(); n];
+    for &f in order {
+        let f = f as usize;
+        sums[boundary(f)].add(amount(f));
     }
-    total.value()
+    sums.into_iter().map(Neumaier::value).collect()
 }

@@ -3,8 +3,10 @@
 use std::cell::{Cell, RefCell};
 
 use rayon::ThreadPoolBuilder;
+use voxel::partition::{Axis, Partition};
 use voxel::reduce::{
-    Accumulator, BRICK, LANES, Neumaier, Plain, brick_of, brick_sum, bricks, grid_sum, tree_combine,
+    Accumulator, BRICK, CHUNK, LANES, Neumaier, Plain, brick_of, brick_sum, brick_voxels, bricks,
+    chunk_sum, chunks, grid_sum, list_sum, tree_combine,
 };
 
 /// `f` on a rayon pool of `threads` threads, so that a test takes the CPUs it states.
@@ -51,19 +53,17 @@ fn ijk_of(dims: [usize; 3], global: u64) -> [usize; 3] {
     ]
 }
 
-/// The sum of the grid cut into slabs at the voxel positions `cuts` along `axis`: each slab
-/// sums the bricks that begin inside it from a value function that knows only its own voxels
-/// (`None` outside), and the partials are placed by brick id, each slot filled once. The slabs
+/// The sum of the grid cut by `partition`: each part (a block of a card's slab) sums the bricks
+/// whose lowest corner lies inside it from a value function that knows only its own voxels
+/// (`None` outside), and the partials are placed by brick id, each slot filled once. The parts
 /// are summed one after the other here, as the cards of a partitioned run each sum theirs.
-fn slab_sum<A: Accumulator>(dims: [usize; 3], axis: usize, cuts: &[usize]) -> A {
+fn parted_sum<A: Accumulator>(partition: &Partition) -> A {
+    let dims = partition.dims();
     let [bx, by, bz] = bricks(dims);
     let mut partials: Vec<Option<A>> = vec![None; bx * by * bz];
-    let mut edges = vec![0];
-    edges.extend_from_slice(cuts);
-    edges.push(dims[axis]);
-    for slab in edges.windows(2) {
-        let inside = |ijk: [usize; 3]| ijk[axis] >= slab[0] && ijk[axis] < slab[1];
-        let slab_value = |global: u64| {
+    for part in 0..partition.parts() {
+        let inside = |ijk: [usize; 3]| partition.part_of(ijk) == part;
+        let part_value = |global: u64| {
             inside(ijk_of(dims, global))
                 .then(|| random_value(global))
                 .flatten()
@@ -74,8 +74,8 @@ fn slab_sum<A: Accumulator>(dims: [usize; 3], axis: usize, cuts: &[usize]) -> A 
                     let corner = [i * BRICK, j * BRICK, k * BRICK];
                     if inside(corner) {
                         let id = brick_of(dims, corner) as usize;
-                        assert!(partials[id].is_none(), "brick {id} is in two slabs");
-                        partials[id] = Some(brick_sum(dims, id as u64, slab_value));
+                        assert!(partials[id].is_none(), "brick {id} is in two parts");
+                        partials[id] = Some(brick_sum(dims, id as u64, part_value));
                     }
                 }
             }
@@ -84,38 +84,46 @@ fn slab_sum<A: Accumulator>(dims: [usize; 3], axis: usize, cuts: &[usize]) -> A 
     let partials: Vec<A> = partials
         .into_iter()
         .enumerate()
-        .map(|(id, p)| p.unwrap_or_else(|| panic!("brick {id} is in no slab")))
+        .map(|(id, p)| p.unwrap_or_else(|| panic!("brick {id} is in no part")))
         .collect();
     tree_combine(&partials)
 }
 
 #[test]
-fn a_grid_sum_does_not_depend_on_slabs() {
-    // Cuts at multiples of 16 put every brick whole into one slab: no brick is shared by two
-    // slabs, so a slab's partial of its brick is the brick's sum and nothing is merged across a
-    // cut (slab_sum asserts that each brick is in exactly one slab).
+fn a_grid_sum_does_not_depend_on_the_partition() {
+    // The cuts of a partition sit at multiples of ALIGN = BRICK voxels, so every brick lies whole
+    // in one part: a part's partial of its brick is the brick's sum and nothing is merged across
+    // a cut (parted_sum asserts that each brick is in exactly one part). The grid has 5 groups of
+    // 16 layers along x and 2 along y and z: 11 of the 18 partitions into 1 to 3 cards of 1 or 2
+    // blocks are possible, the others refused.
     let dims = [83, 47, 37];
-    let plain = grid_sum::<Plain>(dims, random_value);
-    let neumaier = grid_sum::<Neumaier>(dims, random_value);
-    for axis in 0..3 {
-        let bricks_along = dims[axis].div_ceil(BRICK);
-        for slabs in 2..=5usize {
-            let cuts: Vec<usize> = (1..slabs)
-                .map(|s| (s * bricks_along / slabs).max(1) * BRICK)
-                .collect();
-            assert!(cuts.iter().all(|c| c % BRICK == 0 && *c < dims[axis]));
-            assert_eq!(
-                slab_sum::<Plain>(dims, axis, &cuts),
-                plain,
-                "axis {axis}, {slabs} slabs"
-            );
-            assert_eq!(
-                slab_sum::<Neumaier>(dims, axis, &cuts),
-                neumaier,
-                "axis {axis}, {slabs} slabs"
-            );
+    let (plain, neumaier) = on_threads(1, || {
+        (
+            grid_sum::<Plain>(dims, random_value),
+            grid_sum::<Neumaier>(dims, random_value),
+        )
+    });
+    let mut partitions = 0;
+    for axis in Axis::ALL {
+        let weights = vec![1; dims[axis.index()]];
+        for cards in 1..=3 {
+            for blocks in 1..=2 {
+                let Ok(partition) = Partition::new(dims, axis, cards, blocks, &weights) else {
+                    assert!(cards * blocks > dims[axis.index()] / BRICK);
+                    continue;
+                };
+                let what = format!("{} cards of {blocks} blocks along {}", cards, axis.letter());
+                assert_eq!(
+                    parted_sum::<Plain>(&partition).0.to_bits(),
+                    plain.0.to_bits(),
+                    "{what}"
+                );
+                assert_eq!(parted_sum::<Neumaier>(&partition), neumaier, "{what}");
+                partitions += 1;
+            }
         }
     }
+    assert_eq!(partitions, 11);
 }
 
 #[test]
@@ -173,6 +181,35 @@ fn a_brick_sum_touches_exactly_the_voxels_of_its_brick() {
         assert_eq!(got.len(), voxels, "brick {id}");
         assert_eq!(touched.borrow().len(), voxels, "brick {id}");
     }
+}
+
+#[test]
+fn a_bricks_voxels_are_those_of_its_sum_in_ascending_in_brick_position() {
+    let dims = [83, 47, 37];
+    let [bx, by, bz] = bricks(dims);
+    let mut every = Vec::new();
+    for id in 0..(bx * by * bz) as u64 {
+        let voxels: Vec<u64> = brick_voxels(dims, id).collect();
+        let summed = RefCell::new(Vec::new());
+        let _: Plain = brick_sum(dims, id, |global| {
+            summed.borrow_mut().push(global);
+            Some(1.0)
+        });
+        let mut summed = summed.into_inner();
+        summed.sort_unstable();
+        let mut sorted = voxels.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, summed, "brick {id}");
+        // Ascending in-brick position q = x + 16 (y + 16 z): z, then y, then x.
+        let q = |g: u64| {
+            let [i, j, k] = ijk_of(dims, g).map(|c| c % BRICK);
+            i + BRICK * (j + BRICK * k)
+        };
+        assert!(voxels.windows(2).all(|w| q(w[0]) < q(w[1])), "brick {id}");
+        every.extend(voxels);
+    }
+    every.sort_unstable();
+    assert_eq!(every, (0..(83 * 47 * 37) as u64).collect::<Vec<_>>());
 }
 
 /// The sum of brick `brick` as the module's shape states it, written out: lane `j` adds the
@@ -265,11 +302,93 @@ fn tree_combine_pairs_aligned_and_carries_an_odd_last_one_up() {
 }
 
 #[test]
+fn a_plain_tree_combine_adds_pairs_round_by_round_over_many_decades() {
+    // Values over 17 decades, so that a different grouping rounds differently: the shape in
+    // which a node sums its well links' terms over the rows of its ball (the transport's sweep),
+    // on the CPU and on a device alike.
+    let values: Vec<Plain> = (0..300u32)
+        .map(|i| {
+            let x = f64::from(i.wrapping_mul(2_654_435_761) % 1000) + 0.1;
+            Plain(x * 10f64.powi((i % 17) as i32 - 8))
+        })
+        .collect();
+    for n in 0..values.len() {
+        let rows = &values[..n];
+        assert_eq!(
+            tree_combine(rows).0.to_bits(),
+            reference_tree(rows).0.to_bits(),
+            "{n} rows"
+        );
+    }
+    let five = [1.0, 2.0, 3.0, 4.0, 5.0].map(Plain);
+    assert_eq!(tree_combine(&five).0, ((1.0 + 2.0) + (3.0 + 4.0)) + 5.0);
+}
+
+/// The sum of chunk `chunk` of a list of `len` items as the module's shape states it, written
+/// out: lane `j` adds the items `j, j + 32, ..` of the chunk ascending that are in the list, the
+/// lanes merged 0 to 31.
+fn chunk_by_hand<A: Accumulator>(len: usize, chunk: usize, value: impl Fn(usize) -> f64) -> A {
+    let mut total = A::default();
+    for lane in 0..LANES {
+        let mut sum = A::default();
+        let mut q = lane;
+        while q < 4096 && chunk * 4096 + q < len {
+            sum.add(value(chunk * 4096 + q));
+            q += LANES;
+        }
+        total.merge(sum);
+    }
+    total
+}
+
+/// A value of list item `i` of mixed magnitudes and signs.
+fn item_value(i: usize) -> f64 {
+    random_value(i as u64).unwrap_or(-1e-5)
+}
+
+#[test]
+fn a_chunk_sums_in_32_lanes_of_every_32nd_item() {
+    assert_eq!(CHUNK, 4096);
+    for len in [1, 31, 4096, 5000, 3 * 4096 + 77] {
+        assert_eq!(chunks(len), len.div_ceil(4096), "{len} items");
+        for chunk in 0..chunks(len) {
+            let got: Plain = chunk_sum(len, chunk, item_value);
+            let want: Plain = chunk_by_hand(len, chunk, item_value);
+            assert_eq!(
+                got.0.to_bits(),
+                want.0.to_bits(),
+                "plain {len} chunk {chunk}"
+            );
+            let got: Neumaier = chunk_sum(len, chunk, item_value);
+            let want: Neumaier = chunk_by_hand(len, chunk, item_value);
+            assert_eq!(got, want, "neumaier {len} chunk {chunk}");
+        }
+    }
+}
+
+#[test]
+fn a_list_sum_is_the_tree_of_its_chunks() {
+    for len in [0, 1, 4096, 5000, 9 * 4096 + 1] {
+        let partials: Vec<Neumaier> = (0..chunks(len))
+            .map(|chunk| chunk_sum(len, chunk, item_value))
+            .collect();
+        let got = on_threads(1, || list_sum::<Neumaier>(len, item_value));
+        assert_eq!(got, tree_combine(&partials), "{len} items");
+    }
+    assert_eq!(
+        on_threads(1, || list_sum::<Plain>(0, item_value)),
+        Plain::default()
+    );
+}
+
+#[test]
 fn grid_sum_of_ones_counts_the_voxels() {
     let dims = [83, 47, 37];
     let count = (83 * 47 * 37) as f64;
-    assert_eq!(grid_sum::<Plain>(dims, |_| Some(1.0)).value(), count);
-    assert_eq!(grid_sum::<Neumaier>(dims, |_| Some(1.0)).value(), count);
+    on_threads(1, || {
+        assert_eq!(grid_sum::<Plain>(dims, |_| Some(1.0)).value(), count);
+        assert_eq!(grid_sum::<Neumaier>(dims, |_| Some(1.0)).value(), count);
+    });
 }
 
 #[test]
@@ -308,11 +427,13 @@ fn brick_ids_and_voxel_indices_pass_32_bits() {
 fn an_empty_grid_has_no_bricks_and_sums_to_the_default() {
     for dims in [[0, 5, 5], [5, 0, 5], [5, 5, 0], [0, 0, 0]] {
         assert_eq!(bricks(dims).iter().product::<usize>(), 0);
-        assert_eq!(grid_sum::<Plain>(dims, |_| Some(1.0)), Plain::default());
-        assert_eq!(
-            grid_sum::<Neumaier>(dims, |_| Some(1.0)),
-            Neumaier::default()
-        );
+        on_threads(1, || {
+            assert_eq!(grid_sum::<Plain>(dims, |_| Some(1.0)), Plain::default());
+            assert_eq!(
+                grid_sum::<Neumaier>(dims, |_| Some(1.0)),
+                Neumaier::default()
+            );
+        });
     }
 }
 

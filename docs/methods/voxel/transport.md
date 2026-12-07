@@ -263,7 +263,13 @@ The amounts of a step are booked at the new values. The boundary faces take each
 t)\), blood leaving \(\Delta t\, |Q|\, u_c'\) and the diffusion of an arterial or portal bead link
 \(\Delta t\, D\, (c_{\text{in}}(t) - u_c)\) in or out by its sign, summed per face over the steps in
 a compensated sum. The continuity amount is the sum of \(\Delta t\, d_c u_c'\) over the cells and
-the steps. Summing the step's equation over all cells, the fluxes between cells cancel (a cell's
+the steps. Every sum over the cells has a shape that does not depend on how the grid is cut
+between cards: the tissue cells are summed per fixed brick of \(16^3\) voxels of the grid (a
+brick's voxels dealt to 32 lanes, lane \(j\) adding every 32nd from \(j\), the lanes merged in
+order), the nodes per chunk of 4096 in the same lanes, and the bricks' and chunks' compensated sums
+are combined in a fixed tree (aligned pairs, level by level). The continuity amount is such a sum
+per brick and chunk over the steps; a boundary's totals add its faces in the order of their keys
+(a bead link's cell's voxel, then the direction to the bead; the roots after the bead links). Summing the step's equation over all cells, the fluxes between cells cancel (a cell's
 in-flow \(Q_f v_f\) is its upwind cell's out-flow \(Q_f u'\)), the in-flows' loss \(q_{\text{in}}
 u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains is the boundaries' amounts and the
 continuity amount:
@@ -372,8 +378,13 @@ are in double, in the order of the cell's row (the tissue faces towards \(-z, -y
 the edges, the well links, the boundary faces), and the kernels are compiled without fused
 multiply-adds, so every operation rounds as on the CPU. The edges and the boundary faces keep their
 lists, as the nodes with their rows. A step is one CUDA graph: the launches of the wavefronts, then
-the booking of the boundary faces (one thread per face) and of the continuity (one warp per block of
-4096 slots, 32 lanes, summed by the CPU in the same lanes and merged in the same order). The step's
+the booking of the boundary faces (one thread per face) and of the continuity (one warp per brick of
+the grid and per chunk of the nodes, through the slot of each voxel, in the CPU's shape). The flows
+hold the continuity residuals in the order of the bricks (each brick's tissue cells by their
+position in it, then the nodes), so that a warp reads them side by side and gathers only the values
+at the step's end through the slots (on set 10 with beads at 200 um this, with each lane reading 16
+values at once, took the step's extra time over the booking per block of slots it replaced from
+0.54 ms to 0.2 ms of 18.9 ms). The step's
 length, the parity of the value buffers and the inflows at its start and end are read from a device
 buffer, so one graph serves every step.
 
@@ -479,8 +490,8 @@ of the total, with the continuity amount among the terms; no concentration is ev
 constant field stays constant to rounding; a field stays within the range of its initial and inflow
 values, at steps of 1, 10 and 100 times the explicit scheme's limit; a front along a single vessel
 arrives at its volume over its flow within a step; and a run gives the same bits on any number of
-threads: every sum has a fixed order (the cell's row, the blocks of 4096 cells in 32 lanes, the
-nodes' rows in a tree), no sum is a float atomic one and the wavefront's cells write each their own.
+threads: every sum has a fixed order (the cell's row, the bricks of the grid and the chunks of the
+nodes in 32 lanes combined in a tree, the nodes' rows in a tree), no sum is a float atomic one and the wavefront's cells write each their own.
 
 On the GPU the concentrations are `float` by default (`double` on request). In double the
 concentrations, the amounts, the boundaries' inflows and outflows and the continuity amount equal

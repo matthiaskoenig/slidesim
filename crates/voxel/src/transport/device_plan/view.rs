@@ -4,6 +4,7 @@
 use super::{BALL, BEAD, DeviceFlows, FACES, Flows, FlowsIn, NODE, download};
 use crate::VoxelError;
 use crate::cuda::Real;
+use crate::reduce;
 use crate::transport::plan::NONE;
 
 /// Where a flow into a cell comes from ([`FlowsView::in_flows`]).
@@ -98,11 +99,19 @@ impl<R: Real> Flows<R> {
             None => None,
         };
         let slot_cell = self.slot_cells();
-        let mut in_flows = vec![Vec::new(); c];
+        // The residuals are in the order of the bricks ([`Flows::residual`]): each brick's
+        // tissue cells by their position in it, then the nodes.
         let mut continuity = vec![0.0; c];
+        let dims = self.sizes.dims;
+        let bricks = reduce::brick_count(dims) as u64;
+        let tissue = (0..bricks).flat_map(|b| reduce::brick_voxels(dims, b));
+        let slots = (tissue.map(|v| self.voxel_slot[v as usize])).filter(|&s| s != NONE);
+        for (at, s) in slots.chain(self.node_slot.iter().copied()).enumerate() {
+            continuity[slot_cell[s as usize] as usize] = residual[at].to_f64();
+        }
+        let mut in_flows = vec![Vec::new(); c];
         for s in 0..c {
             let cell = slot_cell[s] as usize;
-            continuity[cell] = residual[s].to_f64();
             let w = word[s];
             let into = &mut in_flows[cell];
             if w & NODE == 0 {

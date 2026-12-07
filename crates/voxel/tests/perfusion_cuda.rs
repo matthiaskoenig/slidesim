@@ -271,10 +271,11 @@ fn fnv1a(hash: u64, values: &[f64]) -> u64 {
 /// The hash of the pressures of set 10 trees at 400 um solved on the GPU in double (the voxels',
 /// then the nodes'; [`fnv1a`]) on an RTX 4090 with the NVRTC of CUDA 12, every kernel compiled
 /// with `--fmad=false`: recorded with the wells' links found from the balls, before the voxels'
-/// links were stored, which must keep the bits. Another device or NVRTC may round the V-cycle's
-/// `float` or `double` operations otherwise: re-pin it there from the hash the test prints, with
-/// the links from the balls, after a change that is meant to change the bits.
-const TREES_400_PRESSURES: u64 = 0x77eb_36fe_d70e_cc69;
+/// links were stored, which must keep the bits, and re-pinned once when the dot products became
+/// sums per fixed brick of the grid (`0x77eb_36fe_d70e_cc69` before). Another device or NVRTC may
+/// round the V-cycle's `float` or `double` operations otherwise: re-pin it there from the hash the
+/// test prints, with the links from the balls, after a change that is meant to change the bits.
+const TREES_400_PRESSURES: u64 = 0x24ab_bab1_845e_0b1d;
 
 #[test]
 fn the_well_csr_matvec_keeps_the_bits() {

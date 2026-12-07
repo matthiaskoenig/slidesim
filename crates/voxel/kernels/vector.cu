@@ -3,11 +3,11 @@
 // magnitudes of the imbalance's check and the gather of the bead faces' voxels; compiled in
 // double alone.
 //
-// The dot product has a fixed shape: DOT_BLOCKS blocks of DOT_THREADS threads, each thread
-// summing the entries i, i + DOT_BLOCKS * DOT_THREADS, ... in turn, then each block's sums in a
-// tree; the second pass adds the DOT_BLOCKS partial sums in a tree. The same shape on every
-// device and run: the same bits. The magnitudes are summed in the CPU's order instead, so the
-// imbalance's tolerance has the CPU's bits.
+// The dot product is a plain sum per fixed brick of the grid in the shape of reduce.cuh (which the
+// engine puts before this file), a warp per brick, its bricks combined in the fixed tree of
+// `reduce::tree_combine` by one block: a shape that does not depend on how the grid is cut, the
+// same on every device and run, the same bits. The magnitudes are summed in the CPU's order
+// instead, so the imbalance's tolerance has the CPU's bits.
 
 // Closes the faces of the operator along axis `d` of a grid of nx by ny by nz voxels (a thread
 // per voxel, the 3D launch) that do not join two unknowns: a face to a voxel of no positive
@@ -131,36 +131,34 @@ extern "C" __global__ void xpby(u64 n, const double* x, double b, double* y) {
     if (i < n) y[i] = x[i] + b * y[i];
 }
 
-// The first pass of `a . b`: a partial sum per block into `partial` (DOT_BLOCKS values).
-extern "C" __global__ void __launch_bounds__(DOT_THREADS)
-    dot_partial(u64 n, const double* a, const double* b, double* partial) {
-    __shared__ double s[DOT_THREADS];
-    double sum = 0.0;
-    for (u64 i = (u64)blockIdx.x * DOT_THREADS + threadIdx.x; i < n;
-         i += (u64)DOT_BLOCKS * DOT_THREADS) {
-        sum += a[i] * b[i];
-    }
-    s[threadIdx.x] = sum;
-    __syncthreads();
-    for (u32 w = DOT_THREADS / 2; w > 0; w /= 2) {
-        if (threadIdx.x < w) s[threadIdx.x] += s[threadIdx.x + w];
-        __syncthreads();
-    }
-    if (threadIdx.x == 0) partial[blockIdx.x] = s[0];
+// The products `a b` of each brick of the grid of nx by ny by nz voxels summed into
+// `partial[brick]`, a warp per brick (the bricks numbered x fastest): a plain sum of every voxel
+// of the brick in the shape of reduce.cuh.
+extern "C" __global__ void brick_dot(u64 nx, u64 ny, u64 nz, const double* a, const double* b,
+                                     Plain* partial) {
+    const u64 thread = (u64)blockIdx.x * blockDim.x + threadIdx.x;
+    const u64 brick = thread / LANES;
+    const u32 lane = (u32)(thread % LANES);
+    const u64 bx = (nx + BRICK - 1) / BRICK, by = (ny + BRICK - 1) / BRICK,
+              bz = (nz + BRICK - 1) / BRICK;
+    // A warp's threads leave together: the launch is of whole warps, a warp per brick.
+    if (brick >= bx * by * bz) return;
+    const unsigned long long dims[3] = {nx, ny, nz};
+    unsigned int origin[3];
+    brick_origin(brick, dims, origin);
+    const Plain sum = brick_merge_lanes(brick_lane_sum<Plain>(origin, dims, lane,
+                                                              [&](u64 v, bool* present) {
+                                                                  *present = true;
+                                                                  return a[v] * b[v];
+                                                              }));
+    if (lane == 0) partial[brick] = sum;
 }
 
-// The second pass: the DOT_BLOCKS partial sums added in a tree into `out[0]`, one block of
-// DOT_BLOCKS threads.
-extern "C" __global__ void __launch_bounds__(DOT_BLOCKS)
-    dot_final(const double* partial, double* out) {
-    __shared__ double s[DOT_BLOCKS];
-    s[threadIdx.x] = partial[threadIdx.x];
-    __syncthreads();
-    for (u32 w = DOT_BLOCKS / 2; w > 0; w /= 2) {
-        if (threadIdx.x < w) s[threadIdx.x] += s[threadIdx.x + w];
-        __syncthreads();
-    }
-    if (threadIdx.x == 0) out[0] = s[0];
+// The `n` bricks' sums `partial` combined in place in the fixed tree into `out[0]` (0 for none),
+// by one block.
+extern "C" __global__ void dot_tree(Plain* partial, u64 n, double* out) {
+    block_tree_combine(partial, n);
+    if (threadIdx.x == 0) out[0] = n > 0 ? partial[0].sum : 0.0;
 }
 
 // `out[m] = x[cells[m]]` for the `m` voxels of the bead faces.

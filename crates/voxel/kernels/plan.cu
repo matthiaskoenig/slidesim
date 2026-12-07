@@ -83,6 +83,7 @@ struct Plan {
     u32* bound_of;     // per bead link: its boundary
     REAL* bound_flow;  // per bead link: the flow into the cell
     double* bound_hmean;  // per bead link: the harmonic mean of its voxels' tissue fractions
+    u64* bound_key;    // per bead link: its key, 6 v + k of its cell's voxel v and direction k
     u32* link_start;   // per slot and one more: its well links' start
     u32* link_index;   // per link: the slot it flows from
     REAL* link_flow;   // per link: its flow, positive
@@ -90,7 +91,7 @@ struct Plan {
     u32* into_node;    // per well: 1 where some link of it flows into its node
     Wells wells;
 };
-static_assert(sizeof(Plan) == 40 * 8 + sizeof(Wells), "the Rust PlanArg");
+static_assert(sizeof(Plan) == 41 * 8 + sizeof(Wells), "the Rust PlanArg");
 static_assert(THREADS == 256, "a thread per digit of a radix pass");
 
 // The global thread of a 1D launch.
@@ -469,7 +470,7 @@ extern "C" __global__ void cycle_of(const Plan a, const u32* sorted, u32 positio
     out[1] = up;
 }
 
-// The greatest flag of the ids `0..n` per block of a fixed shape (DOT_BLOCKS blocks of
+// The greatest flag of the ids `0..n` per block of a fixed shape (EXTREMUM_BLOCKS blocks of
 // THREADS threads, each thread over the ids its index apart by the threads of all): to
 // `partial[block]`.
 extern "C" __global__ void __launch_bounds__(THREADS)
@@ -561,8 +562,11 @@ extern "C" __global__ void __launch_bounds__(THREADS) bead_counts(const Plan a) 
 
 // Per voxel: a cell's flows of its tissue faces towards +x, +y, +z at its slot (the faces to a
 // cell; 0 at the others), and the bead links whose lower voxel it is, in the order of their
-// axes: their cell's slot, boundary, flow into the cell and the harmonic mean of the tissue
-// fractions (0 for a venous bead). The host's `tissue_faces` and `Slots::faces`.
+// axes: their cell's slot, boundary, flow into the cell, the harmonic mean of the tissue
+// fractions (0 for a venous bead) and the key the totals sum them in, `6 v + k` of the cell's
+// voxel `v` and the direction `k` from it to the bead in the order of a row (-z, -y, -x, +x, +y,
+// +z: `3 + d` where the cell is the lower voxel, `2 - d` where it is the upper). The host's
+// `tissue_faces`, `Slots::faces` and `bead_link_key`.
 extern "C" __global__ void __launch_bounds__(THREADS) tissue_flows(const Plan a) {
     const u64 v = thread_index();
     if (v >= a.voxels) return;
@@ -587,6 +591,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) tissue_flows(const Plan a)
             a.bound_of[f] = tag - 1;
             a.bound_flow[f] = (REAL)(fv ? -q : q);
             a.bound_hmean[f] = tag == VENOUS_BEAD ? 0.0 : hmean(a.tissue[v], a.tissue[w]);
+            a.bound_key[f] = fv ? 6 * v + 3 + d : 6 * w + 2 - d;
             ++f;
         }
     }
@@ -790,4 +795,33 @@ extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a) {
     a.word[s] = NODE | (u32)n | (ball ? BALL : 0u);
     a.residual[s] = (REAL)(-inflow);
     for (int k = 0; k < 6; ++k) a.nb[(u64)k * a.cells + s] = NONE;
+}
+
+// The continuity residuals of the slots `residual` in the order of the bricks into `out`, for the
+// sweep's `book_continuity`, which reads them side by side: per brick of the grid of `nx ny nz`
+// voxels (a warp each) its tissue cells, the voxels' slots `voxel_slot`, in ascending in-brick
+// position (reduce.cuh's `brick_rank`) from `brick_first[brick]` on; then the nodes, the slots
+// `node_slot`, in their order (a warp per LANES of them) from `brick_first[bricks]` on.
+extern "C" __global__ void __launch_bounds__(THREADS)
+    brick_residual(u64 nx, u64 ny, u64 nz, u64 bricks, u64 nodes, const u32* voxel_slot,
+                   const u32* node_slot, const u32* brick_first, const REAL* residual, REAL* out) {
+    const u64 w = thread_index() / LANES;
+    const u32 lane = threadIdx.x % LANES;
+    if (w < bricks) {
+        // The warp's lanes are all of one brick: the launch is of whole warps.
+        const unsigned long long dims[3] = {nx, ny, nz};
+        unsigned int origin[3];
+        brick_origin(w, dims, origin);
+        const u64 first = brick_first[w];
+        u32 before = 0;
+        for (u32 q = lane; q < REDUCE_BRICK_VOXELS; q += LANES) {
+            unsigned long long v;
+            const u32 s = brick_voxel(origin, dims, q, &v) ? voxel_slot[v] : NONE;
+            const u32 rank = brick_rank(s != NONE, lane, &before);
+            if (s != NONE) out[first + rank] = residual[s];
+        }
+        return;
+    }
+    const u64 n = (w - bricks) * LANES + lane;
+    if (n < nodes) out[brick_first[bricks] + n] = residual[node_slot[n]];
 }
