@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use contracts::{Precision, Study, VoxelSummary, voxel_field};
+use contracts::{Precision, Study, VoxelPhases, VoxelSummary, voxel_field};
 use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
@@ -582,7 +582,7 @@ fn a_cuda_run_with_cells_closes_its_balance() {
     // phases add up to the total within 0.5 s and 2 % of it (the gaps measured 0.016 to 0.029 s
     // of totals of 2.4 to 3.8 s; the transport's last half step before a stop, waited for at the
     // cells' totals there, once fell between them: 1.2 s of 3.8 s here, some 55 s of a run at
-    // 100 um).
+    // 100 um), also with a second field beside the cells' one.
     let Some(_dev) = cuda_or_skip() else { return };
     for mode in ["trees", "beads"] {
         // The design's gate and the rounding of double sums.
@@ -623,23 +623,47 @@ fn a_cuda_run_with_cells_closes_its_balance() {
                 "{mode} in {precision:?}: {timings:?}, the phase {}",
                 summary.phases.cells
             );
-            let phases = summary.phases;
-            let sum = phases.setup
-                + phases.perfusion
-                + phases.transport
-                + phases.cells
-                + phases.observation
-                + phases.output;
-            eprintln!(
-                "{mode} in {precision:?}: the phases {sum:.3} s of the total {:.3} s",
-                phases.total
-            );
-            assert!(
-                sum <= phases.total && phases.total - sum <= 0.5 + 0.02 * phases.total,
-                "{mode} in {precision:?}: {phases:?}"
-            );
+            phases_add_up(&summary.phases, &format!("{mode} in {precision:?}"));
         }
     }
+    // A second field beside the cells' one (trees, single): it steps from stop to stop, and its
+    // steps' work, waited for at the stop, counts in the transport's phase too.
+    let dir = scratch("cells-balance-two-fields");
+    let study = cells_study(&dir, "trees", 400.0, Precision::Single, &[0.0, 20.0, 60.0]);
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
+    let mut other = doc["fields"][0].clone();
+    other["id"] = Value::from("other");
+    doc["fields"].as_array_mut().unwrap().push(other);
+    let mut inflow = doc["voxel"]["inflow"].as_array().unwrap().clone();
+    for table in inflow.clone() {
+        let mut table = table.clone();
+        table["field"] = Value::from("other");
+        inflow.push(table);
+    }
+    doc["voxel"]["inflow"] = Value::from(inflow);
+    std::fs::write(&study, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    let summary = run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(THREADS)).unwrap();
+    assert_eq!(summary.transport.len(), 2);
+    phases_add_up(&summary.phases, "trees in Single with two fields");
+}
+
+/// Asserts that the phases `phases` of the run `what` add up to its total, within 0.5 s and 2 %
+/// of it.
+fn phases_add_up(phases: &VoxelPhases, what: &str) {
+    let sum = phases.setup
+        + phases.perfusion
+        + phases.transport
+        + phases.cells
+        + phases.observation
+        + phases.output;
+    eprintln!(
+        "{what}: the phases {sum:.3} s of the total {:.3} s",
+        phases.total
+    );
+    assert!(
+        sum <= phases.total && phases.total - sum <= 0.5 + 0.02 * phases.total,
+        "{what}: {phases:?}"
+    );
 }
 
 #[test]
