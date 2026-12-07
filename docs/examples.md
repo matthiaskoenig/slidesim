@@ -471,7 +471,7 @@ arterial or portal one
 The concentrations below are the regions' mean concentrations in the blood and in the
 hepatocytes of the same runs (`region.<r>.ged.mean.blood` and `.mean.cells` of the totals). The
 periportal box stands for zone 1: it brightens at once, its blood at the inflow's 0.5 mM within
-seconds (0.47 mM with beads at 5 s; with trees 0.5 mM from the first curve time, the box
+seconds (0.47 mM with beads at 5 s; with trees 0.5 mM from 5 s, the box
 circumscribing the terminal's well, a ball of 4 mm radius, and the arterial vessel that feeds the
 terminal running through it), and its hepatocytes take up from there. The pericentral box waits
 for the blood to cross the tissue, longest with beads, where its blood holds 0.001 mM at 5 s and

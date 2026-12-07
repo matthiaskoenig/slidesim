@@ -252,8 +252,8 @@ keys, the study's `voxel` options and the checks of a study are in
 [Usage](../../usage.md#the-voxel-engine).
 
 The tests of the engine run with `cargo test -p voxel`. The tests of the GPU (`perfusion_cuda`,
-`device_plan`, `sweep_cuda`, `run_cuda`, `residual`, `cells_cuda` and `observe_cuda`) pass with a
-message where no CUDA device opens; on a machine with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p
+`device_plan`, `sweep_cuda`, `run_cuda`, `residual`, `cells_cuda`, `observe_cuda` and
+`exit_cuda`) pass with a message where no CUDA device opens; on a machine with one, `SLIDESIM_REQUIRE_CUDA=1 cargo test -p
 voxel` makes a missing device an error.
 
 | Page | Code (`crates/voxel/`) | Tests (`crates/voxel/tests/`) |

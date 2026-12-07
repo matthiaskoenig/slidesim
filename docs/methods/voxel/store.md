@@ -99,9 +99,15 @@ each space axis, 256 voxels, or the whole chunks its level needs where it is sma
 \(\min(256, \lceil n / 64 \rceil \cdot 64)\) voxels along an axis of \(n\) voxels, so the
 shards of a small coarse level do not reach far past its extent. Chunks of NaN alone are not
 stored. Each level carries its range (`[min, max]` per output time for a field), which gives a
-viewer the colour range of all times without reading the data. The writer encodes the chunks in
-parallel and writes them in a fixed order, so the store is the same byte for byte on any number
-of threads.
+viewer the colour range of all times without reading the data. The writer writes a level shard by
+shard, in parallel: each shard's values are copied out of the level into a buffer of their own (up
+to 64 MiB, 256^3 `float` values, NaN beyond the level) and encoded and written on their own, up to
+min(threads, shards) shards at once, so these buffers take some 1 GiB at level 0 of 100 um (16
+shards) and less at the coarse levels; the threads left over encode the chunks of a shard. The
+order in which shards and chunks are encoded and written depends on the threads, the bytes do not:
+the chunks of a shard are placed in C order, and the store is the same byte for byte on any number
+of threads, and the same as a write of each level whole (the test
+`a_level_written_shard_by_shard_is_the_bytes_of_a_write_of_the_whole_level`).
 
 ## Writing while the transport steps
 
@@ -121,15 +127,18 @@ volume fraction \(\phi\, \theta_i\), so they are the host's bits (a NaN concentr
 diverged too), in a kernel on the sweep's stream after the step of the output time; the levels to be
 written (from level 0, or from level 2 at a time `voxel.full_resolution_times` does not list) are
 copied to the host on a stream of their own into one of two page-locked host buffers, while the
-sweep steps on. The writer reads them from the buffer as it starts their output time, which frees
-the buffer for the next. The levels take some 9 bytes per voxel of device memory (the slot of each
+sweep steps on. The writer copies them from the buffer on its threads as it starts their output
+time, which frees the buffer for the next. The levels take some 9 bytes per voxel of device memory (the slot of each
 voxel, which the transport's flows hold once per run, the levels in `float`, the coarse levels' sums
 in double) and the two buffers some 9 bytes per voxel of host memory, kept to the run's end. For set
 10 with beads at 100 um on an RTX 4090 (2e8 voxels, about 0.9 GB of levels at an output time, the
-1200 steps of 300 s and seven output times, 32 host threads; measured on 2026-12-06), the run waits
-3.7 s in all for its store: 0.6 s at the output times, 1.7 s for the writer (most of it for the last
-output time at the end) and the rest making the properties and the vessel pieces, where the run of
-#43 wrote each part before going on; the steps take 86 ms each.
+1200 steps of 300 s and seven output times, 32 host threads; measured on 2026-12-07), the run waits
+2.6 s in all for its store: 0.6 s at the output times, 0.3 s for the writer at the end and the rest
+making the properties and the vessel pieces, where the run of #43 wrote each part before going on
+(3.7 s on 2026-12-06, 1.7 of them for the writer, before it copied and wrote a level on all its
+threads); the steps take 87 ms each. With the cells and the MRI (four images more at an output
+time: the cells' three species and the MRI) the run waits 18.0 s, 15.9 of them at the end for the
+writer, which compresses the last output time's five images after the steps.
 
 Set 10 measurements: the beads run at 1000 um (100 x 100 x 20 voxels) writes a store of 1.1 MB,
 at 400 um (250 x 250 x 50 voxels) 12 MB.

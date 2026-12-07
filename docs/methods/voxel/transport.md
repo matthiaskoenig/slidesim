@@ -546,9 +546,9 @@ depths measured, at most 7.1 times that ([The upwind graph and its
 order](#the-upwind-graph-and-its-order)). It refuses a grid too large
 with an error naming the transport of the field and the bytes needed and free. The build and each
 field's transport check their own need again before they allocate, with the counts and the depth of
-the order, so a deeper order is refused there, after the solve, before the sweep allocates. A 24 GB
-card so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees mode at 100
-um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 200 bytes per voxel on the CPU and 47
+the order, so a deeper order is refused there, after the solve, before the sweep allocates. An RTX
+4090, 25.3 GB, so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees mode at 100
+um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 198 bytes per voxel on the CPU and 47
 with a GPU ([Usage](../../usage.md#the-voxel-engine)). On a GPU the build of the flows takes 1.9 s
 at 100 um for set 10 with beads and 3.9 s for set 1000 in the trees mode ([The upwind graph and its
 order](#the-upwind-graph-and-its-order)); larger grids are the subject of the windows and the

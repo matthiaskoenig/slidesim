@@ -140,17 +140,21 @@ with the blood taken from the integrator's own coupled species instead, it moved
 
 ## Performance
 
-On one RTX 4090 in `float` (measured on 2026-12-07 with a release build and 32 host threads), the
-shipped cell studies of set 10 at 100 um (2e8 voxels, the gadoxetate model in every tissue voxel,
-300 s in 60 split steps of 5 s at rtol 1e-4, the MRI and two regions observed) take 140 s with
-beads and 154 s with trees, 23 s and 25 s more than the field alone (the design's gate: 38 s).
-The cells' 60 split steps take 5.0 and 4.6 s, some 80 ms each for 2.6e10 and 2.5e10 accepted
-Rodas3 steps of the voxels (2 % and 1.4 % rejected); the observation 7.2 and 8.4 s; the store of
-the images of the cells' three species and the MRI 15 s, mostly in the store's writer beside the
-steps. The model's four stored states and the step add 20.2 and 19.5 bytes per voxel to the steps'
-peak on the device (the gate: 30), 100.9 and 100.2 in all, which leaves at least 19 % of the
-card free. The balance residual of the field stays at 2.2e-16 and 2.9e-16, the largest projection
-onto the conservation laws is 5.8e-7 and 6.2e-7, and no stored value is negative.
+On one RTX 4090 in `float` (measured on 2026-12-07 with a release build and 32 host threads, in
+one session on an idle card), the shipped cell studies of set 10 at 100 um (2e8 voxels, the
+gadoxetate model in every tissue voxel, 300 s in 60 split steps of 5 s at rtol 1e-4, the MRI and
+two regions observed, curves every 5 s) take 138 s with beads and 151 s with trees, 26.5 s and
+25.9 s more than the field alone with the same curve times (111.5 s and 125.2 s; the design's
+gate: 38 s). The cells' 60 split steps take 5.0 and 4.6 s, some 80 ms each for 2.6e10 and 2.5e10
+accepted Rodas3 steps of the voxels (2 % and 1.4 % rejected); the observation 6.9 and 8.1 s; the
+store of the images of the cells' three species and the MRI 13.9 and 13.3 s more, mostly the
+store's writer finishing the last output time after the steps; the transport's own time is the
+same as without the cells. The model's four stored states and the step add 20.0 and 18.9 bytes
+per voxel to the steps' peak on the device, and the observation's arrays 0.2 and 0.6 (with both
+20.2 and 19.5 against the gate's 30; 100.9 and 100.2 in all), which leaves at least 5.0 GB of the
+card's 25.3 GB free, 20 %. The balance residual of the field stays at 2.2e-16 and 2.9e-16, the
+largest projection onto the conservation laws is 5.8e-7 and 6.2e-7, and no stored value is
+negative.
 
 ## References
 
