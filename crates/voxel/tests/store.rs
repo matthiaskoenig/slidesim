@@ -317,8 +317,9 @@ fn ome_metadata_has_scale_and_translation_per_level() {
     assert_eq!(field_0["attributes"]["range"], json!([null, [0.0, max]]));
 }
 
-/// The time axis of a field of the output times `times`: its scale and translation at level 0.
-fn time_axis(name: &str, times: &[f64]) -> (f64, f64) {
+/// The time axis of a field of the output times `times`: its unit (`None` without one) and its
+/// scale and translation at level 0.
+fn time_axis(name: &str, times: &[f64]) -> (Option<String>, f64, f64) {
     let out = scratch(name);
     let grid = grid([2, 2, 2]);
     on_threads(1, || {
@@ -326,25 +327,43 @@ fn time_axis(name: &str, times: &[f64]) -> (f64, f64) {
         store.finish().unwrap();
     });
     let ome = &zarr_json(&out, "fields/c")["attributes"]["ome"];
+    let axis = &ome["multiscales"][0]["axes"][0];
+    assert_eq!(
+        (&axis["name"], &axis["type"]),
+        (&json!("t"), &json!("time"))
+    );
+    let unit = axis.get("unit").map(|u| u.as_str().unwrap().to_string());
     let transforms = &ome["multiscales"][0]["datasets"][0]["coordinateTransformations"];
     let scale = transforms[0]["scale"][0].as_f64().unwrap();
     let translation = transforms[1]["translation"][0].as_f64().unwrap();
-    (scale, translation)
+    (unit, scale, translation)
 }
 
 #[test]
-fn time_axis_is_the_output_times_where_uniform_else_their_index() {
+fn time_axis_is_the_output_times_where_uniform_else_their_index_without_a_unit() {
+    let seconds = Some("second".to_string());
     // Uniform output times: the step and the first time, in seconds.
-    assert_eq!(time_axis("time-uniform", &[5.0, 7.5, 10.0]), (2.5, 5.0));
+    assert_eq!(
+        time_axis("time-uniform", &[5.0, 7.5, 10.0]),
+        (seconds.clone(), 2.5, 5.0)
+    );
     // Uniform within the rounding of their decimal digits.
-    assert_eq!(time_axis("time-decimal", &[0.0, 0.1, 0.2, 0.3]).1, 0.0);
-    let (scale, _) = time_axis("time-decimal", &[0.0, 0.1, 0.2, 0.3]);
+    let (unit, scale, translation) = time_axis("time-decimal", &[0.0, 0.1, 0.2, 0.3]);
+    assert_eq!((unit, translation), (seconds.clone(), 0.0));
     assert!((scale - 0.1).abs() < 1e-12, "{scale}");
-    // One output time: index 0 at that time.
-    assert_eq!(time_axis("time-one", &[7.0]), (1.0, 7.0));
-    // Not uniform: the axis is the index of the output time.
-    assert_eq!(time_axis("time-index", &[0.0, 1.0, 3.0]), (1.0, 0.0));
-    assert_eq!(time_axis("time-none", &[]), (1.0, 0.0));
+    // One output time: index 0 at that time, in seconds.
+    assert_eq!(time_axis("time-one", &[7.0]), (seconds, 1.0, 7.0));
+    // Not uniform, as the shipped studies' 0, 5, 15, 30, 60, 120 and 300 s: the axis is the
+    // index of the output time, without a unit, so a viewer does not read the indices as
+    // seconds; the times stay in the root's attributes.
+    let shipped = [0.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0];
+    assert_eq!(time_axis("time-index", &shipped), (None, 1.0, 0.0));
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("voxel-store-time-index");
+    assert_eq!(
+        zarr_json(&out, "")["attributes"]["slidesim"]["times"],
+        json!(shipped)
+    );
+    assert_eq!(time_axis("time-none", &[]), (None, 1.0, 0.0));
 }
 
 #[test]

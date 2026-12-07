@@ -7,8 +7,9 @@
 //!   groups (attribute `ome`, version 0.5): level `k` is the array `<k>` of float32, fill NaN,
 //!   whose voxels are `voxel_um * 2^k` wide (the `scale` of the level) and centred `voxel_um *
 //!   2^k / 2` past the grid's corner (its `translation`); the time axis is in seconds where the
-//!   output times are uniform (scale the step, translation the first time), else the index of
-//!   the output time (scale 1, translation 0). The levels halve each axis until one fits a
+//!   output times are uniform (scale the step, translation the first time) or one, else the
+//!   index of the output time (scale 1, translation 0) without a unit, the times those of the
+//!   root's `slidesim.times`. The levels halve each axis until one fits a
 //!   chunk ([`contracts::level_dims`]); a coarse voxel is the weighted mean of its block
 //!   ([`multiscale`]). Each array is in chunks of 64^3 voxels (one time each), in shards of up to
 //!   4 chunks per space axis, the whole chunks the level needs where fewer
@@ -588,8 +589,14 @@ impl Store {
         let dims = contracts::level_dims(self.grid.dims);
         let space = [("z", 2), ("y", 1), ("x", 0)];
         let mut axes = Vec::new();
+        let seconds = time_axis(&self.meta.times);
         if time {
-            axes.push(json!({"name": "t", "type": "time", "unit": "second"}));
+            // An axis of the output times' indices has no unit (OME-NGFF 0.5 makes it optional),
+            // so a viewer does not show the indices as seconds.
+            axes.push(match seconds {
+                Some(_) => json!({"name": "t", "type": "time", "unit": "second"}),
+                None => json!({"name": "t", "type": "time"}),
+            });
         }
         for (axis, _) in space {
             axes.push(json!({"name": axis, "type": "space", "unit": "micrometer"}));
@@ -600,7 +607,7 @@ impl Store {
                 let mut scale = Vec::new();
                 let mut translation = Vec::new();
                 if time {
-                    let (step, first) = time_axis(&self.meta.times);
+                    let (step, first) = seconds.unwrap_or((1.0, 0.0));
                     scale.push(step);
                     translation.push(first);
                 }
@@ -739,19 +746,19 @@ fn store_metadata(array: &Array<FilesystemStore>) -> Result<(), zarrs::storage::
     array.store_metadata_opt(&options)
 }
 
-/// The scale and the translation of the time axis of a field of the output times `times`: the
-/// step and the first time where the times are uniform (equal steps to a relative 1e-9, the
-/// rounding of their decimal digits), so the axis is in seconds; else 1 and 0, so the axis is
-/// the index of the output time (whose time is the attribute `times` of the root). One output
-/// time is index 0 at its time; none, scale 1 and translation 0.
-fn time_axis(times: &[f64]) -> (f64, f64) {
+/// The scale and the translation of the time axis in seconds of a field of the output times
+/// `times`: the step and the first time where the times are uniform (equal steps to a relative
+/// 1e-9, the rounding of their decimal digits); one output time, scale 1 and its time. `None`
+/// where they are not uniform or there are none: the axis is then the index of the output time
+/// (scale 1, translation 0, no unit), whose time is the attribute `times` of the root.
+fn time_axis(times: &[f64]) -> Option<(f64, f64)> {
     match times {
-        [] => (1.0, 0.0),
-        [t0] => (1.0, *t0),
+        [] => None,
+        [t0] => Some((1.0, *t0)),
         [t0, .., last] => {
             let step = (last - t0) / (times.len() - 1) as f64;
             let uniform = (times.windows(2)).all(|w| ((w[1] - w[0]) - step).abs() <= 1e-9 * step);
-            if uniform { (step, *t0) } else { (1.0, 0.0) }
+            uniform.then_some((step, *t0))
         }
     }
 }

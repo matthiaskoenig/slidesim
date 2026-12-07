@@ -28,7 +28,8 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
   with fill value NaN, and its coordinate transformations are the scale \(2^\ell h\) and the
   translation \(\mathbf{x}_{\min} + 2^{\ell} h / 2\) per space axis (the centre of its first
   voxel); the time axis is in seconds with the output times' step where the times are uniform, and
-  otherwise the index of the output time (scale 1, translation 0);
+  otherwise the index of the output time (scale 1, translation 0) without a unit, the times
+  those of the root attributes `slidesim.times`;
 - `vessels/` holds the pieces of the trees' graph (end points, radius, tree, flow) for a viewer's
   tubes and, per field, `vessels/<field>`: the concentration in each piece's lumen at every
   output time (`[T, n]`, NaN in the beads mode, which does not transport the trees);

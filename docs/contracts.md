@@ -894,14 +894,16 @@ has one (a field's blood volume, for instance) and plain otherwise, voxels of Na
 where no voxel of its block has a weight (or, plain, all are NaN). The sums run in double in a
 fixed order, so a store is the same byte for byte on any number of threads. Each image group has
 the attribute `ome`, `{"version": "0.5", "multiscales": [{"name", "axes", "datasets"}]}`: the
-axes `t` (`time`, `second`; fields only), `z`, `y` and `x` (`space`, `micrometer`), and per level
+axes `t` (`time`; fields only), `z`, `y` and `x` (`space`, `micrometer`), and per level
 the dataset of path `"<k>"` with the `scale` `voxel_um * 2^k` on each space axis and the
 `translation` `min_um + voxel_um * 2^k / 2` (z, y, x: the centre of its first voxel). The time
-axis is in seconds where the output times are uniform (equal steps to a relative 1e-9): its
-scale is the step and its translation the first time; one output time has scale 1 and its time
-as translation; otherwise the axis is the index of the output time (scale 1, translation 0), and
-the times are those of the root attributes. The arrays' `dimension_names` are their axes; they
-hold float32 with the fill value NaN, the codec `sharding_indexed` (the index at the end with
+axis is in seconds (unit `second`) where the output times are uniform (equal steps to a
+relative 1e-9): its scale is the step and its translation the first time; one output time has
+scale 1 and its time as translation; otherwise, as with the shipped studies' 0, 5, 15, 30, 60,
+120 and 300 s, the axis is the index of the output time (scale 1, translation 0) and has no
+`unit` (OME-NGFF 0.5 makes it optional), so a viewer does not show the indices as seconds; the
+times are those of the root attributes (`slidesim.times`). The arrays' `dimension_names` are
+their axes; they hold float32 with the fill value NaN, the codec `sharding_indexed` (the index at the end with
 `crc32c`, the chunks of a shard in C order), each chunk `bytes` (little endian) and `zstd` level
 3; a chunk of NaN alone is not stored. A shard holds up to 4 chunks per space axis, no more than
 the level needs: `s_a = min(256, ceil(n_a / 64) * 64)` voxels along the axis `a` of `n_a` voxels
