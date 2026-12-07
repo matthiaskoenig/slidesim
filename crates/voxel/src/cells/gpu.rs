@@ -259,11 +259,6 @@ impl<R: CellsReal> std::fmt::Debug for GpuCells<R> {
     }
 }
 
-/// The amounts the cells of `model` sum: each species state it stores, then the coupled field's.
-fn amount_count(model: &CellModel) -> usize {
-    1 + (model.stored.iter()).filter(|&&k| model.species[k]).count()
-}
-
 impl<R: CellsReal> GpuCells<R> {
     /// [`DeviceCells::new`] on `flows` in the precision of `R`.
     fn new(
@@ -278,7 +273,7 @@ impl<R: CellsReal> GpuCells<R> {
         let stored = model.stored.len();
         device.ensure_fits(
             &cells_part(&model.field),
-            cells_bytes(&flows.sizes, stored, R::PRECISION),
+            cells_bytes(&flows.sizes, &model, R::PRECISION),
         )?;
         let (name, program, defines) = program(&model)?;
         let flags: Vec<&str> = defines.iter().map(String::as_str).collect();
@@ -294,7 +289,7 @@ impl<R: CellsReal> GpuCells<R> {
         let y = Buffer::zeros(&device, slots * stored)?;
         let h = Buffer::zeros(&device, slots)?;
         let counts = Buffer::zeros(&device, CELL_COUNTS)?;
-        let partials = Buffer::zeros(&device, 2 * brick_count * amount_count(&model))?;
+        let partials = Buffer::zeros(&device, 2 * brick_count * model.amount_count())?;
         let cells = GpuCells {
             device: device.clone(),
             model,
@@ -417,11 +412,11 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
             "the cells' counts",
         )?;
         if counts[0] != u64::MAX {
-            let (slot, status) = ((counts[0] >> 2) as u32, (counts[0] & 3) as i32);
+            let (slot, status) = ((counts[0] >> 32) as u32, counts[0] as u32 as i32);
             let v = (self.flows.voxel_slot.par_iter())
                 .position_first(|&s| s == slot)
                 .expect("a failing slot is a tissue cell's");
-            let voxel = ijk(self.flows.sizes.dims, v);
+            let voxel = crate::grid::ijk(self.flows.sizes.dims, v);
             return Err(failure(&self.model, voxel, t0, t1, status));
         }
         let stats = &mut self.stats;
@@ -436,7 +431,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         let partials = (self.partials.lock()).unwrap_or_else(|e| e.into_inner());
         let dims = self.flows.sizes.dims;
         let brick_count = bricks(dims).iter().product::<usize>();
-        let count = amount_count(&self.model);
+        let count = self.model.amount_count();
         let stream = self.device.stream();
         let arg = self.arg(0, 0, 0.0);
         let slot = address(&self.flows.voxel_slots, stream);
@@ -512,13 +507,6 @@ fn other_blood() -> VoxelError {
     VoxelError::Contract(contracts::ContractError::Invalid(
         "the cells step with the blood of the transport they were made for".into(),
     ))
-}
-
-/// The voxel `[i, j, k]` of the linear index `v` of a grid of `dims` voxels
-/// ([`crate::Grid::ijk`]).
-fn ijk(dims: [usize; 3], v: usize) -> [usize; 3] {
-    let [nx, ny, _] = dims;
-    [v % nx, v / nx % ny, v / (nx * ny)]
 }
 
 /// The literal of `x` in a CUDA C source: the hexadecimal floating literal of its bits, which
@@ -604,7 +592,7 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
         ("CELL_STORED_N", stored.len()),
         ("CELL_P", model.source.parameter_ids.len()),
         ("CELL_LAWS", laws.len()),
-        ("CELL_AMOUNTS", amount_count(model)),
+        ("CELL_AMOUNTS", model.amount_count()),
         ("CELL_COUPLED_N", coupled.len()),
     ] {
         constants += &format!("constexpr int {name} = {value};\n");

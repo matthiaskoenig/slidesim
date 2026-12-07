@@ -230,9 +230,8 @@ fn name(id: u64, voxels: u64, dims: [usize; 3]) -> String {
     if id >= voxels {
         return format!("node {}", id - voxels);
     }
-    let v = id as usize;
-    let [nx, ny, _] = dims;
-    format!("voxel [{}, {}, {}]", v % nx, v / nx % ny, v / (nx * ny))
+    let [i, j, k] = crate::grid::ijk(dims, id as usize);
+    format!("voxel [{i}, {j}, {k}]")
 }
 
 /// The kernels of the build.

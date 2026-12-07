@@ -17,7 +17,7 @@ use common::cells::{
 };
 use common::reference::{Case, DEFAULT_DT};
 use common::sweep::on_cuda;
-use common::transport::set_10;
+use common::transport::{plan_at, set_10};
 use contracts::{FieldSpec, Precision, VoxelOptions};
 use voxel::cells::{CELL_MAX_STEPS, CellModel, Cells};
 use voxel::cuda::memory::{CELLS_BYTES_PER_VOXEL_MAX, cells_buffers, cells_bytes};
@@ -236,7 +236,9 @@ fn gpu_double_cells_equal_the_cpu_to_1e_10() {
             amounts.coupled
         );
         assert!(amounts.coupled > 0.0, "{name}: the cells took up nothing");
-        assert_eq!(g.split_steps, c.split_steps);
+        // The same split steps, step attempts and largest projection: the device integrates each
+        // cell as the CPU does.
+        assert_eq!(g, c, "{name}: the GPU's counts and the CPU's");
         let all = [worst.blood, worst.stored, worst.amounts];
         worst_of_all = all.into_iter().fold(worst_of_all, f64::max);
         assert!(all.iter().all(|&w| w <= 1e-10), "{name}: {worst:?}");
@@ -373,42 +375,101 @@ fn gpu_cells_follow_the_engine() {
     }
 }
 
+/// `model` with an integrator which reports a failing point with the status `status` instead of
+/// its own, on the device and on the host alike: its per-point entry and its host loop wrapped.
+fn failing_with(model: CellModel, status: i32) -> CellModel {
+    let mut source = model.source;
+    let (point, host) = (&source.point_function, &source.host_function);
+    let wrapped = format!(
+        r#"
+SBMLSIM_CUDA_ENTRY void {point}_status(long long i, long long n, REAL t0, REAL t1, REAL *y,
+    const REAL *p, REAL *h, int *status, int *steps, REAL rtol, REAL atol, int max_steps) {{
+    {point}(i, n, t0, t1, y, p, h, status, steps, rtol, atol, max_steps);
+    if (status[i] != 0) status[i] = {status};
+}}
+#if !defined(__CUDACC__) && !defined(__CUDACC_RTC__)
+extern "C" void {host}_status(long long n, REAL t0, REAL t1, REAL *y, const REAL *p, REAL *h,
+    int *status, int *steps, REAL rtol, REAL atol, int max_steps) {{
+    for (long long i = 0; i < n; i++)
+        {point}_status(i, n, t0, t1, y, p, h, status, steps, rtol, atol, max_steps);
+}}
+#endif
+"#
+    );
+    source.code.push_str(&wrapped);
+    source.point_function = format!("{point}_status");
+    source.host_function = format!("{host}_status");
+    CellModel { source, ..model }
+}
+
 #[test]
-fn a_failing_cell_model_on_the_gpu_names_its_voxel() {
+fn a_failing_cell_model_on_the_gpu_names_its_voxel_and_status_as_the_cpu() {
     // The CPU's case (`tests/cells.rs`): one inner voxel of 1 % tissue in the closed box of
     // tissue alone fails with the cubic model, the others step on. With the budget of step
-    // attempts its step falls below 1e-10 of the interval, with 100 attempts it runs out of them
-    // first. One failing voxel: where several fail the device names the voxel of the lowest
-    // slot, the CPU the lowest voxel.
+    // attempts its step falls below 1e-10 of the interval (status 1), with 100 attempts it runs
+    // out of them first (status 2); an integrator which reports another status, which it does
+    // not define (any 32 bits, a negative one too), is named with that status. The device and
+    // the CPU report the same error. One failing voxel: where several fail the device names the
+    // voxel of the lowest slot, the CPU the lowest voxel.
     let Some(dev) = cuda_or_skip() else { return };
     let thin = [3, 2, 2];
-    for (max_steps, reason) in [
-        (CELL_MAX_STEPS, "its step fell below 1e-10 of the interval"),
-        (100, "it made 100 step attempts"),
-    ] {
-        let model = Arc::new(CellModel {
-            max_steps,
-            ..cubic_model("cells_cuda")
-        });
-        let (mut transport, _) = closed_box_on(
-            &dev,
-            Precision::Double,
-            |_| 1.0,
-            |problem| problem.fractions.tissue[problem.grid.index(thin)] = 0.01,
-        );
-        let mut cells = Cells::new(model, &mut transport, 1, Precision::Double).unwrap();
+    let budget = |max_steps| CellModel {
+        max_steps,
+        ..cubic_model("cells_cuda")
+    };
+    let step = |reason: &str| {
+        format!("the cell model of voxel {thin:?} failed between 0 s and 5 s: {reason}")
+    };
+    let undefined = |status: i32| {
+        format!(
+            "solver: the integrator of the cell model of voxel {thin:?} ended between 0 s and 5 s \
+             with the status {status}, which it does not define"
+        )
+    };
+    let cases = [
+        (
+            budget(CELL_MAX_STEPS),
+            step("its step fell below 1e-10 of the interval"),
+        ),
+        (budget(100), step("it made 100 step attempts")),
+        (failing_with(budget(CELL_MAX_STEPS), 7), undefined(7)),
+        (failing_with(budget(CELL_MAX_STEPS), -7), undefined(-7)),
+        (
+            failing_with(budget(CELL_MAX_STEPS), i32::MIN),
+            undefined(i32::MIN),
+        ),
+    ];
+    let thin_box = |problem: &mut PerfusionProblem| {
+        problem.fractions.tissue[problem.grid.index(thin)] = 0.01;
+    };
+    for (model, expected) in cases {
+        let model = Arc::new(model);
+        let (mut transport, _) = closed_box_on(&dev, Precision::Double, |_| 1.0, thin_box);
+        let mut cells =
+            Cells::new(Arc::clone(&model), &mut transport, 1, Precision::Double).unwrap();
         let error = split_step(&mut transport, &mut cells, 0.0, BOX_SPLIT).unwrap_err();
-        let message = error.to_string();
-        eprintln!("{message}");
-        assert!(
-            matches!(&error, VoxelError::CellStep { voxel, t0, t1, reason: r }
-                if *voxel == thin && *t0 == 0.0 && *t1 == BOX_SPLIT && r == reason),
-            "{error:?}"
+        eprintln!("{error}");
+        assert_eq!(error.to_string(), expected);
+        match &error {
+            VoxelError::CellStep { voxel, t0, t1, .. } => {
+                assert_eq!((*voxel, *t0, *t1), (thin, 0.0, BOX_SPLIT), "{error:?}")
+            }
+            VoxelError::Solver(_) => {}
+            _ => panic!("{error:?}"),
+        }
+        let (mut problem, flow) = tissue_box(|_| 1.0);
+        thin_box(&mut problem);
+        let plan = plan_at(
+            &problem,
+            &flow,
+            &still_field(0.5),
+            &VoxelOptions::default(),
+            BOX_SPLIT,
         );
-        assert_eq!(
-            message,
-            format!("the cell model of voxel {thin:?} failed between 0 s and 5 s: {reason}")
-        );
+        let mut transport = Transport::new(plan, 1).unwrap();
+        let mut cells = Cells::new(model, &mut transport, 1, Precision::Double).unwrap();
+        let cpu = split_step(&mut transport, &mut cells, 0.0, BOX_SPLIT).unwrap_err();
+        assert_eq!(error.to_string(), cpu.to_string(), "the CPU's error");
     }
 }
 
@@ -481,9 +542,9 @@ fn the_cells_on_the_gpu_take_the_blood_of_their_transport_in_its_precision() {
 #[test]
 fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
     // The cells of the gadoxetate model on the closed box: the bytes their buffers hold are those
-    // counted ([`cells_buffers`], but the room of its partial sums for an amount per stored
-    // state), all given back when they are dropped; in single precision their need per cell
-    // (four stored states and the step, 20 bytes) is within the budget of the cells per voxel.
+    // counted ([`cells_buffers`]), all given back when they are dropped; in single precision
+    // their need per cell (four stored states and the step, 20 bytes) is within the budget of the
+    // cells per voxel.
     let Some(dev) = cuda_or_skip() else { return };
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
@@ -497,15 +558,8 @@ fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
         let sizes = PlanSizes::of(&problem);
         let before = dev.live_bytes();
         let cells = Cells::new(Arc::clone(&model), &mut transport, 1, precision).unwrap();
-        let counted: u64 = cells_buffers(&sizes, model.stored.len(), precision)
-            .iter()
-            .sum();
-        // The partial sums hold room for an amount per stored state; the cells sum the species'
-        // (not the model's time) and the coupled field's.
-        let bricks = voxel::reduce::bricks(sizes.dims).iter().product::<usize>() as u64;
-        let species = (model.stored.iter()).filter(|&&k| model.species[k]).count() as u64;
-        let room = 16 * bricks * (model.stored.len() as u64 - species);
-        assert_eq!(dev.live_bytes() - before + room, counted, "{precision:?}");
+        let counted: u64 = cells_buffers(&sizes, &model, precision).iter().sum();
+        assert_eq!(dev.live_bytes() - before, counted, "{precision:?}");
         drop(cells);
         assert_eq!(
             dev.live_bytes(),
@@ -520,7 +574,7 @@ fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
         cells: 200_000_000,
         ..PlanSizes::of(&tissue_box(|_| 1.0).0)
     };
-    let per_cell = cells_bytes(&sizes, 4, Precision::Single) as f64 / sizes.cells as f64;
+    let per_cell = cells_bytes(&sizes, &model, Precision::Single) as f64 / sizes.cells as f64;
     eprintln!("the cells of four stored states in single: {per_cell:.3} bytes per cell");
     assert!(per_cell <= CELLS_BYTES_PER_VOXEL_MAX as f64, "{per_cell}");
     assert!((per_cell - 20.0).abs() < 0.1, "{per_cell}");

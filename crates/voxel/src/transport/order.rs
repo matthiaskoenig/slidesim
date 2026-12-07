@@ -263,6 +263,6 @@ fn name(plan: &TransportPlan, c: usize) -> String {
     let v = (plan.voxel_cell.iter())
         .position(|&cell| cell as usize == c)
         .expect("a voxel per tissue cell");
-    let [nx, ny, _] = plan.dims;
-    format!("voxel [{}, {}, {}]", v % nx, v / nx % ny, v / (nx * ny))
+    let [i, j, k] = crate::grid::ijk(plan.dims, v);
+    format!("voxel [{i}, {j}, {k}]")
 }

@@ -64,6 +64,7 @@ use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
 use super::scan::{SCAN_ITEMS, SCAN_THREADS};
 use super::wells::wells_buffers;
 use super::{CudaDevice, DOT_BLOCKS, cuda_error, fits};
+use crate::cells::CellModel;
 use crate::perfusion::balance::BeadFaces;
 use crate::perfusion::multigrid::level_dims;
 use crate::transport::PlanSizes;
@@ -550,19 +551,19 @@ pub fn cells_part(field: &str) -> String {
 /// and the rejected step attempts and the largest projection.
 pub(crate) const CELL_COUNTS: usize = 4;
 
-/// The bytes of each buffer of the cells of a cell model of `stored` stored states on the flows
-/// of a plan of `sizes` in `precision` ([`crate::cells::Cells`] on a CUDA device), in the order
-/// they are allocated (each at least one value), saturating at `u64::MAX`: per slot (a cell of
-/// the flows, the nodes' unused) the stored states and the step in `REAL`, 20 bytes per cell in
-/// single for four stored states; the counts of a split step; per fixed brick of the grid
-/// ([`crate::reduce::BRICK`]) a compensated sum of each amount, room for every stored state and
-/// the coupled field's.
-pub fn cells_buffers(sizes: &PlanSizes, stored: usize, precision: Precision) -> Vec<u64> {
+/// The bytes of each buffer of the cells of the cell model `model` on the flows of a plan of
+/// `sizes` in `precision` ([`crate::cells::Cells`] on a CUDA device), in the order they are
+/// allocated (each at least one value), saturating at `u64::MAX`: per slot (a cell of the flows,
+/// the nodes' unused) the stored states ([`CellModel::stored`]) and the step in `REAL`, 20 bytes
+/// per cell in single for four stored states; the counts of a split step; per fixed brick of the
+/// grid ([`crate::reduce::BRICK`]) a compensated sum of each amount the cells sum
+/// ([`CellModel::amount_count`]).
+pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     let bricks =
         (crate::reduce::bricks(sizes.dims).iter()).fold(1u64, |n, &b| n.saturating_mul(b as u64));
-    let amounts = (stored as u64).saturating_add(1);
+    let (stored, amounts) = (model.stored.len(), model.amount_count() as u64);
     vec![
         bytes(sizes.cells.saturating_mul(stored as u64), real),
         bytes(sizes.cells, real),
@@ -571,13 +572,13 @@ pub fn cells_buffers(sizes: &PlanSizes, stored: usize, precision: Precision) -> 
     ]
 }
 
-/// The device memory in bytes the cells of a cell model of `stored` stored states on the flows
-/// of a plan of `sizes` need in `precision` ([`cells_buffers`]) as the driver's pool takes them
+/// The device memory in bytes the cells of the cell model `model` on the flows of a plan of
+/// `sizes` need in `precision` ([`cells_buffers`]) as the driver's pool takes them
 /// (each buffer of a [`GRANULE`] or more rounded up to it, the smaller ones together, at least
 /// the [`POOL_MINIMUM`]), saturating at `u64::MAX`: checked against the free memory before the
 /// cells allocate any.
-pub fn cells_bytes(sizes: &PlanSizes, stored: usize, precision: Precision) -> u64 {
-    pool_bytes(&cells_buffers(sizes, stored, precision))
+pub fn cells_bytes(sizes: &PlanSizes, model: &CellModel, precision: Precision) -> u64 {
+    pool_bytes(&cells_buffers(sizes, model, precision))
 }
 
 /// The device memory in bytes the flows of a plan of `sizes` with the counts `counts` take in

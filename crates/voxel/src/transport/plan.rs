@@ -454,13 +454,11 @@ pub(crate) fn step_within(
         )));
     }
     if dt > bound {
-        let v = voxel as usize;
-        let [nx, ny, _] = dims;
         return Err(VoxelError::Step {
             field: field.into(),
             dt,
             bound,
-            voxel: [v % nx, v / nx % ny, v / (nx * ny)],
+            voxel: crate::grid::ijk(dims, voxel as usize),
         });
     }
     Ok(())

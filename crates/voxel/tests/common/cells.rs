@@ -4,8 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use contracts::CellsSpec;
-use contracts::{Coefficient, FieldSpec, Precision, SpeciesLink, Study, VolumeLink};
+use contracts::{CellsSpec, Coefficient, FieldSpec, Precision, SpeciesLink, Study, VolumeLink};
 use sbmlsim_abi::{IntegratorSettings, Tolerance};
 use sbmlsim_c::{CModel, Library};
 use sbmlsim_engine::Stepper;
