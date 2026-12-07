@@ -23,8 +23,43 @@ use sbmlsim_c::Library;
 use super::CellModel;
 use crate::VoxelError;
 
-/// The floating type `REAL` of a host build of the cell model, `f64` or `f32`.
-pub trait CellReal: Copy + Default + PartialOrd + Send + Sync + Into<f64> + 'static {
+/// The types [`CellReal`] is for, and no others.
+mod sealed {
+    /// A floating type of a host build of the cell model.
+    pub trait Sealed {}
+
+    impl Sealed for f64 {}
+
+    impl Sealed for f32 {}
+}
+
+/// The floating type `REAL` of a host build of the cell model, `f64` or `f32` alone: the type
+/// [`HostIntegrator`] calls the build's C function with, so another crate cannot implement it.
+///
+/// ```compile_fail,E0277
+/// use contracts::Precision;
+/// use voxel::cells::coupling::CellReal;
+///
+/// #[derive(Clone, Copy, Default, PartialEq, PartialOrd)]
+/// struct Mine(f64);
+///
+/// impl From<Mine> for f64 {
+///     fn from(value: Mine) -> f64 {
+///         value.0
+///     }
+/// }
+///
+/// impl CellReal for Mine {
+///     const PRECISION: Precision = Precision::Double;
+///
+///     fn of(value: f64) -> Mine {
+///         Mine(value)
+///     }
+/// }
+/// ```
+pub trait CellReal:
+    sealed::Sealed + Copy + Default + PartialOrd + Send + Sync + Into<f64> + 'static
+{
     /// The precision of the build.
     const PRECISION: Precision;
 
@@ -97,8 +132,9 @@ impl<R: CellReal> HostIntegrator<R> {
     /// Errors: [`VoxelError::Cells`] where the build fails or the library lacks the function.
     pub fn new(model: &CellModel) -> Result<HostIntegrator<R>, VoxelError> {
         let library = model.host_library(R::PRECISION)?;
-        // SAFETY: the signature the source writes for its loop over the points with `REAL` `R`,
-        // the library built with it and kept as long as the function
+        // SAFETY: the signature the source writes for its loop over the points with `REAL` `R`
+        // (`f64` or `f32`, the sealed `CellReal`), the library built with it and kept as long as
+        // the function
         let rodas3 = unsafe { library.symbol::<HostRodas3<R>>(&model.source.host_function) }
             .map_err(|e| VoxelError::Cells(e.to_string()))?;
         Ok(HostIntegrator {
@@ -179,6 +215,29 @@ pub struct CellState<'a, R> {
     pub h: &'a mut R,
 }
 
+/// The working arrays of [`couple`] for the cells of a model, which a block of cells allocates
+/// once: the parameters of a point, its states and the totals of the laws.
+#[derive(Debug, Clone)]
+pub struct CellScratch<R> {
+    /// The parameters of the point.
+    p: Vec<R>,
+    /// The states of the point.
+    y: Vec<R>,
+    /// The total of each law, the coupled law first.
+    totals: Vec<f64>,
+}
+
+impl<R: CellReal> CellScratch<R> {
+    /// The working arrays of the cells of `model`.
+    pub fn new(model: &CellModel) -> CellScratch<R> {
+        CellScratch {
+            p: vec![R::default(); model.source.parameter_ids.len()],
+            y: vec![R::default(); model.source.state_ids.len()],
+            totals: vec![0.0; 1 + model.other_laws.len()],
+        }
+    }
+}
+
 /// The end of the coupled step of a voxel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Coupled {
@@ -196,8 +255,8 @@ pub struct Coupled {
 }
 
 /// The step of the cell `cell` of `model` in the voxel `voxel` from `t0` s to `t1` s, integrated
-/// by `integrator` (see the module documentation), in the order of operations the CUDA kernel
-/// repeats, `R` the cell model's `REAL`:
+/// by `integrator` (see the module documentation) with the working arrays `scratch`, in the
+/// order of operations the CUDA kernel repeats, `R` the cell model's `REAL`:
 ///
 /// ```text
 /// t     = the voxel's tissue fraction (f32 to f64); S = porosity * t * volume
@@ -205,7 +264,7 @@ pub struct Coupled {
 /// A     = S * u + register                                         double
 /// y     = [stored states], y[link] = REAL(A / volume)              the integrator's input
 /// T_j   = sum_{k in law j} w_k * x_k, x_link = A / volume, else y_k  double, k ascending
-/// integrate y from REAL(t0 / time_unit_s) to REAL(t1 / time_unit_s), the cell's step h
+/// integrate y from 0 to REAL((t1 - t0) / time_unit_s), the cell's step h
 /// species states below 0 -> 0
 /// each law j: s_j = sum_{k in j} w_k * y_k (double); if s_j > 0: y_k = REAL(y_k * (T_j / s_j))
 ///       for k in j but link; the projection the largest |T_j / s_j - 1|
@@ -214,12 +273,17 @@ pub struct Coupled {
 /// store y_k for k != link
 /// ```
 ///
+/// The model is autonomous ([`CellModel::load`] refuses one which reads the time), so each
+/// split step runs from the model's time 0 over its length, computed in double: in single the
+/// length does not take the rounding of the absolute times, which grows with them.
+///
 /// A failing integration ([`Coupled::status`] not 0) leaves the blood, the register, the
 /// stored states and the step as they were.
 ///
 /// # Panics
 ///
-/// Where `integrator` is not of `model`'s sizes or `cell.stored` is not of its stored states.
+/// Where `integrator` or `scratch` is not of `model`'s sizes or `cell.stored` is not of its
+/// stored states.
 pub fn couple<R: CellReal>(
     model: &CellModel,
     integrator: &HostIntegrator<R>,
@@ -227,47 +291,45 @@ pub fn couple<R: CellReal>(
     t1: f64,
     voxel: Voxel,
     cell: CellState<'_, R>,
+    scratch: &mut CellScratch<R>,
 ) -> Coupled {
     assert_eq!(cell.stored.len(), model.stored.len(), "the stored states");
-    let n = model.source.state_ids.len();
+    assert_eq!(scratch.totals.len(), 1 + model.other_laws.len(), "the laws");
+    let CellScratch { p, y, totals } = scratch;
     let t = f64::from(voxel.tissue);
     let storage = voxel.porosity * t * voxel.volume;
-    let p: Vec<R> = [voxel.porosity * t, (1.0 - voxel.porosity) * t]
-        .into_iter()
-        .chain(model.parameters.iter().copied())
-        .map(R::of)
-        .collect();
+    let shares = [voxel.porosity * t, (1.0 - voxel.porosity) * t];
+    for (slot, &value) in p.iter_mut().zip(shares.iter().chain(&model.parameters)) {
+        *slot = R::of(value);
+    }
     let amount = storage * (*cell.u).into() + *cell.register;
-    let mut y = vec![R::default(); n];
+    y.fill(R::default());
     for (&k, &value) in model.stored.iter().zip(cell.stored.iter()) {
         y[k] = value;
     }
-    // The plan's text takes the coupled term of T from y[link], rounded to REAL; in single that
-    // moved each voxel's total by the rounding of A / volume to `float` every split step (about
-    // 6e-8 of the blood's amount). The term is the blood's amount in double instead (ruling of
-    // Task 6), so a voxel's total closes in single as in double; in double the two are the same.
+    // The coupled term of T is the blood's amount in double, not y[link]: in single, y[link] is
+    // A / volume rounded to `float`, which would move each voxel's total by that rounding every
+    // split step (about 6e-8 of the blood's amount). In double the two are the same.
     let linked = amount / voxel.volume;
     y[model.link] = R::of(linked);
     let laws = || std::iter::once(&model.law).chain(&model.other_laws);
-    let totals: Vec<f64> = laws()
-        .map(|law| {
-            let mut total = 0.0;
-            for &(k, w) in law {
-                total += w * if k == model.link { linked } else { y[k].into() };
-            }
-            total
-        })
-        .collect();
+    for (law, slot) in laws().zip(totals.iter_mut()) {
+        let mut total = 0.0;
+        for &(k, w) in law {
+            total += w * if k == model.link { linked } else { y[k].into() };
+        }
+        *slot = total;
+    }
     let mut h = *cell.h;
-    let time = [t0, t1].map(|t| R::of(t / model.time_unit_s));
+    let span = R::of((t1 - t0) / model.time_unit_s);
     let run = integrator.integrate(
-        time,
-        &mut y,
-        &p,
+        [R::default(), span],
+        y,
+        p,
         &mut h,
         R::of(model.rtol),
         R::of(model.atol),
-        model.max_steps(),
+        model.max_steps,
     );
     let mut coupled = Coupled {
         status: run.status,
@@ -283,8 +345,8 @@ pub fn couple<R: CellReal>(
             *value = R::default();
         }
     }
-    for (law, &total) in laws().zip(&totals) {
-        let sum = law_sum(law, &y);
+    for (law, &total) in laws().zip(totals.iter()) {
+        let sum = law_sum(law, y);
         if sum > 0.0 {
             let ratio = total / sum;
             for &(k, _) in law {

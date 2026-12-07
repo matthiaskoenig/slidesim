@@ -78,9 +78,9 @@ pub struct CellModel {
     pub rtol: f64,
     /// The absolute tolerance of the integration.
     pub atol: f64,
-    /// The most step attempts of a voxel in a split step: [`CELL_MAX_STEPS`] but in a test
-    /// ([`CellModel::with_max_steps_for_tests`]).
-    max_steps: i32,
+    /// The most step attempts of the cell model of one voxel in one split step, more fail the
+    /// split step; [`CELL_MAX_STEPS`] as loaded.
+    pub max_steps: i32,
 }
 
 impl CellModel {
@@ -88,13 +88,15 @@ impl CellModel {
     /// model with the point parameters `[volumes.blood, volumes.cells, parameters' ids...]`.
     ///
     /// Refused ([`VoxelError::Cells`], naming the cause): a model the CUDA target refuses
-    /// (events, delays, algebraic rules), with its message; a spec which couples other than
-    /// one species or sets a parameter to other than a number; a coupled species which is no
-    /// state or a state which stores its concentration; a coupled species in no conservation
-    /// law; laws with a negative coefficient or sharing a state; a species in a compartment
-    /// other than the two of the voxel which a rule changes or a parameter of the study sets
-    /// (the voxel engine holds it at its default size); and a species in a compartment of a
-    /// default size which is no positive number.
+    /// (events, delays, algebraic rules), with its message; a model a math of which reads the
+    /// time ([`sbmlsim_abi::ModelDescription::time_dependent`]: the voxel engine integrates each
+    /// split step from the model's time 0, so the model must be autonomous); a spec which
+    /// couples other than one species or sets a parameter to other than a number; a coupled
+    /// species which is no state or a state which stores its concentration; a coupled species
+    /// in no conservation law; laws with a negative coefficient or sharing a state; a species in
+    /// a compartment other than the two of the voxel which a rule changes or a parameter of the
+    /// study sets (the voxel engine holds it at its default size); and a species in a
+    /// compartment of a default size which is no positive number.
     pub fn load(spec: &CellsSpec, study_dir: &Path) -> Result<CellModel, VoxelError> {
         let path = study_dir.join(&spec.model);
         let sbml = std::fs::read_to_string(&path)
@@ -123,6 +125,14 @@ impl CellModel {
             .cloned()
             .collect();
         let source = generate_cuda(&sbml, &point_parameters).map_err(|e| refused(e.to_string()))?;
+        if source.description.time_dependent {
+            return Err(refused(
+                "the model reads the time: the voxel engine integrates each split step from the \
+                 time 0 of the model, so no math of the model may read the time (a state of the \
+                 rate rule 1 counts the time instead)"
+                    .into(),
+            ));
+        }
         let states = &source.description.states;
         let link = link_state(states, &coupled.species)?;
         let (law, other_laws) = laws(&source.conservation, link, &source.state_ids)?;
@@ -173,19 +183,6 @@ impl CellModel {
             source,
             max_steps: CELL_MAX_STEPS,
         })
-    }
-
-    /// The most step attempts of the cell model of one voxel in one split step,
-    /// [`CELL_MAX_STEPS`].
-    pub fn max_steps(&self) -> i32 {
-        self.max_steps
-    }
-
-    /// The model with at most `max_steps` step attempts per voxel and split step: for the tests
-    /// of a voxel out of step attempts alone.
-    #[doc(hidden)]
-    pub fn with_max_steps_for_tests(self, max_steps: i32) -> CellModel {
-        CellModel { max_steps, ..self }
     }
 
     /// The source compiled on the host as C++17 with `REAL` the floating type of `precision`

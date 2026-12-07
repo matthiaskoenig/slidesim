@@ -14,7 +14,7 @@ use common::reference::Case;
 use common::sweep::random_state;
 use common::transport::{field, plan_at, set_10_flow};
 use contracts::{CellsSpec, Coefficient, Precision, SpeciesLink, VolumeLink, VoxelOptions};
-use voxel::cells::coupling::{CellState, HostIntegrator, Voxel, couple};
+use voxel::cells::coupling::{CellScratch, CellState, HostIntegrator, Voxel, couple};
 use voxel::cells::{CELL_MAX_STEPS, CellCompartment, CellModel, Cells};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::transport::Transport;
@@ -171,6 +171,7 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
     // Each voxel alone through the step of the reference, `couple`: random blood and random
     // amounts of the species in the cell, one split step.
     let integrator = HostIntegrator::<f64>::new(&model).unwrap();
+    let mut scratch = CellScratch::new(&model);
     let m = model.stored.len();
     let random = random_state(fractions.len() * (m + 1), 11);
     let mut worst = 0.0f64;
@@ -196,7 +197,7 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
             stored: &mut stored,
             h: &mut h,
         };
-        let coupled = couple(&model, &integrator, 0.0, SPLIT, voxel, cell);
+        let coupled = couple(&model, &integrator, 0.0, SPLIT, voxel, cell, &mut scratch);
         assert_eq!(coupled.status, 0, "voxel {i}");
         let after = storage * u + volume * in_cell(&model, &stored);
         worst = worst.max(((after - before) / before).abs());
@@ -232,6 +233,7 @@ fn a_single_cell_step_closes_each_voxel_with_its_register() {
     let volume = VOXEL_UM.powi(3);
     let fractions = tissue_fractions();
     let integrator = HostIntegrator::<f32>::new(&model).unwrap();
+    let mut scratch = CellScratch::new(&model);
     let m = model.stored.len();
     let random = random_state(fractions.len() * (m + 1), 17);
     let (mut worst, mut without) = (0.0f64, 0.0f64);
@@ -263,7 +265,15 @@ fn a_single_cell_step_closes_each_voxel_with_its_register() {
                 h: &mut h,
             };
             let t0 = SPLIT * s as f64;
-            let coupled = couple(&model, &integrator, t0, t0 + SPLIT, voxel, cell);
+            let coupled = couple(
+                &model,
+                &integrator,
+                t0,
+                t0 + SPLIT,
+                voxel,
+                cell,
+                &mut scratch,
+            );
             assert_eq!(coupled.status, 0, "voxel {i}, split step {s}");
             let blood = storage * f64::from(u);
             let after = blood + register + in_cell(&stored);
@@ -467,7 +477,10 @@ fn a_failing_cell_model_names_its_voxel() {
         (CELL_MAX_STEPS, "its step fell below 1e-10 of the interval"),
         (100, "it made 100 step attempts"),
     ] {
-        let model = Arc::new(cubic_model().with_max_steps_for_tests(max_steps));
+        let model = Arc::new(CellModel {
+            max_steps,
+            ..cubic_model()
+        });
         for threads in [1, 4] {
             for (thin, named) in [
                 (vec![[3, 2, 2]], [3, 2, 2]),
@@ -562,6 +575,7 @@ fn a_state_overshooting_below_0_is_clamped_and_the_voxel_still_closes() {
     // amount below 0, which the blood drops.
     let model = chain_model();
     let integrator = HostIntegrator::<f64>::new(&model).unwrap();
+    let mut scratch = CellScratch::new(&model);
     let volume = VOXEL_UM.powi(3);
     let storage = POROSITY * volume;
     let voxel = Voxel {
@@ -581,7 +595,15 @@ fn a_state_overshooting_below_0_is_clamped_and_the_voxel_still_closes() {
             h: &mut h,
         };
         let t0 = SPLIT * s as f64;
-        let coupled = couple(&model, &integrator, t0, t0 + SPLIT, voxel, cell);
+        let coupled = couple(
+            &model,
+            &integrator,
+            t0,
+            t0 + SPLIT,
+            voxel,
+            cell,
+            &mut scratch,
+        );
         assert_eq!(coupled.status, 0, "split step {s}");
         let after = storage * u + volume * in_cell(&model, &stored);
         eprintln!("split step {s}: blood {u:e}, cell {stored:?}, total {after:e}");

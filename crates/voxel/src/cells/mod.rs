@@ -105,7 +105,10 @@ impl Cells {
     /// Errors: [`VoxelError::Contract`] for a transport other than the cells', and an interval
     /// which is not finite or ends before it starts; [`VoxelError::Cuda`] for a transport on a
     /// CUDA device; [`VoxelError::CellStep`] where the cell model of a voxel fails, naming the
-    /// voxel, the interval and the reason (on the CPU the lowest failing voxel).
+    /// voxel, the interval and the reason (on the CPU the lowest failing voxel);
+    /// [`VoxelError::Solver`] where the integrator ends with a status it does not define. After
+    /// a `CellStep` or `Solver` error the cells and the transport's blood are left partly
+    /// stepped: the run cannot continue from them.
     pub fn step(&mut self, transport: &mut Transport, t0: f64, t1: f64) -> Result<(), VoxelError> {
         on_the_cpu(transport)?;
         if !(t0.is_finite() && t1.is_finite() && t1 >= t0) {

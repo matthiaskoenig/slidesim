@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rayon::ThreadPool;
 use rayon::prelude::*;
 
-use super::coupling::{CellState, HostIntegrator, Voxel, couple};
+use super::coupling::{CellScratch, CellState, HostIntegrator, Voxel, couple};
 use super::{CellAmounts, CellCompartment, CellInitial, CellModel, CellStats};
 use crate::VoxelError;
 use crate::reduce::{Accumulator, Neumaier, grid_sum};
@@ -97,13 +97,17 @@ impl CpuCells {
     }
 
     /// The step of every cell from `t0` s to `t1` s with the blood `u` of the tissue cells
-    /// ([`couple`]), the cells in blocks on the pool.
+    /// ([`couple`]), the cells in blocks on the pool, each block with its working arrays.
     ///
-    /// Errors: [`VoxelError::CellStep`] naming the lowest failing voxel.
+    /// Errors: [`VoxelError::CellStep`] naming the lowest failing voxel;
+    /// [`VoxelError::Solver`] for a status the integrator does not define. After an error the
+    /// cells and the blood are partly stepped (the blocks before and beside the failing one have
+    /// stepped, a failing block up to its failing cell), so the run cannot continue from them.
     pub(crate) fn step(&mut self, u: &mut [f64], t0: f64, t1: f64) -> Result<(), VoxelError> {
         let width = self.model.stored.len() + 1;
         let (model, integrator, plan, voxels) =
             (&self.model, &self.integrator, &self.plan, &self.voxels);
+        let volume = plan.grid.voxel_volume_um3();
         let cells = &mut self.cells;
         let blocks: Vec<Block> = self.pool.install(|| {
             (cells.par_chunks_mut(BLOCK * width))
@@ -111,12 +115,13 @@ impl CpuCells {
                 .enumerate()
                 .map(|(b, (cells, u))| {
                     let mut block = Block::default();
+                    let mut scratch = CellScratch::new(model);
                     for (i, (cell, u)) in cells.chunks_mut(width).zip(u).enumerate() {
                         let c = b * BLOCK + i;
                         let voxel = Voxel {
                             tissue: plan.tissue[voxels[c]],
                             porosity: plan.porosity,
-                            volume: plan.volume,
+                            volume,
                         };
                         let (h, stored) = cell.split_first_mut().expect("a cell's step");
                         // The blood in double: no rounding for the register to keep.
@@ -127,7 +132,7 @@ impl CpuCells {
                             stored,
                             h,
                         };
-                        let coupled = couple(model, integrator, t0, t1, voxel, state);
+                        let coupled = couple(model, integrator, t0, t1, voxel, state, &mut scratch);
                         block.accepted += coupled.accepted;
                         block.rejected += coupled.rejected;
                         if coupled.status != 0 {
@@ -141,14 +146,19 @@ impl CpuCells {
                 .collect()
         });
         if let Some((c, status)) = blocks.iter().filter_map(|b| b.failure).min() {
+            let voxel = plan.grid.ijk(voxels[c]);
             let reason = match status {
                 1 => "its step fell below 1e-10 of the interval".to_string(),
-                _ => format!("it made {} step attempts", model.max_steps()),
+                2 => format!("it made {} step attempts", model.max_steps),
+                status => {
+                    return Err(VoxelError::Solver(format!(
+                        "the integrator of the cell model of voxel {voxel:?} ended between {t0} s \
+                         and {t1} s with the status {status}, which it does not define"
+                    )));
+                }
             };
-            let [nx, ny, _] = plan.dims;
-            let v = voxels[c];
             return Err(VoxelError::CellStep {
-                voxel: [v % nx, v / nx % ny, v / (nx * ny)],
+                voxel,
                 t0,
                 t1,
                 reason,
@@ -174,10 +184,11 @@ impl CpuCells {
     /// The amounts of the cells ([`CellAmounts`]), each a fixed-brick sum over the voxels.
     pub(crate) fn amounts(&self) -> CellAmounts {
         let model = &self.model;
-        let (dims, volume) = (self.plan.dims, self.plan.volume);
+        let (dims, volume) = (self.plan.dims, self.plan.grid.voxel_volume_um3());
         let w_link = (model.law.iter())
             .find(|&&(k, _)| k == model.link)
-            .map_or(1.0, |&(_, w)| w);
+            .map(|&(_, w)| w)
+            .expect("the coupled species is in its law (CellModel::load)");
         // The coupled law's states in the cell, by their place among the stored states.
         let terms: Vec<(usize, f64)> = (model.law.iter())
             .filter(|&&(k, _)| k != model.link)

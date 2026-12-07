@@ -363,6 +363,29 @@ fn a_model_with_an_event_is_refused_naming_events() {
 }
 
 #[test]
+fn a_model_reading_the_time_is_refused() {
+    // The rate constant k grows with the time: each split step of a voxel starts at the model's
+    // time 0, so the rate would restart with it.
+    let rule = format!(
+        r#"<listOfRules><rateRule variable="k"><math {MATH}><csymbol encoding="text" definitionURL="http://www.sbml.org/sbml/symbols/time">t</csymbol></math></rateRule></listOfRules>"#
+    );
+    let sbml = inline_model(
+        &UNIT,
+        &[("S", "Vb", 1.0), ("P", "Vc", 1.0)],
+        &[(&["S"], &["P"])],
+        &rule,
+    );
+    let message = refusal(load_inline("time", &sbml, Vec::new()));
+    assert!(
+        message.contains(
+            "the model reads the time: the voxel engine integrates each split step from the time \
+             0 of the model"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
 fn a_linked_species_in_no_law_is_refused() {
     let sbml = inline_model(&UNIT, &[("S", "Vb", 1.0)], &[(&["S"], &[])], "");
     let message = refusal(load_inline("decay", &sbml, Vec::new()));
