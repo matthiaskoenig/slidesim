@@ -1419,8 +1419,8 @@ impl<'a, R: Real> Gpu<'a, R> {
     /// tolerance, and then on the host from the pressures of the bead faces' voxels alone,
     /// gathered on the device ([`Gathered`]). From then on every iteration checks both while
     /// the imbalance falls, until [`cpu::IMBALANCE_ITERATIONS`] iterations have not lowered it
-    /// ([`Convergence`]), the recurrence's residual replaced only at the end of a window. The pressures of every voxel are downloaded once,
-    /// for the solution.
+    /// ([`Convergence`]), the recurrence's residual replaced only at the end of a window. The
+    /// pressures of every voxel are downloaded once, for the solution.
     fn solve(
         mut self,
         tolerances: &Tolerances,
