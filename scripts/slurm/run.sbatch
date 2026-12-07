@@ -37,6 +37,13 @@ check_run "$STUDY" "$PRECISION" "$VOXEL_UM"
 
 site_modules
 site_env
+# OUT is a run's directory: new, empty, or holding what a run leaves there. Anything else (`/`, a
+# directory of one's own) is refused, since a run removes the earlier run's files from it.
+if [[ -d "$OUT" && -n "$(ls -A "$OUT")" ]] &&
+  ! [[ -e "$OUT/result.zarr" || -e "$OUT/summary.json" || -e "$OUT/run.log" || -e "$OUT/input" ]]; then
+  echo "error: $OUT holds files but no run: give a new or a run's directory" >&2
+  exit 2
+fi
 mkdir -p "$OUT"
 # Nothing of an earlier run in OUT is reported as this one's: its summary, logs and input go.
 rm -rf "$OUT/summary.json" "$OUT/run.log" "$OUT/gpu.csv" "$OUT/nvidia-smi.txt" "$OUT/input"
@@ -86,7 +93,7 @@ status=0
 # The host's peak (Maximum resident set size) by GNU time where the node has it.
 timer=()
 [[ ! -x /usr/bin/time ]] || timer=(/usr/bin/time -v)
-"${timer[@]}" "$SLIDESIM_BIN" run "$study" --out "$OUT" --device "$DEVICE" \
+${timer[@]+"${timer[@]}"} "$SLIDESIM_BIN" run "$study" --out "$OUT" --device "$DEVICE" \
   --threads "$threads" || status=$?
 stop_sampler
 

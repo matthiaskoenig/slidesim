@@ -37,8 +37,9 @@ echo "compilers: $(mpicc --version | head -1), $(rustc --version)"
 # The dependencies are built again only where what they are built from changed: their versions,
 # the scripts and patches of the native build, the -march, and the compiler, MPI and CMake the
 # modules resolve to (a stamp in the installation, which the build log shows).
-toolchain="$(mpicc --version | head -1); $(mpicc -show); $(mpiexec --version 2>&1 | head -1);"
-toolchain+=" $(cmake --version | head -1); -march=$DEPS_MARCH"
+first_line() { { "$@" 2>&1 || true; } | head -1 || true; }
+toolchain="$(first_line mpicc --version); $(first_line mpicc -show); $(first_line mpiexec --version);"
+toolchain+=" $(first_line cmake --version); -march=$DEPS_MARCH"
 echo "toolchain of the dependencies: $toolchain"
 mapfile -t patches < <(find scripts/deps/patches -name '*.patch' ! -name '*-wasi-*' | sort)
 stamp="$({

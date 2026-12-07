@@ -7,7 +7,8 @@
 # Usage: array.sbatch LIST, or the environment variable SLIDESIM_LIST.
 # LIST holds one run per line, `STUDY OUT [PRECISION [VOXEL_UM]]` as the arguments of
 # run.sbatch, split at blanks (so no blanks in the paths); a relative STUDY is relative to the
-# list's directory, `#` starts a comment line, and carriage returns are dropped. Submit it with scripts/slurm/submit.sh array LIST, which sizes the array to the list.
+# list's directory, `#` starts a comment line, and carriage returns are dropped. Submit it with
+# scripts/slurm/submit.sh array LIST, which sizes the array to the list.
 set -euo pipefail
 
 REPO="${SLIDESIM_REPO:-$(git -C "${SLURM_SUBMIT_DIR:-$PWD}" rev-parse --show-toplevel)}"

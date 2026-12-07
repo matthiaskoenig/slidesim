@@ -124,7 +124,9 @@ holds:
 A run into the directory of an earlier one first removes that run's `summary.json`, logs and
 `input/`, so that nothing of it is taken for this run's. Its `result.zarr` stays until slidesim
 replaces it, once the study has passed its checks: a run which fails before leaves the earlier
-store without a summary beside it.
+store without a summary beside it. A directory which holds files but none of a run (no
+`result.zarr`, `summary.json`, `run.log` or `input/`) is refused, so a mistyped `OUT` never loses
+anything of one's own.
 
 The run writes its store straight to the output directory. Writing it to the node's local disk
 first and copying it after was measured slower in all (set 10 at 100 um with cells on an L40S:

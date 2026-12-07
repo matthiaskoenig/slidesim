@@ -48,7 +48,9 @@ wasi_stamp="wasi-sdk $WASI_SDK_VERSION $WASI_SDK_SHA256"
 if [[ "$(cat "$WASI_SDK_PATH/slidesim.stamp" 2>/dev/null || true)" != "$wasi_stamp" ]]; then
   echo "==> wasi-sdk $WASI_SDK_VERSION into $WASI_SDK_PATH"
   tmp="$(mktemp -d "$SLIDESIM_PREFIX/wasi-sdk.XXXXXXXX")"
-  curl -fsSL -o "$tmp/wasi-sdk.tar.gz" "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz"
+  releases=https://github.com/WebAssembly/wasi-sdk/releases/download
+  curl -fsSL -o "$tmp/wasi-sdk.tar.gz" \
+    "$releases/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-${WASI_SDK_VERSION}-x86_64-linux.tar.gz"
   echo "$WASI_SDK_SHA256  $tmp/wasi-sdk.tar.gz" | sha256sum --check --quiet
   mkdir "$tmp/wasi-sdk"
   tar xzf "$tmp/wasi-sdk.tar.gz" --strip-components=1 -C "$tmp/wasi-sdk"

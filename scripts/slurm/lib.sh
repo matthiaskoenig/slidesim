@@ -154,6 +154,8 @@ check_run() { # <study> [precision] [voxel_um]
     { echo "error: precision $precision: single, double or -" >&2; return 2; }
   [[ "$voxel" =~ ^(-|)$ || "$voxel" =~ ^[0-9]+([.][0-9]*)?([eE][+-]?[0-9]+)?$ ]] ||
     { echo "error: voxel size $voxel: a number of um, or -" >&2; return 2; }
+  [[ "$voxel" =~ ^(-|)$ ]] || awk -v v="$voxel" 'BEGIN { exit !(v > 0) }' ||
+    { echo "error: voxel size $voxel: must be positive" >&2; return 2; }
 }
 
 # The runs of the list `list` into the array RUNS: its lines without carriage returns, less the
