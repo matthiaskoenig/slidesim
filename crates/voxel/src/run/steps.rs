@@ -256,6 +256,10 @@ pub(super) fn steps(
                 field.advance(t1, run.end)?;
                 t = t1;
             }
+            // The last half step's work waited for here, so it counts in the field's time, not
+            // in the wait of the cells' totals which follow at the stop (their time is their
+            // kernels' alone).
+            field.settle()?;
         }
         // Every other field (each one without cells) straight to the stop, as without cells:
         // the cells change none of its numbers.

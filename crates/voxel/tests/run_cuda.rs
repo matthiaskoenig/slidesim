@@ -578,7 +578,9 @@ fn a_cuda_run_with_cells_closes_its_balance() {
     // at most 1e-12 in double and 1e-6 in single, the design's gates; in single too at most
     // 1e-12, the rounding of double sums, since the registers keep what the rounding of the
     // values to `float` leaves out (a register lost shows above it); the cells take up agent,
-    // and their phase is their setup and their split steps, the latter timed and not 0.
+    // and their phase is their setup and their split steps, the latter timed and not 0; the
+    // phases add up to the total (the transport's last half step before a stop, waited for at
+    // the cells' totals there, once fell between them: some 55 s of a run at 100 um).
     let Some(_dev) = cuda_or_skip() else { return };
     for mode in ["trees", "beads"] {
         // The design's gate and the rounding of double sums.
@@ -618,6 +620,21 @@ fn a_cuda_run_with_cells_closes_its_balance() {
                 timings.steps > 0.0 && summary.phases.cells == timings.setup + timings.steps,
                 "{mode} in {precision:?}: {timings:?}, the phase {}",
                 summary.phases.cells
+            );
+            let phases = summary.phases;
+            let sum = phases.setup
+                + phases.perfusion
+                + phases.transport
+                + phases.cells
+                + phases.observation
+                + phases.output;
+            eprintln!(
+                "{mode} in {precision:?}: the phases {sum:.3} s of the total {:.3} s",
+                phases.total
+            );
+            assert!(
+                sum <= phases.total && phases.total - sum <= 0.05 * phases.total,
+                "{mode} in {precision:?}: {phases:?}"
             );
         }
     }
