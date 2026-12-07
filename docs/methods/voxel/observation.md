@@ -161,8 +161,8 @@ portal terminal lies 22 mm away. The beads mode puts a bead on each of these ter
 mode the well of a terminal, a ball of 4 mm radius which the periportal box circumscribes. The
 periportal box stands for zone 1, where the inflow reaches the hepatocytes at once and their uptake
 alone shows, in either mode. At 1000 um over the first 30 s of the constant infusion, the periportal
-signal rises at once, from 0.171 to 0.291 with beads and to 0.330 with trees, and the pericentral
-one only once the blood has crossed the tissue, to 0.194 and 0.283 (the test
+signal rises at once, from 0.171 to 0.291 with beads and to 0.329 with trees, and the pericentral
+one only once the blood has crossed the tissue, to 0.194 and 0.241 (the test
 `the_shipped_cell_studies_run_on_the_cpu_at_1000_um`).
 
 ## References

@@ -19,7 +19,9 @@ use common::sweep::{
     CHANNEL_UM, MULTIPLES, Other, at_multiple, channel_field, couplings, cpu, explicit_limit,
     random_state, residual, source_channel,
 };
-use common::transport::{ONE, balance, field, on_one_thread, set_10_flow, tube};
+use common::transport::{
+    ONE, balance, field, on_one_thread, set_10_flow, set_10_recorded_flow_at, tube,
+};
 use common::{box_with_bead_faces, fnv1a};
 
 /// The plan of `field` through `problem` with its perfusion `flow` and `options`, built on one
@@ -377,8 +379,9 @@ fn an_arterial_ball_voxel_above_its_node_feeds_the_node() {
     // R17's draining terminals: a ball voxel of an arterial or portal well at a pressure above
     // its node's flows into the node. The field 1 mM in that voxel alone, 0 elsewhere and at the
     // inflow: after one step the node holds what the voxel's blood (and whatever reached the
-    // node's other upwind cells within the step) brought it.
-    let (problem, flow, mut field) = set_10_flow("trees");
+    // node's other upwind cells within the step) brought it. The calibrated study drains no
+    // inflow terminal, so the test takes the perfusion before the calibration, which does.
+    let (problem, flow, mut field) = set_10_recorded_flow_at("trees", 1000.0);
     field.initial = 0.0;
     for b in &mut field.boundaries {
         b.condition = Condition::Dirichlet { value: 0.0 };

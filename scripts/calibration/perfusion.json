@@ -1,0 +1,26 @@
+{
+  "viscosity_pa_s": 0.0024,
+  "k_across_um2": 2000.0,
+  "v_root_pa": 540.4,
+  "terminal_ball_um": 4000.0,
+  "bounds_um": [
+    [
+      0,
+      0,
+      0
+    ],
+    [
+      100000,
+      100000,
+      20000
+    ]
+  ],
+  "targets": {
+    "perfusion_ml_min_ml": 1.0,
+    "arterial_share": 0.25,
+    "tissue_pressure_mmhg": 6.0
+  },
+  "G_A_total": 77710000.0,
+  "G_P_total": 4467000000.0,
+  "G_V_total": 12750000000.0
+}

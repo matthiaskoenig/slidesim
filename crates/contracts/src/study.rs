@@ -394,11 +394,11 @@ pub struct Perfusion {
     #[schemars(length(min = 1))]
     pub boundaries: Vec<PressureBoundary>,
     /// The voxel engine's trees mode: the conductance in um^3/(s Pa) of the vessels below a
-    /// terminal of each tree that the tree does not resolve (the arterioles and inlet venules,
-    /// a pre-sinusoidal resistance), in series with each of its terminals' wells, by tree `A`,
-    /// `P` or `V`, each > 0. A tree left out has none: its terminals meet the tissue through
-    /// their wells alone. Empty by default; refused by a mesh and by the beads mode, which have
-    /// no wells.
+    /// terminal of each tree that the tree does not resolve (the arterioles and portal venules
+    /// before the sinusoids, the central and sublobular veins after them), in series with each
+    /// of its terminals' wells, by tree `A`, `P` or `V`, each > 0. A tree left out has none: its
+    /// terminals meet the tissue through their wells alone. Empty by default; refused by a mesh
+    /// and by the beads mode, which have no wells.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(schema_with = "terminal_conductance_schema")]
     pub terminal_conductance_um3_per_s_pa: BTreeMap<TerminalTree, f64>,

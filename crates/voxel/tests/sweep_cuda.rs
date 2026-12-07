@@ -31,7 +31,7 @@ use common::reference::{
     region_amounts,
 };
 use common::sweep::{channel_field, on_cuda, random_state, source_channel};
-use common::transport::{balance, set_10};
+use common::transport::{balance, set_10, set_10_recorded};
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
 /// end of the minute.
@@ -72,7 +72,7 @@ impl Perfused {
     /// [`THREADS`] threads.
     fn new(case: &Case, device: &Device) -> Perfused {
         on_threads(THREADS, || {
-            let (spec, perfusion_spec, field, raw) = set_10(case.mode, case.voxel_um);
+            let (spec, perfusion_spec, field, raw) = set_10_recorded(case.mode, case.voxel_um);
             assert_eq!(
                 field.initial,
                 0.0,
@@ -1038,7 +1038,7 @@ fn the_default_step_at_100_um() {
     let case = Case::PRODUCTION[0];
     assert!(case.bolus);
     let start = Instant::now();
-    let (spec, perfusion_spec, field, raw) = set_10(case.mode, case.voxel_um);
+    let (spec, perfusion_spec, field, raw) = set_10_recorded(case.mode, case.voxel_um);
     let (problem, flow) = on_threads(32, || {
         let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
         let device = Device::Cpu { threads: 32 };

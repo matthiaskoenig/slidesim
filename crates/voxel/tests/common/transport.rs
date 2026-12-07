@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use contracts::{
-    FieldSpec, MeshSource, Perfusion, Precision, Scene, Study, VoxelOptions, VoxelSpec,
+    Coefficient, FieldSpec, MeshSource, Perfusion, Precision, Scene, Study, TerminalTree,
+    VoxelOptions, VoxelSpec,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
@@ -142,6 +143,33 @@ pub fn set_10(mode: &str, voxel_um: f64) -> (VoxelSpec, Perfusion, FieldSpec, Ve
     (spec, study.perfusion.unwrap(), field, raw)
 }
 
+/// The perfusion of the trees study before its calibration (docs/methods/voxel/perfusion.md,
+/// "Calibration"): the tissue's 107.4 um^2 and the arterial terminals' 5.45e7 um^3/(s Pa) alone,
+/// in place of those of `perfusion`. The frozen reference extracts of `testdata/voxels/explicit`
+/// and `testdata/voxels/sweep` were recorded with it, and the explicit scheme that wrote the
+/// first is gone, so their cases keep it; so do the tests that need a terminal of an inflow tree
+/// that drains the tissue, which the calibrated study has none of.
+pub fn recorded_perfusion(mut perfusion: Perfusion) -> Perfusion {
+    perfusion.k_across = Coefficient::Constant(107.4);
+    perfusion.terminal_conductance_um3_per_s_pa = [(TerminalTree::A, 5.45e7)].into();
+    perfusion
+}
+
+/// [`set_10`] with the perfusion of the frozen references in the trees mode
+/// ([`recorded_perfusion`]); the beads study is unchanged.
+pub fn set_10_recorded(
+    mode: &str,
+    voxel_um: f64,
+) -> (VoxelSpec, Perfusion, FieldSpec, VesselTrees) {
+    let (spec, perfusion, field, raw) = set_10(mode, voxel_um);
+    let perfusion = if mode == "trees" {
+        recorded_perfusion(perfusion)
+    } else {
+        perfusion
+    };
+    (spec, perfusion, field, raw)
+}
+
 /// Set 10 in a mode at `voxel_um`: the problem, its perfusion and the study's field, on one CPU
 /// thread.
 pub fn set_10_flow_at(
@@ -158,7 +186,23 @@ pub fn set_10_flow_on(
     voxel_um: f64,
     threads: usize,
 ) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
-    let (spec, perfusion, field, raw) = set_10(mode, voxel_um);
+    flow_on(set_10(mode, voxel_um), threads)
+}
+
+/// [`set_10_flow_at`] with the perfusion of the frozen references ([`set_10_recorded`]).
+pub fn set_10_recorded_flow_at(
+    mode: &str,
+    voxel_um: f64,
+) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
+    flow_on(set_10_recorded(mode, voxel_um), 1)
+}
+
+/// The problem of a scene's voxels, perfusion, field and vessels, and its perfusion on `threads`
+/// CPU threads.
+fn flow_on(
+    (spec, perfusion, field, raw): (VoxelSpec, Perfusion, FieldSpec, VesselTrees),
+    threads: usize,
+) -> (PerfusionProblem, PerfusionSolution, FieldSpec) {
     let pool = ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()

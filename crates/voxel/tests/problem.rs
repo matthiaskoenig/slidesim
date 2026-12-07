@@ -775,12 +775,20 @@ fn set_10_assembles_in_both_modes() {
             _ => assert_eq!(Some(pa), root.pressure_pa, "{:?}", root.tree),
         }
     }
-    // The study gives the arterial terminals a conductance in series with their wells.
+    // The calibrated study gives the terminals of every tree a conductance in series with their
+    // wells, and the tissue its own permeability.
     let series = &perfusion.terminal_conductance_um3_per_s_pa;
-    assert_eq!(series.keys().collect::<Vec<_>>(), [&TerminalTree::A]);
+    assert_eq!(
+        series.keys().collect::<Vec<_>>(),
+        [&TerminalTree::A, &TerminalTree::P, &TerminalTree::V]
+    );
+    let Coefficient::Constant(k) = perfusion.k_across else {
+        panic!("the trees study has a uniform permeability");
+    };
+    let sigma = k / perfusion.viscosity;
     for well in &wells_of(&trees) {
         let terminal = &trees.graph.terminals[well.terminal as usize];
-        let mut g = well_conductance(SIGMA, terminal.radius_um, ball_um).unwrap();
+        let mut g = well_conductance(sigma, terminal.radius_um, ball_um).unwrap();
         if let Some(g_terminal) = terminal_tree(terminal.tree).and_then(|t| series.get(&t)) {
             g = 1.0 / (1.0 / g + 1.0 / g_terminal);
         }

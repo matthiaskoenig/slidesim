@@ -18,11 +18,11 @@
   ],
   "perfusion": {
     "viscosity": 0.0024,
-    "k_across": 107.4,
+    "k_across": 2000.0,
     "boundaries": [
       {"tag": "V_root", "pressure": 540.4}
     ],
-    "terminal_conductance_um3_per_s_pa": {"A": 5.45e7}
+    "terminal_conductance_um3_per_s_pa": {"A": 7065000.0, "P": 406100000.0, "V": 1159000000.0}
   },
   "time": {
     "end": 300.0, "dt": 0.25, "adaptive": false,

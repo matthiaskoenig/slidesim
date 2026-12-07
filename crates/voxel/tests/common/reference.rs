@@ -14,7 +14,7 @@ use voxel::perfusion::PerfusionSolution;
 use voxel::transport::{Transport, TransportPlan};
 use voxel::{Grid, PerfusionProblem};
 
-use super::transport::{balance, set_10_flow_at};
+use super::transport::{balance, set_10_recorded_flow_at};
 
 /// The columns of the box along x and along y.
 pub const COLUMNS: usize = 4;
@@ -483,9 +483,10 @@ pub struct Perfused {
 }
 
 impl Perfused {
-    /// The perfusion of `case` ([`set_10_flow_at`]) and its regions.
+    /// The perfusion of `case`, the one its references were recorded with
+    /// ([`set_10_recorded_flow_at`]), and its regions.
     pub fn new(case: &Case) -> Perfused {
-        let (problem, flow, field) = set_10_flow_at(case.mode, case.voxel_um);
+        let (problem, flow, field) = set_10_recorded_flow_at(case.mode, case.voxel_um);
         assert_eq!(
             field.initial,
             0.0,
