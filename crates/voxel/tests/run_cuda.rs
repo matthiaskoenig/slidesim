@@ -3,33 +3,41 @@
 //! totals closed to 1e-6 by their double sums, no concentration below 0, the step of `time.dt` as
 //! on the CPU and one above a field's diffusion bound refused, and a transport the device's free
 //! memory cannot hold refused before the perfusion; and the output's levels, made on the device
-//! and copied to the host while it steps on, the bits of the host's.
+//! and copied to the host while it steps on, the bits of the host's. With cells, a run in double
+//! gives the totals of the CPU's run to 1e-10, its balance closes in double and in single, and
+//! the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes of the device per voxel.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use contracts::{Precision, Study, voxel_field};
+use contracts::{Precision, Study, VoxelSummary, voxel_field};
 use cudarc::driver::CudaContext;
-use serde_json::Value;
-use voxel::cuda::memory::POOL_MINIMUM;
-use voxel::run::{DeviceChoice, SUMMARY_FILE, run};
+use serde_json::{Value, json};
+use voxel::cells::CellModel;
+use voxel::cuda::memory::{CELLS_BYTES_PER_VOXEL_MAX, POOL_MINIMUM, cells_bytes};
+use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
 use voxel::store::{FieldLevels, RESULT_STORE, multiscale};
 use voxel::testing::{cuda_or_skip, device_pyramid};
-use voxel::transport::{DeviceFlows, Transport};
+use voxel::transport::{DeviceFlows, PlanSizes, Transport};
 use voxel::{PerfusionProblem, VoxelError, perfusion};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
 mod common;
 
+use common::cells::{bolus, cells_section, cubic};
 use common::reference::{Case, DEFAULT_DT};
 use common::studies;
 use common::sweep::{on_cuda, random_state};
 use common::transport::{on_one_thread, set_10, set_10_flow_on};
+
+/// The threads of the runs with cells, on the CPU and on the host of a CUDA run.
+const THREADS: usize = 8;
 
 /// An empty directory for the test `name`.
 fn scratch(name: &str) -> PathBuf {
@@ -192,6 +200,13 @@ impl log::Log for Lines {
     fn flush(&self) {}
 }
 
+/// Keeps the run's lines in [`LINES`] from now on.
+fn keep_lines() {
+    // The logger of a process is set once: a test after another in the same process keeps it.
+    let _ = log::set_logger(&Lines);
+    log::set_max_level(log::LevelFilter::Info);
+}
+
 #[test]
 fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     // Set 10 trees at 400 um, whose transport's flows and arrays need 239 MB of device memory at
@@ -203,8 +218,7 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     // (.config/nextest.toml) and needs an idle GPU, which no other process allocates on
     // meanwhile (`CUDA_VISIBLE_DEVICES`).
     let Some(dev) = cuda_or_skip() else { return };
-    log::set_logger(&Lines).unwrap();
-    log::set_max_level(log::LevelFilter::Info);
+    keep_lines();
     let dir = scratch("refused");
     let study = study(&dir, "trees", 400.0);
     let out = dir.join("out");
@@ -415,5 +429,368 @@ fn a_cuda_run_writes_what_its_fields_read() {
                 );
             }
         }
+    }
+}
+
+/// The shipped study of set 10 in `mode` at `voxel_um` with the cells of the study of set 10
+/// (split steps of 5 s, [`cells_section`], at rtol 1e-6 in double and 1e-4 in single, the least
+/// single precision takes) and the bolus ([`bolus`]) in `precision`, its output times `outputs`
+/// (the last `time.end`), its curves every 5 s, written into `dir`.
+fn cells_study(
+    dir: &Path,
+    mode: &str,
+    voxel_um: f64,
+    precision: Precision,
+    outputs: &[f64],
+) -> PathBuf {
+    studies::shipped_study(dir, mode, voxel_um, |study| {
+        let mut cells = cells_section();
+        cells["split_step"] = Value::from(5.0);
+        if precision == Precision::Single {
+            cells["rtol"] = Value::from(1e-4);
+        }
+        study["cells"] = cells;
+        study["time"]["end"] = Value::from(*outputs.last().unwrap());
+        study["time"]["outputs"] = Value::from(outputs);
+        study["voxel"] = json!({
+            "precision": precision,
+            "inflow": bolus(mode),
+            "curve_dt": 5.0,
+        });
+    })
+}
+
+/// The totals of the store in `out` by their names.
+fn totals(out: &Path) -> BTreeMap<String, Vec<f64>> {
+    let store = out.join(RESULT_STORE);
+    let storage = Arc::new(FilesystemStore::new(&store).unwrap());
+    (std::fs::read_dir(store.join("totals")).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .map(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            let array = Array::open(storage.clone(), &format!("/totals/{name}")).unwrap();
+            let values: Vec<f64> = array.retrieve_array_subset(&array.subset_all()).unwrap();
+            (name, values)
+        })
+        .collect()
+}
+
+#[test]
+fn a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
+    // Set 10 trees at 400 um with the cells and the bolus over 60 s in double, on the device and
+    // on the CPU: every total of the store within 1e-10 of the CPU's, relative to the largest
+    // magnitude of the CPU's time course; the balance residual, itself relative, to 1e-10
+    // absolute; the compensation of the flows' continuity residual relative to the balance's
+    // scale, `amount(0) + inflow`, as the residual: each run solves its own perfusion to 1e-10,
+    // and the continuity residual of its flows, some 1e-8 of the amounts, is what the two
+    // solves leave, the same to some 1e-3 of itself alone.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let dir = scratch("cells-double");
+    let study = cells_study(&dir, "trees", 400.0, Precision::Double, &[0.0, 20.0, 60.0]);
+    let (gpu_out, cpu_out) = (dir.join("cuda"), dir.join("cpu"));
+    let gpu = run(&study, &gpu_out, DeviceChoice::Cuda, Some(THREADS)).unwrap();
+    let cpu = run(&study, &cpu_out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    assert_eq!(gpu.device.precision, Precision::Double);
+    let (g, c) = (gpu.cells.unwrap(), cpu.cells.unwrap());
+    eprintln!(
+        "split steps {} / {}, step attempts accepted {} / {}, rejected {} / {}, projection \
+         {:.3e} / {:.3e} (GPU / CPU)",
+        g.split_steps,
+        c.split_steps,
+        g.steps_accepted,
+        c.steps_accepted,
+        g.steps_rejected,
+        c.steps_rejected,
+        g.projection,
+        c.projection
+    );
+    // In double the device's step attempts are the CPU's: the same integrator, the same steps.
+    assert_eq!(
+        (g.split_steps, g.steps_accepted, g.steps_rejected),
+        (c.split_steps, c.steps_accepted, c.steps_rejected),
+        "the split steps and the step attempts accepted and rejected"
+    );
+    let (on_gpu, on_cpu) = (totals(&gpu_out), totals(&cpu_out));
+    assert_eq!(
+        on_gpu.keys().collect::<Vec<_>>(),
+        on_cpu.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        on_cpu.contains_key("ged.amount.cells"),
+        "{:?}",
+        on_cpu.keys()
+    );
+    // The balance's scale: the amount at time 0 and what entered since, at its largest.
+    let start: f64 = ["blood", "lumen", "cells"]
+        .map(|part| on_cpu[&format!("ged.amount.{part}")][0])
+        .iter()
+        .sum();
+    let inflows: Vec<&Vec<f64>> = (on_cpu.iter())
+        .filter(|(name, _)| name.starts_with("ged.inflow."))
+        .map(|(_, values)| values)
+        .collect();
+    let balance = (0..on_cpu["time"].len())
+        .map(|i| start + inflows.iter().map(|v| v[i]).sum::<f64>())
+        .fold(0.0f64, f64::max);
+    let mut worst = (0.0f64, String::new());
+    for (name, expected) in &on_cpu {
+        let actual = &on_gpu[name];
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        let difference = (actual.iter().zip(expected))
+            .map(|(a, e)| (a - e).abs())
+            .fold(0.0f64, f64::max);
+        // Each total on its own scale but two. The residual is itself relative to the balance's
+        // scale. The continuity compensation is a near-cancelling difference of flows: each run
+        // solves its own perfusion (on the device, on the CPU) to 1e-10, and what the two solves
+        // leave of the flows' continuity, some 1e-8 of the amounts, differs by some 1e-3 of
+        // itself; it enters the balance beside the amounts, so it is compared on the balance's
+        // scale as the residual is.
+        let scale = match name.as_str() {
+            "ged.residual" => 1.0,
+            "ged.continuity" => balance,
+            _ => expected.iter().fold(0.0f64, |m, e| m.max(e.abs())),
+        };
+        let relative = match (difference, scale) {
+            (0.0, _) => 0.0,
+            (_, 0.0) => f64::INFINITY,
+            _ => difference / scale,
+        };
+        eprintln!("{name}: largest {scale:.6e}, relative difference {relative:.3e}");
+        if relative >= worst.0 {
+            worst = (relative, name.clone());
+        }
+    }
+    eprintln!(
+        "the largest relative difference of a total: {:.3e} ({})",
+        worst.0, worst.1
+    );
+    assert!(worst.0 <= 1e-10, "{worst:?}");
+}
+
+#[test]
+fn a_cuda_run_with_cells_closes_its_balance() {
+    // Set 10 in both modes at 400 um with the cells and the bolus over 60 s on the device: the
+    // balance residual of the field (the blood, the lumen and the cells) at every curve time is
+    // at most 1e-12 in double and 1e-6 in single, the design's gates; in single too at most
+    // 1e-12, the rounding of double sums, since the registers keep what the rounding of the
+    // values to `float` leaves out (a register lost shows above it); the cells take up agent,
+    // and their phase is their setup and their split steps, the latter timed and not 0.
+    let Some(_dev) = cuda_or_skip() else { return };
+    for mode in ["trees", "beads"] {
+        // The design's gate and the rounding of double sums.
+        for (precision, gate) in [(Precision::Double, 1e-12), (Precision::Single, 1e-6)] {
+            let rounding = 1e-12;
+            let dir = scratch(&format!("cells-balance-{mode}-{precision:?}"));
+            let study = cells_study(&dir, mode, 400.0, precision, &[0.0, 20.0, 60.0]);
+            let out = dir.join("out");
+            let summary = run(&study, &out, DeviceChoice::Cuda, Some(THREADS)).unwrap();
+            assert_eq!(summary.device.precision, precision);
+            let totals = totals(&out);
+            let worst = (totals["ged.residual"].iter()).fold(0.0f64, |m, r| m.max(r.abs()));
+            let in_cells = &totals["ged.amount.cells"];
+            eprintln!(
+                "{mode} in {precision:?}: the worst balance residual {worst:.3e}; the cells \
+                 hold {:.6e} mM um^3 at the end; the largest projection {:.3e}",
+                in_cells.last().unwrap(),
+                (summary.cells.as_ref()).map_or(f64::NAN, |cells| cells.projection)
+            );
+            assert!(
+                worst <= gate,
+                "{mode} in {precision:?}: {worst:e} above the design's gate"
+            );
+            assert!(
+                worst <= rounding,
+                "{mode} in {precision:?}: {worst:e} above the rounding of double sums"
+            );
+            assert_eq!(
+                summary.transport[0].residual, worst,
+                "{mode} in {precision:?}"
+            );
+            assert!(*in_cells.last().unwrap() > 0.0, "{mode} in {precision:?}");
+            let cells = summary.cells.as_ref().expect("the summary has the cells");
+            assert_eq!(cells.split_steps, 12, "{mode} in {precision:?}");
+            let timings = cells.timings;
+            assert!(
+                timings.steps > 0.0 && summary.phases.cells == timings.setup + timings.steps,
+                "{mode} in {precision:?}: {timings:?}, the phase {}",
+                summary.phases.cells
+            );
+        }
+    }
+}
+
+#[test]
+fn a_failed_cell_model_on_the_gpu_leaves_no_store() {
+    // The CPU's case (`cells_run.rs`) on the device in either precision: a cell model whose
+    // state grows without bound within a split step in every voxel fails the run with the error
+    // of the cell step after it has created its store and queued the output at time 0 on the
+    // copy stream and to the writer, and leaves neither the store nor a summary behind.
+    let Some(_dev) = cuda_or_skip() else { return };
+    for precision in [Precision::Double, Precision::Single] {
+        let dir = scratch(&format!("cells-failed-{precision:?}"));
+        let model = dir.join("cubic.xml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&model, cubic(1e6)).unwrap();
+        let study = studies::shipped_study(&dir, "beads", 1000.0, |study| {
+            study["cells"] = json!({
+                "model": model.display().to_string(),
+                "time_unit_s": 60.0,
+                "species": [{"species": "S", "field": "ged"}],
+                "volumes": {"blood": "Vb", "cells": "Vc"},
+                "parameters": [],
+                "split_step": 5.0,
+                "rtol": if precision == Precision::Single { 1e-4 } else { 1e-6 },
+            });
+            study["time"]["end"] = Value::from(5.0);
+            study["time"]["outputs"] = json!([0.0, 5.0]);
+            study["voxel"] = json!({"precision": precision, "curve_dt": 5.0});
+        });
+        let out = dir.join("out");
+        let created = AtomicBool::new(false);
+        let error = run_with(&study, &out, DeviceChoice::Cuda, Some(THREADS), |store| {
+            created.store(store.is_dir(), Ordering::Relaxed);
+        })
+        .unwrap_err();
+        eprintln!("{precision:?}: {error}");
+        assert!(
+            matches!(&error, VoxelError::CellStep { t0, t1, .. } if *t0 == 0.0 && *t1 == 5.0),
+            "{precision:?}: {error:?}"
+        );
+        assert!(created.load(Ordering::Relaxed), "{precision:?}: no store");
+        assert!(
+            !out.join(RESULT_STORE).exists(),
+            "{precision:?}: the failed run left its store"
+        );
+        assert!(
+            !out.join(SUMMARY_FILE).exists(),
+            "{precision:?}: the failed run left a summary"
+        );
+    }
+}
+
+/// A case of the device memory of the cells: the study of set 10 in `mode` at `voxel_um` with
+/// the cells ([`cells_study`]) changed by `cells`.
+struct BytesCase {
+    /// The case's name.
+    name: &'static str,
+    /// The mode.
+    mode: &'static str,
+    /// The edge of a voxel in um.
+    voxel_um: f64,
+    /// The change of the study's `cells` section.
+    cells: fn(&mut Value),
+}
+
+/// The cases of [`the_cells_take_at_most_30_bytes_per_voxel`].
+const BYTES_CASES: [BytesCase; 1] = [BytesCase {
+    name: "gadoxetate",
+    mode: "trees",
+    voxel_um: 200.0,
+    cells: |_| {},
+}];
+
+/// The prefix of the run's line of the device's peak from the transports' build to the end of
+/// their steps.
+const STEPS_PEAK: &str = "voxel run: the steps' peak on the device: ";
+
+/// The mark of the bytes of the device's peak in the run's line of the build of its flows.
+const BUILD_PEAK: &str = "; the build's peak ";
+
+/// The bytes the last line the runs logged ([`LINES`]) with `mark` gives right after it.
+fn logged_bytes(mark: &str) -> u64 {
+    let lines = LINES.lock().unwrap();
+    let line = (lines.iter().rev())
+        .find_map(|line| line.split_once(mark).map(|(_, rest)| rest))
+        .unwrap_or_else(|| panic!("a CUDA run logs a line with {mark:?}"));
+    let bytes = line.split_whitespace().next().unwrap();
+    bytes.parse().unwrap()
+}
+
+/// The device's peaks of the last run logged ([`LINES`]): of the build of its flows and of its
+/// steps.
+fn peaks() -> (u64, u64) {
+    (logged_bytes(BUILD_PEAK), logged_bytes(STEPS_PEAK))
+}
+
+/// The device's peak of the steps of a run of `case` over 5 s in single precision, with the
+/// cells or without them, and its summary: the run's peak from the build of its flows on, the
+/// build's peak below the steps' (checked).
+fn bytes_of_a_run(case: &BytesCase, with_cells: bool) -> (u64, VoxelSummary, PathBuf) {
+    let dir = scratch(&format!("cells-bytes-{}-{with_cells}", case.name));
+    let study = cells_study(
+        &dir,
+        case.mode,
+        case.voxel_um,
+        Precision::Single,
+        &[0.0, 5.0],
+    );
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
+    if with_cells {
+        (case.cells)(&mut doc["cells"]);
+    } else {
+        doc.as_object_mut().unwrap().remove("cells");
+    }
+    std::fs::write(&study, doc.to_string()).unwrap();
+    let summary = run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(THREADS)).unwrap();
+    let (build, steps) = peaks();
+    assert!(
+        build <= steps,
+        "{} with the cells {with_cells}: the build's peak {build} above the steps' {steps}",
+        case.name
+    );
+    (steps, summary, study)
+}
+
+#[test]
+fn the_cells_take_at_most_30_bytes_per_voxel() {
+    // Per case, single precision: the device's peak from the transports' build to the end of
+    // their steps of a run with the cells less that of the run without them, over the voxels,
+    // is at most CELLS_BYTES_PER_VOXEL_MAX; the cells' estimate (`cells_bytes`, from the sizes
+    // of the problem) is at or above what they added and within 2 % of it.
+    let Some(_dev) = cuda_or_skip() else { return };
+    keep_lines();
+    for case in &BYTES_CASES {
+        let (without, _, _) = bytes_of_a_run(case, false);
+        let (with, summary, study) = bytes_of_a_run(case, true);
+        let voxels: usize = summary.grid.dims.iter().product();
+        let added = (with.checked_sub(without)).unwrap_or_else(|| {
+            panic!(
+                "{}: the steps' peak with the cells {with} below the one without them {without}",
+                case.name
+            )
+        });
+        let per_voxel = added as f64 / voxels as f64;
+        let spec = Study::load(&study).unwrap().cells.unwrap();
+        let model = CellModel::load(&spec, study.parent().unwrap()).unwrap();
+        let (spec, perfusion_spec, _, raw) = set_10(case.mode, case.voxel_um);
+        let sizes = rayon::ThreadPoolBuilder::new()
+            .num_threads(THREADS)
+            .build()
+            .unwrap()
+            .install(|| {
+                PlanSizes::of(&PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap())
+            });
+        assert_eq!(sizes.voxels as usize, voxels, "{}", case.name);
+        let counted = cells_bytes(&sizes, &model, Precision::Single);
+        eprintln!(
+            "{}: the steps' peak {without} bytes without the cells, {with} with them: {added} \
+             bytes added, {per_voxel:.3} per voxel ({:.3} per cell); counted {counted} ({:.3} \
+             per voxel, {:+.3} % of the added)",
+            case.name,
+            added as f64 / sizes.cells as f64,
+            counted as f64 / voxels as f64,
+            100.0 * (counted as f64 / added as f64 - 1.0)
+        );
+        assert!(
+            per_voxel <= CELLS_BYTES_PER_VOXEL_MAX as f64,
+            "{}: {per_voxel} bytes per voxel",
+            case.name
+        );
+        assert!(
+            counted >= added && counted as f64 <= 1.02 * added as f64,
+            "{}: counted {counted}, added {added}",
+            case.name
+        );
     }
 }

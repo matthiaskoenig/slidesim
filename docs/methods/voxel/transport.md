@@ -396,8 +396,8 @@ cell's **remainder register** of the next step, \(R_c = (S_c + \Delta t\, q_{\te
 u_c')\) for the value \(u_c''\) in double and its rounding \(u_c'\), so that the cell does not lose
 the same increment in every step (the balance drifted to some 6e-6 in a minute without it). The
 continuity residual of a cell is held in `float`, which moves the balance by about 1e-14 of the
-amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card with 97.0 bytes per voxel,
-estimated and measured). In double the GPU equals the CPU to the bit, and two runs give the same
+amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card, its sweep 96.5 bytes per
+voxel held during the steps). In double the GPU equals the CPU to the bit, and two runs give the same
 bits in either precision.
 
 **Measured.** Runs of the release build of the command line tool on 2026-12-06 on one RTX 4090
@@ -457,17 +457,20 @@ Three things bound it:
   its large fronts.
 
 Meeting 40 s asks for a shallower order, fewer and larger fronts (which changes the scheme), or a
-card of a higher double rate and a larger cache. The memory of the sweep in single precision is 72.1
-bytes per voxel for set 10 trees at 200 um (measured). At 100 um the estimate from the sizes of its
-buffers is 72.5 for set 10 with beads (14.5 GB) and 97.0 for set 1000 with trees (19.4 GB, of which
-the table of the links 6.2 GB: 5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each
-of the 1.8e8 cells and one more, and 0.1 GB of the boxes' rows' starts and the padding), and the
-runs measured 72.7 and 97.0: during the steps the device held, over the CUDA context of 0.4 GB, 81.7
-and 106.0 bytes per voxel, the sweep's and the 9 of the output's levels ([Result
-store](store.md#writing-while-the-transport-steps)). Each is at most 100, as the design allows; a
-transport that is dropped gives its memory back to the driver. The least free memory of set 1000's
-run, the minimum of samples of `nvidia-smi` every 100 ms, was about 3.6 GB of the card's 25.3 GB, 14
-%.
+card of a higher double rate and a larger cache. In single precision the buffers of a run held
+during the steps (the run's log line of the steps' peak; the CUDA context and the graph of a step
+aside) take 80.9 bytes per voxel for set 10 trees at 200 um, 80.7 for set 10 with beads at 200 um and
+at 100 um, and 105.4 for set 1000 with trees at 100 um (21.1 GB, of which the table of the links
+6.2 GB: 5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells
+and one more, and 0.1 GB of the boxes' rows' starts and the padding). The output's levels and the
+slot of each voxel take 8.9 of these ([Result store](store.md#writing-while-the-transport-steps);
+the flows hold the slot once per run for the fields' images and the cells, and the budget counts
+it with the output), so the sweep takes 72.0, 71.8, 71.8 and 96.5, and the estimate from the sizes
+of its buffers on the budget's basis, the graph of a step included, 75.7, 72.5 (at 100 um) and
+97.0. Each is at most 100, as the design allows; a transport that is dropped gives its memory back
+to the driver. The least free memory of set 1000's run, the minimum of samples of `nvidia-smi`
+every 100 ms (the CUDA context of 0.4 GB and the graph included), was about 3.6 GB of the card's
+25.3 GB, 14 %.
 
 ## Precision, balance and determinism
 
@@ -510,11 +513,11 @@ a tree summed), the continuity amount and the balance residual \(\bigl(\text{amo
 build of the flows, for the first field, and the field's arrays and the graph of its step), the
 steps and the wait for its output.
 
-The sweep needs 72.1 bytes per voxel in `float` for set 10 at 200 um in the trees mode (measured);
-at 100 um set 10 with beads 72.5 and set 1000 with trees 97.0 by the estimate, 72.7 and 97.0
-measured ([On the GPU](#on-the-gpu)); with the output's levels set 1000 left about 14 % of the card
-free. In double the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers,
-not a measurement). The output's levels take some 9 bytes per voxel more ([Result
+The sweep holds 72.0 bytes per voxel in `float` for set 10 at 200 um in the trees mode, at 100 um
+71.8 for set 10 with beads and 96.5 for set 1000 with trees (measured during the steps, [On the
+GPU](#on-the-gpu)); with the output's levels set 1000 left about 14 % of the card free. In double
+the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers, not a
+measurement). The output's levels take some 9 bytes per voxel more ([Result
 store](store.md#writing-while-the-transport-steps)). The perfusion's arrays are released when its
 solve ends, all but the pressures and the faces' conductances (32 bytes per voxel), which the build
 of the flows takes and frees, so the transport has the card to itself. The run checks its need

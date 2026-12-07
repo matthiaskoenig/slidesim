@@ -235,7 +235,7 @@
           "type": "string"
         },
         "projection": {
-          "description": "The largest correction of the projection onto a conservation law after a split step,\n`|T / s - 1|` of the law's total `T` before and its sum `s` after the integration, over the\nvoxels, the laws and the split steps: what the integration's error moved of a conserved\npool.",
+          "description": "The largest move of the projection onto a conservation law after a split step, `|T - s| /\nmax(T, atol sum_k |w_k|)` of the law's total `T` before and its sum `s` after the\nintegration (`w_k` its coefficients, `atol` the integration's): what the integration's\nerror moved of a conserved pool, relative to the pool, or to the law's absolute tolerance\nwhere the pool is below it; over the voxels, the laws and the split steps.",
           "format": "double",
           "type": "number"
         },
@@ -280,7 +280,7 @@
         },
         "timings": {
           "$ref": "#/$defs/VoxelCellsTimings",
-          "description": "The wall time of the cells."
+          "description": "The time of the cells."
         }
       },
       "required": [
@@ -302,7 +302,7 @@
     },
     "VoxelCellsTimings": {
       "additionalProperties": false,
-      "description": "The wall time in s of the cells of a voxel run.",
+      "description": "The time in s of the cells of a voxel run: the wall time on the CPU; on a CUDA device the\nsetup's wall time and the time the device ran the kernels of the split steps.",
       "properties": {
         "setup": {
           "description": "The model's code generated and compiled for the device the run is on, and the cells'\nstates made.",
@@ -310,7 +310,7 @@
           "type": "number"
         },
         "steps": {
-          "description": "The split steps of the cells, their exchange with the blood included, and their totals at\nthe output and the curve times.",
+          "description": "The split steps of the cells, their exchange with the blood included, and their totals at\nthe output and the curve times: on a CUDA device the time the device ran their kernels,\nfrom CUDA events around each launch, the copies of their counts and amounts aside.",
           "format": "double",
           "type": "number"
         }
@@ -408,10 +408,10 @@
     },
     "VoxelPhases": {
       "additionalProperties": false,
-      "description": "The wall time in s of each phase of a voxel run.",
+      "description": "The time in s of each phase of a voxel run: the wall time, but the cells' split steps on a\nCUDA device ([`VoxelCellsTimings::steps`]).",
       "properties": {
         "cells": {
-          "description": "The cells: their setup ([`VoxelCellsTimings::setup`]) and their split steps\n([`VoxelCellsTimings::steps`]); 0 for a study without them.",
+          "description": "The cells: their setup ([`VoxelCellsTimings::setup`]) and their split steps\n([`VoxelCellsTimings::steps`]), on a CUDA device the time the device ran their kernels;\n0 for a study without them. There the copies of the cells' counts and amounts between\nthe host and the device count in no phase.",
           "format": "double",
           "type": "number"
         },
@@ -582,7 +582,7 @@
     },
     "phases": {
       "$ref": "#/$defs/VoxelPhases",
-      "description": "The wall time of each phase."
+      "description": "The time of each phase."
     },
     "threads": {
       "$ref": "#/$defs/ThreadsSummary",

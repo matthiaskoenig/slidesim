@@ -252,8 +252,9 @@ pub struct Coupled {
     pub accepted: u64,
     /// The rejected step attempts.
     pub rejected: u64,
-    /// The largest `|T_j / s_j - 1|` of the projection onto the laws, 0 where no law was
-    /// projected.
+    /// The largest move of the projection onto the laws, `|T_j - s_j| / max(T_j, atol sum_{k in
+    /// j} |w_k|)`: against the law's total, or against its absolute tolerance where the total is
+    /// below it; 0 where no law was projected.
     pub projection: f64,
 }
 
@@ -270,7 +271,7 @@ pub struct Coupled {
 /// integrate y from 0 to REAL((t1 - t0) / time_unit_s), the cell's step h
 /// species states below 0 -> 0
 /// each law j: s_j = sum_{k in j} w_k * y_k (double); if s_j > 0: y_k = REAL(y_k * (T_j / s_j))
-///       for k in j but link; the projection the largest |T_j / s_j - 1|
+///       for k in j but link; the projection the largest |T_j - s_j| / max(T_j, atol sum |w_k|)
 /// A'    = volume * (T - sum_{k in law, k != link} w_k * y_k) / w_link   (double)
 /// u     = A' <= 0 ? 0 : REAL(A' / S);  register = A' - S * u (single only)
 /// store y_k for k != link
@@ -357,7 +358,12 @@ pub fn couple<R: CellReal>(
                     y[k] = R::of(y[k].into() * ratio);
                 }
             }
-            coupled.projection = coupled.projection.max((ratio - 1.0).abs());
+            // The projection's move against the larger of the total and the law's floor, its
+            // absolute tolerance: atol times the sum of its coefficients' magnitudes.
+            let weights: f64 = law.iter().map(|&(_, w)| w.abs()).sum();
+            let least = model.atol * weights;
+            let moved = (total - sum).abs() / total.max(least);
+            coupled.projection = coupled.projection.max(moved);
         }
     }
     let mut rest = 0.0;

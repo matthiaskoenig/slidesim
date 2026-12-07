@@ -1,0 +1,812 @@
+//! The cells on a CUDA device ([`super::Cells::Cuda`]): the cell of each tissue cell of a
+//! transport on its flows, one thread per slot, each step [`super::coupling::couple`] operation
+//! for operation in the precision of the flows (`kernels/cells.cu`).
+//!
+//! The program of a cell model is its CUDA source ([`CellModel::source`], whose per-point entry
+//! the kernel calls in the same translation unit), the model's constants written after it as
+//! constant arrays and numbers (the laws, the stored states, their starts and compartments, the
+//! parameters, the tolerances; each double as the hexadecimal literal of its bits), then
+//! `kernels/reduce.cuh` and `kernels/cells.cu`. It is compiled through [`CudaDevice::module`]
+//! under the name `cells-<the first 16 hexadecimal digits of the SHA-256 of the program and its
+//! defines>` with `-DCELL_POINT=<the per-point entry>`, `-DCELL_N=<states>`,
+//! `-DCELL_LINK=<the coupled state>` and `-DCELL_MAX_STEPS=<CellModel::max_steps>`: one module
+//! per model, its tolerances and its budget of step attempts, the same model once per device.
+//!
+//! The cells keep per slot (the nodes' unused) their stored states and their step in `REAL`; a
+//! split step reads and writes the transport's blood ([`DeviceBlood`]) in place, after the steps
+//! queued on the engine's stream, and reads its counts back: the failure (the least slot that
+//! failed and its status), the step attempts and the largest projection, integers all; CUDA
+//! events around the launches of the split steps and of the amounts time the cells' kernels
+//! alone ([`DeviceCells::device_time`]). The
+//! amounts are summed per fixed brick of the grid on the device and the bricks' sums combined on
+//! the host by [`tree_combine`], the CPU's shape ([`crate::reduce`]): in double the CPU's sums of
+//! the same values.
+
+use std::sync::{Arc, Mutex};
+
+use cudarc::driver::{CudaEvent, CudaFunction, CudaStream, DeviceRepr, PushKernelArg, sys};
+use rayon::prelude::*;
+use sha2::{Digest, Sha256};
+
+use super::{CellAmounts, CellCompartment, CellInitial, CellModel, CellStats, failure, size};
+use crate::VoxelError;
+use crate::cuda::memory::{Buffer, CELL_COUNTS, Released, cells_bytes, cells_part};
+use crate::cuda::{CudaDevice, Module, Real, cuda_error, linear};
+use crate::reduce::{Accumulator, LANES, Neumaier, bricks, tree_combine};
+use crate::transport::DeviceBlood;
+use crate::transport::device_plan::{Flows, FlowsIn, address, download};
+use crate::transport::plan::NONE;
+
+/// The kernels of the cells, after the model's source and constants.
+const SOURCE: &str = include_str!("../../kernels/cells.cu");
+
+/// The fixed-brick sums the kernels of the cells include.
+const REDUCE: &str = include_str!("../../kernels/reduce.cuh");
+
+/// The threads of a block of the kernels `start` and `couple`, whole warps (`couple` reduces its
+/// counts across a warp's lanes).
+const CELL_THREADS: u32 = 128;
+
+/// The threads of a block of the kernel `amounts`, a warp per brick.
+const AMOUNT_THREADS: u32 = 256;
+
+const _: () = assert!(CELL_THREADS.is_multiple_of(32) && AMOUNT_THREADS.is_multiple_of(32));
+
+/// The arguments of the kernels: `cells.cu`'s `Cells`, field for field, every field 8 bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct CellsArg {
+    slots: u64,
+    porosity: f64,
+    volume: f64,
+    span: f64,
+    u: u64,
+    reg: u64,
+    word: u64,
+    y: u64,
+    h: u64,
+    counts: u64,
+}
+
+// The kernels' `Cells` holds 10 fields of 8 bytes.
+const _: () = assert!(std::mem::size_of::<CellsArg>() == 10 * 8);
+
+// SAFETY: plain old data of the kernels' `Cells`, field for field.
+unsafe impl DeviceRepr for CellsArg {}
+
+/// The floating type `REAL` of the cells on a device, `f32` or `f64` alone: the type of their
+/// flows, which it finds among the flows of either precision.
+trait CellsReal: Real {
+    /// The flows of `flows` where they are of this precision.
+    fn flows_of(flows: &FlowsIn) -> Option<&Arc<Flows<Self>>>;
+}
+
+impl CellsReal for f32 {
+    fn flows_of(flows: &FlowsIn) -> Option<&Arc<Flows<f32>>> {
+        match flows {
+            FlowsIn::Single(f) => Some(f),
+            FlowsIn::Double(_) => None,
+        }
+    }
+}
+
+impl CellsReal for f64 {
+    fn flows_of(flows: &FlowsIn) -> Option<&Arc<Flows<f64>>> {
+        match flows {
+            FlowsIn::Double(f) => Some(f),
+            FlowsIn::Single(_) => None,
+        }
+    }
+}
+
+/// The cells of a transport on a CUDA device ([`super::Cells::Cuda`]), in the precision of its
+/// flows.
+#[derive(Debug)]
+pub struct DeviceCells {
+    /// The cells in their precision.
+    inner: Box<dyn OnDevice>,
+}
+
+/// The cells on a device in either precision.
+trait OnDevice: std::fmt::Debug + Send + Sync {
+    /// [`DeviceCells::step`].
+    fn step(
+        &mut self,
+        blood: &DeviceBlood,
+        flows: &FlowsIn,
+        t0: f64,
+        t1: f64,
+    ) -> Result<(), VoxelError>;
+
+    /// [`DeviceCells::amounts`].
+    fn amounts(&self) -> Result<CellAmounts, VoxelError>;
+
+    /// [`DeviceCells::states`].
+    fn states(&self) -> Result<Vec<Vec<f32>>, VoxelError>;
+
+    /// [`DeviceCells::stored`].
+    fn stored(&self) -> Result<Vec<Vec<f64>>, VoxelError>;
+
+    /// [`DeviceCells::stats`].
+    fn stats(&self) -> CellStats;
+
+    /// [`DeviceCells::device_time`].
+    fn device_time(&self) -> f64;
+
+    /// [`DeviceCells::module`].
+    fn module(&self) -> &Arc<Module>;
+}
+
+impl DeviceCells {
+    /// The cells of the tissue cells of the transport whose blood is `blood` on `flows`, with the
+    /// cell model `model`, in the precision of the flows: the model's program compiled (or the
+    /// module of the same program and defines found), each cell's stored states from
+    /// [`CellModel::initial`] in its voxel, its step 0.
+    ///
+    /// Errors: [`VoxelError::Memory`] where the cells do not fit the device's free memory
+    /// ([`cells_bytes`]), checked before anything is allocated; [`VoxelError::Cells`] for a
+    /// constant of the model which is not finite; [`VoxelError::Cuda`] where NVRTC or the driver
+    /// fail.
+    pub(crate) fn new(
+        model: Arc<CellModel>,
+        blood: &DeviceBlood,
+        flows: &FlowsIn,
+    ) -> Result<DeviceCells, VoxelError> {
+        let inner: Box<dyn OnDevice> = match flows {
+            FlowsIn::Single(f) => Box::new(GpuCells::<f32>::new(model, blood, Arc::clone(f))?),
+            FlowsIn::Double(f) => Box::new(GpuCells::<f64>::new(model, blood, Arc::clone(f))?),
+        };
+        Ok(DeviceCells { inner })
+    }
+
+    /// The split step of every cell from `t0` s to `t1` s with the blood `blood` on `flows`
+    /// ([`super::Cells::step`]).
+    ///
+    /// Errors: [`VoxelError::Contract`] for the blood of another transport than the cells'
+    /// (other flows, or another field's registers); [`VoxelError::CellStep`] naming the voxel of
+    /// the least failing slot (the sweep's order, not the voxels'); [`VoxelError::Solver`] for a
+    /// status the integrator does not define; [`VoxelError::Cuda`] where a launch or a copy
+    /// fails.
+    pub(crate) fn step(
+        &mut self,
+        blood: &DeviceBlood,
+        flows: &FlowsIn,
+        t0: f64,
+        t1: f64,
+    ) -> Result<(), VoxelError> {
+        self.inner.step(blood, flows, t0, t1)
+    }
+
+    /// The amounts in the cells ([`CellAmounts`]), summed per fixed brick on the device.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy fails.
+    pub(crate) fn amounts(&self) -> Result<CellAmounts, VoxelError> {
+        self.inner.amounts()
+    }
+
+    /// The concentration of each stored state per voxel ([`super::Cells::states`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy fails.
+    pub(crate) fn states(&self) -> Result<Vec<Vec<f32>>, VoxelError> {
+        self.inner.states()
+    }
+
+    /// The value of each stored state per voxel in double ([`super::Cells::stored`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy fails.
+    pub(crate) fn stored(&self) -> Result<Vec<Vec<f64>>, VoxelError> {
+        self.inner.stored()
+    }
+
+    /// The counts of the split steps so far.
+    pub(crate) fn stats(&self) -> CellStats {
+        self.inner.stats()
+    }
+
+    /// The time in s the device ran the kernels of the split steps and of the amounts so far,
+    /// from CUDA events around each launch: the cells' own, not the transport's steps queued
+    /// before them, which the stream runs first.
+    pub(crate) fn device_time(&self) -> f64 {
+        self.inner.device_time()
+    }
+
+    /// The module of the cells' kernels, compiled for the model's program and defines and kept
+    /// by the device ([`CudaDevice::module`]): the cells of the same model on a device share it.
+    pub fn module(&self) -> &Arc<Module> {
+        self.inner.module()
+    }
+}
+
+/// The kernels of the cells.
+struct Kernels {
+    /// The stored states at their start.
+    start: CudaFunction,
+    /// A split step.
+    couple: CudaFunction,
+    /// The amounts per brick.
+    amounts: CudaFunction,
+}
+
+/// The time a device runs the kernels of the cells, from a pair of CUDA events recorded around
+/// each launch on the engine's stream.
+struct DeviceTime {
+    /// The event before a launch.
+    start: CudaEvent,
+    /// The event after it.
+    end: CudaEvent,
+    /// The time of the launches so far in s.
+    seconds: f64,
+}
+
+impl DeviceTime {
+    /// No time yet, with the events of `device`'s context.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver fails.
+    fn new(device: &CudaDevice) -> Result<DeviceTime, VoxelError> {
+        let ctx = device.stream().context();
+        let event = || {
+            (ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_DEFAULT)))
+                .map_err(|e| cuda_error("an event of the cells' timing", e))
+        };
+        Ok(DeviceTime {
+            start: event()?,
+            end: event()?,
+            seconds: 0.0,
+        })
+    }
+
+    /// `launch` on `stream` between the two events; its time is added once the stream has run
+    /// past it ([`DeviceTime::add`]).
+    ///
+    /// Errors: those of `launch`; [`VoxelError::Cuda`] where an event's record fails.
+    fn around(
+        &self,
+        stream: &CudaStream,
+        launch: impl FnOnce() -> Result<(), VoxelError>,
+    ) -> Result<(), VoxelError> {
+        let record = |event: &CudaEvent| {
+            (event.record(stream)).map_err(|e| cuda_error("an event of the cells' timing", e))
+        };
+        record(&self.start)?;
+        launch()?;
+        record(&self.end)
+    }
+
+    /// Adds the time between the two events, once the stream has run past the second.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver fails.
+    fn add(&mut self) -> Result<(), VoxelError> {
+        let ms = (self.start.elapsed_ms(&self.end))
+            .map_err(|e| cuda_error("the time of the cells' kernels", e))?;
+        self.seconds += f64::from(ms) / 1e3;
+        Ok(())
+    }
+}
+
+/// The cells of a transport on a CUDA device in the precision of `R`, on its flows.
+struct GpuCells<R: CellsReal> {
+    /// The device.
+    device: CudaDevice,
+    /// The cell model.
+    model: Arc<CellModel>,
+    /// The flows of the transport the cells exchange with, whose words and voxels' slots they
+    /// read.
+    flows: Arc<Flows<R>>,
+    /// The registers of the transport's blood: with the flows, which transport it is.
+    register: u64,
+    /// The field's porosity.
+    porosity: f64,
+    /// The volume of a voxel in um^3.
+    volume: f64,
+    /// The module of the kernels.
+    module: Arc<Module>,
+    /// The kernels.
+    k: Kernels,
+    /// The stored states, `y[j * slots + s]` for the stored state `j` and the slot `s`.
+    y: Buffer<R>,
+    /// The step of each slot's cell in the model's time, 0 for an estimate.
+    h: Buffer<R>,
+    /// The counts of a split step ([`CELL_COUNTS`]).
+    counts: Buffer<u64>,
+    /// The bricks' compensated sums of the amounts.
+    partials: Mutex<Buffer<f64>>,
+    /// The counts of the split steps so far.
+    stats: CellStats,
+    /// The time of the kernels of the split steps and of the amounts so far.
+    time: Mutex<DeviceTime>,
+    /// The device memory of the buffers given back when they are dropped: the last field.
+    _released: Released,
+}
+
+impl<R: CellsReal> std::fmt::Debug for GpuCells<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuCells")
+            .field("device", &self.device)
+            .field("precision", &R::PRECISION)
+            .field("slots", &self.flows.cells)
+            .field("stored", &self.model.stored.len())
+            .finish()
+    }
+}
+
+impl<R: CellsReal> GpuCells<R> {
+    /// [`DeviceCells::new`] on `flows` in the precision of `R`.
+    fn new(
+        model: Arc<CellModel>,
+        blood: &DeviceBlood,
+        flows: Arc<Flows<R>>,
+    ) -> Result<GpuCells<R>, VoxelError> {
+        let device = flows.device.clone();
+        if !on_flows(blood, &flows) {
+            return Err(other_blood());
+        }
+        let stored = model.stored.len();
+        device.ensure_fits(
+            &cells_part(&model.field),
+            cells_bytes(&flows.sizes, &model, R::PRECISION),
+        )?;
+        let module = module(&model, &device, R::PRECISION)?;
+        let k = Kernels {
+            start: module.function("start")?,
+            couple: module.function("couple")?,
+            amounts: module.function("amounts")?,
+        };
+        let slots = flows.cells;
+        let brick_count = bricks(flows.sizes.dims).iter().product::<usize>();
+        // The buffers in the order of `cells_buffers`.
+        let y = Buffer::zeros(&device, slots * stored)?;
+        let h = Buffer::zeros(&device, slots)?;
+        let counts = Buffer::zeros(&device, CELL_COUNTS)?;
+        let partials = Buffer::zeros(&device, 2 * brick_count * model.amount_count())?;
+        let cells = GpuCells {
+            device: device.clone(),
+            model,
+            flows,
+            register: blood.register,
+            porosity: blood.porosity,
+            volume: blood.volume,
+            module,
+            k,
+            y,
+            h,
+            counts,
+            partials: Mutex::new(partials),
+            stats: CellStats::default(),
+            time: Mutex::new(DeviceTime::new(&device)?),
+            _released: Released(device),
+        };
+        let stream = cells.device.stream();
+        let arg = cells.arg(0, 0, 0.0);
+        let mut builder = stream.launch_builder(&cells.k.start);
+        builder.arg(&arg);
+        // SAFETY: the argument is the kernel's `Cells`; the stored states hold a value per stored
+        // state and slot and the words one per slot, of the flows the cells keep alive.
+        unsafe { builder.launch(linear(slots, CELL_THREADS)) }
+            .map_err(|e| cuda_error("the kernel start", e))?;
+        cells.device.synchronize()?;
+        Ok(cells)
+    }
+
+    /// The kernels' arguments for the blood's values at the device address `u` and its registers
+    /// at `reg` (0 for a kernel which reads no blood) and the split step `span` in the model's
+    /// time.
+    fn arg(&self, u: u64, reg: u64, span: f64) -> CellsArg {
+        let stream = self.device.stream();
+        CellsArg {
+            slots: self.flows.cells as u64,
+            porosity: self.porosity,
+            volume: self.volume,
+            span,
+            u,
+            reg,
+            word: address(&self.flows.word, stream),
+            y: address(&self.y, stream),
+            h: address(&self.h, stream),
+            counts: address(&self.counts, stream),
+        }
+    }
+
+    /// The stored states and the words of the slots on the host.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy fails.
+    fn download_cells(&self) -> Result<(Vec<R>, Vec<u32>), VoxelError> {
+        let slots = self.flows.cells;
+        let what = "the cells' states from the device";
+        let y = download(
+            &self.device,
+            &self.y,
+            0..slots * self.model.stored.len(),
+            what,
+        )?;
+        let word = download(&self.device, &self.flows.word, 0..slots, what)?;
+        Ok((y, word))
+    }
+
+    /// Per stored state, `value(j, y, t)` of each voxel's cell (its stored state `y` and its
+    /// tissue fraction `t`), NaN where the voxel holds none.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy fails.
+    fn per_voxel<T: Send + Sync + Copy>(
+        &self,
+        nan: T,
+        value: impl Fn(usize, R, f64) -> T + Sync,
+    ) -> Result<Vec<Vec<T>>, VoxelError> {
+        let (y, word) = self.download_cells()?;
+        let slots = self.flows.cells;
+        Ok((0..self.model.stored.len())
+            .map(|j| {
+                (self.flows.voxel_slot.par_iter())
+                    .map(|&s| match s {
+                        NONE => nan,
+                        s => {
+                            let t = f64::from(f32::from_bits(word[s as usize]));
+                            value(j, y[j * slots + s as usize], t)
+                        }
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+}
+
+impl<R: CellsReal> OnDevice for GpuCells<R> {
+    fn step(
+        &mut self,
+        blood: &DeviceBlood,
+        flows: &FlowsIn,
+        t0: f64,
+        t1: f64,
+    ) -> Result<(), VoxelError> {
+        let ours = R::flows_of(flows).is_some_and(|f| Arc::ptr_eq(f, &self.flows));
+        if !(ours && blood.register == self.register && on_flows(blood, &self.flows)) {
+            return Err(other_blood());
+        }
+        let stream = self.device.stream().clone();
+        let start = [u64::MAX, 0, 0, 0];
+        (stream.memcpy_htod(&start, &mut self.counts.slice))
+            .map_err(|e| cuda_error("the cells' counts to the device", e))?;
+        let arg = self.arg(blood.u, blood.register, (t1 - t0) / self.model.time_unit_s);
+        let mut time = (self.time.lock()).unwrap_or_else(|e| e.into_inner());
+        time.around(&stream, || {
+            let mut builder = stream.launch_builder(&self.k.couple);
+            builder.arg(&arg);
+            // SAFETY: the argument is the kernel's `Cells`: the blood's values and registers and
+            // the words are the transport's of the flows the cells keep alive, a value per slot
+            // (the registers in single precision, which alone reads them); the stored states,
+            // steps and counts the cells' own, of their sizes.
+            unsafe { builder.launch(linear(self.flows.cells, CELL_THREADS)) }
+                .map(|_| ())
+                .map_err(|e| cuda_error("the kernel couple", e))
+        })?;
+        let counts = download(
+            &self.device,
+            &self.counts,
+            0..CELL_COUNTS,
+            "the cells' counts",
+        )?;
+        time.add()?;
+        drop(time);
+        if counts[0] != u64::MAX {
+            let (slot, status) = ((counts[0] >> 32) as u32, counts[0] as u32 as i32);
+            let v = (self.flows.voxel_slot.par_iter())
+                .position_first(|&s| s == slot)
+                .expect("a failing slot is a tissue cell's");
+            let voxel = crate::grid::ijk(self.flows.sizes.dims, v);
+            return Err(failure(&self.model, voxel, t0, t1, status));
+        }
+        let stats = &mut self.stats;
+        stats.split_steps += 1;
+        stats.accepted += counts[1];
+        stats.rejected += counts[2];
+        stats.projection = stats.projection.max(f64::from_bits(counts[3]));
+        Ok(())
+    }
+
+    fn amounts(&self) -> Result<CellAmounts, VoxelError> {
+        let partials = (self.partials.lock()).unwrap_or_else(|e| e.into_inner());
+        let dims = self.flows.sizes.dims;
+        let brick_count = bricks(dims).iter().product::<usize>();
+        let count = self.model.amount_count();
+        let stream = self.device.stream();
+        let arg = self.arg(0, 0, 0.0);
+        let slot = address(&self.flows.voxel_slots, stream);
+        let [nx, ny, nz] = dims.map(|n| n as u64);
+        let out = address(&partials, stream);
+        let mut time = (self.time.lock()).unwrap_or_else(|e| e.into_inner());
+        time.around(stream, || {
+            let mut builder = stream.launch_builder(&self.k.amounts);
+            builder
+                .arg(&arg)
+                .arg(&slot)
+                .arg(&nx)
+                .arg(&ny)
+                .arg(&nz)
+                .arg(&out);
+            // SAFETY: the arguments are the kernel's, in number, type and order; the voxels'
+            // slots hold one per voxel of the grid of `dims`, the stored states one per stored
+            // state and slot, and the partials two per brick and amount.
+            unsafe { builder.launch(linear(LANES * brick_count, AMOUNT_THREADS)) }
+                .map(|_| ())
+                .map_err(|e| cuda_error("the kernel amounts", e))
+        })?;
+        let parts = download(
+            &self.device,
+            &partials,
+            0..2 * brick_count * count,
+            "the cells' amounts from the device",
+        )?;
+        time.add()?;
+        drop(time);
+        let pairs = parts.as_chunks::<2>().0;
+        let sum = |q: usize| {
+            let bricks: Vec<Neumaier> = (0..brick_count)
+                .map(|b| {
+                    let [sum, c] = pairs[b * count + q];
+                    Neumaier::from_parts(sum, c)
+                })
+                .collect();
+            self.volume * tree_combine(&bricks).value()
+        };
+        Ok(CellAmounts {
+            states: (0..count - 1).map(sum).collect(),
+            coupled: sum(count - 1),
+        })
+    }
+
+    fn states(&self) -> Result<Vec<Vec<f32>>, VoxelError> {
+        let (model, porosity) = (&self.model, self.porosity);
+        self.per_voxel(f32::NAN, |j, y, t| {
+            (y.to_f64() / size(model, porosity, model.stored[j], t)) as f32
+        })
+    }
+
+    fn stored(&self) -> Result<Vec<Vec<f64>>, VoxelError> {
+        self.per_voxel(f64::NAN, |_, y, _| y.to_f64())
+    }
+
+    fn stats(&self) -> CellStats {
+        self.stats
+    }
+
+    fn device_time(&self) -> f64 {
+        (self.time.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .seconds
+    }
+
+    fn module(&self) -> &Arc<Module> {
+        &self.module
+    }
+}
+
+/// The module of the kernels of the cells of `model` on `device` in `precision`: the model's
+/// program compiled ([`CudaDevice::module`]), or the module of the same program and defines found.
+///
+/// Errors: [`VoxelError::Cells`] for a constant of the model which is not finite;
+/// [`VoxelError::Cuda`] where NVRTC or the driver fail.
+pub(crate) fn module(
+    model: &CellModel,
+    device: &CudaDevice,
+    precision: contracts::Precision,
+) -> Result<Arc<Module>, VoxelError> {
+    let (name, program, defines) = program(model)?;
+    let flags: Vec<&str> = defines.iter().map(String::as_str).collect();
+    device.module(&name, &program, precision, &flags)
+}
+
+/// Whether `blood` is of a transport on `flows` in their precision: their words, voxels' slots
+/// and slots.
+fn on_flows<R: CellsReal>(blood: &DeviceBlood, flows: &Flows<R>) -> bool {
+    let stream = flows.device.stream();
+    blood.word == address(&flows.word, stream)
+        && blood.voxel_slot == address(&flows.voxel_slots, stream)
+        && blood.slots == flows.cells as u64
+        && blood.single == (R::PRECISION == contracts::Precision::Single)
+}
+
+/// The error of a step with the blood of another transport than the cells'.
+fn other_blood() -> VoxelError {
+    VoxelError::Contract(contracts::ContractError::Invalid(
+        "the cells step with the blood of the transport they were made for".into(),
+    ))
+}
+
+/// The literal of `x` in a CUDA C source: the hexadecimal floating literal of its bits, which
+/// every compiler reads as `x` exactly.
+///
+/// Errors: [`VoxelError::Cells`] for a value which is not finite, naming it as `what`.
+fn literal(x: f64, what: &str) -> Result<String, VoxelError> {
+    if !x.is_finite() {
+        return Err(VoxelError::Cells(format!(
+            "{what} of the cell model is {x}, which the device takes finite only"
+        )));
+    }
+    let bits = x.to_bits();
+    let sign = if bits >> 63 == 1 { "-" } else { "" };
+    let exponent = ((bits >> 52) & 0x7ff) as i64;
+    let mantissa = bits & ((1 << 52) - 1);
+    Ok(match exponent {
+        0 if mantissa == 0 => format!("{sign}0.0"),
+        0 => format!("{sign}0x0.{mantissa:013x}p-1022"),
+        e => format!("{sign}0x1.{mantissa:013x}p{}", e - 1023),
+    })
+}
+
+/// A constant array `name` of the type `ty` holding `values` (one 0 where there are none, which
+/// no kernel reads).
+fn array(ty: &str, name: &str, values: &[String]) -> String {
+    let values = if values.is_empty() {
+        "0".to_string()
+    } else {
+        values.join(", ")
+    };
+    format!("__constant__ {ty} {name}[] = {{{values}}};\n")
+}
+
+/// The program of the cells of `model`, its name and its defines (see the module documentation).
+///
+/// Errors: [`VoxelError::Cells`] for a constant of the model which is not finite.
+fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelError> {
+    let ints = |values: &mut dyn Iterator<Item = usize>| -> Vec<String> {
+        values.map(|v| v.to_string()).collect()
+    };
+    let doubles = |values: &mut dyn Iterator<Item = f64>, what: &str| {
+        values
+            .map(|v| literal(v, what))
+            .collect::<Result<Vec<String>, VoxelError>>()
+    };
+    let laws: Vec<&Vec<(usize, f64)>> = std::iter::once(&model.law)
+        .chain(&model.other_laws)
+        .collect();
+    let mut law_start = vec![0usize];
+    for law in &laws {
+        law_start.push(law_start.last().unwrap() + law.len());
+    }
+    let terms: Vec<(usize, f64)> = laws.iter().flat_map(|l| l.iter().copied()).collect();
+    let w_link = (model.law.iter())
+        .find(|&&(k, _)| k == model.link)
+        .map(|&(_, w)| w)
+        .expect("the coupled species is in its law (CellModel::load)");
+    let stored_index = |k: usize| {
+        (model.stored.iter())
+            .position(|&s| s == k)
+            .expect("a stored state")
+    };
+    let coupled: Vec<(usize, f64)> = (model.law.iter())
+        .filter(|&&(k, _)| k != model.link)
+        .map(|&(k, w)| (stored_index(k), w / w_link))
+        .collect();
+    let compartment = |k: usize| match model.compartment[k] {
+        CellCompartment::None => (0, 0.0),
+        CellCompartment::Blood => (1, 0.0),
+        CellCompartment::Cells => (2, 0.0),
+        CellCompartment::Fixed(size) => (3, size),
+    };
+    let start = |k: usize| match model.initial[k] {
+        CellInitial::Concentration(c) => (1, c),
+        CellInitial::Value(v) => (0, v),
+    };
+    let stored = &model.stored;
+    let mut constants = String::from(
+        "\n// The cell model's constants (crates/voxel/src/cells/gpu.rs writes them).\n",
+    );
+    for (name, value) in [
+        ("CELL_STORED_N", stored.len()),
+        ("CELL_P", model.source.parameter_ids.len()),
+        ("CELL_LAWS", laws.len()),
+        ("CELL_AMOUNTS", model.amount_count()),
+        ("CELL_COUPLED_N", coupled.len()),
+    ] {
+        constants += &format!("constexpr int {name} = {value};\n");
+    }
+    constants += &format!(
+        "constexpr double CELL_RTOL = {};\nconstexpr double CELL_ATOL = {};\n",
+        literal(model.rtol, "the relative tolerance")?,
+        literal(model.atol, "the absolute tolerance")?
+    );
+    constants += &array("int", "CELL_STORED", &ints(&mut stored.iter().copied()));
+    constants += &array(
+        "int",
+        "CELL_SPECIES",
+        &ints(&mut model.species.iter().map(|&s| usize::from(s))),
+    );
+    constants += &array("int", "CELL_LAW_START", &ints(&mut law_start.into_iter()));
+    constants += &array(
+        "int",
+        "CELL_LAW_STATE",
+        &ints(&mut terms.iter().map(|&(k, _)| k)),
+    );
+    let w = doubles(&mut terms.iter().map(|&(_, w)| w), "a coefficient of a law")?;
+    constants += &array("double", "CELL_LAW_W", &w);
+    let parameters = doubles(&mut model.parameters.iter().copied(), "a parameter")?;
+    constants += &array("double", "CELL_PARAMETER", &parameters);
+    constants += &array(
+        "int",
+        "CELL_COMPARTMENT",
+        &ints(&mut stored.iter().map(|&k| compartment(k).0)),
+    );
+    let fixed = doubles(&mut stored.iter().map(|&k| compartment(k).1), "a size")?;
+    constants += &array("double", "CELL_FIXED", &fixed);
+    constants += &array(
+        "int",
+        "CELL_START_CONCENTRATION",
+        &ints(&mut stored.iter().map(|&k| start(k).0)),
+    );
+    let starts = doubles(&mut stored.iter().map(|&k| start(k).1), "a start")?;
+    constants += &array("double", "CELL_START", &starts);
+    let amount_stored = (stored.iter().enumerate())
+        .filter(|&(_, &k)| model.species[k])
+        .map(|(j, _)| j);
+    constants += &array(
+        "int",
+        "CELL_AMOUNT_STORED",
+        &ints(&mut amount_stored.into_iter()),
+    );
+    constants += &array(
+        "int",
+        "CELL_COUPLED_STORED",
+        &ints(&mut coupled.iter().map(|&(j, _)| j)),
+    );
+    let coupled_w = doubles(
+        &mut coupled.iter().map(|&(_, w)| w),
+        "a coefficient of the coupled law",
+    )?;
+    constants += &array("double", "CELL_COUPLED_W", &coupled_w);
+    let program = format!("{}\n{constants}\n{REDUCE}\n{SOURCE}", model.source.code);
+    let defines = vec![
+        format!("-DCELL_POINT={}", model.source.point_function),
+        format!("-DCELL_N={}", model.source.state_ids.len()),
+        format!("-DCELL_LINK={}", model.link),
+        format!("-DCELL_MAX_STEPS={}", model.max_steps),
+    ];
+    let mut hash = Sha256::new();
+    hash.update(program.as_bytes());
+    for define in &defines {
+        hash.update(b"\n");
+        hash.update(define.as_bytes());
+    }
+    let digest: String = (hash.finalize().iter().take(8))
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok((format!("cells-{digest}"), program, defines))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::literal;
+
+    #[test]
+    fn a_literal_reads_back_as_its_double() {
+        for x in [
+            0.0,
+            -0.0,
+            1.0,
+            0.15,
+            -2.5e-300,
+            f64::MIN_POSITIVE,
+            f64::MIN_POSITIVE / 3.0,
+            f64::MAX,
+            1e-6,
+        ] {
+            let text = literal(x, "x").unwrap();
+            let (sign, rest) = match text.strip_prefix('-') {
+                Some(rest) => (-1.0, rest),
+                None => (1.0, text.as_str()),
+            };
+            let value = match rest.strip_prefix("0x") {
+                None => 0.0,
+                Some(hex) => {
+                    let (mantissa, exponent) = hex.split_once('p').unwrap();
+                    let (whole, fraction) = mantissa.split_once('.').unwrap();
+                    let bits = u64::from_str_radix(fraction, 16).unwrap();
+                    let whole: f64 = whole.parse().unwrap();
+                    let exponent: i32 = exponent.parse().unwrap();
+                    (whole + bits as f64 / 2f64.powi(52)) * 2f64.powi(exponent)
+                }
+            };
+            assert_eq!((sign * value).to_bits(), x.to_bits(), "{x:e}: {text}");
+        }
+        assert!(literal(f64::NAN, "x").is_err());
+        assert!(literal(f64::INFINITY, "x").is_err());
+    }
+}

@@ -33,11 +33,11 @@ use cudarc::driver::{
 };
 use rayon::prelude::*;
 
-use super::PendingLevels;
 use super::device_plan::{Flows, Wavefront, address, download};
 use super::plan::{Boundary, NONE, TissueCoefficients};
 use super::pyramid::Pyramid;
 use super::sweep::{CONTINUITY_LANES, merged};
+use super::{DeviceBlood, PendingLevels};
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, Released, transport_bytes, transport_part};
 use crate::cuda::{CudaDevice, DOT_BLOCKS, Real, cuda_error, linear};
@@ -92,6 +92,12 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
     fn state(&self) -> Result<Vec<f64>, VoxelError>;
 
+    /// The register of each cell in mM um^3 in the order of [`DeviceTransport::state`], 0 for
+    /// each in double precision.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    fn registers(&self) -> Result<Vec<f64>, VoxelError>;
+
     /// The concentration of each voxel in mM, NaN where it is no cell.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
@@ -131,6 +137,10 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// (infinite where nothing diffuses), and the greatest rate `q_in / S` over the cells in 1/s
     /// (0 where the field is not advected), each a fixed-order extremum on the device.
     fn bounds(&self) -> (f64, f64);
+
+    /// The blood of the tissue cells after the steps queued, for the cells to exchange with: the
+    /// buffer of the current values, the registers and the flows' words and voxels' slots.
+    fn blood(&self) -> DeviceBlood;
 }
 
 /// The arrays of a sweep and its constants as the kernels take them: `sweep.cu`'s `Arrays`,
@@ -383,7 +393,6 @@ impl<R: Real> Sweep<R> {
                 &device,
                 R::PRECISION,
                 multiscale::level_dims(flows.sizes.dims),
-                &flows.voxel_slot,
             )?,
             bound: f64::INFINITY,
             rate: 0.0,
@@ -608,6 +617,16 @@ impl<R: Real> DeviceTransport for Sweep<R> {
             .collect())
     }
 
+    fn registers(&self) -> Result<Vec<f64>, VoxelError> {
+        let slots = self.flows.cell_slots();
+        if R::PRECISION == contracts::Precision::Double {
+            return Ok(vec![0.0; slots.len()]);
+        }
+        let what = "the registers from the device";
+        let register = download(&self.device, &self.register, 0..self.flows.cells, what)?;
+        Ok(slots.par_iter().map(|&s| register[s as usize]).collect())
+    }
+
     fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
         let u = self.values()?;
         Ok((self.flows.voxel_slot.par_iter())
@@ -648,7 +667,8 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         let stream = self.device.stream();
         let u = address(&self.u[self.current], stream);
         let word = address(&self.flows.word, stream);
-        (self.pyramid).levels(u, word, self.arrays.porosity, first)
+        let slot = address(&self.flows.voxel_slots, stream);
+        (self.pyramid).levels(u, word, slot, self.arrays.porosity, first)
     }
 
     fn set_state(&mut self, values: &[f64]) -> Result<(), VoxelError> {
@@ -700,6 +720,20 @@ impl<R: Real> DeviceTransport for Sweep<R> {
 
     fn bounds(&self) -> (f64, f64) {
         (self.bound, self.rate)
+    }
+
+    fn blood(&self) -> DeviceBlood {
+        let stream = self.device.stream();
+        DeviceBlood {
+            u: address(&self.u[self.current], stream),
+            register: address(&self.register, stream),
+            word: self.arrays.word,
+            voxel_slot: address(&self.flows.voxel_slots, stream),
+            slots: self.flows.cells as u64,
+            porosity: self.arrays.porosity,
+            volume: self.arrays.volume,
+            single: R::PRECISION == contracts::Precision::Single,
+        }
     }
 
     fn totals(&self) -> Result<(Vec<f64>, Vec<f64>, f64), VoxelError> {

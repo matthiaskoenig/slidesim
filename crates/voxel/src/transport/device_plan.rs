@@ -230,9 +230,8 @@ fn name(id: u64, voxels: u64, dims: [usize; 3]) -> String {
     if id >= voxels {
         return format!("node {}", id - voxels);
     }
-    let v = id as usize;
-    let [nx, ny, _] = dims;
-    format!("voxel [{}, {}, {}]", v % nx, v / nx % ny, v / (nx * ny))
+    let [i, j, k] = crate::grid::ijk(dims, id as usize);
+    format!("voxel [{i}, {j}, {k}]")
 }
 
 /// The kernels of the build.
@@ -393,6 +392,10 @@ pub(crate) struct Flows<R: Real> {
     pub(crate) bound_hmean: Buffer<f64>,
     /// The boundary of each boundary face, on the host: the totals sum the faces per boundary.
     pub(crate) bound_of_host: Vec<u32>,
+    /// The slot of each voxel, [`NONE`] where it is no cell (and a value past the last voxel's,
+    /// the build's, which no kernel reads): the one map of a run, which every field's image and
+    /// the cells read the voxels' slots through.
+    pub(crate) voxel_slots: Buffer<u32>,
     /// The slot of each voxel, [`NONE`] where it is no cell, on the host: the readback gathers
     /// the voxels from the slots through it.
     pub(crate) voxel_slot: Vec<u32>,
@@ -1329,8 +1332,8 @@ impl<R: Real> Flows<R> {
              rows in {tissue_time:.3} s, the well links in {link_time:.3} s, the nodes' rows in \
              {node_time:.3} s"
         );
-        // Of the problem's arrays the flows keep none.
-        drop((pressure, inputs, order.index));
+        // Of the problem's arrays the flows keep none; of the order the voxels' slots.
+        drop((pressure, inputs));
 
         // The wavefronts and the balls' tasks, the nodes' in-flows, on the host.
         let (wavefronts, tasks) = wavefronts(problem, &order.offsets, &balls, &order.node_slot);
@@ -1399,6 +1402,7 @@ impl<R: Real> Flows<R> {
             bound_flow: faces.bound_flow,
             bound_hmean: faces.bound_hmean,
             bound_of_host,
+            voxel_slots: order.index,
             voxel_slot,
             node_slot: order.node_slot,
             cell_slots: OnceLock::new(),

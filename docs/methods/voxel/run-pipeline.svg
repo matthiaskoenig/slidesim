@@ -1,4 +1,4 @@
-<svg class="vx-fig" viewBox="0 0 846 334" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The run of a voxel study. Once per run, implemented: the study, scene and vessel set give the grid, which gives the vessel graph and the volume fractions; these make the perfusion problem, solved once for the steady perfusion on the CPU or a GPU. Its flows drive the loop over split steps, which is planned: transport over half a step, the cell models over the whole step, transport over the other half, then the MRI and CT signal, and on to the next split step. The transport is implemented, and until the cell models it runs unsplit from time 0 to the end. The perfusion and the loop write result/3 and summary.json.">
+<svg class="vx-fig" viewBox="0 0 846 334" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The run of a voxel study. Once per run, implemented: the study, scene and vessel set give the grid, which gives the vessel graph and the volume fractions; these make the perfusion problem, solved once for the steady perfusion on the CPU or a GPU. Its flows drive the loop over split steps, which is implemented: transport over half a step, the cell models over the whole step, transport over the other half, then the MRI and CT signal, which is planned, and on to the next split step. The perfusion and the loop write result/3 and summary.json.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
     .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
@@ -70,13 +70,13 @@
   <path class="f-soft" d="M416 85L408 81L408 89Z"/>
   <path class="soft" style="stroke-width:1.4" d="M530 85L554 85"/>
   <path class="f-soft" d="M554 85L546 81L546 89Z"/>
-  <rect class="soft thin dash" x="4" y="200" width="694" height="128" rx="6"/>
-  <text class="s r b" x="686" y="300">per split step τ: planned</text>
-  <text class="s r b" x="686" y="318">transport implemented, unsplit until the cell models</text>
+  <rect class="soft thin" x="4" y="200" width="694" height="128" rx="6"/>
+  <text class="s r b" x="686" y="300">per split step τ: implemented</text>
+  <text class="s r b" x="686" y="318">the signal planned</text>
   <rect class="acc t-acc" style="stroke-width:1.5" x="24" y="222" width="126" height="50" rx="4"/>
   <text class="k" x="87" y="243.5">transport</text>
   <text class="k" x="87" y="260.5">τ/2</text>
-  <rect class="soft dash" style="stroke-width:1.5" x="184" y="222" width="126" height="50" rx="4"/>
+  <rect class="acc t-acc" style="stroke-width:1.5" x="184" y="222" width="126" height="50" rx="4"/>
   <text class="k" x="247" y="243.5">cell models</text>
   <text class="k" x="247" y="260.5">τ</text>
   <rect class="acc t-acc" style="stroke-width:1.5" x="344" y="222" width="126" height="50" rx="4"/>

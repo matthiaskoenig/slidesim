@@ -209,6 +209,12 @@ impl CellModel {
         let code = format!("#define REAL {real}\n{}", self.source.code);
         Library::build_with(&code, &options).map_err(|e| refused(e.to_string()))
     }
+
+    /// The count of the amounts the cells sum ([`crate::cells::CellAmounts`]): one per species
+    /// state they store, then the coupled field's.
+    pub fn amount_count(&self) -> usize {
+        1 + (self.stored.iter()).filter(|&&k| self.species[k]).count()
+    }
 }
 
 /// The refusal of a cell model, its message `message`.

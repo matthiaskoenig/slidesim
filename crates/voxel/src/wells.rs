@@ -361,8 +361,7 @@ impl Wells {
         if self.wells.is_empty() || tissue.is_nan() || tissue <= 0.0 {
             return;
         }
-        let [nx, ny, _] = self.dims;
-        let ijk = [v % nx, v / nx % ny, v / (nx * ny)];
+        let ijk = crate::grid::ijk(self.dims, v);
         let bins = &self.bins;
         let edge = bins.edge as usize;
         let [bx, by, _] = bins.dims.map(|n| n as usize);

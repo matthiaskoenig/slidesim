@@ -49,8 +49,7 @@ impl Grid {
 
     /// The voxel `(i, j, k)` of the linear index `index`, the inverse of [`Grid::index`].
     pub fn ijk(&self, index: usize) -> [usize; 3] {
-        let [nx, ny, _] = self.dims;
-        [index % nx, index / nx % ny, index / (nx * ny)]
+        ijk(self.dims, index)
     }
 
     /// The centre of voxel `(i, j, k)` in um: `min_um + (i + 1/2) voxel_um` along x, alike along
@@ -89,4 +88,10 @@ impl Grid {
     pub fn voxel_volume_um3(&self) -> f64 {
         self.voxel_um.powi(3)
     }
+}
+
+/// The voxel `(i, j, k)` of the linear index `index` of a grid of `dims` voxels, x fastest
+/// ([`Grid::ijk`]).
+pub(crate) fn ijk([nx, ny, _]: [usize; 3], index: usize) -> [usize; 3] {
+    [index % nx, index / nx % ny, index / (nx * ny)]
 }

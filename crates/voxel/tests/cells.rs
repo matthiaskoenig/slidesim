@@ -6,56 +6,24 @@
 
 mod common;
 
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
 use std::sync::Arc;
 
-use common::box_with_bead_faces;
-use common::cells::{POROSITY, cubic, engine_states, gadoxetate, study_cells};
+use common::cells::{
+    POROSITY, VOXEL_UM, cubic_model, engine_states, gadoxetate, inline_model, inner, size,
+    still_field, tissue_box, tissue_fractions,
+};
 use common::reference::Case;
 use common::sweep::random_state;
 use common::transport::{field, plan_at, set_10_flow};
-use contracts::{CellsSpec, Coefficient, Precision, SpeciesLink, VolumeLink, VoxelOptions};
+use contracts::{Precision, VoxelOptions};
 use voxel::cells::coupling::{CellReal, CellScratch, CellState, HostIntegrator, Voxel, couple};
-use voxel::cells::{CELL_MAX_STEPS, CellCompartment, CellModel, Cells};
-use voxel::perfusion::{self, PerfusionSolution};
+use voxel::cells::{CELL_MAX_STEPS, CellModel, Cells};
+use voxel::perfusion::PerfusionSolution;
 use voxel::transport::Transport;
-use voxel::{Device, PerfusionProblem, VoxelError};
-
-/// The voxels of the box along x, y and z: beads at `x = 0` and `x = 5`, 64 inner voxels.
-const BOX: [usize; 3] = [6, 4, 4];
-
-/// The edge of a voxel in um.
-const VOXEL_UM: f64 = 1000.0;
+use voxel::{PerfusionProblem, VoxelError};
 
 /// The split step in s of the shipped studies.
 const SPLIT: f64 = 5.0;
-
-/// The tissue fractions of 64 voxels, 0.05 to 1, each a `float` (as the grid holds them).
-fn tissue_fractions() -> Vec<f64> {
-    (0..64)
-        .map(|i| f64::from((0.05 + 0.95 * i as f64 / 63.0) as f32))
-        .collect()
-}
-
-/// The inner voxels of `problem`, which are no bead, in the order of their index.
-fn inner(problem: &PerfusionProblem) -> Vec<usize> {
-    (0..problem.grid.len())
-        .filter(|&v| problem.bead_tag[v] == 0)
-        .collect()
-}
-
-/// The box of [`BOX`] voxels of [`VOXEL_UM`], the `i`-th inner voxel at the tissue fraction
-/// `tissue(i)`, and its perfusion on one thread.
-fn tissue_box(tissue: impl Fn(usize) -> f64) -> (PerfusionProblem, PerfusionSolution) {
-    let mut problem = box_with_bead_faces(BOX, VOXEL_UM, 0.0, 100.0);
-    for (i, v) in inner(&problem).into_iter().enumerate() {
-        problem.fractions.tissue[v] = tissue(i) as f32;
-    }
-    let device = Device::Cpu { threads: 1 };
-    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
-    (problem, flow)
-}
 
 /// The transport of `problem` with its perfusion `flow` on `threads` threads of a field that
 /// neither flows nor diffuses, at `initial` mM: every voxel closed but for its cell.
@@ -65,9 +33,13 @@ fn closed(
     initial: f64,
     threads: usize,
 ) -> Transport {
-    let mut still = field(initial, false, &[], 0.0);
-    still.diffusion = Coefficient::Constant(0.0);
-    let plan = plan_at(problem, flow, &still, &VoxelOptions::default(), SPLIT);
+    let plan = plan_at(
+        problem,
+        flow,
+        &still_field(initial),
+        &VoxelOptions::default(),
+        SPLIT,
+    );
     Transport::new(plan, threads).unwrap()
 }
 
@@ -98,17 +70,6 @@ fn split_step(
     transport.advance(t + tau / 2.0)?;
     cells.step(transport, t, t + tau)?;
     transport.advance(t + tau)
-}
-
-/// The size of the compartment of the state `k` of `model` in a voxel of the tissue fraction
-/// `t`: the value of a state over it is its concentration (1 for a state which is no species).
-fn size(model: &CellModel, k: usize, t: f64) -> f64 {
-    match model.compartment[k] {
-        CellCompartment::Blood => POROSITY * t,
-        CellCompartment::Cells => (1.0 - POROSITY) * t,
-        CellCompartment::Fixed(size) => size,
-        CellCompartment::None => 1.0,
-    }
 }
 
 /// `sum_{k in law, k != link} w_k y_k` of the stored states `stored` of `model`: the coupled
@@ -407,50 +368,6 @@ fn voxels_without_tissue_hold_no_cell() {
     assert!(largest > 0.0, "the thin voxel took up nothing");
 }
 
-/// The cell model [`cubic`] at `c = 1e-6`: its state `y` grows without bound at the blood
-/// fraction 0.15 of a voxel of tissue after 253 min, at that of a voxel of 1 % tissue (0.0015)
-/// after 1.5e-4 s.
-fn cubic_model() -> CellModel {
-    inline_model("cubic", &cubic(1e-6))
-}
-
-/// The cell model of `sbml`, coupling its species `S` (in `Vb`, the cells in `Vc`) to the field
-/// `ged`, written into the directory `name` under the target's temporary directory. Several tests
-/// (one process each under nextest) load the same model at once: the file is named by its
-/// content and written whole by a rename, never removed, so no test sees another's half-written
-/// or removed file.
-fn inline_model(name: &str, sbml: &str) -> CellModel {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voxel-cells-{name}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut hasher = DefaultHasher::new();
-    sbml.hash(&mut hasher);
-    let file = format!("model-{:016x}.xml", hasher.finish());
-    let thread = format!("{:?}", std::thread::current().id());
-    let partial = dir.join(format!(
-        "{file}.{}.{}",
-        std::process::id(),
-        thread.replace(['(', ')'], "")
-    ));
-    std::fs::write(&partial, sbml).unwrap();
-    std::fs::rename(&partial, dir.join(&file)).unwrap();
-    let (study, _) = study_cells();
-    let spec = CellsSpec {
-        model: file.into(),
-        species: vec![SpeciesLink {
-            species: "S".into(),
-            field: "ged".into(),
-        }],
-        volumes: VolumeLink {
-            blood: "Vb".into(),
-            cells: "Vc".into(),
-        },
-        parameters: Vec::new(),
-        outputs: Vec::new(),
-        ..study
-    };
-    CellModel::load(&spec, &dir).unwrap()
-}
-
 /// The error of the first split step of the closed box at 0.5 mM on `threads` threads with the
 /// cell model `model`, the inner voxels `thin` of 1 % tissue and the others of tissue alone.
 fn first_split_step(model: &Arc<CellModel>, thin: &[[usize; 3]], threads: usize) -> VoxelError {
@@ -480,7 +397,7 @@ fn a_failing_cell_model_names_its_voxel() {
     ] {
         let model = Arc::new(CellModel {
             max_steps,
-            ..cubic_model()
+            ..cubic_model("cells")
         });
         for threads in [1, 4] {
             for (thin, named) in [
@@ -562,7 +479,7 @@ fn chain_model() -> CellModel {
         reaction("r1", "S", "P", "k1"),
         reaction("r2", "P", "Q", "k2"),
     );
-    let mut model = inline_model("chain", &sbml);
+    let mut model = inline_model("cells", "chain", &sbml);
     model.rtol = 1e-2;
     model.atol = 1e-4;
     model

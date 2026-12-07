@@ -67,9 +67,15 @@ pub fn device_pyramid(
     let words: Vec<u32> = weights.iter().map(|w| w.to_bits()).collect();
     let u = Buffer::from_host(device, &cells)?;
     let word = Buffer::from_host(device, &words)?;
-    let pyramid = Pyramid::new(device, Precision::Single, levels.to_vec(), &slot)?;
+    let slot = Buffer::from_host(device, &slot)?;
+    let pyramid = Pyramid::new(device, Precision::Single, levels.to_vec())?;
     let stream = device.stream();
-    let pending = pyramid.levels(address(&u, stream), address(&word, stream), 1.0, first)?;
+    let (u, word, slot) = (
+        address(&u, stream),
+        address(&word, stream),
+        address(&slot, stream),
+    );
+    let pending = pyramid.levels(u, word, slot, 1.0, first)?;
     pending.wait()
 }
 

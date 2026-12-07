@@ -430,45 +430,45 @@ The options of the engine, `voxel`, all optional:
 | `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |
 | `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1 and with `cells` their `split_step`, giving at most a million curve times over `time.end` (the end among them; the error names the least step); with `cells` a whole multiple of `cells.split_step` (to 1e-9 relative), else curve times would cut the split steps and the cells run more often; the transport stops at each, the step before it shortened to it |
 
-The engine solves the steady perfusion, transports every field of the study through it together
-from time 0 to `time.end`, with the study's `cells` couples the cell model in every tissue voxel
-to the blood of its field, and writes both ([result/3](#result3),
-[voxel-summary/1](#voxel-summary1)): of the study it runs the scene, the perfusion, the fields,
-the cells, `time.end` and `time.outputs` (the store's output times), `time.dt` (the transport's
-step) and every `voxel` option. The transport is first-order upwind backward Euler solved
-exactly by one sweep over the wavefronts of the flows' upwind graph, the diffusion explicit
-([Transport](methods/voxel/transport.md#in-a-run)): the advection takes any step, the diffusion
-bounds it. It stops at every output and curve time: whole steps of `time.dt`, then the rest in
-one step, or in two equal steps where it is one to two steps. `time.adaptive` takes no part. With
-cells, each interval between two stops is cut into split steps at the multiples of
-`cells.split_step` from time 0, the stop ending the last however short (an output time inside a
-split step ends it there; the curve step, a whole multiple of the split step, ends none early):
-each split step advances the field of the cells half of it, steps the cells of every tissue voxel
-over the whole of it with the voxel's blood ([Cells](methods/voxel/cells.md)), and advances that
-field the other half (Strang splitting), each half in whole steps and the rest as above; every
-other field advances from stop to stop, as without cells, so the cells change none of its
-numbers. A cell model that fails
-in a voxel stops the run with an error naming the voxel `[i, j, k]`, the split step and the
-reason (its step below 1e-10 of the split step, or 10 000 step attempts), and the run leaves no
-store or summary behind. The cells run on the CPU alone so far: a study with cells on a CUDA
-device is refused. A field is carried by the
-blood alone: its coefficients are constants (no table over a map), with a diffusion
-coefficient > 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
-cell's uptake belongs to the cell models), an `initial` concentration >= 0 and `dirichlet`
-boundaries alone; a study of another is refused before the vessel set is read. A `cells`
-section is checked with the study and holds exactly one `species` link to a field of the study,
-whose `porosity` is below 1 (the cells hold the rest of the tissue, `1 - porosity`), no `areas` (a
-voxel grid has no area tags, every tissue voxel holds a cell), `parameters` which are numbers (no
-table over a map, no `replace`), a `split_step` of `2 k time.dt` for an integer k >= 1 (the
-cells run between two halves of whole transport steps), a curve step (`voxel.curve_dt`, by
-default the split step) of a whole multiple of the split step and a `rtol` which is a number;
-with `voxel.precision` single, `rtol` is at least 1e-4, which the single precision cells can
-hold. The cell model's coupled species sits in the blood compartment (`cells.volumes.blood`),
-which the run checks as it loads the model. The voxel engine integrates the cells by Rodas3 and
-writes their totals (their amounts per species and the field's amount in them, the `totals` of
-[result/3](#result3)); the model's states per voxel come later. So `cells.solver` where it is
-`engine` and a non-empty `cells.outputs` are not run, as are `result.raster` and the finite
-elements' `solver` and `mesh` options: a run lists those its study names in one line on stderr.
+The engine solves the steady perfusion, transports every field of the study through it together from
+time 0 to `time.end`, with the study's `cells` couples the cell model in every tissue voxel to the
+blood of its field, and writes both ([result/3](#result3), [voxel-summary/1](#voxel-summary1)): of
+the study it runs the scene, the perfusion, the fields, the cells, `time.end` and `time.outputs`
+(the store's output times), `time.dt` (the transport's step) and every `voxel` option. The transport
+is first-order upwind backward Euler solved exactly by one sweep over the wavefronts of the flows'
+upwind graph, the diffusion explicit ([Transport](methods/voxel/transport.md#in-a-run)): the
+advection takes any step, the diffusion bounds it. It stops at every output and curve time: whole
+steps of `time.dt`, then the rest in one step, or in two equal steps where it is one to two steps.
+`time.adaptive` takes no part. With cells, each interval between two stops is cut into split steps
+at the multiples of `cells.split_step` from time 0, the stop ending the last however short (an
+output time inside a split step ends it there; the curve step, a whole multiple of the split step,
+ends none early): each split step advances the field of the cells half of it, steps the cells of
+every tissue voxel over the whole of it with the voxel's blood ([Cells](methods/voxel/cells.md)),
+and advances that field the other half (Strang splitting), each half in whole steps and the rest as
+above; every other field advances from stop to stop, as without cells, so the cells change none of
+its numbers. A cell model that fails in a voxel stops the run with an error naming the voxel `[i, j,
+k]`, the split step and the reason (its step below 1e-10 of the split step, or 10 000 step
+attempts), and the run leaves no store or summary behind; where several voxels fail in the same
+split step, the CPU names the first of them in the grid's order and a CUDA device the first in its
+sweep's order of slots. The cells run where the transport runs: on a CUDA device a thread per tissue
+voxel in the run's precision, on the CPU in double. A field is carried by the blood alone: its
+coefficients are constants (no table over a map), with a diffusion coefficient > 0, a `porosity`
+(the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a cell's uptake belongs to
+the cell models), an `initial` concentration >= 0 and `dirichlet` boundaries alone; a study of
+another is refused before the vessel set is read. A `cells` section is checked with the study and
+holds exactly one `species` link to a field of the study, whose `porosity` is below 1 (the cells
+hold the rest of the tissue, `1 - porosity`), no `areas` (a voxel grid has no area tags, every
+tissue voxel holds a cell), `parameters` which are numbers (no table over a map, no `replace`), a
+`split_step` of `2 k time.dt` for an integer k >= 1 (the cells run between two halves of whole
+transport steps), a curve step (`voxel.curve_dt`, by default the split step) of a whole multiple of
+the split step and a `rtol` which is a number; with `voxel.precision` single, `rtol` is at least
+1e-4, which the single precision cells can hold. The cell model's coupled species sits in the blood
+compartment (`cells.volumes.blood`), which the run checks as it loads the model. The voxel engine
+integrates the cells by Rodas3 and writes their totals (their amounts per species and the field's
+amount in them, the `totals` of [result/3](#result3)); the model's states per voxel come later. So
+`cells.solver` where it is `engine` and a non-empty `cells.outputs` are not run, as are
+`result.raster` and the finite elements' `solver` and `mesh` options: a run lists those its study
+names in one line on stderr.
 
 ### Cells
 
@@ -997,14 +997,20 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   `split_step` (s) and the `split_steps` taken (an output time inside a split step ends it
   early, so they can be more than `time.end / split_step`), the integration's `rtol` and
   `atol`, its `steps_accepted` and `steps_rejected` over the voxels and the split steps, the
-  largest `projection`, `|T / s - 1|` of a law's total `T` before and its sum `s` after a split
-  step over the voxels, the laws and the split steps (what the integration's error moved of a
-  conserved pool, which the projection puts back), and its `timings` in s: `setup` (the model's
-  code generated and compiled, the cells' states made) and `steps` (the split steps with their
-  exchange and the cells' totals).
-- `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the perfusion
+  largest `projection`, `|T - s| / max(T, atol sum_k |w_k|)` of a law's total `T` before and its
+  sum `s` after a split step (`w_k` the law's coefficients, `atol` the integration's) over the
+  voxels, the laws and the split steps: what the integration's error moved of a conserved pool,
+  which the projection puts back, relative to the pool, or to the law's absolute tolerance where
+  the pool is below it (a voxel the bolus has barely reached moves nothing that counts); and its
+  `timings` in s: `setup` (the model's code generated and compiled, the cells' states made) and
+  `steps` (the split steps with their exchange and the cells' totals; on a CUDA device the time
+  the device ran their kernels, from CUDA events around each launch, the transport's steps queued
+  before them and the copies of the cells' counts and amounts aside).
+- `phases`: the time in s of `setup` (the study, the scene, the vessel set and the perfusion
   problem; the cell model aside), `perfusion` (the solve), `transport` (the fields' plans and
-  steps), `cells` (the cells' `setup` and `steps`, 0 without cells), `output` (the wall time the
+  steps), `cells` (the cells' `setup` and `steps`, 0 without cells; on a CUDA device `steps` is the
+  device's time of their kernels, and the copies of their counts and amounts between the host and
+  the device after each split step count in no phase), `output` (the wall time the
   run waited for its store: the properties and the vessels with, in the beads mode, the trees'
   graph handed to the store's writer, the fields at the output times, the wait for the writer to
   finish and the totals; the writing itself overlaps the plans and the steps) and `total`;

@@ -64,6 +64,24 @@ impl Field<'_> {
         self.steps += stepping.elapsed();
         Ok(())
     }
+
+    /// Waits until the steps queued have run ([`Transport::synchronize`]), the wait counted in
+    /// the field's steps: before the cells step with its blood on a CUDA device, so the field's
+    /// time, the host's wall time of its steps, holds the device's work they queued (the cells'
+    /// time is their kernels' alone, from CUDA events, so a wait inside the cells' step would
+    /// count nowhere). The wait costs about a launch's latency per split step and runs no work
+    /// twice: the cells' step reads its counts back right after its kernel, a wait for the
+    /// stream anyway. Timing the transport's steps by CUDA events as well would spare it, but
+    /// would change how every phase on the device is timed (by the host's wall clock after a
+    /// wait), which this does not.
+    ///
+    /// Errors: those of [`Transport::synchronize`].
+    fn settle(&mut self) -> Result<(), VoxelError> {
+        let waiting = Instant::now();
+        self.run.transport.synchronize()?;
+        self.steps += waiting.elapsed();
+        Ok(())
+    }
 }
 
 /// The cells of a run, coupled to the blood of one of its fields.
@@ -79,7 +97,7 @@ pub(super) struct CellRun {
     /// The wall time of their setup in s: the model's code generated and compiled, the cells'
     /// states made.
     setup: f64,
-    /// The wall time of their split steps and their totals.
+    /// The wall time of their split steps and their totals on the host.
     steps: Duration,
 }
 
@@ -103,9 +121,16 @@ impl CellRun {
         }
     }
 
-    /// The wall time of the cells in s: their setup, their split steps and their totals.
+    /// The time of their split steps and their totals in s: on a CUDA device the time the
+    /// device ran their kernels ([`Cells::device_time`], from CUDA events), on the CPU the wall
+    /// time.
+    fn steps_time(&self) -> f64 {
+        (self.cells.device_time()).unwrap_or(self.steps.as_secs_f64())
+    }
+
+    /// The time of the cells in s: their setup and [`CellRun::steps_time`].
     fn time(&self) -> f64 {
-        self.setup + self.steps.as_secs_f64()
+        self.setup + self.steps_time()
     }
 }
 
@@ -159,7 +184,9 @@ pub(super) struct Stepped {
 /// every level or without levels 0 and 1 ([`FieldLevels::Coarse`]) at a time
 /// `voxel.full_resolution_times` does not list, and in trees mode the lumen concentrations of
 /// the vessel pieces, and steps on while the writer writes them, with a line of each field's
-/// progress and of the cells' on stderr.
+/// progress and of the cells' on stderr. On a CUDA device the cells' field waits for its steps
+/// queued before the cells step, counted as its own, and the cells' time is the device's
+/// ([`Cells::device_time`]).
 ///
 /// Errors: those of [`Transport::advance_with`], [`Transport::amounts`],
 /// [`Transport::boundary`], [`Transport::field_levels`], [`Transport::nodes`], of the cells
@@ -205,6 +232,7 @@ pub(super) fn steps(
             while t < stop.t {
                 let t1 = split_end(t, stop.t, cells.spec.split_step);
                 field.advance(t + 0.5 * (t1 - t), run.end)?;
+                field.settle()?;
                 let stepping = Instant::now();
                 (cells.cells).step(&mut field.run.transport, t, t1)?;
                 cells.steps += stepping.elapsed();
@@ -263,7 +291,8 @@ pub(super) fn steps(
             if let Some(cells) = &cells {
                 let id = &fields[cells.field].run.spec.id;
                 let split_steps = cells.cells.stats().split_steps;
-                cells_progress(id, stop.t, run.end, split_steps, cells.steps);
+                let time = Duration::from_secs_f64(cells.steps_time());
+                cells_progress(id, stop.t, run.end, split_steps, time);
             }
         }
     }
@@ -337,7 +366,7 @@ fn cells_summary(cells: &CellRun, coupled: &FieldRun<'_>) -> VoxelCellsSummary {
         projection: stats.projection,
         timings: VoxelCellsTimings {
             setup: cells.setup,
-            steps: cells.steps.as_secs_f64(),
+            steps: cells.steps_time(),
         },
     }
 }

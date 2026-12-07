@@ -7,7 +7,7 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use super::coupling::{CellScratch, CellState, HostIntegrator, Voxel, couple};
-use super::{CellAmounts, CellCompartment, CellInitial, CellModel, CellStats};
+use super::{CellAmounts, CellInitial, CellModel, CellStats, failure, size};
 use crate::VoxelError;
 use crate::reduce::{Accumulator, Neumaier, grid_sum};
 use crate::transport::TransportPlan;
@@ -80,7 +80,7 @@ impl CpuCells {
             let t = f64::from(plan.tissue[v as usize]);
             for (value, &k) in cell[1..].iter_mut().zip(&model.stored) {
                 *value = match model.initial[k] {
-                    CellInitial::Concentration(c) => c * size(&model, &plan, k, t),
+                    CellInitial::Concentration(c) => c * size(&model, plan.porosity, k, t),
                     CellInitial::Value(value) => value,
                 };
             }
@@ -153,22 +153,7 @@ impl CpuCells {
         });
         if let Some((c, status)) = blocks.iter().filter_map(|b| b.failure).min() {
             let voxel = plan.grid.ijk(voxels[c] as usize);
-            let reason = match status {
-                1 => "its step fell below 1e-10 of the interval".to_string(),
-                2 => format!("it made {} step attempts", model.max_steps),
-                status => {
-                    return Err(VoxelError::Solver(format!(
-                        "the integrator of the cell model of voxel {voxel:?} ended between {t0} s \
-                         and {t1} s with the status {status}, which it does not define"
-                    )));
-                }
-            };
-            return Err(VoxelError::CellStep {
-                voxel,
-                t0,
-                t1,
-                reason,
-            });
+            return Err(failure(model, voxel, t0, t1, status));
         }
         let stats = &mut self.stats;
         stats.split_steps += 1;
@@ -235,9 +220,25 @@ impl CpuCells {
                         .map(|v| match self.stored(v as u64) {
                             None => f32::NAN,
                             Some(y) => {
-                                (y[j] / size(model, plan, k, f64::from(plan.tissue[v]))) as f32
+                                let t = f64::from(plan.tissue[v]);
+                                (y[j] / size(model, plan.porosity, k, t)) as f32
                             }
                         })
+                        .collect()
+                })
+                .collect()
+        })
+    }
+
+    /// The value of each stored state per voxel, NaN where the voxel holds none
+    /// ([`super::Cells::stored`]).
+    pub(crate) fn stored_values(&self) -> Vec<Vec<f64>> {
+        self.pool.install(|| {
+            (0..self.model.stored.len())
+                .map(|j| {
+                    (0..self.plan.voxel_cell.len())
+                        .into_par_iter()
+                        .map(|v| self.stored(v as u64).map_or(f64::NAN, |y| y[j]))
                         .collect()
                 })
                 .collect()
@@ -255,16 +256,4 @@ fn stored_index(model: &CellModel, k: usize) -> usize {
     (model.stored.iter())
         .position(|&s| s == k)
         .expect("a stored state")
-}
-
-/// The size of the compartment of the state `k` of `model` in a voxel of the tissue fraction `t`
-/// of `plan`: the voxel's blood or hepatocytes as their share of the voxel, a fixed size, or 1
-/// for a state which is no species.
-fn size(model: &CellModel, plan: &TransportPlan, k: usize, t: f64) -> f64 {
-    match model.compartment[k] {
-        CellCompartment::Blood => plan.porosity * t,
-        CellCompartment::Cells => (1.0 - plan.porosity) * t,
-        CellCompartment::Fixed(size) => size,
-        CellCompartment::None => 1.0,
-    }
 }
