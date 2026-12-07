@@ -239,8 +239,10 @@ the new values of one colour from the other's into a scratch array. No reduction
 ## On the GPU
 
 The kernels are plain CUDA C, compiled at run time by NVRTC once per precision with
-`--fmad=false` (no product and sum fused into one rounding, as on the CPU), with the floating
-type `REAL` as a macro (`float` or `double`), and cached on disk by the SHA-256 of the source,
+`--fmad=false` (no product and sum fused into one rounding, as on the CPU), in single precision
+with `--ftz=true` as well (a subnormal float flushed to the zero of its sign wherever a float is
+converted, compared or computed), with the floating type `REAL` as a macro (`float` or
+`double`), and cached on disk by the SHA-256 of the source,
 the options and NVRTC's version; the host drives them through `cudarc` and loads the CUDA driver
 when a device is opened, so no CUDA toolkit is needed to build slidesim. Every NVRTC call runs on
 one engine thread that lives until the process ends. NVRTC frees its per-thread state when a

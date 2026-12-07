@@ -620,17 +620,87 @@ repeated pass revisits and the imbalance of the slabs' tissue cells (the largest
 | set 1000 trees, 50 um | y | 195 | 179 | 238 | >256 | >256 | - | - | 1.007 |
 | set 1000 trees, 50 um | z | 236 | >256 | >256 | >256 | >256 | - | - | 1.076 |
 
-The passes are far above the few a slab partition was planned for, and they are not the work of
-negligible flows: on set 10 at 400 um (counted on the workstation), dropping every face flow below
-\(10^{-4}\) of the largest (\(8 \cdot 10^{-6}\) of the face flow in the trees mode) leaves 67 of
-the 77 passes of 5 slabs along x; only dropping 3 to 4 % of the face flow brings them down to 4 to
-12. The downhill paths run along the cuts and cross them back and forth, through the tissue and
-through the balls of the terminals. Set 1000 at 50 um (1.45e9 tissue cells) needs 191 passes for 2
-slabs along x and more than 256 for 3 to 5, along y 179 to 238 for 2 to 4 slabs and more than 256
-for 5, along z 236 for 2 and more than 256 for more; at 100 um the best axis for 5 slabs needs 145
-passes (y). The scale-up's stop rule (more than 8 passes for set 1000 at 50 um on the best axis
-stops the build for a ruling) has fired: the partition awaits that ruling, and `DEFAULT_AXIS` stays
-x until then.
+This structural count is an upper bound: it counts every path a cut lies on, whatever the flow
+carries along it. Dropping every face flow below \(10^{-4}\) of the largest on set 10 at 400 um
+(\(8 \cdot 10^{-6}\) of the face flow in the trees mode) still leaves 67 of the 77 passes of 5 slabs
+along x: the downhill paths run along the cuts and cross them back and forth, through the tissue
+and through the balls of the terminals.
+
+**Passes on the data of a run.** `partition::emulate` emulates the sweep of a partition on the
+CPU with the flows, inflow and step of a run. In each step the values read across a cut (the cut
+values) start at the values at \(t\). Each pass sweeps every part in its own order and reads the
+cut values, and the ball sums into its copy of a node, as the previous pass left them. The passes
+repeat until no cut value changes in its bits; the diffusion reads the values at \(t\) and needs
+no pass. The upwind graph is acyclic, so the settled values are the one-card sweep's bit for bit by
+induction along the order: the tests check it on set 10 at 400 um for 2 to 5 slabs in double and
+single, and check the one-card emulation against the CPU sweep in double and against the device's
+sweep in single (a test on a CUDA device). A step's count includes its last pass, which changes
+nothing, so one part takes 1. Per step the emulation records the passes, the largest absolute and
+relative change of a cut value in each pass, and the pass at which the largest relative change
+first drops below \(2^{-24}\) (a stop at a tolerance, counted alike). The example `sweep_passes`
+measures a study. The count is an upper bound of a device's: a device exchanges each part's sum of
+its segment of a ball rather than the ball's values, and so a node's copy settles no later than in
+the emulation.
+
+**Measured** on hu-gpu (2026-12-07, the CPU; the perfusion on one RTX 4090 in the run's
+precision), before the flush of subnormals below: the most passes of a step over the steps
+measured, in double with the most passes of the \(2^{-24}\) stop in brackets. At 200 um every
+step of the first 60 s and every 10th to 300 s (336 of 1200), set 10 at 100 um every step of the
+first 5 s and 10, 30, 60 and 120 s (single) or 10 and 30 s (double), set 1000 at 100 um 0, 5, 30
+and 120 s (single, and every step to 1.5 s) or 0, 5 and 30 s (double), some 40 min a step for the
+partitions on 16 threads. Set 1000 at 50 um was not emulated.
+
+| Case | Precision | x 2 | x 3 | x 4 | x 5 | y 2 | y 3 | y 4 | y 5 | x 5, K = 4 | y 5, K = 2 | y 5, K = 4 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| set 10 beads, 200 um | single | 5 | 7 | 6 | 7 | 7 | 6 | 8 | 7 | 13 | 7 | 10 |
+| set 10 beads, 200 um | double | 7 [5] | 10 [6] | 10 [6] | 10 [7] | 10 [6] | 10 [6] | 13 [8] | 11 [7] | 17 [13] | 11 [7] | 13 [10] |
+| set 10 trees, 200 um | single | 7 | 8 | 8 | 8 | 8 | 7 | 9 | 8 | 14 | 10 | 12 |
+| set 10 trees, 200 um | double | 9 [6] | 12 [8] | 11 [7] | 11 [7] | 11 [7] | 11 [7] | 14 [9] | 12 [7] | 17 [14] | 14 [10] | 16 [12] |
+| set 10 beads, 100 um | single | 4 | 7 | 8 | 8 | 8 | 7 | 9 | 8 | - | 8 | 10 |
+| set 10 beads, 100 um | double | 5 [4] | 12 [7] | 13 [7] | 12 [8] | 11 [7] | 11 [7] | 14 [9] | 11 [7] | - | 11 [8] | 15 [10] |
+| set 10 trees, 100 um | single | 10 | 9 | 10 | 10 | 8 | 8 | 9 | 8 | - | 11 | 13 |
+| set 10 trees, 100 um | double | 15 [9] | 13 [9] | 15 [9] | 15 [10] | 12 [8] | 11 [7] | 13 [9] | 12 [8] | - | 16 [10] | 16 [13] |
+| set 1000 trees, 100 um | single | 10 | 9 | 10 | 10 | 9 | 10 | 10 | 11 | 11 | 11 | 11 |
+| set 1000 trees, 100 um | double | 15 [8] | 14 [9] | 15 [10] | 16 [10] | 14 [9] | 15 [10] | 14 [9] | 15 [10] | - | 15 [10] | 15 [12] |
+
+The data need a few passes where the structure allows a hundred and more. The most fall in the
+first steps, while the front enters: the inflow switches on at 0, the bolus runs down the trees
+within a step and across the cuts again and again (on set 1000 at 100 um a cut value changes by
+0.48 mM in the first pass and by 0.12 mM still in the fourth), and the last passes of a step move
+values by \(10^{-7}\) of themselves and less, on set 10 down to values of \(10^{-20}\) mM and
+below, whose relative change stays 1. From 5 s on a step takes
+4 to 8 passes in single with one block per card and up to 11 with 4, up to 13 in double; set 1000
+at 100 um takes 5 to 7 at 5 s, 2 to 4 at 30 s and 1 at 120 s in single (its float values settled).
+The stop at \(2^{-24}\) saves nothing in single, where a change of one unit in the last place is at
+least \(2^{-24}\) of the value, so the largest change falls below it only at 0; in double it cuts
+the most passes by about a third. The two axes differ little with one block per card, and y needs
+fewer with blocks: y is the default axis (`DEFAULT_AXIS`).
+
+**Subnormals flushed to zero.** Single precision compiles every module with `--ftz=true`
+(`cuda::SINGLE_OPTIONS`; double is left as it is, the CPU's bits): the sweep's kernels do no
+arithmetic in float, and the PTX shows every conversion of a float to double
+(`cvt.ftz.f64.f32`), of a double to float (`cvt.rn.ftz.f32.f64`) and comparison of floats
+(`setp.*.ftz.f32`) flushing. The emulation flushes at the same places (`partition::emulate::float`:
+a value, flow or conductance rounded to float, a subnormal taken to the zero of its sign) and
+equals the device's sweep bit for bit; the register (R26) keeps the flushed rest of a value. Set
+1000 at 100 um in single, y with one block per card unless stated, the passes of a step before and
+after:
+
+| Time | y 2 | y 3 | y 4 | y 5 | y 5, K = 2 | y 5, K = 4 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 s | 9 / 9 | 10 / 10 | 10 / 10 | 11 / 11 | 11 / 11 | 11 / 11 |
+| 5 s | 6 / 6 | 7 / 7 | 6 / 6 | 7 / 7 | 7 / 7 | 7 / 7 |
+| 30 s | 4 / 4 | 3 / 3 | 4 / 4 | 3 / 3 | 3 / 3 | 4 / 4 |
+
+The flush moves none of them, nor the largest change of a pass (to four digits): the passes of set
+1000 are the bolus's, in normal floats, not a tail of subnormals. It does not move a pinned result
+of the GPU tests either.
+
+**Decision** (2026-12-07): the partition stays slabs along one axis, y by default, with passes
+repeated until the cut values settle; single precision flushes subnormals to zero on every path,
+one card included, and a run on several cards equals one card bit for bit. The passes and the time
+of a step of set 1000 at 50 um are measured on the GPUs, and the gate of 10 min for a run is set
+from them.
 
 **One-card baseline** (main at `a6ee70f`, release CLI, one RTX 4090, single, 300 s; 2026-12-07,
 the shared machine at a load of 60 to 80): the phases from `summary.json`, the device's peak from
