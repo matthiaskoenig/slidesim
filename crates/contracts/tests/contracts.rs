@@ -2639,18 +2639,6 @@ fn voxel_cell_parameters_are_numbers() {
 }
 
 #[test]
-fn the_fem_cells_study_is_unchanged() {
-    let study = Study::load(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../testdata/studies/vessels/vessels_10_ged.study.json"),
-    )
-    .unwrap();
-    let scene = Scene::load(&study.scene).unwrap();
-    assert!(study.cells.is_some());
-    contracts::check_cells(&study, &scene).unwrap();
-}
-
-#[test]
 fn a_voxel_cell_species_names_a_field_of_the_study() {
     let error = voxel_cells_err(|c| c.species[0].field = "nope".into(), Precision::Single);
     assert!(

@@ -10,9 +10,15 @@
 // atomics: every sum has one writer and a fixed order. The sums are `double` whatever REAL is:
 // the values are converted before they are added, as the CPU adds `f64`.
 
-#define REDUCE_BRICK 16u
-#define REDUCE_LANES 32u
-#define REDUCE_BRICK_VOXELS (REDUCE_BRICK * REDUCE_BRICK * REDUCE_BRICK)
+// BRICK and LANES come as options from the Rust constants `reduce::{BRICK, LANES}`
+// (crates/voxel/src/cuda/mod.rs).
+#if !defined(BRICK) || !defined(LANES)
+#error "BRICK, LANES: undefined (the engine defines them from crate::reduce)"
+#endif
+
+static_assert(LANES == 32, "the lanes of a brick are the lanes of a warp (brick_merge_lanes shuffles)");
+
+#define REDUCE_BRICK_VOXELS (BRICK * BRICK * BRICK)
 
 // A compensated (Neumaier) sum: the running sum and the rounding errors of its additions
 // (`reduce::Neumaier`).
@@ -55,9 +61,9 @@ __device__ __forceinline__ double neumaier_value(Neumaier a) {
 // 64-bit.
 __device__ __forceinline__ bool brick_voxel(const unsigned int origin[3], const unsigned long long dims[3],
                                             unsigned int q, unsigned long long* global) {
-    const unsigned long long i = origin[0] + (q % REDUCE_BRICK);
-    const unsigned long long j = origin[1] + (q / REDUCE_BRICK) % REDUCE_BRICK;
-    const unsigned long long k = origin[2] + q / (REDUCE_BRICK * REDUCE_BRICK);
+    const unsigned long long i = origin[0] + (q % BRICK);
+    const unsigned long long j = origin[1] + (q / BRICK) % BRICK;
+    const unsigned long long k = origin[2] + q / (BRICK * BRICK);
     if (i >= dims[0] || j >= dims[1] || k >= dims[2]) return false;
     *global = i + dims[0] * (j + dims[1] * k);
     return true;
@@ -71,7 +77,7 @@ __device__ __forceinline__ Neumaier brick_lane_sum(const unsigned int origin[3],
                                                    const unsigned long long dims[3], unsigned int lane,
                                                    F value_of) {
     Neumaier sum = neumaier_zero();
-    for (unsigned int q = lane; q < REDUCE_BRICK_VOXELS; q += REDUCE_LANES) {
+    for (unsigned int q = lane; q < REDUCE_BRICK_VOXELS; q += LANES) {
         unsigned long long global;
         if (!brick_voxel(origin, dims, q, &global)) continue;
         bool present = false;
@@ -85,7 +91,7 @@ __device__ __forceinline__ Neumaier brick_lane_sum(const unsigned int origin[3],
 // full warp calls this, `sum` its lane's.
 __device__ __forceinline__ Neumaier brick_merge_lanes(Neumaier sum) {
     Neumaier total = neumaier_zero();
-    for (unsigned int j = 0; j < REDUCE_LANES; j++) {
+    for (unsigned int j = 0; j < LANES; j++) {
         Neumaier other;
         other.sum = __shfl_sync(0xffffffffu, sum.sum, j);
         other.compensation = __shfl_sync(0xffffffffu, sum.compensation, j);
