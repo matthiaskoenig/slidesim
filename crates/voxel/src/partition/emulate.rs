@@ -1,0 +1,598 @@
+//! The sweep of a [`Partition`] emulated on the CPU ([`PartedSweep`]): each step repeats passes
+//! of every part's sweep until no value read across a cut changes, which measures the passes a
+//! step takes with the data of a run rather than the structural bound of [`super::passes`].
+//!
+//! A pass sweeps every part in the plan's order, each with the values it reads from the other
+//! parts as they were after the previous pass (the values at the step's start before the first):
+//! a tissue cell reads an upwind tissue cell of its own part at its new value of this pass and one
+//! of another part at its value of the previous pass; a node has a copy on every part, which reads
+//! the copies of its upwind nodes on that part and its ball's voxels as a tissue cell of that part
+//! reads them. The diffusion reads the values at the step's start and needs no pass. The values
+//! read across a cut (the cut values) start at the step's start; after a pass that changes none of
+//! them, the next pass would repeat it, so the step ends there. The upwind graph is acyclic, so the
+//! values then are those of the one-card sweep bit for bit, by induction along the order.
+//!
+//! In double the values and sums are the CPU sweep's ([`crate::transport`]). In single the
+//! emulation holds what a device's sweep holds (`kernels/sweep.cu`): the values and every flow
+//! and diffusive conductance rounded to `float`, the sums and the update in double, and the
+//! rounding of each new value to `float` carried in the cell's register into its next step (R26).
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+use contracts::{ContractError, Precision};
+use rayon::prelude::*;
+
+use super::Partition;
+use crate::VoxelError;
+use crate::transport::TransportPlan;
+use crate::transport::sweep::{CHUNK, Rows, Sums, new_value, sums};
+
+/// The most passes a step may take before it is an error: the structural count of a partition
+/// of set 1000 at 100 um stays below 256.
+pub const MAX_PASSES: u32 = 4096;
+
+/// The state of an emulated sweep: the value of each cell (tissue cells, then nodes) and, in
+/// single precision, its register.
+#[derive(Debug, Clone)]
+pub struct EmulatedState {
+    /// The value of each cell in mM: a `float`'s in single precision.
+    pub u: Vec<f64>,
+    /// The rounding of each cell's last new value carried into its next step, `(S + h q_in)
+    /// (value - float(value))`; 0 in double.
+    pub reg: Vec<f64>,
+}
+
+impl EmulatedState {
+    /// Whether the values and registers of `self` and `other` have the same bits.
+    pub fn same_bits(&self, other: &EmulatedState) -> bool {
+        let bits = |a: &[f64], b: &[f64]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+        };
+        bits(&self.u, &other.u) && bits(&self.reg, &other.reg)
+    }
+}
+
+/// The largest change of a cut value in a pass: from the value the other parts read in the pass
+/// to the new one.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Change {
+    /// The largest absolute change in mM.
+    pub abs: f64,
+    /// The largest change relative to the larger magnitude of the two values.
+    pub rel: f64,
+}
+
+/// The passes of one emulated step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepPasses {
+    /// The passes until no cut value changed: the last changed none.
+    pub passes: u32,
+    /// The largest change of a cut value in each pass, in their order.
+    pub changes: Vec<Change>,
+}
+
+impl StepPasses {
+    /// The passes of a step that stops after the first pass whose largest relative change of a
+    /// cut value is below `rel` (at most [`StepPasses::passes`]).
+    pub fn within(&self, rel: f64) -> u32 {
+        (self.changes.iter().position(|c| c.rel < rel)).map_or(self.passes, |k| k as u32 + 1)
+    }
+}
+
+/// The sweep of a transport plan cut by a partition, emulated on the CPU in a precision.
+#[derive(Debug)]
+pub struct PartedSweep<'a> {
+    /// The plan, with its step.
+    plan: &'a TransportPlan,
+    /// Whether the values are `float` (single) or double.
+    single: bool,
+    /// The parts.
+    parts: usize,
+    /// The part of each tissue cell.
+    part: Vec<u32>,
+    /// The tissue cells another part reads: across a tissue face, or a ball link into a node
+    /// (whose copies are on every part).
+    cut: Vec<u32>,
+    /// Whether each tissue cell is in `cut`.
+    is_cut: Vec<bool>,
+}
+
+/// The working arrays of [`PartedSweep::passes`], kept from step to step and from partition to
+/// partition: per slot (a tissue cell, or a node's copy on a part) its value in the last two
+/// passes where it differs from the one-card step's, stamped with the pass, and the buckets of
+/// the slots to compute by their depth in the order.
+#[derive(Debug)]
+pub struct PassScratch {
+    /// The values of the passes, the pass `g` in `values[g % 2]`.
+    values: [Vec<AtomicU64>; 2],
+    /// The pass that wrote each slot's value in `values`.
+    stamps: [Vec<AtomicU32>; 2],
+    /// The pass that queued each slot last.
+    queued: Vec<u32>,
+    /// The slots to compute in a pass, by their depth.
+    buckets: Vec<Vec<usize>>,
+    /// The last pass of all the steps so far: the stamps of a new step are above it.
+    pass: u32,
+}
+
+impl PassScratch {
+    /// The value of `slot` in the layer `layer` where the pass `stamp` wrote it, else `whole`, the
+    /// one-card step's.
+    fn value_in(&self, layer: usize, stamp: u32, slot: usize, whole: f64) -> f64 {
+        if self.stamps[layer][slot].load(Ordering::Relaxed) == stamp {
+            f64::from_bits(self.values[layer][slot].load(Ordering::Relaxed))
+        } else {
+            whole
+        }
+    }
+
+    /// The working arrays for `slots` slots and an order of `depth` wavefronts.
+    pub fn new(slots: usize, depth: usize) -> PassScratch {
+        let atomic64 = || (0..slots).map(|_| AtomicU64::new(0)).collect::<Vec<_>>();
+        let atomic32 = || (0..slots).map(|_| AtomicU32::new(0)).collect::<Vec<_>>();
+        PassScratch {
+            values: [atomic64(), atomic64()],
+            stamps: [atomic32(), atomic32()],
+            queued: vec![0; slots],
+            buckets: vec![Vec::new(); depth],
+            pass: 0,
+        }
+    }
+}
+
+impl<'a> PartedSweep<'a> {
+    /// The sweep of `plan` cut by `partition` in `precision` (single or double).
+    ///
+    /// Errors: [`VoxelError::Contract`] for a partition of another grid.
+    pub fn new(
+        plan: &'a TransportPlan,
+        partition: &Partition,
+        precision: Precision,
+    ) -> Result<PartedSweep<'a>, VoxelError> {
+        if partition.dims() != plan.dims {
+            return Err(VoxelError::Contract(ContractError::Invalid(format!(
+                "a partition of a grid of {:?} voxels for a plan of {:?}",
+                partition.dims(),
+                plan.dims
+            ))));
+        }
+        let parts = partition.parts();
+        let layer_part = partition.layer_parts();
+        let a = partition.axis().index();
+        let [nx, ny, _] = plan.dims;
+        let stride = [1, nx, nx * ny][a];
+        let tissue_cells = plan.tissue_cells;
+        let mut part = vec![0u32; tissue_cells];
+        for (v, &c) in plan.voxel_cell.iter().enumerate() {
+            if c != crate::transport::plan::NONE {
+                part[c as usize] = layer_part[v / stride % plan.dims[a]] as u32;
+            }
+        }
+        // A tissue cell is a cut value where a cell of another part reads it as upwind.
+        let read_across = |u: usize| -> bool {
+            let mut across = false;
+            let (faces, _) = plan.row(u);
+            for &f in faces {
+                let face = &plan.faces[f as usize];
+                let down = face.down as usize;
+                if face.up as usize == u && face.flow > 0.0 {
+                    across |= down >= tissue_cells || part[down] != part[u];
+                }
+            }
+            plan.well_links_of(u, |link, _| across |= link.q < 0.0);
+            across && parts > 1
+        };
+        let cut: Vec<u32> = (0..tissue_cells as u32)
+            .into_par_iter()
+            .filter(|&u| read_across(u as usize))
+            .collect();
+        let mut is_cut = vec![false; tissue_cells];
+        for &u in &cut {
+            is_cut[u as usize] = true;
+        }
+        Ok(PartedSweep {
+            plan,
+            single: precision == Precision::Single,
+            parts,
+            part,
+            cut,
+            is_cut,
+        })
+    }
+
+    /// The state at the plan's initial value, rounded to `float` in single precision.
+    pub fn initial(&self) -> EmulatedState {
+        let cells = self.plan.cells();
+        EmulatedState {
+            u: vec![self.round(self.plan.initial); cells],
+            reg: vec![0.0; cells],
+        }
+    }
+
+    /// The tissue cells another part reads.
+    pub fn cut_values(&self) -> usize {
+        self.cut.len()
+    }
+
+    /// The slots of the sweep: the tissue cells and a copy of each node on each part.
+    pub fn slots(&self) -> usize {
+        self.plan.tissue_cells + (self.plan.cells() - self.plan.tissue_cells) * self.parts
+    }
+
+    /// `x` as a value is held: rounded to `float` in single precision.
+    fn round(&self, x: f64) -> f64 {
+        if self.single { x as f32 as f64 } else { x }
+    }
+
+    /// The state after the step of `h` s from `t` from `state`, and its passes.
+    ///
+    /// Errors: [`VoxelError::Solver`] for more than [`MAX_PASSES`] passes.
+    pub fn step(
+        &self,
+        state: &EmulatedState,
+        t: f64,
+        h: f64,
+    ) -> Result<(EmulatedState, StepPasses), VoxelError> {
+        let plan = self.plan;
+        let inflow_at =
+            |t: f64| -> Vec<f64> { plan.boundaries.iter().map(|b| b.inflow.at(t)).collect() };
+        let (start, end) = (inflow_at(t), inflow_at(t + h));
+        let tissue_cells = plan.tissue_cells;
+        let nodes = plan.cells() - tissue_cells;
+        let p = self.parts;
+        let slots = tissue_cells + nodes * p;
+        let cur: Vec<AtomicU64> = (0..slots).map(|_| AtomicU64::new(0)).collect();
+        let reg: Vec<AtomicU64> = (0..slots).map(|_| AtomicU64::new(0)).collect();
+        let mut prev: Vec<f64> = state.u[..tissue_cells].to_vec();
+        let mut changes = Vec::new();
+        loop {
+            self.pass(state, &prev, &cur, &reg, h, &start, &end);
+            let load = |c: usize| f64::from_bits(cur[c].load(Ordering::Relaxed));
+            let (changed, change) = (self.cut.par_iter())
+                .map(|&u| {
+                    let (new, old) = (load(u as usize), prev[u as usize]);
+                    if new.to_bits() == old.to_bits() {
+                        (false, Change::default())
+                    } else {
+                        let abs = (new - old).abs();
+                        let rel = abs / new.abs().max(old.abs());
+                        (true, Change { abs, rel })
+                    }
+                })
+                .reduce(
+                    || (false, Change::default()),
+                    |a, b| {
+                        let change = Change {
+                            abs: a.1.abs.max(b.1.abs),
+                            rel: a.1.rel.max(b.1.rel),
+                        };
+                        (a.0 || b.0, change)
+                    },
+                );
+            changes.push(change);
+            if !changed {
+                break;
+            }
+            if changes.len() as u32 >= MAX_PASSES {
+                return Err(VoxelError::Solver(format!(
+                    "the emulated sweep of {p} parts did not settle in {MAX_PASSES} passes"
+                )));
+            }
+            (prev.par_iter_mut().enumerate()).for_each(|(c, v)| *v = load(c));
+        }
+        // The node's copy on part 0 (every copy is alike once nothing changes).
+        let slot = |c: usize| {
+            if c < tissue_cells {
+                c
+            } else {
+                tissue_cells + (c - tissue_cells) * p
+            }
+        };
+        let take = |a: &[AtomicU64]| -> Vec<f64> {
+            (0..plan.cells())
+                .into_par_iter()
+                .map(|c| f64::from_bits(a[slot(c)].load(Ordering::Relaxed)))
+                .collect()
+        };
+        let next = EmulatedState {
+            u: take(&cur),
+            reg: take(&reg),
+        };
+        let passes = StepPasses {
+            passes: changes.len() as u32,
+            changes,
+        };
+        Ok((next, passes))
+    }
+
+    /// One pass of every part's sweep from `state` with the cut values `prev`, writing each
+    /// tissue cell's and each node copy's new value to `cur` and register to `reg`.
+    #[allow(clippy::too_many_arguments)]
+    fn pass(
+        &self,
+        state: &EmulatedState,
+        prev: &[f64],
+        cur: &[AtomicU64],
+        reg: &[AtomicU64],
+        h: f64,
+        start: &[f64],
+        end: &[f64],
+    ) {
+        let plan = self.plan;
+        let tissue_cells = plan.tissue_cells;
+        let p = self.parts;
+        let load = |s: usize| f64::from_bits(cur[s].load(Ordering::Relaxed));
+        // The new value of the upwind cell `u` as part `q` reads it.
+        let ahead = |q: usize, u: usize| -> f64 {
+            if u >= tissue_cells {
+                load(tissue_cells + (u - tissue_cells) * p + q)
+            } else if self.part[u] as usize == q {
+                load(u)
+            } else {
+                prev[u]
+            }
+        };
+        let coefficient = |x: f64| self.round(x);
+        let cell = |c: usize, q: usize, slot: usize, rows: &mut Rows| {
+            let s: Sums = sums(
+                plan,
+                c,
+                |o| state.u[o],
+                |u| ahead(q, u),
+                coefficient,
+                start,
+                end,
+                rows,
+            );
+            let (value, r) = self.finish(state.u[c], state.reg[c], plan.storage[c], s, h);
+            cur[slot].store(value.to_bits(), Ordering::Relaxed);
+            reg[slot].store(r.to_bits(), Ordering::Relaxed);
+        };
+        let run = |rows: &mut Rows, cells: &[u32]| {
+            for &c in cells {
+                let c = c as usize;
+                if c < tissue_cells {
+                    cell(c, self.part[c] as usize, c, rows);
+                } else {
+                    let first = tissue_cells + (c - tissue_cells) * p;
+                    for q in 0..p {
+                        cell(c, q, first + q, rows);
+                    }
+                }
+            }
+        };
+        let order = plan.order();
+        for d in 0..order.depth() {
+            let cells = order.wavefront(d);
+            if cells.len() <= CHUNK {
+                run(&mut Rows::default(), cells);
+            } else {
+                cells.par_chunks(CHUNK).for_each_init(Rows::default, run);
+            }
+        }
+    }
+
+    /// The passes of the step of `h` s from `t` from `state`, whose one-card step gave `next`
+    /// ([`PartedSweep::step`] of a whole partition): the passes and changes of
+    /// [`PartedSweep::step`], computed only where a pass's values differ from `next`.
+    ///
+    /// A pass's value of a slot differs from the one-card step's only downstream of a cut value
+    /// that differs from it: the passes start from the cut values whose value at `t` is not their
+    /// new one, compute the slots reading them in the order's depth, and go on downstream from
+    /// each slot whose new value differs, within its part. The values of the cut after a pass are
+    /// those of the slots computed and the one-card step's elsewhere.
+    ///
+    /// Errors: [`VoxelError::Solver`] for more than [`MAX_PASSES`] passes.
+    pub fn passes(
+        &self,
+        scratch: &mut PassScratch,
+        state: &EmulatedState,
+        next: &EmulatedState,
+        t: f64,
+        h: f64,
+    ) -> Result<StepPasses, VoxelError> {
+        let plan = self.plan;
+        let inflow_at =
+            |t: f64| -> Vec<f64> { plan.boundaries.iter().map(|b| b.inflow.at(t)).collect() };
+        let (start, end) = (inflow_at(t), inflow_at(t + h));
+        let tissue_cells = plan.tissue_cells;
+        let p = self.parts;
+        let whole = &next.u;
+        // A pass of its own for the cut values at `t`, which no earlier step stamped.
+        let first = scratch.pass + 1;
+        // The cut values at `t` that differ from their new ones: the values the first pass reads
+        // across the cuts, as the pass `first`'s.
+        let mut deviating: Vec<usize> = (self.cut.par_iter())
+            .map(|&u| u as usize)
+            .filter(|&u| state.u[u].to_bits() != whole[u].to_bits())
+            .collect();
+        {
+            let layer = (first % 2) as usize;
+            for &u in &deviating {
+                scratch.values[layer][u].store(state.u[u].to_bits(), Ordering::Relaxed);
+                scratch.stamps[layer][u].store(first, Ordering::Relaxed);
+            }
+        }
+        let mut changes = Vec::new();
+        loop {
+            let pass = first + changes.len() as u32 + 1;
+            let (cur, prev) = ((pass % 2) as usize, ((pass - 1) % 2) as usize);
+            // The slots reading the deviating cut values across the cuts.
+            let mut queue: Vec<usize> = Vec::new();
+            for &u in deviating
+                .iter()
+                .filter(|&&u| u < tissue_cells && self.is_cut[u])
+            {
+                let pu = self.part[u] as usize;
+                self.readers(u, |r| {
+                    if r < tissue_cells {
+                        if self.part[r] as usize != pu {
+                            queue.push(r);
+                        }
+                    } else {
+                        let base = tissue_cells + (r - tissue_cells) * p;
+                        queue.extend((0..p).filter(|&q| q != pu).map(|q| base + q));
+                    }
+                });
+            }
+            let mut computed: Vec<usize> = Vec::new();
+            self.enqueue(scratch, pass, queue);
+            let mut d = 0;
+            while d < scratch.buckets.len() {
+                if scratch.buckets[d].is_empty() {
+                    d += 1;
+                    continue;
+                }
+                let bucket = std::mem::take(&mut scratch.buckets[d]);
+                let scratch_ref = &*scratch;
+                let value_in =
+                    |layer, stamp, slot, c| scratch_ref.value_in(layer, stamp, slot, whole[c]);
+                // Computes `slot`; where its value differs from the one-card step's, adds it to
+                // `found.0` and the slots reading it in its part to `found.1`.
+                let work = |rows: &mut Rows, found: &mut (Vec<usize>, Vec<usize>), slot: usize| {
+                    let (c, q) = self.cell_of_slot(slot);
+                    let ahead = |u: usize| -> f64 {
+                        if u >= tissue_cells {
+                            let s = tissue_cells + (u - tissue_cells) * p + q;
+                            value_in(cur, pass, s, u)
+                        } else if self.part[u] as usize == q {
+                            value_in(cur, pass, u, u)
+                        } else {
+                            value_in(prev, pass - 1, u, u)
+                        }
+                    };
+                    let s = sums(
+                        plan,
+                        c,
+                        |o| state.u[o],
+                        ahead,
+                        |x| self.round(x),
+                        &start,
+                        &end,
+                        rows,
+                    );
+                    let (value, _) = self.finish(state.u[c], state.reg[c], plan.storage[c], s, h);
+                    if value.to_bits() == whole[c].to_bits() {
+                        return;
+                    }
+                    scratch_ref.values[cur][slot].store(value.to_bits(), Ordering::Relaxed);
+                    scratch_ref.stamps[cur][slot].store(pass, Ordering::Relaxed);
+                    found.0.push(slot);
+                    self.readers(c, |r| {
+                        if r < tissue_cells {
+                            if self.part[r] as usize == q {
+                                found.1.push(r);
+                            }
+                        } else {
+                            found.1.push(tissue_cells + (r - tissue_cells) * p + q);
+                        }
+                    });
+                };
+                let found: Vec<(Vec<usize>, Vec<usize>)> = (bucket.par_chunks(CHUNK))
+                    .map_init(Rows::default, |rows, chunk| {
+                        let mut found = (Vec::new(), Vec::new());
+                        for &slot in chunk {
+                            work(rows, &mut found, slot);
+                        }
+                        found
+                    })
+                    .collect();
+                for (slots, readers) in found {
+                    computed.extend(slots);
+                    self.enqueue(scratch, pass, readers);
+                }
+                d += 1;
+            }
+            // The cut values that changed in the pass: among those that differ from the one-card
+            // step's after it or before it.
+            let value_in =
+                |layer, stamp, slot, c: usize| scratch.value_in(layer, stamp, slot, whole[c]);
+            let change = (computed.iter().chain(&deviating))
+                .filter(|&&u| u < tissue_cells && self.is_cut[u])
+                .map(|&u| (value_in(cur, pass, u, u), value_in(prev, pass - 1, u, u)))
+                .filter(|(new, old)| new.to_bits() != old.to_bits())
+                .fold(None, |acc: Option<Change>, (new, old)| {
+                    let abs = (new - old).abs();
+                    let rel = abs / new.abs().max(old.abs());
+                    let c = acc.unwrap_or_default();
+                    Some(Change {
+                        abs: c.abs.max(abs),
+                        rel: c.rel.max(rel),
+                    })
+                });
+            changes.push(change.unwrap_or_default());
+            if change.is_none() {
+                scratch.pass = pass;
+                break;
+            }
+            if changes.len() as u32 >= MAX_PASSES {
+                return Err(VoxelError::Solver(format!(
+                    "the emulated sweep of {p} parts did not settle in {MAX_PASSES} passes"
+                )));
+            }
+            deviating = computed;
+        }
+        Ok(StepPasses {
+            passes: changes.len() as u32,
+            changes,
+        })
+    }
+
+    /// Queues `slots` for the pass `pass` in the buckets of their depth, each once.
+    fn enqueue(&self, scratch: &mut PassScratch, pass: u32, slots: Vec<usize>) {
+        let order = self.plan.order();
+        for slot in slots {
+            if scratch.queued[slot] != pass {
+                scratch.queued[slot] = pass;
+                let (c, _) = self.cell_of_slot(slot);
+                scratch.buckets[order.depth_of(c) as usize].push(slot);
+            }
+        }
+    }
+
+    /// The cell and the part of the slot `slot`.
+    fn cell_of_slot(&self, slot: usize) -> (usize, usize) {
+        let tissue_cells = self.plan.tissue_cells;
+        if slot < tissue_cells {
+            (slot, self.part[slot] as usize)
+        } else {
+            let n = slot - tissue_cells;
+            (tissue_cells + n / self.parts, n % self.parts)
+        }
+    }
+
+    /// Calls `f` with each cell the cell `c` flows into: the downwind cells of its faces and
+    /// edges, and of its well links (into the node from a voxel, into a voxel from a node).
+    fn readers(&self, c: usize, mut f: impl FnMut(usize)) {
+        let plan = self.plan;
+        let (faces, _) = plan.row(c);
+        for &f_ in faces {
+            let face = &plan.faces[f_ as usize];
+            if face.up as usize == c && face.flow > 0.0 {
+                f(face.down as usize);
+            }
+        }
+        plan.well_links_of(c, |link, node| {
+            if (node && link.q > 0.0) || (!node && link.q < 0.0) {
+                f(plan.other_cell(&link, node) as usize);
+            }
+        });
+    }
+
+    /// The new value and register of a cell of the value `uc` and register `r` at the step's
+    /// start, of storage `storage`, after the step `h` with the sums `s`: the CPU's in double, a
+    /// device's `finish` in single.
+    fn finish(&self, uc: f64, r: f64, storage: f64, s: Sums, h: f64) -> (f64, f64) {
+        if !self.single {
+            return (new_value(uc, storage, s, h), 0.0);
+        }
+        let increment = h * (s.adv + s.dif - s.q_in * uc) + r;
+        let den = storage + h * s.q_in;
+        let mut value = uc + increment / den;
+        if value < 0.0 {
+            value = 0.0;
+        }
+        let out = value as f32 as f64;
+        (out, den * (value - out))
+    }
+}

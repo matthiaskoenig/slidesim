@@ -43,7 +43,7 @@ pub(crate) mod gpu;
 pub mod order;
 pub(crate) mod plan;
 pub(crate) mod pyramid;
-mod sweep;
+pub(crate) mod sweep;
 mod wells;
 
 use std::sync::Arc;

@@ -124,6 +124,9 @@ filter = """
                                  | test(=the_shipped_cell_studies_run_on_the_cpu_at_1000_um))) \
 | (binary_id(voxel::observe) & (test(=observation_is_bitwise_alike_on_one_and_four_threads) \
                                | test(=a_run_writes_the_region_curves_and_the_images))) \
+| (binary_id(voxel::emulate) & (test(=the_parted_sweep_settles_on_the_one_card_bits_in_double) \
+                               | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single) \
+                               | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes))) \
 | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                 | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
                                 | test(=write_the_sweep_extracts_at_the_default_step))) \
@@ -272,6 +275,9 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 # - the stores of the tiny 3D lobule on 1 and 2 processes, as meshed and refined once (12 s and
 #   44 s locally; the runs of the small 3D lobule of slidesim's mesh3d check its store on one
 #   process).
+# - the emulated sweep of the partitions of set 10 at 400 um in double against the one-card sweep
+#   and its passes counted where the values differ against the full passes (90 s and 41 s
+#   locally; the sweep in single, 18 s, stays).
 # - the meshes of vessel trees which take more than 10 s on CI (20 to 97 s each there, about 720 s
 #   of test time together): the meshes of the tree of 10 terminals in mesh's vessels (its block
 #   above every cutoff stays), those of the four trees of the vessels crate's domain (a cutoff
@@ -319,6 +325,8 @@ not (
                                    | test(=driven_bitwise_across_threads) \
                                    | test(=transport_bitwise_across_threads) \
                                    | test(/^runs_on_[a-z]+_processes_are_reproducible$/)))
+  | (binary_id(voxel::emulate) & (test(=the_parted_sweep_settles_on_the_one_card_bits_in_double) \
+      | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes)))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & (test(=result_is_partition_independent) \
                                      | test(/^three_d_/)))
@@ -417,6 +425,9 @@ filter = """
                                     | test(=the_shipped_cell_studies_run_on_the_cpu_at_1000_um))) \
    | (binary_id(voxel::observe) & (test(=observation_is_bitwise_alike_on_one_and_four_threads) \
                                   | test(=a_run_writes_the_region_curves_and_the_images))) \
+   | (binary_id(voxel::emulate) & (test(=the_parted_sweep_settles_on_the_one_card_bits_in_double) \
+                                  | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single) \
+                               | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes))) \
    | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                    | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
                                    | test(=write_the_sweep_extracts_at_the_default_step)))) \

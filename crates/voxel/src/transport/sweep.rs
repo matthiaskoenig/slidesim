@@ -46,7 +46,7 @@ use crate::reduce::{Accumulator, Neumaier};
 
 /// The cells of a wavefront a thread of the pool takes at once: a wavefront of at most this many
 /// runs on the calling thread.
-const CHUNK: usize = 64;
+pub(crate) const CHUNK: usize = 64;
 
 /// The lanes a block of [`BLOCK`] cells sums the compensation's amount of a step in: the width
 /// of a device's warp, which sums a block (`kernels/sweep.cu`'s `book_continuity`, which the
@@ -99,11 +99,116 @@ struct Step<'a> {
 /// The sums of a node's well links' terms along the rows of a ball's box, reused from cell to
 /// cell.
 #[derive(Debug, Default)]
-struct Rows {
+pub(crate) struct Rows {
     /// The in-flows of each row.
     q: Vec<f64>,
     /// The in-flows times their upwind values, of each row.
     adv: Vec<f64>,
+}
+
+/// The sums of the step of a cell: its in-flows `q_in`, their advected amounts `adv` and its
+/// diffusion `dif`, each per second.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sums {
+    /// The in-flows, `sum q_f`.
+    pub(crate) q_in: f64,
+    /// The in-flows times their upwind values, `sum q_f v_f`.
+    pub(crate) adv: f64,
+    /// The diffusion, `sum D_f (w_f - u_c)`.
+    pub(crate) dif: f64,
+}
+
+/// The sums of the step of the cell `c` of `plan` in the order of its row: `old` the value of a
+/// cell at the step's start, `ahead` the new value of a cell upwind of it, `coefficient` what a
+/// flow or a diffusive conductance is read as (itself in double; rounded to `float` as a device
+/// in single holds it), `start` and `end` the boundaries' inflow at the step's start and end.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sums(
+    plan: &TransportPlan,
+    c: usize,
+    old: impl Fn(usize) -> f64,
+    ahead: impl Fn(usize) -> f64,
+    coefficient: impl Fn(f64) -> f64,
+    start: &[f64],
+    end: &[f64],
+    rows: &mut Rows,
+) -> Sums {
+    let uc = old(c);
+    let (mut q_in, mut adv, mut dif) = (0.0, 0.0, 0.0);
+    let (faces, bounds) = plan.row(c);
+    for &f in faces {
+        let face = &plan.faces[f as usize];
+        let (up, down) = (face.up as usize, face.down as usize);
+        if down == c && face.flow > 0.0 {
+            let q = coefficient(face.flow);
+            q_in += q;
+            adv += q * ahead(up);
+        }
+        if face.diffusive > 0.0 {
+            let other = if up == c { down } else { up };
+            dif += coefficient(face.diffusive) * (old(other) - uc);
+        }
+    }
+    if let Some(wells) = &plan.wells {
+        if c < plan.tissue_cells {
+            plan.well_links_of(c, |link, _| {
+                if link.q > 0.0 {
+                    let q = coefficient(link.q);
+                    q_in += q;
+                    adv += q * ahead(plan.other_cell(&link, false) as usize);
+                }
+            });
+        } else {
+            let tissue = &plan.tissue;
+            for &w in wells.wells_of_node(c - plan.tissue_cells) {
+                let w = w as usize;
+                let n = wells.box_rows(w);
+                rows.q.clear();
+                rows.q.resize(n, 0.0);
+                rows.adv.clear();
+                rows.adv.resize(n, 0.0);
+                wells.of_well_in_rows(w, tissue, |row, link| {
+                    if link.q < 0.0 {
+                        let q = coefficient(-link.q);
+                        rows.q[row] += q;
+                        rows.adv[row] += q * ahead(plan.other_cell(&link, true) as usize);
+                    }
+                });
+                q_in += row_tree_sum(&rows.q);
+                adv += row_tree_sum(&rows.adv);
+            }
+        }
+    }
+    let n_faces = plan.faces.len();
+    for &f in bounds {
+        let face = &plan.boundary_faces[f as usize - n_faces];
+        let b = face.boundary as usize;
+        if face.flow > 0.0 {
+            let q = coefficient(face.flow);
+            q_in += q;
+            adv += q * end[b];
+        }
+        if face.diffusive > 0.0 {
+            dif += coefficient(face.diffusive) * (start[b] - uc);
+        }
+    }
+    Sums { q_in, adv, dif }
+}
+
+/// The new value in double of a cell of the value `uc` and the storage `storage` after the step
+/// `h` with the sums `s`: `uc + h (adv + dif - q_in uc) / (S + h q_in)`, 0 below 0.
+pub(crate) fn new_value(uc: f64, storage: f64, s: Sums, h: f64) -> f64 {
+    let value = uc + h * (s.adv + s.dif - s.q_in * uc) / (storage + h * s.q_in);
+    // Within the diffusion bound the new value is a convex combination of values at least
+    // 0, which only the rounding of a value of exactly 0 takes below it, by a few ulp of the
+    // cell's value (a sum of many terms up to 5 to 8): the floor removes that rounding, and a
+    // value further below or NaN is a step above the bound or a broken plan, not to pass
+    // silently.
+    debug_assert!(
+        value >= -8.0 * f64::EPSILON * uc,
+        "the new value {value} from {uc} is below 0 beyond rounding"
+    );
+    if value < 0.0 { 0.0 } else { value }
 }
 
 impl Step<'_> {
@@ -114,75 +219,17 @@ impl Step<'_> {
 
     /// The new value of the cell `c`, from the new values of the cells upwind of it.
     fn value(&self, c: usize, rows: &mut Rows) -> f64 {
-        let plan = self.plan;
-        let uc = self.u[c];
-        let (mut q_in, mut adv, mut dif) = (0.0, 0.0, 0.0);
-        let (faces, bounds) = plan.row(c);
-        for &f in faces {
-            let face = &plan.faces[f as usize];
-            let (up, down) = (face.up as usize, face.down as usize);
-            if down == c && face.flow > 0.0 {
-                q_in += face.flow;
-                adv += face.flow * self.ahead(up);
-            }
-            if face.diffusive > 0.0 {
-                let other = if up == c { down } else { up };
-                dif += face.diffusive * (self.u[other] - uc);
-            }
-        }
-        if let Some(wells) = &plan.wells {
-            if c < plan.tissue_cells {
-                plan.well_links_of(c, |link, _| {
-                    if link.q > 0.0 {
-                        q_in += link.q;
-                        adv += link.q * self.ahead(plan.other_cell(&link, false) as usize);
-                    }
-                });
-            } else {
-                let tissue = &plan.tissue;
-                for &w in wells.wells_of_node(c - plan.tissue_cells) {
-                    let w = w as usize;
-                    let n = wells.box_rows(w);
-                    rows.q.clear();
-                    rows.q.resize(n, 0.0);
-                    rows.adv.clear();
-                    rows.adv.resize(n, 0.0);
-                    wells.of_well_in_rows(w, tissue, |row, link| {
-                        if link.q < 0.0 {
-                            let q = -link.q;
-                            rows.q[row] += q;
-                            rows.adv[row] += q * self.ahead(plan.other_cell(&link, true) as usize);
-                        }
-                    });
-                    q_in += row_tree_sum(&rows.q);
-                    adv += row_tree_sum(&rows.adv);
-                }
-            }
-        }
-        let n_faces = plan.faces.len();
-        for &f in bounds {
-            let face = &plan.boundary_faces[f as usize - n_faces];
-            let b = face.boundary as usize;
-            if face.flow > 0.0 {
-                q_in += face.flow;
-                adv += face.flow * self.end[b];
-            }
-            if face.diffusive > 0.0 {
-                dif += face.diffusive * (self.start[b] - uc);
-            }
-        }
-        let h = self.h;
-        let value = uc + h * (adv + dif - q_in * uc) / (plan.storage[c] + h * q_in);
-        // Within the diffusion bound the new value is a convex combination of values at least
-        // 0, which only the rounding of a value of exactly 0 takes below it, by a few ulp of the
-        // cell's value (a sum of many terms up to 5 to 8): the floor removes that rounding, and a
-        // value further below or NaN is a step above the bound or a broken plan, not to pass
-        // silently.
-        debug_assert!(
-            value >= -8.0 * f64::EPSILON * uc,
-            "cell {c}: the new value {value} from {uc} is below 0 beyond rounding"
+        let s = sums(
+            self.plan,
+            c,
+            |o| self.u[o],
+            |u| self.ahead(u),
+            |x| x,
+            self.start,
+            self.end,
+            rows,
         );
-        if value < 0.0 { 0.0 } else { value }
+        new_value(self.u[c], self.plan.storage[c], s, self.h)
     }
 }
 

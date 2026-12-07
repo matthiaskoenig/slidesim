@@ -14,6 +14,7 @@
 //! layer is its tissue cells ([`layer_weights`]). How many passes a sweep cut by a partition
 //! needs is counted by [`passes`].
 
+pub mod emulate;
 pub mod passes;
 
 use std::ops::Range;
