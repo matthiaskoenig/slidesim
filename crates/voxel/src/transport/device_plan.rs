@@ -407,6 +407,9 @@ pub(crate) struct Flows<R: Real> {
     /// The boundary faces in the order the totals sum them in, on the host: the bead links by
     /// their keys, then the roots ([`super::plan::boundary_order`]).
     pub(crate) bound_order: Vec<u32>,
+    /// The key of each bead link, the first boundary faces, on the host
+    /// ([`super::plan::bead_link_key`]): what [`Flows::bound_order`] sorts them by.
+    pub(crate) bound_keys: Vec<u64>,
     /// The slot of each voxel, [`NONE`] where it is no cell (and a value past the last voxel's,
     /// the build's, which no kernel reads): the one map of a run, which every field's image and
     /// the cells read the voxels' slots through.
@@ -854,6 +857,8 @@ struct Faces<R: Real> {
     bead_start: Option<Buffer<u32>>,
     /// The boundary faces in the order the totals sum them in.
     order: Vec<u32>,
+    /// The key of each bead link ([`super::plan::bead_link_key`]).
+    keys: Vec<u64>,
     /// The boundary faces: the bead links, then the roots.
     count: usize,
     /// The first boundary of the roots, after the beads'.
@@ -1144,6 +1149,7 @@ impl Builder<'_> {
             bound_hmean: Buffer::zeros(device, count)?,
             bead_start,
             order: Vec::new(),
+            keys: Vec::new(),
             count,
             first_root,
         };
@@ -1161,6 +1167,7 @@ impl Builder<'_> {
         let keys = download(device, &keys, 0..bead_links, "the bead links' keys")?;
         a.bound_key = 0;
         faces.order = boundary_order(&keys, count);
+        faces.keys = keys;
         // The roots after the bead links, from the host.
         if roots > 0 {
             let cell: Vec<u32> = (problem.graph.roots.iter())
@@ -1495,7 +1502,13 @@ impl<R: Real> Flows<R> {
 
         // 4. The residuals in the order of the bricks, which the sweeps' compensation reads.
         let brick_first = brick_firsts(grid.dims, &voxel_slot);
-        debug_assert_eq!(brick_first.last().copied(), Some(a.tissue_cells as u32));
+        let bricked = brick_first.last().copied().unwrap_or(0) as u64;
+        if bricked != a.tissue_cells {
+            return Err(VoxelError::Cuda(format!(
+                "the bricks of the grid hold {bricked} tissue cells, the device's slots {}",
+                a.tissue_cells
+            )));
+        }
         let brick_first = Buffer::from_host(device, &brick_first)?;
         let residual = b.brick_residual(
             grid.dims,
@@ -1583,6 +1596,7 @@ impl<R: Real> Flows<R> {
             bound_hmean: faces.bound_hmean,
             bound_of_host,
             bound_order: faces.order,
+            bound_keys: faces.keys,
             voxel_slots: order.index,
             voxel_slot,
             node_slot: order.node_slot,

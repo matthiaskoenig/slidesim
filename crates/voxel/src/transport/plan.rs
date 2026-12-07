@@ -896,13 +896,17 @@ impl TransportPlan {
     /// then the roots by their index. The order depends on the grid alone, not on how a
     /// partition cuts it.
     pub(crate) fn boundary_order(&self) -> Vec<u32> {
+        boundary_order(&self.bead_link_keys(), self.boundary_faces.len())
+    }
+
+    /// The key of each bead link, the first boundary faces ([`bead_link_key`]).
+    pub(crate) fn bead_link_keys(&self) -> Vec<u64> {
         let links = (self.boundary_faces.iter())
             .take_while(|face| face.outside != NONE)
             .count();
-        let keys: Vec<u64> = (self.boundary_faces[..links].par_iter())
+        (self.boundary_faces[..links].par_iter())
             .map(|face| self.bead_link_key(face))
-            .collect();
-        boundary_order(&keys, self.boundary_faces.len())
+            .collect()
     }
 
     /// The key of the bead link `face` ([`bead_link_key`]), from its cell and its bead voxel.

@@ -269,8 +269,9 @@ brick's voxels dealt to 32 lanes, lane \(j\) adding every 32nd from \(j\), the l
 order), the nodes per chunk of 4096 in the same lanes, and the bricks' and chunks' compensated sums
 are combined in a fixed tree (aligned pairs, level by level). The continuity amount is such a sum
 per brick and chunk over the steps; a boundary's totals add its faces in the order of their keys
-(a bead link's cell's voxel, then the direction to the bead; the roots after the bead links). Summing the step's equation over all cells, the fluxes between cells cancel (a cell's
-in-flow \(Q_f v_f\) is its upwind cell's out-flow \(Q_f u'\)), the in-flows' loss \(q_{\text{in}}
+(a bead link's cell's voxel, then the direction to the bead; the roots after the bead links).
+Summing the step's equation over all cells, the fluxes between cells cancel (a cell's in-flow
+\(Q_f v_f\) is its upwind cell's out-flow \(Q_f u'\)), the in-flows' loss \(q_{\text{in}}
 u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains is the boundaries' amounts and the
 continuity amount:
 
@@ -491,7 +492,8 @@ constant field stays constant to rounding; a field stays within the range of its
 values, at steps of 1, 10 and 100 times the explicit scheme's limit; a front along a single vessel
 arrives at its volume over its flow within a step; and a run gives the same bits on any number of
 threads: every sum has a fixed order (the cell's row, the bricks of the grid and the chunks of the
-nodes in 32 lanes combined in a tree, the nodes' rows in a tree), no sum is a float atomic one and the wavefront's cells write each their own.
+nodes in 32 lanes combined in a tree, the nodes' rows in a tree), no sum is a float atomic one and
+the wavefront's cells write each their own.
 
 On the GPU the concentrations are `float` by default (`double` on request). In double the
 concentrations, the amounts, the boundaries' inflows and outflows and the continuity amount equal

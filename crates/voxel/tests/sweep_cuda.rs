@@ -17,7 +17,8 @@ use voxel::cuda::memory::{
 use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
-use voxel::testing::cuda_or_skip;
+use voxel::reduce::{Neumaier, brick_count, brick_sum, chunk_sum, chunks};
+use voxel::testing::{cuda_or_skip, sweep_parts};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan};
 use voxel::{CudaDevice, Device, PerfusionProblem};
 
@@ -201,6 +202,78 @@ fn gpu_double_sweep_equals_the_cpu_bit_for_bit() {
                 c.sums
             );
         }
+    }
+}
+
+/// The bits of each part's running sum and compensation.
+fn part_bits(parts: &[Neumaier]) -> Vec<(u64, u64)> {
+    (parts.iter())
+        .map(|p| {
+            let (sum, compensation) = p.parts();
+            (sum.to_bits(), compensation.to_bits())
+        })
+        .collect()
+}
+
+#[test]
+fn gpu_double_sweep_parts_are_the_cpus_bricks_and_chunks_bit_for_bit() {
+    // The sums of the device's sweep in double before they are combined: per fixed brick of the
+    // grid and per chunk of 4096 nodes, the amounts at the state and the compensation's amounts
+    // over the steps, each part's running sum and compensation the bits of the CPU's (its
+    // `brick_sum` and `chunk_sum` of the device's own state for the amounts), so that a device
+    // summing a part in another order, or the parts in another place, fails here even where the
+    // combined values agree.
+    const END: f64 = 5.0;
+    let Some(dev) = cuda_or_skip() else { return };
+    for case in cases() {
+        let name = case.name();
+        let perfused = Perfused::on(&dev, &case);
+        let p = &perfused;
+        let plan = on_threads(THREADS, || {
+            TransportPlan::new(&p.problem, &p.flow, &p.field, &p.options)
+                .unwrap()
+                .with_step(DEFAULT_DT)
+                .unwrap()
+        });
+        let mut cpu = Transport::new(plan.clone(), THREADS).unwrap();
+        let mut gpu = perfused.gpu(&dev, Precision::Double, DEFAULT_DT);
+        cpu.advance(END).unwrap();
+        gpu.advance(END).unwrap();
+        let (c, g) = (sweep_parts(&cpu).unwrap(), sweep_parts(&gpu).unwrap());
+        let u = gpu.state().unwrap();
+        let (dims, storage, tissue) = (plan.sizes().dims, plan.storage(), plan.tissue_cells());
+        let nodes = plan.cells() - tissue;
+        let amount = |c: usize| storage[c] * u[c];
+        let mut want: Vec<Neumaier> = (0..brick_count(dims) as u64)
+            .map(|b| brick_sum(dims, b, |v| plan.cell_of_voxel(v as usize).map(amount)))
+            .collect();
+        want.extend(
+            (0..chunks(nodes)).map(|k| chunk_sum::<Neumaier>(nodes, k, |n| amount(tissue + n))),
+        );
+        assert_eq!(g.amounts.len(), want.len(), "{name}: the parts");
+        assert_eq!(
+            part_bits(&g.amounts),
+            part_bits(&want),
+            "{name}: the amounts' parts"
+        );
+        assert_eq!(
+            part_bits(&g.amounts),
+            part_bits(&c.amounts),
+            "{name}: the CPU's amounts"
+        );
+        assert_eq!(
+            part_bits(&g.continuity),
+            part_bits(&c.continuity),
+            "{name}: the compensation"
+        );
+        let booked = (g.continuity.iter())
+            .filter(|p| p.parts() != (0.0, 0.0))
+            .count();
+        eprintln!(
+            "{name}: {} parts, {booked} with a compensation booked",
+            want.len()
+        );
+        assert!(booked > 0, "{name}: the compensation books parts");
     }
 }
 

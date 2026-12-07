@@ -15,7 +15,7 @@ use voxel::cuda::memory::{
     output_bytes, plan_build_bytes, sweep_bytes, transport_buffers, transport_bytes,
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
-use voxel::testing::cuda_or_skip;
+use voxel::testing::{BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan, Upwind};
 use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
@@ -136,6 +136,18 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                 let name = format!("{name} in {precision:?}");
                 let flows = flows_in(&problem, &flow, &dev, precision).unwrap();
                 let view = flows.view().unwrap();
+                // The boundary faces in the order of their totals: the bead links by the keys
+                // the device wrote (their cells' voxels, then the directions), then the roots.
+                let faces = device_boundary_order(&flows);
+                assert_eq!(
+                    faces,
+                    plan_boundary_order(&plan),
+                    "{name}: the faces' order"
+                );
+                let links = (faces.iter())
+                    .filter(|f| matches!(f, BoundaryKey::BeadLink { .. }))
+                    .count();
+                assert_eq!(links > 0, mode == "beads", "{name}: {links} bead links");
                 eprintln!(
                     "{name}: {} cells, {} wavefronts, built in {:.3} s",
                     plan.cells(),

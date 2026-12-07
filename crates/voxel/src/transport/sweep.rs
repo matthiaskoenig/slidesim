@@ -49,8 +49,7 @@ use rayon::prelude::*;
 use super::plan::TransportPlan;
 use crate::perfusion::BLOCK;
 use crate::reduce::{
-    Accumulator, Neumaier, Plain, brick_count, brick_sum, chunk_sum, chunks, grid_sum, list_sum,
-    tree_combine,
+    Accumulator, Neumaier, Plain, brick_count, brick_sum, chunk_sum, chunks, tree_combine,
 };
 
 /// The cells of a wavefront a thread of the pool takes at once: a wavefront of at most this many
@@ -313,6 +312,11 @@ impl Sweep {
         let term = |c: usize| h * d[c] * f64::from_bits(next[c].load(Ordering::Relaxed));
         let (dims, tissue) = (plan.dims, plan.tissue_cells);
         let (bricks, chunks) = self.continuity.split_at_mut(grid_bricks(plan));
+        // Every voxel of the grid is visited each step, the empty ones included: the bricks'
+        // shape is the voxels' (a lane takes every 32nd voxel of its brick, a cell or not), which
+        // is what keeps the sum the same however a partition cuts the grid. A list of each
+        // brick's cells in that order would skip the empty voxels at 4 bytes per cell; the map
+        // of the voxels' cells, which the plan holds anyway, costs nothing more.
         (bricks.par_iter_mut().enumerate()).for_each(|(b, total)| {
             total.merge(brick_sum(dims, b as u64, |v| {
                 plan.cell_of_voxel(v as usize).map(term)
@@ -331,11 +335,30 @@ impl Sweep {
     /// tissue's per brick of the grid, the nodes' per chunk of 4096 nodes, each a compensated sum
     /// combined in the fixed tree ([`crate::reduce`]).
     pub(crate) fn amounts(&self, plan: &TransportPlan) -> (f64, f64) {
+        let parts = self.amount_parts(plan);
+        let (bricks, chunks) = parts.split_at(grid_bricks(plan));
+        (tree_combine(bricks).value(), tree_combine(chunks).value())
+    }
+
+    /// The amounts `sum_c S_c u_c` of each brick of the grid's tissue cells, then of each chunk
+    /// of 4096 nodes, each a compensated sum in the shape of [`crate::reduce`], on the threads of
+    /// the rayon pool.
+    pub(crate) fn amount_parts(&self, plan: &TransportPlan) -> Vec<Neumaier> {
         let amount = |c: usize| plan.storage[c] * self.u[c];
-        let blood: Neumaier = grid_sum(plan.dims, |v| plan.cell_of_voxel(v as usize).map(amount));
-        let tissue = plan.tissue_cells;
-        let lumen: Neumaier = list_sum(nodes(plan), |n| amount(tissue + n));
-        (blood.value(), lumen.value())
+        let (dims, tissue, nodes) = (plan.dims, plan.tissue_cells, nodes(plan));
+        let bricks = (0..grid_bricks(plan) as u64)
+            .into_par_iter()
+            .map(|b| brick_sum(dims, b, |v| plan.cell_of_voxel(v as usize).map(amount)));
+        let chunks = (0..chunks(nodes))
+            .into_par_iter()
+            .map(|k| chunk_sum(nodes, k, |n| amount(tissue + n)));
+        bricks.chain(chunks).collect()
+    }
+
+    /// The compensation's amount of each brick of the grid's tissue cells, then of each chunk of
+    /// 4096 nodes, summed over the steps ([`Sweep::continuity`]).
+    pub(crate) fn continuity_parts(&self) -> &[Neumaier] {
+        &self.continuity
     }
 
     /// The amounts in mM um^3 that entered and left through each boundary since time 0, each a

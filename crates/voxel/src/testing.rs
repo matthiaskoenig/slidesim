@@ -7,6 +7,7 @@ use crate::perfusion::{PerfusionSolution, Tolerances, cpu, cuda};
 use crate::transport::device_plan::address;
 use crate::transport::plan::NONE;
 use crate::transport::pyramid::Pyramid;
+use crate::transport::{DeviceFlows, SumParts, Transport, TransportPlan};
 use crate::{CudaDevice, PerfusionProblem, VoxelError};
 
 /// Gives the driver back the device memory `device`'s pool holds beyond its buffers, as a run's
@@ -194,4 +195,69 @@ pub fn perfusion_check(
         Some(device) => cuda::check_at(problem, device, x),
         None => cpu::check_at(problem, &x),
     }
+}
+
+/// The sums of `transport`'s sweep per part before they are combined: the amounts at its state
+/// and the compensation's amounts since time 0, per brick of the grid and then per chunk of
+/// 4096 nodes ([`SumParts`]), on the CPU or the device it runs on.
+///
+/// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
+pub fn sweep_parts(transport: &Transport) -> Result<SumParts, VoxelError> {
+    transport.sum_parts()
+}
+
+/// A boundary face as the totals order it: a bead link by the global voxel of its cell and the
+/// direction from it to the bead (0 to 5: -z, -y, -x, +x, +y, +z), or a root by its index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundaryKey {
+    /// A bead link.
+    BeadLink {
+        /// The global index of the voxel of the face's cell.
+        voxel: u64,
+        /// The direction from the cell to the bead.
+        direction: u8,
+    },
+    /// A root of the trees, by its index among the roots.
+    Root(usize),
+}
+
+/// The boundary faces of the CPU's `plan` in the order their totals sum them in: the bead links
+/// by their keys, then the roots.
+pub fn plan_boundary_order(plan: &TransportPlan) -> Vec<BoundaryKey> {
+    keyed(&plan.boundary_order(), &plan.bead_link_keys())
+}
+
+/// The boundary faces of the device's `flows` in the order their totals sum them in, from the
+/// keys the device wrote ([`crate::transport::DeviceFlows`]).
+pub fn device_boundary_order(flows: &DeviceFlows) -> Vec<BoundaryKey> {
+    let (order, keys) = flows.boundary_order();
+    keyed(order, keys)
+}
+
+/// The faces `order` as [`BoundaryKey`]s, `keys` the bead links' keys, the faces before the
+/// roots.
+fn keyed(order: &[u32], keys: &[u64]) -> Vec<BoundaryKey> {
+    (order.iter())
+        .map(|&f| match keys.get(f as usize) {
+            Some(&key) => BoundaryKey::BeadLink {
+                voxel: key / 6,
+                direction: (key % 6) as u8,
+            },
+            None => BoundaryKey::Root(f as usize - keys.len()),
+        })
+        .collect()
+}
+
+/// The dot product of `a` and `b`, a value per voxel of a grid of `dims` voxels, on `device` as
+/// the device perfusion's conjugate gradient takes it over the tissue: a plain sum per brick
+/// combined in the fixed tree on the device.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub fn device_grid_dot(
+    device: &CudaDevice,
+    dims: [usize; 3],
+    a: &[f64],
+    b: &[f64],
+) -> Result<f64, VoxelError> {
+    cuda::tissue_dot(device, dims, a, b)
 }

@@ -128,6 +128,12 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// Errors: [`VoxelError::Cuda`] where a copy fails.
     fn totals(&self) -> Result<(Vec<f64>, Vec<f64>, f64), VoxelError>;
 
+    /// The amounts of each part (the bricks of the grid, then the chunks of the nodes) and the
+    /// compensation's amount of each since time 0, as compensated sums ([`super::SumParts`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy fails.
+    fn sum_parts(&self) -> Result<super::SumParts, VoxelError>;
+
     /// The free device memory in bytes the capture of the graph took from the driver.
     fn graph_memory(&self) -> u64;
 
@@ -532,6 +538,45 @@ impl<R: Real> Sweep<R> {
         Ok(())
     }
 
+    /// The amounts of each part: the bricks of the grid, then the chunks of the nodes, as
+    /// compensated sums.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the launch or the copy fails.
+    fn amount_parts(&self) -> Result<Vec<Neumaier>, VoxelError> {
+        if self.parts == 0 {
+            return Ok(Vec::new());
+        }
+        let sums = (self.sums.lock()).unwrap_or_else(|e| e.into_inner());
+        let stream = self.device.stream();
+        let u = address(&self.u[self.current], stream);
+        let out = address(&sums, stream);
+        launch!(
+            stream,
+            self.k.amount_bricks,
+            linear(LANES * self.parts, SWEEP_THREADS),
+            &self.arrays,
+            &self.parts_arg,
+            &u,
+            &out
+        )?;
+        let parts = download(
+            &self.device,
+            &sums,
+            0..2 * self.parts,
+            "the amounts from the device",
+        )?;
+        Ok(compensated(&parts))
+    }
+
+    /// The compensation's amount of each part since time 0, as compensated sums.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    fn continuity_parts(&self) -> Result<Vec<Neumaier>, VoxelError> {
+        let what = "the compensation's amounts";
+        let sums = download(&self.device, &self.continuity, 0..2 * self.parts, what)?;
+        Ok(compensated(&sums))
+    }
+
     /// Captures the launches of a step into the graph.
     ///
     /// Errors: [`VoxelError::Cuda`] where the driver fails.
@@ -725,28 +770,16 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         if self.parts == 0 {
             return Ok((0.0, 0.0));
         }
-        let sums = (self.sums.lock()).unwrap_or_else(|e| e.into_inner());
-        let stream = self.device.stream();
-        let u = address(&self.u[self.current], stream);
-        let out = address(&sums, stream);
-        launch!(
-            stream,
-            self.k.amount_bricks,
-            linear(LANES * self.parts, SWEEP_THREADS),
-            &self.arrays,
-            &self.parts_arg,
-            &u,
-            &out
-        )?;
-        let parts = download(
-            &self.device,
-            &sums,
-            0..2 * self.parts,
-            "the amounts from the device",
-        )?;
-        let parts = compensated(&parts);
+        let parts = self.amount_parts()?;
         let (bricks, chunks) = parts.split_at(self.bricks);
         Ok((tree_combine(bricks).value(), tree_combine(chunks).value()))
+    }
+
+    fn sum_parts(&self) -> Result<super::SumParts, VoxelError> {
+        Ok(super::SumParts {
+            amounts: self.amount_parts()?,
+            continuity: self.continuity_parts()?,
+        })
     }
 
     fn graph_memory(&self) -> u64 {
@@ -781,13 +814,7 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         let of = |f: usize| self.flows.bound_of_host[f] as usize;
         let inflow = boundary_totals(n, order, of, |f| inflow[f].value());
         let outflow = boundary_totals(n, order, of, |f| outflow[f].value());
-        let sums = download(
-            &self.device,
-            &self.continuity,
-            0..2 * self.parts,
-            "the compensation's amounts",
-        )?;
-        let continuity = tree_combine(&compensated(&sums)).value();
+        let continuity = tree_combine(&self.continuity_parts()?).value();
         Ok((inflow, outflow, continuity))
     }
 }

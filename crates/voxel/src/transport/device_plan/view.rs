@@ -42,6 +42,15 @@ impl DeviceFlows {
             FlowsIn::Double(f) => f.view(),
         }
     }
+
+    /// The boundary faces in the order the totals sum them in and the bead links' keys, as the
+    /// build read them back ([`Flows::bound_order`], [`Flows::bound_keys`]).
+    pub(crate) fn boundary_order(&self) -> (&[u32], &[u64]) {
+        match &self.inner {
+            FlowsIn::Single(f) => (&f.bound_order, &f.bound_keys),
+            FlowsIn::Double(f) => (&f.bound_order, &f.bound_keys),
+        }
+    }
 }
 
 impl<R: Real> Flows<R> {

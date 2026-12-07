@@ -72,6 +72,18 @@ pub struct Amounts {
     pub lumen: f64,
 }
 
+/// The sums of a transport's sweep per part, before they are combined in the fixed tree
+/// ([`crate::reduce`]): the parts are the bricks of the grid (their tissue cells), then the chunks
+/// of 4096 nodes. For the tests, which compare a device's parts with the CPU's bit for bit.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct SumParts {
+    /// The amount `sum S u` of each part at the current state.
+    pub amounts: Vec<crate::reduce::Neumaier>,
+    /// The compensation's amount of each part since time 0.
+    pub continuity: Vec<crate::reduce::Neumaier>,
+}
+
 /// The amounts of the field that crossed each boundary since time 0, in mM um^3, in the order of
 /// [`TransportPlan::boundaries`] (per bead tag, then per root), and the amount the compensation
 /// of the continuity residual added: the balance `amount(t) - amount(0) - inflow + outflow -
@@ -682,6 +694,20 @@ impl Transport {
             Backend::Cuda { state, .. } => state.amounts()?,
         };
         Ok(Amounts { blood, lumen })
+    }
+
+    /// The sweep's sums per part before they are combined, for the tests
+    /// ([`crate::testing::sweep_parts`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
+    pub(crate) fn sum_parts(&self) -> Result<SumParts, VoxelError> {
+        match &self.backend {
+            Backend::Cpu { pool, state, plan } => Ok(SumParts {
+                amounts: pool.install(|| state.amount_parts(plan)),
+                continuity: state.continuity_parts().to_vec(),
+            }),
+            Backend::Cuda { state, .. } => state.sum_parts(),
+        }
     }
 
     /// The amounts that entered and left through each boundary since time 0, and the amount

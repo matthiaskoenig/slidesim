@@ -26,7 +26,8 @@ use std::time::Instant;
 
 use contracts::Precision;
 use cudarc::driver::{
-    CudaFunction, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits, result,
+    CudaFunction, CudaSlice, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits,
+    result,
 };
 use rayon::prelude::*;
 
@@ -155,12 +156,7 @@ struct Kernels {
 impl Kernels {
     /// The kernels on `device`, the multigrid's in `precision`.
     fn load(device: &CudaDevice, precision: Precision) -> Result<Kernels, VoxelError> {
-        let vector = device.module(
-            "vector",
-            &format!("{REDUCE}\n{VECTOR}"),
-            Precision::Double,
-            &[],
-        )?;
+        let vector = vector_module(device)?;
         let multigrid = device.module("multigrid", MULTIGRID, precision, &[])?;
         let variants = |name: &str| -> Result<Variants, VoxelError> {
             Ok(Variants {
@@ -1137,41 +1133,12 @@ impl<'a, R: Real> Gpu<'a, R> {
     /// plain sum per brick of the grid combined in the fixed tree ([`crate::reduce`]), then the
     /// nodes' on the host.
     fn dot(&mut self, a: usize, b: usize) -> Result<f64, VoxelError> {
-        let device = self.device;
-        let dims = self.problem.grid.dims;
-        let bricks = brick_count(dims);
-        let [nx, ny, nz] = dims.map(|n| n as u64);
+        let kernels = [&self.k.brick_dot, &self.k.dot_tree];
         let (ta, tb) = (&self.t[a].slice, &self.t[b].slice);
-        launch!(
-            device,
-            self.k.brick_dot,
-            linear(LANES * bricks, BLOCK),
-            &nx,
-            &ny,
-            &nz,
-            ta,
-            tb,
-            &mut self.partial.slice
-        )?;
-        let tree = LaunchConfig {
-            grid_dim: (1, 1, 1),
-            block_dim: (TREE_THREADS, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        let n = bricks as u64;
-        launch!(
-            device,
-            self.k.dot_tree,
-            tree,
-            &mut self.partial.slice,
-            &n,
-            &mut self.out.slice
-        )?;
-        let mut tissue = [0.0];
-        (device.stream().memcpy_dtoh(&self.out.slice, &mut tissue))
-            .map_err(|e| cuda_error("a dot product from the device", e))?;
-        device.synchronize()?;
-        Ok(tissue[0] + cpu::dot(&self.n[a], &self.n[b]))
+        let dims = self.problem.grid.dims;
+        let scratch = (&mut self.partial, &mut self.out);
+        let tissue = grid_dot(self.device, kernels, dims, [ta, tb], scratch)?;
+        Ok(tissue + cpu::dot(&self.n[a], &self.n[b]))
     }
 
     /// `slot y += alpha slot x`.
@@ -1722,6 +1689,91 @@ fn cycle<R: Real>(
         half_sweep(device, k, coeffs, level, 0)?;
     }
     Ok(())
+}
+
+/// The module of the solver's vector kernels on `device`, in double whatever the multigrid's
+/// precision.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail.
+fn vector_module(device: &CudaDevice) -> Result<Arc<Module>, VoxelError> {
+    device.module(
+        "vector",
+        &format!("{REDUCE}\n{VECTOR}"),
+        Precision::Double,
+        &[],
+    )
+}
+
+/// The dot product of the vectors `a` and `b` over the voxels of a grid of `dims` voxels on
+/// `device`: a plain sum per brick of the grid (`kernels`: `brick_dot`) combined in the fixed
+/// tree on the device (`dot_tree`), the scratch `partial` (a value per brick) and `out`.
+///
+/// Errors: [`VoxelError::Cuda`] where a launch or the copy fails.
+fn grid_dot(
+    device: &CudaDevice,
+    kernels: [&CudaFunction; 2],
+    dims: [usize; 3],
+    [a, b]: [&CudaSlice<f64>; 2],
+    (partial, out): (&mut Buffer<f64>, &mut Buffer<f64>),
+) -> Result<f64, VoxelError> {
+    let [brick_dot, dot_tree] = kernels;
+    let bricks = brick_count(dims);
+    let [nx, ny, nz] = dims.map(|n| n as u64);
+    launch!(
+        device,
+        brick_dot,
+        linear(LANES * bricks, BLOCK),
+        &nx,
+        &ny,
+        &nz,
+        a,
+        b,
+        &mut partial.slice
+    )?;
+    let tree = LaunchConfig {
+        grid_dim: (1, 1, 1),
+        block_dim: (TREE_THREADS, 1, 1),
+        shared_mem_bytes: 0,
+    };
+    let n = bricks as u64;
+    launch!(
+        device,
+        dot_tree,
+        tree,
+        &mut partial.slice,
+        &n,
+        &mut out.slice
+    )?;
+    let mut value = [0.0];
+    (device.stream().memcpy_dtoh(&out.slice, &mut value))
+        .map_err(|e| cuda_error("a dot product from the device", e))?;
+    device.synchronize()?;
+    Ok(value[0])
+}
+
+/// The dot product of `a` and `b`, a value per voxel of a grid of `dims` voxels, on `device` as
+/// the solver's conjugate gradient takes it over the tissue ([`grid_dot`]), for the tests.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub(crate) fn tissue_dot(
+    device: &CudaDevice,
+    dims: [usize; 3],
+    a: &[f64],
+    b: &[f64],
+) -> Result<f64, VoxelError> {
+    let vector = vector_module(device)?;
+    let kernels = [vector.function("brick_dot")?, vector.function("dot_tree")?];
+    let (a, b) = (Buffer::from_host(device, a)?, Buffer::from_host(device, b)?);
+    let mut partial = Buffer::zeros(device, brick_count(dims).max(1))?;
+    let mut out = Buffer::zeros(device, 1)?;
+    let scratch = (&mut partial, &mut out);
+    grid_dot(
+        device,
+        [&kernels[0], &kernels[1]],
+        dims,
+        [&a.slice, &b.slice],
+        scratch,
+    )
 }
 
 #[cfg(test)]

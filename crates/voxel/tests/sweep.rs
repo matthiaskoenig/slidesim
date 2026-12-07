@@ -6,9 +6,9 @@ use contracts::{Coefficient, Condition, FieldSpec, Inflow, Precision, VoxelOptio
 use vessels::TreeId;
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::reduce::{
-    Accumulator, Neumaier, brick_count, brick_sum, chunk_sum, chunks, grid_sum, list_sum,
-    tree_combine,
+    Accumulator, Neumaier, brick_count, brick_sum, chunk_sum, chunks, tree_combine,
 };
+use voxel::testing::sweep_parts;
 use voxel::transport::{DIFFUSION_SAFETY, Transport, TransportPlan};
 use voxel::{Fractions, Grid, PerfusionProblem, VoxelError};
 
@@ -568,10 +568,22 @@ fn set_10_trees_bolus() -> (TransportPlan, Transport) {
     (plan, transport)
 }
 
+/// The bits of each part's running sum and compensation.
+fn part_bits(parts: &[Neumaier]) -> Vec<(u64, u64)> {
+    (parts.iter())
+        .map(|p| {
+            let (sum, compensation) = p.parts();
+            (sum.to_bits(), compensation.to_bits())
+        })
+        .collect()
+}
+
 #[test]
 fn the_amounts_are_brick_sums_of_the_state() {
     // The tissue's `S_c u_c` per fixed brick of the grid and the nodes' per chunk of 4096 nodes,
-    // each combined in the fixed tree: the shape that does not depend on a partition.
+    // each part's running sum and compensation the bits of `brick_sum` and `chunk_sum`, and the
+    // amounts the parts combined in the fixed tree: the shape that does not depend on a
+    // partition.
     let (plan, mut transport) = set_10_trees_bolus();
     transport.advance(20.0 * plan.dt()).unwrap();
     let u = transport.state().unwrap();
@@ -579,14 +591,19 @@ fn the_amounts_are_brick_sums_of_the_state() {
     let nodes = plan.cells() - tissue;
     assert!(nodes > 0, "set 10 trees has nodes");
     let dims = plan.sizes().dims;
-    let (blood, lumen) = on_one_thread(|| {
-        let blood = grid_sum::<Neumaier>(dims, |v| {
-            (plan.cell_of_voxel(v as usize)).map(|c| storage[c] * u[c])
-        });
-        let lumen = list_sum::<Neumaier>(nodes, |n| storage[tissue + n] * u[tissue + n]);
-        (blood.value(), lumen.value())
-    });
+    let amount = |c: usize| storage[c] * u[c];
+    let mut want: Vec<Neumaier> = (0..brick_count(dims) as u64)
+        .map(|b| brick_sum(dims, b, |v| plan.cell_of_voxel(v as usize).map(amount)))
+        .collect();
+    let bricks = want.len();
+    want.extend(
+        (0..chunks(nodes)).map(|k| chunk_sum::<Neumaier>(nodes, k, |n| amount(tissue + n))),
+    );
+    let parts = sweep_parts(&transport).unwrap();
+    assert_eq!(part_bits(&parts.amounts), part_bits(&want));
+    let (blood, lumen) = want.split_at(bricks);
     let amounts = transport.amounts().unwrap();
+    let (blood, lumen) = (tree_combine(blood).value(), tree_combine(lumen).value());
     assert_eq!(
         amounts.blood.to_bits(),
         blood.to_bits(),
@@ -630,6 +647,8 @@ fn the_continuity_is_brick_sums_over_the_steps() {
             sum.merge(chunk_sum(nodes, k, |n| h * d[c(n)] * u[c(n)]));
         }
     }
+    let parts = sweep_parts(&transport).unwrap();
+    assert_eq!(part_bits(&parts.continuity), part_bits(&sums));
     let want = tree_combine(&sums).value();
     let got = transport.boundary().unwrap().continuity;
     assert_ne!(want, 0.0, "set 10 trees has a continuity residual");

@@ -13,6 +13,7 @@ use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
 use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
+use voxel::reduce::{Accumulator, Plain, grid_sum};
 use voxel::testing::{self, cuda_or_skip};
 use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
@@ -732,6 +733,39 @@ fn a_beads_grid_past_32_bit_indices_is_refused_on_the_gpu_before_allocating() {
                 Err(VoxelError::Capacity { .. })
             ),
             "{precision:?}"
+        );
+    }
+}
+
+/// A value in [-1, 1) of index `i` and seed `seed`, fixed (a splitmix64 of them).
+fn mixed(i: u64, seed: u64) -> f64 {
+    let mut z = i.wrapping_add(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+}
+
+#[test]
+fn a_device_dot_is_the_plain_grid_sum_of_its_bricks_bit_for_bit() {
+    // The device perfusion's dot product over the voxels (`brick_dot`, then `dot_tree`) against
+    // the CPU's plain sum per fixed brick combined in the fixed tree, on a grid whose last bricks
+    // are cut short and on one of more bricks than the tree's block has threads (1683 > 1024),
+    // with values of many magnitudes, so that another order of the additions shows in the bits.
+    let Some(dev) = cuda_or_skip() else { return };
+    for dims in [[83, 47, 37], [520, 260, 40]] {
+        let n = dims.iter().product::<usize>() as u64;
+        let scale = |i: u64| 10f64.powi((i % 13) as i32 - 6);
+        let a: Vec<f64> = (0..n).map(|i| mixed(i, 1) * scale(i)).collect();
+        let b: Vec<f64> = (0..n).map(|i| mixed(i, 2)).collect();
+        let want = (ThreadPoolBuilder::new().num_threads(4).build().unwrap())
+            .install(|| grid_sum::<Plain>(dims, |v| Some(a[v as usize] * b[v as usize])));
+        let got = testing::device_grid_dot(&dev, dims, &a, &b).unwrap();
+        assert_eq!(
+            got.to_bits(),
+            want.value().to_bits(),
+            "{dims:?}: {got} {}",
+            want.value()
         );
     }
 }
