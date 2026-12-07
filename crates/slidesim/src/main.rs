@@ -150,13 +150,21 @@ where one opens, else the CPU). It writes in DIR:
   summary.json            voxel-summary/1: the device asked for and used, the threads, the grid,
                           the perfusion (flows per root, bead tag and terminal in um^3/s, the
                           solver's iterations, residual and imbalance) and the time (s) of each
-                          phase: setup, perfusion, transport, cells, output and total (the wall
-                          time; on a GPU the cells' split steps the time of their kernels); with
-                          cells their split steps, Rodas3 steps and largest projection
+                          phase: setup, perfusion, transport, cells, observation, output and
+                          total (the wall time; on a GPU the cells' split steps the time of their
+                          kernels); with cells their split steps, Rodas3 steps and largest
+                          projection; with voxel.regions, mri or ct the observation: its regions
+                          (all first), the MRI's level, the lumen voxels and those no vessel
+                          piece reaches, and its times
   result.zarr             the store result/3 (Zarr v3, OME-Zarr 0.5 multiscale images in shards,
-                          zstd): the properties pressure (Pa), lumen_fraction, tissue_fraction
-                          and, with beads, bead_tag, each a pyramid of levels down to one chunk
-                          of 64^3 voxels; the vessel pieces with their flow; the totals
+                          zstd), each image a pyramid of levels down to one chunk of 64^3
+                          voxels: the properties pressure (Pa), lumen_fraction, tissue_fraction
+                          and, with beads, bead_tag; per output time the images fields/<field>
+                          (mM), with cells fields/cells.<state> (each species state of the
+                          cells, mM in its compartment), with mri fields/mri (the signal, its
+                          level mri_level of the root attributes the MRI volume) and with ct
+                          fields/ct (HU); the vessel pieces with their flow and per field their
+                          lumen's concentration; the totals, with regions per region
 
 The cell model of a study with cells is compiled at the start of the run: by the finite elements
 with $CC (or cc); by the voxel engine on the CPU as C++17 with $CXX -x c++ -std=c++17 (or c++),
@@ -324,6 +332,26 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                      number {:.3e}, balance residual {:.3e}",
                     t.field, t.steps, t.dt, t.depth, t.courant, t.residual
                 );
+            }
+            if let Some(o) = &summary.observation {
+                let mri = o
+                    .mri_level
+                    .map_or("no MRI".to_string(), |l| format!("MRI at level {l}"));
+                println!(
+                    "observation: {} region{} ({}), {mri}, {} lumen voxels, {} unreached",
+                    o.regions.len(),
+                    if o.regions.len() == 1 { "" } else { "s" },
+                    o.regions.join(", "),
+                    o.lumen_voxels,
+                    o.lumen_unreached
+                );
+                if o.lumen_unreached > 0 {
+                    eprintln!(
+                        "warning: {} of the {} lumen voxels reach no voxel holding vessel pieces \
+                         through lumen voxels: their lumen counts with concentration 0",
+                        o.lumen_unreached, o.lumen_voxels
+                    );
+                }
             }
             if let Some(c) = &summary.cells {
                 println!(

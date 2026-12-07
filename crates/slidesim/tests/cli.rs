@@ -2881,6 +2881,61 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
     assert!(line.contains("sweep depth"), "{line}");
 }
 
+/// A voxel study with regions and MRI prints its observation on stdout: the regions (`all`
+/// first), the MRI's level and the lumen voxels with those no vessel piece reaches, which a
+/// warning on stderr names where there are any; the summary has the same. The help of `run`
+/// names the observation's phase and summary and its images in the store.
+#[test]
+fn the_voxel_run_prints_its_observation() {
+    let help = slidesim(&["run".to_string(), "--help".to_string()]);
+    assert_success(&help);
+    for named in [
+        "cells, observation, output",
+        "with voxel.regions, mri or ct the observation",
+        "fields/cells.<state>",
+        "fields/mri",
+        "mri_level",
+        "fields/ct",
+    ] {
+        assert!(help.stdout.contains(named), "{named}: {}", help.stdout);
+    }
+    let dir = scratch("the_voxel_run_prints_its_observation");
+    let study = voxel_study_over(&dir, "trees", 1000.0, &[0.0, 1.0], |study| {
+        study["voxel"] = serde_json::json!({
+            "regions": [{"id": "left", "min_um": [0, 0, 0], "max_um": [50000, 100000, 20000]}],
+            "mri": {"field_t": 3.0, "agents": [{"field": "ged"}]},
+        });
+    });
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim(&run_args);
+    assert_success(&run);
+    let summary = summary_json(&out);
+    let observation = &summary["observation"];
+    let (voxels, unreached) = (
+        observation["lumen_voxels"].as_u64().unwrap(),
+        observation["lumen_unreached"].as_u64().unwrap(),
+    );
+    assert!(voxels > 0, "{observation}");
+    let line = (run.stdout.lines())
+        .find(|l| l.starts_with("observation: "))
+        .unwrap_or_else(|| panic!("{}", run.stdout));
+    assert_eq!(
+        line,
+        format!(
+            "observation: 2 regions (all, left), MRI at level 0, {voxels} lumen voxels, \
+             {unreached} unreached"
+        )
+    );
+    assert_eq!(
+        run.stderr.contains("warning: ") && run.stderr.contains("reach no voxel holding"),
+        unreached > 0,
+        "{}",
+        run.stderr
+    );
+}
+
 /// A voxel study with the cells of the study of set 10 of the finite elements (its model by its
 /// absolute path) runs them in every tissue voxel: the summary reports their split steps and
 /// their phase, valid against the schema, the stdout line tells of them, and the totals hold the

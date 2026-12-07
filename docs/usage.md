@@ -352,10 +352,12 @@ perfusion, needing 24.9 GB of the 24.8 GB free. The transport's flows and the or
 are built on the device from the perfusion's pressures there (the build of the flows), at a peak of
 69 bytes per voxel for set 10 with beads at 100 um and 88 for set 1000 in the trees mode (measured),
 below the sweep's. A grid too large is refused right after the perfusion problem is assembled,
-before the solve, the error naming the bytes needed and free; that check counts the graph of a step
+before the solve, the error naming the bytes needed and free; that check counts the observation's
+arrays, which the run makes before the perfusion, with the build of the flows as well as with the
+sweep, and the graph of a step
 at a depth of eight times the grid's voxels along x, y and z together, above the depths measured (at
 most 7.1 times), and the transport checks again with its depth before it allocates. The host needs
-at least 210 bytes per voxel on the CPU and 47 with a GPU (about 10 % below the peak of the run's
+at least 200 bytes per voxel on the CPU and 47 with a GPU (about 10 % below the peak of the run's
 phases measured: on the CPU the plan of the first field, the perfusion's problem and solution
 dropped before the last field's transport; on a GPU the perfusion, whose pressures stay on the
 device for the plan, the faces' conductances copied beside them, the plan and the steps taking 20 to
@@ -363,14 +365,17 @@ device for the plan, the faces' conductances copied beside them, the plan and th
 the plan is built (at most 16 bytes per voxel) and two page-locked buffers of an output time's
 levels, kept to the run's end; a study of several fields holds every field's transport at once,
 which steps them together, and each field but one adds at least 152 bytes per voxel on the CPU (its
-plan and state, measured 170 with beads and with trees at 200 um) and none on a GPU, whose fields share
+plan and state, measured 170 with beads and with trees at 200 um while each plan kept its own copy
+of the tissue fractions, 4 bytes, which the plans now share) and none on a GPU, whose fields share
 the flows; with cells each tissue voxel's cell adds 8 bytes per value on the CPU, its step and its
 stored states, and 4 for its voxel's index, and on a GPU, which holds the cells, at most 5 bytes per
 voxel to the plan and the steps, below the perfusion's peak; the observation, the images of the
-cells' species and the regions, the MRI and the CT, adds at least 3 bytes per voxel to every phase,
-its copy of the tissue fractions, and its images at an output time, made and handed to the writer
-one at a time, at least 5 more to the steps on the CPU and 15 on a GPU, whose cells it copies state
-by state, measured 5.2, 11 and 21 on set 10 with trees at 200 um); a grid the host has too little
+cells' species and the regions, the MRI and the CT, shares the problem's tissue fractions and adds
+its lumen map to the perfusion and the plan, at most 1.3 bytes per voxel and not counted, and to
+the steps its images at an output time, made (on a GPU on the device) and handed to the writer one
+at a time, and on a GPU the tissue fractions it keeps once the problem is dropped: at least 3 bytes
+per voxel on the CPU and 6 on a GPU, measured at least 3.8 and 7.0 on set 10 with trees at 200
+um); a grid the host has too little
 memory for is refused before the vessel set is read. The well links of the trees mode
 take no host memory that grows with them: the CPU's sweep finds them from the terminals' balls, and
 a GPU builds their table on the device. On one RTX 4090 (measured on 2026-12-06, 32 host threads) a
