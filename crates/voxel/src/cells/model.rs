@@ -215,6 +215,12 @@ impl CellModel {
     pub fn amount_count(&self) -> usize {
         1 + (self.stored.iter()).filter(|&&k| self.species[k]).count()
     }
+
+    /// The id of the model's compartment of the cells, `cells.volumes.cells`: the second point
+    /// parameter of its source.
+    pub fn cells_compartment(&self) -> &str {
+        &self.source.parameter_ids[1]
+    }
 }
 
 /// The refusal of a cell model, its message `message`.

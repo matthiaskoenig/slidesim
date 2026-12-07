@@ -432,7 +432,7 @@ The options of the engine, `voxel`, all optional:
 | `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |
 | `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1 and with `cells` their `split_step`, giving at most a million curve times over `time.end` (the end among them; the error names the least step); with `cells` a whole multiple of `cells.split_step` (to 1e-9 relative), else curve times would cut the split steps and the cells run more often; the transport stops at each, the step before it shortened to it |
 | `regions` | boxes of the grid whose time courses a run reports besides the whole grid's (`all`, implicit): `[{"id", "min_um", "max_um"}]`; a voxel belongs to a region where its centre lies in `[min_um, max_um)` on every axis. The `id` is non-empty, not `all`, holds neither `/` nor `.` and is given once; `min_um < max_um` on every axis, finite, and the box holds a voxel centre of the grid |
-| `mri` | the MRI protocol of a spoiled gradient echo signal: `level` (the level of the result pyramid, default 0, at most the coarsest level of the grid; set 10 at 1000 um has levels 0 and 1 only), `field_t` (the field strength in T, one of 1.41, 1.5, 3, 4.7 and 7; required where an agent leaves `r1.blood` out), `tr_s` (0.1), `te_s` (0.005), `t1_s` (0.55) and `t2s_s` (0.045) of the tissue without agent and `m0` (1), each finite and > 0, `flip_deg` in (0, 180) (80), and `agents`, `[{"field", "cell_species", "r1", "r2s"}]`. An agent's `field` is one of the study's; `cell_species` is the species of the cell model whose amount in the cells is the concentration there, required for the field `cells.species` couples and refused without `cells`; `r1` and `r2s` give each of `blood`, `lumen` and `cells` in 1/(mM s). Defaults: `r1.cells` 14.6 (the model's `r1_ged`), `r1.blood` gadoxetate's r1 in rat blood at 37 C at `field_t` from Ziemian et al. 2021 (NMR Biomed 34:e4401, doi:10.1002/nbm.4401, Table 2, blood: 7.5 at 1.41 T, 8.1 at 1.5 T, 6.4 at 3 T, 6.4 at 4.7 T, 6.2 at 7 T), `r1.lumen` the blood's, and every `r2s` 0 (the model fixes T2*) |
+| `mri` | the MRI protocol of a spoiled gradient echo signal: `level` (the level of the result pyramid, default 0, at most the coarsest level of the grid; set 10 at 1000 um has levels 0 and 1 only), `field_t` (the field strength in T, one of 1.41, 1.5, 3, 4.7 and 7; required where an agent leaves `r1.blood` out), `tr_s` (0.1), `te_s` (0.005), `t1_s` (0.55) and `t2s_s` (0.045) of the tissue without agent and `m0` (1), each finite and > 0, `flip_deg` in (0, 180) (80), and `agents`, `[{"field", "cell_species", "r1", "r2s"}]`. An agent's `field` is one of the study's; `cell_species` is the species of the cell model whose amount in the cells is the concentration there, required for the field `cells.species` couples, refused for every other field and without `cells`; `r1` and `r2s` give each of `blood`, `lumen` and `cells` in 1/(mM s). Defaults: `r1.cells` 14.6 (the model's `r1_ged`), `r1.blood` gadoxetate's r1 in rat blood at 37 C at `field_t` from Ziemian et al. 2021 (NMR Biomed 34:e4401, doi:10.1002/nbm.4401, Table 2, blood: 7.5 at 1.41 T, 8.1 at 1.5 T, 6.4 at 3 T, 6.4 at 4.7 T, 6.2 at 7 T), `r1.lumen` the blood's, and every `r2s` 0 (the model fixes T2*) |
 | `ct` | the CT protocol: `hu0` (the attenuation in HU of the tissue without agent) and `agents`, `[{"field", "cell_species", "k"}]` with `k` the HU per mM in the blood, the lumen and the cells, all required and finite; `field` and `cell_species` as for `mri` |
 
 The engine solves the steady perfusion, transports every field of the study through it together from
@@ -867,9 +867,9 @@ multiscale images of the voxel grid on Zarr v3. Its root attributes are `{"slide
 `Result3Meta::check`): `contract` (`result/3`), the `grid` (`min_um`, the lower corner of the box,
 x y z; `voxel_um`; `dims`, the voxels along x, y and z), the output `times` (s, the indices along
 `t` of every field), the names of the images of `fields` and `properties`, in order, and
-`mri_level`, the level of the image `mri` that is the MRI volume (`voxel.mri.level`; `null`
-without the image, which it requires; at most the grid's coarsest level). Units: length um, time
-s, pressure Pa, flow um^3/s.
+`mri_level`, the level of the image `mri` that is the MRI volume (`voxel.mri.level`; given
+exactly with the image, `null` without it; at most the grid's coarsest level). Units: length um,
+time s, pressure Pa, flow um^3/s.
 
 | Node | dtype | shape | chunks | Meaning |
 | --- | --- | --- | --- | --- |
@@ -988,15 +988,15 @@ With `voxel.regions`, `voxel.mri` or `voxel.ct`, after every field's totals, per
 | --- | --- |
 | `region.<r>.<id>.amount.blood` | the amount of the field in the blood of the region's voxels |
 | `region.<r>.<id>.amount.lumen` | the amount in the lumen of the vessel pieces lying in the region's voxels (a voxel's own pieces, those whose midpoint lies in it); for `all` with the pieces outside the box too, which lie in no region |
-| `region.<r>.<id>.amount.cells` | for the field of the cells only: the field's amount in the cells of the region's voxels, as `<id>.amount.cells` |
+| `region.<r>.<id>.amount.cells` | for the field of the cells only: the field's amount in the hepatocytes of the region's voxels, the species of the coupled species' conservation law in `cells.volumes.cells` each weighted by its coefficient over the coupled species' (the concentration the MRI and the CT see there); unlike `<id>.amount.cells` without the species in a compartment of a fixed size (the bile, the intestinal lumen), which are no cells |
 | `region.<r>.<id>.mean.blood`, `.mean.lumen`, `.mean.cells` | the amount over the compartment's volume in the region (the blood volume of its voxels, the lumen volume of its pieces, the cell volume `(1 - porosity) * tissue_fraction` of its voxels with a cell), in mM; NaN where the volume is 0 |
 
 and per region, after its fields', `region.<r>.mri` (the mean MRI signal over the region's voxels
 with a finite signal, units `1`) and `region.<r>.ct` (the mean attenuation, HU), with the
 protocols. Each sum runs over the voxels per fixed brick of 16^3 voxels combined in a fixed tree
 (the pieces of a voxel and those outside the box in the order of their indices), so the curves are
-the same bits on any number of threads; `all`'s amounts are those of the field's totals to
-rounding (1e-12 relative), its cells' the same bits. The observation runs on the CPU alone so far:
+the same bits on any number of threads; `all`'s blood and lumen amounts are those of the field's
+totals to rounding (1e-12 relative). The observation runs on the CPU alone so far:
 a run on a CUDA device of a study with regions, MRI or CT is refused before the device is opened
 (`--device cuda`) or once it has opened one (`auto`), naming the reason. An agent's
 `cell_species` that is no species state of the cell model in `cells.volumes.cells` is refused as

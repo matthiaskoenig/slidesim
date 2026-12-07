@@ -61,7 +61,7 @@ impl Result3Meta {
     /// names of the fields and of the properties each unique among them, none empty and none
     /// holding `/` (a name is a node of the store), no field named as an array of the vessel
     /// pieces (`start`, `end`, `radius`, `tree`, `flow`), beside which `vessels/<field>` holds
-    /// its lumen concentrations, and an `mri_level` only beside the image `mri` and at most the
+    /// its lumen concentrations, and an `mri_level` exactly beside the image `mri`, at most the
     /// coarsest level of the grid.
     ///
     /// Errors: [`ContractError::UnsupportedVersion`] for another contract,
@@ -123,8 +123,15 @@ impl Result3Meta {
                  beside which vessels/<field> holds a field's lumen concentrations"
             )));
         }
+        let has_mri = self.fields.iter().any(|f| f == "mri");
+        if has_mri && self.mri_level.is_none() {
+            return Err(invalid(
+                "fields: the image 'mri' without an mri_level, the level that is the MRI volume"
+                    .into(),
+            ));
+        }
         if let Some(m) = self.mri_level {
-            if !self.fields.iter().any(|f| f == "mri") {
+            if !has_mri {
                 return Err(invalid(format!(
                     "mri_level {m}: the fields have no image 'mri' whose level it names"
                 )));

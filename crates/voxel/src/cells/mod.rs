@@ -56,6 +56,10 @@ pub struct CellStats {
     pub projection: f64,
 }
 
+/// What [`Cells::each_state`] hands each state's values to: the state's place among the stored
+/// states and its concentration per voxel.
+pub type EachState<'a> = dyn FnMut(usize, Vec<f32>) -> Result<(), VoxelError> + 'a;
+
 /// The cells of a transport, where it runs.
 #[derive(Debug)]
 pub enum Cells {
@@ -172,13 +176,30 @@ impl Cells {
 
     /// Per stored state ([`CellModel::stored`]) its concentration in its compartment per voxel
     /// ([`crate::Grid::index`] order): a species' amount over its compartment's share of the
-    /// voxel (or its fixed size), another state's value; NaN in a voxel without a cell.
+    /// voxel (or its fixed size), another state's value; NaN in a voxel without a cell. Every
+    /// state at once ([`Cells::each_state`] holds one at a time).
     ///
     /// Errors: none on the CPU; [`VoxelError::Cuda`] where a copy fails.
     pub fn states(&self) -> Result<Vec<Vec<f32>>, VoxelError> {
+        let all: Vec<usize> = (0..self.model().stored.len()).collect();
+        let mut states = Vec::with_capacity(all.len());
+        self.each_state(&all, &mut |_, values| {
+            states.push(values);
+            Ok(())
+        })?;
+        Ok(states)
+    }
+
+    /// The concentration per voxel of each stored state of `states` (places among
+    /// [`CellModel::stored`]) as [`Cells::states`] gives it, handed to `each` with its place one
+    /// state after the other in the order of `states`, so the host holds one state's values at a
+    /// time (on a CUDA device each state copied from it in turn).
+    ///
+    /// Errors: those of `each`; [`VoxelError::Cuda`] where a copy from a CUDA device fails.
+    pub fn each_state(&self, states: &[usize], each: &mut EachState<'_>) -> Result<(), VoxelError> {
         match self {
-            Cells::Cpu(cells) => Ok(cells.states()),
-            Cells::Cuda(cells) => cells.states(),
+            Cells::Cpu(cells) => cells.each_state(states, each),
+            Cells::Cuda(cells) => cells.each_state(states, each),
         }
     }
 
@@ -211,6 +232,14 @@ impl Cells {
             Cells::Cuda(_) => Err(invalid(
                 "the tests set the cells' states on the CPU alone".into(),
             )),
+        }
+    }
+
+    /// The cell model of the cells.
+    pub fn model(&self) -> &CellModel {
+        match self {
+            Cells::Cpu(cells) => cells.model(),
+            Cells::Cuda(cells) => cells.model(),
         }
     }
 

@@ -190,8 +190,8 @@ pub(super) struct Stepped {
 /// without cells, so the cells change no other field's numbers. At every stop it
 /// takes each field's totals, with the amounts of the cells in their field's
 /// ([`Curves::take`]), and the observation's curves where it takes them
-/// ([`Observation::take`]); at each output time it submits the observation's images to
-/// `writer` ([`Observation::volumes`], their levels from [`Observation::first_level`]) and
+/// ([`Observation::at`], [`crate::observe::Snapshot::curves`]); at each output time it submits
+/// the observation's images to `writer` one at a time ([`crate::observe::Snapshot::images`]) and
 /// each field's levels
 /// ([`Transport::field_levels`], each coarse level weighted by the blood volume of its voxels),
 /// every level or without levels 0 and 1 ([`FieldLevels::Coarse`]) at a time
@@ -204,7 +204,8 @@ pub(super) struct Stepped {
 /// Errors: those of [`Transport::advance_with`], [`Transport::amounts`],
 /// [`Transport::boundary`], [`Transport::field_levels`], [`Transport::nodes`], of the cells
 /// ([`Cells::step`], [`Cells::amounts`]: a [`VoxelError::CellStep`] where the cell model of a
-/// voxel fails), of the observation ([`Observation::take`], [`Observation::volumes`]) and of
+/// voxel fails), of the observation ([`Observation::at`],
+/// [`crate::observe::Snapshot::images`]) and of
 /// `writer`.
 pub(super) fn steps(
     run: &Steps<'_>,
@@ -281,32 +282,37 @@ pub(super) fn steps(
         }
         let transports: Vec<&Transport> = fields.iter().map(|f| &f.run.transport).collect();
         let of_cells = cells.as_ref().map(|cells| &cells.cells);
-        if let Some(observation) = run.observation.filter(|o| o.takes_curves()) {
+        let observing = run
+            .observation
+            .filter(|o| o.takes_curves() || stop.output.is_some());
+        if let Some(observation) = observing {
+            // The view of the states once for the curves and the images.
             let taking = Instant::now();
-            curves.push(observation.take(&transports, of_cells)?);
+            let now = observation.at(&transports, of_cells)?;
+            if observation.takes_curves() {
+                curves.push(now.curves());
+            }
             curves_time += taking.elapsed().as_secs_f64();
-        }
-        if let (Some(i), Some(observation)) = (stop.output, run.observation) {
-            let levels = if full(stop.t) {
-                FieldLevels::All
-            } else {
-                FieldLevels::Coarse
-            };
-            let making = Instant::now();
-            let volumes = observation.volumes(&transports, of_cells)?;
-            volumes_time += making.elapsed().as_secs_f64();
-            for (name, values, weight) in volumes {
-                let making = Instant::now();
-                let first = observation.first_level(&name, levels);
-                let made = observation.image_levels(values, weight, first);
-                volumes_time += making.elapsed().as_secs_f64();
-                let writing = Instant::now();
-                writer.submit(OutputJob::Image {
-                    name,
-                    time: i,
-                    levels: PendingLevels::ready(first, made),
+            if let Some(i) = stop.output {
+                let levels = if full(stop.t) {
+                    FieldLevels::All
+                } else {
+                    FieldLevels::Coarse
+                };
+                // Each image handed to the writer once made, before the next is made.
+                let (making, mut writing) = (Instant::now(), 0.0);
+                now.images(levels, &mut |image| {
+                    let submitting = Instant::now();
+                    writer.submit(OutputJob::Image {
+                        name: image.name,
+                        time: i,
+                        levels: PendingLevels::ready(image.first, image.levels),
+                    })?;
+                    writing += submitting.elapsed().as_secs_f64();
+                    Ok(())
                 })?;
-                images_output += writing.elapsed().as_secs_f64();
+                volumes_time += making.elapsed().as_secs_f64() - writing;
+                images_output += writing;
             }
         }
         drop(transports);

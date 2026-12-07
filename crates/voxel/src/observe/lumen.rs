@@ -170,7 +170,12 @@ impl LumenMap {
 
 /// The group of each of the voxels with lumen `voxels` (ascending) of `grid`: the search of
 /// [`LumenMap`] from the voxels holding pieces `sources` (ascending; group `g` is `sources[g]`).
+/// Each step keeps per voxel with lumen the best offer so far, a key of the squared distance to
+/// the group's voxel and the group (an atomic minimum, the same whatever the order of the
+/// offers), so the search holds 13 bytes per voxel with lumen and its frontier.
 fn search(grid: &Grid, sources: &[u32], voxels: &[u32]) -> Vec<u32> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
     let lumen = |v: u32| voxels.binary_search(&v).ok();
     let mut groups = vec![NONE; voxels.len()];
     let mut frontier: Vec<(u32, u32)> = (sources.iter().enumerate())
@@ -181,48 +186,68 @@ fn search(grid: &Grid, sources: &[u32], voxels: &[u32]) -> Vec<u32> {
             groups[l] = g;
         }
     }
+    let best: Vec<AtomicU64> = (0..voxels.len())
+        .map(|_| AtomicU64::new(u64::MAX))
+        .collect();
+    let claimed: Vec<AtomicBool> = (0..voxels.len()).map(|_| AtomicBool::new(false)).collect();
     let dims = grid.dims;
-    while !frontier.is_empty() {
-        let taken = &groups;
-        // Each voxel of the frontier offers its group to its neighbours with lumen not yet
-        // reached, with the squared distance of a neighbour to the group's voxel.
-        let mut offers: Vec<(usize, u64, u32)> = (frontier.par_iter())
-            .flat_map_iter(|&(v, g)| {
-                let [i, j, k] = grid.ijk(v as usize);
-                let source = grid.ijk(sources[g as usize] as usize);
-                let mut offers = Vec::new();
-                for dk in -1i64..=1 {
-                    for dj in -1i64..=1 {
-                        for di in -1i64..=1 {
-                            let n = [i as i64 + di, j as i64 + dj, k as i64 + dk];
-                            if (n == [i as i64, j as i64, k as i64])
-                                || (0..3).any(|a| n[a] < 0 || n[a] >= dims[a] as i64)
-                            {
-                                continue;
-                            }
-                            let n = n.map(|c| c as usize);
-                            let Some(l) = lumen(grid.index(n) as u32) else {
-                                continue;
-                            };
-                            if taken[l] == NONE {
-                                let d2: u64 = (0..3)
-                                    .map(|a| (n[a] as i64 - source[a] as i64).pow(2) as u64)
-                                    .sum();
-                                offers.push((l, d2, g));
-                            }
-                        }
+    // The neighbours with lumen not yet reached of the frontier's voxel `v` of the group `g`,
+    // each with its offer's key: the squared distance to the group's voxel (saturating at
+    // 2^32 - 1: offers as far apart tie on the group) above the group.
+    let neighbours = |v: u32, g: u32, groups: &[u32], each: &mut dyn FnMut(usize, u64)| {
+        let [i, j, k] = grid.ijk(v as usize);
+        let source = grid.ijk(sources[g as usize] as usize);
+        for dk in -1i64..=1 {
+            for dj in -1i64..=1 {
+                for di in -1i64..=1 {
+                    let n = [i as i64 + di, j as i64 + dj, k as i64 + dk];
+                    if (n == [i as i64, j as i64, k as i64])
+                        || (0..3).any(|a| n[a] < 0 || n[a] >= dims[a] as i64)
+                    {
+                        continue;
+                    }
+                    let n = n.map(|c| c as usize);
+                    let Some(l) = lumen(grid.index(n) as u32) else {
+                        continue;
+                    };
+                    if groups[l] == NONE {
+                        let d2: u64 = (0..3)
+                            .map(|a| (n[a] as i64 - source[a] as i64).pow(2) as u64)
+                            .sum();
+                        each(l, (d2.min(u64::from(u32::MAX)) << 32) | u64::from(g));
                     }
                 }
-                offers
+            }
+        }
+    };
+    while !frontier.is_empty() {
+        let taken = &groups;
+        // Each voxel of the frontier offers its group to its neighbours: the nearest group's
+        // voxel takes each, of equals the lowest (the least key).
+        frontier.par_iter().for_each(|&(v, g)| {
+            neighbours(v, g, taken, &mut |l, key| {
+                best[l].fetch_min(key, Relaxed);
+            });
+        });
+        // The voxels reached in this step, each once.
+        let mut reached: Vec<u32> = (frontier.par_iter())
+            .flat_map_iter(|&(v, g)| {
+                let mut reached = Vec::new();
+                neighbours(v, g, taken, &mut |l, _| {
+                    if !claimed[l].swap(true, Relaxed) {
+                        reached.push(l as u32);
+                    }
+                });
+                reached
             })
             .collect();
-        // The nearest group's voxel takes each, of equals the lowest.
-        offers.par_sort_unstable();
-        offers.dedup_by_key(|offer| offer.0);
-        for &(l, _, g) in &offers {
-            groups[l] = g;
+        reached.par_sort_unstable();
+        for &l in &reached {
+            groups[l as usize] = best[l as usize].load(Relaxed) as u32;
         }
-        frontier = offers.iter().map(|&(l, _, g)| (voxels[l], g)).collect();
+        frontier = (reached.iter())
+            .map(|&l| (voxels[l as usize], groups[l as usize]))
+            .collect();
     }
     groups
 }

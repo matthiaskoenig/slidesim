@@ -233,6 +233,7 @@ pub fn run_with(
         voxels,
         fields: study.fields.len(),
         cells: cell_model.as_ref().map(|model| model.stored.len()),
+        observation: cell_model.is_some() || observe::observes(&options),
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);

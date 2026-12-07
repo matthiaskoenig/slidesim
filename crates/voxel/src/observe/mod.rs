@@ -51,7 +51,7 @@ pub enum ImageWeight {
     Plain,
 }
 
-/// The signals of each voxel ([`Observation::signals`]), in double, NaN in a bead voxel.
+/// The signals of each voxel ([`Snapshot::signals`]), in double, NaN in a bead voxel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Signals {
     /// The MRI signal per voxel ([`crate::Grid::index`] order), where the study has MRI.
@@ -98,7 +98,7 @@ fn cell_state(model: &CellModel, key: &str, species: &str) -> Result<usize, Voxe
         None => Err(invalid(format!(
             "{key}.cell_species '{species}': not a species state of the cell model in \
              cells.volumes.cells '{}' ({})",
-            model.source.parameter_ids[1],
+            model.cells_compartment(),
             match k {
                 None => "the model has no such state".to_string(),
                 Some(k) if !model.species[k] => "the state is no species amount".to_string(),
@@ -155,9 +155,11 @@ struct CellsOf {
     /// The images of their species states: the name, the place among the stored states and the
     /// weight.
     images: Vec<(String, usize, ImageWeight)>,
-    /// The coupled law's states but the coupled species, by their place among the stored
-    /// states, with their coefficients over the coupled species'.
-    terms: Vec<(usize, f64)>,
+    /// The coupled law's species in the hepatocytes (`cells.volumes.cells`), by their place
+    /// among the stored states, with their coefficients over the coupled species': the field's
+    /// amount in the cells of the region curves (those of a compartment of a fixed size, the
+    /// bile and the like, are no cells).
+    in_cells: Vec<(usize, f64)>,
 }
 
 /// A time course of the curves: its name, units and description.
@@ -244,7 +246,11 @@ impl Observation {
                 Some(CellsOf {
                     porosity: fields[field].porosity,
                     images,
-                    terms: crate::cells::coupled_terms(model),
+                    in_cells: (crate::cells::coupled_terms(model).into_iter())
+                        .filter(|&(j, _)| {
+                            model.compartment[model.stored[j]] == CellCompartment::Cells
+                        })
+                        .collect(),
                 })
             }
             None => None,
@@ -340,7 +346,7 @@ impl Observation {
                 let of = |c: &str| match c {
                     "blood" => "the tissue's blood",
                     "lumen" => "the lumen of the vessel pieces lying in it",
-                    _ => "the cells",
+                    _ => "the hepatocytes (its law's species in cells.volumes.cells)",
                 };
                 for c in compartments {
                     columns.push(column(
@@ -384,7 +390,7 @@ impl Observation {
         !self.columns.is_empty()
     }
 
-    /// The names of the curves [`Observation::take`] gives, in its order: per region `r`
+    /// The names of the curves [`Snapshot::curves`] gives, in its order: per region `r`
     /// (`all` first) and field `id` `region.<r>.<id>.amount.blood`, `.amount.lumen`, for the
     /// field of the cells `.amount.cells`, then `region.<r>.<id>.mean.` of the same, and per
     /// region `region.<r>.mri` and `region.<r>.ct` where the study has them. None without
@@ -393,7 +399,7 @@ impl Observation {
         self.columns.iter().map(|c| c.name.clone()).collect()
     }
 
-    /// The totals of the curves `curves`, the values of [`Observation::take`] at each stop, a
+    /// The totals of the curves `curves`, the values of [`Snapshot::curves`] at each stop, a
     /// time course per name of [`Observation::names`].
     pub fn totals(&self, curves: &[Vec<f64>]) -> Vec<Total> {
         (self.columns.iter().enumerate())
@@ -498,75 +504,131 @@ fn shares(shares: &Shares, defaults: [f64; 3]) -> [f64; 3] {
 }
 
 impl Observation {
-    /// The curves now, a value per name of [`Observation::names`] in its order, of the
-    /// transports of the study's fields `transports` (in their order) and the cells `cells`:
-    /// each amount a sum over the voxels of the region per fixed brick of the grid
-    /// ([`crate::reduce`]), the lumen's over the pieces of each voxel (and for `all` then over
-    /// the pieces outside the box, ascending), the cells' the coupled field's amount in them
-    /// ([`crate::cells::CellAmounts::coupled`]); each mean the amount over the compartment's
-    /// volume (NaN where it is 0); the MRI's and the CT's the mean over the region's voxels of
-    /// their finite values. On the threads of the rayon pool it is called in; the same bits on
-    /// any number of them.
+    /// The observation of the transports of the study's fields `transports` (in their order) and
+    /// the cells `cells` now ([`Snapshot`]): its curves, its signals and its images, the lumen of
+    /// each group of the lumen map taken once for all of them.
     ///
-    /// Errors: [`VoxelError::Contract`] for transports other than one per field of the study,
-    /// cells missing where the study has them, and a transport or cells on a CUDA device (the
-    /// observation runs on the CPU alone so far).
-    pub fn take(
-        &self,
-        transports: &[&Transport],
-        cells: Option<&Cells>,
-    ) -> Result<Vec<f64>, VoxelError> {
-        let view = cpu::View::new(self, transports, cells)?;
-        Ok(view.curves())
-    }
-
-    /// The MRI signal and the CT attenuation of every voxel now, in double, NaN in a bead
-    /// voxel, of the transports `transports` and the cells `cells` as [`Observation::take`]
-    /// takes them.
-    ///
-    /// Errors: those of [`Observation::take`].
-    pub fn signals(
-        &self,
-        transports: &[&Transport],
-        cells: Option<&Cells>,
-    ) -> Result<Signals, VoxelError> {
-        let view = cpu::View::new(self, transports, cells)?;
-        Ok(Signals {
-            mri: self.mri.is_some().then(|| view.signal_values(true)),
-            ct: self.ct.is_some().then(|| view.signal_values(false)),
+    /// Errors: [`VoxelError::Contract`] for transports other than one per field of the study
+    /// where the study has regions, MRI or CT, cells missing where the study has them, and a
+    /// transport or cells on a CUDA device where the study has regions, MRI or CT (their
+    /// observation runs on the CPU alone so far; the cells' images are taken from a CUDA device
+    /// too).
+    pub fn at<'a>(
+        &'a self,
+        transports: &[&'a Transport],
+        cells: Option<&'a Cells>,
+    ) -> Result<Snapshot<'a>, VoxelError> {
+        if self.cells.is_some() && cells.is_none() {
+            return Err(invalid("the observation needs the cells".into()));
+        }
+        // The view of the transports and the cells on the CPU where the study has regions, MRI
+        // or CT; the cells' images alone need none.
+        let view = if self.takes_curves() {
+            Some(cpu::View::new(self, transports, cells)?)
+        } else {
+            None
+        };
+        Ok(Snapshot {
+            of: self,
+            cells,
+            view,
         })
     }
+}
 
-    /// The images now, level 0 of each ([`Observation::images`], in its order) with the weight
-    /// of its coarse levels: per species state of the cells its concentration in its
-    /// compartment ([`Cells::states`], NaN in a voxel without a cell), weighted by its
-    /// compartment's volume (plain for one of a fixed size); the MRI signal and the CT
-    /// attenuation ([`Observation::signals`] as `float`), plain.
+/// An image of the store besides the fields' at an output time ([`Snapshot::images`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Image {
+    /// Its name ([`Observation::images`]).
+    pub name: String,
+    /// How its coarse levels average a block.
+    pub weight: ImageWeight,
+    /// The first of its levels ([`Observation::first_level`]).
+    pub first: usize,
+    /// Its levels from `first` on ([`Observation::image_levels`]).
+    pub levels: Vec<Vec<f32>>,
+}
+
+/// The observation of a run's states at one time ([`Observation::at`]).
+pub struct Snapshot<'a> {
+    /// The observation.
+    of: &'a Observation,
+    /// The cells, where the study has them.
+    cells: Option<&'a Cells>,
+    /// The view of the transports and the cells on the CPU, where the study has regions, MRI
+    /// or CT.
+    view: Option<cpu::View<'a>>,
+}
+
+impl Snapshot<'_> {
+    /// The curves, a value per name of [`Observation::names`] in its order (none without
+    /// regions, MRI and CT): each amount a sum over the voxels of the region per fixed brick of
+    /// the grid ([`crate::reduce`]), the lumen's over the pieces of each voxel (and for `all`
+    /// then over the pieces outside the box, ascending), the cells' that of the coupled law's
+    /// species in the hepatocytes (`cells.volumes.cells`, each by its coefficient in the law);
+    /// each mean the amount over the compartment's volume (NaN where it is 0); the MRI's and the
+    /// CT's the mean over the region's voxels of their finite values. On the threads of the
+    /// rayon pool it is called in; the same bits on any number of them.
+    pub fn curves(&self) -> Vec<f64> {
+        self.view.as_ref().map_or_else(Vec::new, cpu::View::curves)
+    }
+
+    /// The MRI signal and the CT attenuation of every voxel, in double, NaN in a bead voxel;
+    /// `None` each where the study has no such protocol.
+    pub fn signals(&self) -> Signals {
+        let of = self.of;
+        let values = |mri: bool| {
+            let view = self.view.as_ref().expect("a view with MRI or CT");
+            view.signal_values(mri)
+        };
+        Signals {
+            mri: of.mri.is_some().then(|| values(true)),
+            ct: of.ct.is_some().then(|| values(false)),
+        }
+    }
+
+    /// The images ([`Observation::images`], in its order) at an output time of `levels`, each
+    /// handed to `each` once made, so the host holds one image's level 0 at a time: per species
+    /// state of the cells its concentration in its compartment ([`Cells::each_state`], NaN in a
+    /// voxel without a cell), its coarse levels weighted by its compartment's volume (plain for
+    /// one of a fixed size); the MRI signal and the CT attenuation as `float`, plain. Each from
+    /// its first level ([`Observation::first_level`]).
     ///
-    /// Errors: those of [`Observation::take`] where the study has MRI or CT, and of
-    /// [`Cells::states`].
-    pub fn volumes(
+    /// Errors: those of [`Cells::each_state`] and of `each`.
+    pub fn images(
         &self,
-        transports: &[&Transport],
-        cells: Option<&Cells>,
-    ) -> Result<Vec<(String, Vec<f32>, ImageWeight)>, VoxelError> {
-        let mut images = Vec::new();
-        if let Some(of) = &self.cells {
-            let cells = cells.ok_or_else(|| invalid("the observation needs the cells".into()))?;
-            let mut states = cells.states()?;
-            for (name, j, weight) in &of.images {
-                images.push((name.clone(), std::mem::take(&mut states[*j]), *weight));
+        levels: FieldLevels,
+        each: &mut dyn FnMut(Image) -> Result<(), VoxelError>,
+    ) -> Result<(), VoxelError> {
+        let of = self.of;
+        let mut make = |name: &str, values: Vec<f32>, weight: ImageWeight| {
+            let first = of.first_level(name, levels);
+            each(Image {
+                name: name.to_string(),
+                weight,
+                first,
+                levels: of.image_levels(values, weight, first),
+            })
+        };
+        if let (Some(cells_of), Some(cells)) = (&of.cells, self.cells) {
+            let states: Vec<usize> = cells_of.images.iter().map(|&(_, j, _)| j).collect();
+            cells.each_state(&states, &mut |j, values| {
+                let (name, _, weight) = (cells_of.images.iter())
+                    .find(|&&(_, k, _)| k == j)
+                    .expect("a state of the images");
+                make(name, values, *weight)
+            })?;
+        }
+        for (mri, present) in [(true, of.mri.is_some()), (false, of.ct.is_some())] {
+            if present {
+                let view = self.view.as_ref().expect("a view with MRI or CT");
+                make(
+                    if mri { "mri" } else { "ct" },
+                    view.signal_floats(mri),
+                    ImageWeight::Plain,
+                )?;
             }
         }
-        if self.mri.is_some() || self.ct.is_some() {
-            let view = cpu::View::new(self, transports, cells)?;
-            for (mri, present) in [(true, self.mri.is_some()), (false, self.ct.is_some())] {
-                if present {
-                    let name = if mri { "mri" } else { "ct" };
-                    images.push((name.into(), view.signal_floats(mri), ImageWeight::Plain));
-                }
-            }
-        }
-        Ok(images)
+        Ok(())
     }
 }

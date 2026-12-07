@@ -516,6 +516,12 @@ fn result3_meta_takes_the_mri_level() {
         e.contains("mri_level 3") && e.contains("coarsest level 2"),
         "{e}"
     );
+    // An image `mri` names its level: without one a reader cannot tell the MRI volume.
+    let e = meta(&["ged", "mri"], None).check().unwrap_err().to_string();
+    assert!(
+        e.contains("'mri'") && e.contains("without an mri_level"),
+        "{e}"
+    );
 }
 
 /// The schema of `summary.json` has the partition of the run: the partitioner and the imbalance
@@ -3147,6 +3153,50 @@ fn cell_species_is_refused_without_cells_and_required_for_the_coupled_field() {
     });
     let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
     check_voxels_json(value, &scene).unwrap();
+}
+
+/// `cell_species` belongs to the agent of the field the cells take up alone: the cells' amount
+/// is that field's, so on another field's agent it would count the cells' species twice, at the
+/// other field's porosity.
+#[test]
+fn cell_species_is_refused_on_an_agent_of_another_field() {
+    let mut value = serde_json::to_value(voxel_cells_study()).unwrap();
+    let mut other = value["fields"][0].clone();
+    other["id"] = "other".into();
+    value["fields"].as_array_mut().unwrap().push(other);
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    for (key, protocol) in [
+        (
+            "mri",
+            serde_json::json!({"field_t": 3.0, "agents": [
+                {"field": "ged", "cell_species": "S"},
+                {"field": "other", "cell_species": "S"},
+            ]}),
+        ),
+        (
+            "ct",
+            serde_json::json!({"hu0": 40, "agents": [
+                {"field": "ged", "cell_species": "S", "k": [1, 1, 1]},
+                {"field": "other", "cell_species": "S", "k": [1, 1, 1]},
+            ]}),
+        ),
+    ] {
+        let mut study = value.clone();
+        study["voxel"] = serde_json::json!({ key: protocol });
+        let error = check_voxels_json(study.clone(), &scene)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("voxel.{key}.agents[1] (field 'other')"))
+                && error.contains("cell_species")
+                && error.contains("cells.species[0].field 'ged'"),
+            "{error}"
+        );
+        // Without it on the other field's agent the study loads.
+        let agents = study["voxel"][key]["agents"].as_array_mut().unwrap();
+        agents[1].as_object_mut().unwrap().remove("cell_species");
+        check_voxels_json(study, &scene).unwrap();
+    }
 }
 
 #[test]

@@ -366,7 +366,12 @@ which steps them together, and each field but one adds at least 152 bytes per vo
 plan and state, measured 170 with beads and with trees at 200 um) and none on a GPU, whose fields share
 the flows; with cells each tissue voxel's cell adds 8 bytes per value on the CPU, its step and its
 stored states, and 4 for its voxel's index, and on a GPU, which holds the cells, at most 5 bytes per
-voxel to the plan and the steps, below the perfusion's peak); a grid the host has too little memory for is refused before the vessel set is read. The well links of the trees mode
+voxel to the plan and the steps, below the perfusion's peak; the observation, the images of the
+cells' species and the regions, the MRI and the CT, adds at least 3 bytes per voxel to every phase,
+its copy of the tissue fractions, and its images at an output time, made and handed to the writer
+one at a time, at least 5 more to the steps on the CPU and 15 on a GPU, whose cells it copies state
+by state, measured 5.2, 11 and 21 on set 10 with trees at 200 um); a grid the host has too little
+memory for is refused before the vessel set is read. The well links of the trees mode
 take no host memory that grows with them: the CPU's sweep finds them from the terminals' balls, and
 a GPU builds their table on the device. On one RTX 4090 (measured on 2026-12-06, 32 host threads) a
 step of set 10 at 100 um with beads takes 86.1 ms (103 s for the 1200 steps of 300 s, 116 s for the

@@ -7,7 +7,7 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use super::coupling::{CellScratch, CellState, HostIntegrator, Voxel, couple};
-use super::{CellAmounts, CellInitial, CellModel, CellStats, failure, size};
+use super::{CellAmounts, CellInitial, CellModel, CellStats, EachState, failure, size};
 use crate::VoxelError;
 use crate::reduce::{Accumulator, Neumaier, grid_sum};
 use crate::transport::TransportPlan;
@@ -165,6 +165,11 @@ impl CpuCells {
         Ok(())
     }
 
+    /// The cell model.
+    pub(crate) fn model(&self) -> &CellModel {
+        &self.model
+    }
+
     /// The stored states of the cell in the voxel `v`, `None` where it holds none.
     pub(crate) fn stored(&self, v: u64) -> Option<&[f64]> {
         let c = self.plan.voxel_cell[v as usize];
@@ -193,26 +198,34 @@ impl CpuCells {
         })
     }
 
-    /// The concentration of each stored state in its compartment per voxel, NaN where the voxel
-    /// holds no cell ([`super::Cells::states`]).
-    pub(crate) fn states(&self) -> Vec<Vec<f32>> {
+    /// The concentration in its compartment per voxel of each stored state of `states`, NaN
+    /// where the voxel holds no cell, handed to `each` one state after the other
+    /// ([`super::Cells::each_state`]).
+    ///
+    /// Errors: those of `each`.
+    pub(crate) fn each_state(
+        &self,
+        states: &[usize],
+        each: &mut EachState<'_>,
+    ) -> Result<(), VoxelError> {
         let (model, plan) = (&self.model, &self.plan);
-        self.pool.install(|| {
-            (model.stored.iter().enumerate())
-                .map(|(j, &k)| {
-                    (0..plan.voxel_cell.len())
-                        .into_par_iter()
-                        .map(|v| match self.stored(v as u64) {
-                            None => f32::NAN,
-                            Some(y) => {
-                                let t = f64::from(plan.tissue[v]);
-                                (y[j] / size(model, plan.porosity, k, t)) as f32
-                            }
-                        })
-                        .collect()
-                })
-                .collect()
-        })
+        for &j in states {
+            let k = model.stored[j];
+            let values = self.pool.install(|| {
+                (0..plan.voxel_cell.len())
+                    .into_par_iter()
+                    .map(|v| match self.stored(v as u64) {
+                        None => f32::NAN,
+                        Some(y) => {
+                            let t = f64::from(plan.tissue[v]);
+                            (y[j] / size(model, plan.porosity, k, t)) as f32
+                        }
+                    })
+                    .collect()
+            });
+            each(j, values)?;
+        }
+        Ok(())
     }
 
     /// The value of each stored state per voxel, NaN where the voxel holds none

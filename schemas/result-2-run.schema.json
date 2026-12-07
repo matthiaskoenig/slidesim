@@ -969,7 +969,7 @@
       "description": "A field as an MRI contrast agent.",
       "properties": {
         "cell_species": {
-          "description": "The species of the cell model whose amount in the cells is the agent's concentration\nthere: required for the field the cells couple to (`cells.species`), refused without\n`cells`; a species state in `cells.volumes.cells`, checked when the model loads.",
+          "description": "The species of the cell model whose amount in the cells is the agent's concentration\nthere: required for the field the cells couple to (`cells.species`), refused for every\nother field and without `cells`; a species state in `cells.volumes.cells`, checked when\nthe model loads.",
           "type": [
             "string",
             "null"

@@ -28,7 +28,9 @@ use cudarc::driver::{CudaEvent, CudaFunction, CudaStream, DeviceRepr, PushKernel
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
-use super::{CellAmounts, CellCompartment, CellInitial, CellModel, CellStats, failure, size};
+use super::{
+    CellAmounts, CellCompartment, CellInitial, CellModel, CellStats, EachState, failure, size,
+};
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, CELL_COUNTS, Released, cells_bytes, cells_part};
 use crate::cuda::{CudaDevice, Module, Real, cuda_error, linear};
@@ -121,14 +123,17 @@ trait OnDevice: std::fmt::Debug + Send + Sync {
     /// [`DeviceCells::amounts`].
     fn amounts(&self) -> Result<CellAmounts, VoxelError>;
 
-    /// [`DeviceCells::states`].
-    fn states(&self) -> Result<Vec<Vec<f32>>, VoxelError>;
+    /// [`DeviceCells::each_state`].
+    fn each_state(&self, states: &[usize], each: &mut EachState<'_>) -> Result<(), VoxelError>;
 
     /// [`DeviceCells::stored`].
     fn stored(&self) -> Result<Vec<Vec<f64>>, VoxelError>;
 
     /// [`DeviceCells::stats`].
     fn stats(&self) -> CellStats;
+
+    /// [`DeviceCells::model`].
+    fn model(&self) -> &CellModel;
 
     /// [`DeviceCells::device_time`].
     fn device_time(&self) -> f64;
@@ -184,11 +189,16 @@ impl DeviceCells {
         self.inner.amounts()
     }
 
-    /// The concentration of each stored state per voxel ([`super::Cells::states`]).
+    /// The concentration per voxel of each stored state of `states`, handed to `each` one after
+    /// the other ([`super::Cells::each_state`]): each state copied from the device in turn.
     ///
-    /// Errors: [`VoxelError::Cuda`] where a copy fails.
-    pub(crate) fn states(&self) -> Result<Vec<Vec<f32>>, VoxelError> {
-        self.inner.states()
+    /// Errors: [`VoxelError::Cuda`] where a copy fails, and those of `each`.
+    pub(crate) fn each_state(
+        &self,
+        states: &[usize],
+        each: &mut EachState<'_>,
+    ) -> Result<(), VoxelError> {
+        self.inner.each_state(states, each)
     }
 
     /// The value of each stored state per voxel in double ([`super::Cells::stored`]).
@@ -201,6 +211,11 @@ impl DeviceCells {
     /// The counts of the split steps so far.
     pub(crate) fn stats(&self) -> CellStats {
         self.inner.stats()
+    }
+
+    /// The cell model.
+    pub(crate) fn model(&self) -> &CellModel {
+        self.inner.model()
     }
 
     /// The time in s the device ran the kernels of the split steps and of the amounts so far,
@@ -406,46 +421,37 @@ impl<R: CellsReal> GpuCells<R> {
         }
     }
 
-    /// The stored states and the words of the slots on the host.
+    /// Per stored state of `states`, `value(j, y, t)` of each voxel's cell (its stored state
+    /// `y` and its tissue fraction `t`), NaN where the voxel holds none, handed to `each` one
+    /// state after the other: the words of the slots copied from the device once, each state's
+    /// values copied and made on the host one at a time.
     ///
-    /// Errors: [`VoxelError::Cuda`] where a copy fails.
-    fn download_cells(&self) -> Result<(Vec<R>, Vec<u32>), VoxelError> {
-        let slots = self.flows.cells;
-        let what = "the cells' states from the device";
-        let y = download(
-            &self.device,
-            &self.y,
-            0..slots * self.model.stored.len(),
-            what,
-        )?;
-        let word = download(&self.device, &self.flows.word, 0..slots, what)?;
-        Ok((y, word))
-    }
-
-    /// Per stored state, `value(j, y, t)` of each voxel's cell (its stored state `y` and its
-    /// tissue fraction `t`), NaN where the voxel holds none.
-    ///
-    /// Errors: [`VoxelError::Cuda`] where a copy fails.
+    /// Errors: [`VoxelError::Cuda`] where a copy fails, and those of `each`.
     fn per_voxel<T: Send + Sync + Copy>(
         &self,
+        states: &[usize],
         nan: T,
         value: impl Fn(usize, R, f64) -> T + Sync,
-    ) -> Result<Vec<Vec<T>>, VoxelError> {
-        let (y, word) = self.download_cells()?;
+        each: &mut dyn FnMut(usize, Vec<T>) -> Result<(), VoxelError>,
+    ) -> Result<(), VoxelError> {
         let slots = self.flows.cells;
-        Ok((0..self.model.stored.len())
-            .map(|j| {
-                (self.flows.voxel_slot.par_iter())
-                    .map(|&s| match s {
-                        NONE => nan,
-                        s => {
-                            let t = f64::from(f32::from_bits(word[s as usize]));
-                            value(j, y[j * slots + s as usize], t)
-                        }
-                    })
-                    .collect()
-            })
-            .collect())
+        let what = "the cells' states from the device";
+        let word = download(&self.device, &self.flows.word, 0..slots, what)?;
+        for &j in states {
+            let y = download(&self.device, &self.y, j * slots..(j + 1) * slots, what)?;
+            let values = (self.flows.voxel_slot.par_iter())
+                .map(|&s| match s {
+                    NONE => nan,
+                    s => {
+                        let t = f64::from(f32::from_bits(word[s as usize]));
+                        value(j, y[s as usize], t)
+                    }
+                })
+                .collect();
+            drop(y);
+            each(j, values)?;
+        }
+        Ok(())
     }
 }
 
@@ -553,19 +559,29 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         })
     }
 
-    fn states(&self) -> Result<Vec<Vec<f32>>, VoxelError> {
+    fn each_state(&self, states: &[usize], each: &mut EachState<'_>) -> Result<(), VoxelError> {
         let (model, porosity) = (&self.model, self.porosity);
-        self.per_voxel(f32::NAN, |j, y, t| {
-            (y.to_f64() / size(model, porosity, model.stored[j], t)) as f32
-        })
+        let value =
+            |j: usize, y: R, t| (y.to_f64() / size(model, porosity, model.stored[j], t)) as f32;
+        self.per_voxel(states, f32::NAN, value, each)
     }
 
     fn stored(&self) -> Result<Vec<Vec<f64>>, VoxelError> {
-        self.per_voxel(f64::NAN, |_, y, _| y.to_f64())
+        let all: Vec<usize> = (0..self.model.stored.len()).collect();
+        let mut stored = Vec::with_capacity(all.len());
+        self.per_voxel(&all, f64::NAN, |_, y, _| y.to_f64(), &mut |_, values| {
+            stored.push(values);
+            Ok(())
+        })?;
+        Ok(stored)
     }
 
     fn stats(&self) -> CellStats {
         self.stats
+    }
+
+    fn model(&self) -> &CellModel {
+        &self.model
     }
 
     fn device_time(&self) -> f64 {

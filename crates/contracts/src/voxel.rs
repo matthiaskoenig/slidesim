@@ -482,8 +482,9 @@ pub struct MriAgent {
     /// Id of a field of the study.
     pub field: String,
     /// The species of the cell model whose amount in the cells is the agent's concentration
-    /// there: required for the field the cells couple to (`cells.species`), refused without
-    /// `cells`; a species state in `cells.volumes.cells`, checked when the model loads.
+    /// there: required for the field the cells couple to (`cells.species`), refused for every
+    /// other field and without `cells`; a species state in `cells.volumes.cells`, checked when
+    /// the model loads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_species: Option<String>,
     /// The r1 in 1/(mM s) per compartment. Defaults: cells [`GADOXETATE_R1_CELLS`], blood the
@@ -660,6 +661,12 @@ impl VoxelOptions {
                     "{at}: the field is the one the cells take up (cells.species[0].field): \
                      cell_species names the species whose amount in the cells is its \
                      concentration there"
+                ))),
+                (Some(_), Some(_)) if coupled != Some(field) => Err(invalid(format!(
+                    "{at}: cell_species is given, but only the agent of the field the cells take \
+                     up (cells.species[0].field '{}') has one: the cells hold that field's \
+                     agent alone",
+                    coupled.unwrap_or_default()
                 ))),
                 _ => Ok(()),
             }

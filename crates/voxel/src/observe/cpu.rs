@@ -110,15 +110,10 @@ impl<'a> View<'a> {
                 let (amount, volume) = self.groups[a.field][g as usize];
                 amount / volume
             });
+            // Only the agent of the cells' field has a cell species (the study's check), so the
+            // cells' share is that of its field's porosity.
             let in_cells = match (a.cell, self.cells.and_then(|cells| cells.stored(v as u64))) {
-                (Some(j), Some(y)) => {
-                    let pc = of
-                        .cells
-                        .as_ref()
-                        .expect("cells with a cell species")
-                        .porosity;
-                    y[j] / ((1.0 - pc) * t)
-                }
+                (Some(j), Some(y)) => y[j] / ((1.0 - p) * t),
                 _ => 0.0,
             };
             [
@@ -158,7 +153,8 @@ impl<'a> View<'a> {
     }
 
     /// The quantities of each region summed: per field the blood's amount and volume, the
-    /// lumen's, and for the cells' field the cells' (their amount over the voxel volume); then the
+    /// lumen's, and for the cells' field the hepatocytes' (the amount of the law's species in
+    /// them over the voxel volume, and their share of the voxel); then the
     /// MRI's sum and count of finite signals, and the CT's.
     fn quantities(&self) -> usize {
         let per_field: usize = (self.of.fields.iter())
@@ -193,7 +189,7 @@ impl<'a> View<'a> {
             if field.cells {
                 let of_cells = of.cells.as_ref().expect("the cells of the field");
                 let t = f64::from(of.tissue[vi]);
-                x[q] = cell.map(|y| coupled(&of_cells.terms, y));
+                x[q] = cell.map(|y| coupled(&of_cells.in_cells, y));
                 x[q + 1] = cell.map(|_| (1.0 - of_cells.porosity) * t * volume);
                 q += 2;
             }
@@ -209,7 +205,7 @@ impl<'a> View<'a> {
         }
     }
 
-    /// The curves now ([`Observation::take`]).
+    /// The curves now ([`super::Snapshot::curves`]).
     pub(super) fn curves(&self) -> Vec<f64> {
         let of = self.of;
         let q = self.quantities();
