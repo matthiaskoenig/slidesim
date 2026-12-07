@@ -142,6 +142,12 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// (0 where the field is not advected), each a fixed-order extremum on the device.
     fn bounds(&self) -> (f64, f64);
 
+    /// The rate `q_in / S` of each cell in 1/s in the order of [`DeviceTransport::state`] (0
+    /// where the field is not advected), whose greatest is [`DeviceTransport::bounds`]'s.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy fails.
+    fn rates(&self) -> Result<Vec<f64>, VoxelError>;
+
     /// The blood of the tissue cells after the steps queued, for the cells to exchange with: the
     /// buffer of the current values, the registers and the flows' words and voxels' slots.
     fn blood(&self) -> DeviceBlood;
@@ -172,7 +178,7 @@ struct ArraysArg {
     link_index: u64,
     link_flow: u64,
     well_rows: u64,
-    row_start: u64,
+    segment_start: u64,
     node_well_start: u64,
     node_wells: u64,
     tasks: u64,
@@ -254,6 +260,8 @@ struct Kernels {
     field_faces: CudaFunction,
     /// The field's diffusion bound and greatest rate per block.
     field_bounds: CudaFunction,
+    /// The rate of each cell, for the tests.
+    cell_rates: CudaFunction,
 }
 
 /// The CUDA graph of a step.
@@ -383,6 +391,7 @@ impl<R: Real> Sweep<R> {
             gather: module.function("gather")?,
             field_faces: module.function("field_faces")?,
             field_bounds: module.function("field_bounds")?,
+            cell_rates: module.function("cell_rates")?,
         };
         let single = R::PRECISION == contracts::Precision::Single;
         let (cells, nodes) = (flows.cells, flows.nodes);
@@ -461,7 +470,7 @@ impl<R: Real> Sweep<R> {
             link_index: w.map_or(0, |w| address(&w.csr.index, stream)),
             link_flow: w.map_or(0, |w| address(&w.flow, stream)),
             well_rows: w.map_or(0, |w| address(&w.rows, stream)),
-            row_start: w.map_or(0, |w| address(&w.row_start, stream)),
+            segment_start: w.map_or(0, |w| address(&w.segment_start, stream)),
             node_well_start: w.map_or(0, |w| address(&w.node_start, stream)),
             node_wells: w.map_or(0, |w| address(&w.node_wells, stream)),
             tasks: w.map_or(0, |w| address(&w.tasks, stream)),
@@ -788,6 +797,19 @@ impl<R: Real> DeviceTransport for Sweep<R> {
 
     fn bounds(&self) -> (f64, f64) {
         (self.bound, self.rate)
+    }
+
+    fn rates(&self) -> Result<Vec<f64>, VoxelError> {
+        let stream = self.device.stream();
+        let cells = self.flows.cells;
+        let rates = Buffer::<f64>::zeros(&self.device, cells.max(1))?;
+        let r = address(&rates, stream);
+        let cfg = linear(cells, SWEEP_THREADS);
+        launch!(stream, self.k.cell_rates, cfg, &self.arrays, &r)?;
+        let rates = download(&self.device, &rates, 0..cells, "the cells' rates")?;
+        Ok((self.flows.cell_slots().par_iter())
+            .map(|&s| rates[s as usize])
+            .collect())
     }
 
     fn blood(&self) -> DeviceBlood {

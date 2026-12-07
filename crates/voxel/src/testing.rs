@@ -206,6 +206,15 @@ pub fn sweep_parts(transport: &Transport) -> Result<SumParts, VoxelError> {
     transport.sum_parts()
 }
 
+/// The rate `q_in / S` of each cell of `transport` in 1/s (0 where its field is not advected), the
+/// parts of the greatest rate its Courant number is taken from, on the CPU or the device it runs
+/// on.
+///
+/// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
+pub fn sweep_rates(transport: &Transport) -> Result<Vec<f64>, VoxelError> {
+    transport.rates()
+}
+
 /// A boundary face as the totals order it: a bead link by the global voxel of its cell and the
 /// direction from it to the bead (0 to 5: -z, -y, -x, +x, +y, +z), or a root by its index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,6 +255,78 @@ fn keyed(order: &[u32], keys: &[u64]) -> Vec<BoundaryKey> {
             None => BoundaryKey::Root(f as usize - keys.len()),
         })
         .collect()
+}
+
+pub use crate::perfusion::cuda::BallTerm;
+
+/// The wells' sums of a [`BallTerm`] with the voxels at `x_t` and the nodes at `x_n` and the
+/// sums of the segments of their boxes' rows they are combined from ([`crate::wells::ball_sum`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BallParts {
+    /// Per well, per row of its box (along x, by y then z), the sum of each of the row's
+    /// segments left to right ([`crate::wells::segments`]), NaN for a segment without a link.
+    pub segments: Vec<Vec<Vec<f64>>>,
+    /// The sum of each well.
+    pub sums: Vec<f64>,
+}
+
+/// The [`BallParts`] of the `term` of the wells of `problem` with the voxels at `x_t` and the
+/// nodes at `x_n` on the CUDA `device` in double, or with `None` on the CPU: the wells' sums the
+/// perfusion's solve takes there ([`crate::perfusion`]), the CPU's segments' sums each its links'
+/// terms in the order of the voxels from `-0.0`.
+///
+/// Errors: on a device, [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy
+/// fails.
+pub fn ball_parts(
+    problem: &PerfusionProblem,
+    (x_t, x_n): (&[f64], &[f64]),
+    term: BallTerm,
+    device: Option<&CudaDevice>,
+) -> Result<BallParts, VoxelError> {
+    let wells = &problem.wells;
+    let (flat, sums) = match device {
+        Some(device) => cuda::ball_parts(problem, device, (x_t, x_n), term)?,
+        None => {
+            let tissue = &problem.fractions.tissue;
+            let mut flat = vec![f64::NAN; wells.sizes().segments as usize];
+            for (w, well) in wells.wells().iter().enumerate() {
+                let node = x_n[well.node as usize];
+                let per_row = (well.box_segments() / wells.box_rows(w) as u64) as usize;
+                let leftmost = well.origin[0] as usize / crate::partition::ALIGN;
+                wells.for_each_link_in_segments(w, tissue, |row, segment, v, g| {
+                    let x = match term {
+                        BallTerm::Flow => g * x_t[v],
+                        BallTerm::Magnitude => g * (node.abs() + x_t[v].abs()),
+                        BallTerm::Terminal => g * (node - x_t[v]),
+                    };
+                    let part =
+                        &mut flat[well.segments as usize + row * per_row + segment - leftmost];
+                    *part = if part.is_nan() { -0.0 + x } else { *part + x };
+                });
+            }
+            let sums = match term {
+                BallTerm::Flow => {
+                    let mut sums = vec![0.0; wells.len()];
+                    cpu::well_sums(problem, x_t, &mut sums);
+                    sums
+                }
+                BallTerm::Magnitude => cpu::well_magnitudes(problem, x_n, x_t),
+                BallTerm::Terminal => cpu::well_flows_out(problem, x_n, x_t),
+            };
+            (flat, sums)
+        }
+    };
+    let segments = (wells.wells().iter().enumerate())
+        .map(|(w, well)| {
+            let rows = wells.box_rows(w);
+            let per_row = (well.box_segments() / rows as u64) as usize;
+            let first = well.segments as usize;
+            (flat[first..first + rows * per_row].chunks(per_row))
+                .map(<[f64]>::to_vec)
+                .collect()
+        })
+        .collect();
+    Ok(BallParts { segments, sums })
 }
 
 /// The dot product of `a` and `b`, a value per voxel of a grid of `dims` voxels, on `device` as

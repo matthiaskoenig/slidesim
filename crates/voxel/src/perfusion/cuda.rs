@@ -310,7 +310,7 @@ impl Wells {
         let Some(on_device) = DeviceWells::new(device, &problem.wells)? else {
             return Ok(None);
         };
-        let source = format!("{}\n{SCAN}\n{WELLS_KERNELS}", wells_source());
+        let source = format!("{REDUCE}\n{}\n{SCAN}\n{WELLS_KERNELS}", wells_source());
         let items = scan_items();
         let module = device.module("wells", &source, precision, &[items.as_str()])?;
         let n = problem.wells.len();
@@ -387,7 +387,8 @@ impl Wells {
     }
 
     /// Each well's sum of the `mode` over its links of the voxels' values at the device address
-    /// `x` into `sums` on the device, in the order of its voxels, with the nodes' values
+    /// `x` into `sums` on the device, in the shape of every ball sum
+    /// ([`crate::wells::ball_sum`]), with the nodes' values
     /// uploaded ([`Wells::upload_nodes`]): the CPU's sums ([`cpu::well_sums`],
     /// [`cpu::well_magnitude`], [`cpu::terminal_flows`]).
     fn sums_on_device(&mut self, device: &CudaDevice, x: u64, mode: u32) -> Result<(), VoxelError> {
@@ -1774,6 +1775,76 @@ pub(crate) fn tissue_dot(
         [&a.slice, &b.slice],
         scratch,
     )
+}
+
+/// The terms of the wells' sums on the device (`ball_sums`'s modes), for the tests' readback of
+/// their parts ([`crate::testing::ball_parts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BallTerm {
+    /// The flow into a node from the voxels, `g x_t` (the CPU's `well_sums`).
+    Flow,
+    /// The magnitude of a coupling, `g (|x_n| + |x_t|)` (the CPU's `well_magnitudes`).
+    Magnitude,
+    /// The flow out of a node into the voxels, `g (x_n - x_t)` (the CPU's `well_flows_out`).
+    Terminal,
+}
+
+/// Each well's sum of the `term` over its links with the voxels at `x_t` and the nodes at `x_n`
+/// on `device` in double (`ball_sums`), and the sum of each segment of its box's rows it is
+/// combined from ([`crate::Well`]'s `segments` on; NaN for a segment without a link): the
+/// segments' sums, then the wells'.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub(crate) fn ball_parts(
+    problem: &PerfusionProblem,
+    device: &CudaDevice,
+    (x_t, x_n): (&[f64], &[f64]),
+    term: BallTerm,
+) -> Result<(Vec<f64>, Vec<f64>), VoxelError> {
+    let Some(mut wells) = Wells::new(problem, device, Precision::Double, false)? else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let mode = match term {
+        BallTerm::Flow => FLOW,
+        BallTerm::Magnitude => MAGNITUDE,
+        BallTerm::Terminal => TERMINAL,
+    };
+    wells.upload_nodes(device, problem, x_n, term == BallTerm::Magnitude)?;
+    let module = device.module(
+        "wells",
+        &format!("{REDUCE}\n{}\n{SCAN}\n{WELLS_KERNELS}", wells_source()),
+        Precision::Double,
+        &[scan_items().as_str()],
+    )?;
+    let kernel = module.function("ball_parts")?;
+    let x = Buffer::from_host(device, x_t)?;
+    let first: Vec<u64> = problem.wells.wells().iter().map(|w| w.segments).collect();
+    let first = Buffer::from_host(device, &first)?;
+    let count = problem.wells.sizes().segments as usize;
+    let mut segments = Buffer::from_host(device, &vec![f64::NAN; count.max(1)])?;
+    let arg = wells.device.arg(device.stream());
+    let cfg = linear(wells.host_sums.len() * 32, BALL_THREADS);
+    launch!(
+        device,
+        kernel,
+        cfg,
+        &arg,
+        &wells.tissue.slice,
+        &x.slice,
+        &wells.node.slice,
+        &mode,
+        &first.slice,
+        &mut segments.slice,
+        &mut wells.sums.slice
+    )?;
+    let what = "the wells' sums and their segments' from the device";
+    let mut parts = vec![0.0; count.max(1)];
+    (device.stream().memcpy_dtoh(&segments.slice, &mut parts)).map_err(|e| cuda_error(what, e))?;
+    parts.truncate(count);
+    let mut sums = vec![0.0; wells.host_sums.len()];
+    (device.stream().memcpy_dtoh(&wells.sums.slice, &mut sums)).map_err(|e| cuda_error(what, e))?;
+    device.synchronize()?;
+    Ok((parts, sums))
 }
 
 #[cfg(test)]

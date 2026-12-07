@@ -28,6 +28,7 @@ use super::order::SweepOrder;
 pub(crate) use super::wells::{PlanWells, WellLink};
 use crate::perfusion::PerfusionSolution;
 use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
+use crate::wells::BallSum;
 use crate::{Grid, PerfusionProblem, VoxelError, WellSizes};
 
 /// The index of no cell: a voxel that is no cell, a face without a second upwind cell.
@@ -728,12 +729,13 @@ impl TransportPlan {
     }
 
     /// The sum of the flows into each cell in um^3/s over its faces, its well links and its
-    /// boundary faces, each in the order of the cell's row.
+    /// boundary faces, each in the order of the cell's row, a node's links of each of its wells
+    /// in the shape of every ball sum ([`crate::wells::ball_sum`]).
     pub fn in_flows(&self) -> Vec<f64> {
         let n_faces = self.faces.len();
         (0..self.cells())
             .into_par_iter()
-            .map(|c| {
+            .map_init(BallSum::default, |scratch, c| {
                 let mut q_in = 0.0;
                 let (faces, bounds) = self.row(c);
                 for &f in faces {
@@ -742,11 +744,25 @@ impl TransportPlan {
                         q_in += face.flow;
                     }
                 }
-                self.well_links_of(c, |link, node| {
-                    if (node && link.q < 0.0) || (!node && link.q > 0.0) {
-                        q_in += link.flow();
+                match &self.wells {
+                    Some(wells) if c >= self.tissue_cells => {
+                        for &w in wells.wells_of_node(c - self.tissue_cells) {
+                            let w = w as usize;
+                            scratch.start(wells.box_rows(w));
+                            wells.of_well_in_segments(w, &self.tissue, |row, segment, link| {
+                                if link.q < 0.0 {
+                                    scratch.add(row, segment, link.flow());
+                                }
+                            });
+                            q_in += scratch.finish();
+                        }
                     }
-                });
+                    _ => self.well_links_of(c, |link, _| {
+                        if link.q > 0.0 {
+                            q_in += link.flow();
+                        }
+                    }),
+                }
                 for &f in bounds {
                     q_in += self.boundary_faces[f as usize - n_faces].flow.max(0.0);
                 }
@@ -806,6 +822,43 @@ impl TransportPlan {
                     }
                 }
                 into
+            })
+            .collect()
+    }
+
+    /// The number of the links into each node whose balls flow into it (a link of its wells
+    /// whose flow runs into it), per segment of its wells' boxes' rows
+    /// ([`crate::wells::segments`]), as the device's flows have them
+    /// ([`crate::transport::FlowsView::segment_links`]): its wells in their order, each box's
+    /// segments row after row, each row's left to right; none for another cell.
+    pub fn ball_segment_links(&self) -> Vec<Vec<u32>> {
+        let Some(wells) = &self.wells else {
+            return vec![Vec::new(); self.cells()];
+        };
+        (0..self.cells())
+            .into_par_iter()
+            .map(|c| {
+                let mut counts = Vec::new();
+                if c < self.tissue_cells {
+                    return counts;
+                }
+                for &w in wells.wells_of_node(c - self.tissue_cells) {
+                    let w = w as usize;
+                    let well = &wells.wells.wells()[w];
+                    let first = counts.len();
+                    let per_row = (well.box_segments() as usize) / wells.box_rows(w);
+                    let leftmost = well.origin[0] as usize / crate::partition::ALIGN;
+                    counts.resize(first + well.box_segments() as usize, 0);
+                    wells.of_well_in_segments(w, &self.tissue, |row, segment, link| {
+                        if link.q < 0.0 {
+                            counts[first + row * per_row + segment - leftmost] += 1;
+                        }
+                    });
+                }
+                if counts.iter().all(|&n| n == 0) {
+                    counts.clear();
+                }
+                counts
             })
             .collect()
     }
@@ -966,14 +1019,15 @@ impl TransportPlan {
 
     /// The net volumetric outflow of each cell of the flows `held(q)` of its faces (the flows
     /// as a device holds them: the plan's in double, each rounded to float in single), summed
-    /// in double in the order of each cell's row: the one definition of the continuity residual
-    /// (R19) of every device, so a constant field stays constant to the sums' rounding with the
-    /// flows the device steps with.
+    /// in double in the order of each cell's row, a node's links of each of its wells in the
+    /// shape of every ball sum ([`crate::wells::ball_sum`]): the one definition of the
+    /// continuity residual (R19) of every device, so a constant field stays constant to the
+    /// sums' rounding with the flows the device steps with.
     pub(crate) fn net_outflows_of(&self, held: impl Fn(f64) -> f64 + Sync) -> Vec<f64> {
         let n_faces = self.faces.len();
         (0..self.cells())
             .into_par_iter()
-            .map(|c| {
+            .map_init(BallSum::default, |scratch, c| {
                 let mut inflow = 0.0;
                 let (faces, bounds) = self.row(c);
                 for &f in faces {
@@ -984,9 +1038,21 @@ impl TransportPlan {
                         -held(face.flow)
                     };
                 }
-                self.well_links_of(c, |link, node| {
-                    inflow += link.flux_into(node, held(link.flow()))
-                });
+                match &self.wells {
+                    Some(wells) if c >= self.tissue_cells => {
+                        for &w in wells.wells_of_node(c - self.tissue_cells) {
+                            let w = w as usize;
+                            scratch.start(wells.box_rows(w));
+                            wells.of_well_in_segments(w, &self.tissue, |row, segment, link| {
+                                scratch.add(row, segment, link.flux_into(true, held(link.flow())));
+                            });
+                            inflow += scratch.finish();
+                        }
+                    }
+                    _ => self.well_links_of(c, |link, node| {
+                        inflow += link.flux_into(node, held(link.flow()))
+                    }),
+                }
                 for &f in bounds {
                     inflow += held(self.boundary_faces[f as usize - n_faces].flow);
                 }

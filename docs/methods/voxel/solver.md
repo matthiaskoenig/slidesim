@@ -258,8 +258,9 @@ GPU:
 - the tree solve stays on the host in double precision; each application of the operator or of
   the preconditioner moves a value per well between the device and the host: the pressure of the
   well's node to the device, where each voxel gathers its links, and the sum of the well's links
-  over its ball to the host, a warp per ball whose lanes take 32 voxels of a row of its box at a
-  time and add their terms in the order of the voxels, the CPU's serial sum;
+  over its ball to the host, a warp per ball whose lanes take two rows of its box at a time, a
+  segment of 16 voxels each, and add their terms in the shape of every ball sum
+  ([Perfusion](perfusion.md#trees-mode-terminals-as-wells)), the CPU's sum bit for bit;
 - the voxels' well links are built once on the device from the balls, in compressed rows: per
   voxel a 32-bit start, per link a 32-bit entry of the ball and the voxel's samples inside it,
   from which the link's conductance \(G w / W\) follows as on the CPU, so the bits do not change

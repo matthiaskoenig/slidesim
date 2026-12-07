@@ -696,6 +696,23 @@ impl Transport {
         Ok(Amounts { blood, lumen })
     }
 
+    /// The rate `q_in / S` of each cell in 1/s (0 where the field is not advected), whose
+    /// greatest times the step is the Courant number ([`Transport::courant`]), for the tests
+    /// ([`crate::testing::sweep_rates`]): on the CPU the plan's ([`TransportPlan::in_flows`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
+    pub(crate) fn rates(&self) -> Result<Vec<f64>, VoxelError> {
+        match &self.backend {
+            Backend::Cpu { pool, plan, .. } => Ok(pool.install(|| {
+                let in_flows = plan.in_flows();
+                (in_flows.iter().zip(plan.storage()))
+                    .map(|(q, s)| q / s)
+                    .collect()
+            })),
+            Backend::Cuda { state, .. } => state.rates(),
+        }
+    }
+
     /// The sweep's sums per part before they are combined, for the tests
     /// ([`crate::testing::sweep_parts`]).
     ///

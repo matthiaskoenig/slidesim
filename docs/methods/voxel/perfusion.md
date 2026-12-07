@@ -256,6 +256,27 @@ transport's plan builds from the pressures: kept for the plan it would add 3.5 G
 peak on set 1000 at 100 um for at most the 0.2 s in which the build of the transport's flows makes
 its own.
 
+**The sums over a ball.** Every sum over a ball's links has one shape: the flow from the
+voxels into a node (\(\sum_i g_{ni} p_i\), the solve's product with \(A_{nt}\)), the magnitude of
+its couplings in the imbalance's floor, a terminal's flow into the tissue, and in the transport a
+node's in-flows from its ball and its continuity residual. Each row of the ball's box along
+\(x\) is cut at the grid's multiples of 16 voxels into segments, the places where a cut between
+two GPUs may fall ([Transport](transport.md#across-several-cards)):
+
+```text
+segment: its terms left to right, its first term first
+row:     its segments' sums left to right
+ball:    the rows' sums (along x, by y then z) in the fixed tree of pairs
+```
+
+The fixed tree adds the rows' sums in aligned pairs, level by level, an odd last one carried up,
+as the sums per brick of the grid are combined. A card that holds part of a ball sums the
+segments it holds, and the rows and the tree are combined from every card's segment sums, so the
+sum does not depend on where the ball is cut: one card and several give the same bits, and the
+CPU and the GPU too. A segment without a link adds nothing (it is \(-0\), the addition's
+identity). The shape changed the GPU's pressures of set 10 trees at 400 um in their last bits,
+within the solve's tolerance (the pin of the test `the_well_csr_matvec_keeps_the_bits`).
+
 **Limits.** The ball must be at least twice the lumen radius, \(R \ge 2 r_w\): at
 \(R = \tfrac65 r_w\) the conductance is infinite, and below \(2 r_w\) the lumen fills a large
 share of the ball. A smaller ball is an error naming the terminal and the radius it needs; the

@@ -88,18 +88,22 @@ extern "C" __global__ void to_voxels(u32 nx, u32 ny, u32 nz, Wells wells, const 
     }
 }
 
-// The lanes of a warp.
-constexpr unsigned ALL_LANES = 0xffffffffu;
-
 // The sums of `ball_sums`.
 constexpr u32 FLOW = 0, MAGNITUDE = 1, TERMINAL = 2;
 
-// The sum over each ball's links in the order of its voxels, a warp per ball, by `mode`: FLOW,
-// `sum g x[v]` from -0 (the flow into its node from voxels at `x`); MAGNITUDE, `sum g (node[w] +
-// |x[v]|)` from 0 (its couplings' magnitude, `node[w]` the absolute value of its node's);
-// TERMINAL, `sum g (node[w] - x[v])` from -0 (the flow out of its node into voxels at `x`,
-// `node[w]` its node's). The lanes take 32 voxels of a row of the ball's box at a time, each its
-// link's term, and every lane adds the terms in the voxels' order: the serial sum of the CPU.
+// The term of `ball_sums` by `mode` of a link of the conductance `g` to the voxel `v` of a ball
+// whose node has the value `n`.
+__device__ __forceinline__ double ball_term(u32 mode, const double* x, double n, u64 v, double g) {
+    return mode == FLOW        ? g * x[v]
+           : mode == MAGNITUDE ? g * (n + fabs(x[v]))
+                               : g * (n - x[v]);
+}
+
+// The sum over each ball's links in the shape of every ball sum (`ball_warp_sum`), a warp per
+// ball, by `mode`: FLOW, `sum g x[v]` (the flow into its node from voxels at `x`); MAGNITUDE,
+// `sum g (node[w] + |x[v]|)` (its couplings' magnitude, `node[w]` the absolute value of its
+// node's); TERMINAL, `sum g (node[w] - x[v])` (the flow out of its node into voxels at `x`,
+// `node[w]` its node's): the CPU's sums (crates/voxel/src/perfusion/cpu.rs) bit for bit.
 extern "C" __global__ void ball_sums(Wells wells, const float* tissue, const double* x,
                                      const double* node, u32 mode, double* out) {
     const u64 w = ((u64)blockIdx.x * blockDim.x + threadIdx.x) / 32;
@@ -108,24 +112,30 @@ extern "C" __global__ void ball_sums(Wells wells, const float* tissue, const dou
     if (w >= wells.count) return;
     const Ball b = wells.balls[w];
     const double n = mode == FLOW ? 0.0 : node[w];
-    double sum = mode == MAGNITUDE ? 0.0 : -0.0;
-    const u64 rows = (u64)b.size[1] * b.size[2];
-    for (u64 at = 0; at < rows; ++at) {
-        const BallRow r = wells.rows[b.rows + at];
-        for (u32 x0 = r.first; x0 < r.end; x0 += 32) {
-            u64 v = 0;
-            double g = 0.0, term = 0.0;
-            const bool link = link_of_row_at(wells, b, at, x0 + lane, tissue, v, g);
-            if (link) {
-                term = mode == FLOW        ? g * x[v]
-                       : mode == MAGNITUDE ? g * (n + fabs(x[v]))
-                                           : g * (n - x[v]);
+    const double sum = ball_warp_sum(
+        wells, b, tissue, [&](u64 v, double g) { return ball_term(mode, x, n, v, g); },
+        [](u64, u32, double) {});
+    if (lane == 0) out[w] = sum;
+}
+
+// `ball_sums` with each segment's sum besides, into `segments` at the segment (the ball's first
+// `segment_first[w]`, its rows' segments row after row, each row's left to right; a segment
+// without a term untouched): the parts of the sums, which the tests compare with the CPU's.
+extern "C" __global__ void ball_parts(Wells wells, const float* tissue, const double* x,
+                                      const double* node, u32 mode, const u64* segment_first,
+                                      double* segments, double* out) {
+    const u64 w = ((u64)blockIdx.x * blockDim.x + threadIdx.x) / 32;
+    const u32 lane = threadIdx.x % 32;
+    if (w >= wells.count) return;
+    const Ball b = wells.balls[w];
+    const double n = mode == FLOW ? 0.0 : node[w];
+    const u32 per_row = row_segments(b), leftmost = b.origin[0] / PARTITION_ALIGN;
+    const double sum = ball_warp_sum(
+        wells, b, tissue, [&](u64 v, double g) { return ball_term(mode, x, n, v, g); },
+        [&](u64 at, u32 s, double part) {
+            if (lane % PARTITION_ALIGN == 0) {
+                segments[segment_first[w] + at * per_row + (s - leftmost)] = part;
             }
-            // The same mask on every lane: the loop is the warp's.
-            for (u32 links = __ballot_sync(ALL_LANES, link); links != 0; links &= links - 1) {
-                sum += __shfl_sync(ALL_LANES, term, __ffs(links) - 1);
-            }
-        }
-    }
+        });
     if (lane == 0) out[w] = sum;
 }

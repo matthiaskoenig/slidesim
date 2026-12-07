@@ -15,8 +15,11 @@ use voxel::cuda::memory::{
     output_bytes, plan_build_bytes, sweep_bytes, transport_buffers, transport_bytes,
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
-use voxel::testing::{BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order};
+use voxel::testing::{
+    BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_rates,
+};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan, Upwind};
+use voxel::wells::segments;
 use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 mod common;
@@ -132,6 +135,7 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
             });
             let order = plan.order();
             let host = on_threads(THREADS, || plan.upwind_flows());
+            let segment_links = on_threads(THREADS, || plan.ball_segment_links());
             for precision in [Precision::Double, Precision::Single] {
                 let name = format!("{name} in {precision:?}");
                 let flows = flows_in(&problem, &flow, &dev, precision).unwrap();
@@ -173,6 +177,20 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                         rounded(host, round),
                         "{name}: the flows into cell {c}"
                     );
+                }
+                // The links into the balls' nodes split at the grid's multiples of 16 along x,
+                // where the sweep's segments of the ball sums end: with the flows above, the
+                // links of each segment are the host's.
+                assert_eq!(
+                    view.segment_links, segment_links,
+                    "{name}: the links into the nodes per segment of their balls' rows"
+                );
+                let split = (segment_links.iter())
+                    .filter(|counts| counts.iter().filter(|&&n| n > 0).count() > 1)
+                    .count();
+                eprintln!("{name}: {split} nodes' balls flow into them from several segments");
+                if mode == "trees" && voxel_um == 400.0 {
+                    assert!(split > 0, "{name}: no ball flows in from several segments");
                 }
                 let continuity = plan.continuity();
                 match precision {
@@ -274,6 +292,99 @@ fn a_ball_row_wider_than_a_warp_gives_the_host_residuals_bit_for_bit() {
         bits(plan.continuity()),
         "{name}: the continuity residuals"
     );
+    let segment_links = on_threads(THREADS, || plan.ball_segment_links());
+    assert_eq!(
+        view.segment_links, segment_links,
+        "{name}: the links into the nodes per segment of their balls' rows"
+    );
+}
+
+/// The most segments of a row of a ball's box that links into its node lie in, over the nodes
+/// of `plan` of `problem`, from the links per segment `segment_links`
+/// ([`TransportPlan::ball_segment_links`]).
+fn most_segments_in_a_row(
+    problem: &PerfusionProblem,
+    plan: &TransportPlan,
+    segment_links: &[Vec<u32>],
+) -> usize {
+    let wells = problem.wells.wells();
+    let mut most = 0;
+    for (n, counts) in segment_links[plan.tissue_cells()..].iter().enumerate() {
+        if counts.is_empty() {
+            continue;
+        }
+        let mut at = 0;
+        for well in wells.iter().filter(|w| w.node as usize == n) {
+            let per_row = segments(well.origin[0] as usize, well.size[0] as usize).count();
+            let rows = (well.size[1] * well.size[2]) as usize;
+            for row in counts[at..at + rows * per_row].chunks(per_row) {
+                most = most.max(row.iter().filter(|&&k| k > 0).count());
+            }
+            at += rows * per_row;
+        }
+        assert_eq!(at, counts.len(), "node {n}'s segments");
+    }
+    most
+}
+
+#[test]
+fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
+    // Set 10 trees at 400 um with balls of 8000 um: rows of a ball's box of 41 voxels flow into
+    // its node from three segments and more, whose sums a device adding them in another order
+    // (or whole rows) would round otherwise. In double, from concentrations over 16 decades, the
+    // rate of every cell (the parts of the Courant number) and the concentrations after three
+    // steps are the CPU's bits.
+    let Some(dev) = cuda_or_skip() else { return };
+    let name = "set 10 trees at 400 um with balls of 8000 um";
+    let (problem, flow, field, options) = perfused_with("trees", 400.0, Some(8000.0));
+    let plan = on_threads(THREADS, || {
+        TransportPlan::new(&problem, &flow, &field, &options)
+            .unwrap()
+            .with_step(DEFAULT_DT)
+            .unwrap()
+    });
+    let segment_links = on_threads(THREADS, || plan.ball_segment_links());
+    let most = most_segments_in_a_row(&problem, &plan, &segment_links);
+    eprintln!("{name}: a row of a ball flows in from up to {most} segments");
+    assert!(most >= 3, "{name}: rows of {most} segments at most");
+    let values: Vec<f64> = (common::spread_values(plan.cells(), 17).iter())
+        .map(|u| u.abs())
+        .collect();
+    let mut cpu = Transport::new(plan, THREADS).unwrap();
+    let mut gpu = on_threads(THREADS, || {
+        on_cuda(
+            &problem,
+            &flow,
+            &field,
+            &options,
+            DEFAULT_DT,
+            &dev,
+            Precision::Double,
+        )
+    });
+    let (g, c) = (sweep_rates(&gpu).unwrap(), sweep_rates(&cpu).unwrap());
+    assert_eq!(g.len(), c.len(), "{name}: the cells");
+    let differing: Vec<usize> = (0..c.len())
+        .filter(|&i| g[i].to_bits() != c[i].to_bits())
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "{name}: {} cells' rates differ, the first {:?}",
+        differing.len(),
+        differing.first().map(|&i| (i, g[i], c[i]))
+    );
+    cpu.set_state(&values).unwrap();
+    gpu.set_state(&values).unwrap();
+    for step in 1..=3 {
+        let t = f64::from(step) * DEFAULT_DT;
+        cpu.advance(t).unwrap();
+        gpu.advance(t).unwrap();
+        let (g, c) = (gpu.state().unwrap(), cpu.state().unwrap());
+        let differing = (0..c.len())
+            .filter(|&i| g[i].to_bits() != c[i].to_bits())
+            .count();
+        assert_eq!(differing, 0, "{name}: step {step}, concentrations differ");
+    }
 }
 
 #[test]

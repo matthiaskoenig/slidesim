@@ -250,3 +250,79 @@ __device__ __forceinline__ void block_tree_combine(A* values, unsigned long long
         __syncthreads();
     }
 }
+
+// `N` sums of aligned blocks of items, each already in the tree of `reduce::tree_combine` (a
+// block of 2^k items, the last one shorter where it is cut, its missing items `-0.0`, the
+// identity of the addition), pushed one block after the other (`push`) and combined in that
+// tree over all the items: a stack of subtrees, `N` values each in `sums` and its blocks in
+// `blocks` (32 entries each, room for 2^32 blocks), joined while the top two hold as many
+// blocks. The sums are those of `tree_combine` over the items bit for bit (an odd last one
+// carried up unchanged). The transport's ball sums (`sweep.cu`'s balls' tasks 32 rows a block,
+// its rates a row a block) combine their rows' sums with it; `ball_warp_sum` (`wells.cuh`) with
+// its warp's `WarpTreeStack`.
+template <int N>
+struct TreeStack {
+    double* sums;
+    unsigned int* blocks;
+    unsigned int depth;
+
+    __device__ __forceinline__ void push(const double (&block)[N]) {
+        double v[N];
+        for (int i = 0; i < N; ++i) v[i] = block[i];
+        unsigned int size = 1;
+        while (depth > 0 && blocks[depth - 1] == size) {
+            --depth;
+            for (int i = 0; i < N; ++i) v[i] = sums[N * depth + i] + v[i];
+            size *= 2;
+        }
+        for (int i = 0; i < N; ++i) sums[N * depth + i] = v[i];
+        blocks[depth] = size;
+        ++depth;
+    }
+
+    // The sums into `out`: the subtrees from the top down, each the right side of the one below
+    // it; 0 for no block (`tree_combine` of none).
+    __device__ __forceinline__ void sum(double (&out)[N]) const {
+        for (int i = 0; i < N; ++i) out[i] = 0.0;
+        if (depth == 0) return;
+        for (int i = 0; i < N; ++i) out[i] = sums[N * (depth - 1) + i];
+        for (unsigned int j = depth - 1; j > 0; --j) {
+            for (int i = 0; i < N; ++i) out[i] = sums[N * (j - 1) + i] + out[i];
+        }
+    }
+};
+
+// `TreeStack<1>` held across the lanes of a full warp rather than in memory: lane d holds the
+// sum and the blocks of the stack's level d. Every lane pushes the same blocks and gets the same
+// sum, the bits of `TreeStack`'s.
+struct WarpTreeStack {
+    double level = -0.0;
+    unsigned int blocks = 0;
+    unsigned int depth = 0;
+
+    __device__ __forceinline__ void push(double v) {
+        const unsigned int lane = threadIdx.x % 32;
+        unsigned int size = 1;
+        while (depth > 0 && __shfl_sync(0xffffffffu, blocks, depth - 1) == size) {
+            --depth;
+            v = __shfl_sync(0xffffffffu, level, depth) + v;
+            size *= 2;
+        }
+        if (lane == depth) {
+            level = v;
+            blocks = size;
+        }
+        ++depth;
+    }
+
+    // The sum: the subtrees from the top down, each the right side of the one below it; 0 for
+    // no block (`tree_combine` of none).
+    __device__ __forceinline__ double sum() const {
+        if (depth == 0) return 0.0;
+        double out = __shfl_sync(0xffffffffu, level, depth - 1);
+        for (unsigned int j = depth - 1; j > 0; --j) {
+            out = __shfl_sync(0xffffffffu, level, j - 1) + out;
+        }
+        return out;
+    }
+};

@@ -391,16 +391,21 @@ buffer, so one graph serves every step.
 
 **The wells.** A well link of the trees mode is stored once, in a table of 8 bytes per link (an
 index and the flow) in the order the wells give: each voxel's links whose flow runs from the node
-into it, in the wells' order, and each ball row's links whose flow runs from a voxel into its node.
+into it, in the wells' order, and each ball row's links whose flow runs from a voxel into its node,
+per segment of the row (its voxels between two of the grid's multiples of 16 along \(x\)).
 The table is built on the device in the build of the flows ([The upwind graph and its
 order](#the-upwind-graph-and-its-order)): the links into each tissue cell are counted at its slot
-and those into each ball's node per row of its box, the counts scanned into the start of each
-slot's links and, after them, of each row's, one table of compressed rows for both, and each link
-written in its place with its flow in double rounded once. A node that some
-ball's links flow into takes the sum over them in **tasks**: a task is a warp over 32 rows of the
-ball's box, which sums its rows in a fixed tree, and the last task of the node to finish (an integer
-counter, no float atomics) combines the tasks' sums in the same tree and finishes the node, as the
-CPU's tree sum does, so that these sums have the same bits too.
+and those into each ball's node per segment of its box's rows, the counts scanned into the start
+of each slot's links and, after them, of each segment's, one table of compressed rows for both,
+and each link written in its place with its flow in double rounded once. A node's in-flows from a
+ball, its continuity residual and its rate in the Courant number are sums over the ball in the
+shape of every ball sum ([Perfusion](perfusion.md#trees-mode-terminals-as-wells)): per segment its
+links left to right, per row its segments' sums, the rows' sums in a fixed tree, so that the cards
+holding parts of a ball sum their segments and the node's sum does not depend on where the ball is
+cut. A node that some ball's links flow into takes the sum over them in **tasks**: a task is a warp
+over 32 rows of the ball's box, a lane per row, which sums its rows in the fixed tree, and the last
+task of the node to finish (an integer counter, no float atomics) combines the tasks' sums in the
+same tree and finishes the node, as the CPU's sum does, so that these sums have the same bits too.
 
 **Precision.** In single precision the concentrations are `float`, with the cell's sums and its
 update in double and the new value rounded once. The part the rounding leaves out stays in the
@@ -492,7 +497,8 @@ constant field stays constant to rounding; a field stays within the range of its
 values, at steps of 1, 10 and 100 times the explicit scheme's limit; a front along a single vessel
 arrives at its volume over its flow within a step; and a run gives the same bits on any number of
 threads: every sum has a fixed order (the cell's row, the bricks of the grid and the chunks of the
-nodes in 32 lanes combined in a tree, the nodes' rows in a tree), no sum is a float atomic one and
+nodes in 32 lanes combined in a tree, a ball's segments along its rows and the rows in a tree), no
+sum is a float atomic one and
 the wavefront's cells write each their own.
 
 On the GPU the concentrations are `float` by default (`double` on request). In double the

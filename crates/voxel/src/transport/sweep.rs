@@ -19,9 +19,11 @@
 //! the value) keeps a value whose cell exchanges nothing bit for bit, and a constant field
 //! constant. The sums run in the order of the cell's row: its tissue faces towards -z, -y, -x,
 //! +x, +y, +z and its edges ascending, its well links, its boundary faces. A voxel's well links
-//! are in the order of the wells; a node's over its wells in their order, each well's terms
-//! summed along each row of its ball's box (along x, the rows by y and then z) and the rows' sums
-//! combined in the fixed tree of [`tree_combine`], the shape a device sums a node's ball in.
+//! are in the order of the wells; a node's over its wells in their order, each well's terms in
+//! the shape of every ball sum ([`crate::wells::ball_sum`]): per segment of each row of its
+//! ball's box between the grid's multiples of 16 along x, the segments' sums along the row and
+//! the rows' sums (along x, by y and then z) combined in the fixed tree of [`tree_combine`], the
+//! shape a device, or the cards holding parts of the ball, sum a node's ball in.
 //! In single precision a device carries the rounding of each new value as a remainder (R26),
 //! `(S_c + dt q_in) (u_c'' - u_c')` of its value `u_c''` in double, into the cell's next step; in
 //! double there is none.
@@ -49,8 +51,9 @@ use rayon::prelude::*;
 use super::plan::TransportPlan;
 use crate::perfusion::BLOCK;
 use crate::reduce::{
-    Accumulator, Neumaier, Plain, brick_count, brick_sum, chunk_sum, chunks, tree_combine,
+    Accumulator, Neumaier, brick_count, brick_sum, chunk_sum, chunks, tree_combine,
 };
+use crate::wells::BallSum;
 
 /// The cells of a wavefront a thread of the pool takes at once: a wavefront of at most this many
 /// runs on the calling thread.
@@ -96,14 +99,14 @@ struct Step<'a> {
     end: &'a [f64],
 }
 
-/// The sums of a node's well links' terms along the rows of a ball's box, reused from cell to
-/// cell.
+/// The sums of a node's well links' terms over a ball's box in the shape of every ball sum
+/// ([`crate::wells::ball_sum`]), reused from cell to cell.
 #[derive(Debug, Default)]
 pub(crate) struct Rows {
-    /// The in-flows of each row.
-    q: Vec<Plain>,
-    /// The in-flows times their upwind values, of each row.
-    adv: Vec<Plain>,
+    /// The in-flows.
+    q: BallSum,
+    /// The in-flows times their upwind values.
+    adv: BallSum,
 }
 
 /// The sums of the step of a cell: its in-flows `q_in`, their advected amounts `adv` and its
@@ -163,19 +166,18 @@ pub(crate) fn sums(
             for &w in wells.wells_of_node(c - plan.tissue_cells) {
                 let w = w as usize;
                 let n = wells.box_rows(w);
-                rows.q.clear();
-                rows.q.resize(n, Plain::default());
-                rows.adv.clear();
-                rows.adv.resize(n, Plain::default());
-                wells.of_well_in_rows(w, tissue, |row, link| {
+                rows.q.start(n);
+                rows.adv.start(n);
+                wells.of_well_in_segments(w, tissue, |row, segment, link| {
                     if link.q < 0.0 {
                         let q = coefficient(-link.q);
-                        rows.q[row].add(q);
-                        rows.adv[row].add(q * ahead(plan.other_cell(&link, true) as usize));
+                        rows.q.add(row, segment, q);
+                        let upwind = ahead(plan.other_cell(&link, true) as usize);
+                        rows.adv.add(row, segment, q * upwind);
                     }
                 });
-                q_in += tree_combine(&rows.q).value();
-                adv += tree_combine(&rows.adv).value();
+                q_in += rows.q.finish();
+                adv += rows.adv.finish();
             }
         }
     }

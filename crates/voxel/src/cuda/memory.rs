@@ -275,15 +275,15 @@ impl FlowCounts {
 /// ([`crate::transport::DeviceFlows`], shared by every field) of a plan of `sizes` with the
 /// counts `counts` in `precision` (each at least one value), saturating at `u64::MAX`.
 ///
-/// Per cell (a slot: the empty voxels have none) the continuity residual in `REAL`, its word,
-/// its six neighbours and the signed flows of its three faces towards `+x`, `+y`, `+z` in `REAL`:
-/// 44 bytes per cell in single, 60 in double. In the trees mode per well link its index and flow
-/// in `REAL` (8 bytes in single), the start of each cell's and each row of the wells' boxes' well
-/// links, per well its box's rows, the wells of each node, and per task of the nodes' balls its
-/// description. Per node its storage, its in-flows and its slot; per boundary face its cell,
-/// boundary, flow and the harmonic mean of its voxels' tissue fractions; per voxel its slot (4
-/// bytes), the run's one map, which the fields' images and the cells read (the last buffer);
-/// per brick of the grid its first cell in the residuals (4 bytes).
+/// Per cell (a slot: the empty voxels have none) the continuity residual in `REAL`, its word, its
+/// six neighbours and the signed flows of its three faces towards `+x`, `+y`, `+z` in `REAL`: 44
+/// bytes per cell in single, 60 in double. In the trees mode per well link its index and flow in
+/// `REAL` (8 bytes in single), the start of each cell's and each segment of the wells' boxes' rows'
+/// well links, per well its box's rows and segments, the wells of each node, and per task of the
+/// nodes' balls its description. Per node its storage, its in-flows and its slot; per boundary face
+/// its cell, boundary, flow and the harmonic mean of its voxels' tissue fractions; per voxel its
+/// slot (4 bytes), the run's one map, which the fields' images and the cells read (the last
+/// buffer); per brick of the grid its first cell in the residuals (4 bytes).
 pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
@@ -300,7 +300,7 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
     ]);
     if s.wells.wells > 0 {
         buffers.extend([
-            bytes(s.wells.wells, 8),
+            bytes(s.wells.wells, 16),
             bytes(s.nodes.saturating_add(1), 4),
             bytes(s.wells.wells, 4),
             bytes(counts.tasks, 24),
@@ -432,14 +432,14 @@ pub(crate) fn node_entries(edges: u64, boundaries: u64) -> u64 {
 
 /// The bytes of the buffers of the `links` well links of the flows ([`flows_buffers`]) of a
 /// plan of `sizes` with values of `real` bytes: per link its index and its flow, then the starts
-/// of the cells' links and of the boxes' rows' links.
+/// of the cells' links and of the links of the segments of the boxes' rows.
 pub fn well_link_buffers(sizes: &PlanSizes, links: u64, real: u64) -> [u64; 4] {
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     [
         bytes(links, 4),
         bytes(links, real),
         bytes(sizes.cells.saturating_add(1), 4),
-        bytes(sizes.wells.rows.saturating_add(1), 4),
+        bytes(sizes.wells.segments.saturating_add(1), 4),
     ]
 }
 
@@ -477,7 +477,8 @@ pub fn plan_build_bytes(sizes: &PlanSizes, beads: bool, precision: Precision) ->
     let mut problem = vec![v.saturating_mul(4), bead];
     if s.wells.wells > 0 {
         problem.extend(wells_buffers(&s.wells));
-        problem.extend([s.wells.wells.saturating_mul(8); 3]);
+        // Per well its node's pressure and its box's first segment, the nodes' wells.
+        problem.extend([s.wells.wells.saturating_mul(8); 4]);
     }
     let entries = s.edges.saturating_mul(2).max(1);
     problem.extend([
@@ -504,9 +505,9 @@ pub fn plan_build_bytes(sizes: &PlanSizes, beads: bool, precision: Precision) ->
         s.nodes.max(1).saturating_mul(4),
     ]);
     if s.wells.wells > 0 {
-        // The voxels of the balls' links into their nodes, per row of their boxes.
+        // The voxels of the balls' links into their nodes, per segment of their boxes' rows.
         order.extend([
-            s.wells.rows.saturating_add(1).saturating_mul(4),
+            s.wells.segments.saturating_add(1).saturating_mul(4),
             s.well_links.max(1).saturating_mul(4),
         ]);
     }

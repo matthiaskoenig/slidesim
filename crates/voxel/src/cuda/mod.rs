@@ -56,13 +56,14 @@ pub const FIXED_OPTIONS: [&str; 1] = ["--fmad=false"];
 
 /// The constants every kernel source is compiled with (`-D<name>=<value>`), so the kernels and
 /// the launches agree and the constants enter the PTX cache's key.
-fn defines() -> [String; 5] {
+fn defines() -> [String; 6] {
     [
         format!("-DEXTREMUM_BLOCKS={EXTREMUM_BLOCKS}"),
         format!("-DCOARSEST={COARSEST}"),
         format!("-DCOARSEST_THREADS={COARSEST_THREADS}"),
         format!("-DBRICK={}", crate::reduce::BRICK),
         format!("-DLANES={}", crate::reduce::LANES),
+        format!("-DPARTITION_ALIGN={}", crate::partition::ALIGN),
     ]
 }
 

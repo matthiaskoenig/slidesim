@@ -160,25 +160,28 @@ impl PlanWells {
     }
 
     /// [`PlanWells::of_well`], calling `f` with the row of each link's voxel in the box of the
-    /// ball besides (below [`PlanWells::box_rows`]).
-    pub(crate) fn of_well_in_rows(
+    /// ball (below [`PlanWells::box_rows`]) and its segment besides
+    /// ([`Wells::for_each_link_in_segments`]).
+    pub(crate) fn of_well_in_segments(
         &self,
         w: usize,
         tissue: &[f32],
-        mut f: impl FnMut(usize, WellLink),
+        mut f: impl FnMut(usize, usize, WellLink),
     ) {
         let node = self.wells.wells()[w].node;
-        self.wells.for_each_link_in_rows(w, tissue, |row, v, g| {
-            f(
-                row,
-                WellLink {
-                    well: w as u32,
-                    voxel: v as u32,
-                    node,
-                    q: self.q(w, v, g),
-                },
-            )
-        });
+        self.wells
+            .for_each_link_in_segments(w, tissue, |row, segment, v, g| {
+                f(
+                    row,
+                    segment,
+                    WellLink {
+                        well: w as u32,
+                        voxel: v as u32,
+                        node,
+                        q: self.q(w, v, g),
+                    },
+                )
+            });
     }
 
     /// The wells of the node `n`, in their order.

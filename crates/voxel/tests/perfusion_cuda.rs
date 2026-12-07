@@ -14,7 +14,7 @@ use vessels::VesselTrees;
 use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
 use voxel::reduce::{Accumulator, Plain, grid_sum};
-use voxel::testing::{self, cuda_or_skip};
+use voxel::testing::{self, BallTerm, cuda_or_skip};
 use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
@@ -260,6 +260,66 @@ fn the_device_imbalance_equals_the_host_imbalance() {
     }
 }
 
+#[test]
+fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
+    // Set 10's balls at 400 um, with values of either sign over 16 decades at the voxels and the
+    // nodes, so that a sum in another order has other bits: each well's flow in, magnitude and
+    // flow out on the device, and the sum of each segment of its box's rows it is combined from
+    // (the parts a card holding part of the ball sums), have the bits of the CPU's, so that a
+    // device summing a segment, a row or the rows' tree in another order fails here even where
+    // the wells' sums agree.
+    let Some(dev) = cuda_or_skip() else { return };
+    let problem = set_10_problem("trees", 400.0);
+    let x_t = common::spread_values(problem.grid.len(), 3);
+    let x_n = common::spread_values(problem.graph.nodes.len(), 5);
+    let x = (x_t.as_slice(), x_n.as_slice());
+    // Each segment's sum by its well, its row and its place in the row, with its bits.
+    let segments = |parts: &testing::BallParts| -> Vec<((usize, usize, usize), u64)> {
+        let mut all = Vec::new();
+        for (w, rows) in parts.segments.iter().enumerate() {
+            for (r, row) in rows.iter().enumerate() {
+                all.extend(
+                    row.iter()
+                        .enumerate()
+                        .map(|(k, s)| ((w, r, k), s.to_bits())),
+                );
+            }
+        }
+        all
+    };
+    for term in [BallTerm::Flow, BallTerm::Magnitude, BallTerm::Terminal] {
+        let host = on_one_thread(|| testing::ball_parts(&problem, x, term, None)).unwrap();
+        let device = testing::ball_parts(&problem, x, term, Some(&dev)).unwrap();
+        let several = (host.segments.iter().flatten())
+            .filter(|row| row.iter().filter(|s| !s.is_nan()).count() > 1)
+            .count();
+        eprintln!(
+            "{term:?}: {} wells, {several} rows of several segments",
+            host.sums.len()
+        );
+        assert!(several > 0, "{term:?}: no row of several segments");
+        let (h, d) = (segments(&host), segments(&device));
+        assert_eq!(d.len(), h.len(), "{term:?}: the segments");
+        let differing: Vec<_> = (h.iter().zip(&d)).filter(|(h, d)| h != d).collect();
+        assert!(
+            differing.is_empty(),
+            "{term:?}: {} segments' sums differ, the first (well, row, segment) and bits on the \
+             CPU and the device: {:?}",
+            differing.len(),
+            differing.first()
+        );
+        let wells: Vec<usize> = (0..host.sums.len())
+            .filter(|&w| host.sums[w].to_bits() != device.sums[w].to_bits())
+            .collect();
+        assert!(
+            wells.is_empty(),
+            "{term:?}: {} wells' sums differ, the first {:?}",
+            wells.len(),
+            wells.first().map(|&w| (w, host.sums[w], device.sums[w]))
+        );
+    }
+}
+
 /// The FNV-1a hash of the bits of `values`, each value's eight bytes from the lowest.
 fn fnv1a(hash: u64, values: &[f64]) -> u64 {
     (values.iter())
@@ -272,11 +332,13 @@ fn fnv1a(hash: u64, values: &[f64]) -> u64 {
 /// The hash of the pressures of set 10 trees at 400 um solved on the GPU in double (the voxels',
 /// then the nodes'; [`fnv1a`]) on an RTX 4090 with the NVRTC of CUDA 12, every kernel compiled
 /// with `--fmad=false`: recorded with the wells' links found from the balls, before the voxels'
-/// links were stored, which must keep the bits, and re-pinned once when the dot products became
-/// sums per fixed brick of the grid (`0x77eb_36fe_d70e_cc69` before). Another device or NVRTC may
-/// round the V-cycle's `float` or `double` operations otherwise: re-pin it there from the hash the
-/// test prints, with the links from the balls, after a change that is meant to change the bits.
-const TREES_400_PRESSURES: u64 = 0x24ab_bab1_845e_0b1d;
+/// links were stored, which must keep the bits; re-pinned when the dot products became sums per
+/// fixed brick of the grid (`0x77eb_36fe_d70e_cc69` before) and when the sums over a ball became
+/// sums of its rows' segments in a tree (`0x24ab_bab1_845e_0b1d` before). Another device or NVRTC
+/// may round the V-cycle's `float` or `double` operations otherwise: re-pin it there from the hash
+/// the test prints, with the links from the balls, after a change that is meant to change the
+/// bits.
+const TREES_400_PRESSURES: u64 = 0xf0c4_ad35_58c1_4605;
 
 #[test]
 fn the_well_csr_matvec_keeps_the_bits() {
