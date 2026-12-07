@@ -5,7 +5,8 @@
 // SwiftShader (`SLIDESIM_PERF_BACKEND=swiftshader` takes it anyway), which runs the slice and
 // draws the edges of the cut on the CPU, several times beyond the gate (about 300 ms on 19 cores,
 // the edges two thirds of it): there the numbers are printed and not gated. The adapter and the
-// numbers are printed either way.
+// numbers are printed either way. The moves are measured on a GPU the other processes leave alone
+// (gpu-share.ts).
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +14,7 @@ import { expect, test } from '@playwright/test'
 import { fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
+import { gateMessage, onQuietGpu } from './gpu-share'
 
 const N = 55
 /** The slider moves measured, and the gate on their median, ms. */
@@ -49,44 +51,47 @@ test('a_slider_move_on_a_million_tetrahedra_within_100_ms', async ({ baseURL }) 
     await expect(viewer).toHaveAttribute('data-drawn-slice', 'z:300', { timeout: 120_000 })
     await expect(viewer).toHaveAttribute('data-busy', 'false', { timeout: 60_000 })
     // each move: the slider set, its input event, until the frame of the new plane is drawn
-    const times = await page.evaluate(async (moves) => {
-      const root = document.querySelector('slidesim-viewer')?.shadowRoot
-      const viewer = root?.querySelector('.viewer')
-      const slider = root?.querySelector<HTMLInputElement>('input[aria-label="Slice position"]')
-      if (!viewer || !slider) throw new Error('no viewer')
-      const out: number[] = []
-      for (let k = 0; k < moves; k++) {
-        // from 1 % to 99 % of 600 um, between the layers of vertices, to 0.1 um
-        const position = Math.round((6 + (588 * k) / (moves - 1) + 0.37) * 10) / 10
-        const expected = `z:${String(position)}`
-        const drawn = new Promise<void>((done) => {
-          const observer = new MutationObserver(() => {
-            if (viewer.getAttribute('data-drawn-slice') === expected) {
-              observer.disconnect()
-              done()
-            }
+    const measured = await onQuietGpu(() =>
+      page.evaluate(async (moves) => {
+        const root = document.querySelector('slidesim-viewer')?.shadowRoot
+        const viewer = root?.querySelector('.viewer')
+        const slider = root?.querySelector<HTMLInputElement>('input[aria-label="Slice position"]')
+        if (!viewer || !slider) throw new Error('no viewer')
+        const out: number[] = []
+        for (let k = 0; k < moves; k++) {
+          // from 1 % to 99 % of 600 um, between the layers of vertices, to 0.1 um
+          const position = Math.round((6 + (588 * k) / (moves - 1) + 0.37) * 10) / 10
+          const expected = `z:${String(position)}`
+          const drawn = new Promise<void>((done) => {
+            const observer = new MutationObserver(() => {
+              if (viewer.getAttribute('data-drawn-slice') === expected) {
+                observer.disconnect()
+                done()
+              }
+            })
+            observer.observe(viewer, { attributes: true, attributeFilter: ['data-drawn-slice'] })
           })
-          observer.observe(viewer, { attributes: true, attributeFilter: ['data-drawn-slice'] })
-        })
-        const start = performance.now()
-        slider.value = String(position)
-        slider.dispatchEvent(new Event('input', { bubbles: true }))
-        await drawn
-        out.push(performance.now() - start)
-        await new Promise((r) => setTimeout(r, 50))
-      }
-      return out
-    }, MOVES)
+          const start = performance.now()
+          slider.value = String(position)
+          slider.dispatchEvent(new Event('input', { bubbles: true }))
+          await drawn
+          out.push(performance.now() - start)
+          await new Promise((r) => setTimeout(r, 50))
+        }
+        return out
+      }, MOVES),
+    )
+    const times = measured.value
     const sorted = [...times].sort((a, b) => a - b)
     const median = sorted[Math.floor(sorted.length / 2)] ?? NaN
     const p90 = sorted[Math.floor(0.9 * (sorted.length - 1))] ?? NaN
     const all = times.map((t) => t.toFixed(1)).join(' ')
     console.log(
       `slider move on ${String(6 * N ** 3)} tetrahedra (${adapter ?? 'no adapter'}): ` +
-        `median ${median.toFixed(1)} ms, p90 ${p90.toFixed(1)} ms, all ${all}`,
+        `median ${median.toFixed(1)} ms, p90 ${p90.toFixed(1)} ms, all ${all}; ${measured.others}`,
     )
     expect(errors).toEqual([])
-    if (hardware) expect(median).toBeLessThan(GATE_MS)
+    if (hardware) expect(median, gateMessage(measured)).toBeLessThan(GATE_MS)
     else console.log(`not gated: the ${String(GATE_MS)} ms are those of a GPU`)
   } finally {
     await browser.close()

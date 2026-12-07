@@ -11,7 +11,8 @@
 // - turning the seven lobules with `plines=1`, the gate of view3d.perf.ts: its store has no
 //   perfusion yet, so this holds that the parameter costs nothing there; printed beside.
 // The time from the checkbox to the first frame with the lines (their buffers sized on the CPU,
-// the surface's lines and the cut's extracted) is printed.
+// the surface's lines and the cut's extracted) is printed. Each gated time is measured on a GPU
+// the other processes leave alone (gpu-share.ts).
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -20,6 +21,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { BOX3D_SIDE, fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
+import { gateMessage, onQuietGpu } from './gpu-share'
 
 const LOBULES7 =
   process.env.SLIDESIM_PERF_LOBULES7 ??
@@ -180,18 +182,20 @@ test('turning and moving the clip of 10^6 tets with the pressure lines', async (
       `the pressure lines on, to their first frame, on ${what}: ${String(Date.now() - start)} ms`,
     )
     const before = await extractions(page)
-    const turned = summary(await turn(page))
-    console.log(`turning ${what} with the pressure lines: ${turned.text}`)
+    const turning = await onQuietGpu(() => turn(page))
+    const turned = summary(turning.value)
+    console.log(`turning ${what} with the pressure lines: ${turned.text}; ${turning.others}`)
     // a turn extracts nothing
     expect(await extractions(page)).toEqual(before)
-    if (hardware) expect(turned.median).toBeLessThan(TURN_GATE_MS)
+    if (hardware) expect(turned.median, gateMessage(turning)).toBeLessThan(TURN_GATE_MS)
     else notGated(TURN_GATE_MS)
-    const moved = summary(await moveClip(page))
-    console.log(`clip move on ${what} with the pressure lines: ${moved.text}`)
+    const moving = await onQuietGpu(() => moveClip(page))
+    const moved = summary(moving.value)
+    console.log(`clip move on ${what} with the pressure lines: ${moved.text}; ${moving.others}`)
     const after = await extractions(page)
     expect(after.cut - before.cut).toBeGreaterThanOrEqual(MOVES)
     expect(after.surface).toBe(before.surface)
-    if (hardware) expect(moved.median).toBeLessThan(CLIP_GATE_MS)
+    if (hardware) expect(moved.median, gateMessage(moving)).toBeLessThan(CLIP_GATE_MS)
     else notGated(CLIP_GATE_MS)
   } finally {
     await browser.close()
@@ -212,12 +216,13 @@ test('turning the seven lobules with plines=1 < 16 ms per frame', async ({ baseU
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await open3d(page, base, `${lobules.url}${basename(LOBULES7)}`, '&plines=1')
     const flow = await page.getByRole('checkbox', { name: 'Pressure lines' }).count()
-    const { median, text } = summary(await turn(page))
+    const turned = await onQuietGpu(() => turn(page))
+    const { median, text } = summary(turned.value)
     console.log(
       `turning the seven lobules with plines=1 (${flow ? 'with' : 'without'} a perfusion, ` +
-        `${adapter ?? 'no adapter'}): ${text}`,
+        `${adapter ?? 'no adapter'}): ${text}; ${turned.others}`,
     )
-    if (hardware) expect(median).toBeLessThan(TURN_GATE_MS)
+    if (hardware) expect(median, gateMessage(turned)).toBeLessThan(TURN_GATE_MS)
     else notGated(TURN_GATE_MS)
   } finally {
     await browser.close()

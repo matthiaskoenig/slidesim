@@ -10,6 +10,7 @@
 // - a move of the clip plane with the arrows on drawn within 100 ms, from the slider's input to
 //   the frame of the plane with its arrows on the screen (the gate of the clip without them);
 // - the first arrows of the mesh (the worker's copy of it and its locator) printed.
+// Each gated time is measured on a GPU the other processes leave alone (gpu-share.ts).
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +18,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { BOX3D_SIDE, fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
+import { gateMessage, onQuietGpu } from './gpu-share'
 
 const N = 55
 const FRAMES = 60
@@ -173,16 +175,18 @@ test('turning and the clip at 10^6 tets with the flow arrows on', async ({ baseU
     console.log(
       `the first arrows of ${String(6 * N ** 3)} tetrahedra (${on}): ${String(Date.now() - started)} ms`,
     )
-    const turned = summary(await turn(page))
+    const turning = await onQuietGpu(() => turn(page))
+    const turned = summary(turning.value)
     console.log(
       `turning ${String(6 * N ** 3)} tetrahedra with the arrows on (${on}): ${turned.text}; ` +
-        `without them ${without.text}`,
+        `without them ${without.text}; ${turning.others}`,
     )
-    if (hardware) expect(turned.median).toBeLessThan(TURN_GATE_MS)
+    if (hardware) expect(turned.median, gateMessage(turning)).toBeLessThan(TURN_GATE_MS)
     else notGated(TURN_GATE_MS)
-    const moved = summary(await moveClip(page))
-    console.log(`clip move with the arrows on (${on}): ${moved.text}`)
-    if (hardware) expect(moved.median).toBeLessThan(CLIP_GATE_MS)
+    const moving = await onQuietGpu(() => moveClip(page))
+    const moved = summary(moving.value)
+    console.log(`clip move with the arrows on (${on}): ${moved.text}; ${moving.others}`)
+    if (hardware) expect(moved.median, gateMessage(moving)).toBeLessThan(CLIP_GATE_MS)
     else notGated(CLIP_GATE_MS)
   } finally {
     await browser.close()
