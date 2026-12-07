@@ -459,7 +459,7 @@ Three things bound it:
 Meeting 40 s asks for a shallower order, fewer and larger fronts (which changes the scheme), or a
 card of a higher double rate and a larger cache. In single precision the buffers of a run held
 during the steps (the run's log line of the steps' peak; the CUDA context and the graph of a step
-aside) 80.9 bytes per voxel for set 10 trees at 200 um, 80.7 for set 10 with beads at 200 um and
+aside) take 80.9 bytes per voxel for set 10 trees at 200 um, 80.7 for set 10 with beads at 200 um and
 at 100 um, and 105.4 for set 1000 with trees at 100 um (21.1 GB, of which the table of the links
 6.2 GB: 5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells
 and one more, and 0.1 GB of the boxes' rows' starts and the padding). The output's levels and the
@@ -515,8 +515,9 @@ steps and the wait for its output.
 
 The sweep holds 72.0 bytes per voxel in `float` for set 10 at 200 um in the trees mode, at 100 um
 71.8 for set 10 with beads and 96.5 for set 1000 with trees (measured during the steps, [On the
-GPU](#on-the-gpu)); with the output's levels set 1000 left about 14 % of the card free. In double the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers,
-not a measurement). The output's levels take some 9 bytes per voxel more ([Result
+GPU](#on-the-gpu)); with the output's levels set 1000 left about 14 % of the card free. In double
+the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers, not a
+measurement). The output's levels take some 9 bytes per voxel more ([Result
 store](store.md#writing-while-the-transport-steps)). The perfusion's arrays are released when its
 solve ends, all but the pressures and the faces' conductances (32 bytes per voxel), which the build
 of the flows takes and frees, so the transport has the card to itself. The run checks its need
