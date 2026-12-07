@@ -149,17 +149,20 @@ PETSc (no PETSc options, --no-vtu or --no-zarr), on the device of --device (auto
 where one opens, else the CPU). It writes in DIR:
   summary.json            voxel-summary/1: the device asked for and used, the threads, the grid,
                           the perfusion (flows per root, bead tag and terminal in um^3/s, the
-                          solver's iterations, residual and imbalance) and the wall time (s) of
-                          each phase: setup, perfusion, transport, cells, output and total; with
+                          solver's iterations, residual and imbalance) and the time (s) of each
+                          phase: setup, perfusion, transport, cells, output and total (the wall
+                          time; on a GPU the cells' split steps the time of their kernels); with
                           cells their split steps, Rodas3 steps and largest projection
   result.zarr             the store result/3 (Zarr v3, OME-Zarr 0.5 multiscale images in shards,
                           zstd): the properties pressure (Pa), lumen_fraction, tissue_fraction
                           and, with beads, bead_tag, each a pyramid of levels down to one chunk
                           of 64^3 voxels; the vessel pieces with their flow; the totals
 
-The cell model of a study with cells is compiled at the start of the run, by the finite elements
-with $CC (or cc), by the voxel engine as C++17 with $CXX -x c++ -std=c++17 (or c++), and cached
-in $SBMLSIM_C_CACHE (default: $XDG_CACHE_HOME/sbmlsim/c or ~/.cache/sbmlsim/c).
+The cell model of a study with cells is compiled at the start of the run: by the finite elements
+with $CC (or cc); by the voxel engine on the CPU as C++17 with $CXX -x c++ -std=c++17 (or c++),
+both cached in $SBMLSIM_C_CACHE (default: $XDG_CACHE_HOME/sbmlsim/c or ~/.cache/sbmlsim/c); by
+the voxel engine on a GPU with NVRTC, the model and its coupling in one program, its PTX cached
+in $XDG_CACHE_HOME/slidesim/nvrtc (or ~/.cache/slidesim/nvrtc) as the engine's other kernels.
 
 PETSc options after '--' go to PETSc's options database. The solvers of a field take the
 prefix '<field id>_', for example '-oxygen_ksp_monitor' (residuals of the linear solves of the

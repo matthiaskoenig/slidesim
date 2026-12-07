@@ -450,7 +450,8 @@ other field advances from stop to stop, as without cells, so the cells change no
 numbers. A cell model that fails
 in a voxel stops the run with an error naming the voxel `[i, j, k]`, the split step and the
 reason (its step below 1e-10 of the split step, or 10 000 step attempts), and the run leaves no
-store or summary behind. The cells run where the transport runs: on a CUDA device a thread per
+store or summary behind; where several voxels fail in the same split step, the CPU names the
+first of them in the grid's order and a CUDA device the first in its sweep's order of slots. The cells run where the transport runs: on a CUDA device a thread per
 tissue voxel in the run's precision, on the CPU in double. A field is carried by the
 blood alone: its coefficients are constants (no table over a map), with a diffusion
 coefficient > 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
@@ -997,15 +998,20 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   `split_step` (s) and the `split_steps` taken (an output time inside a split step ends it
   early, so they can be more than `time.end / split_step`), the integration's `rtol` and
   `atol`, its `steps_accepted` and `steps_rejected` over the voxels and the split steps, the
-  largest `projection`, `|T / s - 1|` of a law's total `T` before and its sum `s` after a split
-  step over the voxels, the laws and the split steps (what the integration's error moved of a
-  conserved pool, which the projection puts back), and its `timings` in s: `setup` (the model's
-  code generated and compiled, the cells' states made) and `steps` (the split steps with their
-  exchange and the cells' totals; on a CUDA device the time the device ran their kernels, from
-  CUDA events around each launch, the transport's steps queued before them aside).
-- `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the perfusion
+  largest `projection`, `|T - s| / max(T, atol sum_k |w_k|)` of a law's total `T` before and its
+  sum `s` after a split step (`w_k` the law's coefficients, `atol` the integration's) over the
+  voxels, the laws and the split steps: what the integration's error moved of a conserved pool,
+  which the projection puts back, relative to the pool, or to the law's absolute tolerance where
+  the pool is below it (a voxel the bolus has barely reached moves nothing that counts); and its
+  `timings` in s: `setup` (the model's code generated and compiled, the cells' states made) and
+  `steps` (the split steps with their exchange and the cells' totals; on a CUDA device the time
+  the device ran their kernels, from CUDA events around each launch, the transport's steps queued
+  before them and the copies of the cells' counts and amounts aside).
+- `phases`: the time in s of `setup` (the study, the scene, the vessel set and the perfusion
   problem; the cell model aside), `perfusion` (the solve), `transport` (the fields' plans and
-  steps), `cells` (the cells' `setup` and `steps`, 0 without cells), `output` (the wall time the
+  steps), `cells` (the cells' `setup` and `steps`, 0 without cells; on a CUDA device `steps` is the
+  device's time of their kernels, and the copies of their counts and amounts between the host and
+  the device after each split step count in no phase), `output` (the wall time the
   run waited for its store: the properties and the vessels with, in the beads mode, the trees'
   graph handed to the store's writer, the fields at the output times, the wait for the writer to
   finish and the totals; the writing itself overlaps the plans and the steps) and `total`;

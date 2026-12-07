@@ -334,17 +334,16 @@ Each output time costs a pyramid per field in the store, of which levels 0 and 1
 all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
 levels hold every output time.
 
-The memory a run needs grows with the voxels of its box. On a GPU the sweep of set 10 at 200 um in
-the trees mode takes 72.1 bytes per voxel in single precision (measured); at 100 um set 10 with
-beads takes 72.5 and set 1000 in the trees mode 97.0 by the estimate from the sizes of its buffers,
-and the runs measured 72.7 and 97.0 during the steps (set 1000's well links add a table of their
-compressed rows, 8 bytes per link). A 24 GB card thus holds set 10 at 100 um (2e8 voxels, 14.5 GB)
-and set 1000 in the trees mode at 100 um: 2e8 voxels and the 6.7e8 well links of its 3003 balls of
-4000 um (3.35 per voxel, their table 5.4 GB) take 19.4 GB; with the output's levels and the slot of
-each voxel (9 bytes per voxel) and the CUDA context its run left about 3.6 GB of the card's 25.3 GB
-free, 14 % (measured: the least of samples of `nvidia-smi` every 100 ms). A run logs the bytes its
-buffers held during the steps (`the steps' peak on the device`): 80.9 bytes per voxel for set 10
-at 200 um with trees, 80.7 with beads at 200 um and at 100 um, 105.4 for set 1000 at 100 um. With
+The memory a run needs grows with the voxels of its box. On a GPU in single precision a run logs
+the bytes its buffers held during the steps (`the steps' peak on the device`; the CUDA context and
+the graph of a step aside): 80.9 bytes per voxel for set 10 at 200 um in the trees mode, 80.7 with
+beads at 200 um and at 100 um, and 105.4 for set 1000 in the trees mode at 100 um (measured on an
+RTX 4090). Of these, the output's levels and the slot of each voxel take 8.9, so the sweep takes
+72.0, 71.8, 71.8 and 96.5 (set 1000's well links add a table of their compressed rows, 8 bytes per
+link). A 24 GB card thus holds set 10 at 100 um (2e8 voxels, 16.1 GB) and set 1000 in the trees
+mode at 100 um: 2e8 voxels and the 6.7e8 well links of its 3003 balls of 4000 um (3.35 per voxel,
+their table 5.4 GB) take 21.1 GB; with the CUDA context (0.4 GB) and the graph its run left about
+3.6 GB of the card's 25.3 GB free, 14 % (the least of samples of `nvidia-smi` every 100 ms). With
 cells the gadoxetate model adds 20.0 bytes per voxel of tissue (four stored states and the step in
 `float`), measured 18.9 with trees and 20.0 with beads, so set 10 at 200 um holds 99.8 and 100.7
 bytes per voxel with them and set 10 at 100 um with beads 100.7 (20.1 GB): a 24 GB card holds it

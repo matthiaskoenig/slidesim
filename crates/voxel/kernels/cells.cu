@@ -29,9 +29,9 @@
 // failure as the least `slot << 32 | status` (the integrator's status as it returns it, its 32
 // bits: 1 where the step fell below its least, 2 where the step attempts ran out, any other a
 // status it does not define), the accepted and rejected step attempts, and the largest
-// projection `|T / s - 1|` as the bits of a non-negative double, whose order is that of the
-// doubles. No atomic adds a float and no value is written by two threads: a split step gives
-// the same bits on every run.
+// projection `|T - s| / max(T, atol sum_k |w_k|)` as the bits of a non-negative double, whose
+// order is that of the doubles. No atomic adds a float and no value is written by two threads: a
+// split step gives the same bits on every run.
 
 #if !defined(CELL_POINT) || !defined(CELL_N) || !defined(CELL_LINK) || !defined(CELL_MAX_STEPS)
 #error "CELL_POINT, CELL_N, CELL_LINK, CELL_MAX_STEPS: undefined (the engine defines them)"
@@ -99,7 +99,7 @@ extern "C" __global__ void start(const Cells a) {
 struct Counted {
     u64 accepted;       // the accepted step attempts
     u64 rejected;       // the rejected step attempts
-    double projection;  // the largest |T / s - 1| of its projection, 0 for none
+    double projection;  // the largest |T - s| / max(T, atol sum |w|) of its projection, 0 for none
 };
 
 // The coupled step of the tissue cell in slot `s` of the tissue fraction `t`, the CPU's `couple`
@@ -154,7 +154,15 @@ __device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
                 const int k = CELL_LAW_STATE[i];
                 if (k != CELL_LINK) y[k] = (REAL)((double)y[k] * ratio);
             }
-            counted.projection = fmax(counted.projection, fabs(ratio - 1.0));
+            // The projection's move against the larger of the total and the law's floor, its
+            // absolute tolerance: atol times the sum of its coefficients' magnitudes.
+            double weights = 0.0;
+            for (int i = CELL_LAW_START[l]; i < CELL_LAW_START[l + 1]; i++) {
+                weights += fabs(CELL_LAW_W[i]);
+            }
+            const double least = CELL_ATOL * weights;
+            const double moved = fabs(totals[l] - sum) / fmax(totals[l], least);
+            counted.projection = fmax(counted.projection, moved);
         }
     }
     double rest = 0.0, w_link = 0.0;

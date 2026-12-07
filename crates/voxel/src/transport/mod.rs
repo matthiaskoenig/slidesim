@@ -617,6 +617,10 @@ impl Transport {
     /// each in double precision, on the CPU as on a device.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy from a CUDA device fails.
+    ///
+    /// For the tests alone (a voxel's conserved pool checked from outside), not part of the
+    /// crate's API.
+    #[doc(hidden)]
     pub fn registers(&self) -> Result<Vec<f64>, VoxelError> {
         match &self.backend {
             Backend::Cpu { state, .. } => Ok(vec![0.0; state.u.len()]),

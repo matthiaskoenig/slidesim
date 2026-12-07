@@ -58,11 +58,12 @@ pub struct VoxelSummary {
     /// The cells of the study's `cells` section, coupled to the blood of a field; `None` (`null`)
     /// for a study without them.
     pub cells: Option<VoxelCellsSummary>,
-    /// The wall time of each phase.
+    /// The time of each phase.
     pub phases: VoxelPhases,
 }
 
-/// The wall time in s of each phase of a voxel run.
+/// The time in s of each phase of a voxel run: the wall time, but the cells' split steps on a
+/// CUDA device ([`VoxelCellsTimings::steps`]).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelPhases {
@@ -74,7 +75,9 @@ pub struct VoxelPhases {
     /// The transport of the fields: their plans, their steps and their totals.
     pub transport: f64,
     /// The cells: their setup ([`VoxelCellsTimings::setup`]) and their split steps
-    /// ([`VoxelCellsTimings::steps`]); 0 for a study without them.
+    /// ([`VoxelCellsTimings::steps`]), on a CUDA device the time the device ran their kernels;
+    /// 0 for a study without them. There the copies of the cells' counts and amounts between
+    /// the host and the device count in no phase.
     pub cells: f64,
     /// The wall time the run waited for its store: the properties and the vessels (in the beads
     /// mode with the trees' graph) handed to the store's writer, the fields at the output times
@@ -239,16 +242,18 @@ pub struct VoxelCellsSummary {
     pub steps_accepted: u64,
     /// The rejected steps of the integration, over the voxels and the split steps.
     pub steps_rejected: u64,
-    /// The largest correction of the projection onto a conservation law after a split step,
-    /// `|T / s - 1|` of the law's total `T` before and its sum `s` after the integration, over the
-    /// voxels, the laws and the split steps: what the integration's error moved of a conserved
-    /// pool.
+    /// The largest move of the projection onto a conservation law after a split step, `|T - s| /
+    /// max(T, atol sum_k |w_k|)` of the law's total `T` before and its sum `s` after the
+    /// integration (`w_k` its coefficients, `atol` the integration's): what the integration's
+    /// error moved of a conserved pool, relative to the pool, or to the law's absolute tolerance
+    /// where the pool is below it; over the voxels, the laws and the split steps.
     pub projection: f64,
-    /// The wall time of the cells.
+    /// The time of the cells.
     pub timings: VoxelCellsTimings,
 }
 
-/// The wall time in s of the cells of a voxel run.
+/// The time in s of the cells of a voxel run: the wall time on the CPU; on a CUDA device the
+/// setup's wall time and the time the device ran the kernels of the split steps.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelCellsTimings {
@@ -256,7 +261,8 @@ pub struct VoxelCellsTimings {
     /// states made.
     pub setup: f64,
     /// The split steps of the cells, their exchange with the blood included, and their totals at
-    /// the output and the curve times.
+    /// the output and the curve times: on a CUDA device the time the device ran their kernels,
+    /// from CUDA events around each launch, the copies of their counts and amounts aside.
     pub steps: f64,
 }
 

@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use contracts::{Precision, Study, VoxelSummary, voxel_field};
@@ -19,7 +20,7 @@ use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{CELLS_BYTES_PER_VOXEL_MAX, POOL_MINIMUM, cells_bytes};
-use voxel::run::{DeviceChoice, SUMMARY_FILE, run};
+use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
 use voxel::store::{FieldLevels, RESULT_STORE, multiscale};
 use voxel::testing::{cuda_or_skip, device_pyramid};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport};
@@ -29,7 +30,7 @@ use zarrs::filesystem::FilesystemStore;
 
 mod common;
 
-use common::cells::{bolus, cells_section};
+use common::cells::{bolus, cells_section, cubic};
 use common::reference::{Case, DEFAULT_DT};
 use common::studies;
 use common::sweep::{on_cuda, random_state};
@@ -574,7 +575,7 @@ fn a_cuda_run_with_cells_closes_its_balance() {
     // at most 1e-12 in double and 1e-6 in single, the design's gates; in single too at most
     // 1e-12, the rounding of double sums, since the registers keep what the rounding of the
     // values to `float` leaves out (a register lost shows above it); the cells take up agent,
-    // and their timings are the device's.
+    // and their phase is their setup and their split steps, the latter timed and not 0.
     let Some(_dev) = cuda_or_skip() else { return };
     for mode in ["trees", "beads"] {
         // The design's gate and the rounding of double sums.
@@ -590,8 +591,9 @@ fn a_cuda_run_with_cells_closes_its_balance() {
             let in_cells = &totals["ged.amount.cells"];
             eprintln!(
                 "{mode} in {precision:?}: the worst balance residual {worst:.3e}; the cells \
-                 hold {:.6e} mM um^3 at the end",
-                in_cells.last().unwrap()
+                 hold {:.6e} mM um^3 at the end; the largest projection {:.3e}",
+                in_cells.last().unwrap(),
+                (summary.cells.as_ref()).map_or(f64::NAN, |cells| cells.projection)
             );
             assert!(
                 worst <= gate,
@@ -608,12 +610,62 @@ fn a_cuda_run_with_cells_closes_its_balance() {
             assert!(*in_cells.last().unwrap() > 0.0, "{mode} in {precision:?}");
             let cells = summary.cells.as_ref().expect("the summary has the cells");
             assert_eq!(cells.split_steps, 12, "{mode} in {precision:?}");
+            let timings = cells.timings;
             assert!(
-                cells.timings.steps > 0.0 && summary.phases.cells >= cells.timings.steps,
-                "{mode} in {precision:?}: {:?}",
-                cells.timings
+                timings.steps > 0.0 && summary.phases.cells == timings.setup + timings.steps,
+                "{mode} in {precision:?}: {timings:?}, the phase {}",
+                summary.phases.cells
             );
         }
+    }
+}
+
+#[test]
+fn a_failed_cell_model_on_the_gpu_leaves_no_store() {
+    // The CPU's case (`cells_run.rs`) on the device in either precision: a cell model whose
+    // state grows without bound within a split step in every voxel fails the run with the error
+    // of the cell step after it has created its store and queued the output at time 0 on the
+    // copy stream and to the writer, and leaves neither the store nor a summary behind.
+    let Some(_dev) = cuda_or_skip() else { return };
+    for precision in [Precision::Double, Precision::Single] {
+        let dir = scratch(&format!("cells-failed-{precision:?}"));
+        let model = dir.join("cubic.xml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&model, cubic(1e6)).unwrap();
+        let study = studies::shipped_study(&dir, "beads", 1000.0, |study| {
+            study["cells"] = json!({
+                "model": model.display().to_string(),
+                "time_unit_s": 60.0,
+                "species": [{"species": "S", "field": "ged"}],
+                "volumes": {"blood": "Vb", "cells": "Vc"},
+                "parameters": [],
+                "split_step": 5.0,
+                "rtol": if precision == Precision::Single { 1e-4 } else { 1e-6 },
+            });
+            study["time"]["end"] = Value::from(5.0);
+            study["time"]["outputs"] = json!([0.0, 5.0]);
+            study["voxel"] = json!({"precision": precision, "curve_dt": 5.0});
+        });
+        let out = dir.join("out");
+        let created = AtomicBool::new(false);
+        let error = run_with(&study, &out, DeviceChoice::Cuda, Some(THREADS), |store| {
+            created.store(store.is_dir(), Ordering::Relaxed);
+        })
+        .unwrap_err();
+        eprintln!("{precision:?}: {error}");
+        assert!(
+            matches!(&error, VoxelError::CellStep { t0, t1, .. } if *t0 == 0.0 && *t1 == 5.0),
+            "{precision:?}: {error:?}"
+        );
+        assert!(created.load(Ordering::Relaxed), "{precision:?}: no store");
+        assert!(
+            !out.join(RESULT_STORE).exists(),
+            "{precision:?}: the failed run left its store"
+        );
+        assert!(
+            !out.join(SUMMARY_FILE).exists(),
+            "{precision:?}: the failed run left a summary"
+        );
     }
 }
 

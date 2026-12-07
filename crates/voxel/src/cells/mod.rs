@@ -50,8 +50,8 @@ pub struct CellStats {
     pub accepted: u64,
     /// The rejected step attempts of every voxel.
     pub rejected: u64,
-    /// The largest `|T / s - 1|` of the projection onto a law over the voxels and the split
-    /// steps ([`coupling::couple`]).
+    /// The largest move of the projection onto a law, `|T - s| / max(T, atol sum_k |w_k|)`, over
+    /// the voxels and the split steps ([`coupling::couple`]).
     pub projection: f64,
 }
 
