@@ -79,8 +79,9 @@ GPU, and a 27-state glucose model at 1.2e-3 s.
 
 The cells and the transport are coupled by Strang splitting ([Strang 1968](#references)) over a
 split step \(\tau\) (5 s, as in the finite element study): half a step of transport, a whole step
-of the cell models, half a step of transport. An output or a curve time inside a split step ends
-it there, and the next starts from it: with curve times every second the cells run every second.
+of the cell models, half a step of transport. The split steps keep to the multiples of \(\tau\)
+from time 0; an output time inside one ends it there. The curve step of the totals is a whole
+multiple of \(\tau\) (by default \(\tau\)), so curve times cut no split step.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/strang.svg"

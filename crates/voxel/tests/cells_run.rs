@@ -219,25 +219,19 @@ fn outputs_inside_a_split_step_end_it() {
     assert_eq!(total(&out, "time"), outputs);
     let (mut split_steps, mut steps) = (0u64, 0u64);
     for stop in outputs.windows(2) {
-        let (from, to) = (stop[0], stop[1]);
-        let mut k = 0u64;
-        loop {
-            let t = from + k as f64 * split_step;
-            if t >= to {
-                break;
-            }
-            let end = if to - t <= split_step * (1.0 + 1e-9) {
+        // Split steps at the multiples of the split step from time 0, the stop ending the last.
+        let (mut t, to) = (stop[0], stop[1]);
+        while t < to {
+            let next = ((t / split_step + 1e-9).floor() + 1.0) * split_step;
+            let end = if next >= to - 1e-9 * split_step {
                 to
             } else {
-                t + split_step
+                next
             };
             let half = t + 0.5 * (end - t);
             steps += rest_rule_steps(t, half, dt) + rest_rule_steps(half, end, dt);
             split_steps += 1;
-            if end == to {
-                break;
-            }
-            k += 1;
+            t = end;
         }
     }
     let transport = &summary.transport[0];
@@ -253,32 +247,99 @@ fn outputs_inside_a_split_step_end_it() {
 
 #[test]
 fn the_split_error_falls_with_the_split_step() {
-    // Strang splitting is of second order: the error of the amount in the cells at 20 s against
-    // a split step of 0.5 s falls by at least 2.8 per halving of the split step (log2 >= 1.5).
-    // The output times cut no split step; the halves are whole steps of the transport at every
-    // split step, so its steps are the same throughout.
+    // Strang splitting is of second order: the amount in the cells at 20 s at the split steps 2,
+    // 1, 0.5 and 0.25 s of a bolus rising over 2 s, the differences of successive ones `d(S) =
+    // A(S) - A(S / 2)` fall by at least 2.8 per halving of the split step (log2 >= 1.5; Lie
+    // splitting, the cells after the whole step of the transport, gives 1). The differences
+    // need no reference run, whose own error would bias the finest pair. At a step of 0.125 s
+    // every half of a split step is whole steps of the transport, the same steps at every split
+    // step; the output times cut no split step.
     let dir = dir("strang-order");
     let cells_at_end = |split_step: f64| {
-        let study = cells_study(&dir, "trees", 0.25, split_step, &[0.0, 20.0], 20.0);
+        let study = cells_study(&dir, "trees", 0.125, split_step, &[0.0, 20.0], 20.0);
+        // The bolus rising over its first 2 s: its jump at time 0 lowers the order at the
+        // coarsest split step (log2 1.36 there, measured).
+        let mut doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
+        for table in doc["voxel"]["inflow"].as_array_mut().unwrap() {
+            table["points"] = json!([[0.0, 0.0], [2.0, 0.5], [20.0, 0.5], [21.0, 0.0]]);
+        }
+        std::fs::write(&study, doc.to_string()).unwrap();
         let out = dir.join(format!("split-{split_step}"));
         let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
-        assert_eq!(summary.transport[0].steps, 80);
+        assert_eq!(summary.transport[0].steps, 160);
         let worst = worst_residual(&out);
         assert!(worst <= 1e-12, "split step {split_step}: {worst}");
         *total(&out, "ged.amount.cells").last().unwrap()
     };
-    let reference = cells_at_end(0.5);
-    let errors: Vec<f64> = [4.0, 2.0, 1.0]
-        .iter()
-        .map(|&s| (cells_at_end(s) - reference).abs())
+    let amounts: Vec<f64> = [2.0, 1.0, 0.5, 0.25].map(cells_at_end).into();
+    let differences: Vec<f64> = amounts.windows(2).map(|a| a[0] - a[1]).collect();
+    // Signed: a difference changing sign gives no order (NaN), which fails.
+    let orders: Vec<f64> = (differences.windows(2))
+        .map(|d| (d[0] / d[1]).log2())
         .collect();
-    let orders: Vec<f64> = errors.windows(2).map(|e| (e[0] / e[1]).log2()).collect();
-    eprintln!(
-        "the amount in the cells at 20 s {reference:.6e}, errors {errors:?}, log2 {orders:.3?}"
-    );
+    eprintln!("amounts {amounts:?}, differences {differences:?}, log2 {orders:.3?}");
     for order in &orders {
-        assert!(*order >= 1.5, "errors {errors:?}, log2 {orders:?}");
+        assert!(
+            *order >= 1.5,
+            "differences {differences:?}, log2 {orders:?}"
+        );
     }
+}
+
+#[test]
+fn the_cells_leave_the_other_fields_alone() {
+    // A second field beside the one the cells take up: its totals with the cells are bitwise
+    // those of the run without them, since it takes every split step whole, as it takes the
+    // stops without cells (the curve times, every split step, are the stops of both runs).
+    let dir = dir("other-field");
+    let two_fields = |cells: bool| {
+        let mut study = cells_study(&dir, "beads", 0.25, 5.0, &[0.0, 20.0], 5.0);
+        let mut doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
+        let mut other = doc["fields"][0].clone();
+        other["id"] = Value::from("other");
+        doc["fields"].as_array_mut().unwrap().push(other);
+        let mut inflow = doc["voxel"]["inflow"].as_array().unwrap().clone();
+        for table in inflow.clone() {
+            let mut table = table.clone();
+            table["field"] = Value::from("other");
+            inflow.push(table);
+        }
+        doc["voxel"]["inflow"] = Value::from(inflow);
+        if !cells {
+            doc.as_object_mut().unwrap().remove("cells");
+        }
+        let name = if cells { "with-cells" } else { "without-cells" };
+        study.set_file_name(format!("{name}.study.json"));
+        std::fs::write(&study, doc.to_string()).unwrap();
+        let out = dir.join(name);
+        let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+        (summary, out)
+    };
+    let (with, with_out) = two_fields(true);
+    let (without, without_out) = two_fields(false);
+    assert_eq!(with.transport[1].steps, without.transport[1].steps);
+    assert_eq!(with.transport[1].residual, without.transport[1].residual);
+    let mut names = vec!["amount.blood", "amount.lumen", "continuity", "residual"]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    for tag in ["A_terminal", "P_terminal", "V_terminal"] {
+        names.push(format!("inflow.{tag}"));
+        names.push(format!("outflow.{tag}"));
+    }
+    for name in names {
+        let bits = |out: &Path| -> Vec<u64> {
+            (total(out, &format!("other.{name}")).iter())
+                .map(|v| v.to_bits())
+                .collect()
+        };
+        assert_eq!(bits(&with_out), bits(&without_out), "other.{name}");
+    }
+    // The field the cells take up does change.
+    let blood = |out: &Path| total(out, "ged.amount.blood");
+    assert_ne!(blood(&with_out), blood(&without_out));
 }
 
 #[test]

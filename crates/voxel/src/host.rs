@@ -95,14 +95,14 @@ impl HostPhases {
 /// too: the properties waiting to be written while the plan is built (at most
 /// [`crate::run::output::QUEUED_BYTES_PER_VOXEL`]), and up to two output times' levels. The
 /// vessel set and the graph come on top. A field's own transport is the growth of the run's
-/// peak (`/usr/bin/time`'s largest resident size) from one field to two, set 10 at 400 um (3.1e6
-/// voxels, 1 s, 8 threads): 221 bytes per voxel with beads and 184 with trees. A cell's values
-/// are its step and its stored states in double.
+/// peak (`/usr/bin/time`'s largest resident size) from one field to two, set 10 on 8 threads over
+/// 1 s: at 200 um (2.5e7 voxels) 170.0 bytes per voxel with beads and 169.6 with trees, at 400 um
+/// (3.1e6 voxels) 221 and 184. A cell's values are its step and its stored states in double.
 pub const CPU_PHASES: HostPhases = HostPhases {
     perfusion: 141,
     plan: 210,
     transport: 190,
-    field: 165,
+    field: 152,
     cell_value: 8,
 };
 

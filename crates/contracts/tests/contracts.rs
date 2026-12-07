@@ -2292,7 +2292,7 @@ fn inflow_times_must_increase_strictly() {
 fn voxel_options_take_their_defaults() {
     let options: VoxelOptions = serde_json::from_str("{}").unwrap();
     assert_eq!(options.precision, Precision::Single);
-    assert_eq!(options.curve_dt, 1.0);
+    assert_eq!(options.curve_dt, None);
     assert!(options.inflow.is_empty());
     assert_eq!(options.full_resolution_times, None);
     assert_eq!(options, VoxelOptions::default());
@@ -2707,6 +2707,42 @@ fn a_voxel_split_step_must_be_an_even_multiple_of_the_step() {
         );
     }
     assert!(step(f64::NAN).is_err());
+}
+
+#[test]
+fn with_cells_the_curve_step_is_a_whole_multiple_of_the_split_step() {
+    // The curve step defaults to 1 s without cells and to the split step with them; one the
+    // study gives must be a whole multiple of the split step, or its curve times would cut the
+    // split steps.
+    let mut study = voxel_cells_study();
+    assert_eq!(study.curve_dt(), 0.5);
+    let cells = study.cells.take();
+    assert_eq!(study.curve_dt(), contracts::DEFAULT_CURVE_DT);
+    study.cells = cells;
+    let with = |curve_dt: f64| {
+        let mut study = voxel_cells_study();
+        study.voxel = Some(VoxelOptions {
+            curve_dt: Some(curve_dt),
+            ..VoxelOptions::default()
+        });
+        assert_eq!(study.curve_dt(), curve_dt);
+        contracts::check_voxel_cells(&study, Precision::Single)
+    };
+    for curve_dt in [0.5, 1.0, 5.0, 0.5 * 3.0] {
+        assert!(with(curve_dt).is_ok(), "{curve_dt}");
+    }
+    for curve_dt in [0.25, 0.75, 1.2] {
+        let error = with(curve_dt).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!(
+                "voxel.curve_dt ({curve_dt}) must be a whole multiple of cells.split_step \
+                 (0.5): curve times in between would cut the split steps of the cells"
+            )),
+            "{error}"
+        );
+    }
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels(&voxel_cells_study(), &scene).unwrap();
 }
 
 #[test]

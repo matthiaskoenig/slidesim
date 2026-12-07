@@ -249,7 +249,7 @@
           "type": "string"
         },
         "split_step": {
-          "description": "The split step in s, `cells.split_step`; an output or a curve time inside a split step ends\nit there, and the next starts from it.",
+          "description": "The split step in s, `cells.split_step`: the split steps keep to its multiples from time\n0, and an output time inside one ends it there.",
           "format": "double",
           "type": "number"
         },

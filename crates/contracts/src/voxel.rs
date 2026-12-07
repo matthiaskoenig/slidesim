@@ -305,9 +305,9 @@ pub struct Inflow {
     pub points: Vec<[f64; 2]>,
 }
 
-fn default_curve_dt() -> f64 {
-    1.0
-}
+/// The step in s of the time courses of the totals of a voxel study without `voxel.curve_dt`
+/// and without cells.
+pub const DEFAULT_CURVE_DT: f64 = 1.0;
 
 /// The options of the voxel engine (`voxel` of a study), for a scene of `format: "voxels"`
 /// only: the finite elements refuse them ([`check_fem`]).
@@ -316,7 +316,7 @@ fn default_curve_dt() -> f64 {
 /// the tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table
 /// for the tag, or else from the field's constant `dirichlet` boundary on that tag. The step of
 /// the transport is the study's `time.dt`, which every field's diffusion bounds.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelOptions {
     /// The precision of the states on a GPU, `single` (default) or `double`.
@@ -329,23 +329,13 @@ pub struct VoxelOptions {
     /// one of `time.outputs`. Absent: all of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_resolution_times: Option<Vec<f64>>,
-    /// The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,
-    /// default 1, and give at most a million curve times over `time.end`
-    /// ([`CURVE_TIMES_LIMIT`]).
-    #[serde(default = "default_curve_dt")]
+    /// The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0
+    /// and give at most a million curve times over `time.end` ([`CURVE_TIMES_LIMIT`]); with
+    /// cells a whole multiple of `cells.split_step`, so that no curve time cuts a split step.
+    /// Absent: `cells.split_step` with cells, else [`DEFAULT_CURVE_DT`] ([`Study::curve_dt`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("exclusiveMinimum" = 0))]
-    pub curve_dt: f64,
-}
-
-impl Default for VoxelOptions {
-    fn default() -> VoxelOptions {
-        VoxelOptions {
-            precision: Precision::default(),
-            inflow: Vec::new(),
-            full_resolution_times: None,
-            curve_dt: default_curve_dt(),
-        }
-    }
+    pub curve_dt: Option<f64>,
 }
 
 impl VoxelOptions {
@@ -357,13 +347,14 @@ impl VoxelOptions {
         fields: &[FieldSpec],
         time: &TimeSpec,
     ) -> Result<(), ContractError> {
-        if !(self.curve_dt.is_finite() && self.curve_dt > 0.0) {
-            return Err(invalid(format!(
-                "voxel.curve_dt must be finite and > 0, got {}",
-                self.curve_dt
-            )));
+        if let Some(curve_dt) = self.curve_dt {
+            if !(curve_dt.is_finite() && curve_dt > 0.0) {
+                return Err(invalid(format!(
+                    "voxel.curve_dt must be finite and > 0, got {curve_dt}"
+                )));
+            }
+            check_curve_times(curve_dt, time.end)?;
         }
-        check_curve_times(self.curve_dt, time.end)?;
         let mut pairs = HashSet::new();
         for (n, inflow) in self.inflow.iter().enumerate() {
             let at = format!(
@@ -492,10 +483,10 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         }
         voxel_field(f)?;
     }
-    if study.voxel.is_none() {
-        // The default `curve_dt` against `time.end`; options the study gives are checked as it
-        // loads.
-        check_curve_times(default_curve_dt(), study.time.end)?;
+    if study.voxel.as_ref().is_none_or(|v| v.curve_dt.is_none()) {
+        // The default `curve_dt` against `time.end`; a `curve_dt` the study gives is checked as
+        // it loads.
+        check_curve_times(study.curve_dt(), study.time.end)?;
     }
     for (n, inflow) in study.voxel.iter().flat_map(|v| &v.inflow).enumerate() {
         inflow_only(&format!("voxel.inflow[{n}]"), &inflow.tag)?;
@@ -517,7 +508,8 @@ pub const SINGLE_CELLS_RTOL_MIN: f64 = 1e-4;
 /// Checks the `cells` section of a voxel study (none: nothing to check): one species of the
 /// cell model linked to one field of the study, no area tags, parameters which are numbers, a
 /// `split_step` of `2 k time.dt` for an integer `k >= 1` (the cells run between two halves of
-/// whole transport steps), and in single `precision` a `rtol` of at least
+/// whole transport steps), a curve step ([`Study::curve_dt`]) of a whole multiple of
+/// `split_step` (curve times cut no split step), and in single `precision` a `rtol` of at least
 /// [`SINGLE_CELLS_RTOL_MIN`].
 /// [`check_voxels`] runs it.
 pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), ContractError> {
@@ -560,6 +552,15 @@ pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), Cont
              between two halves of whole transport steps"
         )));
     }
+    let curve_dt = study.curve_dt();
+    let m = (curve_dt / s).round();
+    if !(m >= 1.0 && (curve_dt - m * s).abs() <= 1e-9 * curve_dt) {
+        return Err(invalid(format!(
+            "voxel.curve_dt ({curve_dt}) must be a whole multiple of cells.split_step ({s}): \
+             curve times in between would cut the split steps of the cells, which then run \
+             more often (output times alone cut them)"
+        )));
+    }
     if precision == Precision::Single && (cells.rtol.is_nan() || cells.rtol < SINGLE_CELLS_RTOL_MIN)
     {
         return Err(invalid(format!(
@@ -569,6 +570,19 @@ pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), Cont
         )));
     }
     Ok(())
+}
+
+impl Study {
+    /// The step in s of the time courses of a voxel run's totals: `voxel.curve_dt`, else
+    /// `cells.split_step` with cells (curve times at the ends of the split steps), else
+    /// [`DEFAULT_CURVE_DT`].
+    pub fn curve_dt(&self) -> f64 {
+        match (self.voxel.as_ref().and_then(|v| v.curve_dt), &self.cells) {
+            (Some(curve_dt), _) => curve_dt,
+            (None, Some(cells)) => cells.split_step,
+            (None, None) => DEFAULT_CURVE_DT,
+        }
+    }
 }
 
 /// The most curve times of a voxel run's totals, `time.end / voxel.curve_dt` plus the end: a

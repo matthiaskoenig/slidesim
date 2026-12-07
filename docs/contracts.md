@@ -408,8 +408,9 @@ study is checked against its scene (`contracts::check_voxels`):
 - No field is named `start`, `end`, `radius`, `tree` or `flow`, the arrays of the store's vessel
   pieces beside which `vessels/<field>` holds a field's lumen concentrations
   ([result/3](#result3)).
-- Without `voxel`, the default `curve_dt` of 1 s gives at most a million curve times over
-  `time.end` (with `voxel`, its `curve_dt` is checked as the study loads).
+- Without `voxel.curve_dt`, the default curve step (1 s, with cells `cells.split_step`) gives at
+  most a million curve times over `time.end` (a `curve_dt` the study gives is checked as it
+  loads).
 - `time.dt` is the step of the transport, the implicit sweep, at most each field's diffusion
   bound `0.45 min S / sum D` (a cell's blood volume `S` over the diffusive conductances `D` of its
   faces; in a full tissue voxel of size `h` it is `0.45 h^2 / (6 d)` for the diffusion
@@ -427,7 +428,7 @@ The options of the engine, `voxel`, all optional:
 | `precision` | the precision of the states and kernels on a GPU, `single` (default) or `double`; the CPU, the reference, always computes in double, and the sums of amounts and balances are double on both |
 | `inflow` | the inflow concentration of a field at an inflow tag over time, `[{"tag", "field", "points"}]`: at most one table per tag and field, the field one of the study's, `points` `[time s, concentration mM]` pairs, at least one, the times finite, >= 0 and strictly increasing, the concentrations finite and >= 0; piecewise linear between the points, constant before the first and after the last. Without a table the field's constant `dirichlet` boundary on the tag gives it |
 | `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |
-| `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1, giving at most a million curve times over `time.end` (the end among them; the error names the least step); the transport stops at each, the step before it shortened to it |
+| `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1 and with `cells` their `split_step`, giving at most a million curve times over `time.end` (the end among them; the error names the least step); with `cells` a whole multiple of `cells.split_step` (to 1e-9 relative), else curve times would cut the split steps and the cells run more often; the transport stops at each, the step before it shortened to it |
 
 The engine solves the steady perfusion, transports every field of the study through it together
 from time 0 to `time.end`, with the study's `cells` couples the cell model in every tissue voxel
@@ -439,12 +440,13 @@ exactly by one sweep over the wavefronts of the flows' upwind graph, the diffusi
 ([Transport](methods/voxel/transport.md#in-a-run)): the advection takes any step, the diffusion
 bounds it. It stops at every output and curve time: whole steps of `time.dt`, then the rest in
 one step, or in two equal steps where it is one to two steps. `time.adaptive` takes no part. With
-cells, each interval between two stops is cut into split steps of `cells.split_step` from its
-start, the last ending at the stop however short (an output or a curve time inside a split step
-ends it there, so with the default `curve_dt` of 1 s the cells run every second): each split
-step advances every field half of it, steps the cells of every tissue voxel over the whole of it
-with the voxel's blood ([Cells](methods/voxel/cells.md)), and advances every field the other
-half (Strang splitting), each half in whole steps and the rest as above. A cell model that fails
+cells, each interval between two stops is cut into split steps at the multiples of
+`cells.split_step` from time 0, the stop ending the last however short (an output time inside a
+split step ends it there; the curve step, a whole multiple of the split step, ends none early):
+each split step advances the field of the cells half of it, steps the cells of every tissue voxel
+over the whole of it with the voxel's blood ([Cells](methods/voxel/cells.md)), and advances that
+field the other half (Strang splitting), each half in whole steps and the rest as above; every
+other field advances over the whole split step at once, as without cells. A cell model that fails
 in a voxel stops the run with an error naming the voxel `[i, j, k]`, the split step and the
 reason (its step below 1e-10 of the split step, or 10 000 step attempts), and the run leaves no
 store or summary behind. The cells run on the CPU alone so far: a study with cells on a CUDA
@@ -455,8 +457,9 @@ cell's uptake belongs to the cell models), an `initial` concentration >= 0 and `
 boundaries alone; a study of another is refused before the vessel set is read. A `cells`
 section is checked with the study and holds exactly one `species` link to a field of the study, no `areas` (a voxel
 grid has no area tags, every tissue voxel holds a cell), `parameters` which are numbers (no
-table over a map, no `replace`), and a `split_step` of `2 k time.dt` for an integer k >= 1 (the
-cells run between two halves of whole transport steps). With `voxel.precision` single, `rtol` is
+table over a map, no `replace`), a `split_step` of `2 k time.dt` for an integer k >= 1 (the
+cells run between two halves of whole transport steps) and a curve step (`voxel.curve_dt`, by
+default the split step) of a whole multiple of the split step. With `voxel.precision` single, `rtol` is
 at least 1e-4, which the single precision cells can hold. The voxel engine integrates the cells
 by Rodas3 on its device and writes the model's states, so `cells.solver` where it is `engine`
 and a non-empty `cells.outputs` are not run, as are `result.raster` and the finite elements'
@@ -986,8 +989,8 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   `field` the cells exchange with and the model's coupled `species`, the ids of the `states` each
   tissue voxel stores (every state of the model but the coupled species, which the field holds)
   and of the `law`, the conservation law holding the coupled species, the configured
-  `split_step` (s) and the `split_steps` taken (an output or curve time inside a split step ends
-  it early, so they can be more than `time.end / split_step`), the integration's `rtol` and
+  `split_step` (s) and the `split_steps` taken (an output time inside a split step ends it
+  early, so they can be more than `time.end / split_step`), the integration's `rtol` and
   `atol`, its `steps_accepted` and `steps_rejected` over the voxels and the split steps, the
   largest `projection`, `|T / s - 1|` of a law's total `T` before and its sum `s` after a split
   step over the voxels, the laws and the split steps (what the integration's error moved of a

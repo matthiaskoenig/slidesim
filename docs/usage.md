@@ -339,8 +339,8 @@ device for the plan, the faces' conductances copied beside them, the plan and th
 55 bytes per voxel with the store's writer, which holds the properties waiting to be written while
 the plan is built (at most 16 bytes per voxel) and two page-locked buffers of an output time's
 levels, kept to the run's end; a study of several fields holds every field's transport at once,
-which steps them together, and each field but one adds at least 165 bytes per voxel on the CPU (its
-plan and state, measured 184 with trees and 221 with beads) and none on a GPU, whose fields share
+which steps them together, and each field but one adds at least 152 bytes per voxel on the CPU (its
+plan and state, measured 170 with beads and with trees at 200 um) and none on a GPU, whose fields share
 the flows; with cells each tissue voxel's cell adds 8 bytes per value on the CPU, its step and its
 stored states); a grid the host has too little memory for is refused before the vessel set is read. The well links of the trees mode
 take no host memory that grows with them: the CPU's sweep finds them from the terminals' balls, and

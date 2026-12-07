@@ -2896,7 +2896,23 @@ fn the_voxel_summary_reports_the_cells() {
         .join("../../testdata/studies/vessels")
         .join(cells["model"].as_str().unwrap());
     cells["model"] = Value::from(model.canonicalize().unwrap().display().to_string());
-    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 2.0], |study| {
+    // A curve step that is no whole multiple of the split step (5 s) is refused, naming both.
+    let refused = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 12.0], |study| {
+        study["cells"] = cells.clone();
+        study["voxel"] = serde_json::json!({"precision": "double", "curve_dt": 1.0});
+    });
+    let run = slidesim(&args(&refused, &dir.join("refused"), &[]));
+    assert!(!run.status.unwrap().success(), "{}", run.stdout);
+    assert!(
+        run.stderr.contains(
+            "voxel.curve_dt (1) must be a whole multiple of cells.split_step (5): curve times \
+             in between would cut the split steps of the cells"
+        ),
+        "{}",
+        run.stderr
+    );
+    assert!(!dir.join("refused").exists());
+    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 12.0], |study| {
         study["cells"] = cells;
         study["voxel"] = serde_json::json!({"precision": "double"});
     });
@@ -2927,8 +2943,9 @@ fn the_voxel_summary_reports_the_cells() {
     assert!(errors.is_empty(), "{errors:?}\n{summary}");
     let parsed: contracts::VoxelSummary = serde_json::from_value(summary).unwrap();
     let cells = parsed.cells.expect("the summary has the cells");
-    // Curve times every second: a split step of 5 s ends at each.
-    assert_eq!(cells.split_steps, 2, "{cells:?}");
+    // The curve step defaults to the split step of 5 s: split steps to 5, 10 and the end at
+    // 12 s.
+    assert_eq!(cells.split_steps, 3, "{cells:?}");
     assert!(cells.steps_accepted > 0, "{cells:?}");
     assert_eq!(
         (cells.field.as_str(), cells.species.as_str()),
@@ -2944,12 +2961,14 @@ fn the_voxel_summary_reports_the_cells() {
         .find(|l| l.starts_with("cells of ged: "))
         .unwrap_or_else(|| panic!("{}", run.stdout));
     assert!(
-        line.contains("2 split steps of at most 5.000e0 s"),
+        line.contains("3 split steps of at most 5.000e0 s"),
         "{line}"
     );
     let (_, amounts) = zarr_array::<f64>(&out, "/totals/ged.amount.cells");
-    assert_eq!(amounts.len(), 3, "{amounts:?}");
-    assert!(amounts[2] > 0.0, "{amounts:?}");
+    let (_, times) = zarr_array::<f64>(&out, "/totals/time");
+    assert_eq!(times, [0.0, 5.0, 10.0, 12.0]);
+    assert_eq!(amounts.len(), 4, "{amounts:?}");
+    assert!(amounts[3] > 0.0, "{amounts:?}");
 }
 
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after

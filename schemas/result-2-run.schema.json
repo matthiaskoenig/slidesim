@@ -1633,11 +1633,13 @@
       "description": "The options of the voxel engine (`voxel` of a study), for a scene of `format: \"voxels\"`\nonly: the finite elements refuse them ([`check_fem`]).\n\nWhere the voxel engine takes its conditions from: pressures from `perfusion.boundaries` by\nthe tags of [`VoxelTerminals`]; the inflow concentration of a field from its `inflow` table\nfor the tag, or else from the field's constant `dirichlet` boundary on that tag. The step of\nthe transport is the study's `time.dt`, which every field's diffusion bounds.",
       "properties": {
         "curve_dt": {
-          "default": 1.0,
-          "description": "The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0,\ndefault 1, and give at most a million curve times over `time.end`\n([`CURVE_TIMES_LIMIT`]).",
+          "description": "The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0\nand give at most a million curve times over `time.end` ([`CURVE_TIMES_LIMIT`]); with\ncells a whole multiple of `cells.split_step`, so that no curve time cuts a split step.\nAbsent: `cells.split_step` with cells, else [`DEFAULT_CURVE_DT`] ([`Study::curve_dt`]).",
           "exclusiveMinimum": 0,
           "format": "double",
-          "type": "number"
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "full_resolution_times": {
           "description": "The output times at which the two finest levels of the result pyramid are written; each\none of `time.outputs`. Absent: all of them.",

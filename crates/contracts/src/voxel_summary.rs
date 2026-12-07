@@ -226,8 +226,8 @@ pub struct VoxelCellsSummary {
     /// The ids of the states of the conservation law that holds `species`, the field's amount
     /// the cells conserve with the blood's.
     pub law: Vec<String>,
-    /// The split step in s, `cells.split_step`; an output or a curve time inside a split step ends
-    /// it there, and the next starts from it.
+    /// The split step in s, `cells.split_step`: the split steps keep to its multiples from time
+    /// 0, and an output time inside one ends it there.
     pub split_step: f64,
     /// The split steps the cells took from time 0 to `time.end`.
     pub split_steps: u64,

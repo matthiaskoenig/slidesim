@@ -232,7 +232,11 @@ impl Case {
             inflow,
             ..VoxelOptions::default()
         };
-        assert_eq!(options.curve_dt, CURVE_DT_S, "curve times every second");
+        assert_eq!(
+            options.curve_dt, None,
+            "curve times every second, the default"
+        );
+        assert_eq!(contracts::DEFAULT_CURVE_DT, CURVE_DT_S);
         options
     }
 

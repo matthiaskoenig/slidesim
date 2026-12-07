@@ -63,9 +63,11 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// implicit sweep in steps of `time.dt` (each field's step checked
 /// against its diffusion bound once the problem is assembled, before the perfusion is solved),
 /// stopping at every output and curve time, the step before a stop shortened to it; with cells
-/// Strang splitting, in split steps of `cells.split_step` from each stop, the last ending at the
-/// next stop, each half a split step of every field's transport, the cells over the whole split
-/// step and the other half. It writes the store:
+/// Strang splitting, in split steps at the multiples of `cells.split_step` from time 0, a stop
+/// ending the last before it (an output time inside a split step ends it; the curve step is a
+/// whole multiple of the split step, so curve times end none early), each half a split step of
+/// the cells' field, the cells over the whole split step and the other half, every other field
+/// over the whole split step. It writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
@@ -312,7 +314,7 @@ pub fn run_with(
         let mut output = writing.elapsed().as_secs_f64();
         let perfusion_summary = perfusion_summary(spec.terminals, &problem, &solution);
 
-        let stops = stops(&study.time.outputs, study.time.end, options.curve_dt);
+        let stops = stops(&study.time.outputs, study.time.end, study.curve_dt());
         let mut totals = vec![Total {
             name: "time".into(),
             units: "s".into(),

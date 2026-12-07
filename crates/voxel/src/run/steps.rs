@@ -145,12 +145,14 @@ pub(super) struct Stepped {
 
 /// The steps of a run from time 0 to `time.end`: every field of `fields` advanced together from
 /// stop to stop of `run` (each stop ends the step before it, [`Transport::advance_with`]). With
-/// `cells` the interval to a stop is cut into split steps of `cells.split_step` from its start,
-/// the last ending at the stop, however short (an output or a curve time inside a split step
-/// ends it there): each split step from `t` to `t + tau` advances every field to `t + tau / 2`,
-/// steps the cells from `t` to `t + tau` with the blood of their field ([`Cells::step`]), and
-/// advances every field to `t + tau` (Strang splitting); each half of a split step takes whole
-/// steps of the transport's step and its rest as [`Transport::advance`] does. At every stop it
+/// `cells` the interval to a stop is cut into split steps at the multiples of `cells.split_step`
+/// from time 0 ([`split_end`]), the stop ending the last however short (an output time inside a
+/// split step ends it there; curve times, at multiples of the split step, end none early): each
+/// split step from `t` to `t + tau` advances the cells' field to `t + tau /
+/// 2`, steps the cells from `t` to `t + tau` with its blood ([`Cells::step`]), and advances it
+/// to `t + tau` (Strang splitting), each half in whole steps of the transport's step and its
+/// rest as [`Transport::advance`] does; every other field advances to `t + tau` in one go, as
+/// without cells, so the cells change no other field's numbers. At every stop it
 /// takes each field's totals, with the amounts of the cells in their field's
 /// ([`Curves::take`]); at each output time it submits each field's levels to `writer`
 /// ([`Transport::field_levels`], each coarse level weighted by the blood volume of its voxels),
@@ -200,24 +202,16 @@ pub(super) fn steps(
                 }
             }
             Some(cells) => {
-                // Split steps from the last stop, the last ending at this one; none at a stop at
-                // the time already reached (time 0).
-                let split = cells.spec.split_step;
-                let mut k = 0u64;
-                while now + (k as f64) * split < stop.t {
-                    let t = now + (k as f64) * split;
-                    // A rest within rounding of a split step is one, as the transport's rest is
-                    // one step.
-                    let last = stop.t - t <= split * (1.0 + 1e-9);
-                    let t1 = if last {
-                        stop.t
-                    } else {
-                        now + ((k + 1) as f64) * split
-                    };
+                // Split steps from the last stop to this one, ending at the multiples of the
+                // split step between them; none at a stop at the time already reached (time 0).
+                let mut t = now;
+                while t < stop.t {
+                    let t1 = split_end(t, stop.t, cells.spec.split_step);
+                    // The coupled field to the half, the cells over the whole split step, then
+                    // every field to its end: a field the cells do not touch takes the split
+                    // step whole, as in a run without cells.
                     let half = t + 0.5 * (t1 - t);
-                    for field in &mut fields {
-                        field.advance(half, run.end)?;
-                    }
+                    fields[cells.field].advance(half, run.end)?;
                     let stepping = Instant::now();
                     cells
                         .cells
@@ -226,10 +220,7 @@ pub(super) fn steps(
                     for field in &mut fields {
                         field.advance(t1, run.end)?;
                     }
-                    if last {
-                        break;
-                    }
-                    k += 1;
+                    t = t1;
                 }
             }
         }
@@ -317,6 +308,20 @@ pub(super) fn steps(
     Ok(stepped)
 }
 
+/// The end of the split step of `split` s from `t` s towards the stop at `stop` s (`t <
+/// stop`): the next multiple of `split` after `t`, so that the split steps of a run keep to the
+/// multiples of the split step from time 0 whatever stops come between; or the stop where it
+/// comes first or within `1e-9 split` of it. A `t` within `1e-9 split` below a multiple counts
+/// as that multiple. No sliver of a split step is left before a stop or after a multiple.
+fn split_end(t: f64, stop: f64, split: f64) -> f64 {
+    let next = ((t / split + 1e-9).floor() + 1.0) * split;
+    if next >= stop - 1e-9 * split {
+        stop
+    } else {
+        next
+    }
+}
+
 /// The summary of the cells `cells`, coupled to the field of `coupled`.
 fn cells_summary(cells: &CellRun, coupled: &FieldRun<'_>) -> VoxelCellsSummary {
     let model = &cells.model;
@@ -339,5 +344,59 @@ fn cells_summary(cells: &CellRun, coupled: &FieldRun<'_>) -> VoxelCellsSummary {
             setup: cells.setup,
             steps: cells.steps.as_secs_f64(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_end;
+
+    /// The split steps from `from` to `to` of `split`, as [`super::steps`] cuts them.
+    fn split_steps(from: f64, to: f64, split: f64) -> Vec<(f64, f64)> {
+        let mut steps = Vec::new();
+        let mut t = from;
+        while t < to {
+            let t1 = split_end(t, to, split);
+            steps.push((t, t1));
+            t = t1;
+        }
+        steps
+    }
+
+    #[test]
+    fn split_steps_keep_to_the_multiples_of_the_split_step_and_end_at_the_stops() {
+        // Stops at 0.3 and 1.7 inside the first split step of 5 s: three split steps to 5 s,
+        // the grid of 5 s kept after them.
+        let mut steps = Vec::new();
+        for (from, to) in [(0.0, 0.3), (0.3, 1.7), (1.7, 5.0), (5.0, 15.0)] {
+            steps.extend(split_steps(from, to, 5.0));
+        }
+        assert_eq!(
+            steps,
+            [
+                (0.0, 0.3),
+                (0.3, 1.7),
+                (1.7, 5.0),
+                (5.0, 10.0),
+                (10.0, 15.0)
+            ]
+        );
+        // After a stop off the grid the next split step ends at the next multiple, not a split
+        // step later.
+        assert_eq!(
+            split_steps(7.0, 20.0, 5.0),
+            [(7.0, 10.0), (10.0, 15.0), (15.0, 20.0)]
+        );
+        // No stop at the time reached: no split step.
+        assert!(split_steps(0.0, 0.0, 5.0).is_empty());
+        // Within rounding of a multiple, no sliver: a stop just past one ends the split step
+        // there, and a time just below one counts as it.
+        let tiny = 5.0 * 1e-12;
+        assert_eq!(split_steps(0.0, 5.0 + tiny, 5.0), [(0.0, 5.0 + tiny)]);
+        assert_eq!(split_steps(5.0 - tiny, 10.0, 5.0), [(5.0 - tiny, 10.0)]);
+        // A split step of 0.1, which floats do not hold: 30 split steps to 3 s.
+        let tenths = split_steps(0.0, 3.0, 0.1);
+        assert_eq!(tenths.len(), 30);
+        assert!(tenths.iter().all(|(a, b)| (b - a - 0.1).abs() < 1e-12));
     }
 }
