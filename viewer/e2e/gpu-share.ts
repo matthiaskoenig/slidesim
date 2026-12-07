@@ -6,26 +6,31 @@
 // page kept 40 % of it busy, 20 ms beside a page of Firefox at half of it, and a busy GPU makes it
 // hundreds of ms, at any load average.
 //
-// So a gate measures on a GPU the other processes leave alone (`onQuietGpu`): it waits until they
-// do, measures, and measures again where they used it meanwhile. What they used is read from
-// Linux's DRM client statistics (the `drm-engine-*` times of each open device file in
-// /proc/<pid>/fdinfo, docs.kernel.org/gpu/drm-usage-stats.html; the `drm-cycles-*` of xe), of
-// every process but those of this test (the browsers it launched): elsewhere, or for a driver
-// without them (NVIDIA's), nothing is known and the gate measures as it is.
+// So a gate measures on a GPU the other processes leave alone (`QuietGpu`): it waits until they
+// do, measures, and measures again where they used it meanwhile, within a budget of time per test
+// well inside the test's timeout, so that a GPU which stays busy ends in the gate's own message
+// (which names the processes), not in a timeout. What they used is read from Linux's DRM client
+// statistics (the `drm-engine-*` times of each open device file in /proc/<pid>/fdinfo,
+// docs.kernel.org/gpu/drm-usage-stats.html; the `drm-cycles-*` of xe), of every process but
+// those of this test (the browsers it launched). Where no DRM client is seen at all (not Linux,
+// /proc mounted with hidepid, a container, a driver without the statistics such as NVIDIA's) the
+// share is unknown, said so, and the gate measures as it is.
 import { readdir, readFile, readlink } from 'node:fs/promises'
-import { pid as self } from 'node:process'
+import { pid } from 'node:process'
 
 /**
- * The share of an engine's time the other processes may use while a gate measures: above what the
- * desktop's compositor takes (gnome-shell, 5 to 10 %), below a page which draws all the time.
+ * The share of an engine's time the other processes may use while a gate measures. The desktop's
+ * compositor (gnome-shell) takes 5 to 20 % of the development machine's GPU, so a lower limit
+ * waits minutes; at the limit a frame of 12.5 ms on a GPU to itself takes up to 12.5 / 0.8 =
+ * 15.6 ms, within the 16 ms of the turning gates.
  */
 export const QUIET_SHARE = 0.2
-/** How long a gate waits for the other processes to leave the GPU alone, ms. */
-const QUIET_WAIT_MS = 120_000
+/** How long the measurements of a test wait for a quiet GPU and measure again, at most, ms. */
+export const QUIET_BUDGET_MS = 60_000
 /** The window over which the GPU is found quiet before a measurement, ms. */
-const QUIET_WINDOW_MS = 1_000
-/** The measurements of a gate on a GPU the other processes used meanwhile, at most. */
-const ATTEMPTS = 3
+export const QUIET_WINDOW_MS = 1_000
+/** The measurements of a gate, at most: again while the other processes used the GPU. */
+export const ATTEMPTS = 3
 
 /** An engine's busy time of a DRM client: ns (`drm-engine-*`), or cycles of the total (xe). */
 interface Busy {
@@ -86,53 +91,64 @@ export function parseFdinfo(text: string): DrmClient | undefined {
 
 /** The DRM clients of the processes other than this one and its own, by their name, at a time. */
 export interface Snapshot {
-  /** performance.now() */
+  /** performance.now(), the middle of the reads */
   at: number
   clients: Map<string, { name: string; client: DrmClient }>
+  /** the DRM clients seen, this test's own among them: none, nothing is known */
+  seen: number
 }
 
-/** The share of an engine's time of `name` (a process) between two snapshots. */
+/** What the other processes used of the GPU between two snapshots. */
 export interface Share {
-  /** the largest share of an engine's time the other processes used, 0 to 1 (and more) */
+  /** the largest share of an engine's time they used, summed over them, 0 to 1 (and more) */
   share: number
-  /** the processes which used it, their names and shares, the largest first */
+  /** the processes which used it, their names and shares (summed over their clients) */
   users: { name: string; share: number }[]
 }
 
 /**
  * What the clients of `after` used of the GPU since `before`: per engine, the sum over the clients
  * of their busy time over the time between (over its cycles for xe), the largest of the engines;
- * and per process name, the largest share of an engine of its clients. A client of one snapshot
- * alone (opened or closed between) is left out.
+ * and per process name, the sum over its clients of their largest share of an engine. Undefined
+ * where no DRM client was seen in either (nothing is known).
+ *
+ * A client (or an engine of one) of `after` alone opened in the window: all its time so far
+ * counts, no more than it can have used in the window (the safe side), at most the whole engine;
+ * with xe's cycles, which have no start in the window, it is left out. A client of `before` alone
+ * closed in the window: what it used of the window is not known, left out.
  */
-export function shareBetween(before: Snapshot, after: Snapshot): Share {
+export function shareBetween(before: Snapshot, after: Snapshot): Share | undefined {
+  if (before.seen === 0 && after.seen === 0) return undefined
   const ns = (after.at - before.at) * 1e6
   const engines = new Map<string, number>()
   const users = new Map<string, number>()
+  if (ns <= 0) return { share: 0, users: [] }
   for (const [key, now] of after.clients) {
     const then = before.clients.get(key)
-    if (!then || ns <= 0) continue
     let largest = 0
     for (const [name, busy] of now.client.engines) {
-      const was = then.client.engines.get(name)
-      if (!was) continue
+      const was = then?.client.engines.get(name)
       let share = 0
-      if (busy.ns !== undefined && was.ns !== undefined) {
-        share = Number(busy.ns - was.ns) / ns / busy.capacity
+      if (busy.ns !== undefined) {
+        let used = busy.ns - (was?.ns ?? 0n)
+        // a counter which went back (the id of a closed client reused by another, a wrap): the
+        // client counts as new, all of its time
+        if (used < 0n) used = busy.ns
+        share = Math.min(1, Number(used) / ns / busy.capacity)
       } else if (
         busy.cycles !== undefined &&
-        was.cycles !== undefined &&
+        was?.cycles !== undefined &&
         busy.total !== undefined &&
         was.total !== undefined &&
         busy.total > was.total
       ) {
-        share = Number(busy.cycles - was.cycles) / Number(busy.total - was.total)
+        // cycles which went back (as above): nothing known of the window, none
+        share = Math.max(0, Number(busy.cycles - was.cycles) / Number(busy.total - was.total))
       }
-      share = Math.max(0, share)
       engines.set(name, (engines.get(name) ?? 0) + share)
       largest = Math.max(largest, share)
     }
-    users.set(now.name, Math.max(users.get(now.name) ?? 0, largest))
+    users.set(now.name, (users.get(now.name) ?? 0) + largest)
   }
   return {
     share: Math.max(0, ...engines.values()),
@@ -143,29 +159,46 @@ export function shareBetween(before: Snapshot, after: Snapshot): Share {
   }
 }
 
-/** `share` as text: `firefox-bin 48 %, gnome-shell 5 %`. */
-export function sharedBy(share: Share): string {
+/** `share` as text: `other processes used 48 % of the GPU (firefox-bin 45 %, gnome-shell 3 %)`. */
+export function sharedBy(share: Share | undefined): string {
+  if (!share) return "the GPU's other users unknown (no DRM client statistics)"
   const percent = (value: number) => `${String(Math.round(value * 100))} %`
   const users = share.users.map(({ name, share }) => `${name} ${percent(share)}`).join(', ')
   return `other processes used ${percent(share.share)} of the GPU (${users || 'none'})`
 }
 
-/** The pid of each process and its parent's, and its name; undefined where /proc is not. */
-async function processes(): Promise<Map<number, { parent: number; name: string }> | undefined> {
+/** The reads of /proc, `root` (`/proc`) of a fake in the tests. */
+export interface ProcFs {
+  root: string
+  readdir(path: string): Promise<string[]>
+  readFile(path: string): Promise<string>
+  readlink(path: string): Promise<string>
+}
+
+/** Linux's /proc. */
+export const PROC: ProcFs = {
+  root: '/proc',
+  readdir: (path) => readdir(path),
+  readFile: (path) => readFile(path, 'utf8'),
+  readlink: (path) => readlink(path),
+}
+
+/** The pid of each process, its parent's and its name; undefined where /proc is not. */
+async function processes(fs: ProcFs): Promise<Map<number, { parent: number; name: string }>> {
+  const found = new Map<number, { parent: number; name: string }>()
   let entries: string[]
   try {
-    entries = await readdir('/proc')
+    entries = await fs.readdir(fs.root)
   } catch {
-    return undefined
+    return found
   }
-  const found = new Map<number, { parent: number; name: string }>()
   await Promise.all(
     entries
       .filter((entry) => /^\d+$/.test(entry))
       .map(async (entry) => {
         try {
           // pid (name) state ppid ...: the name may hold spaces and parentheses
-          const stat = await readFile(`/proc/${entry}/stat`, 'utf8')
+          const stat = await fs.readFile(`${fs.root}/${entry}/stat`)
           const close = stat.lastIndexOf(')')
           const name = stat.slice(stat.indexOf('(') + 1, close)
           const parent = Number(stat.slice(close + 2).split(' ')[1])
@@ -178,12 +211,19 @@ async function processes(): Promise<Map<number, { parent: number; name: string }
   return found
 }
 
-/** The DRM clients of the processes but this one and its descendants, now; undefined off Linux. */
-export async function snapshot(): Promise<Snapshot | undefined> {
-  const all = await processes()
-  if (!all) return undefined
-  const own = (pid: number): boolean => {
-    for (let at = pid, hops = 0; at > 1 && hops < 64; hops++) {
+/**
+ * The DRM clients of the processes but `self` and its descendants (the browsers this test
+ * launched), now, as `fs` gives them; files and processes which cannot be read are left out.
+ */
+export async function snapshot(
+  fs: ProcFs = PROC,
+  self: number = pid,
+  now: () => number = () => performance.now(),
+): Promise<Snapshot> {
+  const start = now()
+  const all = await processes(fs)
+  const own = (proc: number): boolean => {
+    for (let at = proc, hops = 0; at > 0 && hops < 64; hops++) {
       if (at === self) return true
       const next = all.get(at)?.parent
       if (next === undefined) return false
@@ -192,55 +232,34 @@ export async function snapshot(): Promise<Snapshot | undefined> {
     return false
   }
   const clients = new Map<string, { name: string; client: DrmClient }>()
+  const seen = new Set<string>()
   await Promise.all(
-    [...all].map(async ([pid, { name }]) => {
-      if (own(pid)) return
+    [...all].map(async ([proc, { name }]) => {
+      const dir = `${fs.root}/${String(proc)}`
       let fds: string[]
       try {
-        fds = await readdir(`/proc/${String(pid)}/fd`)
+        fds = await fs.readdir(`${dir}/fd`)
       } catch {
         return
       }
+      const mine = own(proc)
       for (const fd of fds) {
         try {
-          if (!(await readlink(`/proc/${String(pid)}/fd/${fd}`)).startsWith('/dev/dri/')) continue
-          const client = parseFdinfo(await readFile(`/proc/${String(pid)}/fdinfo/${fd}`, 'utf8'))
-          if (client) clients.set(client.key, { name, client })
+          if (!(await fs.readlink(`${dir}/fd/${fd}`)).startsWith('/dev/dri/')) continue
+          const client = parseFdinfo(await fs.readFile(`${dir}/fdinfo/${fd}`))
+          if (!client) continue
+          seen.add(client.key)
+          if (!mine) clients.set(client.key, { name, client })
         } catch {
-          // closed meanwhile
+          // closed meanwhile, or not ours to read
         }
       }
     }),
   )
-  return { at: performance.now(), clients }
+  return { at: (start + now()) / 2, clients, seen: seen.size }
 }
 
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms))
-
-/** Waits until the other processes used less than `QUIET_SHARE` of the GPU over a window. */
-async function quiet(): Promise<void> {
-  const end = performance.now() + QUIET_WAIT_MS
-  let said = false
-  for (;;) {
-    const before = await snapshot()
-    if (!before) return
-    await sleep(QUIET_WINDOW_MS)
-    const after = await snapshot()
-    if (!after) return
-    const share = shareBetween(before, after)
-    if (share.share < QUIET_SHARE) return
-    if (performance.now() > end) {
-      console.log(
-        `the GPU is not quiet after ${String(QUIET_WAIT_MS / 1000)} s: ${sharedBy(share)}`,
-      )
-      return
-    }
-    if (!said) console.log(`waiting for a quiet GPU: ${sharedBy(share)}`)
-    said = true
-  }
-}
-
-/** A measurement of `onQuietGpu`. */
+/** A measurement of `QuietGpu`. */
 export interface Measured<T> {
   value: T
   /** what the other processes used of the GPU meanwhile, as text (`sharedBy`) */
@@ -249,23 +268,78 @@ export interface Measured<T> {
   shared: boolean
 }
 
+/** What `QuietGpu` works with: the tests' fakes, else the machine's. */
+export interface QuietDeps {
+  snapshot: () => Promise<Snapshot>
+  sleep: (ms: number) => Promise<void>
+  now: () => number
+  log: (text: string) => void
+}
+
+const MACHINE: QuietDeps = {
+  snapshot: () => snapshot(),
+  sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
+  now: () => performance.now(),
+  log: (text) => {
+    console.log(text)
+  },
+}
+
 /**
- * Runs `measure` on a GPU the other processes leave alone: waits until they do, and measures again
- * (up to `ATTEMPTS` times) where they used `QUIET_SHARE` of it or more meanwhile. Its last value,
- * and what the others used of the GPU during it.
+ * The measurements of a test on a GPU the other processes leave alone: each waits until they do,
+ * and measures again (up to `ATTEMPTS` times) where they used `QUIET_SHARE` of it or more
+ * meanwhile, while the test's budget lasts (`QUIET_BUDGET_MS` of waiting and of measurements
+ * again, over all of them); then it measures once more, as it is. Off a GPU (`watched` false: on
+ * SwiftShader, which draws on the CPUs) each just measures.
  */
-export async function onQuietGpu<T>(measure: () => Promise<T>): Promise<Measured<T>> {
-  for (let attempt = 1; ; attempt++) {
-    await quiet()
-    const before = await snapshot()
-    const value = await measure()
-    const after = await snapshot()
-    if (!before || !after) return { value, others: "the GPU's other users unknown", shared: false }
-    const share = shareBetween(before, after)
-    const others = sharedBy(share)
-    const shared = share.share >= QUIET_SHARE
-    if (!shared || attempt >= ATTEMPTS) return { value, others, shared }
-    console.log(`measured again: ${others}`)
+export class QuietGpu {
+  private readonly watched: boolean
+  private readonly deps: QuietDeps
+  /** the budget left, ms */
+  private left: number
+  private spent = false
+
+  constructor(watched: boolean, budgetMs = QUIET_BUDGET_MS, deps: QuietDeps = MACHINE) {
+    this.watched = watched
+    this.deps = deps
+    this.left = budgetMs
+  }
+
+  /** Runs `measure` on a quiet GPU: its last value, and what the others used of the GPU then. */
+  async measure<T>(measure: () => Promise<T>): Promise<Measured<T>> {
+    if (!this.watched)
+      return { value: await measure(), others: 'the GPU not watched', shared: false }
+    for (let attempt = 1; ; attempt++) {
+      await this.quiet()
+      const start = this.deps.now()
+      const before = await this.deps.snapshot()
+      const value = await measure()
+      const after = await this.deps.snapshot()
+      if (attempt > 1) this.left -= this.deps.now() - start
+      const share = shareBetween(before, after)
+      const others = sharedBy(share)
+      const shared = share !== undefined && share.share >= QUIET_SHARE
+      if (!shared || attempt >= ATTEMPTS || this.left <= 0) return { value, others, shared }
+      this.deps.log(`measured again: ${others}`)
+    }
+  }
+
+  /** Waits until the other processes used less than `QUIET_SHARE` of the GPU, while it may. */
+  private async quiet(): Promise<void> {
+    let said = false
+    while (this.left > 0) {
+      const start = this.deps.now()
+      const before = await this.deps.snapshot()
+      await this.deps.sleep(QUIET_WINDOW_MS)
+      const after = await this.deps.snapshot()
+      this.left -= this.deps.now() - start
+      const share = shareBetween(before, after)
+      if (!share || share.share < QUIET_SHARE) return
+      if (!said) this.deps.log(`waiting for a quiet GPU: ${sharedBy(share)}`)
+      said = true
+    }
+    if (!this.spent) this.deps.log('no more waiting for a quiet GPU: the budget of the test spent')
+    this.spent = true
   }
 }
 

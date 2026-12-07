@@ -15,7 +15,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { fixtureBox3d, fixtureTrees } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
-import { gateMessage, onQuietGpu } from './gpu-share'
+import { gateMessage, QuietGpu } from './gpu-share'
 
 const FRAMES = 60
 const WARM = 10
@@ -101,6 +101,7 @@ test(`turning ${String(N ** 3 * 6)} tets with 10^4 vessel segments < 16 ms per f
   test.setTimeout(300_000)
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const quiet = new QuietGpu(hardware)
   try {
     // without the trees first: the tissue's own time, printed
     for (const [tissue, vop, mode, zoom] of [
@@ -132,7 +133,7 @@ test(`turning ${String(N ** 3 * 6)} tets with 10^4 vessel segments < 16 ms per f
         'data-look',
         new RegExp(` opacity:${tissue} `),
       )
-      const turned = await onQuietGpu(() => turn(page))
+      const turned = await quiet.measure(() => turn(page))
       const { median, text } = summary(turned.value)
       const what = `tissue ${tissue}, vessels ${vop || '1'}, ${mode}${zoom ? ', near' : ''}`
       const gated = mode === 'cutaway' && vop !== 'none'

@@ -21,7 +21,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { BOX3D_SIDE, fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
-import { gateMessage, onQuietGpu } from './gpu-share'
+import { gateMessage, QuietGpu } from './gpu-share'
 
 const LOBULES7 =
   process.env.SLIDESIM_PERF_LOBULES7 ??
@@ -166,6 +166,7 @@ test('turning and moving the clip of 10^6 tets with the pressure lines', async (
   test.setTimeout(600_000)
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const quiet = new QuietGpu(hardware)
   const what = `${String(6 * MILLION ** 3)} tetrahedra (${adapter ?? 'no adapter'})`
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
@@ -182,14 +183,14 @@ test('turning and moving the clip of 10^6 tets with the pressure lines', async (
       `the pressure lines on, to their first frame, on ${what}: ${String(Date.now() - start)} ms`,
     )
     const before = await extractions(page)
-    const turning = await onQuietGpu(() => turn(page))
+    const turning = await quiet.measure(() => turn(page))
     const turned = summary(turning.value)
     console.log(`turning ${what} with the pressure lines: ${turned.text}; ${turning.others}`)
     // a turn extracts nothing
     expect(await extractions(page)).toEqual(before)
     if (hardware) expect(turned.median, gateMessage(turning)).toBeLessThan(TURN_GATE_MS)
     else notGated(TURN_GATE_MS)
-    const moving = await onQuietGpu(() => moveClip(page))
+    const moving = await quiet.measure(() => moveClip(page))
     const moved = summary(moving.value)
     console.log(`clip move on ${what} with the pressure lines: ${moved.text}; ${moving.others}`)
     const after = await extractions(page)
@@ -212,11 +213,12 @@ test('turning the seven lobules with plines=1 < 16 ms per frame', async ({ baseU
   const base = baseURL ?? ''
   const lobules = await serve(dirname(LOBULES7))
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const quiet = new QuietGpu(hardware)
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await open3d(page, base, `${lobules.url}${basename(LOBULES7)}`, '&plines=1')
     const flow = await page.getByRole('checkbox', { name: 'Pressure lines' }).count()
-    const turned = await onQuietGpu(() => turn(page))
+    const turned = await quiet.measure(() => turn(page))
     const { median, text } = summary(turned.value)
     console.log(
       `turning the seven lobules with plines=1 (${flow ? 'with' : 'without'} a perfusion, ` +

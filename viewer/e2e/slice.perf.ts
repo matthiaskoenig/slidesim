@@ -14,7 +14,7 @@ import { expect, test } from '@playwright/test'
 import { fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
-import { gateMessage, onQuietGpu } from './gpu-share'
+import { gateMessage, QuietGpu } from './gpu-share'
 
 const N = 55
 /** The slider moves measured, and the gate on their median, ms. */
@@ -41,6 +41,7 @@ test('a_slider_move_on_a_million_tetrahedra_within_100_ms', async ({ baseURL }) 
   const base = baseURL ?? ''
   // the machine's GPU, else SwiftShader
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const quiet = new QuietGpu(hardware)
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     const errors: string[] = []
@@ -51,7 +52,7 @@ test('a_slider_move_on_a_million_tetrahedra_within_100_ms', async ({ baseURL }) 
     await expect(viewer).toHaveAttribute('data-drawn-slice', 'z:300', { timeout: 120_000 })
     await expect(viewer).toHaveAttribute('data-busy', 'false', { timeout: 60_000 })
     // each move: the slider set, its input event, until the frame of the new plane is drawn
-    const measured = await onQuietGpu(() =>
+    const measured = await quiet.measure(() =>
       page.evaluate(async (moves) => {
         const root = document.querySelector('slidesim-viewer')?.shadowRoot
         const viewer = root?.querySelector('.viewer')

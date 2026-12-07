@@ -33,7 +33,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { BOX3D_SIDE, fixtureBox3d } from '../scripts/fixture-result'
 import { serve, type Served } from '../scripts/serve'
 import { launchChromium } from './gpu-browser'
-import { gateMessage, onQuietGpu } from './gpu-share'
+import { gateMessage, QuietGpu } from './gpu-share'
 
 /** The store of the seven lobules. */
 const LOBULES7 =
@@ -315,10 +315,11 @@ test('turning the seven lobules < 16 ms per frame', async ({ baseURL }) => {
   const base = baseURL ?? ''
   const lobules = await serve(dirname(LOBULES7))
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const quiet = new QuietGpu(hardware)
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await open3d(page, base, `${lobules.url}${basename(LOBULES7)}`)
-    const measured = await onQuietGpu(() => turn(page))
+    const measured = await quiet.measure(() => turn(page))
     const turned = measured.value
     const { median, text } = summary(turned.frames)
     console.log(
@@ -357,10 +358,11 @@ test('clip move at 10^6 tets < 100 ms', async ({ baseURL }) => {
   test.setTimeout(300_000)
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const quiet = new QuietGpu(hardware)
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await open3d(page, base, `${server.url}box${String(MILLION)}/result.zarr`)
-    const moved = await onQuietGpu(() => moveClip(page))
+    const moved = await quiet.measure(() => moveClip(page))
     const { median, text } = summary(moved.value)
     console.log(
       `clip move on ${String(6 * MILLION ** 3)} tetrahedra (${adapter ?? 'no adapter'}): ${text}; ` +
@@ -377,12 +379,13 @@ test('iso level change and new time at 10^6 tets < 200 ms', async ({ baseURL }) 
   test.setTimeout(300_000)
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const quiet = new QuietGpu(hardware)
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await openIso(page, base, MILLION)
     const what = `${String(6 * MILLION ** 3)} tetrahedra (${adapter ?? 'no adapter'})`
-    const changed = await onQuietGpu(() => changeIso(page))
-    const stepped = await onQuietGpu(() => stepTime(page))
+    const changed = await quiet.measure(() => changeIso(page))
+    const stepped = await quiet.measure(() => stepTime(page))
     const level = summary(changed.value)
     const time = summary(stepped.value)
     console.log(`iso level change on ${what}: ${level.text}; ${changed.others}`)
@@ -404,9 +407,13 @@ interface Gated {
 
 /**
  * In the volume mode at full opacity and thin (5 %: each ray through the whole box, no early
- * end): a new time (`stepTime`) and a turn, each printed; their medians.
+ * end): a new time (`stepTime`) and a turn, each printed and measured by `quiet`; their medians.
  */
-async function volumeTimes(page: Page, what: string): Promise<{ times: Gated[]; turns: Gated[] }> {
+async function volumeTimes(
+  page: Page,
+  what: string,
+  quiet: QuietGpu,
+): Promise<{ times: Gated[]; turns: Gated[] }> {
   const times: Gated[] = []
   const turns: Gated[] = []
   for (const opacity of ['1', '0.05']) {
@@ -415,10 +422,10 @@ async function volumeTimes(page: Page, what: string): Promise<{ times: Gated[]; 
       'data-look',
       new RegExp(` opacity:${opacity} `),
     )
-    const stepped = await onQuietGpu(() => stepTime(page))
+    const stepped = await quiet.measure(() => stepTime(page))
     const time = summary(stepped.value)
     console.log(`volume new time at opacity ${opacity} on ${what}: ${time.text}; ${stepped.others}`)
-    const measured = await onQuietGpu(() => turn(page))
+    const measured = await quiet.measure(() => turn(page))
     const turned = measured.value
     console.log(
       `turning in the volume mode at opacity ${opacity} on ${what}: ` +
@@ -435,11 +442,12 @@ test('volume new time at 10^6 tets < 500 ms, turning at 5 % < 33 ms', async ({ b
   test.setTimeout(300_000)
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const quiet = new QuietGpu(hardware)
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await openVolume(page, base, MILLION)
     const what = `${String(6 * MILLION ** 3)} tetrahedra (${adapter ?? 'no adapter'})`
-    const { times, turns } = await volumeTimes(page, what)
+    const { times, turns } = await volumeTimes(page, what, quiet)
     if (hardware) {
       for (const time of times) expect(time.median, time.message).toBeLessThan(VOLUME_GATE_MS)
       const thin = turns.at(-1)
@@ -454,6 +462,7 @@ test('2e6 reported, turning the volume at 5 % < 33 ms', async ({ baseURL }) => {
   test.setTimeout(600_000)
   const base = baseURL ?? ''
   const { browser, adapter, hardware } = await launchChromium(`${base}/e2e/harness/slice.html`)
+  const quiet = new QuietGpu(hardware)
   if (!hardware) swiftShader()
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
@@ -475,7 +484,7 @@ test('2e6 reported, turning the volume at 5 % < 33 ms', async ({ baseURL }) => {
     const volume = await browser.newPage({ viewport: { width: 1280, height: 800 } })
     await openVolume(volume, base, TWO_MILLION)
     // the new times printed, the turn of the thin cloud gated
-    const { turns } = await volumeTimes(volume, what)
+    const { turns } = await volumeTimes(volume, what, quiet)
     const thin = turns.at(-1)
     if (hardware) expect(thin?.median, thin?.message).toBeLessThan(VOLUME_TURN_GATE_MS)
   } finally {
