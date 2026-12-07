@@ -386,6 +386,12 @@ measured runs](methods/voxel/transport.md#on-the-gpu)). A tree may branch outsid
 it any number of times (set 1000's arterial tree enters its box three times): the vessels outside
 the box are vessel pieces without a voxel.
 
+## On a Slurm cluster
+
+`scripts/slurm` builds slidesim on a Slurm cluster and runs voxel studies there as batch jobs on
+one GPU each, singly or as a job array; [On a Slurm cluster](slurm.md) covers the setup, the
+build, a run, an array, the resources to request and fetching and viewing the results.
+
 ## Cell models
 
 A study with a `cells` section runs an SBML cell model on every coarse element of the mesh (the
