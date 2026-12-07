@@ -178,7 +178,7 @@ multiply-adds, so each flow and each sum rounds as on the CPU. The tests compare
 wavefront and every flow and residual with the CPU's plan in double for set 10 at 1000 and 400 um,
 with trees and with beads. On one RTX 4090 (measured on 2026-12-06) the build of the flows takes 1.9
 s for set 10 with beads at 100 um and 3.9 s for set 1000 in the trees mode, against the CPU's 158 s
-and 307 s for the order alone, at a peak of 69 and 88 bytes per voxel, below the sweep's.
+and 307 s for the order alone, at a peak of 69 and 90 bytes per voxel, below the sweep's.
 
 ## The implicit step
 
@@ -413,7 +413,7 @@ cell's **remainder register** of the next step, \(R_c = (S_c + \Delta t\, q_{\te
 u_c')\) for the value \(u_c''\) in double and its rounding \(u_c'\), so that the cell does not lose
 the same increment in every step (the balance drifted to some 6e-6 in a minute without it). The
 continuity residual of a cell is held in `float`, which moves the balance by about 1e-14 of the
-amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card, its sweep 96.5 bytes per
+amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card, its sweep 98.2 bytes per
 voxel held during the steps). In double the GPU equals the CPU to the bit, and two runs give the same
 bits in either precision.
 
@@ -469,25 +469,27 @@ Three things bound it:
   20 % to 25 % of the step (sums in `float` would save that and the exact balance with it).
   A card with the full rate (A100, H100) would remove most of it.
 - **The links of set 1000.** Its 3.35 well links per voxel are read gathered through the table of
-  6.2 GB (5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells
-  and one more, and 0.1 GB of the boxes' rows' starts and the padding), which halves the rate of
+  6.5 GB (5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells
+  and one more, and 0.4 GB of the starts of the 1.0e8 segments of the boxes' rows and the
+  padding), which halves the rate of
   its large fronts.
 
 Meeting 40 s asks for a shallower order, fewer and larger fronts (which changes the scheme), or a
 card of a higher double rate and a larger cache. In single precision the buffers of a run held
 during the steps (the run's log line of the steps' peak; the CUDA context and the graph of a step
 aside) take 80.9 bytes per voxel for set 10 trees at 200 um, 80.7 for set 10 with beads at 200 um and
-at 100 um, and 105.4 for set 1000 with trees at 100 um (21.1 GB, of which the table of the links
-6.2 GB: 5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells
-and one more, and 0.1 GB of the boxes' rows' starts and the padding). The output's levels and the
+at 100 um, and 107.1 for set 1000 with trees at 100 um (21.4 GB, of which the table of the links
+6.5 GB: 5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells
+and one more, and 0.4 GB of the starts of the 1.0e8 segments of the boxes' rows and the
+padding). The output's levels and the
 slot of each voxel take 8.9 of these ([Result store](store.md#writing-while-the-transport-steps);
 the flows hold the slot once per run for the fields' images and the cells, and the budget counts
-it with the output), so the sweep takes 72.0, 71.8, 71.8 and 96.5, and the estimate from the sizes
+it with the output), so the sweep takes 72.0, 71.8, 71.8 and 98.2, and the estimate from the sizes
 of its buffers on the budget's basis, the graph of a step included, 75.7, 72.5 (at 100 um) and
-97.0. Each is at most 100, as the design allows; a transport that is dropped gives its memory back
+98.7. Each is at most 100, as the design allows; a transport that is dropped gives its memory back
 to the driver. The least free memory of set 1000's run, the minimum of samples of `nvidia-smi`
-every 100 ms (the CUDA context of 0.4 GB and the graph included), was about 3.6 GB of the card's
-25.3 GB, 14 %.
+every 100 ms (the CUDA context of 0.4 GB and the graph included), was about 3.3 GB of the card's
+25.3 GB, 13 %.
 
 ## Precision, balance and determinism
 
@@ -550,8 +552,8 @@ images of the cells' species, the MRI and the CT and hands them to the writer be
 levels.
 
 The sweep holds 72.0 bytes per voxel in `float` for set 10 at 200 um in the trees mode, at 100 um
-71.8 for set 10 with beads and 96.5 for set 1000 with trees (measured during the steps, [On the
-GPU](#on-the-gpu)); with the output's levels set 1000 left about 14 % of the card free. In double
+71.8 for set 10 with beads and 98.2 for set 1000 with trees (measured during the steps, [On the
+GPU](#on-the-gpu)); with the output's levels set 1000 left about 13 % of the card free. In double
 the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers, not a
 measurement). The output's levels take some 9 bytes per voxel more ([Result
 store](store.md#writing-while-the-transport-steps)). The perfusion's arrays are released when its
