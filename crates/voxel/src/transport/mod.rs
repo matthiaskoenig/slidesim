@@ -44,6 +44,11 @@ pub mod order;
 pub(crate) mod plan;
 pub(crate) mod pyramid;
 pub(crate) mod sweep;
+
+/// The sums of the in-flows into a ball's node from one of its wells and of their terms `q u'`
+/// per 32 rows of the well's box, by (well, chunk) ascending: `[q, q u']` each
+/// ([`crate::testing::sweep_ball_chunks`]).
+pub type BallChunkSums = Vec<((u32, u32), [f64; 2])>;
 mod wells;
 
 use std::sync::Arc;
@@ -712,6 +717,23 @@ impl Transport {
                     .collect()
             })),
             Backend::Cuda { state, .. } => state.rates(),
+        }
+    }
+
+    /// The sums of the in-flows into each ball's node from one of its wells and of their terms
+    /// `q u'` per 32 rows of the well's box in the last step, by well and chunk, for the tests
+    /// ([`crate::testing::sweep_ball_chunks`]): a CUDA device's tasks' sums as it holds them, on
+    /// the CPU from the cells' values ([`sweep::ball_chunk_sums`]); of the nodes some ball's link
+    /// flows into.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails.
+    pub(crate) fn ball_chunk_sums(&self) -> Result<BallChunkSums, VoxelError> {
+        match &self.backend {
+            Backend::Cpu { pool, plan, .. } => {
+                let next = self.state()?;
+                Ok(pool.install(|| sweep::ball_chunk_sums(plan, &next)))
+            }
+            Backend::Cuda { state, .. } => state.ball_chunk_sums(),
         }
     }
 

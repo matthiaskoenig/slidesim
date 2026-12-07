@@ -7,7 +7,7 @@ use crate::perfusion::{PerfusionSolution, Tolerances, cpu, cuda};
 use crate::transport::device_plan::address;
 use crate::transport::plan::NONE;
 use crate::transport::pyramid::Pyramid;
-use crate::transport::{DeviceFlows, SumParts, Transport, TransportPlan};
+use crate::transport::{BallChunkSums, DeviceFlows, SumParts, Transport, TransportPlan};
 use crate::{CudaDevice, PerfusionProblem, VoxelError};
 
 /// Gives the driver back the device memory `device`'s pool holds beyond its buffers, as a run's
@@ -213,6 +213,16 @@ pub fn sweep_parts(transport: &Transport) -> Result<SumParts, VoxelError> {
 /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
 pub fn sweep_rates(transport: &Transport) -> Result<Vec<f64>, VoxelError> {
     transport.rates()
+}
+
+/// The sums of the in-flows into each ball's node from one of its wells and of their terms
+/// `q u'` per 32 rows of the well's box in the last step of `transport` in double, by well and
+/// chunk: on a CUDA device the sums of its tasks of the balls, on the CPU those of its sweep's
+/// rows in the device's chunks, the parts of the nodes' sums.
+///
+/// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails.
+pub fn sweep_ball_chunks(transport: &Transport) -> Result<BallChunkSums, VoxelError> {
+    transport.ball_chunk_sums()
 }
 
 /// A boundary face as the totals order it: a bead link by the global voxel of its cell and the

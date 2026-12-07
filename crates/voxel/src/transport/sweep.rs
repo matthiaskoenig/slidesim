@@ -51,7 +51,7 @@ use rayon::prelude::*;
 use super::plan::TransportPlan;
 use crate::perfusion::BLOCK;
 use crate::reduce::{
-    Accumulator, Neumaier, brick_count, brick_sum, chunk_sum, chunks, tree_combine,
+    Accumulator, Neumaier, Plain, brick_count, brick_sum, chunk_sum, chunks, tree_combine,
 };
 use crate::wells::BallSum;
 
@@ -195,6 +195,62 @@ pub(crate) fn sums(
         }
     }
     Sums { q_in, adv, dif }
+}
+
+/// The sums of the in-flows into the node of each well of `plan` from its ball and of their
+/// terms `q u'` (`u'` the upwind voxel's value in `next`, the cells' values after a step), per 32
+/// rows of the well's box, as a CUDA device's tasks of the balls hold them after the step: each
+/// row's in the shape of every ball sum (per segment its links from -0.0, its segments' sums from
+/// -0.0), a chunk's rows in the tree of [`tree_combine`]; of the wells of the nodes that some
+/// ball's link flows into, by well and chunk. For the tests
+/// ([`super::Transport::ball_chunk_sums`]), in double.
+pub(crate) fn ball_chunk_sums(plan: &TransportPlan, next: &[f64]) -> super::BallChunkSums {
+    let Some(wells) = &plan.wells else {
+        return Vec::new();
+    };
+    let nodes = plan.cells() - plan.tissue_cells;
+    let mut all = Vec::new();
+    for n in 0..nodes {
+        let mut node = Vec::new();
+        let mut flows_in = false;
+        for &w in wells.wells_of_node(n) {
+            let rows = wells.box_rows(w as usize);
+            let mut q = vec![Plain(-0.0); rows];
+            let mut adv = vec![Plain(-0.0); rows];
+            // The open segment and its sums.
+            let mut open: Option<(usize, usize)> = None;
+            let (mut sq, mut sadv) = (-0.0, -0.0);
+            wells.of_well_in_segments(w as usize, &plan.tissue, |row, segment, link| {
+                if link.q < 0.0 {
+                    if open != Some((row, segment)) {
+                        if let Some((r, _)) = open {
+                            q[r].0 += sq;
+                            adv[r].0 += sadv;
+                        }
+                        (sq, sadv) = (-0.0, -0.0);
+                        open = Some((row, segment));
+                    }
+                    let flow = -link.q;
+                    sq += flow;
+                    sadv += flow * next[plan.other_cell(&link, true) as usize];
+                    flows_in = true;
+                }
+            });
+            if let Some((r, _)) = open {
+                q[r].0 += sq;
+                adv[r].0 += sadv;
+            }
+            for (chunk, (q, adv)) in q.chunks(32).zip(adv.chunks(32)).enumerate() {
+                let sums = [tree_combine(q).0, tree_combine(adv).0];
+                node.push(((w, chunk as u32), sums));
+            }
+        }
+        if flows_in {
+            all.extend(node);
+        }
+    }
+    all.sort_unstable_by_key(|(key, _)| *key);
+    all
 }
 
 /// The new value in double of a cell of the value `uc` and the storage `storage` after the step

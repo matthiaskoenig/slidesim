@@ -16,7 +16,8 @@ use voxel::cuda::memory::{
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::{
-    BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_rates,
+    BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_ball_chunks,
+    sweep_rates,
 };
 use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan, Upwind};
 use voxel::wells::segments;
@@ -332,8 +333,8 @@ fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
     // Set 10 trees at 400 um with balls of 8000 um: rows of a ball's box of 41 voxels flow into
     // its node from three segments and more, whose sums a device adding them in another order
     // (or whole rows) would round otherwise. In double, from concentrations over 16 decades, the
-    // rate of every cell (the parts of the Courant number) and the concentrations after three
-    // steps are the CPU's bits.
+    // rate of every cell (the parts of the Courant number), the concentrations after each of three
+    // steps and the sums of the balls' tasks of each step are the CPU's bits.
     let Some(dev) = cuda_or_skip() else { return };
     let name = "set 10 trees at 400 um with balls of 8000 um";
     let (problem, flow, field, options) = perfused_with("trees", 400.0, Some(8000.0));
@@ -384,6 +385,36 @@ fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
             .filter(|&i| g[i].to_bits() != c[i].to_bits())
             .count();
         assert_eq!(differing, 0, "{name}: step {step}, concentrations differ");
+        // The parts of the nodes' sums: each task's 32 rows, a box's last ones padded with -0.0
+        // on the device (a chunk of rows without links into the node sums to -0.0, which a
+        // padding of +0.0 would make +0.0).
+        let (g, c) = (
+            sweep_ball_chunks(&gpu).unwrap(),
+            sweep_ball_chunks(&cpu).unwrap(),
+        );
+        assert_eq!(
+            g.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+            c.iter().map(|(key, _)| *key).collect::<Vec<_>>(),
+            "{name}: step {step}, the balls' tasks"
+        );
+        let differing: Vec<_> = (g.iter().zip(&c))
+            .filter(|((_, g), (_, c))| g.map(f64::to_bits) != c.map(f64::to_bits))
+            .collect();
+        assert!(
+            differing.is_empty(),
+            "{name}: step {step}, {} of {} tasks' sums differ, the first (well, chunk) and the \
+             sums on the device and the CPU: {:?}",
+            differing.len(),
+            g.len(),
+            differing.first()
+        );
+        let empty = (c.iter())
+            .filter(|(_, [q, _])| q.to_bits() == (-0.0f64).to_bits())
+            .count();
+        assert!(
+            empty > 0,
+            "{name}: no chunk of rows without links into its node"
+        );
     }
 }
 

@@ -37,7 +37,7 @@ use rayon::prelude::*;
 use super::device_plan::{Flows, Wavefront, address, download};
 use super::plan::{Boundary, NONE, TissueCoefficients};
 use super::sweep::boundary_totals;
-use super::{DeviceBlood, PendingLevels};
+use super::{BallChunkSums, DeviceBlood, PendingLevels};
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, Released, transport_bytes, transport_part};
 use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
@@ -141,6 +141,13 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// (infinite where nothing diffuses), and the greatest rate `q_in / S` over the cells in 1/s
     /// (0 where the field is not advected), each a fixed-order extremum on the device.
     fn bounds(&self) -> (f64, f64);
+
+    /// The sums of the in-flows into the balls' nodes and of their terms of each task of the
+    /// last step (32 rows of a well's box), by the task's well and chunk
+    /// ([`super::Transport::ball_chunk_sums`]); none without wells.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy fails.
+    fn ball_chunk_sums(&self) -> Result<BallChunkSums, VoxelError>;
 
     /// The rate `q_in / S` of each cell in 1/s in the order of [`DeviceTransport::state`] (0
     /// where the field is not advected), whose greatest is [`DeviceTransport::bounds`]'s.
@@ -797,6 +804,20 @@ impl<R: Real> DeviceTransport for Sweep<R> {
 
     fn bounds(&self) -> (f64, f64) {
         (self.bound, self.rate)
+    }
+
+    fn ball_chunk_sums(&self) -> Result<BallChunkSums, VoxelError> {
+        let (Some(w), Some(b)) = (&self.flows.wells, &self.balls) else {
+            return Ok(Vec::new());
+        };
+        let what = "the sums of the balls' tasks from the device";
+        let tasks = download(&self.device, &w.tasks, 0..w.task_count, what)?;
+        let sums = download(&self.device, &b.task_sums, 0..2 * w.task_count, what)?;
+        let mut all: Vec<_> = (tasks.iter().zip(sums.as_chunks::<2>().0))
+            .map(|(t, s)| ((t.well, t.chunk), *s))
+            .collect();
+        all.sort_unstable_by_key(|(key, _)| *key);
+        Ok(all)
     }
 
     fn rates(&self) -> Result<Vec<f64>, VoxelError> {
