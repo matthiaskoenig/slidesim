@@ -16,12 +16,14 @@ usage() {
 src="${1%/}"
 dest="$2"
 [[ "$src" == *:* ]] || usage
+name="$(basename "${src#*:}")"
 exclude=()
 case "${3:-}" in
   "") ;;
-  --no-store) exclude=(--exclude=/result.zarr) ;;
+  # The pattern is anchored at the top of the transfer, the run directory's parent.
+  --no-store) exclude=(--exclude="/$name/result.zarr") ;;
   *) usage ;;
 esac
 mkdir -p "$dest"
 rsync -a --partial --info=progress2 "${exclude[@]}" "$src" "$dest/"
-echo "fetched into $dest/$(basename "${src#*:}")"
+echo "fetched into $dest/$name"
