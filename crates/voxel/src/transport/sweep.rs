@@ -42,7 +42,7 @@ use rayon::prelude::*;
 use super::plan::TransportPlan;
 use super::wells::row_tree_sum;
 use crate::perfusion::BLOCK;
-use crate::perfusion::balance::Neumaier;
+use crate::reduce::{Accumulator, Neumaier};
 
 /// The cells of a wavefront a thread of the pool takes at once: a wavefront of at most this many
 /// runs on the calling thread.

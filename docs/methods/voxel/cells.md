@@ -1,11 +1,11 @@
 # Cell models on the GPU
 
-!!! info "Integrator released, coupling planned"
+!!! info "Coupling on the CPU, GPU planned"
 
-    The GPU integrator exists: the `cuda` target of sbmlsim-core, released in 0.69.0, generates
+    The GPU integrator exists: the `cuda` target of sbmlsim-core, available since 0.69.0 (current release 0.72.3), generates
     the Rodas3 kernel described below from an SBML model. Its coupling to the voxel transport
-    (Strang splitting, the closed voxel, the conservation projection) is planned for after the
-    transport; the sections on the coupling describe how it is meant to work.
+    (Strang splitting, the closed voxel, the conservation projection) runs on the CPU, the same
+    source compiled on the host; on the GPU it is planned.
 
 Every voxel holds a cell model: the hepatocytes of the voxel and the blood they exchange with.
 The first model is the liver model of gadoxetate (`testdata/models/gdeobdtpa_liver.xml`, five
@@ -79,7 +79,9 @@ GPU, and a 27-state glucose model at 1.2e-3 s.
 
 The cells and the transport are coupled by Strang splitting ([Strang 1968](#references)) over a
 split step \(\tau\) (5 s, as in the finite element study): half a step of transport, a whole step
-of the cell models, half a step of transport.
+of the cell models, half a step of transport. The split steps keep to the multiples of \(\tau\)
+from time 0; an output time inside one ends it there. The curve step of the totals is a whole
+multiple of \(\tau\) (by default \(\tau\)), so curve times cut no split step.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/strang.svg"
@@ -97,11 +99,14 @@ inside the transport solve, [Cell models](../cells.md#driven-coupling)) is not n
 Strang splitting is second order in \(\tau\) for smooth problems and symmetric; the error of the
 split is checked against smaller split steps.
 
-**Conservation in single precision.** In `float` at rtol 1e-4 the conserved pools of a model
-drift (about 3e-4 per hour in the spike). After each split step the float runs project the states
-of each voxel back onto the model's linear conservation laws, the totals the closed voxel keeps
-([Shampine 1999](#references) discusses such projections and when they help); the double runs at
-rtol 1e-6 serve for validation. How the projection weighs the states is still open.
+**Conservation.** In `float` at rtol 1e-4 the conserved pools of a model drift (about 3e-4 per
+hour in the spike). After each split step every run, in either precision, projects the states of
+each voxel back onto the model's linear conservation laws, the totals the closed voxel keeps
+([Shampine 1999](#references) discusses such projections and when they help): the species states
+below 0 are set to 0; for each law, with \(T\) its total before the split step and \(s\) its sum
+after, the law's states other than the coupled species are scaled by \(T / s\); and the rest of
+the coupled law's total goes to the blood. In double the projection stays at the rounding; the
+double runs at rtol 1e-6 serve for validation.
 
 ## References
 

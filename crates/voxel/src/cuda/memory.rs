@@ -550,30 +550,47 @@ pub fn sweep_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precision) -> 
         .saturating_add(sweep_graph_bytes(wavefronts))
 }
 
-/// Checks that the transport of the field `field` through a problem of `sizes` (with beads
+/// Checks that the transport of the fields `fields` through a problem of `sizes` (with beads
 /// where `beads`) fits in `free` bytes of device memory in `precision`: the most of the build of
-/// its flows ([`plan_build_bytes`], the perfusion on the device included) and of its arrays
-/// ([`sweep_bytes`] with the graph of a step of [`early_depth`] wavefronts, and its output's,
-/// [`output_bytes`]), as soon as the problem is assembled, so a transport too large for the
-/// device is refused before the perfusion is solved. Each pool is rounded as the run allocates
-/// it, so the arrays' need is at or above the transport's own check ([`flows_bytes`] and
-/// [`transport_bytes`]) for every order of at most [`early_depth`] wavefronts. The build and the
-/// transport check their need again before they allocate.
+/// their flows ([`plan_build_bytes`], the perfusion on the device included) and of their arrays,
+/// which the run holds at once (the flows once, [`flows_bytes`]; per field its buffers
+/// ([`transport_buffers`]), the graph of a step of [`early_depth`] wavefronts
+/// ([`sweep_graph_bytes`]) and its output's ([`output_bytes`])), as soon as the problem is
+/// assembled, so a transport too large for the device is refused before the perfusion is solved.
+/// Each pool is rounded as the run allocates it, so the arrays' need is at or above the
+/// transports' own checks ([`flows_bytes`] and [`transport_bytes`] per field) for every order of
+/// at most [`early_depth`] wavefronts. The build and each transport check their need again
+/// before they allocate. No field, nothing to fit.
 ///
-/// Errors: [`VoxelError::Memory`] naming the transport of `field` where its need exceeds `free`.
+/// Errors: [`VoxelError::Memory`] naming the transport of `fields` where their need exceeds
+/// `free`.
 pub fn ensure_transport_fits(
     sizes: &PlanSizes,
     beads: bool,
-    field: &str,
+    fields: &[&str],
     precision: Precision,
     free: u64,
 ) -> Result<(), VoxelError> {
-    let part = format!(
-        "{} (the build of its flows and its arrays, before the depth of its sweep is known)",
-        transport_part(field)
-    );
-    let arrays =
-        sweep_bytes(sizes, early_depth(sizes), precision).saturating_add(output_bytes(sizes));
+    let part = match fields {
+        [] => return Ok(()),
+        [field] => format!(
+            "{} (the build of its flows and its arrays, before the depth of its sweep is known)",
+            transport_part(field)
+        ),
+        fields => format!(
+            "the transport of the fields {} (the build of their flows and their arrays, before \
+             the depth of their sweeps is known)",
+            (fields.iter().map(|f| format!("'{f}'")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    let room = FlowCounts::room(sizes);
+    let field = (pool_bytes(&transport_buffers(sizes, &room, precision)))
+        .saturating_add(sweep_graph_bytes(early_depth(sizes)))
+        .saturating_add(output_bytes(sizes));
+    let arrays = (flows_bytes(sizes, &room, precision))
+        .saturating_add(field.saturating_mul(fields.len() as u64));
     let needed = plan_build_bytes(sizes, beads, precision).max(arrays);
     fits(&part, needed, free)
 }

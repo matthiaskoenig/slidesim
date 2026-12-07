@@ -7,6 +7,7 @@
 //!
 //! Units are those of the contracts: um, s, Pa, mM; flows um^3/s, amounts mM um^3.
 
+pub mod cells;
 pub mod clip;
 pub mod cuda;
 mod device;
@@ -17,6 +18,7 @@ mod grid;
 pub mod host;
 pub mod perfusion;
 pub mod problem;
+pub mod reduce;
 pub mod run;
 pub mod store;
 pub mod testing;

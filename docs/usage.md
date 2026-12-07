@@ -309,9 +309,23 @@ Courant number of the step (which the sweep allows at any value) and the balance
 transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep depth 1807, Courant number 1.884e2, balance residual 2.245e-16
 ```
 
-A line on stderr lists the parts of the study the
-engine does not run (`cells`, `result.raster`, the finite elements' `solver` and `mesh` options)
-where the study names them.
+A study with `cells` couples one species of its cell model to one field: every tissue voxel holds
+a cell, which takes up the field from the voxel's blood by Strang splitting (half a split step
+`cells.split_step` of the transport, the cells over the whole split step by Rodas3, the other
+half), on the CPU alone so far ([Cells](methods/voxel/cells.md)). The totals get the field's
+amount in the cells (`<id>.amount.cells`, in its balance) and each species' amount in them
+(`cells.<state>.amount`), the summary gets `cells`, and the run prints a line of the cells:
+
+```text
+cells of ged: 12 split steps of at most 5.000e0 s, 7716 steps accepted and 0 rejected (rtol 1.0e-6), largest projection 2.220e-16
+```
+
+The voxel engine compiles the cell model as C++17 with `$CXX -x c++ -std=c++17` (or `c++`) at the
+start of the run, before the perfusion is solved, cached as below.
+
+A line on stderr lists the parts of the study the engine does not run (`cells.solver` where it is
+`engine`, a non-empty `cells.outputs`, `result.raster`, `time.adaptive`, the finite elements'
+`solver` and `mesh` options) where the study names them.
 
 Each output time costs a pyramid per field in the store, of which levels 0 and 1 are nearly
 all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
@@ -338,11 +352,11 @@ dropped before the last field's transport; on a GPU the perfusion, whose pressur
 device for the plan, the faces' conductances copied beside them, the plan and the steps taking 20 to
 55 bytes per voxel with the store's writer, which holds the properties waiting to be written while
 the plan is built (at most 16 bytes per voxel) and two page-locked buffers of an output time's
-levels, kept to the run's end; in a study of several fields the transports of the fields before the
-last keep on the CPU the 36 bytes per voxel of the faces' flows, the tissue fraction and the voxels'
-pressures which the later fields' plans need, on a GPU the tissue fraction (4), and with beads the
-voxels' bead tags (1): 226 and 47 in all in the trees mode, 227 and 47 with beads); a grid the host
-has too little memory for is refused before the vessel set is read. The well links of the trees mode
+levels, kept to the run's end; a study of several fields holds every field's transport at once,
+which steps them together, and each field but one adds at least 152 bytes per voxel on the CPU (its
+plan and state, measured 170 with beads and with trees at 200 um) and none on a GPU, whose fields share
+the flows; with cells each tissue voxel's cell adds 8 bytes per value on the CPU, its step and its
+stored states, and 4 for its voxel's index); a grid the host has too little memory for is refused before the vessel set is read. The well links of the trees mode
 take no host memory that grows with them: the CPU's sweep finds them from the terminals' balls, and
 a GPU builds their table on the device. On one RTX 4090 (measured on 2026-12-06, 32 host threads) a
 step of set 10 at 100 um with beads takes 86.1 ms (103 s for the 1200 steps of 300 s, 116 s for the
@@ -361,8 +375,8 @@ each element, the cells follow the blood of their element over the step, the pas
 the two agree, and the rest is given back to the fields exactly. The run also writes
 `cells_<index>.vtu`, and `summary.json` gets `cells`.
 
-The model is translated to C and compiled with `$CC` (or `cc`) at the start of the run, and
-cached in `$SBMLSIM_C_CACHE` (default `$XDG_CACHE_HOME/sbmlsim/c` or `~/.cache/sbmlsim/c`), so a
+The model is translated to C and compiled with `$CC` (or `cc`; the voxel engine: C++17 with
+`$CXX`, or `c++`) at the start of the run, and cached in `$SBMLSIM_C_CACHE` (default `$XDG_CACHE_HOME/sbmlsim/c` or `~/.cache/sbmlsim/c`), so a
 second run of the same model starts at once. `testdata/studies/cells_toy` has examples, a linear
 model (`cells.study.json`) and the SPT liver cell model with two linked fields
 (`spt.study.json`):

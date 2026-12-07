@@ -50,6 +50,7 @@ priority = 100
 filter = """
 (binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
 | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo)) \
+| (binary_id(voxel::reduce) & test(=a_grid_sum_is_the_same_on_one_and_eight_threads)) \
 | (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_eight_threads)) \
 | (binary_id(voxel::sweep_cuda) & (test(=gpu_double_sweep_equals_the_cpu_bit_for_bit) \
                                   | test(=the_sweep_reads_back_the_state_in_voxel_order) \
@@ -89,6 +90,15 @@ filter = """
 | (binary_id(slidesim::cli) & test(=output_bytes_equal_across_threads)) \
 | (binary_id(voxel::perfusion) & test(=perfusion_is_bitwise_alike_on_one_and_four_threads)) \
 | (binary_id(voxel::sweep) & test(=the_sweep_is_bitwise_alike_on_one_and_four_threads)) \
+| (binary_id(voxel::cells) & (test(=the_cell_step_is_bitwise_alike_on_one_and_four_threads) \
+                             | test(=a_failing_cell_model_names_its_voxel))) \
+| (binary_id(voxel::cells_run) & (test(=a_coupled_run_closes_its_balance_to_1e_12) \
+                                 | test(=agent_in_the_cells_at_time_0_counts_in_the_balance) \
+                                 | test(=outputs_inside_a_split_step_end_it) \
+                                 | test(=the_split_error_falls_with_the_split_step) \
+                                 | test(=the_cells_leave_the_other_fields_alone) \
+                                 | test(=a_failed_cell_model_leaves_no_store) \
+                                 | test(=the_summary_of_a_run_with_cells_reads_back))) \
 | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                 | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
                                 | test(=write_the_sweep_extracts_at_the_default_step))) \
@@ -190,6 +200,17 @@ priority = 50
 [[profile.default.overrides]]
 filter = "binary_id(mesher::volume) & test(/^edge_specs_mesh_or_refuse_at_height_/)"
 priority = 40
+
+# Tests which take more than a minute: reported as slow after two minutes, ended after ten as
+# every other test. The time error and the pinned amounts of the default step at 1000 um take 79
+# s locally on 4 threads. The profile ci inherits this entry (the overrides of a profile's
+# ancestors, above).
+[[profile.default.overrides]]
+filter = """
+binary_id(voxel::accuracy) \
+& test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um)\
+"""
+slow-timeout = { period = "120s", terminate-after = 5 }
 
 # The fast tests (`--profile fast`, `scripts/check.sh --fast`, after each change; CI runs them in
 # the profile ci below). The default profile, the full suite, runs locally before a pull request
@@ -305,6 +326,7 @@ filter = """
    | (binary_id(voxel::device_plan) & test(=the_device_plan_peaks_within_100_bytes_per_voxel))) \
 | ((binary_id(slidesim::driven) & test(=driven_bitwise_across_threads)) \
    | (binary_id(petsc::threads) & test(=direct_rows_bitwise_equal_coo)) \
+   | (binary_id(voxel::reduce) & test(=a_grid_sum_is_the_same_on_one_and_eight_threads)) \
    | (binary_id(voxel::store) & test(=a_store_is_the_same_bit_for_bit_on_one_and_eight_threads)) \
    | (binary_id(voxel::sweep_cuda) & (test(=gpu_double_sweep_equals_the_cpu_bit_for_bit) \
                                      | test(=the_sweep_reads_back_the_state_in_voxel_order) \
@@ -332,6 +354,15 @@ filter = """
    | (binary_id(slidesim::cli) & test(=output_bytes_equal_across_threads)) \
    | (binary_id(voxel::perfusion) & test(=perfusion_is_bitwise_alike_on_one_and_four_threads)) \
    | (binary_id(voxel::sweep) & test(=the_sweep_is_bitwise_alike_on_one_and_four_threads)) \
+   | (binary_id(voxel::cells) & (test(=the_cell_step_is_bitwise_alike_on_one_and_four_threads) \
+                                | test(=a_failing_cell_model_names_its_voxel))) \
+   | (binary_id(voxel::cells_run) & (test(=a_coupled_run_closes_its_balance_to_1e_12) \
+                                    | test(=agent_in_the_cells_at_time_0_counts_in_the_balance) \
+                                    | test(=outputs_inside_a_split_step_end_it) \
+                                    | test(=the_split_error_falls_with_the_split_step) \
+                                    | test(=the_cells_leave_the_other_fields_alone) \
+                                    | test(=a_failed_cell_model_leaves_no_store) \
+                                    | test(=the_summary_of_a_run_with_cells_reads_back))) \
    | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                    | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
                                    | test(=write_the_sweep_extracts_at_the_default_step)))) \

@@ -2881,6 +2881,137 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
     assert!(line.contains("sweep depth"), "{line}");
 }
 
+/// A voxel study with the cells of the study of set 10 of the finite elements (its model by its
+/// absolute path) runs them in every tissue voxel: the summary reports their split steps and
+/// their phase, valid against the schema, the stdout line tells of them, and the totals hold the
+/// field's amount in the cells. Of the cells the run does not write the outputs the study names.
+#[test]
+fn the_voxel_summary_reports_the_cells() {
+    let dir = scratch("the_voxel_summary_reports_the_cells");
+    let fem = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/vessels/vessels_10_ged.study.json");
+    let fem: Value = serde_json::from_str(&std::fs::read_to_string(&fem).unwrap()).unwrap();
+    let mut cells = fem["cells"].clone();
+    let model = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/vessels")
+        .join(cells["model"].as_str().unwrap());
+    cells["model"] = Value::from(model.canonicalize().unwrap().display().to_string());
+    // A curve step that is no whole multiple of the split step (5 s) is refused, naming both.
+    let refused = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 12.0], |study| {
+        study["cells"] = cells.clone();
+        study["voxel"] = serde_json::json!({"precision": "double", "curve_dt": 1.0});
+    });
+    let run = slidesim(&args(&refused, &dir.join("refused"), &[]));
+    assert!(!run.status.unwrap().success(), "{}", run.stdout);
+    assert!(
+        run.stderr.contains(
+            "voxel.curve_dt (1) must be a whole multiple of cells.split_step (5): curve times \
+             in between would cut the split steps of the cells"
+        ),
+        "{}",
+        run.stderr
+    );
+    assert!(!dir.join("refused").exists());
+    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 12.0], |study| {
+        study["cells"] = cells;
+        study["voxel"] = serde_json::json!({"precision": "double"});
+    });
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim(&run_args);
+    assert_success(&run);
+    assert!(
+        run.stderr
+            .contains("the voxel engine does not run the study's cells.outputs"),
+        "{}",
+        run.stderr
+    );
+    let summary = summary_json(&out);
+    let schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-1.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&summary)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}\n{summary}");
+    let parsed: contracts::VoxelSummary = serde_json::from_value(summary).unwrap();
+    let cells = parsed.cells.expect("the summary has the cells");
+    // The curve step defaults to the split step of 5 s: split steps to 5, 10 and the end at
+    // 12 s.
+    assert_eq!(cells.split_steps, 3, "{cells:?}");
+    assert!(cells.steps_accepted > 0, "{cells:?}");
+    assert_eq!(
+        (cells.field.as_str(), cells.species.as_str()),
+        ("ged", "ged_ext")
+    );
+    assert!(parsed.phases.cells >= 0.0, "{:?}", parsed.phases);
+    assert!(
+        parsed.phases.cells <= parsed.phases.total,
+        "{:?}",
+        parsed.phases
+    );
+    let line = (run.stdout.lines())
+        .find(|l| l.starts_with("cells of ged: "))
+        .unwrap_or_else(|| panic!("{}", run.stdout));
+    assert!(
+        line.contains("3 split steps of at most 5.000e0 s"),
+        "{line}"
+    );
+    let (_, amounts) = zarr_array::<f64>(&out, "/totals/ged.amount.cells");
+    let (_, times) = zarr_array::<f64>(&out, "/totals/time");
+    assert_eq!(times, [0.0, 5.0, 10.0, 12.0]);
+    assert_eq!(amounts.len(), 4, "{amounts:?}");
+    assert!(amounts[3] > 0.0, "{amounts:?}");
+}
+
+/// A voxel run with cells builds its cell model on the host before it reads the vessel set or
+/// solves anything: with a C++ compiler that fails (and a cache of its own, so no earlier build
+/// is reused), the run stops with the build's error, not the vessel set's (a missing file), and
+/// leaves no output directory.
+#[test]
+fn a_voxel_run_with_cells_builds_its_cell_model_before_the_perfusion() {
+    let dir = scratch("a_voxel_run_with_cells_builds_its_cell_model_before_the_perfusion");
+    let fem = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/vessels/vessels_10_ged.study.json");
+    let fem: Value = serde_json::from_str(&std::fs::read_to_string(&fem).unwrap()).unwrap();
+    let mut cells = fem["cells"].clone();
+    let model = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/vessels")
+        .join(cells["model"].as_str().unwrap());
+    cells["model"] = Value::from(model.canonicalize().unwrap().display().to_string());
+    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 5.0], |study| {
+        study["cells"] = cells;
+        study["voxel"] = serde_json::json!({"precision": "double"});
+    });
+    let scene_path = dir.join("beads_1000.scene.json");
+    let mut scene: Value =
+        serde_json::from_str(&std::fs::read_to_string(&scene_path).unwrap()).unwrap();
+    scene["mesh"]["path"] = Value::from(dir.join("missing.vtp").display().to_string());
+    std::fs::write(&scene_path, scene.to_string()).unwrap();
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let cache = dir.join("c-cache");
+    let run = slidesim_with_env(
+        &run_args,
+        &[
+            ("CXX", Path::new("false")),
+            ("SBMLSIM_C_CACHE", cache.as_path()),
+        ],
+    );
+    assert!(!run.status.unwrap().success(), "{}", run.stdout);
+    assert!(run.stderr.contains("the cell model: "), "{}", run.stderr);
+    assert!(!run.stderr.contains("missing.vtp"), "{}", run.stderr);
+    assert!(!out.exists());
+}
+
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after
 /// a beads run leaves no `bead_tag`; a run refused for its study or scene alone leaves them in
 /// place; and a run that fails later leaves neither behind, nor a partial store of its own.

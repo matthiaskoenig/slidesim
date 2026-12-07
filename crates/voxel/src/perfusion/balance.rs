@@ -15,47 +15,8 @@ use rayon::prelude::*;
 
 use super::BLOCK;
 use crate::graph::INDEX_LIMIT;
+use crate::reduce::{Accumulator, Neumaier};
 use crate::{PerfusionProblem, VoxelError};
-
-/// A compensated (Neumaier) sum: the running sum and the rounding errors of its additions,
-/// carried apart and added at the end.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(crate) struct Neumaier {
-    /// The running sum.
-    sum: f64,
-    /// The rounding errors of the additions to `sum`.
-    compensation: f64,
-}
-
-impl Neumaier {
-    /// `value` added.
-    pub(crate) fn add(&mut self, value: f64) {
-        let t = self.sum + value;
-        self.compensation += if self.sum.abs() >= value.abs() {
-            (self.sum - t) + value
-        } else {
-            (value - t) + self.sum
-        };
-        self.sum = t;
-    }
-
-    /// The sum `other` added: its running sum, then its compensation.
-    pub(crate) fn merge(&mut self, other: Neumaier) {
-        self.add(other.sum);
-        self.add(other.compensation);
-    }
-
-    /// The sum of the running sum `sum` and the rounding errors `compensation` of its additions,
-    /// as a device keeps them.
-    pub(crate) fn from_parts(sum: f64, compensation: f64) -> Neumaier {
-        Neumaier { sum, compensation }
-    }
-
-    /// The compensated sum.
-    pub(crate) fn value(self) -> f64 {
-        self.sum + self.compensation
-    }
-}
 
 /// The pressure on one side of a bead face.
 #[derive(Debug, Clone, Copy)]

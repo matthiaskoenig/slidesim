@@ -150,14 +150,16 @@ where one opens, else the CPU). It writes in DIR:
   summary.json            voxel-summary/1: the device asked for and used, the threads, the grid,
                           the perfusion (flows per root, bead tag and terminal in um^3/s, the
                           solver's iterations, residual and imbalance) and the wall time (s) of
-                          each phase: setup, perfusion, output and total
+                          each phase: setup, perfusion, transport, cells, output and total; with
+                          cells their split steps, Rodas3 steps and largest projection
   result.zarr             the store result/3 (Zarr v3, OME-Zarr 0.5 multiscale images in shards,
                           zstd): the properties pressure (Pa), lumen_fraction, tissue_fraction
                           and, with beads, bead_tag, each a pyramid of levels down to one chunk
                           of 64^3 voxels; the vessel pieces with their flow; the totals
 
-The cell model of a study with cells is compiled with $CC (or cc) at the start of the run, and
-cached in $SBMLSIM_C_CACHE (default: $XDG_CACHE_HOME/sbmlsim/c or ~/.cache/sbmlsim/c).
+The cell model of a study with cells is compiled at the start of the run, by the finite elements
+with $CC (or cc), by the voxel engine as C++17 with $CXX -x c++ -std=c++17 (or c++), and cached
+in $SBMLSIM_C_CACHE (default: $XDG_CACHE_HOME/sbmlsim/c or ~/.cache/sbmlsim/c).
 
 PETSc options after '--' go to PETSc's options database. The solvers of a field take the
 prefix '<field id>_', for example '-oxygen_ksp_monitor' (residuals of the linear solves of the
@@ -318,6 +320,20 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                     "transport of {}: {} steps of {:.3e} s ({bound}), sweep depth {}, Courant \
                      number {:.3e}, balance residual {:.3e}",
                     t.field, t.steps, t.dt, t.depth, t.courant, t.residual
+                );
+            }
+            if let Some(c) = &summary.cells {
+                println!(
+                    "cells of {}: {} split step{} of at most {:.3e} s, {} steps accepted and {} \
+                     rejected (rtol {:.1e}), largest projection {:.3e}",
+                    c.field,
+                    c.split_steps,
+                    if c.split_steps == 1 { "" } else { "s" },
+                    c.split_step,
+                    c.steps_accepted,
+                    c.steps_rejected,
+                    c.rtol,
+                    c.projection
                 );
             }
             ExitCode::SUCCESS

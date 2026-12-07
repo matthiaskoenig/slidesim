@@ -249,6 +249,142 @@ fn schemas_are_current() {
     }
 }
 
+/// A `voxel-summary/1` of a run of one field on the CPU in `phases` with the cells `cells`.
+fn voxel_summary(
+    phases: contracts::VoxelPhases,
+    cells: Option<contracts::VoxelCellsSummary>,
+) -> contracts::VoxelSummary {
+    contracts::VoxelSummary {
+        version: contracts::VOXEL_SUMMARY_VERSION.into(),
+        device: contracts::DeviceSummary {
+            requested: contracts::DeviceChoice::Cpu,
+            used: contracts::VoxelDevice::Cpu,
+            precision: Precision::Double,
+        },
+        threads: contracts::ThreadsSummary {
+            count: 4,
+            source: contracts::ThreadsSource::Cli,
+        },
+        grid: contracts::GridMeta {
+            min_um: [0.0; 3],
+            voxel_um: 1000.0,
+            dims: [100, 100, 20],
+        },
+        perfusion: contracts::VoxelPerfusionSummary {
+            terminals: VoxelTerminals::Beads,
+            nodes: 0,
+            roots: Vec::new(),
+            beads: Vec::new(),
+            terminal_flows: Vec::new(),
+            iterations: 10,
+            residual: 1e-11,
+            imbalance: 1e-12,
+            imbalance_tolerance: 1e-10,
+        },
+        transport: vec![contracts::VoxelTransportSummary {
+            field: "ged".into(),
+            dt: 0.25,
+            bound_dt: Some(1.0),
+            steps: 20,
+            depth: 3,
+            courant: 0.5,
+            residual: 1e-14,
+            timings: contracts::VoxelTransportTimings {
+                plan: 0.1,
+                steps: 0.2,
+                output: 0.01,
+            },
+        }],
+        cells,
+        phases,
+    }
+}
+
+/// The schema of `voxel-summary/1` has the cells of a run, `null` without them, every key of
+/// theirs required, and the wall time of the phase `cells`, required: a summary with cells and
+/// one without validate, one without the phase does not.
+#[test]
+fn the_voxel_summary_schema_has_the_cells() {
+    let schema = contracts::schema_voxel_summary();
+    let required = |def: &serde_json::Value| -> Vec<String> {
+        serde_json::from_value(def["required"].clone()).unwrap()
+    };
+    assert_eq!(
+        schema["properties"]["cells"]["anyOf"],
+        serde_json::json!([{"$ref": "#/$defs/VoxelCellsSummary"}, {"type": "null"}]),
+        "{schema}"
+    );
+    let defs = &schema["$defs"];
+    assert!(required(&defs["VoxelPhases"]).contains(&"cells".to_string()));
+    assert_eq!(
+        required(&defs["VoxelCellsSummary"]),
+        [
+            "model",
+            "field",
+            "species",
+            "states",
+            "law",
+            "split_step",
+            "split_steps",
+            "rtol",
+            "atol",
+            "steps_accepted",
+            "steps_rejected",
+            "projection",
+            "timings"
+        ]
+    );
+    assert_eq!(required(&defs["VoxelCellsTimings"]), ["setup", "steps"]);
+    for def in ["VoxelCellsSummary", "VoxelCellsTimings"] {
+        assert_eq!(defs[def]["additionalProperties"], false, "{def}");
+    }
+
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let phases = contracts::VoxelPhases {
+        setup: 0.5,
+        perfusion: 1.0,
+        transport: 2.0,
+        cells: 3.0,
+        output: 0.25,
+        total: 7.0,
+    };
+    let cells = contracts::VoxelCellsSummary {
+        model: "../../models/gdeobdtpa_liver.xml".into(),
+        field: "ged".into(),
+        species: "ged_ext".into(),
+        states: vec!["ged".into(), "ged_lumen".into(), "ged_bi".into()],
+        law: vec!["ged_ext".into(), "ged".into(), "ged_lumen".into()],
+        split_step: 5.0,
+        split_steps: 12,
+        rtol: 1e-6,
+        atol: 1e-9,
+        steps_accepted: 1000,
+        steps_rejected: 3,
+        projection: 1e-9,
+        timings: contracts::VoxelCellsTimings {
+            setup: 1.5,
+            steps: 1.5,
+        },
+    };
+    for summary in [
+        voxel_summary(phases, Some(cells)),
+        voxel_summary(phases, None),
+    ] {
+        let doc = serde_json::to_value(&summary).unwrap();
+        let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+        assert!(errors.is_empty(), "{errors:?}\n{doc}");
+        let read: contracts::VoxelSummary = serde_json::from_value(doc).unwrap();
+        assert_eq!(read, summary);
+    }
+    let mut doc = serde_json::to_value(voxel_summary(phases, None)).unwrap();
+    assert_eq!(doc["cells"], serde_json::Value::Null);
+    doc["phases"].as_object_mut().unwrap().remove("cells");
+    assert!(
+        !validator.is_valid(&doc),
+        "a summary without the phase of the cells"
+    );
+}
+
 /// The schema of `summary.json` has the partition of the run: the partitioner and the imbalance
 /// of the owned rows and of the halo, each a ratio of at least 1 or `null`.
 #[test]
@@ -2156,7 +2292,7 @@ fn inflow_times_must_increase_strictly() {
 fn voxel_options_take_their_defaults() {
     let options: VoxelOptions = serde_json::from_str("{}").unwrap();
     assert_eq!(options.precision, Precision::Single);
-    assert_eq!(options.curve_dt, 1.0);
+    assert_eq!(options.curve_dt, None);
     assert!(options.inflow.is_empty());
     assert_eq!(options.full_resolution_times, None);
     assert_eq!(options, VoxelOptions::default());
@@ -2504,4 +2640,230 @@ fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
     };
     let value = serde_json::to_value(&bounded).unwrap();
     assert_eq!(value["bound_dt"], 10.0);
+}
+
+/// The beads study of set 10 with a gadoxetate cell section that passes `check_voxel_cells`.
+fn voxel_cells_study() -> Study {
+    let (mut study, _) = voxel_study("vessels_10_ged_beads.study.json");
+    let field = study.fields[0].id.clone();
+    let mut cells = cells_json();
+    cells["species"] = serde_json::json!([{"species": "S", "field": field}]);
+    cells["parameters"] = serde_json::json!([{"id": "k", "value": 2.0}]);
+    cells["split_step"] = 0.5.into();
+    cells["rtol"] = 1e-4.into();
+    cells.as_object_mut().unwrap().remove("areas");
+    study.cells = Some(serde_json::from_value(cells).unwrap());
+    study
+}
+
+fn voxel_cells_err(change: impl FnOnce(&mut contracts::CellsSpec), precision: Precision) -> String {
+    let mut study = voxel_cells_study();
+    change(study.cells.as_mut().unwrap());
+    contracts::check_voxel_cells(&study, precision)
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn a_voxel_study_couples_exactly_one_species() {
+    let study = voxel_cells_study();
+    assert_eq!(study.time.dt, 0.25);
+    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels(&study, &scene).unwrap();
+    let link = study.cells.as_ref().unwrap().species[0].clone();
+    let none = voxel_cells_err(|c| c.species.clear(), Precision::Single);
+    assert!(
+        none.contains(
+            "cells.species: the voxel engine couples one species of the cell model with one \
+             field, got 0"
+        ),
+        "{none}"
+    );
+    let two = voxel_cells_err(
+        |c| c.species = vec![link.clone(), link.clone()],
+        Precision::Single,
+    );
+    assert!(two.contains("with one field, got 2"), "{two}");
+}
+
+#[test]
+fn a_voxel_split_step_must_be_an_even_multiple_of_the_step() {
+    let step = |s: f64| {
+        let mut study = voxel_cells_study();
+        study.cells.as_mut().unwrap().split_step = s;
+        contracts::check_voxel_cells(&study, Precision::Single)
+    };
+    assert!(step(5.0).is_ok());
+    assert!(step(0.5).is_ok());
+    for s in [0.25, 0.75] {
+        let error = step(s).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!(
+                "cells.split_step ({s}) must be an even multiple of time.dt (0.25): the cells \
+                 run between two halves of whole transport steps"
+            )),
+            "{error}"
+        );
+    }
+    assert!(step(f64::NAN).is_err());
+}
+
+#[test]
+fn with_cells_the_curve_step_is_a_whole_multiple_of_the_split_step() {
+    // The curve step defaults to 1 s without cells and to the split step with them; one the
+    // study gives must be a whole multiple of the split step, or its curve times would cut the
+    // split steps.
+    let mut study = voxel_cells_study();
+    assert_eq!(study.curve_dt(), 0.5);
+    let cells = study.cells.take();
+    assert_eq!(study.curve_dt(), contracts::DEFAULT_CURVE_DT);
+    study.cells = cells;
+    let with = |curve_dt: f64| {
+        let mut study = voxel_cells_study();
+        study.voxel = Some(VoxelOptions {
+            curve_dt: Some(curve_dt),
+            ..VoxelOptions::default()
+        });
+        assert_eq!(study.curve_dt(), curve_dt);
+        contracts::check_voxel_cells(&study, Precision::Single)
+    };
+    for curve_dt in [0.5, 1.0, 5.0, 0.5 * 3.0] {
+        assert!(with(curve_dt).is_ok(), "{curve_dt}");
+    }
+    for curve_dt in [0.25, 0.75, 1.2] {
+        let error = with(curve_dt).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!(
+                "voxel.curve_dt ({curve_dt}) must be a whole multiple of cells.split_step \
+                 (0.5): curve times in between would cut the split steps of the cells"
+            )),
+            "{error}"
+        );
+    }
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels(&voxel_cells_study(), &scene).unwrap();
+}
+
+#[test]
+fn a_single_precision_voxel_study_needs_a_cells_rtol_of_at_least_1e_4() {
+    let low = |c: &mut contracts::CellsSpec| c.rtol = 1e-6;
+    let error = voxel_cells_err(low, Precision::Single);
+    assert!(
+        error.contains(
+            "cells.rtol (1e-6) is below 1e-4, which the cells in voxel.precision single \
+             cannot hold: set cells.rtol >= 1e-4 or voxel.precision double"
+        ),
+        "{error}"
+    );
+    let mut study = voxel_cells_study();
+    study.cells.as_mut().unwrap().rtol = 1e-6;
+    contracts::check_voxel_cells(&study, Precision::Double).unwrap();
+    study.cells.as_mut().unwrap().rtol = contracts::SINGLE_CELLS_RTOL_MIN;
+    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+}
+
+#[test]
+fn a_cells_rtol_which_is_not_a_number_is_refused_in_every_precision() {
+    for precision in [Precision::Single, Precision::Double] {
+        let error = voxel_cells_err(|c| c.rtol = f64::NAN, precision);
+        assert!(error.contains("cells.rtol is not a number"), "{error}");
+    }
+}
+
+#[test]
+fn a_voxel_split_step_of_0_is_refused_naming_the_split_step() {
+    // The default curve step is the split step: a split step of 0 is refused for itself, before
+    // the curve times it would give.
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    let mut study = voxel_cells_study();
+    study.cells.as_mut().unwrap().split_step = 0.0;
+    let error = check_voxels(&study, &scene).unwrap_err().to_string();
+    assert!(
+        error.contains("cells.split_step (0) must be an even multiple of time.dt"),
+        "{error}"
+    );
+    assert!(!error.contains("voxel.curve_dt"), "{error}");
+}
+
+#[test]
+fn the_field_of_the_cells_leaves_them_a_share_of_the_tissue() {
+    // A porosity of 1 is all blood: the hepatocytes' share `1 - porosity` would be 0.
+    let mut study = voxel_cells_study();
+    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+    study.fields[0].porosity = Coefficient::Constant(1.0);
+    let error = contracts::check_voxel_cells(&study, Precision::Single)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(
+            "field 'ged': porosity 1 leaves the cells no share of the tissue (1 - porosity): \
+             the field the cells take up (cells.species[0].field) needs a porosity below 1"
+        ),
+        "{error}"
+    );
+    // A field the cells do not take up may be all blood.
+    let mut other = study.fields[0].clone();
+    other.id = "other".into();
+    study.fields[0].porosity = Coefficient::Constant(0.15);
+    study.fields.push(other);
+    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+}
+
+#[test]
+fn voxel_cells_take_no_areas() {
+    let error = voxel_cells_err(|c| c.areas = Some(vec!["a".into()]), Precision::Single);
+    assert!(
+        error.contains(
+            "cells.areas: a voxel grid has no area tags, every tissue voxel holds a cell"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn voxel_cell_parameters_are_numbers() {
+    let table = Coefficient::Table(Table {
+        map: "m".into(),
+        points: vec![[0.0, 0.0], [1.0, 1.0]],
+    });
+    let error = voxel_cells_err(
+        |c| {
+            c.parameters.push(contracts::CellParameter {
+                id: "p".into(),
+                value: table.clone(),
+                replace: None,
+            })
+        },
+        Precision::Single,
+    );
+    assert!(
+        error.contains("cells.parameters[1] 'p': the voxel engine takes a number"),
+        "{error}"
+    );
+    let error = voxel_cells_err(
+        |c| {
+            c.parameters[0].replace = Some(contracts::Replace {
+                map: "m".into(),
+                above: 0.5,
+                value: Coefficient::Constant(1.0),
+            })
+        },
+        Precision::Single,
+    );
+    assert!(
+        error.contains("cells.parameters[0] 'k': the voxel engine takes a number"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_voxel_cell_species_names_a_field_of_the_study() {
+    let error = voxel_cells_err(|c| c.species[0].field = "nope".into(), Precision::Single);
+    assert!(
+        error.contains(
+            "cells.species[0].field 'nope': the study has no field 'nope', its fields are [ged]"
+        ),
+        "{error}"
+    );
 }

@@ -46,6 +46,8 @@ pub(crate) mod pyramid;
 mod sweep;
 mod wells;
 
+use std::sync::Arc;
+
 use contracts::{ContractError, FieldSpec, Precision, VoxelOptions, voxel_field};
 use rayon::ThreadPool;
 use rayon::prelude::*;
@@ -159,8 +161,9 @@ enum Backend {
         pool: ThreadPool,
         /// The state.
         state: Box<sweep::Sweep>,
-        /// The finite volumes and the step.
-        plan: Box<TransportPlan>,
+        /// The finite volumes and the step, shared with the cells coupled to the transport
+        /// ([`crate::cells::Cells`]).
+        plan: Arc<TransportPlan>,
     },
     /// A CUDA device, in the precision of its flows.
     Cuda(Box<dyn gpu::DeviceTransport>),
@@ -207,6 +210,20 @@ pub struct Transport {
 /// to its callback.
 pub type Wait<'a> = dyn Fn() -> Result<(), VoxelError> + 'a;
 
+/// The blood of a transport's tissue cells, which the cells exchange with
+/// ([`crate::cells::Cells::step`]).
+#[derive(Debug)]
+pub(crate) enum Blood<'a> {
+    /// On the CPU: the concentrations of the tissue cells in mM (the first cells, in the order of
+    /// their voxels) and the plan, its storages, tissue fractions, porosity and voxel volume.
+    Cpu {
+        /// The concentration of each tissue cell.
+        u: &'a mut [f64],
+        /// The plan of the transport.
+        plan: &'a Arc<TransportPlan>,
+    },
+}
+
 /// Errors: [`VoxelError::Contract`] with `message`.
 fn invalid(message: String) -> VoxelError {
     VoxelError::Contract(ContractError::Invalid(message))
@@ -245,7 +262,7 @@ impl Transport {
             backend: Backend::Cpu {
                 pool,
                 state,
-                plan: Box::new(plan),
+                plan: Arc::new(plan),
             },
             time: 0.0,
             steps: 0,
@@ -416,6 +433,22 @@ impl Transport {
         match &self.backend {
             Backend::Cpu { plan, .. } => Some(plan),
             Backend::Cuda(_) => None,
+        }
+    }
+
+    /// The blood of the tissue cells, for the cells to exchange with.
+    ///
+    /// # Panics
+    ///
+    /// On a CUDA device, whose blood the cells do not take yet: the cells refuse such a transport
+    /// before they ask for its blood ([`crate::cells::Cells::new`], [`crate::cells::Cells::step`]).
+    pub(crate) fn blood(&mut self) -> Blood<'_> {
+        match &mut self.backend {
+            Backend::Cpu { state, plan, .. } => Blood::Cpu {
+                u: &mut state.u[..plan.tissue_cells],
+                plan,
+            },
+            Backend::Cuda(_) => panic!("the blood of a transport on a CUDA device"),
         }
     }
 

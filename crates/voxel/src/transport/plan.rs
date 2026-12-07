@@ -26,7 +26,7 @@ use super::order::SweepOrder;
 pub(crate) use super::wells::{PlanWells, WellLink};
 use crate::perfusion::PerfusionSolution;
 use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
-use crate::{PerfusionProblem, VoxelError, WellSizes};
+use crate::{Grid, PerfusionProblem, VoxelError, WellSizes};
 
 /// The index of no cell: a voxel that is no cell, a face without a second upwind cell.
 pub(crate) const NONE: u32 = u32::MAX;
@@ -223,6 +223,8 @@ pub struct TransportPlan {
     pub(crate) tissue: Vec<f32>,
     /// The field's porosity: a voxel's blood volume fraction is `porosity * tissue`.
     pub(crate) porosity: f64,
+    /// The grid: its voxels' volume and their `(i, j, k)` for the cells coupled to the transport.
+    pub(crate) grid: Grid,
     /// The storage of each cell in um^3: a voxel's blood volume, a node's lumen.
     pub(crate) storage: Vec<f64>,
     /// The faces between cells: the tissue faces (the first [`TransportPlan::tissue_faces`]),
@@ -648,6 +650,7 @@ impl TransportPlan {
             dims: problem.grid.dims,
             tissue: problem.fractions.tissue.clone(),
             porosity: tissue.porosity,
+            grid: problem.grid,
             storage,
             faces,
             tissue_faces: tissue_face_count,

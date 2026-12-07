@@ -3,8 +3,9 @@
 //! The device the run asked for and the one it ran on, its threads, the voxel grid, the steady
 //! perfusion (the flows by the roots, the beads and the terminals, the solver's iterations,
 //! residual and imbalance), the transport of each field (its step, the step's diffusion bound,
-//! the steps taken, the depth of its sweep, its Courant number, its balance and timings) and the
-//! wall time of each phase. Units: flows um^3/s, pressures Pa, times s.
+//! the steps taken, the depth of its sweep, its Courant number, its balance and timings), the
+//! cells coupled to a field (the model, its split steps and their integration) and the wall time
+//! of each phase. Units: flows um^3/s, pressures Pa, times s.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,9 @@ pub struct VoxelSummary {
     pub perfusion: VoxelPerfusionSummary,
     /// The transport of each field, in the order of the study's fields.
     pub transport: Vec<VoxelTransportSummary>,
+    /// The cells of the study's `cells` section, coupled to the blood of a field; `None` (`null`)
+    /// for a study without them.
+    pub cells: Option<VoxelCellsSummary>,
     /// The wall time of each phase.
     pub phases: VoxelPhases,
 }
@@ -69,6 +73,9 @@ pub struct VoxelPhases {
     pub perfusion: f64,
     /// The transport of the fields: their plans, their steps and their totals.
     pub transport: f64,
+    /// The cells: their setup ([`VoxelCellsTimings::setup`]) and their split steps
+    /// ([`VoxelCellsTimings::steps`]); 0 for a study without them.
+    pub cells: f64,
     /// The wall time the run waited for its store: the properties and the vessels (in the beads
     /// mode with the trees' graph) handed to the store's writer, the fields at the output times
     /// (their levels made and handed to it, the steps going on while it writes them), the wait
@@ -198,6 +205,59 @@ pub struct VoxelTransportTimings {
     /// the store's writer, which writes them while the steps go on (also counted in the phase
     /// `output`).
     pub output: f64,
+}
+
+/// The cells of a voxel run: in every tissue voxel one instance of the study's cell model,
+/// coupled to the blood of one field by Strang splitting (half a split step of the transport,
+/// the cells over the whole split step, the other half of the transport), each integrated by
+/// Rodas3.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelCellsSummary {
+    /// The SBML model, `cells.model` as the study names it.
+    pub model: String,
+    /// The field the cells exchange with, the blood of each voxel.
+    pub field: String,
+    /// The species of the model that is the field in the voxel's blood.
+    pub species: String,
+    /// The ids of the states each tissue voxel stores, every state of the model but `species`
+    /// (which the field holds), in the order of the model's states.
+    pub states: Vec<String>,
+    /// The ids of the states of the conservation law that holds `species`, the field's amount
+    /// the cells conserve with the blood's.
+    pub law: Vec<String>,
+    /// The split step in s, `cells.split_step`: the split steps keep to its multiples from time
+    /// 0, and an output time inside one ends it there.
+    pub split_step: f64,
+    /// The split steps the cells took from time 0 to `time.end`.
+    pub split_steps: u64,
+    /// The relative tolerance of the integration, `cells.rtol`.
+    pub rtol: f64,
+    /// The absolute tolerance of the integration, `cells.atol`.
+    pub atol: f64,
+    /// The accepted steps of the integration, over the voxels and the split steps.
+    pub steps_accepted: u64,
+    /// The rejected steps of the integration, over the voxels and the split steps.
+    pub steps_rejected: u64,
+    /// The largest correction of the projection onto a conservation law after a split step,
+    /// `|T / s - 1|` of the law's total `T` before and its sum `s` after the integration, over the
+    /// voxels, the laws and the split steps: what the integration's error moved of a conserved
+    /// pool.
+    pub projection: f64,
+    /// The wall time of the cells.
+    pub timings: VoxelCellsTimings,
+}
+
+/// The wall time in s of the cells of a voxel run.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelCellsTimings {
+    /// The model's code generated and compiled for the device the run is on, and the cells'
+    /// states made.
+    pub setup: f64,
+    /// The split steps of the cells, their exchange with the blood included, and their totals at
+    /// the output and the curve times.
+    pub steps: f64,
 }
 
 /// The JSON schema of [`VoxelSummary`].
