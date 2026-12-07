@@ -2452,7 +2452,7 @@ fn inflow_times_must_increase_strictly() {
 #[test]
 fn voxel_options_take_their_defaults() {
     let options: VoxelOptions = serde_json::from_str("{}").unwrap();
-    assert_eq!(options.precision);
+    assert_eq!(options.precision, Precision::Single);
     assert_eq!(options.curve_dt, None);
     assert!(options.inflow.is_empty());
     assert_eq!(options.full_resolution_times, None);
