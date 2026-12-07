@@ -57,8 +57,17 @@ figures.
    compartments, the coupling scheme, and the flow of fluid and agent from the A and P roots to
    the V and B roots.
 9. **Runs.** Sets 10, 100 and 1000 at 100 um on one A100 80 GB and set 10 at 200 um on one
-   RTX 4090, 300 s, single precision, with cells, MRI, regions and bile. Targets: the bile solve
-   costs at most the blood solve's time, the bile field at most one more advected field's.
+   RTX 4090, 1800 s (the hepatobiliary phase: the bile's mean residence time `beta / s` is about
+   1040 s), outputs every 10 s (181 output times), single precision, with cells, MRI, regions and
+   bile. Targets: the bile solve costs at most the blood solve's time, the bile field at most one
+   more advected field's.
+10. **Dense outputs that fit.** 181 output times at 100 um would take about 430 GB per run with
+   today's store (every image at every level at every output time, about 2.4 GB per output
+   time). The study chooses per output which images are written and from which level: for
+   example every 10 s the blood and bile fields, the hepatocytes' agent and the MRI from level 1
+   (a video at 200 um), and full resolution at a few chosen times. The target is at most about
+   30 GB per run at 100 um. This lands before the long runs and serves every study, not only
+   bile.
 
 ## Non-goals
 
@@ -68,7 +77,6 @@ figures.
 - Reabsorption from bile into hepatocytes or blood (cholehepatic shunt): not in the model.
 - Several cards for the bile: scale-up A partitions the bile solve and field like the blood's
   once both exist; this design keeps their sums in A's brick and segment shape.
-- Efficient dense outputs over time: a separate small design.
 
 ## Approaches
 
@@ -175,6 +183,8 @@ estimates; the build measures them and records them in the transport and usage p
 ## Decided by the user
 
 - Bile flow with secretion (approach 3), 2026-12-07.
+- Bile runs of 1800 s with outputs every 10 s, 2026-12-07. Dense outputs stored efficiently
+  (goal 10), asked for the same day for the comparison videos of the trees.
 - Scale the arterial terminal conductance with the number of terminals (`5.45e7 * 11 / T_A`),
   2026-12-07: the bile studies of sets 100 to 10000 use it.
 
