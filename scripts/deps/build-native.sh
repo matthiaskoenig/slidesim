@@ -2,8 +2,9 @@
 # Build PETSc (with PT-Scotch and Mmg) and libCEED (CPU backends) into deps/install/native-<mode>.
 # Usage: build-native.sh <debug|check|opt>
 # debug: -O0 -g with PETSc's debugging (gdb sessions); check: -O2 -g with PETSc's debugging checks, no
-# -march=native (portable, so CI can cache it): the tests; opt: -O3 -march=native without debugging.
-# JOBS (default: the number of CPUs) bounds the parallel builds.
+# -march=native (portable, so CI can cache it): the tests; opt: -O3 -march=$MARCH without debugging.
+# JOBS (default: the number of CPUs) bounds the parallel builds. MARCH (default: native) is the
+# target of opt: on a cluster whose nodes differ, a level all of them run, such as x86-64-v3.
 set -euo pipefail
 
 # Reproducible floating point: no FMA contraction, no fast-math (same numbers on every target).
@@ -12,7 +13,7 @@ MODE="${1:-}"
 case "$MODE" in
   debug) DEBUGGING=1; BUILD_TYPE=Debug; FLAGS="-O0 -g $FP" ;;
   check) DEBUGGING=1; BUILD_TYPE=Debug; FLAGS="-O2 -g $FP" ;;
-  opt) DEBUGGING=0; BUILD_TYPE=Release; FLAGS="-O3 -DNDEBUG -march=native $FP" ;;
+  opt) DEBUGGING=0; BUILD_TYPE=Release; FLAGS="-O3 -DNDEBUG -march=${MARCH:-native} $FP" ;;
   *) echo "usage: $0 <debug|check|opt>" >&2; exit 2 ;;
 esac
 

@@ -1,0 +1,6 @@
+# A job array of two short runs (scripts/slurm/submit.sh array scripts/slurm/smoke.list): vessel
+# set 10 with beads at 1000 um (100 x 100 x 20 voxels), transport only, over 300 s, in single and
+# in double precision on the GPU. Each line: STUDY OUT [PRECISION [VOXEL_UM]], the study relative
+# to this file, OUT relative to the site's RUNS_DIR.
+../../testdata/studies/voxels/vessels_10_ged_beads.study.json smoke/beads-1000um-single single 1000
+../../testdata/studies/voxels/vessels_10_ged_beads.study.json smoke/beads-1000um-double double 1000
