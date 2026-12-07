@@ -32,6 +32,7 @@
 // grid's `destroy` destroys its passes too; a destroyed pass refuses to resample.
 import type { GpuSlicer } from '../slice/gpu-slice'
 import code from './shaders/resample.wgsl?raw'
+import { computePipeline, shaderModule } from '../gpu/compiled'
 
 const WORKGROUP = 256
 /** The bytes of the shader's `Params`. */
@@ -54,9 +55,9 @@ const compiled = new WeakMap<GPUDevice, Record<Pipeline, GPUComputePipeline>>()
 function pipelinesOf(device: GPUDevice): Record<Pipeline, GPUComputePipeline> {
   let pipelines = compiled.get(device)
   if (!pipelines) {
-    const module = device.createShaderModule({ label: 'volume', code })
+    const module = shaderModule(device, { label: 'volume', code })
     const pipeline = (entryPoint: Pipeline) =>
-      device.createComputePipeline({
+      computePipeline(device, {
         label: `volume ${entryPoint}`,
         layout: 'auto',
         compute: { module, entryPoint },

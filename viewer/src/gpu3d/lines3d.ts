@@ -13,6 +13,7 @@ import type { Axis } from '../slice/plane'
 import code from './shaders/line3d.wgsl?raw'
 import type { GpuEdges } from './shared-surface'
 import { DEPTH_FORMAT } from './surface-pass'
+import { bindGroupLayout, pipelineLayout, renderPipeline, shaderModule } from '../gpu/compiled'
 
 /** The bytes of the uniforms of shaders/line3d.wgsl: 44 numbers, then a matrix at 176. */
 const UNIFORM_BYTES = 240
@@ -106,7 +107,7 @@ export class Line3dPass {
   ) {
     const both = GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
     const read = { type: 'read-only-storage' } as const
-    this.layout = device.createBindGroupLayout({
+    this.layout = bindGroupLayout(device, {
       label: 'line 3d',
       entries: [
         { binding: 0, visibility: both, buffer: { type: 'uniform' } },
@@ -117,8 +118,8 @@ export class Line3dPass {
         })),
       ],
     })
-    const module = device.createShaderModule({ label: 'line 3d', code })
-    const layout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] })
+    const module = shaderModule(device, { label: 'line 3d', code })
+    const layout = pipelineLayout(device, { bindGroupLayouts: [this.layout] })
     const make = (
       label: string,
       entryPoint: string,
@@ -126,7 +127,7 @@ export class Line3dPass {
       depthCompare: GPUCompareFunction = 'less-equal',
       depthWriteEnabled = false,
     ) =>
-      device.createRenderPipeline({
+      renderPipeline(device, {
         label,
         layout,
         vertex: { module, entryPoint: 'vs' },

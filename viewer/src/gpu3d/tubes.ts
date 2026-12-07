@@ -21,6 +21,7 @@
 //
 // A pick reads the depth of the tube under a pixel and its id, `PICKED.vessel` plus the index of
 // its segment in the result's trees.
+import { bindGroupLayout, pipelineLayout, renderPipeline, shaderModule } from '../gpu/compiled'
 import { PREMULTIPLIED, sameBytes } from '../gpu/mesh-pass'
 import { HEADLIGHT, TAG_COLOURS, tagColour } from '../gpu/style'
 import type { Box3 } from '../slice/plane'
@@ -369,7 +370,7 @@ export class TubePass {
       throw new Error(`the tubes are drawn with 4 samples, not ${String(sampleCount)}`)
     const vertex = GPUShaderStage.VERTEX
     const fragment = GPUShaderStage.FRAGMENT
-    this.layout = device.createBindGroupLayout({
+    this.layout = bindGroupLayout(device, {
       label: 'tubes',
       entries: [
         {
@@ -381,7 +382,7 @@ export class TubePass {
         { binding: 2, visibility: fragment, buffer: { type: 'uniform' } },
       ],
     })
-    this.pickLayout = device.createBindGroupLayout({
+    this.pickLayout = bindGroupLayout(device, {
       label: 'tube pick',
       entries: [
         { binding: 0, visibility: vertex, buffer: { type: 'uniform', hasDynamicOffset: true } },
@@ -726,9 +727,9 @@ export class TubePass {
   /** The pipelines, made the first time they are wanted. */
   private pipelines(): Pipelines {
     if (this.made) return this.made
-    const module = this.device.createShaderModule({ label: 'tubes', code: shader })
+    const module = shaderModule(this.device, { label: 'tubes', code: shader })
     const layout = (pick: boolean) =>
-      this.device.createPipelineLayout({
+      pipelineLayout(this.device, {
         bindGroupLayouts: pick ? [this.layout, this.pickLayout] : [this.layout],
       })
     const pipeline = (
@@ -738,7 +739,7 @@ export class TubePass {
       samples: number,
       pick = false,
     ) =>
-      this.device.createRenderPipeline({
+      renderPipeline(this.device, {
         label,
         layout: layout(pick),
         vertex: { module, entryPoint: pick ? 'vs_pick' : 'vs' },
@@ -755,8 +756,8 @@ export class TubePass {
       write,
       this.sampleCount,
     )
-    const layer = this.device.createShaderModule({ label: 'tube layer', code: layerShader })
-    const composite = this.device.createRenderPipeline({
+    const layer = shaderModule(this.device, { label: 'tube layer', code: layerShader })
+    const composite = renderPipeline(this.device, {
       label: 'tube layer',
       layout: 'auto',
       vertex: { module: layer, entryPoint: 'vs' },

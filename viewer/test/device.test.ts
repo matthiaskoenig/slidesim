@@ -79,6 +79,20 @@ describe('the device the renderers share', () => {
     expect(made[1]?.destroyed).toBe(1)
   })
 
+  test('a_renderer_which_takes_the_place_of_the_last_in_its_task_keeps_the_device', async () => {
+    // the panels of one view switched for those of another: released and shared in one task
+    const first = await shareDevice()
+    releaseDevice()
+    const second = await shareDevice()
+    await settle()
+    expect(second).toBe(first)
+    expect(made).toHaveLength(1)
+    expect(made[0]?.destroyed).toBe(0)
+    releaseDevice()
+    await settle()
+    expect(made[0]?.destroyed).toBe(1)
+  })
+
   test('the_last_release_lets_the_next_share_start_anew', async () => {
     const first = await shareDevice()
     releaseDevice()

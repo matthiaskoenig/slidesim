@@ -4,6 +4,7 @@
 // (slice/gpu-slice.ts) brings its own values and an indirect draw: its count stays on the GPU.
 import { COLORMAP_SIZE } from './colormap'
 import code from './shaders/mesh.wgsl?raw'
+import { renderPipeline, shaderModule } from './compiled'
 
 /** The bytes of the uniforms of shaders/mesh.wgsl (24, rounded up to 16). */
 const UNIFORM_BYTES = 32
@@ -26,8 +27,8 @@ export class MeshPass {
     format: GPUTextureFormat,
     sampleCount: number,
   ) {
-    const module = device.createShaderModule({ label: 'mesh', code })
-    this.pipeline = device.createRenderPipeline({
+    const module = shaderModule(device, { label: 'mesh', code })
+    this.pipeline = renderPipeline(device, {
       label: 'mesh',
       layout: 'auto',
       vertex: { module, entryPoint: 'vs' },

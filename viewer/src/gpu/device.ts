@@ -30,6 +30,8 @@ export async function acquireDevice(): Promise<GPUDevice> {
 let shared: Promise<GPUDevice> | undefined
 /** The renderers which hold it. */
 let users = 0
+/** The end of the shared device after its last release, at the end of the task. */
+let ending: ReturnType<typeof setTimeout> | undefined
 
 /**
  * The shared device, for one more renderer, which calls `releaseDevice()` once done with it.
@@ -60,19 +62,28 @@ export function currentDevice(): Promise<GPUDevice> {
   return made
 }
 
-/** A renderer is done with the shared device: the last one destroys it. */
+/**
+ * A renderer is done with the shared device: the last one destroys it, once the task it left in
+ * ends with no renderer holding it. A renderer which takes its place in that task (the panels of
+ * a view switched for those of another) keeps the device, and with it the pipelines and buffers
+ * the device's caches hold: a new device would build them all again, on SwiftShader seconds.
+ */
 export function releaseDevice(): void {
   users = Math.max(users - 1, 0)
-  if (users > 0) return
-  const last = shared
-  shared = undefined
-  if (!last) return
-  void last.then(
-    (device) => {
-      device.destroy()
-    },
-    () => undefined,
-  )
+  if (users > 0 || ending !== undefined) return
+  ending = setTimeout(() => {
+    ending = undefined
+    if (users > 0) return
+    const last = shared
+    shared = undefined
+    if (!last) return
+    void last.then(
+      (device) => {
+        device.destroy()
+      },
+      () => undefined,
+    )
+  }, 0)
 }
 
 /** The samples per pixel of the renderers' frames (4x multisampling). */

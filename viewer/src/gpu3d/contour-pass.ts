@@ -34,6 +34,7 @@ import { DEFAULT_INK, faintPressureLineStyle, PRESSURE_LINE_STYLES } from './con
 import type { Line3dFrame, Line3dLayer, Line3dPass, Line3dSegments } from './lines3d'
 import code from './shaders/contour.wgsl?raw'
 import type { GpuSurface } from './shared-surface'
+import { computePipeline, shaderModule } from '../gpu/compiled'
 
 /** The pressure (`[V]`, Pa) and the levels of its lines (ascending, flow/pressure-levels.ts). */
 export interface PressureField {
@@ -74,9 +75,9 @@ export function contourExtractions(): { surface: number; cut: number } {
 function pipelinesOf(device: GPUDevice): Pipelines {
   let made = compiled.get(device)
   if (!made) {
-    const module = device.createShaderModule({ label: 'contour', code })
+    const module = shaderModule(device, { label: 'contour', code })
     const pipeline = (entryPoint: string) =>
-      device.createComputePipeline({
+      computePipeline(device, {
         label: `contour ${entryPoint}`,
         layout: 'auto',
         compute: { module, entryPoint },

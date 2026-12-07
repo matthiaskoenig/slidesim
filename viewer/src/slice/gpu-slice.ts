@@ -16,6 +16,7 @@ import type { FacetTag, Mesh } from '../source/types'
 import { toPicture, type Axis, type SlicePlane } from './plane'
 import { planeAxes, planeRule } from './slice'
 import code from './slice.wgsl?raw'
+import { computePipeline, shaderModule } from '../gpu/compiled'
 
 /**
  * Segments `(2k, 2k + 1)` of `positions` which the line pass draws, at most `capacity`, as many
@@ -190,9 +191,9 @@ export class GpuSlicer {
       size: 4,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     })
-    const module = device.createShaderModule({ label: 'slice', code })
+    const module = shaderModule(device, { label: 'slice', code })
     const pipeline = (entryPoint: string) =>
-      device.createComputePipeline({
+      computePipeline(device, {
         label: `slice ${entryPoint}`,
         layout: 'auto',
         compute: { module, entryPoint },

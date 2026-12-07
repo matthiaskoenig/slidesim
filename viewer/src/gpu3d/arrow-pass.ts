@@ -12,6 +12,7 @@ import { SPEED_SPAN, speedPlace, type ArrowScale } from '../flow/reference-speed
 import { ARROW_FLOATS, SPEED_COLORMAP } from './arrows'
 import shader from './shaders/arrow.wgsl?raw'
 import { DEPTH_FORMAT } from './surface-pass'
+import { bindGroupLayout, pipelineLayout, renderPipeline, shaderModule } from '../gpu/compiled'
 
 /** The bytes of the uniforms of shaders/arrow.wgsl. */
 const UNIFORM_BYTES = 144
@@ -110,7 +111,7 @@ export class ArrowPass {
     format: GPUTextureFormat,
     sampleCount: number,
   ) {
-    const layout = device.createBindGroupLayout({
+    const layout = bindGroupLayout(device, {
       label: 'arrows',
       entries: [
         {
@@ -122,10 +123,10 @@ export class ArrowPass {
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
       ],
     })
-    const module = device.createShaderModule({ label: 'arrows', code: shader })
-    this.pipeline = device.createRenderPipeline({
+    const module = shaderModule(device, { label: 'arrows', code: shader })
+    this.pipeline = renderPipeline(device, {
       label: 'arrows',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      layout: pipelineLayout(device, { bindGroupLayouts: [layout] }),
       vertex: {
         module,
         entryPoint: 'vs',

@@ -42,6 +42,7 @@ import type { Vec3 } from './orbit'
 import { VOLUME_EXTINCTION } from './resample'
 import shader from './shaders/volume.wgsl?raw'
 import { DEPTH_FORMAT, PICK_FORMAT, PICKS_PER_FRAME } from './surface-pass'
+import { bindGroupLayout, pipelineLayout, renderPipeline, shaderModule } from '../gpu/compiled'
 
 /** The bytes of the uniforms of shaders/volume.wgsl. */
 const UNIFORM_BYTES = 208
@@ -446,7 +447,7 @@ export class VolumeDrawPass {
     sampleCount: number,
   ) {
     const fragment = GPUShaderStage.FRAGMENT
-    this.layout = device.createBindGroupLayout({
+    this.layout = bindGroupLayout(device, {
       label: 'volume draw',
       entries: [
         { binding: 0, visibility: fragment, buffer: { type: 'uniform' } },
@@ -461,15 +462,15 @@ export class VolumeDrawPass {
         { binding: 5, visibility: fragment, buffer: { type: 'uniform', hasDynamicOffset: true } },
       ],
     })
-    this.pickLayout = device.createBindGroupLayout({
+    this.pickLayout = bindGroupLayout(device, {
       label: 'volume pick',
       entries: [
         { binding: 0, visibility: fragment, buffer: { type: 'uniform', hasDynamicOffset: true } },
       ],
     })
-    const module = device.createShaderModule({ label: 'volume draw', code: shader })
+    const module = shaderModule(device, { label: 'volume draw', code: shader })
     const layout = (pick: boolean) =>
-      device.createPipelineLayout({
+      pipelineLayout(device, {
         bindGroupLayouts: pick ? [this.layout, this.pickLayout] : [this.layout],
       })
     // the cloud is not in the depth buffer; a pick writes the depth it reached
@@ -478,28 +479,28 @@ export class VolumeDrawPass {
       depthWriteEnabled: write,
       depthCompare: 'always',
     })
-    this.restPipeline = device.createRenderPipeline({
+    this.restPipeline = renderPipeline(device, {
       label: 'volume rest',
       layout: layout(false),
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format: REST_FORMAT }] },
     })
-    this.coarsePipeline = device.createRenderPipeline({
+    this.coarsePipeline = renderPipeline(device, {
       label: 'volume coarse',
       layout: layout(false),
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format: COARSE_FORMAT }] },
     })
-    this.pickPipeline = device.createRenderPipeline({
+    this.pickPipeline = renderPipeline(device, {
       label: 'volume pick',
       layout: layout(true),
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs_pick', targets: [{ format: PICK_FORMAT }] },
       depthStencil: depth(true),
     })
-    const composite = device.createShaderModule({ label: 'volume composite', code: COMPOSITE })
+    const composite = shaderModule(device, { label: 'volume composite', code: COMPOSITE })
     const compositeOf = (entryPoint: string) =>
-      device.createRenderPipeline({
+      renderPipeline(device, {
         label: `volume composite ${entryPoint}`,
         layout: 'auto',
         vertex: { module: composite, entryPoint: 'vs' },

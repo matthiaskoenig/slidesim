@@ -8,6 +8,7 @@
 // slice also fade by the size of their cut (`LineStyle.sizeFade`, the slicer's sizes).
 import { PREMULTIPLIED, source } from './mesh-pass'
 import code from './shaders/line.wgsl?raw'
+import { renderPipeline, shaderModule } from './compiled'
 
 /** How a layer's segments are drawn; lengths in CSS px. */
 export interface LineStyle {
@@ -50,9 +51,9 @@ export class LinePass {
     format: GPUTextureFormat,
     sampleCount: number,
   ) {
-    const module = device.createShaderModule({ label: 'line', code })
+    const module = shaderModule(device, { label: 'line', code })
     const make = (label: string, entryPoint: string, blend?: GPUBlendState) =>
-      device.createRenderPipeline({
+      renderPipeline(device, {
         label,
         layout: 'auto',
         vertex: { module, entryPoint: 'vs' },

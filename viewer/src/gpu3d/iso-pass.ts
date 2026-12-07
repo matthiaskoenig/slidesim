@@ -32,6 +32,7 @@
 import type { GpuSlicer } from '../slice/gpu-slice'
 import code from './shaders/iso.wgsl?raw'
 import vertexCode from './shaders/iso-vertex.wgsl?raw'
+import { computePipeline, shaderModule } from '../gpu/compiled'
 
 /** The WGSL of a vertex of `IsoPass.vertices`: `iso_level` and `iso_normal` of its packed u32. */
 export const ISO_VERTEX_WGSL = vertexCode
@@ -197,9 +198,9 @@ export class IsoPass {
       size: 8,
       usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
     })
-    const module = device.createShaderModule({ label: 'iso', code: `${vertexCode}\n${code}` })
+    const module = shaderModule(device, { label: 'iso', code: `${vertexCode}\n${code}` })
     const pipeline = (entryPoint: string) =>
-      device.createComputePipeline({
+      computePipeline(device, {
         label: `iso ${entryPoint}`,
         layout: 'auto',
         compute: { module, entryPoint },
