@@ -441,9 +441,15 @@ steps of `time.dt`, then the rest in one step, or in two equal steps where it is
 blood alone: its coefficients are constants (no table over a map), with a diffusion
 coefficient > 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
 cell's uptake belongs to the cell models), an `initial` concentration >= 0 and `dirichlet`
-boundaries alone; a study of another is refused before the vessel set is read. `cells`,
-`result.raster` and the finite elements' `solver` and `mesh` options are not run: a run lists
-those its study names in one line on stderr.
+boundaries alone; a study of another is refused before the vessel set is read. A `cells`
+section is checked with the study and holds exactly one `species` link, no `areas` (a voxel
+grid has no area tags, every tissue voxel holds a cell), `parameters` which are numbers (no
+table over a map, no `replace`), and a `split_step` of `2 k time.dt` for an integer k >= 1 (the
+cells run between two halves of whole transport steps). With `voxel.precision` single, `rtol` is
+at least 1e-4, which the single precision cells can hold. The voxel engine integrates the cells
+by Rodas3 on its device and writes the model's states, so `cells.solver` where it is `engine`
+and a non-empty `cells.outputs` are not run, as are `result.raster` and the finite elements'
+`solver` and `mesh` options: a run lists those its study names in one line on stderr.
 
 ### Cells
 

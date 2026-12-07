@@ -2505,3 +2505,147 @@ fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
     let value = serde_json::to_value(&bounded).unwrap();
     assert_eq!(value["bound_dt"], 10.0);
 }
+
+/// The beads study of set 10 with a gadoxetate cell section that passes `check_voxel_cells`.
+fn voxel_cells_study() -> Study {
+    let (mut study, _) = voxel_study("vessels_10_ged_beads.study.json");
+    let field = study.fields[0].id.clone();
+    let mut cells = cells_json();
+    cells["species"] = serde_json::json!([{"species": "S", "field": field}]);
+    cells["parameters"] = serde_json::json!([{"id": "k", "value": 2.0}]);
+    cells["split_step"] = 0.5.into();
+    cells["rtol"] = 1e-4.into();
+    cells.as_object_mut().unwrap().remove("areas");
+    study.cells = Some(serde_json::from_value(cells).unwrap());
+    study
+}
+
+fn voxel_cells_err(change: impl FnOnce(&mut contracts::CellsSpec), precision: Precision) -> String {
+    let mut study = voxel_cells_study();
+    change(study.cells.as_mut().unwrap());
+    contracts::check_voxel_cells(&study, precision)
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn a_voxel_study_couples_exactly_one_species() {
+    let study = voxel_cells_study();
+    assert_eq!(study.time.dt, 0.25);
+    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels(&study, &scene).unwrap();
+    let link = study.cells.as_ref().unwrap().species[0].clone();
+    let none = voxel_cells_err(|c| c.species.clear(), Precision::Single);
+    assert!(
+        none.contains(
+            "cells.species: the voxel engine couples one species of the cell model with one \
+             field, got 0"
+        ),
+        "{none}"
+    );
+    let two = voxel_cells_err(
+        |c| c.species = vec![link.clone(), link.clone()],
+        Precision::Single,
+    );
+    assert!(two.contains("with one field, got 2"), "{two}");
+}
+
+#[test]
+fn a_voxel_split_step_must_be_an_even_multiple_of_the_step() {
+    let step = |s: f64| {
+        let mut study = voxel_cells_study();
+        study.cells.as_mut().unwrap().split_step = s;
+        contracts::check_voxel_cells(&study, Precision::Single)
+    };
+    assert!(step(5.0).is_ok());
+    assert!(step(0.5).is_ok());
+    for s in [0.25, 0.75] {
+        let error = step(s).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!(
+                "cells.split_step ({s}) must be an even multiple of time.dt (0.25): the cells \
+                 run between two halves of whole transport steps"
+            )),
+            "{error}"
+        );
+    }
+    assert!(step(f64::NAN).is_err());
+}
+
+#[test]
+fn a_single_precision_voxel_study_needs_a_cells_rtol_of_at_least_1e_4() {
+    let low = |c: &mut contracts::CellsSpec| c.rtol = 1e-6;
+    let error = voxel_cells_err(low, Precision::Single);
+    assert!(
+        error.contains(
+            "cells.rtol (0.000001) is below 1e-4, which the cells in voxel.precision single \
+             cannot hold: set cells.rtol >= 1e-4 or voxel.precision double"
+        ),
+        "{error}"
+    );
+    let mut study = voxel_cells_study();
+    study.cells.as_mut().unwrap().rtol = 1e-6;
+    contracts::check_voxel_cells(&study, Precision::Double).unwrap();
+    study.cells.as_mut().unwrap().rtol = contracts::SINGLE_CELLS_RTOL_MIN;
+    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+}
+
+#[test]
+fn voxel_cells_take_no_areas() {
+    let error = voxel_cells_err(|c| c.areas = Some(vec!["a".into()]), Precision::Single);
+    assert!(
+        error.contains(
+            "cells.areas: a voxel grid has no area tags, every tissue voxel holds a cell"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn voxel_cell_parameters_are_numbers() {
+    let table = Coefficient::Table(Table {
+        map: "m".into(),
+        points: vec![[0.0, 0.0], [1.0, 1.0]],
+    });
+    let error = voxel_cells_err(
+        |c| {
+            c.parameters.push(contracts::CellParameter {
+                id: "p".into(),
+                value: table.clone(),
+                replace: None,
+            })
+        },
+        Precision::Single,
+    );
+    assert!(
+        error.contains("cells.parameters[1] 'p': the voxel engine takes a number"),
+        "{error}"
+    );
+    let error = voxel_cells_err(
+        |c| {
+            c.parameters[0].replace = Some(contracts::Replace {
+                map: "m".into(),
+                above: 0.5,
+                value: Coefficient::Constant(1.0),
+            })
+        },
+        Precision::Single,
+    );
+    assert!(
+        error.contains("cells.parameters[0] 'k': the voxel engine takes a number"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_fem_cells_study_is_unchanged() {
+    let study = Study::load(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/studies/vessels/vessels_10_ged.study.json"),
+    )
+    .unwrap();
+    let scene = Scene::load(&study.scene).unwrap();
+    assert!(study.cells.is_some());
+    contracts::check_cells(&study, &scene).unwrap();
+}

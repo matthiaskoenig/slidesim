@@ -8,8 +8,8 @@ use std::path::Path;
 use std::time::Instant;
 
 use contracts::{
-    ContractError, GridMeta, MeshOptions, MeshSource, RESULT_3_CONTRACT, Result3Meta, Scene,
-    SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource, ThreadsSummary,
+    CellSolverKind, ContractError, GridMeta, MeshOptions, MeshSource, RESULT_3_CONTRACT,
+    Result3Meta, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource, ThreadsSummary,
     VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelPerfusionSummary, VoxelPhases, VoxelSummary,
     VoxelTerminals, check_voxels,
 };
@@ -426,8 +426,15 @@ fn writer_threads(on: &Device, threads: usize) -> usize {
 /// line on stderr.
 pub fn parts_not_run(study: &Study) -> Vec<String> {
     let mut parts = Vec::new();
-    if study.cells.is_some() {
-        parts.push("cells".into());
+    if let Some(cells) = &study.cells {
+        // The voxel engine integrates the cells by Rodas3 on its device and writes the model's
+        // states.
+        if cells.solver == CellSolverKind::Engine {
+            parts.push("cells.solver".into());
+        }
+        if !cells.outputs.is_empty() {
+            parts.push("cells.outputs".into());
+        }
     }
     if (study.result.as_ref()).is_some_and(|r| r.raster.is_some()) {
         parts.push("result.raster".into());
@@ -596,5 +603,22 @@ mod tests {
             parts_not_run(&study),
             ["time.adaptive", "solver", "mesh.refinements"]
         );
+    }
+
+    #[test]
+    fn the_cells_of_the_voxel_engine_are_run_by_rodas3_writing_the_states() {
+        let mut study = study();
+        let cells = serde_json::json!({
+            "model": "cell.xml", "solver": "engine", "time_unit_s": 60.0,
+            "species": [{"species": "S", "field": "S"}],
+            "volumes": {"blood": "Vb", "cells": "Vc"},
+            "parameters": [], "split_step": 0.5, "outputs": ["SI"]
+        });
+        study.cells = Some(serde_json::from_value(cells).unwrap());
+        assert_eq!(parts_not_run(&study), ["cells.solver", "cells.outputs"]);
+        let cells = study.cells.as_mut().unwrap();
+        cells.solver = contracts::CellSolverKind::Batched;
+        cells.outputs.clear();
+        assert!(parts_not_run(&study).is_empty());
     }
 }
