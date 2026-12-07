@@ -473,6 +473,18 @@ fn a_level_written_shard_by_shard_is_the_bytes_of_a_write_of_the_whole_level() {
             .unwrap();
         store.finish().unwrap();
     });
+    // Each shard where its voxels are: level 0 reads back as written, NaN where written NaN.
+    for path in ["/properties/p/0", "/fields/c/0"] {
+        let (_, read_back) = read::<f32>(&out, path);
+        assert_eq!(read_back.len(), values.len(), "{path}");
+        for (n, (a, b)) in read_back.iter().zip(&values).enumerate() {
+            assert!(
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                "{path}: voxel {:?} reads {a}, written {b}",
+                grid.ijk(n)
+            );
+        }
+    }
     let dir = out.join(RESULT_STORE);
     let shards = files(&dir);
     assert!(
