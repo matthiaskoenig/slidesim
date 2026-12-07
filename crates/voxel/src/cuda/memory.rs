@@ -45,11 +45,11 @@
 //! when it was set ([`sweep_budget_bytes`], [`voxel_map_bytes`]): some 8.9 bytes per voxel with
 //! the output's. Estimated so from the sizes of the buffers (the graph at the depth of the run's
 //! sweep), set 10 trees at 200 um takes 75.7 bytes per voxel in single precision, set 10 beads at
-//! 100 um 72.5 and set 1000 trees at 100 um 97.0, within the budget. Measured on an RTX 4090 in
+//! 100 um 72.5 and set 1000 trees at 100 um 98.7, within the budget. Measured on an RTX 4090 in
 //! single precision (the run's line of the steps' peak: the buffers held from the transports'
 //! build to the end of the steps, the graph aside), set 10 at 200 um holds 80.9 bytes per voxel
-//! with trees and 80.7 with beads, at 100 um with beads 80.7, and set 1000 trees at 100 um 105.4,
-//! of which the output and the map 8.9: the sweep 72.0, 71.8, 71.8 and 96.5.
+//! with trees and 80.7 with beads, at 100 um with beads 80.7, and set 1000 trees at 100 um 107.1,
+//! of which the output and the map 8.9: the sweep 72.0, 71.8, 71.8 and 98.2.
 //!
 //! The cells of a cell model coupled to a field ([`crate::cells::Cells`]) keep per slot their
 //! stored states and their step in `REAL`, and per fixed brick of the grid the partial sums of
@@ -60,7 +60,7 @@
 //! shipped cell studies at 100 um, which observe their regions and the MRI as well, hold 100.9 with
 //! beads and 100.2 with trees, the observation's arrays 0.2 and 0.6 of it. [`cells_bytes`] counts
 //! 1.1 % above the bytes the cells add. Set 1000 trees at 100 um with them, 3.6 GB more, does not
-//! fit an RTX 4090: its run is refused before the perfusion, needing 24.9 GB of the 24.8 GB free.
+//! fit an RTX 4090: its run is refused before the perfusion, needing 25.2 GB of the 24.8 GB free.
 //!
 //! The observation of a run's regions, MRI and CT ([`crate::observe::Observation`]) keeps on the
 //! device its lumen map (8 bytes per voxel with lumen, 12 per vessel piece at most), with beads a
