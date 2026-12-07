@@ -14,7 +14,7 @@ use common::reference::Case;
 use common::sweep::random_state;
 use common::transport::{field, plan_at, set_10_flow};
 use contracts::{CellsSpec, Coefficient, Precision, SpeciesLink, VolumeLink, VoxelOptions};
-use voxel::cells::coupling::{CellScratch, CellState, HostIntegrator, Voxel, couple};
+use voxel::cells::coupling::{CellReal, CellScratch, CellState, HostIntegrator, Voxel, couple};
 use voxel::cells::{CELL_MAX_STEPS, CellCompartment, CellModel, Cells};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::transport::Transport;
@@ -605,5 +605,48 @@ fn a_state_overshooting_below_0_is_clamped_and_the_voxel_still_closes() {
             relative <= 1e-12,
             "split step {s}: the total changed by {relative:e}"
         );
+    }
+}
+
+/// One split step of [`chain_model`] through `couple`, 0.5 mM of blood, the cell's kept step
+/// `h`: its status and accepted step attempts.
+fn split_step_from<R: CellReal>(model: &CellModel, h: f64) -> (i32, u64) {
+    let integrator = HostIntegrator::<R>::new(model).unwrap();
+    let mut scratch = CellScratch::new(model);
+    let volume = VOXEL_UM.powi(3);
+    let voxel = Voxel {
+        tissue: 1.0,
+        porosity: POROSITY,
+        volume,
+        storage: POROSITY * volume,
+    };
+    let (mut u, mut register, mut h) = (R::of(0.5), 0.0, R::of(h));
+    let mut stored = vec![R::default(); model.stored.len()];
+    let cell = CellState {
+        u: &mut u,
+        register: &mut register,
+        stored: &mut stored,
+        h: &mut h,
+    };
+    let coupled = couple(model, &integrator, 0.0, SPLIT, voxel, cell, &mut scratch);
+    (coupled.status, coupled.accepted)
+}
+
+#[test]
+fn a_kept_step_below_the_smallest_step_of_the_split_step_still_steps() {
+    // The step a cell keeps between split steps is passed back to the integrator as its first
+    // step; one below the split step's smallest step (1e-10 of it, so after a shorter split
+    // step or a small accepted step) starts at that smallest step (sbmlsim-core 0.72.3) instead
+    // of failing the voxel before its first step. 1e-15 is below it in any time unit of the
+    // model.
+    let model = chain_model();
+    assert!(1e-15 < 1e-10 * SPLIT / model.time_unit_s);
+    for (precision, (status, accepted)) in [
+        ("double", split_step_from::<f64>(&model, 1e-15)),
+        ("single", split_step_from::<f32>(&model, 1e-15)),
+    ] {
+        eprintln!("{precision}: status {status}, accepted {accepted}");
+        assert_eq!(status, 0, "{precision}");
+        assert!(accepted > 0, "{precision}");
     }
 }

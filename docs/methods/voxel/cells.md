@@ -2,7 +2,7 @@
 
 !!! info "Coupling on the CPU, GPU planned"
 
-    The GPU integrator exists: the `cuda` target of sbmlsim-core, available since 0.69.0 (current release 0.72.2), generates
+    The GPU integrator exists: the `cuda` target of sbmlsim-core, available since 0.69.0 (current release 0.72.3), generates
     the Rodas3 kernel described below from an SBML model. Its coupling to the voxel transport
     (Strang splitting, the closed voxel, the conservation projection) runs on the CPU, the same
     source compiled on the host; on the GPU it is planned.
