@@ -7,8 +7,8 @@
 //
 // A kernel that sums includes this file after `common.cuh` (the engine prepends both) and is
 // compiled with `--fmad=false`, so that no addition fuses with a product. There are no float
-// atomics: every sum has one writer and a fixed order. The sums are double (`double`) whatever
-// REAL is: the values are converted before they are added, as the CPU adds `f64`.
+// atomics: every sum has one writer and a fixed order. The sums are `double` whatever REAL is:
+// the values are converted before they are added, as the CPU adds `f64`.
 
 #define REDUCE_BRICK 16u
 #define REDUCE_LANES 32u
@@ -81,7 +81,8 @@ __device__ __forceinline__ Neumaier brick_lane_sum(const unsigned int origin[3],
     return sum;
 }
 
-// The warp's 32 lane sums merged in the order 0, 1, .., 31, into every lane's return value: a full warp calls this, `sum` its lane's.
+// The warp's 32 lane sums merged in the order 0, 1, .., 31, into every lane's return value: a
+// full warp calls this, `sum` its lane's.
 __device__ __forceinline__ Neumaier brick_merge_lanes(Neumaier sum) {
     Neumaier total = neumaier_zero();
     for (unsigned int j = 0; j < REDUCE_LANES; j++) {

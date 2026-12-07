@@ -105,6 +105,11 @@ pub fn brick_of(dims: [usize; 3], ijk: [usize; 3]) -> u64 {
 
 /// The sum of brick `brick` of a grid of `dims` voxels in the shape of the module: `value` of a
 /// voxel by its global index `i + nx (j + ny k)`, `None` adding nothing.
+///
+/// # Panics
+///
+/// When `brick` is not a brick of the grid: a grid with a dimension of 0 has none (its
+/// [`grid_sum`] is `A::default()`).
 pub fn brick_sum<A: Accumulator>(
     dims: [usize; 3],
     brick: u64,
