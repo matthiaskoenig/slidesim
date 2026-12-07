@@ -93,21 +93,23 @@ The flows are summed with compensated (Neumaier) sums in blocks of a fixed order
 rounding does not grow with the number of bead faces and the result does not depend on the
 threads.
 
-**Failures.** After the first iteration whose residual meets its tolerance, the solve goes on
-while the imbalance falls: it fails where 10 iterations after the best iterate (the one of lowest
-imbalance since that first iteration) have not lowered the imbalance, which has then reached its
-floor. On set 10 in the beads mode at 200 and 100 um no such iteration occurs: the first iterate
-within the residual's tolerance is also within the imbalance's. Held to an imbalance no iterate
-reaches, the solve shows the plateau of the true residual it keeps past convergence, 1.8e-14 at
-200 um and 2.5e-14 at 100 um, while the recurrence's residual falls on. The error names the best
-iterate and its residual, imbalance and tolerance. Up to December 2026 the solve gave the
-imbalance a fixed 10 iterations after the residual's convergence, which the vessel set of 10,000
-terminals per tree missed by one iteration at 100 um with either terminal conductance and at
-200 um with the scaled one (the table above). Before the residual meets its tolerance, the solve
-also fails when the true residual has fallen by less than a factor 0.9 over a window. At any
-iteration it fails after 2000 iterations or on a breakdown: a search direction \(\mathbf{d}\) with
-\(\mathbf{d}^T A \mathbf{d}\) not positive or not finite, which a symmetric positive definite
-matrix never gives in exact arithmetic.
+**Failures.** After the first iteration whose residual meets its tolerance, the solve goes on while
+the imbalance falls: an imbalance below 0.9 times the lowest before it starts a window of 10
+iterations anew, and the solve fails where a window passes without one. The imbalance has then
+reached its floor, or creeps too slowly to be worth the iterations (a factor of 0.95 per iteration
+ends the solve after one window). The cap of 2000 iterations remains. On set 10 in the beads mode at
+200 and 100 um no such iteration occurs: the first iterate within the residual's tolerance is also
+within the imbalance's. Held to an imbalance no iterate reaches, the solve shows the plateau of the
+true residual it keeps past convergence, 1.8e-14 at 200 um and 2.5e-14 at 100 um, while the
+recurrence's residual falls on. The error names the best iterate (the one of lowest imbalance since
+that first iteration) and its residual, imbalance and tolerance. Up to December 2026 the solve gave
+the imbalance a fixed 10 iterations after the residual's convergence, which the vessel set of 10,000
+terminals per tree missed by one iteration at 100 um with either terminal conductance and at 200 um
+with the scaled one (the table above). Before the residual meets its tolerance, the solve also fails
+when the true residual has fallen by less than a factor 0.9 over a window. At any iteration it fails
+after 2000 iterations or on a breakdown: a search direction \(\mathbf{d}\) with \(\mathbf{d}^T A
+\mathbf{d}\) not positive or not finite, which a symmetric positive definite matrix never gives in
+exact arithmetic.
 
 ## The preconditioner
 

@@ -439,7 +439,8 @@ pub(crate) fn check_at(problem: &PerfusionProblem, x: &Pair) -> Result<(f64, f64
 }
 
 /// The iterations the solve goes on past the residual's convergence without lowering the
-/// imbalance before it fails: the imbalance has stopped falling, on its rounding floor.
+/// imbalance below [`STAGNATION_FACTOR`] times its lowest before it fails: the imbalance has
+/// stopped falling, on its rounding floor, or creeps too slowly to be worth the iterations.
 ///
 /// Each iteration from the first whose residual is within its tolerance computes the true
 /// residual and the imbalance, and the recurrence goes on (replaced at the end of a window alone,
@@ -448,7 +449,8 @@ pub(crate) fn check_at(problem: &PerfusionProblem, x: &Pair) -> Result<(f64, f64
 /// its tolerance there, falling by a factor of about 2.5 per iteration (set 10000 at 200 um:
 /// 1.1e-7 at the residual's convergence, iteration 13, its tolerance 1.4e-9 met at iteration 23,
 /// a floor of 1e-12 from iteration 30 on). The solve therefore goes on while the imbalance falls
-/// and stops where it has not reached a new lowest value in this many iterations.
+/// and stops where in this many iterations no imbalance has fallen below [`STAGNATION_FACTOR`]
+/// times the lowest before it; [`MAX_ITERATIONS`] bounds it too.
 pub(crate) const IMBALANCE_ITERATIONS: u32 = 10;
 
 /// An iterate whose residual is within its tolerance and whose imbalance is not.
@@ -465,13 +467,18 @@ struct Iterate {
 }
 
 /// The convergence of the imbalance after the residual's: the first iteration whose residual
-/// was within its tolerance, and the iterate of the lowest imbalance since.
+/// was within its tolerance, the iterate of the lowest imbalance since, and the last iteration
+/// whose imbalance fell below [`STAGNATION_FACTOR`] times the lowest before it.
 #[derive(Debug, Default)]
 pub(crate) struct Convergence {
     /// The first iteration whose true residual was within its tolerance.
     first: Option<u32>,
     /// The iterate of the lowest imbalance among those whose residual was within its tolerance.
     best: Option<Iterate>,
+    /// The last iteration whose imbalance fell below [`STAGNATION_FACTOR`] times the lowest
+    /// before it (the first checked, where none was before): the window of
+    /// [`IMBALANCE_ITERATIONS`] starts there.
+    fell: u32,
 }
 
 impl Convergence {
@@ -485,10 +492,16 @@ impl Convergence {
     /// within its tolerance, the imbalance and its tolerance `balance`: `Ok(true)` where both
     /// hold (the solve stops), `Ok(false)` to go on.
     ///
-    /// Errors: [`VoxelError::Imbalance`] for the [`IMBALANCE_ITERATIONS`]-th iteration after
-    /// the best iterate without the imbalance's convergence (the imbalance has stopped falling),
-    /// named `solver`, with the residual, the imbalance and its tolerance of the best iterate
-    /// (never of the last).
+    /// An imbalance below the lowest one before it becomes the best iterate; one below
+    /// [`STAGNATION_FACTOR`] times that lowest also starts the window of
+    /// [`IMBALANCE_ITERATIONS`] anew. A slow creep (a factor of 0.95 per iteration) or noise on
+    /// the rounding floor therefore ends the solve, where a strictly lower value alone would run
+    /// it to [`MAX_ITERATIONS`].
+    ///
+    /// Errors: [`VoxelError::Imbalance`] for the [`IMBALANCE_ITERATIONS`]-th iteration after the
+    /// last that lowered the imbalance by the factor, without the imbalance's convergence, named
+    /// `solver`, with the residual, the imbalance and its tolerance of the best iterate (never of
+    /// the last).
     pub(crate) fn step(
         &mut self,
         solver: &'static str,
@@ -501,7 +514,11 @@ impl Convergence {
                 return Ok(true);
             }
             self.first.get_or_insert(iteration);
-            if self.best.is_none_or(|best| imbalance < best.imbalance) {
+            let lowest = self.best.map(|best| best.imbalance);
+            if lowest.is_none_or(|lowest| imbalance < STAGNATION_FACTOR * lowest) {
+                self.fell = iteration;
+            }
+            if lowest.is_none_or(|lowest| imbalance < lowest) {
                 self.best = Some(Iterate {
                     iteration,
                     residual,
@@ -511,11 +528,13 @@ impl Convergence {
             }
         }
         if let (Some(first), Some(best)) = (self.first, self.best)
-            && iteration >= best.iteration + IMBALANCE_ITERATIONS
+            && iteration >= self.fell + IMBALANCE_ITERATIONS
         {
             return Err(VoxelError::Imbalance {
                 solver,
                 first,
+                fell: self.fell,
+                factor: STAGNATION_FACTOR,
                 more: IMBALANCE_ITERATIONS,
                 best: best.iteration,
                 residual: best.residual,
@@ -531,7 +550,9 @@ impl Convergence {
 /// recomputed every so many iterations, and the solve stops where it has not fallen so.
 pub(crate) const STAGNATION_WINDOW: u32 = 50;
 
-/// The factor by which the true residual must fall over [`STAGNATION_WINDOW`] iterations.
+/// The factor by which the true residual must fall over [`STAGNATION_WINDOW`] iterations, and
+/// the imbalance below its lowest within [`IMBALANCE_ITERATIONS`] past the residual's
+/// convergence ([`Convergence`]).
 pub(crate) const STAGNATION_FACTOR: f64 = 0.9;
 
 /// The steady perfusion of `problem` on the threads of the rayon pool it runs in, converged at
@@ -652,7 +673,8 @@ pub(crate) fn solve(
                 if convergence.step(solver, iterations, residual, balance)? {
                     break;
                 }
-                // Past the residual's convergence the imbalance's iterations bound the solve.
+                // Past the residual's convergence the imbalance's window ([`Convergence`]) and
+                // MAX_ITERATIONS bound the solve.
                 if window_end && !convergence.residual_converged() {
                     if residual > STAGNATION_FACTOR * window_start {
                         let what = format!(
@@ -858,4 +880,126 @@ pub(crate) fn terminal_flows(
         terminal_flow[well.terminal as usize] += sum;
     }
     terminal_flow
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The solver's name in the errors of these tests.
+    const SOLVER: &str = "a test's conjugate gradient";
+
+    /// The tolerance of the imbalance in these tests.
+    const TOLERANCE: f64 = 1e-9;
+
+    /// Steps a [`Convergence`] through `imbalances` from iteration `first` on, each with its
+    /// residual within its tolerance: the step's outcome at each iteration until the first that
+    /// stops (an `Ok(true)` or an error).
+    fn run(first: u32, imbalances: &[f64]) -> (u32, Result<bool, VoxelError>) {
+        let mut convergence = Convergence::default();
+        for (k, &imbalance) in imbalances.iter().enumerate() {
+            let iteration = first + k as u32;
+            let outcome = convergence.step(SOLVER, iteration, 1e-12, Some((imbalance, TOLERANCE)));
+            if !matches!(outcome, Ok(false)) {
+                return (iteration, outcome);
+            }
+        }
+        panic!("no iteration of {imbalances:?} stopped the solve");
+    }
+
+    #[test]
+    fn a_falling_imbalance_keeps_the_solve_going_until_it_is_met() {
+        // From 1e-6 at a factor 0.4 per iteration, past 10 iterations after the first, as set
+        // 10000 at 100 um (12 iterations from 6.0e-6 at the residual's convergence).
+        let imbalances: Vec<f64> = (0..30).map(|k| 1e-6 * 0.4f64.powi(k)).collect();
+        let (iteration, outcome) = run(11, &imbalances);
+        assert!(matches!(outcome, Ok(true)), "{outcome:?}");
+        // 1e-6 0.4^8 = 6.6e-10, the first within 1e-9.
+        assert_eq!(iteration, 11 + 8);
+    }
+
+    #[test]
+    fn an_early_rise_does_not_end_the_solve() {
+        // The imbalance of set 10000 rises for a few iterations after the residual's convergence
+        // before it falls; the window starts at the first check.
+        let imbalances = [
+            6.0e-6, 1.1e-6, 1.2e-7, 2.8e-7, 3.0e-7, 2.1e-7, 1.3e-7, 7.7e-8, 3.7e-8, 1.5e-8, 5.3e-9,
+            2.2e-9, 9e-10,
+        ];
+        let (iteration, outcome) = run(11, &imbalances);
+        assert!(matches!(outcome, Ok(true)), "{outcome:?}");
+        assert_eq!(iteration, 23);
+    }
+
+    #[test]
+    fn a_plateau_fails_ten_iterations_after_its_best() {
+        let imbalances = [
+            1e-7, 1e-8, 5e-9, 5e-9, 5e-9, 5e-9, 5e-9, 5e-9, 5e-9, 5e-9, 5e-9, 5e-9, 5e-9, 5e-9,
+            5e-9,
+        ];
+        let (iteration, outcome) = run(4, &imbalances);
+        let Err(VoxelError::Imbalance {
+            first,
+            fell,
+            best,
+            more,
+            imbalance,
+            tolerance,
+            ..
+        }) = outcome
+        else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!((first, fell, best, more), (4, 6, 6, IMBALANCE_ITERATIONS));
+        assert_eq!(iteration, best + IMBALANCE_ITERATIONS);
+        assert_eq!((imbalance, tolerance), (5e-9, TOLERANCE));
+    }
+
+    #[test]
+    fn a_slow_creep_fails_after_the_window() {
+        // A factor 0.95 per iteration lowers the imbalance every iteration but never below 0.9
+        // times the lowest before it: the solve stops 10 iterations after the first check,
+        // naming the lowest iterate, the last.
+        let imbalances: Vec<f64> = (0..100).map(|k| 1e-7 * 0.95f64.powi(k)).collect();
+        let (iteration, outcome) = run(7, &imbalances);
+        let Err(VoxelError::Imbalance {
+            fell,
+            best,
+            imbalance,
+            ..
+        }) = outcome
+        else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(fell, 7);
+        assert_eq!(iteration, 7 + IMBALANCE_ITERATIONS);
+        assert_eq!(best, iteration);
+        assert_eq!(imbalance, imbalances[IMBALANCE_ITERATIONS as usize]);
+    }
+
+    #[test]
+    fn noise_on_a_floor_ends_the_solve() {
+        // Values scattered by a few percent around 2e-9 above the tolerance: some are new lows,
+        // none by the factor 0.9.
+        let floor = [
+            2.0e-9, 1.97e-9, 2.05e-9, 1.95e-9, 2.02e-9, 1.93e-9, 2.1e-9, 1.92e-9, 1.99e-9, 1.91e-9,
+            2.0e-9, 1.9e-9, 2.0e-9,
+        ];
+        let mut imbalances = vec![1e-6, 1e-7, 1e-8];
+        imbalances.extend(floor);
+        let (iteration, outcome) = run(20, &imbalances);
+        let Err(VoxelError::Imbalance {
+            fell,
+            best,
+            imbalance,
+            ..
+        }) = outcome
+        else {
+            panic!("{outcome:?}")
+        };
+        // The last fall by the factor: 1e-8 to 2e-9 at iteration 23.
+        assert_eq!(fell, 23);
+        assert_eq!(iteration, 33);
+        assert_eq!((best, imbalance), (32, 1.91e-9));
+    }
 }

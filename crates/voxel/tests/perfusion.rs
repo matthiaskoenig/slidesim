@@ -861,8 +861,8 @@ fn the_imbalance_may_take_many_iterations_after_the_residual() {
 #[test]
 fn an_unreachable_imbalance_stops_on_the_best_iterate() {
     // An imbalance tolerance of 1e-30 without the rounding floor cannot be met: the solve stops
-    // where 10 iterations after its best iterate have not lowered the imbalance, and names that
-    // iterate of the lowest imbalance, whose residual is within its tolerance, not the last.
+    // where 10 iterations have not lowered the imbalance below 0.9 times its lowest, and names
+    // the iterate of the lowest imbalance, whose residual is within its tolerance, not the last.
     let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
     let tolerances = Tolerances {
         residual: 1e-10,
@@ -876,6 +876,8 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate() {
     let VoxelError::Imbalance {
         solver,
         first,
+        fell,
+        factor,
         more,
         best,
         residual,
@@ -887,7 +889,11 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate() {
     };
     assert_eq!(solver, "the perfusion's conjugate gradient");
     assert_eq!(more, 10);
-    assert!(first <= best, "{first} {best}");
+    assert!(
+        first <= fell && fell <= best && best <= fell + more,
+        "{first} {fell} {best}"
+    );
+    assert_eq!(factor, 0.9);
     assert!(residual <= 1e-10, "{residual:e}");
     assert!(imbalance > 0.0 && imbalance < 1e-10, "{imbalance:e}");
     assert_eq!(tolerance, 1e-30);

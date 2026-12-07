@@ -592,8 +592,8 @@ fn the_imbalance_may_take_many_iterations_after_the_residual_on_the_gpu() {
 
 #[test]
 fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
-    // As on the CPU: 10 iterations past the best iterate without a lower imbalance, the error
-    // names that iterate of the lowest imbalance, within the residual's tolerance.
+    // As on the CPU: 10 iterations without an imbalance below 0.9 times its lowest, the error
+    // names the iterate of the lowest imbalance, within the residual's tolerance.
     let Some(dev) = cuda_or_skip() else { return };
     let gpu = Device::Cuda(dev);
     let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
@@ -609,6 +609,8 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
         let VoxelError::Imbalance {
             solver,
             first,
+            fell,
+            factor,
             more,
             best,
             residual,
@@ -620,7 +622,11 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
         };
         assert_eq!(solver, "the perfusion's conjugate gradient on the GPU");
         assert_eq!(more, 10);
-        assert!(first <= best, "{first} {best}");
+        assert!(
+            first <= fell && fell <= best && best <= fell + more,
+            "{first} {fell} {best}"
+        );
+        assert_eq!(factor, 0.9);
         assert!(residual <= RTOL, "{precision:?}: {residual:e}");
         assert!(
             imbalance > 0.0 && imbalance < RTOL,

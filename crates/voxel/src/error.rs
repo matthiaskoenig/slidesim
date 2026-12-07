@@ -147,21 +147,27 @@ pub enum VoxelError {
     #[error("solver: {0}")]
     Solver(String),
     /// A perfusion solve reached its residual's tolerance but not its imbalance's: the
-    /// imbalance stopped falling, `more` iterations after its best iterate lowered it no
-    /// further; the numbers are those of the best iterate since the residual's convergence, the
-    /// one of the lowest imbalance (never of the last).
+    /// imbalance stopped falling, the `more` iterations after iteration `fell` lowered it below
+    /// `factor` times its lowest at none; the numbers are those of the best iterate since the
+    /// residual's convergence, the one of the lowest imbalance (never of the last).
     #[error(
         "solver: {solver} reached its residual's tolerance at iteration {first} but not the \
-         imbalance's: the {more} iterations after its best iterate did not lower the imbalance; \
-         its best iterate, iteration {best}: relative residual {residual:e}, imbalance \
-         {imbalance:e}, imbalance tolerance {tolerance:e}"
+         imbalance's: none of the {more} iterations after iteration {fell} lowered the \
+         imbalance below {factor} times its lowest; its best iterate, iteration {best}: \
+         relative residual {residual:e}, imbalance {imbalance:e}, imbalance tolerance \
+         {tolerance:e}"
     )]
     Imbalance {
         /// The solver, e.g. the perfusion's conjugate gradient on the GPU.
         solver: &'static str,
         /// The first iteration whose residual was within its tolerance.
         first: u32,
-        /// The iterations after `best` that did not lower the imbalance.
+        /// The last iteration whose imbalance fell below `factor` times the lowest before it.
+        fell: u32,
+        /// The factor by which the imbalance must fall below its lowest within `more`
+        /// iterations.
+        factor: f64,
+        /// The iterations after `fell` that did not lower the imbalance by `factor`.
         more: u32,
         /// The iteration of the best iterate.
         best: u32,
