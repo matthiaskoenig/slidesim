@@ -30,7 +30,7 @@ export async function acquireDevice(): Promise<GPUDevice> {
 let shared: Promise<GPUDevice> | undefined
 /** The renderers which hold it. */
 let users = 0
-/** The end of the shared device after its last release, at the end of the task. */
+/** The destroy of the shared device after its last release, waiting for the next macrotask. */
 let ending: ReturnType<typeof setTimeout> | undefined
 
 /**
@@ -63,10 +63,12 @@ export function currentDevice(): Promise<GPUDevice> {
 }
 
 /**
- * A renderer is done with the shared device: the last one destroys it, once the task it left in
- * ends with no renderer holding it. A renderer which takes its place in that task (the panels of
- * a view switched for those of another) keeps the device, and with it the pipelines and buffers
- * the device's caches hold: a new device would build them all again, on SwiftShader seconds.
+ * A renderer is done with the shared device: the last one destroys it, on the next macrotask
+ * (a timer of 0 ms) if no renderer holds it by then. A renderer made before that, as the panels
+ * of a view switched for those of another are (in the same task, by Vue), keeps the device, and
+ * with it the pipelines and buffers the device's caches hold: a new device would build them all
+ * again, on SwiftShader seconds. A renderer made after a macrotask (one which awaits a timer or
+ * a fetch first) gets a new device.
  */
 export function releaseDevice(): void {
   users = Math.max(users - 1, 0)

@@ -73,6 +73,21 @@ describe('the pipelines of the renderers', () => {
     expect(b.made()).toBe(4)
   })
 
+  test('descriptors_which_json_writes_alike_are_other_keys', () => {
+    const { device, made } = fakeDevice()
+    // NaN and the infinities, all null in JSON
+    const constant = (value: number) =>
+      computePipeline(device, {
+        layout: 'auto',
+        compute: { module: shaderModule(device, { code: 'code' }), constants: { k: value } },
+      })
+    const nan = constant(NaN)
+    expect(constant(Infinity)).not.toBe(nan)
+    expect(constant(-Infinity)).not.toBe(nan)
+    expect(constant(NaN)).toBe(nan)
+    expect(made()).toBe(4)
+  })
+
   test('an_object_not_made_here_in_a_descriptor_is_an_error', () => {
     const { device } = fakeDevice()
     const own = device.createShaderModule({ code: 'code' })

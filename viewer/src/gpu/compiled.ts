@@ -17,16 +17,22 @@ const made = new WeakMap<GPUDevice, Map<string, object>>()
 const numbers = new WeakMap<object, number>()
 let count = 0
 
-/** The key of `descriptor` of an object of `kind`: its JSON, the objects in it by number. */
+/**
+ * The key of `descriptor` of an object of `kind`: its JSON, each string in it marked `s`, each
+ * object made here by its number marked `o`, and each number JSON has no form of (NaN and the
+ * infinities, which it writes as null) marked `n`: so that no two descriptors share a key.
+ */
 function keyOf(kind: string, descriptor: object): string {
   const json = JSON.stringify(descriptor, (_name, value: unknown) => {
+    if (typeof value === 'string') return `s${value}`
+    if (typeof value === 'number') return Number.isFinite(value) ? value : `n${String(value)}`
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return value
     if (Object.getPrototypeOf(value) === Object.prototype) return value
     const number = numbers.get(value)
     if (number === undefined) {
       throw new Error(`a descriptor of ${kind} names an object not made by compiled.ts`)
     }
-    return `#${String(number)}`
+    return `o${String(number)}`
   })
   return `${kind} ${json}`
 }

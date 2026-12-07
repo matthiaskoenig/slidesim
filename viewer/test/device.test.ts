@@ -93,6 +93,31 @@ describe('the device the renderers share', () => {
     expect(made[0]?.destroyed).toBe(1)
   })
 
+  test('a_release_a_share_and_a_release_before_the_end_destroy_the_device_once', async () => {
+    const first = await shareDevice()
+    releaseDevice()
+    expect(await shareDevice()).toBe(first)
+    releaseDevice()
+    await settle()
+    expect(made).toHaveLength(1)
+    expect(made[0]?.destroyed).toBe(1)
+  })
+
+  test('a_device_lost_while_its_end_waits_is_not_destroyed', async () => {
+    await shareDevice()
+    releaseDevice()
+    // lost before the timer of its end: forgotten by the loss, nothing left to destroy
+    made[0]?.lose()
+    await settle()
+    expect(made[0]?.destroyed).toBe(0)
+    const next = await shareDevice()
+    expect(made).toHaveLength(2)
+    expect(next).toBe(made[1])
+    releaseDevice()
+    await settle()
+    expect(made[1]?.destroyed).toBe(1)
+  })
+
   test('the_last_release_lets_the_next_share_start_anew', async () => {
     const first = await shareDevice()
     releaseDevice()
