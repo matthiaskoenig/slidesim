@@ -164,8 +164,8 @@ pub const IMBALANCE_CEILING: f64 = 1e-6;
 /// a part of it that neither a root nor a well holds ([`tree::TreeSolver::new`]);
 /// [`VoxelError::Solver`] where
 /// the conjugate gradient does not converge within its iterations, naming the residual and the
-/// imbalance reached; [`VoxelError::Imbalance`] where the imbalance does not reach its
-/// tolerance within its iterations after the residual's convergence;
+/// imbalance reached; [`VoxelError::Imbalance`] where the imbalance stops falling above its
+/// tolerance after the residual's convergence;
 /// [`VoxelError::ImbalanceFloor`] where the imbalance's rounding floor exceeds
 /// [`IMBALANCE_CEILING`].
 pub fn solve(

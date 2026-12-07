@@ -20,7 +20,7 @@ mod common;
 
 use common::balls::overlapping_wells;
 use common::entries::{assert_three_entries_balance, three_entries_problem};
-use common::{beads_past_32_bit_indices, box_with_bead_faces, empty_graph};
+use common::{beads_past_32_bit_indices, box_with_bead_faces, empty_graph, rough_box};
 
 /// The tolerance of every solve, that of the design.
 const RTOL: f64 = 1e-10;
@@ -543,9 +543,57 @@ fn a_rounding_floor_above_the_ceiling_fails_on_the_gpu() {
 }
 
 #[test]
+fn the_imbalance_may_take_many_iterations_after_the_residual_on_the_gpu() {
+    // As on the CPU: on the rough box a residual of 1e-4 holds many iterations before an
+    // imbalance of 1e-12, and the solve goes on while the imbalance falls, in either precision
+    // (the stall of the vessel set of 10,000 terminals per tree at 100 um in single precision).
+    let Some(dev) = cuda_or_skip() else { return };
+    let gpu = Device::Cuda(dev);
+    let problem = rough_box([33, 17, 9], 100.0, 1000.0, 200.0);
+    let lagging = Tolerances {
+        residual: 1e-4,
+        imbalance: 1e-12,
+        rounding: 0.0,
+    };
+    for precision in [Precision::Double, Precision::Single] {
+        // The first iteration within the residual's tolerance, where an imbalance of 1 holds.
+        let residual_only = Tolerances {
+            imbalance: 1.0,
+            ..lagging
+        };
+        let first =
+            on_one_thread(|| perfusion::solve_with(&problem, &gpu, precision, &residual_only))
+                .unwrap()
+                .iterations;
+        let solution =
+            on_one_thread(|| perfusion::solve_with(&problem, &gpu, precision, &lagging)).unwrap();
+        eprintln!(
+            "{precision:?}: the residual within 1e-4 at iteration {first}, the imbalance {:e} \
+             within 1e-12 at iteration {}",
+            solution.imbalance, solution.iterations
+        );
+        assert!(
+            solution.iterations > first + 10,
+            "{precision:?}: {first} {}",
+            solution.iterations
+        );
+        assert!(
+            solution.imbalance <= 1e-12,
+            "{precision:?}: {:e}",
+            solution.imbalance
+        );
+        assert!(
+            solution.residual <= 1e-4,
+            "{precision:?}: {:e}",
+            solution.residual
+        );
+    }
+}
+
+#[test]
 fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
-    // As on the CPU: 10 iterations past the residual's convergence, the error names the iterate
-    // of the lowest imbalance, within the residual's tolerance.
+    // As on the CPU: 10 iterations past the best iterate without a lower imbalance, the error
+    // names that iterate of the lowest imbalance, within the residual's tolerance.
     let Some(dev) = cuda_or_skip() else { return };
     let gpu = Device::Cuda(dev);
     let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
@@ -572,7 +620,7 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
         };
         assert_eq!(solver, "the perfusion's conjugate gradient on the GPU");
         assert_eq!(more, 10);
-        assert!(first <= best && best <= first + more, "{first} {best}");
+        assert!(first <= best, "{first} {best}");
         assert!(residual <= RTOL, "{precision:?}: {residual:e}");
         assert!(
             imbalance > 0.0 && imbalance < RTOL,

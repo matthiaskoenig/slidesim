@@ -438,10 +438,17 @@ pub(crate) fn check_at(problem: &PerfusionProblem, x: &Pair) -> Result<(f64, f64
     Ok((balance.imbalance, magnitude))
 }
 
-/// The iterations the imbalance may take to reach its tolerance after the first where the
-/// residual is within its own. Each of them computes the true residual and the imbalance, and
-/// the recurrence goes on (replaced at the end of a window alone, [`STAGNATION_WINDOW`]): past
-/// the residual's rounding floor further iterations no longer lower the imbalance.
+/// The iterations the solve goes on past the residual's convergence without lowering the
+/// imbalance before it fails: the imbalance has stopped falling, on its rounding floor.
+///
+/// Each iteration from the first whose residual is within its tolerance computes the true
+/// residual and the imbalance, and the recurrence goes on (replaced at the end of a window alone,
+/// [`STAGNATION_WINDOW`]). The residual's tolerance does not bound the imbalance: in the trees
+/// mode the roots' rows dominate `|b|`, and the imbalance can still be orders of magnitude above
+/// its tolerance there, falling by a factor of about 2.5 per iteration (set 10000 at 200 um:
+/// 1.1e-7 at the residual's convergence, iteration 13, its tolerance 1.4e-9 met at iteration 23,
+/// a floor of 1e-12 from iteration 30 on). The solve therefore goes on while the imbalance falls
+/// and stops where it has not reached a new lowest value in this many iterations.
 pub(crate) const IMBALANCE_ITERATIONS: u32 = 10;
 
 /// An iterate whose residual is within its tolerance and whose imbalance is not.
@@ -479,8 +486,9 @@ impl Convergence {
     /// hold (the solve stops), `Ok(false)` to go on.
     ///
     /// Errors: [`VoxelError::Imbalance`] for the [`IMBALANCE_ITERATIONS`]-th iteration after
-    /// the residual's convergence without the imbalance's, named `solver`, with the residual,
-    /// the imbalance and its tolerance of the best iterate (never of the last).
+    /// the best iterate without the imbalance's convergence (the imbalance has stopped falling),
+    /// named `solver`, with the residual, the imbalance and its tolerance of the best iterate
+    /// (never of the last).
     pub(crate) fn step(
         &mut self,
         solver: &'static str,
@@ -503,7 +511,7 @@ impl Convergence {
             }
         }
         if let (Some(first), Some(best)) = (self.first, self.best)
-            && iteration >= first + IMBALANCE_ITERATIONS
+            && iteration >= best.iteration + IMBALANCE_ITERATIONS
         {
             return Err(VoxelError::Imbalance {
                 solver,
@@ -532,10 +540,11 @@ pub(crate) const STAGNATION_FACTOR: f64 = 0.9;
 /// The true residual `b - A x` is computed where the recurrence's falls to the residual's
 /// tolerance and every [`STAGNATION_WINDOW`] iterations, and replaces the recurrence's; the
 /// imbalance and its tolerance ([`super::Tolerances`]) only where the true residual is within
-/// its tolerance. From the first such iteration on both are checked every iteration, for at
-/// most [`IMBALANCE_ITERATIONS`] more ([`Convergence`]), the true residual replacing the
-/// recurrence's only at the end of a window, which keeps the conjugate directions; the solve
-/// stops at the first iterate within both tolerances. The solve stops with
+/// its tolerance. From the first such iteration on both are checked every iteration while the
+/// imbalance falls, until [`IMBALANCE_ITERATIONS`] iterations have not lowered it
+/// ([`Convergence`]), the true residual replacing the recurrence's only at the end of a window,
+/// which keeps the conjugate directions; the solve stops at the first iterate within both
+/// tolerances. The solve stops with
 /// [`VoxelError::Solver`] where the true residual has not fallen by [`STAGNATION_FACTOR`] over
 /// the last window, where the conjugate gradient breaks down, and after [`MAX_ITERATIONS`].
 pub(crate) fn solve(

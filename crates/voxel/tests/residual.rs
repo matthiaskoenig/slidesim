@@ -70,7 +70,8 @@ fn logged(on: &str, iteration: u32) -> (f64, f64) {
 
 /// The solve of `problem` on `device` in `precision` to a residual of 1e-10 and an imbalance
 /// of 1e-30 without the rounding floor, which no iterate reaches, on one host thread: its
-/// [`VoxelError::Imbalance`], the residual's convergence followed by 10 iterations.
+/// [`VoxelError::Imbalance`], 10 iterations after the best iterate past the residual's
+/// convergence.
 fn unreachable_imbalance(
     problem: &PerfusionProblem,
     device: &Device,

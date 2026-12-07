@@ -86,6 +86,25 @@ pub fn box_with_bead_faces(
     }
 }
 
+/// [`box_with_bead_faces`] whose face conductances spread over two decades, each scaled by
+/// `10^(2 u - 1)` for a `u` uniform in `[0, 1)` of a fixed sequence: rough coefficients, on
+/// which the conjugate gradient converges slowly enough to meet a loose residual's tolerance
+/// many iterations before the imbalance falls to its own.
+pub fn rough_box(dims: [usize; 3], voxel_um: f64, p_low: f64, p_high: f64) -> PerfusionProblem {
+    let mut problem = box_with_bead_faces(dims, voxel_um, p_low, p_high);
+    // A 64-bit linear congruential sequence (Knuth's MMIX constants), the top 53 bits as `u`.
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for faces in &mut problem.face_g {
+        for g in faces.iter_mut() {
+            state = (state.wrapping_mul(6_364_136_223_846_793_005))
+                .wrapping_add(1_442_695_040_888_963_407);
+            let u = (state >> 11) as f64 / (1u64 << 53) as f64;
+            *g *= 10f64.powf(2.0 * u - 1.0);
+        }
+    }
+    problem
+}
+
 /// A vessel graph without nodes.
 pub fn empty_graph() -> VesselGraph {
     VesselGraph {

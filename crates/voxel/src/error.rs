@@ -146,21 +146,22 @@ pub enum VoxelError {
     /// A solve did not converge.
     #[error("solver: {0}")]
     Solver(String),
-    /// A perfusion solve reached its residual's tolerance but not its imbalance's within
-    /// `more` further iterations; the numbers are those of the best iterate since, the one of
-    /// the lowest imbalance (never of the last).
+    /// A perfusion solve reached its residual's tolerance but not its imbalance's: the
+    /// imbalance stopped falling, `more` iterations after its best iterate lowered it no
+    /// further; the numbers are those of the best iterate since the residual's convergence, the
+    /// one of the lowest imbalance (never of the last).
     #[error(
         "solver: {solver} reached its residual's tolerance at iteration {first} but not the \
-         imbalance's within {more} further iterations; its best iterate, iteration {best}: \
-         relative residual {residual:e}, imbalance {imbalance:e}, imbalance tolerance \
-         {tolerance:e}"
+         imbalance's: the {more} iterations after its best iterate did not lower the imbalance; \
+         its best iterate, iteration {best}: relative residual {residual:e}, imbalance \
+         {imbalance:e}, imbalance tolerance {tolerance:e}"
     )]
     Imbalance {
         /// The solver, e.g. the perfusion's conjugate gradient on the GPU.
         solver: &'static str,
         /// The first iteration whose residual was within its tolerance.
         first: u32,
-        /// The iterations after `first` the imbalance was given.
+        /// The iterations after `best` that did not lower the imbalance.
         more: u32,
         /// The iteration of the best iterate.
         best: u32,
