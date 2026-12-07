@@ -2881,6 +2881,77 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
     assert!(line.contains("sweep depth"), "{line}");
 }
 
+/// A voxel study with the cells of the study of set 10 of the finite elements (its model by its
+/// absolute path) runs them in every tissue voxel: the summary reports their split steps and
+/// their phase, valid against the schema, the stdout line tells of them, and the totals hold the
+/// field's amount in the cells. Of the cells the run does not write the outputs the study names.
+#[test]
+fn the_voxel_summary_reports_the_cells() {
+    let dir = scratch("the_voxel_summary_reports_the_cells");
+    let fem = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/vessels/vessels_10_ged.study.json");
+    let fem: Value = serde_json::from_str(&std::fs::read_to_string(&fem).unwrap()).unwrap();
+    let mut cells = fem["cells"].clone();
+    let model = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/vessels")
+        .join(cells["model"].as_str().unwrap());
+    cells["model"] = Value::from(model.canonicalize().unwrap().display().to_string());
+    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 2.0], |study| {
+        study["cells"] = cells;
+        study["voxel"] = serde_json::json!({"precision": "double"});
+    });
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim(&run_args);
+    assert_success(&run);
+    assert!(
+        run.stderr
+            .contains("the voxel engine does not run the study's cells.outputs"),
+        "{}",
+        run.stderr
+    );
+    let summary = summary_json(&out);
+    let schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-1.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&summary)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}\n{summary}");
+    let parsed: contracts::VoxelSummary = serde_json::from_value(summary).unwrap();
+    let cells = parsed.cells.expect("the summary has the cells");
+    // Curve times every second: a split step of 5 s ends at each.
+    assert_eq!(cells.split_steps, 2, "{cells:?}");
+    assert!(cells.steps_accepted > 0, "{cells:?}");
+    assert_eq!(
+        (cells.field.as_str(), cells.species.as_str()),
+        ("ged", "ged_ext")
+    );
+    assert!(parsed.phases.cells >= 0.0, "{:?}", parsed.phases);
+    assert!(
+        parsed.phases.cells <= parsed.phases.total,
+        "{:?}",
+        parsed.phases
+    );
+    let line = (run.stdout.lines())
+        .find(|l| l.starts_with("cells of ged: "))
+        .unwrap_or_else(|| panic!("{}", run.stdout));
+    assert!(
+        line.contains("2 split steps of at most 5.000e0 s"),
+        "{line}"
+    );
+    let (_, amounts) = zarr_array::<f64>(&out, "/totals/ged.amount.cells");
+    assert_eq!(amounts.len(), 3, "{amounts:?}");
+    assert!(amounts[2] > 0.0, "{amounts:?}");
+}
+
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after
 /// a beads run leaves no `bead_tag`; a run refused for its study or scene alone leaves them in
 /// place; and a run that fails later leaves neither behind, nor a partial store of its own.

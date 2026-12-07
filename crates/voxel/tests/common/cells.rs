@@ -84,3 +84,25 @@ pub fn engine_states(
     }
     (starts, ends)
 }
+
+/// The SBML of a cell model whose state `y` grows without bound in finite time, `y' = c y^3 /
+/// Vb^4` from 1, at `Vb^4 / (2 c)` min (not `y' = a y^2`, which Rodas3 steps across its pole).
+/// The coupled species `S` (in `Vb`) goes into the cells (`P` in `Vc`).
+pub fn cubic(c: f64) -> String {
+    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
+    let species = |id: &str, c: &str| {
+        format!(
+            r#"<species id="{id}" compartment="{c}" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
+        )
+    };
+    let reference = |id: &str| {
+        format!(r#"<speciesReference species="{id}" stoichiometry="1" constant="true"/>"#)
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="cubic"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{}{}</listOfSpecies><listOfParameters><parameter id="k" value="1" constant="true"/><parameter id="c" value="{c:e}" constant="true"/><parameter id="y" value="1" constant="false"/></listOfParameters><listOfRules><rateRule variable="y"><math {math}><apply><divide/><apply><times/><ci>c</ci><ci>y</ci><ci>y</ci><ci>y</ci></apply><apply><times/><ci>Vb</ci><ci>Vb</ci><ci>Vb</ci><ci>Vb</ci></apply></apply></math></rateRule></listOfRules><listOfReactions><reaction id="uptake" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts><kineticLaw><math {math}><apply><times/><ci>k</ci><ci>S</ci></apply></math></kineticLaw></reaction></listOfReactions></model></sbml>"#,
+        species("S", "Vb"),
+        species("P", "Vc"),
+        reference("S"),
+        reference("P"),
+    )
+}

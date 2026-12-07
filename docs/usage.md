@@ -338,11 +338,11 @@ dropped before the last field's transport; on a GPU the perfusion, whose pressur
 device for the plan, the faces' conductances copied beside them, the plan and the steps taking 20 to
 55 bytes per voxel with the store's writer, which holds the properties waiting to be written while
 the plan is built (at most 16 bytes per voxel) and two page-locked buffers of an output time's
-levels, kept to the run's end; in a study of several fields the transports of the fields before the
-last keep on the CPU the 36 bytes per voxel of the faces' flows, the tissue fraction and the voxels'
-pressures which the later fields' plans need, on a GPU the tissue fraction (4), and with beads the
-voxels' bead tags (1): 226 and 47 in all in the trees mode, 227 and 47 with beads); a grid the host
-has too little memory for is refused before the vessel set is read. The well links of the trees mode
+levels, kept to the run's end; a study of several fields holds every field's transport at once,
+which steps them together, and each field but one adds at least 165 bytes per voxel on the CPU (its
+plan and state, measured 184 with trees and 221 with beads) and none on a GPU, whose fields share
+the flows; with cells each tissue voxel's cell adds 8 bytes per value on the CPU, its step and its
+stored states); a grid the host has too little memory for is refused before the vessel set is read. The well links of the trees mode
 take no host memory that grows with them: the CPU's sweep finds them from the terminals' balls, and
 a GPU builds their table on the device. On one RTX 4090 (measured on 2026-12-06, 32 host threads) a
 step of set 10 at 100 um with beads takes 86.1 ms (103 s for the 1200 steps of 300 s, 116 s for the

@@ -320,6 +320,20 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                     t.field, t.steps, t.dt, t.depth, t.courant, t.residual
                 );
             }
+            if let Some(c) = &summary.cells {
+                println!(
+                    "cells of {}: {} split step{} of at most {:.3e} s, {} steps accepted and {} \
+                     rejected (rtol {:.1e}), largest projection {:.3e}",
+                    c.field,
+                    c.split_steps,
+                    if c.split_steps == 1 { "" } else { "s" },
+                    c.split_step,
+                    c.steps_accepted,
+                    c.steps_rejected,
+                    c.rtol,
+                    c.projection
+                );
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

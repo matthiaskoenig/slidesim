@@ -4,8 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-use contracts::VoxelTerminals;
-
 use crate::{Device, VoxelError};
 
 /// What the host memory of a run grows with.
@@ -15,12 +13,13 @@ pub struct HostRun {
     pub voxels: u64,
     /// The fields of the study.
     pub fields: usize,
-    /// How the terminals meet the tissue, which decides what the fields but the last keep.
-    pub terminals: VoxelTerminals,
+    /// The states the cell of each tissue voxel stores ([`crate::cells::CellModel::stored`]),
+    /// where the study has cells.
+    pub cells: Option<usize>,
 }
 
 /// The least host memory in bytes per voxel each phase of a run takes at its peak; the run
-/// takes the highest ([`HostPhases::peak`]), since each phase drops what the next does not need.
+/// takes the highest ([`HostPhases::bytes`]), since each phase drops what the next does not need.
 /// The well links of the trees mode take none that grows with them: the CPU's sweep finds them
 /// from the terminals' balls at each step, and a CUDA device's table of them is built on the
 /// host a batch of rows at a time and copied to the device batch by batch (the CUDA sweep's
@@ -48,56 +47,42 @@ pub struct HostPhases {
     /// The steps of a field's transport: on the CPU its plan and the sweep's state, on a CUDA
     /// device the table of the voxels' slots in the sweep; and the store's buffers.
     pub transport: u64,
-    /// The least that the transport of a field but the last keeps for the plans of the fields
-    /// after it, of the perfusion's problem and solution, in either mode: on the CPU the faces'
-    /// flows (24 bytes), the tissue fraction (4) and the voxels' pressures (8), from which each
-    /// plan orders its sweep; on a CUDA device, where the flows are built once, the tissue fraction
-    /// (4) of each field's storages and conductances.
-    pub kept: u64,
-    /// What it keeps on top with beads: the voxels' bead tags (1 byte).
-    pub kept_beads: u64,
+    /// What the transport of each field but one adds to the plan's and the transport's phases:
+    /// the run holds every field's transport at once, from its plan to the run's end, and steps
+    /// them together. On the CPU a field's plan and the sweep's state; none on a CUDA device,
+    /// whose fields share the flows and the slots and hold their states there.
+    pub field: u64,
+    /// What each value a tissue voxel's cell keeps adds to the transport's phase, its step and
+    /// each stored state ([`HostRun::cells`]): 8 bytes (a double) on the CPU; none on a CUDA
+    /// device, which holds the cells.
+    pub cell_value: u64,
 }
 
 impl HostPhases {
-    /// The highest of the phases of a run of `fields` fields: the transport of a field but the
-    /// last with what it keeps for the later fields' plans ([`HostPhases::kept`]).
-    pub const fn peak(&self, fields: usize) -> u64 {
-        let transport = if fields > 1 {
-            self.transport + self.kept
-        } else {
-            self.transport
+    /// The highest of the phases of `run` in bytes per voxel: the perfusion, the plan of the last
+    /// field with the transports of the fields before it, and the steps of every field's
+    /// transport with the cells, saturating.
+    pub const fn per_voxel(&self, run: &HostRun) -> u64 {
+        let more = self
+            .field
+            .saturating_mul(run.fields.saturating_sub(1) as u64);
+        let cells = match run.cells {
+            Some(stored) => self.cell_value.saturating_mul(stored as u64 + 1),
+            None => 0,
         };
-        let first = if self.perfusion > self.plan {
+        let plan = self.plan.saturating_add(more);
+        let transport = self.transport.saturating_add(more).saturating_add(cells);
+        let first = if self.perfusion > plan {
             self.perfusion
         } else {
-            self.plan
+            plan
         };
         if first > transport { first } else { transport }
     }
 
-    /// The highest of the phases of `run` in bytes ([`HostPhases::peak`], with what its mode
-    /// keeps for the later fields on top), saturating.
+    /// The highest of the phases of `run` in bytes ([`HostPhases::per_voxel`]), saturating.
     pub const fn bytes(&self, run: &HostRun) -> u64 {
-        let kept = if run.fields > 1 {
-            self.kept
-                + match run.terminals {
-                    VoxelTerminals::Trees => 0,
-                    VoxelTerminals::Beads => self.kept_beads,
-                }
-        } else {
-            0
-        };
-        let per_voxel = if self.perfusion > self.plan {
-            self.perfusion
-        } else {
-            self.plan
-        };
-        let per_voxel = if per_voxel > self.transport + kept {
-            per_voxel
-        } else {
-            self.transport + kept
-        };
-        run.voxels.saturating_mul(per_voxel)
+        run.voxels.saturating_mul(self.per_voxel(run))
     }
 }
 
@@ -109,13 +94,16 @@ impl HostPhases {
 /// nothing measurable to set 10's. The plan's and the transport's phases hold the store's writer
 /// too: the properties waiting to be written while the plan is built (at most
 /// [`crate::run::output::QUEUED_BYTES_PER_VOXEL`]), and up to two output times' levels. The
-/// vessel set and the graph come on top.
+/// vessel set and the graph come on top. A field's own transport is the growth of the run's
+/// peak (`/usr/bin/time`'s largest resident size) from one field to two, set 10 at 400 um (3.1e6
+/// voxels, 1 s, 8 threads): 221 bytes per voxel with beads and 184 with trees. A cell's values
+/// are its step and its stored states in double.
 pub const CPU_PHASES: HostPhases = HostPhases {
     perfusion: 141,
     plan: 210,
     transport: 190,
-    kept: 36,
-    kept_beads: 1,
+    field: 165,
+    cell_value: 8,
 };
 
 /// The phases of a run on a CUDA device, whose solve, transport's plan and transport keep their
@@ -138,8 +126,8 @@ pub const CUDA_PHASES: HostPhases = HostPhases {
     perfusion: 47,
     plan: 23,
     transport: 18,
-    kept: 4,
-    kept_beads: 1,
+    field: 0,
+    cell_value: 0,
 };
 
 /// The least host memory in bytes `run` takes on `device`: the peak of its phases
@@ -248,41 +236,49 @@ mod tests {
 
     const CPU: Device = Device::Cpu { threads: 1 };
 
-    /// A run of `voxels` voxels and `fields` fields with `terminals`.
-    fn run(voxels: u64, fields: usize, terminals: VoxelTerminals) -> HostRun {
+    /// A run of `voxels` voxels and `fields` fields, with cells storing `cells` states.
+    fn run(voxels: u64, fields: usize, cells: Option<usize>) -> HostRun {
         HostRun {
             voxels,
             fields,
-            terminals,
+            cells,
         }
     }
 
     #[test]
     fn a_run_takes_the_peak_of_its_phases_not_their_sum() {
-        // The perfusion's problem and solution are dropped before the last field's transport, so
-        // the phases' peaks do not add up; the transports of the fields before it keep what the
-        // later fields' plans need of them.
+        // The perfusion's problem and solution are dropped after the last field's plan, so the
+        // phases' peaks do not add up; every field's transport is held from its plan on, so each
+        // field but one adds its own to the plan's and the transport's phases.
         for device in [CPU, Device::Cpu { threads: 8 }] {
             let phases = CPU_PHASES;
             let peak = phases.perfusion.max(phases.plan).max(phases.transport);
-            assert_eq!(phases.peak(1), peak);
+            assert_eq!(phases.per_voxel(&run(1, 1, None)), peak);
             assert!(peak < phases.perfusion + phases.plan + phases.transport);
-            let trees = |voxels, fields| run(voxels, fields, VoxelTerminals::Trees);
-            assert_eq!(host_bytes(&trees(1_000, 1), &device), 1_000 * peak);
-            let several = peak.max(phases.transport + phases.kept);
-            assert_eq!(phases.peak(2), several);
-            assert!(several < phases.perfusion + phases.transport);
-            assert_eq!(host_bytes(&trees(1_000, 3), &device), 1_000 * several);
-            // The fields but the last keep the bead tags on top with beads.
-            let beads = run(1_000, 3, VoxelTerminals::Beads);
-            let kept_beads = phases.transport + phases.kept + phases.kept_beads;
-            assert_eq!(host_bytes(&beads, &device), 1_000 * peak.max(kept_beads));
-            assert!(kept_beads > phases.transport + phases.kept);
+            assert_eq!(host_bytes(&run(1_000, 1, None), &device), 1_000 * peak);
+            let three = (phases.perfusion)
+                .max(phases.plan + 2 * phases.field)
+                .max(phases.transport + 2 * phases.field);
+            assert_eq!(phases.per_voxel(&run(1, 3, None)), three);
+            assert!(three > peak && three < phases.perfusion + 3 * phases.plan);
+            assert_eq!(host_bytes(&run(1_000, 3, None), &device), 1_000 * three);
+            // The cells' step and five stored states, a double each, in the transport's phase.
+            let cells = (phases.perfusion)
+                .max(phases.plan)
+                .max(phases.transport + 6 * 8);
+            assert_eq!(phases.per_voxel(&run(1, 1, Some(5))), cells);
+            assert_eq!(host_bytes(&run(1_000, 1, Some(5)), &device), 1_000 * cells);
         }
-        // A CUDA device keeps the solve's and the transport's state: less on the host.
+        // A CUDA device keeps the solve's, the transports' and the cells' states: less on the
+        // host, and nothing more for a field or the cells.
+        for several in [run(1, 1, None), run(1, 3, Some(5))] {
+            assert!(CUDA_PHASES.per_voxel(&several) < CPU_PHASES.per_voxel(&several));
+            assert_eq!(
+                CUDA_PHASES.per_voxel(&several),
+                CUDA_PHASES.per_voxel(&run(1, 1, None))
+            );
+        }
         const {
-            assert!(CUDA_PHASES.peak(1) < CPU_PHASES.peak(1));
-            assert!(CUDA_PHASES.peak(2) < CPU_PHASES.peak(2));
             assert!(CUDA_PHASES.perfusion < CPU_PHASES.perfusion);
             assert!(CUDA_PHASES.transport < CPU_PHASES.transport);
         }
@@ -291,15 +287,14 @@ mod tests {
     #[test]
     fn a_run_past_the_available_memory_is_refused() {
         let voxels = 1_000_000;
-        let trees = |voxels, fields| run(voxels, fields, VoxelTerminals::Trees);
-        let needed = voxels * CPU_PHASES.peak(1);
-        ensure_host_fits(&trees(voxels, 1), &CPU, Some(needed)).unwrap();
-        ensure_host_fits(&trees(voxels, 1), &CPU, None).unwrap();
-        // A second field keeps the later plans' inputs through the first's transport, which
-        // rises above the plan's peak.
-        assert!(CPU_PHASES.peak(2) > CPU_PHASES.peak(1));
-        ensure_host_fits(&trees(voxels, 2), &CPU, Some(needed)).unwrap_err();
-        let error = ensure_host_fits(&trees(voxels, 1), &CPU, Some(needed - 1)).unwrap_err();
+        let needed = voxels * CPU_PHASES.per_voxel(&run(1, 1, None));
+        ensure_host_fits(&run(voxels, 1, None), &CPU, Some(needed)).unwrap();
+        ensure_host_fits(&run(voxels, 1, None), &CPU, None).unwrap();
+        // A second field's transport, held with the first's, rises above the plan's peak, and so
+        // do the cells.
+        ensure_host_fits(&run(voxels, 2, None), &CPU, Some(needed)).unwrap_err();
+        ensure_host_fits(&run(voxels, 1, Some(20)), &CPU, Some(needed)).unwrap_err();
+        let error = ensure_host_fits(&run(voxels, 1, None), &CPU, Some(needed - 1)).unwrap_err();
         let message = error.to_string();
         assert!(
             matches!(
@@ -312,7 +307,7 @@ mod tests {
             message.contains("host memory for its 1000000 voxels"),
             "{message}"
         );
-        assert_eq!(host_bytes(&trees(u64::MAX, 1), &CPU), u64::MAX);
+        assert_eq!(host_bytes(&run(u64::MAX, 1, None), &CPU), u64::MAX);
     }
 
     #[test]

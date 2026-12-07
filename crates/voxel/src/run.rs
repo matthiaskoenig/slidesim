@@ -2,9 +2,11 @@
 //! store `result/3` and the summary `voxel-summary/1`, without PETSc.
 
 pub mod output;
+mod steps;
 mod transport;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
@@ -17,9 +19,9 @@ use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
 use self::output::{OutputJob, Writer};
-use self::transport::{
-    Transported, check_steps, ensure_fields_fit, plan_field, stops, transport_field,
-};
+use self::steps::{CellRun, FieldRun, Steps, steps};
+use self::transport::{check_steps, ensure_fields_fit, plan_field, stops};
+use crate::cells::{CellModel, Cells};
 use crate::host::HostRun;
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
@@ -50,15 +52,20 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///
 /// The run takes the study and its scene (`format: "voxels"`, checked against the study by
 /// [`check_voxels`]) first, before it opens a device, so their errors are the run's whatever
-/// `device` asks for; then the vessel set. It assembles the perfusion problem and solves it on
-/// `device` ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where it
-/// opens and else the CPU, with a line on stderr saying why) with `threads` host threads (else
+/// `device` asks for; with them the cell model of the study's `cells` ([`CellModel::load`]);
+/// then the vessel set. It assembles the perfusion problem and solves it on `device`
+/// ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where it opens and
+/// else the CPU, with a line on stderr saying why) with `threads` host threads (else
 /// [`THREADS_ENV`], else the CPUs the process may use), in the study's `voxel.precision` on CUDA
-/// and in double on the CPU. Then it transports each field of the study, one after the other,
-/// on the same device and in the same precision, from time 0 to `time.end` by the implicit sweep
-/// in steps of `time.dt` (each field's step checked against its diffusion bound once the problem
-/// is assembled, before the perfusion is solved; stopping at every output and curve time, the
-/// step before a stop shortened to it), and writes the store:
+/// and in double on the CPU. Then it builds the transport of every field of the study on the
+/// same device and in the same precision, and with cells the cells of every tissue voxel of
+/// their field ([`Cells::new`]), and steps them together from time 0 to `time.end`: the
+/// implicit sweep in steps of `time.dt` (each field's step checked
+/// against its diffusion bound once the problem is assembled, before the perfusion is solved),
+/// stopping at every output and curve time, the step before a stop shortened to it; with cells
+/// Strang splitting, in split steps of `cells.split_step` from each stop, the last ending at the
+/// next stop, each half a split step of every field's transport, the cells over the whole split
+/// step and the other half. It writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
@@ -79,7 +86,9 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///   of the terminal mode (the beads of a tag, the roots of a tree; 0 for a tree that does not
 ///   enter the box), the amount the compensation of the flows'
 ///   continuity residual added, and the balance residual `amount - amount(0) - inflow +
-///   outflow - continuity` relative to `amount(0) + inflow`.
+///   outflow - continuity` relative to `amount(0) + inflow`, the amount being that in the
+///   blood, the lumen and the cells; with cells, after their field's, the field's amount in the
+///   cells and the amount of each species state the cells store.
 ///
 /// Every step but the summary's file runs on a rayon pool of the run's threads, but the store's
 /// writing: from the properties on it runs on a thread of its own, its chunks compressed on a
@@ -89,17 +98,21 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// store and the numbers of the summary (but its timings) are the same on any number of threads,
 /// and on a CUDA device the same on every run of the same build.
 ///
-/// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
+/// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens, and for a
+/// study with cells on a CUDA device, which runs them on the CPU alone so far;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
-/// and for a study or scene that cannot be read or is not a voxel study;
+/// and for a study or scene that cannot be read or is not a voxel study; [`VoxelError::Cells`]
+/// for a cell model the voxel engine refuses, before the device;
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
 /// ([`host::ensure_host_fits`]), before the vessel set is read;
 /// [`VoxelError::Step`] for a `time.dt` above the diffusion bound of a field, once the problem is
 /// assembled and before the perfusion is solved ([`crate::transport::check_step`]);
 /// [`VoxelError::Memory`] on a CUDA device for a transport its free memory cannot hold, from its
 /// arrays ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is assembled and
-/// before the perfusion is solved, else from its whole need before it allocates; and every error
-/// of [`PerfusionProblem::assemble`], [`perfusion::solve`],
+/// before the perfusion is solved, else from its whole need before it allocates;
+/// [`VoxelError::CellStep`] where the cell model of a voxel fails in a split step, naming the
+/// voxel, the split step and the reason; and every error of [`PerfusionProblem::assemble`],
+/// [`perfusion::solve`], [`Cells`],
 /// [`crate::transport::TransportPlan::new`], [`crate::transport::TransportPlan::with_step`],
 /// [`crate::transport::Transport`], [`Store`] and its writer ([`output::Writer`]).
 pub fn run(
@@ -144,6 +157,15 @@ pub fn run_with(
             not_run.join(", ")
         );
     }
+    // The cell model is the study's: its code generated now, so a model the voxel engine refuses
+    // stops the run before the device.
+    let generating = Instant::now();
+    let study_dir = study_path.parent().unwrap_or(Path::new(""));
+    let cell_model = match &study.cells {
+        Some(spec) => Some(Arc::new(CellModel::load(spec, study_dir)?)),
+        None => None,
+    };
+    let generated = generating.elapsed().as_secs_f64();
     let on = match device {
         DeviceChoice::Cuda => Device::Cuda(CudaDevice::open(0)?),
         // Auto falls back to the CPU only where no CUDA device opens, saying why; an error of
@@ -165,12 +187,17 @@ pub fn run_with(
         Device::Cpu { .. } => VoxelDevice::Cpu,
         Device::Cuda(_) => VoxelDevice::Cuda,
     };
+    if cell_model.is_some() && used == VoxelDevice::Cuda {
+        return Err(VoxelError::Cuda(
+            "the cells of a voxel study run on the CPU alone so far".into(),
+        ));
+    }
     // The host memory the run takes at least, before it reads or allocates anything large.
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
     let host_run = HostRun {
         voxels,
         fields: study.fields.len(),
-        terminals: spec.terminals,
+        cells: cell_model.as_ref().map(|model| model.stored.len()),
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
@@ -193,7 +220,8 @@ pub fn run_with(
         }
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
-        let setup = started.elapsed().as_secs_f64();
+        // The cell model's code generated in the setup is the cells' phase.
+        let setup = started.elapsed().as_secs_f64() - generated;
 
         log::info!("voxel run: perfusion");
         let solving = Instant::now();
@@ -291,23 +319,21 @@ pub fn run_with(
             description: "the times of the time courses: the output and the curve times".into(),
             values: stops.iter().map(|s| s.t).collect(),
         }];
-        let mut transport = Vec::new();
-        let mut transport_time = 0.0;
-        // The perfusion's problem and solution until the last field's plan on the CPU: its
-        // transport runs without them, its host memory the transport's alone; the transports of
-        // the fields before it keep what the later plans need, the faces' flows and the tissue
-        // fraction above all (`host`'s phases). On a CUDA device the flows are built there once,
-        // for the first field, and shared by every field; of the perfusion the run keeps the
-        // problem alone after them, until the last field.
+        // The perfusion's problem and solution until the last field's plan on the CPU: the
+        // transports run without them, the host memory of their steps the transports' alone. On
+        // a CUDA device the flows are built there once, for the first field, and shared by every
+        // field; of the perfusion the run keeps the problem alone after them, until the last
+        // field. Every field's transport is built before any steps, and they step together.
         let mut problem = Some(problem);
         let mut solution = Some(solution);
         let mut flows: Option<DeviceFlows> = None;
+        let mut fields = Vec::with_capacity(study.fields.len());
         for (i, field) in study.fields.iter().enumerate() {
             log::info!("voxel run: transport of {}: plan", field.id);
             let planning = Instant::now();
             let last = i + 1 == study.fields.len();
             let assembled = problem.as_ref().expect("the last field drops it");
-            let transported = match &on {
+            let transport = match &on {
                 Device::Cpu { threads } => {
                     let flow = solution.as_ref().expect("the last field drops it");
                     let plan = plan_field(assembled, flow, field, &options, study.time.dt)?;
@@ -347,20 +373,49 @@ pub fn run_with(
                     transport
                 }
             };
-            let run = Transported {
-                field,
-                options: &options,
-                end: study.time.end,
-                stops: &stops,
-                terminals: spec.terminals,
-                lumen: !beads,
-            };
-            let (summary, courses) = transport_field(&run, transported, planning, &writer)?;
-            transport_time += summary.timings.plan + summary.timings.steps;
-            output += summary.timings.output;
-            totals.extend(courses);
-            transport.push(summary);
+            fields.push(FieldRun {
+                spec: field,
+                transport,
+                plan: planning.elapsed().as_secs_f64(),
+            });
         }
+
+        // The cells of the coupled field's tissue voxels, their model built on the host.
+        let cells = match (&cell_model, &study.cells) {
+            (Some(model), Some(spec)) => {
+                log::info!("voxel run: cells of {}: setup", model.field);
+                let building = Instant::now();
+                let field = (study.fields.iter())
+                    .position(|f| f.id == model.field)
+                    .expect("check_voxels refuses cells of a field the study does not have");
+                let cells = Cells::new(
+                    Arc::clone(model),
+                    &mut fields[field].transport,
+                    threads.count,
+                    on.precision_used(precision),
+                )?;
+                let setup = generated + building.elapsed().as_secs_f64();
+                Some(CellRun::new(
+                    cells,
+                    Arc::clone(model),
+                    spec.clone(),
+                    field,
+                    setup,
+                ))
+            }
+            _ => None,
+        };
+
+        let run = Steps {
+            options: &options,
+            end: study.time.end,
+            stops: &stops,
+            terminals: spec.terminals,
+            lumen: !beads,
+        };
+        let stepped = steps(&run, fields, cells, &writer)?;
+        output += stepped.output_time;
+        totals.extend(stepped.totals);
 
         log::info!("voxel run: totals");
         let writing = Instant::now();
@@ -380,11 +435,13 @@ pub fn run_with(
             threads,
             grid: meta.grid,
             perfusion: perfusion_summary,
-            transport,
+            transport: stepped.transport,
+            cells: stepped.cells,
             phases: VoxelPhases {
                 setup,
                 perfusion: solve,
-                transport: transport_time,
+                transport: stepped.transport_time,
+                cells: stepped.cells_time,
                 output,
                 total: started.elapsed().as_secs_f64(),
             },

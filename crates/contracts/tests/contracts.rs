@@ -249,6 +249,142 @@ fn schemas_are_current() {
     }
 }
 
+/// A `voxel-summary/1` of a run of one field on the CPU in `phases` with the cells `cells`.
+fn voxel_summary(
+    phases: contracts::VoxelPhases,
+    cells: Option<contracts::VoxelCellsSummary>,
+) -> contracts::VoxelSummary {
+    contracts::VoxelSummary {
+        version: contracts::VOXEL_SUMMARY_VERSION.into(),
+        device: contracts::DeviceSummary {
+            requested: contracts::DeviceChoice::Cpu,
+            used: contracts::VoxelDevice::Cpu,
+            precision: Precision::Double,
+        },
+        threads: contracts::ThreadsSummary {
+            count: 4,
+            source: contracts::ThreadsSource::Cli,
+        },
+        grid: contracts::GridMeta {
+            min_um: [0.0; 3],
+            voxel_um: 1000.0,
+            dims: [100, 100, 20],
+        },
+        perfusion: contracts::VoxelPerfusionSummary {
+            terminals: VoxelTerminals::Beads,
+            nodes: 0,
+            roots: Vec::new(),
+            beads: Vec::new(),
+            terminal_flows: Vec::new(),
+            iterations: 10,
+            residual: 1e-11,
+            imbalance: 1e-12,
+            imbalance_tolerance: 1e-10,
+        },
+        transport: vec![contracts::VoxelTransportSummary {
+            field: "ged".into(),
+            dt: 0.25,
+            bound_dt: Some(1.0),
+            steps: 20,
+            depth: 3,
+            courant: 0.5,
+            residual: 1e-14,
+            timings: contracts::VoxelTransportTimings {
+                plan: 0.1,
+                steps: 0.2,
+                output: 0.01,
+            },
+        }],
+        cells,
+        phases,
+    }
+}
+
+/// The schema of `voxel-summary/1` has the cells of a run, `null` without them, every key of
+/// theirs required, and the wall time of the phase `cells`, required: a summary with cells and
+/// one without validate, one without the phase does not.
+#[test]
+fn the_voxel_summary_schema_has_the_cells() {
+    let schema = contracts::schema_voxel_summary();
+    let required = |def: &serde_json::Value| -> Vec<String> {
+        serde_json::from_value(def["required"].clone()).unwrap()
+    };
+    assert_eq!(
+        schema["properties"]["cells"]["anyOf"],
+        serde_json::json!([{"$ref": "#/$defs/VoxelCellsSummary"}, {"type": "null"}]),
+        "{schema}"
+    );
+    let defs = &schema["$defs"];
+    assert!(required(&defs["VoxelPhases"]).contains(&"cells".to_string()));
+    assert_eq!(
+        required(&defs["VoxelCellsSummary"]),
+        [
+            "model",
+            "field",
+            "species",
+            "states",
+            "law",
+            "split_step",
+            "split_steps",
+            "rtol",
+            "atol",
+            "steps_accepted",
+            "steps_rejected",
+            "projection",
+            "timings"
+        ]
+    );
+    assert_eq!(required(&defs["VoxelCellsTimings"]), ["setup", "steps"]);
+    for def in ["VoxelCellsSummary", "VoxelCellsTimings"] {
+        assert_eq!(defs[def]["additionalProperties"], false, "{def}");
+    }
+
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let phases = contracts::VoxelPhases {
+        setup: 0.5,
+        perfusion: 1.0,
+        transport: 2.0,
+        cells: 3.0,
+        output: 0.25,
+        total: 7.0,
+    };
+    let cells = contracts::VoxelCellsSummary {
+        model: "../../models/gdeobdtpa_liver.xml".into(),
+        field: "ged".into(),
+        species: "ged_ext".into(),
+        states: vec!["ged".into(), "ged_lumen".into(), "ged_bi".into()],
+        law: vec!["ged_ext".into(), "ged".into(), "ged_lumen".into()],
+        split_step: 5.0,
+        split_steps: 12,
+        rtol: 1e-6,
+        atol: 1e-9,
+        steps_accepted: 1000,
+        steps_rejected: 3,
+        projection: 1e-9,
+        timings: contracts::VoxelCellsTimings {
+            setup: 1.5,
+            steps: 1.5,
+        },
+    };
+    for summary in [
+        voxel_summary(phases, Some(cells)),
+        voxel_summary(phases, None),
+    ] {
+        let doc = serde_json::to_value(&summary).unwrap();
+        let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+        assert!(errors.is_empty(), "{errors:?}\n{doc}");
+        let read: contracts::VoxelSummary = serde_json::from_value(doc).unwrap();
+        assert_eq!(read, summary);
+    }
+    let mut doc = serde_json::to_value(voxel_summary(phases, None)).unwrap();
+    assert_eq!(doc["cells"], serde_json::Value::Null);
+    doc["phases"].as_object_mut().unwrap().remove("cells");
+    assert!(
+        !validator.is_valid(&doc),
+        "a summary without the phase of the cells"
+    );
+}
+
 /// The schema of `summary.json` has the partition of the run: the partitioner and the imbalance
 /// of the owned rows and of the halo, each a ratio of at least 1 or `null`.
 #[test]

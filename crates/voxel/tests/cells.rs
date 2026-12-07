@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 
 use common::box_with_bead_faces;
-use common::cells::{POROSITY, engine_states, gadoxetate, study_cells};
+use common::cells::{POROSITY, cubic, engine_states, gadoxetate, study_cells};
 use common::reference::Case;
 use common::sweep::random_state;
 use common::transport::{field, plan_at, set_10_flow};
@@ -399,32 +399,11 @@ fn voxels_without_tissue_hold_no_cell() {
     assert!(largest > 0.0, "the thin voxel took up nothing");
 }
 
-/// A cell model whose state `y` grows without bound in finite time, `y' = 1e-6 y^3 / Vb^4` from
-/// 1, at `Vb^4 / 2e-6` min: at the blood fraction 0.15 of a voxel of tissue after 253 min, at
-/// that of a voxel of 1 % tissue (0.0015) after 1.5e-4 s. (Not `y' = a y^2`, which Rodas3 steps
-/// across its pole.) The coupled species `S` (in `Vb`) goes into the cells (`P` in `Vc`).
-fn cubic() -> String {
-    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
-    let species = |id: &str, c: &str| {
-        format!(
-            r#"<species id="{id}" compartment="{c}" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
-        )
-    };
-    let reference = |id: &str| {
-        format!(r#"<speciesReference species="{id}" stoichiometry="1" constant="true"/>"#)
-    };
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="cubic"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{}{}</listOfSpecies><listOfParameters><parameter id="k" value="1" constant="true"/><parameter id="c" value="1e-6" constant="true"/><parameter id="y" value="1" constant="false"/></listOfParameters><listOfRules><rateRule variable="y"><math {math}><apply><divide/><apply><times/><ci>c</ci><ci>y</ci><ci>y</ci><ci>y</ci></apply><apply><times/><ci>Vb</ci><ci>Vb</ci><ci>Vb</ci><ci>Vb</ci></apply></apply></math></rateRule></listOfRules><listOfReactions><reaction id="uptake" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts><kineticLaw><math {math}><apply><times/><ci>k</ci><ci>S</ci></apply></math></kineticLaw></reaction></listOfReactions></model></sbml>"#,
-        species("S", "Vb"),
-        species("P", "Vc"),
-        reference("S"),
-        reference("P"),
-    )
-}
-
-/// The cell model [`cubic`].
+/// The cell model [`cubic`] at `c = 1e-6`: its state `y` grows without bound at the blood
+/// fraction 0.15 of a voxel of tissue after 253 min, at that of a voxel of 1 % tissue (0.0015)
+/// after 1.5e-4 s.
 fn cubic_model() -> CellModel {
-    inline_model("cubic", &cubic())
+    inline_model("cubic", &cubic(1e-6))
 }
 
 /// The cell model of `sbml`, coupling its species `S` (in `Vb`, the cells in `Vc`) to the field

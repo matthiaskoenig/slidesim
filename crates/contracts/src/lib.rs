@@ -47,9 +47,9 @@ pub use voxel::{
     grid_dims, names_voxel_scene, voxel_field,
 };
 pub use voxel_summary::{
-    DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION, VoxelDevice,
-    VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTransportSummary, VoxelTransportTimings,
-    schema_voxel_summary,
+    DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION, VoxelCellsSummary,
+    VoxelCellsTimings, VoxelDevice, VoxelPerfusionSummary, VoxelPhases, VoxelSummary,
+    VoxelTransportSummary, VoxelTransportTimings, schema_voxel_summary,
 };
 
 use std::path::{Path, PathBuf};

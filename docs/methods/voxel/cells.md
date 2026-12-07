@@ -1,11 +1,11 @@
 # Cell models on the GPU
 
-!!! info "Integrator released, coupling planned"
+!!! info "Coupling on the CPU, GPU planned"
 
     The GPU integrator exists: the `cuda` target of sbmlsim-core, available since 0.69.0 (current release 0.72.2), generates
     the Rodas3 kernel described below from an SBML model. Its coupling to the voxel transport
-    (Strang splitting, the closed voxel, the conservation projection) is planned for after the
-    transport; the sections on the coupling describe how it is meant to work.
+    (Strang splitting, the closed voxel, the conservation projection) runs on the CPU, the same
+    source compiled on the host; on the GPU it is planned.
 
 Every voxel holds a cell model: the hepatocytes of the voxel and the blood they exchange with.
 The first model is the liver model of gadoxetate (`testdata/models/gdeobdtpa_liver.xml`, five
@@ -79,7 +79,8 @@ GPU, and a 27-state glucose model at 1.2e-3 s.
 
 The cells and the transport are coupled by Strang splitting ([Strang 1968](#references)) over a
 split step \(\tau\) (5 s, as in the finite element study): half a step of transport, a whole step
-of the cell models, half a step of transport.
+of the cell models, half a step of transport. An output or a curve time inside a split step ends
+it there, and the next starts from it: with curve times every second the cells run every second.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/strang.svg"

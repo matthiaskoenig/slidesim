@@ -429,15 +429,26 @@ The options of the engine, `voxel`, all optional:
 | `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |
 | `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1, giving at most a million curve times over `time.end` (the end among them; the error names the least step); the transport stops at each, the step before it shortened to it |
 
-The engine solves the steady perfusion, transports each field of the study through it from
-time 0 to `time.end` and writes both ([result/3](#result3), [voxel-summary/1](#voxel-summary1)):
-of the study it runs the scene, the perfusion, the fields, `time.end` and `time.outputs` (the
-store's output times), `time.dt` (the transport's step) and every `voxel` option. The transport is
-first-order upwind backward Euler solved exactly by one sweep over the wavefronts of the flows'
-upwind graph, the diffusion explicit ([Transport](methods/voxel/transport.md#in-a-run)): the
-advection takes any step, the diffusion bounds it. It stops at every output and curve time: whole
-steps of `time.dt`, then the rest in one step, or in two equal steps where it is one to two steps.
-`time.adaptive` takes no part. A field is carried by the
+The engine solves the steady perfusion, transports every field of the study through it together
+from time 0 to `time.end`, with the study's `cells` couples the cell model in every tissue voxel
+to the blood of its field, and writes both ([result/3](#result3),
+[voxel-summary/1](#voxel-summary1)): of the study it runs the scene, the perfusion, the fields,
+the cells, `time.end` and `time.outputs` (the store's output times), `time.dt` (the transport's
+step) and every `voxel` option. The transport is first-order upwind backward Euler solved
+exactly by one sweep over the wavefronts of the flows' upwind graph, the diffusion explicit
+([Transport](methods/voxel/transport.md#in-a-run)): the advection takes any step, the diffusion
+bounds it. It stops at every output and curve time: whole steps of `time.dt`, then the rest in
+one step, or in two equal steps where it is one to two steps. `time.adaptive` takes no part. With
+cells, each interval between two stops is cut into split steps of `cells.split_step` from its
+start, the last ending at the stop however short (an output or a curve time inside a split step
+ends it there, so with the default `curve_dt` of 1 s the cells run every second): each split
+step advances every field half of it, steps the cells of every tissue voxel over the whole of it
+with the voxel's blood ([Cells](methods/voxel/cells.md)), and advances every field the other
+half (Strang splitting), each half in whole steps and the rest as above. A cell model that fails
+in a voxel stops the run with an error naming the voxel `[i, j, k]`, the split step and the
+reason (its step below 1e-10 of the split step, or 10 000 step attempts), and the run leaves no
+store or summary behind. The cells run on the CPU alone so far: a study with cells on a CUDA
+device is refused. A field is carried by the
 blood alone: its coefficients are constants (no table over a map), with a diffusion
 coefficient > 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
 cell's uptake belongs to the cell models), an `initial` concentration >= 0 and `dirichlet`
@@ -921,7 +932,14 @@ field `<id>`, in this order (amounts in mM um^3):
 | `<id>.amount.lumen` | the amount in the lumen of the trees (0 with beads) |
 | `<id>.inflow.<tag>`, `<id>.outflow.<tag>` | per tag of the terminal mode (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees, the roots of a tree summed), the amount that entered and left through it since time 0; every tag has its columns, 0 throughout where it has no bead or root (a tree that does not enter the box) |
 | `<id>.continuity` | the amount the compensation of the flows' continuity residual added since time 0 (negative where it removed; [Transport](methods/voxel/transport.md#precision-balance-and-determinism)) |
-| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), units `1`: rounding alone, below 1e-13 in double in the runs measured (4.2e-14 on set 10 trees at 200 um over 10 s), growing with the cells and the steps |
+| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), the amount being that in the blood, the lumen and, for the field of the cells, the cells (`<id>.amount.cells`, at time 0 too), units `1`: rounding alone, below 1e-13 in double in the runs measured (4.2e-14 on set 10 trees at 200 um over 10 s; with the cells 1.9e-16 on set 10 at 1000 um over 60 s), growing with the voxels and the steps |
+
+With cells, after the totals of their field `<id>`:
+
+| Name | Meaning |
+| --- | --- |
+| `<id>.amount.cells` | the field's amount in the cells: over the tissue voxels, the states of the conservation law of the coupled species but that species, each weighted by its coefficient over the coupled species' |
+| `cells.<state>.amount` | per species state the cells store, in the order of the model's states: its amount in the cells over the tissue voxels |
 
 ## voxel-summary/1
 
@@ -964,12 +982,25 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   output at the output times: the field's levels made, on a CUDA device only queued there, and
   they and its lumen concentrations handed to the store's writer, which writes them on threads of
   its own while the steps go on).
+- `cells`: `null` for a study without cells; else the SBML `model` as the study names it, the
+  `field` the cells exchange with and the model's coupled `species`, the ids of the `states` each
+  tissue voxel stores (every state of the model but the coupled species, which the field holds)
+  and of the `law`, the conservation law holding the coupled species, the configured
+  `split_step` (s) and the `split_steps` taken (an output or curve time inside a split step ends
+  it early, so they can be more than `time.end / split_step`), the integration's `rtol` and
+  `atol`, its `steps_accepted` and `steps_rejected` over the voxels and the split steps, the
+  largest `projection`, `|T / s - 1|` of a law's total `T` before and its sum `s` after a split
+  step over the voxels, the laws and the split steps (what the integration's error moved of a
+  conserved pool, which the projection puts back), and its `timings` in s: `setup` (the model's
+  code generated and compiled, the cells' states made) and `steps` (the split steps with their
+  exchange and the cells' totals).
 - `phases`: the wall time in s of `setup` (the study, the scene, the vessel set and the perfusion
-  problem), `perfusion` (the solve), `transport` (the fields' plans and steps), `output` (the wall
-  time the run waited for its store: the properties and the vessels with, in the beads mode, the
-  trees' graph handed to the store's writer, the fields at the output times, the wait for the
-  writer to finish and the totals; the writing itself overlaps the plans and the steps) and
-  `total`; exactly these keys.
+  problem; the cell model aside), `perfusion` (the solve), `transport` (the fields' plans and
+  steps), `cells` (the cells' `setup` and `steps`, 0 without cells), `output` (the wall time the
+  run waited for its store: the properties and the vessels with, in the beads mode, the trees'
+  graph handed to the store's writer, the fields at the output times, the wait for the writer to
+  finish and the totals; the writing itself overlaps the plans and the steps) and `total`;
+  exactly these keys.
 - A run removes the store and the summary of an earlier run in its directory once the study, its
   scene and the vessel set are read and checked, so a run that fails after that leaves neither
   behind, and it removes what it wrote of its own store (the properties of a perfusion whose

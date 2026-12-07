@@ -210,6 +210,117 @@
       ],
       "type": "object"
     },
+    "VoxelCellsSummary": {
+      "additionalProperties": false,
+      "description": "The cells of a voxel run: in every tissue voxel one instance of the study's cell model,\ncoupled to the blood of one field by Strang splitting (half a split step of the transport,\nthe cells over the whole split step, the other half of the transport), each integrated by\nRodas3.",
+      "properties": {
+        "atol": {
+          "description": "The absolute tolerance of the integration, `cells.atol`.",
+          "format": "double",
+          "type": "number"
+        },
+        "field": {
+          "description": "The field the cells exchange with, the blood of each voxel.",
+          "type": "string"
+        },
+        "law": {
+          "description": "The ids of the states of the conservation law that holds `species`, the field's amount\nthe cells conserve with the blood's.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "model": {
+          "description": "The SBML model, `cells.model` as the study names it.",
+          "type": "string"
+        },
+        "projection": {
+          "description": "The largest correction of the projection onto a conservation law after a split step,\n`|T / s - 1|` of the law's total `T` before and its sum `s` after the integration, over the\nvoxels, the laws and the split steps: what the integration's error moved of a conserved\npool.",
+          "format": "double",
+          "type": "number"
+        },
+        "rtol": {
+          "description": "The relative tolerance of the integration, `cells.rtol`.",
+          "format": "double",
+          "type": "number"
+        },
+        "species": {
+          "description": "The species of the model that is the field in the voxel's blood.",
+          "type": "string"
+        },
+        "split_step": {
+          "description": "The split step in s, `cells.split_step`; an output or a curve time inside a split step ends\nit there, and the next starts from it.",
+          "format": "double",
+          "type": "number"
+        },
+        "split_steps": {
+          "description": "The split steps the cells took from time 0 to `time.end`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "states": {
+          "description": "The ids of the states each tissue voxel stores, every state of the model but `species`\n(which the field holds), in the order of the model's states.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "steps_accepted": {
+          "description": "The accepted steps of the integration, over the voxels and the split steps.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "steps_rejected": {
+          "description": "The rejected steps of the integration, over the voxels and the split steps.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timings": {
+          "$ref": "#/$defs/VoxelCellsTimings",
+          "description": "The wall time of the cells."
+        }
+      },
+      "required": [
+        "model",
+        "field",
+        "species",
+        "states",
+        "law",
+        "split_step",
+        "split_steps",
+        "rtol",
+        "atol",
+        "steps_accepted",
+        "steps_rejected",
+        "projection",
+        "timings"
+      ],
+      "type": "object"
+    },
+    "VoxelCellsTimings": {
+      "additionalProperties": false,
+      "description": "The wall time in s of the cells of a voxel run.",
+      "properties": {
+        "setup": {
+          "description": "The model's code generated and compiled for the device the run is on, and the cells'\nstates made.",
+          "format": "double",
+          "type": "number"
+        },
+        "steps": {
+          "description": "The split steps of the cells, their exchange with the blood included, and their totals at\nthe output and the curve times.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "setup",
+        "steps"
+      ],
+      "type": "object"
+    },
     "VoxelDevice": {
       "description": "The device a voxel run ran on.",
       "oneOf": [
@@ -299,6 +410,11 @@
       "additionalProperties": false,
       "description": "The wall time in s of each phase of a voxel run.",
       "properties": {
+        "cells": {
+          "description": "The cells: their setup ([`VoxelCellsTimings::setup`]) and their split steps\n([`VoxelCellsTimings::steps`]); 0 for a study without them.",
+          "format": "double",
+          "type": "number"
+        },
         "output": {
           "description": "The wall time the run waited for its store: the properties and the vessels (in the beads\nmode with the trees' graph) handed to the store's writer, the fields at the output times\n(their levels made and handed to it, the steps going on while it writes them), the wait\nfor the writer to finish and the totals.",
           "format": "double",
@@ -329,6 +445,7 @@
         "setup",
         "perfusion",
         "transport",
+        "cells",
         "output",
         "total"
       ],
@@ -440,6 +557,17 @@
   "additionalProperties": false,
   "description": "The summary of a run of the voxel engine.",
   "properties": {
+    "cells": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VoxelCellsSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The cells of the study's `cells` section, coupled to the blood of a field; `None` (`null`)\nfor a study without them."
+    },
     "device": {
       "$ref": "#/$defs/DeviceSummary",
       "description": "The device asked for and the one used."
