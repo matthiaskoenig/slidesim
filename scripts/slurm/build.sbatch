@@ -18,6 +18,15 @@ site_load "$REPO"
 site_modules
 site_env
 cd "$REPO"
+# The tools of the build (docs/installation.md), on the compute node, which may lack some the
+# login node has (m4, for one): a missing one is named here, not deep in a configure script.
+for tool in mpicc cmake m4 make pkg-config git python3 cargo; do
+  command -v "$tool" >/dev/null ||
+    { echo "error: no $tool on $(hostname): add its module to MODULES in $SITE" >&2; exit 2; }
+done
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' ||
+  { echo "error: $(python3 --version) is older than 3.9: add a Python module to MODULES" >&2
+    exit 2; }
 JOBS="${SLURM_CPUS_PER_TASK:-$(nproc)}"
 export JOBS
 echo "slidesim build on $(hostname) at $(date -Is): $(git rev-parse --short HEAD) of $REPO," \
