@@ -218,9 +218,9 @@ The kernels are plain CUDA C, compiled at run time by NVRTC once per precision w
 type `REAL` as a macro (`float` or `double`), and cached on disk by the SHA-256 of the source,
 the options and NVRTC's version; the host drives them through `cudarc` and loads the CUDA driver
 when a device is opened, so no CUDA toolkit is needed to build slidesim. Every NVRTC call runs on
-one thread of the engine's that lives until the process ends: NVRTC frees its state per thread
-when a thread ends, and a thread which ended so while the process exited corrupted the heap. On
-the GPU:
+one engine thread that lives until the process ends. NVRTC frees its per-thread state when a
+thread ends, and a thread that ended while the process was exiting corrupted the heap. On the
+GPU:
 
 - the conjugate gradient runs in double precision: its vectors over the tissue and the
   operator's diagonal and faces are on the device in double, its vectors over the nodes on the
