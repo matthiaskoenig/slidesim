@@ -50,7 +50,7 @@
       "type": "string"
     },
     "fields": {
-      "description": "The names of the images `fields/<name>`, which change over time, in order.",
+      "description": "The names of the images `fields/<name>`, which change over time, in order: the study's\nfields, then with cells `cells.<state>` per species state the cells store, then `mri` and\n`ct` where the study has those protocols.",
       "items": {
         "type": "string"
       },
@@ -59,6 +59,15 @@
     "grid": {
       "$ref": "#/$defs/GridMeta",
       "description": "The voxel grid of every image."
+    },
+    "mri_level": {
+      "description": "The level of the image `fields/mri` that is the MRI volume (its voxel `2^m` voxels of the\ngrid on a side), one of the grid's levels ([`crate::level_dims`]); `None` (`null`) without\nthe image.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "properties": {
       "description": "The names of the images `properties/<name>`, fixed over the run, in order.",

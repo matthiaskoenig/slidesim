@@ -249,10 +249,12 @@ fn schemas_are_current() {
     }
 }
 
-/// A `voxel-summary/1` of a run of one field on the CPU in `phases` with the cells `cells`.
+/// A `voxel-summary/1` of a run of one field on the CPU in `phases` with the cells `cells` and the
+/// observation `observation`.
 fn voxel_summary(
     phases: contracts::VoxelPhases,
     cells: Option<contracts::VoxelCellsSummary>,
+    observation: Option<contracts::VoxelObservationSummary>,
 ) -> contracts::VoxelSummary {
     contracts::VoxelSummary {
         version: contracts::VOXEL_SUMMARY_VERSION.into(),
@@ -296,6 +298,7 @@ fn voxel_summary(
             },
         }],
         cells,
+        observation,
         phases,
     }
 }
@@ -345,8 +348,9 @@ fn the_voxel_summary_schema_has_the_cells() {
         perfusion: 1.0,
         transport: 2.0,
         cells: 3.0,
+        observation: 0.5,
         output: 0.25,
-        total: 7.0,
+        total: 7.5,
     };
     let cells = contracts::VoxelCellsSummary {
         model: "../../models/gdeobdtpa_liver.xml".into(),
@@ -367,8 +371,8 @@ fn the_voxel_summary_schema_has_the_cells() {
         },
     };
     for summary in [
-        voxel_summary(phases, Some(cells)),
-        voxel_summary(phases, None),
+        voxel_summary(phases, Some(cells), None),
+        voxel_summary(phases, None, None),
     ] {
         let doc = serde_json::to_value(&summary).unwrap();
         let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
@@ -376,12 +380,141 @@ fn the_voxel_summary_schema_has_the_cells() {
         let read: contracts::VoxelSummary = serde_json::from_value(doc).unwrap();
         assert_eq!(read, summary);
     }
-    let mut doc = serde_json::to_value(voxel_summary(phases, None)).unwrap();
+    let mut doc = serde_json::to_value(voxel_summary(phases, None, None)).unwrap();
     assert_eq!(doc["cells"], serde_json::Value::Null);
     doc["phases"].as_object_mut().unwrap().remove("cells");
     assert!(
         !validator.is_valid(&doc),
         "a summary without the phase of the cells"
+    );
+}
+
+/// The schema of `voxel-summary/1` has the observation of a run, `null` without regions, MRI or
+/// CT, every key of its required but the MRI's level (`null` without MRI), and the wall time of
+/// the phase `observation`, required: a summary with an observation and one without validate,
+/// one without the phase does not.
+#[test]
+fn the_voxel_summary_schema_has_the_observation() {
+    let schema = contracts::schema_voxel_summary();
+    let required = |def: &serde_json::Value| -> Vec<String> {
+        serde_json::from_value(def["required"].clone()).unwrap()
+    };
+    assert_eq!(
+        schema["properties"]["observation"]["anyOf"],
+        serde_json::json!([{"$ref": "#/$defs/VoxelObservationSummary"}, {"type": "null"}]),
+        "{schema}"
+    );
+    let defs = &schema["$defs"];
+    assert!(required(&defs["VoxelPhases"]).contains(&"observation".to_string()));
+    assert_eq!(
+        required(&defs["VoxelObservationSummary"]),
+        ["regions", "lumen_voxels", "lumen_unreached", "timings"]
+    );
+    assert_eq!(
+        defs["VoxelObservationSummary"]["properties"]["mri_level"]["type"],
+        serde_json::json!(["integer", "null"])
+    );
+    assert_eq!(
+        required(&defs["VoxelObservationTimings"]),
+        ["curves", "volumes"]
+    );
+    for def in ["VoxelObservationSummary", "VoxelObservationTimings"] {
+        assert_eq!(defs[def]["additionalProperties"], false, "{def}");
+    }
+
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let phases = contracts::VoxelPhases {
+        setup: 0.5,
+        perfusion: 1.0,
+        transport: 2.0,
+        cells: 0.0,
+        observation: 0.75,
+        output: 0.25,
+        total: 4.5,
+    };
+    let observation = contracts::VoxelObservationSummary {
+        regions: vec!["all".into(), "left".into()],
+        mri_level: Some(1),
+        lumen_voxels: 1200,
+        lumen_unreached: 0,
+        timings: contracts::VoxelObservationTimings {
+            curves: 0.5,
+            volumes: 0.25,
+        },
+    };
+    let without_mri = contracts::VoxelObservationSummary {
+        mri_level: None,
+        ..observation.clone()
+    };
+    for summary in [
+        voxel_summary(phases, None, Some(observation)),
+        voxel_summary(phases, None, Some(without_mri)),
+        voxel_summary(phases, None, None),
+    ] {
+        let doc = serde_json::to_value(&summary).unwrap();
+        let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+        assert!(errors.is_empty(), "{errors:?}\n{doc}");
+        let read: contracts::VoxelSummary = serde_json::from_value(doc).unwrap();
+        assert_eq!(read, summary);
+    }
+    let mut doc = serde_json::to_value(voxel_summary(phases, None, None)).unwrap();
+    assert_eq!(doc["observation"], serde_json::Value::Null);
+    doc["phases"].as_object_mut().unwrap().remove("observation");
+    assert!(
+        !validator.is_valid(&doc),
+        "a summary without the phase of the observation"
+    );
+}
+
+/// The root attributes of `result/3` take the level of the MRI volume in `fields/mri`, `null`
+/// without MRI: the schema validates both; a level without the image `mri`, or above the coarsest
+/// level of the grid, is refused naming the key.
+#[test]
+fn result3_meta_takes_the_mri_level() {
+    let meta = |fields: &[&str], mri_level: Option<u32>| contracts::Result3Meta {
+        contract: contracts::RESULT_3_CONTRACT.into(),
+        grid: contracts::GridMeta {
+            min_um: [0.0; 3],
+            voxel_um: 400.0,
+            dims: [250, 250, 50],
+        },
+        times: vec![0.0, 60.0],
+        fields: fields.iter().map(|f| f.to_string()).collect(),
+        properties: vec!["pressure".into()],
+        mri_level,
+    };
+    let schema = contracts::schema_result3();
+    assert_eq!(
+        schema["properties"]["mri_level"]["type"],
+        serde_json::json!(["integer", "null"]),
+        "{schema}"
+    );
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    // Set 10 at 400 um has the levels 0 to 2.
+    for m in [
+        meta(&["ged", "cells.ged", "mri", "ct"], Some(2)),
+        meta(&["ged", "mri"], Some(0)),
+        meta(&["ged"], None),
+    ] {
+        m.check().unwrap();
+        let doc = serde_json::to_value(&m).unwrap();
+        assert!(validator.is_valid(&doc), "{doc}");
+        assert_eq!(doc["mri_level"], serde_json::json!(m.mri_level));
+        let read: contracts::Result3Meta = serde_json::from_value(doc).unwrap();
+        assert_eq!(read, m);
+    }
+    let e = meta(&["ged"], Some(0)).check().unwrap_err().to_string();
+    assert!(
+        e.contains("mri_level") && e.contains("no image 'mri'"),
+        "{e}"
+    );
+    let e = meta(&["ged", "mri"], Some(3))
+        .check()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("mri_level 3") && e.contains("coarsest level 2"),
+        "{e}"
     );
 }
 

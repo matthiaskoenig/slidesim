@@ -1,0 +1,228 @@
+//! The lumen of each voxel ([`LumenMap`]): the vessel pieces whose concentration is that of the
+//! voxel's lumen, from the pieces the clipping put in each voxel.
+
+use rayon::prelude::*;
+
+use crate::transport::plan::NONE;
+use crate::{Grid, VesselGraph};
+
+/// The lumen of the voxels of a grid. The vessel pieces of a graph lie each in the voxel of its
+/// midpoint (or outside the box); a voxel holding pieces makes a group of them, the group's
+/// lumen their storage-weighted mean concentration ([`LumenMap::concentration`]). Every voxel
+/// with lumen (a tissue fraction below 1) takes a group: its own pieces where it holds some,
+/// else those of the voxel holding pieces nearest it through voxels with lumen. The search is
+/// breadth-first over the 26 neighbours of a voxel from every voxel holding pieces at once, a
+/// level per step; a voxel reached in a step from several takes the one whose voxel holding
+/// pieces is the nearest by the distance between the voxels' centres, of equals the lowest
+/// voxel. A wide vessel so lends each wall voxel the pieces of its cross-section's middle voxel
+/// (not those of the voxel holding pieces one step along the vessel, as many steps away). A
+/// voxel with lumen the search does not reach (its lumen touches no voxel holding pieces) takes
+/// no group, its lumen concentration 0.
+///
+/// The default map is empty: no pieces, no voxel with lumen. The arrays, which a device takes as
+/// they are: the voxels holding pieces ascending, each a
+/// group, and their pieces in compressed rows, ascending within each; the voxels with lumen
+/// ascending (`u32`), each with its group (`u32::MAX` where it has none).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LumenMap {
+    /// The voxels holding pieces, ascending: group `g` is the pieces of `piece_voxels[g]`.
+    piece_voxels: Vec<u32>,
+    /// The pieces of group `g` are `pieces[offsets[g]..offsets[g + 1]]`.
+    offsets: Vec<u32>,
+    /// The pieces of the groups, ascending within each.
+    pieces: Vec<u32>,
+    /// The pieces outside the box, ascending.
+    outside: Vec<u32>,
+    /// The storage (lumen volume) of each piece in um^3.
+    storage: Vec<f64>,
+    /// The voxels with lumen, ascending.
+    voxels: Vec<u32>,
+    /// The group of each voxel with lumen, `u32::MAX` where the search does not reach it.
+    groups: Vec<u32>,
+}
+
+impl LumenMap {
+    /// The lumen of the voxels of `grid` whose tissue fractions are `tissue` (a voxel has lumen
+    /// where its fraction is below 1), from the pieces of `graph` with their storages `storage`
+    /// (um^3, a value per node), on the threads of the rayon pool it is called in; the same on
+    /// any number of them.
+    ///
+    /// # Panics
+    ///
+    /// Where `tissue` has no value per voxel or `storage` none per node, or a voxel's index
+    /// passes `u32` (the graph's voxels are `u32`).
+    pub fn new(graph: &VesselGraph, grid: &Grid, tissue: &[f32], storage: &[f64]) -> LumenMap {
+        assert_eq!(tissue.len(), grid.len(), "a tissue fraction per voxel");
+        assert_eq!(storage.len(), graph.nodes.len(), "a storage per node");
+        assert!(
+            u32::try_from(grid.len()).is_ok(),
+            "the voxels' indices are u32"
+        );
+        let mut held: Vec<(u32, u32)> = Vec::with_capacity(graph.nodes.len());
+        let mut outside = Vec::new();
+        for (n, node) in graph.nodes.iter().enumerate() {
+            match node.voxel {
+                Some(v) => held.push((v, n as u32)),
+                None => outside.push(n as u32),
+            }
+        }
+        // Stable: the pieces of a voxel stay ascending.
+        held.sort_by_key(|&(v, _)| v);
+        let (mut piece_voxels, mut offsets) = (Vec::new(), vec![0u32]);
+        let pieces: Vec<u32> = held.iter().map(|&(_, n)| n).collect();
+        for (i, &(v, _)) in held.iter().enumerate() {
+            if piece_voxels.last() != Some(&v) {
+                if !piece_voxels.is_empty() {
+                    offsets.push(i as u32);
+                }
+                piece_voxels.push(v);
+            }
+        }
+        if !piece_voxels.is_empty() {
+            offsets.push(pieces.len() as u32);
+        }
+        let voxels: Vec<u32> = (0..grid.len() as u32)
+            .into_par_iter()
+            .filter(|&v| tissue[v as usize] < 1.0)
+            .collect();
+        let groups = search(grid, &piece_voxels, &voxels);
+        LumenMap {
+            piece_voxels,
+            offsets,
+            pieces,
+            outside,
+            storage: storage.to_vec(),
+            voxels,
+            groups,
+        }
+    }
+
+    /// The voxels with lumen, ascending.
+    pub fn lumen_voxels(&self) -> &[u32] {
+        &self.voxels
+    }
+
+    /// The voxels with lumen the search does not reach, whose lumen counts with concentration 0.
+    pub fn unreached(&self) -> u64 {
+        self.groups.iter().filter(|&&g| g == NONE).count() as u64
+    }
+
+    /// The group of the voxel `voxel` (its index, [`Grid::index`]): `None` where it has no lumen
+    /// or the search does not reach it.
+    pub fn group_of(&self, voxel: u32) -> Option<u32> {
+        let l = self.voxels.binary_search(&voxel).ok()?;
+        let g = self.groups[l];
+        (g != NONE).then_some(g)
+    }
+
+    /// The pieces the clipping put in the voxel `voxel`, ascending; none for a voxel holding
+    /// none.
+    pub fn pieces_of(&self, voxel: u32) -> &[u32] {
+        match self.piece_voxels.binary_search(&voxel) {
+            Ok(g) => self.group(g as u32),
+            Err(_) => &[],
+        }
+    }
+
+    /// The pieces outside the box, ascending: they lie in no voxel.
+    pub fn outside(&self) -> &[u32] {
+        &self.outside
+    }
+
+    /// The storage of each piece in um^3.
+    pub fn storage(&self) -> &[f64] {
+        &self.storage
+    }
+
+    /// The groups: one per voxel holding pieces, in the order of those voxels.
+    pub fn groups(&self) -> usize {
+        self.piece_voxels.len()
+    }
+
+    /// The group of the pieces the clipping put in the voxel `voxel`, `None` where it holds
+    /// none.
+    pub(crate) fn piece_group(&self, voxel: u32) -> Option<u32> {
+        self.piece_voxels
+            .binary_search(&voxel)
+            .ok()
+            .map(|g| g as u32)
+    }
+
+    /// The pieces of the group `group`, ascending.
+    pub(crate) fn group(&self, group: u32) -> &[u32] {
+        let g = group as usize;
+        &self.pieces[self.offsets[g] as usize..self.offsets[g + 1] as usize]
+    }
+
+    /// The lumen concentration of the group `group` with the concentrations `nodes` of the
+    /// pieces (mM, a value per node): `sum S_n u_n / sum S_n` over its pieces, each sum in their
+    /// order.
+    pub fn concentration(&self, group: u32, nodes: &[f64]) -> f64 {
+        let (mut amount, mut volume) = (0.0, 0.0);
+        for &n in self.group(group) {
+            let s = self.storage[n as usize];
+            amount += s * nodes[n as usize];
+            volume += s;
+        }
+        amount / volume
+    }
+}
+
+/// The group of each of the voxels with lumen `voxels` (ascending) of `grid`: the search of
+/// [`LumenMap`] from the voxels holding pieces `sources` (ascending; group `g` is `sources[g]`).
+fn search(grid: &Grid, sources: &[u32], voxels: &[u32]) -> Vec<u32> {
+    let lumen = |v: u32| voxels.binary_search(&v).ok();
+    let mut groups = vec![NONE; voxels.len()];
+    let mut frontier: Vec<(u32, u32)> = (sources.iter().enumerate())
+        .map(|(g, &v)| (v, g as u32))
+        .collect();
+    for &(v, g) in &frontier {
+        if let Some(l) = lumen(v) {
+            groups[l] = g;
+        }
+    }
+    let dims = grid.dims;
+    while !frontier.is_empty() {
+        let taken = &groups;
+        // Each voxel of the frontier offers its group to its neighbours with lumen not yet
+        // reached, with the squared distance of a neighbour to the group's voxel.
+        let mut offers: Vec<(usize, u64, u32)> = (frontier.par_iter())
+            .flat_map_iter(|&(v, g)| {
+                let [i, j, k] = grid.ijk(v as usize);
+                let source = grid.ijk(sources[g as usize] as usize);
+                let mut offers = Vec::new();
+                for dk in -1i64..=1 {
+                    for dj in -1i64..=1 {
+                        for di in -1i64..=1 {
+                            let n = [i as i64 + di, j as i64 + dj, k as i64 + dk];
+                            if (n == [i as i64, j as i64, k as i64])
+                                || (0..3).any(|a| n[a] < 0 || n[a] >= dims[a] as i64)
+                            {
+                                continue;
+                            }
+                            let n = n.map(|c| c as usize);
+                            let Some(l) = lumen(grid.index(n) as u32) else {
+                                continue;
+                            };
+                            if taken[l] == NONE {
+                                let d2: u64 = (0..3)
+                                    .map(|a| (n[a] as i64 - source[a] as i64).pow(2) as u64)
+                                    .sum();
+                                offers.push((l, d2, g));
+                            }
+                        }
+                    }
+                }
+                offers
+            })
+            .collect();
+        // The nearest group's voxel takes each, of equals the lowest.
+        offers.par_sort_unstable();
+        offers.dedup_by_key(|offer| offer.0);
+        for &(l, _, g) in &offers {
+            groups[l] = g;
+        }
+        frontier = offers.iter().map(|&(l, _, g)| (voxels[l], g)).collect();
+    }
+    groups
+}

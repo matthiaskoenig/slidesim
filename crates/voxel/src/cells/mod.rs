@@ -24,6 +24,7 @@ use crate::VoxelError;
 use crate::transport::{Blood, Transport};
 
 pub use cpu::CpuCells;
+pub(crate) use cpu::{coupled, coupled_terms};
 pub use gpu::DeviceCells;
 pub use model::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel};
 
@@ -191,6 +192,33 @@ impl Cells {
         match self {
             Cells::Cpu(cells) => Ok(cells.stored_values()),
             Cells::Cuda(cells) => cells.stored(),
+        }
+    }
+
+    /// Sets the value of each stored state ([`CellModel::stored`]) per voxel to `values`, as
+    /// [`Cells::stored`] gives them, a voxel without a cell left out: a state of the tests'
+    /// choosing.
+    ///
+    /// Errors: [`VoxelError::Contract`] for other than a value per voxel of each stored state,
+    /// and on a CUDA device.
+    ///
+    /// For the tests alone (the observation of a cell state set from outside), not part of the
+    /// crate's API.
+    #[doc(hidden)]
+    pub fn set_stored(&mut self, values: &[Vec<f64>]) -> Result<(), VoxelError> {
+        match self {
+            Cells::Cpu(cells) => cells.set_stored(values),
+            Cells::Cuda(_) => Err(invalid(
+                "the tests set the cells' states on the CPU alone".into(),
+            )),
+        }
+    }
+
+    /// The cells on the CPU, `None` on a CUDA device.
+    pub(crate) fn on_cpu(&self) -> Option<&CpuCells> {
+        match self {
+            Cells::Cpu(cells) => Some(cells),
+            Cells::Cuda(_) => None,
         }
     }
 

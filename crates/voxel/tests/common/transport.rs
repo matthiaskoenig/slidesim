@@ -46,10 +46,25 @@ pub fn mm(p_um: [f64; 3]) -> [f64; 3] {
 /// A single vessel of radius `r_um` along x from 100 to 4100 um through voxels of 100 um, 40
 /// pieces, in a box without tissue, held at `dp` Pa at its root and at 0 at its end (a second
 /// root on its last piece, much more conductive than the vessel): the tube of the perfusion
-/// tests, longer.
+/// tests, longer, in a box 3 voxels across ([`tube_in`]).
 pub fn tube(r_um: f64, dp: f64) -> PerfusionProblem {
-    let grid = Grid::new([[0.0; 3], [4200.0, 300.0, 300.0]], 100.0).unwrap();
-    let (a_um, b_um) = ([100.0, 150.0, 150.0], [4100.0, 150.0, 150.0]);
+    tube_in(r_um, dp, 3)
+}
+
+/// [`tube`] in a box `across` voxels wide along y and z (odd), the vessel along the centres of
+/// its middle voxels: a box of at least 9 voxels across holds a vessel of a radius of 3 voxels
+/// with a voxel to spare on each side.
+pub fn tube_in(r_um: f64, dp: f64, across: usize) -> PerfusionProblem {
+    assert!(
+        across % 2 == 1,
+        "the vessel runs along the centres of the middle voxels"
+    );
+    let side = 100.0 * across as f64;
+    let grid = Grid::new([[0.0; 3], [4200.0, side, side]], 100.0).unwrap();
+    let (a_um, b_um) = (
+        [100.0, side / 2.0, side / 2.0],
+        [4100.0, side / 2.0, side / 2.0],
+    );
     let raw = VesselTrees {
         trees: vec![RawTree {
             id: TreeId::A,

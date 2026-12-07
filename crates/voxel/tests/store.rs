@@ -61,6 +61,7 @@ fn meta(grid: &Grid, times: &[f64], fields: &[&str], properties: &[&str]) -> Res
         times: times.to_vec(),
         fields: fields.iter().map(|s| s.to_string()).collect(),
         properties: properties.iter().map(|s| s.to_string()).collect(),
+        mri_level: None,
     }
 }
 
@@ -246,6 +247,7 @@ fn ome_metadata_has_scale_and_translation_per_level() {
             "times": [0.0, 2.5],
             "fields": ["c"],
             "properties": ["p"],
+            "mri_level": null,
         }})
     );
 
@@ -793,7 +795,7 @@ fn an_output_error_in_the_background_fails_the_run() {
     // The writer holds 2 jobs unwritten: the third submit waits for the first job, which fails.
     let error = (0..3)
         .find_map(|time| {
-            let job = OutputJob::Field {
+            let job = OutputJob::Image {
                 name: "c".into(),
                 time,
                 levels: levels(),

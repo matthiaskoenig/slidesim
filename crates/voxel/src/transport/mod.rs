@@ -489,6 +489,15 @@ impl Transport {
         }
     }
 
+    /// On the CPU the concentration of each cell (mM, in the order of [`Transport::state`]) and
+    /// the plan; `None` on a CUDA device.
+    pub(crate) fn on_cpu(&self) -> Option<(&[f64], &TransportPlan)> {
+        match &self.backend {
+            Backend::Cpu { state, plan, .. } => Some((&state.u, plan)),
+            Backend::Cuda { .. } => None,
+        }
+    }
+
     /// The blood of the tissue cells, for the cells to exchange with: on a CUDA device after the
     /// steps queued.
     pub(crate) fn blood(&mut self) -> Blood<'_> {

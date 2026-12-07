@@ -17,8 +17,9 @@ use super::transport::{
 };
 use crate::VoxelError;
 use crate::cells::{CellModel, Cells};
+use crate::observe::Observation;
 use crate::store::{FieldLevels, Total};
-use crate::transport::Transport;
+use crate::transport::{PendingLevels, Transport};
 
 /// The transport of a field of a run, as [`steps`] takes it.
 pub(super) struct FieldRun<'a> {
@@ -147,6 +148,9 @@ pub(super) struct Steps<'a> {
     /// Whether the store's vessels are the transport's nodes (trees), whose lumen concentrations
     /// it writes; with beads they stay NaN.
     pub(super) lumen: bool,
+    /// The observation: its curves at every stop where it takes them, its images at every
+    /// output time.
+    pub(super) observation: Option<&'a Observation>,
 }
 
 /// What the steps of a run give: per field its summary, the totals of the fields and the cells,
@@ -155,7 +159,8 @@ pub(super) struct Stepped {
     /// The transport of each field, in the order of the study's fields.
     pub(super) transport: Vec<VoxelTransportSummary>,
     /// The totals of every field, in the order of the study's fields, those of the cells after
-    /// their field's ([`field_totals`]).
+    /// their field's ([`field_totals`]), then the observation's curves
+    /// ([`Observation::totals`]).
     pub(super) totals: Vec<Total>,
     /// The cells, where the study has them.
     pub(super) cells: Option<VoxelCellsSummary>,
@@ -164,8 +169,13 @@ pub(super) struct Stepped {
     /// The wall time of the cells in s, their setup, their split steps and their totals; 0
     /// without them.
     pub(super) cells_time: f64,
-    /// The wall time the fields waited for their output at the output times in s.
+    /// The wall time the fields waited for their output at the output times in s, and the
+    /// observation's images.
     pub(super) output_time: f64,
+    /// The wall time of the observation's curves in s.
+    pub(super) curves_time: f64,
+    /// The wall time of the observation's images in s: made, not handed to the writer.
+    pub(super) volumes_time: f64,
 }
 
 /// The steps of a run from time 0 to `time.end`: every field of `fields` advanced together from
@@ -179,7 +189,10 @@ pub(super) struct Stepped {
 /// rest as [`Transport::advance`] does; every other field advances from stop to stop, as
 /// without cells, so the cells change no other field's numbers. At every stop it
 /// takes each field's totals, with the amounts of the cells in their field's
-/// ([`Curves::take`]); at each output time it submits each field's levels to `writer`
+/// ([`Curves::take`]), and the observation's curves where it takes them
+/// ([`Observation::take`]); at each output time it submits the observation's images to
+/// `writer` ([`Observation::volumes`], their levels from [`Observation::first_level`]) and
+/// each field's levels
 /// ([`Transport::field_levels`], each coarse level weighted by the blood volume of its voxels),
 /// every level or without levels 0 and 1 ([`FieldLevels::Coarse`]) at a time
 /// `voxel.full_resolution_times` does not list, and in trees mode the lumen concentrations of
@@ -191,7 +204,8 @@ pub(super) struct Stepped {
 /// Errors: those of [`Transport::advance_with`], [`Transport::amounts`],
 /// [`Transport::boundary`], [`Transport::field_levels`], [`Transport::nodes`], of the cells
 /// ([`Cells::step`], [`Cells::amounts`]: a [`VoxelError::CellStep`] where the cell model of a
-/// voxel fails) and of `writer`.
+/// voxel fails), of the observation ([`Observation::take`], [`Observation::volumes`]) and of
+/// `writer`.
 pub(super) fn steps(
     run: &Steps<'_>,
     fields: Vec<FieldRun<'_>>,
@@ -221,6 +235,8 @@ pub(super) fn steps(
         None => true,
     };
     let mut now = 0.0;
+    let mut curves = Vec::new();
+    let (mut curves_time, mut volumes_time, mut images_output) = (0.0, 0.0, 0.0);
     for stop in run.stops {
         if let Some(cells) = &mut cells {
             // The field of the cells in split steps from the last stop to this one, ending at
@@ -263,6 +279,37 @@ pub(super) fn steps(
             field.curves.take(&field.run.transport, of_cells)?;
             field.steps += taking.elapsed();
         }
+        let transports: Vec<&Transport> = fields.iter().map(|f| &f.run.transport).collect();
+        let of_cells = cells.as_ref().map(|cells| &cells.cells);
+        if let Some(observation) = run.observation.filter(|o| o.takes_curves()) {
+            let taking = Instant::now();
+            curves.push(observation.take(&transports, of_cells)?);
+            curves_time += taking.elapsed().as_secs_f64();
+        }
+        if let (Some(i), Some(observation)) = (stop.output, run.observation) {
+            let levels = if full(stop.t) {
+                FieldLevels::All
+            } else {
+                FieldLevels::Coarse
+            };
+            let making = Instant::now();
+            let volumes = observation.volumes(&transports, of_cells)?;
+            volumes_time += making.elapsed().as_secs_f64();
+            for (name, values, weight) in volumes {
+                let making = Instant::now();
+                let first = observation.first_level(&name, levels);
+                let made = observation.image_levels(values, weight, first);
+                volumes_time += making.elapsed().as_secs_f64();
+                let writing = Instant::now();
+                writer.submit(OutputJob::Image {
+                    name,
+                    time: i,
+                    levels: PendingLevels::ready(first, made),
+                })?;
+                images_output += writing.elapsed().as_secs_f64();
+            }
+        }
+        drop(transports);
         if let Some(i) = stop.output {
             for field in &mut fields {
                 let (id, transport) = (&field.run.spec.id, &mut field.run.transport);
@@ -274,7 +321,7 @@ pub(super) fn steps(
                 } else {
                     FieldLevels::Coarse
                 })?;
-                writer.submit(OutputJob::Field {
+                writer.submit(OutputJob::Image {
                     name: id.clone(),
                     time: i,
                     levels,
@@ -303,7 +350,9 @@ pub(super) fn steps(
         cells: (cells.as_ref()).map(|cells| cells_summary(cells, &fields[cells.field].run)),
         transport_time: 0.0,
         cells_time: cells.as_ref().map_or(0.0, CellRun::time),
-        output_time: 0.0,
+        output_time: images_output,
+        curves_time,
+        volumes_time,
     };
     for field in fields {
         let transport = &field.run.transport;
@@ -328,6 +377,9 @@ pub(super) fn steps(
         stepped.transport.push(summary);
         let totals = field_totals(&field.run.spec.id, field.curves);
         stepped.totals.extend(totals);
+    }
+    if let Some(observation) = run.observation {
+        stepped.totals.extend(observation.totals(&curves));
     }
     Ok(stepped)
 }
