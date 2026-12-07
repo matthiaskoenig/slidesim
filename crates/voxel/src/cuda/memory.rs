@@ -66,11 +66,11 @@
 //! and region the partial sums of its quantities ([`observe_buffers`]), in three buffers; its
 //! images take the run's pyramid. It makes them before the perfusion, the pool trimmed, and the
 //! driver takes them in the pool's steps of 32 MiB ([`POOL_CHUNK`], [`observe_bytes`]) with a
-//! granule for its program; its kernels take no local
-//! memory, the sums of a region and a part of its quantities (a field's, the MRI's or the CT's,
-//! at most six) a launch each, so the driver reserves none for them whatever the regions and the
-//! fields (none measured with 1 to 1000 regions, and with three fields, in either precision).
-//! With the cells its buffers stay within [`CELLS_BYTES_PER_VOXEL_MAX`].
+//! granule for its program; its kernels take no local memory, the sums of a region and a part of
+//! its quantities (a field's, the MRI's or the CT's, at most six) a launch each, so the driver
+//! reserves none for them whatever the regions and the fields (none measured with 1 to 1000
+//! regions, and with three fields, in either precision). With the cells its buffers stay within
+//! [`CELLS_BYTES_PER_VOXEL_MAX`].
 //!
 //! The flows are built on the device from the perfusion's pressures and conductances
 //! ([`device_perfusion_bytes`], 32 bytes per voxel), which it frees as it goes; its peak
@@ -756,18 +756,17 @@ pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
 
 /// The device memory in bytes of a run's observation of the counts `observe` on a device
 /// ([`observe_buffers`]) as the driver's pool takes them (each buffer of a [`GRANULE`] or more
-/// rounded up to it, the smaller ones together, their sum up to the pool's step,
-/// [`POOL_CHUNK`], as they are the first buffers of the pool, trimmed before them) with the
-/// load of its program ([`OBSERVE_PROGRAM_BYTES`]), saturating at
-/// `u64::MAX`: checked with the transport's before the perfusion is solved
-/// ([`ensure_transport_fits`]) and against the free memory before the observation allocates any.
-/// The observation makes its arrays before the perfusion, in the pool its check trimmed: on an
-/// RTX 4090 the device's free memory fell by 32 MiB, one step of the pool, for its 2.6 MB on set
-/// 10 trees at 400 um, and by nothing more at its first snapshot (its kernels take no local
-/// memory, so the driver reserves none for them); on set 10 trees at 100 um with the shipped
-/// cell study's regions and MRI by 130 MiB for its 121.4 MiB (128
-/// for the buffers, four steps, and 2 MiB for its program; counted 130), and with beads by
-/// 64 MiB for its 47.5 MiB, its program loaded in the first's granule (counted 66).
+/// rounded up to it, the smaller ones together, their sum up to the pool's step, [`POOL_CHUNK`], as
+/// they are the first buffers of the pool, trimmed before them) with the load of its program
+/// ([`OBSERVE_PROGRAM_BYTES`]), saturating at `u64::MAX`: checked with the transport's before the
+/// perfusion is solved ([`ensure_transport_fits`]) and against the free memory before the
+/// observation allocates any. The observation makes its arrays before the perfusion, in the pool
+/// its check trimmed: on an RTX 4090 the device's free memory fell by 32 MiB, one step of the pool,
+/// for its 2.6 MB on set 10 trees at 400 um, and by nothing more at its first snapshot (its kernels
+/// take no local memory, so the driver reserves none for them); on set 10 trees at 100 um with the
+/// shipped cell study's regions and MRI and a CT by 130 MiB for its buffers' 121.4 MiB (128 MiB for
+/// them, four steps, and 2 MiB for its program; counted 130 MiB), and with beads by 64 MiB for
+/// their 47.5 MiB, its program loaded in the first's granule (counted 66 MiB).
 pub fn observe_bytes(observe: &ObserveSizes) -> u64 {
     in_chunks(granule_bytes(&observe_buffers(observe))).saturating_add(OBSERVE_PROGRAM_BYTES)
 }

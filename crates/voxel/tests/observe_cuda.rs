@@ -958,6 +958,10 @@ fn at_100_um_the_observation_takes_of_the_driver_no_more_than_it_counts() {
     // and the device's free memory falls by no more than `observe_bytes` when the observation
     // loads its program and makes its arrays, as a run does before the perfusion, the pool
     // trimmed (the pool grows in steps of 32 MiB, and the program takes a granule of its own).
+    // With trees the fall equals the count (130 MiB) and with beads it is one granule below:
+    // the driver takes whole granules and steps, so the count has no margin and needs none. The
+    // free memory is the device's: the test runs alone (.config/nextest.toml) and needs an idle
+    // GPU, which no other process allocates on meanwhile (`CUDA_VISIBLE_DEVICES`).
     let Some(dev) = cuda_or_skip() else { return };
     let model = gadoxetate().0;
     let shipped = |mode: &str| -> Vec<VoxelRegion> {

@@ -347,10 +347,11 @@ On one RTX 4090 with 32 host threads (measured on 2026-12-07 with a release buil
 precision) the two studies at 100 um (2e8 voxels, 1200 steps of 0.25 s, 60 split steps of 5 s,
 seven output times and 61 curve times) take 140 s with beads and 154 s with trees, 23 s and 25 s
 more than the field alone at 100 um (117 s and 129 s): the cells' split steps take 5.0 and 4.6 s,
-the observation 7.2 and 8.4 s (the curves of the regions 4.6 and 4.5 s, the MRI and the images of
-the cells' species 2.4 and 2.3 s), and the store 15 s more, the five images of an output time (the
-field, the cells' three species and the MRI, 0.8 GB of values each at level 0) compressed by the
-store's writer while the steps run and, those of the last output time, after them. The steps' peak
+the observation 7.2 and 8.4 s (its setup 0.2 and 1.7 s, the curves of the regions 4.6 and 4.5 s,
+the MRI and the images of the cells' species 2.4 and 2.3 s), and the store 15 s more, the five
+images of an output time compressed by the store's writer while the steps run and, those of the
+last output time, after them: the field and the cells' three species, 0.8 GB of values each at
+level 0, and the MRI, which starts at level 2, 12.5 MB. The steps' peak
 on the device grows by 20.2 and 19.5 bytes per voxel to 100.9 and 100.2, and the card kept at
 least 19 % of its 24 GB free (the perfusion's solve, 20.0 GB, is the run's peak on the card with
 cells as without). The phases of `summary.json` add up to the total to within 1.5 s.
@@ -376,8 +377,9 @@ their table 5.4 GB) take 21.1 GB; with the CUDA context (0.4 GB) and the graph i
 cells the gadoxetate model adds 20.0 bytes per voxel of tissue (four stored states and the step in
 `float`), measured 18.9 with trees and 20.0 with beads, so set 10 at 200 um holds 99.8 and 100.7
 bytes per voxel with them and set 10 at 100 um with the MRI and the regions as well 100.9 with
-beads and 100.2 with trees (20.2 and 20.0 GB): a 24 GB card holds it with cells too, while set 1000 at 100 um with cells, 3.6 GB more, is refused before the
-perfusion, needing 24.9 GB of the 24.8 GB free. The transport's flows and the order of its sweep
+beads and 100.2 with trees (20.2 and 20.0 GB): a 24 GB card holds it with cells too, while set
+1000 at 100 um with cells, 3.6 GB more, is refused before the perfusion, needing 24.9 GB of the
+24.8 GB free. The transport's flows and the order of its sweep
 are built on the device from the perfusion's pressures there (the build of the flows), at a peak of
 69 bytes per voxel for set 10 with beads at 100 um and 88 for set 1000 in the trees mode (measured),
 below the sweep's. A grid too large is refused right after the perfusion problem is assembled,
