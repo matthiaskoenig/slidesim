@@ -1,33 +1,67 @@
 # Observation: MRI and CT
 
-!!! info "Planned"
+!!! success "Implemented on the CPU and on the GPU"
 
-    The observation operators are planned together with the coupling of the cell models. This
-    page describes how they are designed.
+    A voxel run computes an MRI signal and a CT attenuation for every voxel, writes them as
+    images of `result/3`, and reports the amounts, the mean concentrations and the signals over
+    the regions of the study as time courses (`crates/voxel/src/observe/`, on a GPU
+    `crates/voxel/kernels/observe.cu`). The study asks for them with `voxel.regions`,
+    `voxel.mri` and `voxel.ct` ([the contracts](../../contracts.md#the-voxel-engine)).
 
-The outputs that compare with imaging are computed from the concentrations of every fine voxel
-at every curve and output time: an MRI signal and a CT contrast per voxel, averaged over the
-blocks of fine voxels that make an imaging voxel (an MRI or CT voxel of 100 to 200 um holds 5^3
-to 10^3 voxels of 20 um), and summed over named regions as time courses.
+The outputs that compare with imaging are computed from the concentrations of every voxel of the
+grid at every curve and output time: an MRI signal and a CT attenuation per voxel, averaged over
+the blocks of voxels that make an imaging voxel (an MRI voxel of 100 to 200 um holds 5^3 to 10^3
+voxels of 20 um), and summed over named regions as time courses.
+
+## The compartments of a voxel
+
+A voxel \(v\) of tissue fraction \(\theta_v\) holds three compartments \(\chi\), each a share
+\(\epsilon_\chi\) of the voxel's volume:
+
+| Compartment | Share \(\epsilon_\chi\) | Concentration \(u_\chi\) |
+| --- | --- | --- |
+| blood of the tissue | \(\phi\, \theta_v\) for a field of porosity \(\phi\) | the transport's concentration of the voxel |
+| hepatocytes | \((1 - \phi)\, \theta_v\) | the cell model's `cell_species` of the agent, its amount over the cells' volume |
+| lumen of the vessels | \(1 - \theta_v\) in the trees mode, 0 with beads | the storage-weighted mean of the voxel's group of vessel pieces |
+
+A bead voxel holds none of them: its signal and its attenuation are NaN, and every mean below
+leaves it out. A field the cells do not take up, or a run without cells, has no concentration in
+the hepatocytes. The beads mode does not transport the trees, so its voxels have no lumen.
+
+**The lumen map.** The vessel pieces of the trees' graph lie each in the voxel of its midpoint
+([Grid and geometry](geometry.md)), and a voxel holding pieces makes a group of them; its lumen
+concentration is the mean of the pieces' concentrations weighted by their lumen volumes. A wide
+vessel crosses many voxels whose lumen fraction is high while the pieces lie along its axis, so
+every voxel with lumen (a tissue fraction below 1) takes the group of the voxel holding pieces
+nearest it through voxels with lumen: its own where it holds some, else the one a breadth-first
+search over the 26 neighbours reaches first, started from every voxel holding pieces at once, a
+level per step. Of the groups that reach a voxel in the same step it takes the one whose voxel is
+nearest by the distance of the voxels' centres, of equals the lowest voxel. A wall voxel of a wide
+vessel so takes the pieces of the middle voxel of its own cross-section, rather than those of a
+voxel along the vessel's axis that the search reaches in as many steps. A voxel with lumen that the
+search does not reach (its lumen touches no voxel holding pieces) counts with concentration 0; the
+summary counts the voxels with lumen and those not reached
+([voxel-summary/1](../../contracts.md#voxel-summary1)). The map is built once per run on the host,
+in parallel, the same on any number of threads.
 
 ## MRI: spoiled gradient echo
 
 **Relaxation.** A contrast agent shortens the longitudinal and transverse relaxation times of
 the water around it: it adds to the relaxation rates \(1/T_1\) and \(1/T_2^*\) in proportion to its
-concentration, by its relaxivities \(r_1\) and \(r_2^*\) (1/(mM s)). The compartments \(\chi\) of a
-voxel (blood in the sinusoids, the vessels' lumen, the hepatocytes) hold different
-concentrations, and the agent's relaxivity differs between them. With fast exchange of water
-between the compartments, that is exchange faster than the differences of their relaxation rates
-([Donahue et al. 1997](#references)), the voxel relaxes with a single rate, the volume-weighted
-sum
+concentration, by its relaxivities \(r_1\) and \(r_2^*\) (1/(mM s)). The compartments of a voxel
+hold different concentrations, and the agent's relaxivity differs between them. With fast
+exchange of water between the compartments, that is exchange faster than the differences of their
+relaxation rates ([Donahue et al. 1997](#references)), the voxel relaxes with a single rate, the
+volume-weighted sum
 
 \[
 \frac{1}{T_1} = \frac{1}{T_{1,0}} + \sum_\chi r_{1,\chi}\, \epsilon_\chi\, u_\chi, \qquad
 \frac{1}{T_2^*} = \frac{1}{T_{2,0}^*} + \sum_\chi r_{2,\chi}^*\, \epsilon_\chi\, u_\chi,
 \]
 
-over the compartments \(\chi\) with volume share \(\epsilon_\chi\) and concentration \(u_\chi\),
-with the relaxation times \(T_{1,0}\), \(T_{2,0}^*\) of the tissue without agent.
+over the agents and their compartments \(\chi\), with the relaxation times \(T_{1,0}\),
+\(T_{2,0}^*\) of the tissue without agent. The terms of each agent are added in the order blood,
+lumen, cells, in double precision.
 
 **Signal.** For a spoiled gradient echo sequence of repetition time \(T_R\), echo time \(T_E\)
 and flip angle \(\alpha\), the steady-state signal is ([Ernst and Anderson 1966](#references))
@@ -37,20 +71,39 @@ and flip angle \(\alpha\), the steady-state signal is ([Ernst and Anderson 1966]
 e^{-T_E / T_2^*}, \qquad E_1 = e^{-T_R / T_1},
 \]
 
-with \(\mathcal{S}_0\) the signal of the equilibrium magnetization. The MRI voxel's signal is the
-mean of the signals of its fine voxels. Signal, not concentration, is averaged: \(\mathcal{S}\) is
-not linear in the concentrations, so a voxel that mixes enhancing hepatocytes and dark vessels
-gives another signal than its mean concentration would, as a scanner sees it.
+with \(\mathcal{S}_0\) the signal of the equilibrium magnetization (`m0`).
 
-**Protocol.** The field strength, \(T_R\), \(T_E\), \(\alpha\), the relaxation times without agent
-and the relaxivities per compartment are inputs of the study. The defaults follow the gadoxetate
-model (`gdeobdtpa_liver.xml`: \(r_1 = 14.6\) 1/(mM s), \(T_{1,0} = 0.55\) s, \(T_{2,0}^* = 0.045\)
-s, \(T_R = 0.1\) s, \(T_E = 0.005\) s, \(\alpha = 80°\)), and for blood the relaxivities measured
-in rat blood and liver tissue at 1.41 to 7 T by [Ziemian et al. (2021)](#references), at the
-chosen field strength. [Rohrer et al. (2005)](#references) compare the relaxivities of the
-commercial agents in water and plasma from 0.47 to 4.7 T, and show why the solvent and the field
-strength of a relaxivity must match the protocol: protein binding, which gadoxetate shows,
-changes both dependencies.
+**The MRI volume.** The signal is computed per voxel of the grid and written as the image `mri`
+of the [result store](store.md), whose coarse levels take the plain mean of the finite signals of
+their blocks. Level \(m\) of the image, the protocol's `level`, is the MRI volume: each of its
+voxels is \(2^m\) voxels of the grid on a side and holds the mean of their signals. Signal, not
+concentration, is averaged: \(\mathcal{S}\) is not linear in the concentrations, so a voxel that
+mixes enhancing hepatocytes and dark vessels gives another signal than its mean concentration
+would, as a scanner sees it. The levels from \(m\) on are written at every output time, so the
+MRI volume has every output time even where `voxel.full_resolution_times` drops levels 0 and 1.
+The level is at most the grid's coarsest: set 10 at 1000 um has levels 0 and 1, at 400 um levels
+0 to 2. An MRI voxel is a power of two of the grid's voxels on a side, so it never cuts a voxel of
+the grid.
+
+**Protocol and defaults.** The field strength, \(T_R\), \(T_E\), \(\alpha\), \(\mathcal{S}_0\),
+the relaxation times without agent and the relaxivities of each agent per compartment are inputs
+of the study (`voxel.mri`). The defaults follow the gadoxetate model (`gdeobdtpa_liver.xml`:
+\(T_{1,0} = 0.55\) s, \(T_{2,0}^* = 0.045\) s, \(T_R = 0.1\) s, \(T_E = 0.005\) s, \(\alpha =
+80°\), \(\mathcal{S}_0 = 1\), and in the hepatocytes the model's \(r_1 = 14.6\) 1/(mM s)). The
+\(r_1\) of the blood defaults to gadoxetate's \(r_1\) in rat blood at 37 °C at the protocol's
+field strength `field_t`, from Table 2 of [Ziemian et al. (2021)](#references), who measured it
+in rat blood and liver tissue at five field strengths:
+
+| Field strength (T) | 1.41 | 1.5 | 3 | 4.7 | 7 |
+| --- | --- | --- | --- | --- | --- |
+| \(r_1\) in blood (1/(mM s)) | 7.5 | 8.1 | 6.4 | 6.4 | 6.2 |
+
+The lumen takes the blood's \(r_1\), and every \(r_2^*\) defaults to 0: the model fixes \(T_2^*\). A
+`field_t` other than these strengths is refused, and a study that leaves the blood's \(r_1\) of an
+agent to the table must give one. [Rohrer et al. (2005)](#references) compare the relaxivities of
+the commercial agents in water and plasma from 0.47 to 4.7 T, and show why the solvent and the field
+strength of a relaxivity must match the protocol: protein binding, which gadoxetate shows, changes
+both dependencies.
 
 ## CT: linear Hounsfield units
 
@@ -61,19 +114,52 @@ concentration, so CT is a generic linear output:
 \text{HU} = \text{HU}_0 + \sum_\chi \eta_\chi\, \epsilon_\chi\, u_\chi ,
 \]
 
-with a coefficient \(\eta_\chi\) (HU per mM) per agent and compartment from the study. Linear in the
-concentrations, the HU of an imaging voxel is the mean of its fine voxels.
+with a coefficient \(\eta_\chi\) (HU per mM, `k`) per agent and compartment from the study
+(`voxel.ct`), all required. Linear in the concentrations, the HU of a coarse voxel, the plain mean
+of its voxels', is the HU of its mean concentrations. The image `ct` is written at the levels of
+the image `mri`, so the CT at the MRI's resolution has every output time too; without MRI at the
+levels of a field.
 
-## Region curves and volumes
+## Region curves
 
-At a dense curve step (default 1 s) the engine reports, per named region (boxes in the study,
-and the whole domain): the amounts per compartment, the mean concentrations, the MRI signal and
-the HU, reduced on the GPU in a fixed order so that a run gives the same bits. At every output
-time it writes MRI and CT volumes at the imaging resolution (a multiple of the voxel size) to the
-[result store](store.md). The totals of the whole domain at the curve step (the amounts in the
-blood and in the lumen, the inflow and outflow per tag, the balance) are written today
-([Transport](transport.md#in-a-run)); the regions, the signals and the volumes come with the
-observation operators.
+A region is a box of the study, `[min_um, max_um)` on every axis: the voxels whose centres it
+holds, at most 1000 regions, and the whole grid `all` besides them. At every curve time (every
+`voxel.curve_dt`, by default the split step with cells) and every output time the run reports per
+region and per field:
+
+- the amounts in the blood and in the lumen, and for the field of the cells the field's amount in
+  the hepatocytes (the species of the coupled species' conservation law in the cells, each
+  weighted by its coefficient, the concentration the MRI and the CT see there);
+- the mean concentrations, each amount over the volume of its compartment in the region (NaN
+  where that volume is 0);
+- the mean MRI signal and the mean attenuation over the region's voxels with a finite signal.
+
+The lumen of a region is that of the pieces lying in its voxels; `all` adds the pieces outside
+the box, which lie in no region. These are the totals `region.<r>.*` of `result/3`
+([the contracts](../../contracts.md#result3)).
+
+**Reduction.** Every sum over voxels runs per fixed brick of \(16^3\) voxels, the voxels of a
+brick dealt to 32 lanes in a fixed order, with compensated (Neumaier) sums in double, and the
+bricks combined in a fixed tree (`crates/voxel/src/reduce.rs`). A brick that no region meets is
+skipped, and the quantities of a voxel are computed once for every region that holds it. The sum
+does not depend on how the voxels are split over threads, slabs or devices, so the curves are the
+same bits on any number of threads. A
+CUDA device reduces in the same shape without atomics (`kernels/reduce.cuh`): in double its
+amounts, volumes, means and CT are the CPU's bits and its MRI signals within 1e-13 of the CPU's,
+where the device's `exp` differs from the host's; in either precision two runs give the same
+bits. `all`'s amounts in the blood and in the lumen are the field's totals to 1e-12.
+
+**The shipped studies.** The cell studies of set 10 (`testdata/studies/voxels/
+vessels_10_ged_beads_cells.study.json` and `vessels_10_ged_trees_cells.study.json`) observe MRI
+at 3 T and two regions of 8 mm: `periportal`, the box from (16, 6, 6) to (24, 14, 14) mm around
+the arterial terminal of row 0 of the set's `T.arrow` at (20, 10, 10) mm, whose nearest venous
+terminal lies 14 mm away; and `pericentral`, the box from (0, 32.5, 8) to (7, 40.5, 16) mm around
+the venous terminal of row 0 at (2.8, 36.5, 11.8) mm, whose nearest arterial or portal terminal
+lies 22 mm away. The beads mode puts a bead on each of these terminals, the trees mode the well
+of a terminal. At 1000 um over the first 30 s of the constant infusion, the periportal signal
+rises at once, from 0.171 to 0.291 with beads and to 0.330 with trees, and the pericentral one
+only once the blood has crossed the tissue, to 0.194 and 0.283 (the test
+`the_shipped_cell_studies_run_on_the_cpu_at_1000_um`).
 
 ## References
 

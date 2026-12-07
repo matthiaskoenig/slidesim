@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use contracts::VoxelSummary;
+use contracts::{Scene, Study, VoxelSummary, check_voxels};
 use serde_json::{Value, json};
 use voxel::VoxelError;
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
@@ -19,7 +19,7 @@ use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
 use common::cells::{bolus, cells_section, cubic, gadoxetate, study_cells};
-use common::studies::{scratch, shipped_study};
+use common::studies::{scratch, shipped_named_study, shipped_study};
 
 /// The threads of the runs.
 const THREADS: usize = 4;
@@ -397,4 +397,74 @@ fn the_summary_of_a_run_with_cells_reads_back() {
         "{}",
         cells.model
     );
+}
+
+#[test]
+fn the_shipped_cell_studies_run_on_the_cpu_at_1000_um() {
+    // The shipped cell studies of set 10, beads and trees, at 1000 um over their first 30 s, as
+    // they ship (a constant infusion of 0.5 mM, the cells in single precision at rtol 1e-4, the
+    // CPU computing in double) but for the MRI's level: 1, the coarsest at 1000 um, where the
+    // studies' 2 needs a finer grid. The balance of the blood, the lumen and the cells closes;
+    // the MRI curve of each region is finite, flat until the agent reaches the region and rising
+    // from then on; and the periportal box, around an arterial bead or terminal, is brighter than
+    // the pericentral one, around a venous one, at every curve time after 0.
+    let dir = dir("shipped");
+    for mode in ["beads", "trees"] {
+        let name = format!("vessels_10_ged_{mode}_cells");
+        // As shipped, at 400 um, the study and its MRI level 2 pass the checks.
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../testdata/studies/voxels/{name}.study.json"));
+        let shipped = Study::load(&shipped).unwrap();
+        check_voxels(&shipped, &Scene::load(&shipped.scene).unwrap()).unwrap();
+        assert_eq!(
+            shipped.voxel.as_ref().unwrap().mri.as_ref().unwrap().level,
+            2
+        );
+        let study = shipped_named_study(&dir, &name, VOXEL_UM, |study| {
+            study["time"]["end"] = Value::from(30.0);
+            study["time"]["outputs"] = json!([0.0, 15.0, 30.0]);
+            study["voxel"]["mri"]["level"] = Value::from(1);
+        });
+        let out = dir.join(mode);
+        let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+        let worst = worst_residual(&out);
+        eprintln!("{mode}: the worst residual {worst:.3e}");
+        assert!(worst <= 1e-12, "{mode}: {worst}");
+        assert_eq!(
+            total(&out, "time"),
+            [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0],
+            "{mode}"
+        );
+        let observation = summary.observation.as_ref().expect("an observation");
+        assert_eq!(observation.regions, ["all", "periportal", "pericentral"]);
+        assert_eq!(observation.mri_level, Some(1));
+        for region in &observation.regions {
+            let mri = total(&out, &format!("region.{region}.mri"));
+            eprintln!("{mode} {region}: the MRI signal {mri:.4?}");
+            assert!(
+                mri.iter().all(|s| s.is_finite()),
+                "{mode} {region}: {mri:?}"
+            );
+            let reached = (mri.iter().position(|&s| s > mri[0]))
+                .unwrap_or_else(|| panic!("{mode} {region}: no agent within 30 s: {mri:?}"));
+            assert!(
+                mri[..reached].iter().all(|&s| s == mri[0]),
+                "{mode} {region}: {mri:?}"
+            );
+            assert!(
+                mri[reached..].windows(2).all(|w| w[1] > w[0]),
+                "{mode} {region}: {mri:?}"
+            );
+        }
+        let periportal = total(&out, "region.periportal.mri");
+        let pericentral = total(&out, "region.pericentral.mri");
+        assert_eq!(
+            periportal[0], pericentral[0],
+            "{mode}: the tissue without agent"
+        );
+        assert!(
+            (periportal.iter().zip(&pericentral).skip(1)).all(|(pp, pc)| pp > pc),
+            "{mode}: {periportal:?} {pericentral:?}"
+        );
+    }
 }

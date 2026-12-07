@@ -431,3 +431,48 @@ single level whose coarse solve is a direct one, and the first step alone took 7
 on several the coarse solve is `PCGAMG`
 ([the 3D solver results](results/2026-12-lobule-3d-solvers.md)). The scaling past that is poor,
 1.34 times from 4 processes to 16 for 553,482 tetrahedra.
+
+### Gadoxetate on the voxel grid
+
+The [voxel simulator](methods/voxel/index.md) runs the same block on a regular grid, on one
+process, on the CPU or on a CUDA GPU. Its studies are in `testdata/studies/voxels`, each with the
+field and the output times of `vessels_10_ged`, from an empty tissue, and a fixed step of 0.25 s,
+at 400 um (250 x 250 x 50 voxels):
+
+| Study | Scene | What it shows |
+| --- | --- | --- |
+| `vessels_10_ged_beads.study.json`, `vessels_10_ged_beads_10s.study.json` | `vessels_10_ged_beads.scene.json`: the terminals as beads of 1200 um, the trees not simulated | gadoxetate carried through the tissue for 300 s (the second: its first 10 s), the transport alone |
+| `vessels_10_ged_trees.study.json` | `vessels_10_ged_trees.scene.json`: the trees as graphs of vessel pieces, the lumen carved, the terminals as wells of 4000 um | the same through the trees and the tissue, from the roots |
+| `vessels_10_ged_beads_cells.study.json`, `vessels_10_ged_trees_cells.study.json` | the scenes above | the transport with the liver model `gdeobdtpa_liver.xml` in every tissue voxel (split step 5 s, `rtol` 1e-4, single precision on a GPU), the MRI of the tissue at 3 T, and the curves of a periportal and a pericentral box |
+
+```bash
+target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads_cells.study.json \
+  --out ged-voxels
+```
+
+The run takes about 170 s with beads and 180 s with trees on 8 CPU threads of an Intel Core
+i7-12700 (measured 2026-12-07; `--device cpu`, the default runs on a GPU where one opens). The
+store `ged-voxels/result.zarr` ([result/3](contracts.md#result3)) holds the blood's concentration,
+each stored species of the cells, and the MRI signal per voxel at the seven output times, the MRI
+volume at level 2 (1.6 mm voxels), and the curves of the regions every 5 s. The two regions are
+boxes of 8 mm, `periportal` around the arterial terminal of row 0 of the set's `T.arrow` at (20, 10,
+10) mm and `pericentral` around the venous terminal of row 0 at (2.8, 36.5, 11.8) mm, the venous
+terminal farthest from any inflow, 22 mm from the nearest arterial or portal one
+([Observation](methods/voxel/observation.md#region-curves)). The mean MRI signal of each:
+
+| Time (s) | 0 | 5 | 15 | 30 | 60 | 120 | 300 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| beads, periportal | 0.171 | 0.221 | 0.252 | 0.292 | 0.362 | 0.469 | 0.648 |
+| beads, pericentral | 0.171 | 0.171 | 0.179 | 0.197 | 0.233 | 0.298 | 0.441 |
+| trees, periportal | 0.171 | 0.286 | 0.304 | 0.330 | 0.374 | 0.442 | 0.556 |
+| trees, pericentral | 0.171 | 0.185 | 0.254 | 0.282 | 0.324 | 0.389 | 0.507 |
+
+The periportal box brightens at once: its blood is at the inflow's 0.5 mM within seconds (0.47
+mM with beads at 5 s, the wells of the trees fill it whole), and its hepatocytes take up from
+there. The pericentral box waits for the blood to cross the tissue, longest with beads, where its
+blood holds 0.001 mM at 5 s and 0.12 mM at 30 s, and stays darker throughout, its hepatocytes at
+less than half the periportal ones' gadoxetate at 300 s with beads (0.35 against 0.78 mM). The
+MRI follows the hepatocytes, whose relaxivity (14.6 1/(mM s)) is more than twice the blood's
+(6.4 at 3 T) and whose share of the voxel is 85 % of its tissue. The test
+`the_shipped_cell_studies_run_on_the_cpu_at_1000_um` runs both studies at 1000 um over their
+first 30 s and holds the balance and this contrast.

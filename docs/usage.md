@@ -324,7 +324,24 @@ cells of ged: 12 split steps of at most 5.000e0 s, 7716 steps accepted and 0 rej
 The voxel engine compiles the cell model at the start of the run, before the perfusion is solved:
 on the CPU as C++17 with `$CXX -x c++ -std=c++17` (or `c++`), cached as below; on a GPU with NVRTC,
 the model and its coupling in one program, its PTX cached in `$XDG_CACHE_HOME/slidesim/nvrtc` (or
-`~/.cache/slidesim/nvrtc`) as the engine's other kernels.
+`~/.cache/slidesim/nvrtc`) as the engine's other kernels. The store gets an image per species state
+the cells store (`cells.<state>`), its concentration in its compartment at every output time.
+
+A study with `voxel.regions`, `voxel.mri` or `voxel.ct` observes the run
+([Observation](methods/voxel/observation.md)): at every curve and output time the totals get, per
+region (`all`, the whole grid, first) and field, the amounts and the mean concentrations in the
+blood, the lumen and the cells, the mean MRI signal and the mean attenuation (`region.<r>.*`); at
+every output time the store gets the images `mri` and `ct`, level `voxel.mri.level` of `mri` the
+MRI volume (the root attribute `mri_level`), and the summary gets `observation`. The two cell
+studies of set 10 run the gadoxetate model in every tissue voxel with the MRI at 3 T and the
+curves of a periportal and a pericentral box:
+
+```bash
+# Set 10 at 400 um with beads for 300 s: about 170 s on 8 CPU threads of an Intel Core i7-12700
+# (the trees study about 180 s).
+target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads_cells.study.json \
+  --out out --device cpu
+```
 
 A line on stderr lists the parts of the study the engine does not run (`cells.solver` where it is
 `engine`, a non-empty `cells.outputs`, `result.raster`, `time.adaptive`, the finite elements'

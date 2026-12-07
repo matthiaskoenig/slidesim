@@ -1,13 +1,15 @@
 # Cell models on the GPU
 
-!!! info "Coupling on the GPU and on the CPU"
+!!! success "Implemented on the GPU and on the CPU"
 
     The `cuda` target of sbmlsim-core, available since 0.69.0 (current release 0.72.3), generates
     the Rodas3 kernel described below from an SBML model. Its coupling to the voxel transport
     (Strang splitting, the closed voxel, the conservation projection) runs where the transport
     runs: on a CUDA GPU a thread per tissue voxel in the run's precision, the model's source and
     the coupling compiled together at run time; on the CPU in double, the same source compiled
-    on the host.
+    on the host (`crates/voxel/src/cells/`, `crates/voxel/kernels/cells.cu`). The cell studies
+    of `testdata/studies/voxels` run the gadoxetate model in every tissue voxel of set 10, with
+    the MRI of the hepatocytes ([Observation](observation.md)).
 
 Every voxel holds a cell model: the hepatocytes of the voxel and the blood they exchange with.
 The first model is the liver model of gadoxetate (`testdata/models/gdeobdtpa_liver.xml`, five
@@ -95,24 +97,46 @@ result.</figcaption>
 
 During the cell step each voxel is closed: `ged_ext` is a dynamic state of the model holding the
 voxel's blood, and the exchange with the cells is the change of the blood amount over the step,
-so the mass balance closes by construction. The stiff uptake lives inside the implicit Rosenbrock
-step, which is why the driven coupling of the finite elements (an implicit sink of the cells
-inside the transport solve, [Cell models](../cells.md#driven-coupling)) is not needed here.
-Strang splitting is second order in \(\tau\) for smooth problems and symmetric; the error of the
-split is checked against smaller split steps.
+so the mass balance closes by construction. With the voxel's volume \(H = h^3\), its blood volume
+\(S = \phi\, \theta\, H\) and the transport's concentration \(u\), the blood holds the amount \(A =
+S\, u\) (in single precision plus the voxel's register, which keeps what the rounding of \(u\)
+leaves out). The coupled species \(\ell\) of the model starts the step at \(y_\ell = A / H\), the
+other states where the voxel's last step left them, and the total \(T_j = \sum_{k \in j} w_k\,
+y_k\) of every conservation law \(j\) of the model is taken in double before the step, the coupled
+species' term from \(A\) in double. After the integration and the projection below, the blood
+takes what the law of the coupled species leaves for it,
 
-**Conservation.** In `float` at rtol 1e-4 the conserved pools of a model drift (about 3e-4 per
-hour in the spike). After each split step every run, in either precision, projects the states of
-each voxel back onto the model's linear conservation laws, the totals the closed voxel keeps
-([Shampine 1999](#references) discusses such projections and when they help): the species states
-below 0 are set to 0; for each law, with \(T\) its total before the split step and \(s\) its sum
-after, the law's states other than the coupled species are scaled by \(T / s\); and the rest of
-the coupled law's total goes to the blood. In double the projection stays at the rounding; the
-double runs at rtol 1e-6 serve for validation. On the GPU in `float` at rtol 1e-4 (a closed box of
-400 um voxels, split steps of 5 s, an hour) each voxel's pool of the coupled law, its blood with
-the register of the blood's rounding and the law's states in the cells, moved by at most 2.3e-16
-of itself: the blood's share is the rest of the total, so the pool closes to the rounding of
-double; with the blood taken from the integrator's own coupled species instead, it moved 1.5e-6.
+\[
+A' = H\, \frac{T - \sum_{k \in \text{law},\, k \ne \ell} w_k\, y_k}{w_\ell}, \qquad
+u' = \frac{A'}{S} \quad (0 \text{ where } A' \le 0),
+\]
+
+with \(T\) and \(w_k\) the total and the coefficients of that law. The voxel's exchange with its
+cells over the split step is \(A - A'\), and its total of the law is exact by construction to the
+rounding of double. Bead voxels and voxels without tissue hold no cell. On the CPU the step is
+`voxel::cells::coupling::couple`, which the CUDA kernel repeats operation for operation. The stiff
+uptake lives inside the implicit Rosenbrock step, which is why the driven coupling of the finite
+elements (an implicit sink of the cells inside the transport solve, [Cell
+models](../cells.md#driven-coupling)) is not needed here. Strang splitting is second order in
+\(\tau\) for smooth problems and symmetric, and so it is in a run: on set 10 with trees at 1000 um,
+an inflow rising over 2 s, the cells' amount at 20 s at the split steps 2, 1, 0.5 and 0.25 s differs
+between successive ones by 1.39e10, 3.46e9 and 8.76e8 mM um^3, falling by 2^2.005 and 2^1.982 per
+halving; Lie splitting (the cells after the whole step of the transport) falls by 2^0.960 and
+2^0.979 (the test `the_split_error_falls_with_the_split_step` holds the order at 1.5 or more).
+
+**Conservation.** In `float` at rtol 1e-4 the conserved pools of a model drift (about 3e-4 per hour
+in the spike). After each split step every run, in either precision, projects the states of each
+voxel back onto the model's linear conservation laws, the totals the closed voxel keeps ([Shampine
+1999](#references) discusses such projections and when they help): the species states below 0 are
+set to 0; for each law (the laws are disjoint, their coefficients \(\ge 0\), which the model's load
+checks), with \(T\) its total before the split step and \(s\) its sum after, the law's states other
+than the coupled species are scaled by \(T / s\) where \(s > 0\); and the rest of the coupled law's
+total goes to the blood, \(A'\) above. In double the projection stays at the rounding; the double
+runs at rtol 1e-6 serve for validation. On the GPU in `float` at rtol 1e-4 (a closed box of 400 um
+voxels, split steps of 5 s, an hour) each voxel's pool of the coupled law, its blood with the
+register of the blood's rounding and the law's states in the cells, moved by at most 2.3e-16 of
+itself: the blood's share is the rest of the total, so the pool closes to the rounding of double;
+with the blood taken from the integrator's own coupled species instead, it moved 1.5e-6.
 
 ## References
 
