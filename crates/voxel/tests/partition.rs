@@ -194,7 +194,7 @@ fn the_crossings_follow_the_plans_upwind_graph() {
         let (problem, flow, field) = set_10_flow_at(mode, 1000.0);
         let options = Default::default();
         let plan = on_one_thread(|| TransportPlan::new(&problem, &flow, &field, &options)).unwrap();
-        let weights = layer_weights(&problem, Axis::X);
+        let weights = on_one_thread(|| layer_weights(&problem, Axis::X));
         let partition = Partition::new(problem.grid.dims, Axis::X, 3, 2, &weights).unwrap();
         let counted = on_one_thread(|| count_crossings(&problem, &flow, &partition)).unwrap();
         let expected = crossings_of_plan(&problem, &plan, &partition);
@@ -229,13 +229,14 @@ fn flow_along_x() -> (PerfusionProblem, PerfusionSolution) {
 fn a_box_cut_three_times_along_its_flow_takes_four_passes() {
     let (problem, flow) = flow_along_x();
     let dims = problem.grid.dims;
-    let along = Partition::new(dims, Axis::X, 4, 1, &layer_weights(&problem, Axis::X)).unwrap();
+    let weights = |axis| on_one_thread(|| layer_weights(&problem, axis));
+    let along = Partition::new(dims, Axis::X, 4, 1, &weights(Axis::X)).unwrap();
     let count = PassCount::of(&on_one_thread(|| count_crossings(&problem, &flow, &along)).unwrap());
     assert_eq!(count.passes, 4);
     // The tissue cells downwind of one, two and three cuts: x = 1 to 47, 1 to 31 and 1 to 15.
     let layer = 32 * 4;
     assert_eq!(count.revisited, vec![47 * layer, 31 * layer, 15 * layer]);
-    let across = Partition::new(dims, Axis::Y, 2, 1, &layer_weights(&problem, Axis::Y)).unwrap();
+    let across = Partition::new(dims, Axis::Y, 2, 1, &weights(Axis::Y)).unwrap();
     let count =
         PassCount::of(&on_one_thread(|| count_crossings(&problem, &flow, &across)).unwrap());
     assert_eq!(count.passes, 1);

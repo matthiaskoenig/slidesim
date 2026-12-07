@@ -33,19 +33,24 @@ pub const ALIGN_LEVELS: usize = 4;
 /// a run of whole groups of `ALIGN` layers (the last group of the grid with its remainder).
 pub const ALIGN: usize = 1 << ALIGN_LEVELS;
 
-/// The axis a run's partition cuts along by default, provisionally x: the measured passes
-/// ([`passes`]; the table in `docs/methods/voxel/transport.md`, "Across several cards") are far
-/// above the scale-up's stop rule of 8 on every axis measured, and the axis awaits the ruling on
-/// the partition.
+/// The axis a run's partition cuts along by default: y, the fewest passes of a step on the data
+/// of a run ([`emulate`]; the tables in `docs/methods/voxel/transport.md`, "Across several
+/// cards"). The most passes of a step over the steps measured, in single and double precision
+/// (single before the flush of subnormals; 5 cards, K blocks per card):
 ///
 /// ```text
-/// passes, 5 cards, K = 1           x      y      z
-/// set 10 beads, 100 um           157    197   >256
-/// set 10 trees, 100 um           228    181   >256
-/// set 1000 trees, 100 um         160    145    209
-/// set 1000 trees, 50 um         >256      -      -   (2 cards along x: 191)
+/// single / double             x, K = 1  y, K = 1  x, K = 4  y, K = 4
+/// set 10 beads, 200 um          7 / 10    7 / 11   13 / 17   10 / 13
+/// set 10 trees, 200 um          8 / 11    8 / 12   14 / 17   12 / 16
+/// set 10 beads, 100 um          8 / 12    8 / 11         -   10 / 15
+/// set 10 trees, 100 um         10 / 15    8 / 12         -   13 / 16
+/// set 1000 trees, 100 um       10 / 16   11 / 15         -   11 / 15
 /// ```
-pub const DEFAULT_AXIS: Axis = Axis::X;
+///
+/// The axes differ little with one block per card, but for set 10 trees at 100 um, where y needs
+/// fewer; with blocks y needs fewer throughout. The structural bound ([`passes`]) is far above
+/// these on every axis.
+pub const DEFAULT_AXIS: Axis = Axis::Y;
 
 /// An axis of the grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -105,9 +110,9 @@ pub fn layer_weights(problem: &PerfusionProblem, axis: Axis) -> Vec<u64> {
         )
         .reduce(
             || vec![0u64; grid.dims[a]],
-            |mut a, b| {
-                a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
-                a
+            |mut sum, part| {
+                sum.iter_mut().zip(part).for_each(|(s, p)| *s += p);
+                sum
             },
         )
 }
