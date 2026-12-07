@@ -138,6 +138,20 @@ register of the blood's rounding and the law's states in the cells, moved by at 
 itself: the blood's share is the rest of the total, so the pool closes to the rounding of double;
 with the blood taken from the integrator's own coupled species instead, it moved 1.5e-6.
 
+## Performance
+
+On one RTX 4090 in `float` (measured on 2026-12-07 with a release build and 32 host threads), the
+shipped cell studies of set 10 at 100 um (2e8 voxels, the gadoxetate model in every tissue voxel,
+300 s in 60 split steps of 5 s at rtol 1e-4, the MRI and two regions observed) take 140 s with
+beads and 154 s with trees, 23 s and 25 s more than the field alone (the design's gate: 38 s).
+The cells' 60 split steps take 5.0 and 4.6 s, some 80 ms each for 2.6e10 and 2.5e10 accepted
+Rodas3 steps of the voxels (2 % and 1.4 % rejected); the observation 7.2 and 8.4 s; the store of
+the images of the cells' three species and the MRI 15 s, mostly in the store's writer beside the
+steps. The model's four stored states and the step add 20.2 and 19.5 bytes per voxel to the steps'
+peak on the device (the gate: 30), 100.9 and 100.2 in all, which leaves at least 19 % of the
+card free. The balance residual of the field stays at 2.2e-16 and 2.9e-16, the largest projection
+onto the conservation laws is 5.8e-7 and 6.2e-7, and no stored value is negative.
+
 ## References
 
 - Hairer E, Wanner G (1996). *Solving Ordinary Differential Equations II: Stiff and

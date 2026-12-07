@@ -343,6 +343,18 @@ target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads_cells.s
   --out out --device cpu
 ```
 
+On one RTX 4090 with 32 host threads (measured on 2026-12-07 with a release build, in single
+precision) the two studies at 100 um (2e8 voxels, 1200 steps of 0.25 s, 60 split steps of 5 s,
+seven output times and 61 curve times) take 140 s with beads and 154 s with trees, 23 s and 25 s
+more than the field alone at 100 um (117 s and 129 s): the cells' split steps take 5.0 and 4.6 s,
+the observation 7.2 and 8.4 s (the curves of the regions 4.6 and 4.5 s, the MRI and the images of
+the cells' species 2.4 and 2.3 s), and the store 15 s more, the five images of an output time (the
+field, the cells' three species and the MRI, 0.8 GB of values each at level 0) compressed by the
+store's writer while the steps run and, those of the last output time, after them. The steps' peak
+on the device grows by 20.2 and 19.5 bytes per voxel to 100.9 and 100.2, and the card kept at
+least 19 % of its 24 GB free (the perfusion's solve, 20.0 GB, is the run's peak on the card with
+cells as without). The phases of `summary.json` add up to the total to within 1.5 s.
+
 A line on stderr lists the parts of the study the engine does not run (`cells.solver` where it is
 `engine`, a non-empty `cells.outputs`, `result.raster`, `time.adaptive`, the finite elements'
 `solver` and `mesh` options) where the study names them.
@@ -363,8 +375,8 @@ their table 5.4 GB) take 21.1 GB; with the CUDA context (0.4 GB) and the graph i
 3.6 GB of the card's 25.3 GB free, 14 % (the least of samples of `nvidia-smi` every 100 ms). With
 cells the gadoxetate model adds 20.0 bytes per voxel of tissue (four stored states and the step in
 `float`), measured 18.9 with trees and 20.0 with beads, so set 10 at 200 um holds 99.8 and 100.7
-bytes per voxel with them and set 10 at 100 um with beads 100.7 (20.1 GB): a 24 GB card holds it
-with cells too, while set 1000 at 100 um with cells, 3.6 GB more, is refused before the
+bytes per voxel with them and set 10 at 100 um with the MRI and the regions as well 100.9 with
+beads and 100.2 with trees (20.2 and 20.0 GB): a 24 GB card holds it with cells too, while set 1000 at 100 um with cells, 3.6 GB more, is refused before the
 perfusion, needing 24.9 GB of the 24.8 GB free. The transport's flows and the order of its sweep
 are built on the device from the perfusion's pressures there (the build of the flows), at a peak of
 69 bytes per voxel for set 10 with beads at 100 um and 88 for set 1000 in the trees mode (measured),
@@ -374,7 +386,7 @@ arrays, which the run makes before the perfusion, with the build of the flows as
 sweep, and the graph of a step
 at a depth of eight times the grid's voxels along x, y and z together, above the depths measured (at
 most 7.1 times), and the transport checks again with its depth before it allocates. The host needs
-at least 200 bytes per voxel on the CPU and 47 with a GPU (about 10 % below the peak of the run's
+at least 198 bytes per voxel on the CPU and 47 with a GPU (about 10 % below the peak of the run's
 phases measured: on the CPU the plan of the first field, the perfusion's problem and solution
 dropped before the last field's transport; on a GPU the perfusion, whose pressures stay on the
 device for the plan, the faces' conductances copied beside them, the plan and the steps taking 20 to
@@ -388,11 +400,11 @@ the flows; with cells each tissue voxel's cell adds 8 bytes per value on the CPU
 stored states, and 4 for its voxel's index, and on a GPU, which holds the cells, at most 5 bytes per
 voxel to the plan and the steps, below the perfusion's peak; the observation, the images of the
 cells' species and the regions, the MRI and the CT, shares the problem's tissue fractions and adds
-its lumen map to the perfusion and the plan, at most 1.3 bytes per voxel and not counted, and to
+its lumen map to the perfusion and the plan, at most 1.4 bytes per voxel and not counted, and to
 the steps its images at an output time, made (on a GPU on the device) and handed to the writer one
 at a time, and on a GPU the tissue fractions it keeps once the problem is dropped: at least 3 bytes
-per voxel on the CPU and 6 on a GPU, measured at least 3.8 and 7.0 on set 10 with trees at 200
-um); a grid the host has too little
+per voxel on the CPU and 6 on a GPU, measured at least 4.0 on set 10 with beads and 7.0 with
+trees at 200 um); a grid the host has too little
 memory for is refused before the vessel set is read. The well links of the trees mode
 take no host memory that grows with them: the CPU's sweep finds them from the terminals' balls, and
 a GPU builds their table on the device. On one RTX 4090 (measured on 2026-12-06, 32 host threads) a
