@@ -403,7 +403,7 @@ mod tests {
     use crate::VoxelError;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, GRANULE, ObserveSizes, POOL_MINIMUM, cells_bytes, early_depth, flows_bytes,
+        FlowCounts, GRANULE, ObserveSizes, POOL_CHUNK, cells_bytes, early_depth, flows_bytes,
         observe_bytes, output_bytes, plan_build_bytes, sweep_budget_bytes, sweep_bytes,
         transport_bytes, voxel_map_bytes,
     };
@@ -541,7 +541,8 @@ mod tests {
                 // before the perfusion; the cells make theirs after the build.
                 let build = plan_build_bytes(&sizes, false, precision)
                     + observe.map_or(0, |o| observe_bytes(&o));
-                let bound = build.max(arrays);
+                // The greater in the pool's steps, as the pool rounds the sum of its buffers.
+                let bound = build.max(arrays).next_multiple_of(POOL_CHUNK);
                 let fit =
                     |free| ensure_fields_fit(&problem, &fields, cells, observe, precision, free);
                 assert!(fit(bound).is_ok());
@@ -597,13 +598,18 @@ mod tests {
         };
         for precision in [Precision::Single, Precision::Double] {
             let build = plan_build_bytes(&sizes, false, precision);
-            // At least the pool's minimum, which the driver takes for the observation.
+            // At least the pool's step, which the driver takes for the observation at the least.
             let observe = observe_bytes(&observed);
-            assert!(observe >= POOL_MINIMUM, "{observe}");
+            assert!(observe >= POOL_CHUNK, "{observe}");
             let fit = |observed: Option<&ObserveSizes>, free: u64| {
                 ensure_transport_fits(&sizes, false, &["ged"], None, observed, precision, free)
             };
-            for (observed, bound) in [(Some(&observed), build + observe), (None, build)] {
+            // Their sum in the pool's steps.
+            let pool = |bytes: u64| bytes.next_multiple_of(POOL_CHUNK);
+            for (observed, bound) in [
+                (Some(&observed), pool(build + observe)),
+                (None, pool(build)),
+            ] {
                 assert!(fit(observed, bound).is_ok());
                 let refused = fit(observed, bound - 1);
                 let Err(VoxelError::Memory { needed, free, .. }) = refused else {

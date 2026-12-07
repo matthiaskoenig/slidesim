@@ -71,6 +71,26 @@ pub fn on_cuda(
     Transport::on_device(&flows, problem, field, options, dt, precision).unwrap()
 }
 
+/// [`on_cuda`] of each of `fields` on the same flows, built once on `dev`, as a run of several
+/// fields builds them.
+pub fn fields_on_cuda(
+    problem: &PerfusionProblem,
+    flow: &PerfusionSolution,
+    fields: &[FieldSpec],
+    options: &VoxelOptions,
+    dt: f64,
+    dev: &CudaDevice,
+    precision: Precision,
+) -> Vec<Transport> {
+    let perfusion = DevicePerfusion::upload(problem, flow, dev)
+        .unwrap()
+        .with_precision(precision);
+    let flows = DeviceFlows::build(problem, perfusion, dev).unwrap();
+    (fields.iter())
+        .map(|field| Transport::on_device(&flows, problem, field, options, dt, precision).unwrap())
+        .collect()
+}
+
 /// `n` concentrations in `[0, 1)` from the seed `seed`: splitmix64's sequence, the top 53 bits of
 /// each draw over `2^53`.
 pub fn random_state(n: usize, seed: u64) -> Vec<f64> {

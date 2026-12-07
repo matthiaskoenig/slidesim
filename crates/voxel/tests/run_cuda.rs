@@ -15,12 +15,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use contracts::{Precision, Study, VoxelSummary, voxel_field};
+use contracts::{Precision, Study, VoxelPhases, VoxelSummary, voxel_field};
 use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    CELLS_BYTES_PER_VOXEL_MAX, POOL_MINIMUM, cells_bytes, observe_buffers, observe_bytes,
+    CELLS_BYTES_PER_VOXEL_MAX, POOL_CHUNK, cells_bytes, observe_buffers, observe_bytes,
 };
 use voxel::observe::Observation;
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
@@ -213,8 +213,8 @@ fn keep_lines() {
 #[test]
 fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     // Set 10 trees at 400 um, whose transport's flows and arrays need 239 MB of device memory at
-    // the higher of their build's peak and the sweep's, seven times the driver pool's least
-    // (`POOL_MINIMUM`), with all the device's memory but 64 MiB taken by a buffer of the test:
+    // the higher of their build's peak and the sweep's, seven times the driver pool's step
+    // (`POOL_CHUNK`), with all the device's memory but 64 MiB taken by a buffer of the test:
     // the run is refused with the transport's need and
     // the free bytes once the problem is assembled, before the perfusion is solved (no progress
     // line of it), and leaves no output. The free memory is the device's: the test runs alone
@@ -244,7 +244,7 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
         "the transport of field 'ged' (the build of its flows and its arrays, before the depth of \
          its sweep is known)"
     );
-    assert!(free < needed && *needed > 4 * POOL_MINIMUM, "{error}");
+    assert!(free < needed && *needed > 4 * POOL_CHUNK, "{error}");
     let lines = LINES.lock().unwrap().clone();
     assert_eq!(lines, ["voxel run: setup"]);
     assert!(
@@ -578,7 +578,11 @@ fn a_cuda_run_with_cells_closes_its_balance() {
     // at most 1e-12 in double and 1e-6 in single, the design's gates; in single too at most
     // 1e-12, the rounding of double sums, since the registers keep what the rounding of the
     // values to `float` leaves out (a register lost shows above it); the cells take up agent,
-    // and their phase is their setup and their split steps, the latter timed and not 0.
+    // and their phase is their setup and their split steps, the latter timed and not 0; the
+    // phases add up to the total within 0.5 s and 2 % of it (the gaps measured 0.016 to 0.029 s
+    // of totals of 2.4 to 3.8 s; the transport's last half step before a stop, waited for at the
+    // cells' totals there, once fell between them: 1.2 s of 3.8 s here, some 55 s of a run at
+    // 100 um), also with a second field beside the cells' one.
     let Some(_dev) = cuda_or_skip() else { return };
     for mode in ["trees", "beads"] {
         // The design's gate and the rounding of double sums.
@@ -619,8 +623,47 @@ fn a_cuda_run_with_cells_closes_its_balance() {
                 "{mode} in {precision:?}: {timings:?}, the phase {}",
                 summary.phases.cells
             );
+            phases_add_up(&summary.phases, &format!("{mode} in {precision:?}"));
         }
     }
+    // A second field beside the cells' one (trees, single): it steps from stop to stop, and its
+    // steps' work, waited for at the stop, counts in the transport's phase too.
+    let dir = scratch("cells-balance-two-fields");
+    let study = cells_study(&dir, "trees", 400.0, Precision::Single, &[0.0, 20.0, 60.0]);
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
+    let mut other = doc["fields"][0].clone();
+    other["id"] = Value::from("other");
+    doc["fields"].as_array_mut().unwrap().push(other);
+    let mut inflow = doc["voxel"]["inflow"].as_array().unwrap().clone();
+    for table in inflow.clone() {
+        let mut table = table.clone();
+        table["field"] = Value::from("other");
+        inflow.push(table);
+    }
+    doc["voxel"]["inflow"] = Value::from(inflow);
+    std::fs::write(&study, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    let summary = run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(THREADS)).unwrap();
+    assert_eq!(summary.transport.len(), 2);
+    phases_add_up(&summary.phases, "trees in Single with two fields");
+}
+
+/// Asserts that the phases `phases` of the run `what` add up to its total, within 0.5 s and 2 %
+/// of it.
+fn phases_add_up(phases: &VoxelPhases, what: &str) {
+    let sum = phases.setup
+        + phases.perfusion
+        + phases.transport
+        + phases.cells
+        + phases.observation
+        + phases.output;
+    eprintln!(
+        "{what}: the phases {sum:.3} s of the total {:.3} s",
+        phases.total
+    );
+    assert!(
+        sum <= phases.total && phases.total - sum <= 0.5 + 0.02 * phases.total,
+        "{what}: {phases:?}"
+    );
 }
 
 #[test]

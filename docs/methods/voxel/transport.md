@@ -490,13 +490,14 @@ amount ([On the GPU](#on-the-gpu)), with the remainder register carrying the rou
 
 ## In a run
 
-`slidesim run` transports each field of a voxel study after the steady perfusion, on the same device
-and in the same precision, one field after the other: a field's plan and its state exist while it
-runs. Every step is `time.dt`: the summary records it with the diffusion bound, the steps taken, the
-depth of the sweep, the Courant number and the balance residual, and the run prints them in a line
-per field. Before the perfusion is solved the run checks every field's bound ([Time step and the
-diffusion bound](#time-step-and-the-diffusion-bound)) and refuses a step above one, so that no field
-has stepped before the study is refused; the voxel studies that ship step with 0.25 s.
+`slidesim run` transports every field of a voxel study after the steady perfusion, on the same
+device and in the same precision, all of them together from stop to stop: every field's plan and
+state exist for the whole run (on a GPU the fields share the flows). Every step is `time.dt`: the
+summary records it with the diffusion bound, the steps taken, the depth of the sweep, the Courant
+number and the balance residual, and the run prints them in a line per field. Before the perfusion
+is solved the run checks every field's bound ([Time step and the diffusion
+bound](#time-step-and-the-diffusion-bound)) and refuses a step above one, so that no field has
+stepped before the study is refused; the voxel studies that ship step with 0.25 s.
 
 The transport stops at every output time and every curve time (every `voxel.curve_dt` from 0, and
 `time.end`; a curve time within \(10^{-9}\) curve steps of an output time is that time) and takes
@@ -506,12 +507,28 @@ takes a sliver of a step. At an output time the run hands the concentration in t
 voxel, with its coarse levels, and in the trees mode the concentration in the lumen of each vessel
 piece to the store's writer, which writes them on threads of its own while the transport steps on
 ([Result store](store.md#writing-while-the-transport-steps)); the totals are the amounts in the
-blood and in the lumen, the amount that entered and left through each tag since time 0 (the roots of
-a tree summed), the continuity amount and the balance residual \(\bigl(\text{amount}(t) -
-\text{amount}(0) - \text{inflow} + \text{outflow} - \text{continuity}\bigr) / \bigl(\text{amount}(0)
-+ \text{inflow}\bigr)\). The summary records per field also the wall times of its plan phase (the
-build of the flows, for the first field, and the field's arrays and the graph of its step), the
-steps and the wait for its output.
+blood, in the lumen and, for the field of the cells, in the cells, the amount that entered and left
+through each tag since time 0 (the roots of a tree summed), the continuity amount and the balance
+residual \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
+\text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\), with the amount summed
+over these compartments. The summary records per field also the wall times of its plan phase
+(the build of the flows, for the first field, and the field's arrays and the graph of its step), the
+steps and the wait for its output, and with cells their split steps, the steps of their integrator
+and their wall time.
+
+With cells, the field they take up advances in split steps of \(\tau\) (`cells.split_step`), which
+keep to the multiples of \(\tau\) from time 0: from \(t\) to the next multiple, or to the next stop
+where that comes first (an output time inside a split step ends it there; the curve step, a whole
+multiple of \(\tau\), ends none early). Each split step advances the field to its middle, steps the
+cell model of every tissue voxel over the whole of it from the blood the transport left, and
+advances the field to its end ([Strang splitting](cells.md#coupling-strang-splitting)), each half in
+whole steps and the rest as above; \(\tau\) is an even number of steps, so the halves of a whole
+split step take whole steps alone. On a GPU the cell step waits for the transport's steps queued
+before it. Every other field advances straight from stop to stop, as without cells, so the cells
+change none of its numbers. At each stop the run takes, where the study observes regions, MRI or CT,
+the region curves ([Observation](observation.md#region-curves)), and at an output time it makes the
+images of the cells' species, the MRI and the CT and hands them to the writer before the fields'
+levels.
 
 The sweep holds 72.0 bytes per voxel in `float` for set 10 at 200 um in the trees mode, at 100 um
 71.8 for set 10 with beads and 96.5 for set 1000 with trees (measured during the steps, [On the
@@ -529,9 +546,9 @@ depths measured, at most 7.1 times that ([The upwind graph and its
 order](#the-upwind-graph-and-its-order)). It refuses a grid too large
 with an error naming the transport of the field and the bytes needed and free. The build and each
 field's transport check their own need again before they allocate, with the counts and the depth of
-the order, so a deeper order is refused there, after the solve, before the sweep allocates. A 24 GB
-card so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees mode at 100
-um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 200 bytes per voxel on the CPU and 47
+the order, so a deeper order is refused there, after the solve, before the sweep allocates. An RTX
+4090, 25.3 GB, so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees mode at 100
+um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 198 bytes per voxel on the CPU and 47
 with a GPU ([Usage](../../usage.md#the-voxel-engine)). On a GPU the build of the flows takes 1.9 s
 at 100 um for set 10 with beads and 3.9 s for set 1000 in the trees mode ([The upwind graph and its
 order](#the-upwind-graph-and-its-order)); larger grids are the subject of the windows and the

@@ -1,0 +1,54 @@
+{
+  "version": "study/1",
+  "scene": "vessels_10_ged_trees.scene.json",
+  "fields": [
+    {
+      "id": "ged",
+      "diffusion": 300.0,
+      "decay": 0.0,
+      "source": 0.0,
+      "porosity": 0.15,
+      "advection": true,
+      "initial": 0.0,
+      "boundaries": [
+        {"tag": "A_root", "dirichlet": 0.5},
+        {"tag": "P_root", "dirichlet": 0.5}
+      ]
+    }
+  ],
+  "perfusion": {
+    "viscosity": 0.0024,
+    "k_across": 107.4,
+    "boundaries": [
+      {"tag": "V_root", "pressure": 540.4}
+    ],
+    "terminal_conductance_um3_per_s_pa": {"A": 5.45e7}
+  },
+  "time": {
+    "end": 300.0, "dt": 0.25, "adaptive": false,
+    "outputs": [0.0, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0]
+  },
+  "cells": {
+    "model": "../../models/gdeobdtpa_liver.xml",
+    "solver": "batched",
+    "time_unit_s": 60.0,
+    "species": [{"species": "ged_ext", "field": "ged"}],
+    "volumes": {"blood": "Vext", "cells": "Vli"},
+    "parameters": [{"id": "f_metabolism", "value": 1.0}],
+    "split_step": 5.0,
+    "rtol": 1e-4,
+    "atol": 1e-9
+  },
+  "voxel": {
+    "precision": "single",
+    "regions": [
+      {"id": "periportal", "min_um": [16000, 6000, 6000], "max_um": [24000, 14000, 14000]},
+      {"id": "pericentral", "min_um": [0, 32500, 8000], "max_um": [7000, 40500, 16000]}
+    ],
+    "mri": {
+      "level": 2,
+      "field_t": 3.0,
+      "agents": [{"field": "ged", "cell_species": "ged"}]
+    }
+  }
+}

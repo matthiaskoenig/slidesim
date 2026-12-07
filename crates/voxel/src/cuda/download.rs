@@ -191,7 +191,10 @@ pub(crate) struct Download {
 
 impl Download {
     /// Waits until the copy has run and reads its values, split in parts of `lens` values one
-    /// after the other (their sum the values copied); gives the buffer back.
+    /// after the other (their sum the values copied), on the threads of the rayon pool it is
+    /// called in, which also first write the parts' pages; gives the buffer back. On one thread
+    /// the copy of an image's levels at 100 um (0.9 GB) took about 1 s, the writer's thread
+    /// waiting on it for each image.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy, or the work of the engine's stream before
     /// it, failed.
@@ -206,7 +209,11 @@ impl Download {
         let mut parts = Vec::with_capacity(lens.len());
         let mut at = 0;
         for &len in lens {
-            parts.push(values[at..at + len].to_vec());
+            let mut part = vec![0.0f32; len];
+            (part.par_chunks_mut(STAGE_CHUNK))
+                .zip(values[at..at + len].par_chunks(STAGE_CHUNK))
+                .for_each(|(d, s)| d.copy_from_slice(s));
+            parts.push(part);
             at += len;
         }
         Ok(parts)

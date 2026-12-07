@@ -56,20 +56,23 @@
 //! their amounts ([`cells_buffers`]): 20 bytes per cell in single for four stored states, within
 //! [`CELLS_BYTES_PER_VOXEL_MAX`]. Measured on an RTX 4090 in single precision, the gadoxetate
 //! model's cells add 18.9 bytes per voxel to the steps' peak of set 10 trees at 200 um (99.8 in
-//! all), and 20.0 with beads at 200 um and at 100 um (100.7 in all); [`cells_bytes`] counts 1.1
-//! % above the bytes they add. Set 1000 trees at 100 um with them, 3.6 GB more, does not fit an
-//! RTX 4090: its run is refused before the perfusion, needing 24.9 GB of the 24.8 GB free.
+//! all), and 20.0 with beads at 200 um and at 100 um (100.7 in all), without an observation; the
+//! shipped cell studies at 100 um, which observe their regions and the MRI as well, hold 100.9 with
+//! beads and 100.2 with trees, the observation's arrays 0.2 and 0.6 of it. [`cells_bytes`] counts
+//! 1.1 % above the bytes the cells add. Set 1000 trees at 100 um with them, 3.6 GB more, does not
+//! fit an RTX 4090: its run is refused before the perfusion, needing 24.9 GB of the 24.8 GB free.
 //!
 //! The observation of a run's regions, MRI and CT ([`crate::observe::Observation`]) keeps on the
 //! device its lumen map (8 bytes per voxel with lumen, 12 per vessel piece at most), with beads a
 //! bit per voxel, per field and group of the lumen map its amount and volume, and per fixed brick
 //! and region the partial sums of its quantities ([`observe_buffers`]), in three buffers; its
 //! images take the run's pyramid. It makes them before the perfusion, the pool trimmed, and the
-//! driver takes the [`POOL_MINIMUM`] for them ([`observe_bytes`]); its kernels take no local
-//! memory, the sums of a region and a part of its quantities (a field's, the MRI's or the CT's,
-//! at most six) a launch each, so the driver reserves none for them whatever the regions and the
-//! fields (none measured with 1 to 1000 regions, and with three fields, in either precision).
-//! With the cells its buffers stay within [`CELLS_BYTES_PER_VOXEL_MAX`].
+//! driver takes them in the pool's steps of 32 MiB ([`POOL_CHUNK`], [`observe_bytes`]) with a
+//! granule for its program; its kernels take no local memory, the sums of a region and a part of
+//! its quantities (a field's, the MRI's or the CT's, at most six) a launch each, so the driver
+//! reserves none for them whatever the regions and the fields (none measured with 1 to 1000
+//! regions, and with three fields, in either precision). With the cells its buffers stay within
+//! [`CELLS_BYTES_PER_VOXEL_MAX`].
 //!
 //! The flows are built on the device from the perfusion's pressures and conductances
 //! ([`device_perfusion_bytes`], 32 bytes per voxel), which it frees as it goes; its peak
@@ -110,14 +113,25 @@ pub fn transport_part(field: &str) -> String {
 
 /// The granularity a buffer is counted in: 2 MiB, the GPU's large page, by which the driver
 /// rounds a large allocation. Counting each buffer so bounds what the driver takes from the free
-/// memory for the solve: on an RTX 4090 (CUDA 12, the stream-ordered pool cudarc allocates from)
-/// it took 2.58e9 bytes for the 2.57e9 of the buffers of a solve of 25 million voxels (estimate
-/// 2.65e9), and 32 MiB ([`POOL_MINIMUM`]) for the 18 to 21 MB of a solve of 200 000.
+/// memory for the solve: on an RTX 4090 (measured on 2026-12-05 through cudarc's CUDA 12.0 API,
+/// the stream-ordered pool cudarc allocates from; the driver's version not recorded) it took
+/// 2.58e9 bytes for the 2.57e9 of the buffers of a solve of 25 million voxels (estimate 2.65e9),
+/// and 32 MiB ([`POOL_CHUNK`]) for the 18 to 21 MB of a solve of 200 000.
 pub const GRANULE: u64 = 2 << 20;
 
-/// The least the driver's stream-ordered pool takes from the free memory for a solve, however
-/// small: 32 MiB.
-pub const POOL_MINIMUM: u64 = 32 << 20;
+/// The step by which the driver's stream-ordered pool grows, and so the least it takes from the
+/// free memory for any buffer: 32 MiB. Measured on an RTX 4090 on 2026-12-07 (driver 580.173, which
+/// runs CUDA 13.0, through cudarc's CUDA 12.0 API), a pool trimmed to nothing took the bytes of the
+/// buffers allocated from it rounded up to a multiple of 32 MiB: 32 MiB for 1 B to 32 MiB, 64 for
+/// 33 and for 63, 128 for 97.6, for two buffers of 60 and for three of 40, 160 for 129, 2080 for
+/// 2049. A buffer spans the steps, so the pool rounds the sum of its buffers, not each; a part of a
+/// run allocated beside others takes at most its own sum so rounded.
+pub const POOL_CHUNK: u64 = 32 << 20;
+
+/// The device memory the driver takes to load the observation's program, its code and constants:
+/// one [`GRANULE`], measured 2 MiB on an RTX 4090 where it is the first program of the process
+/// (none where an earlier program left room in the granule of the code).
+pub const OBSERVE_PROGRAM_BYTES: u64 = GRANULE;
 
 /// The bytes of each buffer of a perfusion solve of a grid of `dims` voxels whose wells' arrays
 /// have the counts `wells` ([`crate::Wells::sizes`], its `links` 0 for a solve that finds the
@@ -185,19 +199,19 @@ pub(crate) fn perfusion_buffers(
 /// The device memory in bytes a perfusion solve of a grid of `dims` voxels needs in
 /// `precision`, its wells' arrays of the counts `wells` ([`crate::Wells::sizes`],
 /// [`WellSizes::default`] without wells) and its beads' faces `bead_voxels` free voxels: each of
-/// its buffers rounded up to the [`GRANULE`], at least the [`POOL_MINIMUM`], saturating at
-/// `u64::MAX`. From the dims and the counts alone, so a grid too large for the device is refused
-/// before any array of it exists on the device.
+/// its buffers rounded up to the [`GRANULE`], their sum at least the pool's step
+/// ([`POOL_CHUNK`]), saturating at `u64::MAX`. From the dims and the counts alone, so a grid too
+/// large for the device is refused before any array of it exists on the device.
 pub fn perfusion_bytes(
     dims: [usize; 3],
     wells: &WellSizes,
     bead_voxels: usize,
     precision: Precision,
 ) -> u64 {
-    (perfusion_buffers(dims, wells, bead_voxels, precision).into_iter())
+    let granules = (perfusion_buffers(dims, wells, bead_voxels, precision).into_iter())
         .map(|bytes| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX))
-        .fold(0u64, u64::saturating_add)
-        .max(POOL_MINIMUM)
+        .fold(0u64, u64::saturating_add);
+    granules.max(POOL_CHUNK)
 }
 
 /// [`perfusion_bytes`] of the solve of `problem` in `precision`, its counts from the problem.
@@ -326,7 +340,7 @@ pub fn voxel_map_bytes(sizes: &PlanSizes, precision: Precision) -> u64 {
         voxel_slots_bytes(sizes),
         "the flows' last buffer is the map"
     );
-    pool_bytes(&buffers).saturating_sub(pool_bytes(without))
+    granule_bytes(&buffers).saturating_sub(granule_bytes(without))
 }
 
 /// The bytes of each buffer of the transport of one field on the flows of a plan of `sizes` in
@@ -516,17 +530,33 @@ pub fn plan_build_bytes(sizes: &PlanSizes, beads: bool, precision: Precision) ->
 /// The keys of a tile of a radix pass of the build (`plan.cu`'s `THREADS * RADIX_ITEMS`) over 256.
 const RADIX_KEYS_PER_TILE: u64 = 16;
 
-/// The device memory in bytes the buffers `buffers` take from the driver's pool: each of a
-/// [`GRANULE`] or more rounded up to the granule, the smaller ones together rounded up to it
-/// (the pool places them side by side in its granules), at least the [`POOL_MINIMUM`],
-/// saturating at `u64::MAX`.
+/// The device memory in bytes the buffers `buffers` of a part of a run take from the driver's
+/// pool beside the others: their [`granule_bytes`], at least the pool's step ([`POOL_CHUNK`]),
+/// saturating at `u64::MAX`. The pool rounds the sum of all its buffers up to its step, once,
+/// so a part is not rounded up to it alone: the run's check of all its parts at once
+/// ([`ensure_transport_fits`]) rounds their sum.
 fn pool_bytes(buffers: &[u64]) -> u64 {
+    granule_bytes(buffers).max(POOL_CHUNK)
+}
+
+/// `bytes` rounded up to the pool's step ([`POOL_CHUNK`]), at least one step, saturating at
+/// `u64::MAX`.
+fn in_chunks(bytes: u64) -> u64 {
+    (bytes.checked_next_multiple_of(POOL_CHUNK))
+        .unwrap_or(u64::MAX)
+        .max(POOL_CHUNK)
+}
+
+/// The bytes of the buffers `buffers` in the pool's granules: each of a [`GRANULE`] or more
+/// rounded up to the granule, the smaller ones together rounded up to it (the pool places them
+/// side by side in its granules), saturating at `u64::MAX`.
+fn granule_bytes(buffers: &[u64]) -> u64 {
     let rounded = |bytes: u64| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX);
     let large = (buffers.iter().filter(|&&b| b >= GRANULE))
         .map(|&b| rounded(b))
         .fold(0, u64::saturating_add);
     let small = (buffers.iter().filter(|&&b| b < GRANULE)).sum::<u64>();
-    large.saturating_add(rounded(small)).max(POOL_MINIMUM)
+    large.saturating_add(rounded(small))
 }
 
 /// The tasks of the nodes whose balls flow into them the implicit sweep of a plan of `sizes` holds
@@ -582,7 +612,6 @@ pub fn transport_bytes(
 ) -> u64 {
     (pool_bytes(&transport_buffers(sizes, counts, precision)))
         .saturating_add(sweep_graph_bytes(wavefronts))
-        .max(POOL_MINIMUM)
 }
 
 /// The most device memory the cells of a cell model may take per voxel in single precision, in
@@ -622,9 +651,9 @@ pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision)
 
 /// The device memory in bytes the cells of the cell model `model` on the flows of a plan of
 /// `sizes` need in `precision` ([`cells_buffers`]) as the driver's pool takes them
-/// (each buffer of a [`GRANULE`] or more rounded up to it, the smaller ones together, at least
-/// the [`POOL_MINIMUM`]), saturating at `u64::MAX`: checked against the free memory before the
-/// cells allocate any.
+/// (each buffer of a [`GRANULE`] or more rounded up to it, the smaller ones together, their sum
+/// at least the pool's step, [`POOL_CHUNK`]), saturating at `u64::MAX`: checked against the free
+/// memory before the cells allocate any.
 pub fn cells_bytes(sizes: &PlanSizes, model: &CellModel, precision: Precision) -> u64 {
     pool_bytes(&cells_buffers(sizes, model, precision))
 }
@@ -633,8 +662,8 @@ pub fn cells_bytes(sizes: &PlanSizes, model: &CellModel, precision: Precision) -
 /// `precision` ([`flows_buffers`]) as the driver's pool takes them: each buffer of a [`GRANULE`]
 /// or more rounded up to the granule, the smaller ones together rounded up to it (the pool places
 /// them side by side in its granules: on set 10 trees at 200 um it took 8.2 MB beside the
-/// buffers and the graph, its module included, where a granule each would be 36 MiB), at least
-/// the [`POOL_MINIMUM`], saturating at `u64::MAX`.
+/// buffers and the graph, its module included, where a granule each would be 36 MiB), their sum
+/// at least the pool's step ([`POOL_CHUNK`]), saturating at `u64::MAX`.
 pub fn flows_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> u64 {
     pool_bytes(&flows_buffers(sizes, counts, precision))
 }
@@ -731,15 +760,19 @@ pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
 
 /// The device memory in bytes of a run's observation of the counts `observe` on a device
 /// ([`observe_buffers`]) as the driver's pool takes them (each buffer of a [`GRANULE`] or more
-/// rounded up to it, the smaller ones together, at least the [`POOL_MINIMUM`]), saturating at
-/// `u64::MAX`: checked with the transport's before the perfusion is solved
-/// ([`ensure_transport_fits`]) and against the free memory before the observation allocates any.
-/// The observation makes its arrays before the perfusion, in the pool its check trimmed: on an
-/// RTX 4090 the device's free memory fell by the 32 MiB of the [`POOL_MINIMUM`] for its 2.6 MB on
-/// set 10 trees at 400 um, and by nothing more at its first snapshot (its kernels take no local
-/// memory, so the driver reserves none for them).
+/// rounded up to it, the smaller ones together, their sum up to the pool's step, [`POOL_CHUNK`], as
+/// they are the first buffers of the pool, trimmed before them) with the load of its program
+/// ([`OBSERVE_PROGRAM_BYTES`]), saturating at `u64::MAX`: checked with the transport's before the
+/// perfusion is solved ([`ensure_transport_fits`]) and against the free memory before the
+/// observation allocates any. The observation makes its arrays before the perfusion, in the pool
+/// its check trimmed: on an RTX 4090 the device's free memory fell by 32 MiB, one step of the pool,
+/// for its 2.6 MB on set 10 trees at 400 um, and by nothing more at its first snapshot (its kernels
+/// take no local memory, so the driver reserves none for them); on set 10 trees at 100 um with the
+/// shipped cell study's regions and MRI and a CT by 130 MiB for its buffers' 121.4 MiB (128 MiB for
+/// them, four steps, and 2 MiB for its program; counted 130 MiB), and with beads by 64 MiB for
+/// their 47.5 MiB, its program loaded in the first's granule (counted 66 MiB).
 pub fn observe_bytes(observe: &ObserveSizes) -> u64 {
-    pool_bytes(&observe_buffers(observe))
+    in_chunks(granule_bytes(&observe_buffers(observe))).saturating_add(OBSERVE_PROGRAM_BYTES)
 }
 
 /// Checks that the transport of the fields `fields` through a problem of `sizes` (with beads
@@ -753,7 +786,9 @@ pub fn observe_bytes(observe: &ObserveSizes) -> u64 {
 /// buffers ([`transport_buffers`]) and the graph of a step of [`early_depth`] wavefronts
 /// ([`sweep_graph_bytes`]); the cells' [`cells_bytes`]; the observation's [`observe_bytes`]), as
 /// soon as the problem is assembled, so a transport too large for the device is refused before
-/// the perfusion is solved. Each pool is rounded as the run allocates it, so the arrays' need is
+/// the perfusion is solved; the need is the greater rounded up to the pool's step
+/// ([`POOL_CHUNK`]), as the pool rounds the sum of its buffers. Each pool is rounded as the run
+/// allocates it, so the arrays' need is
 /// at or above the transports' and the cells' own checks ([`flows_bytes`] with
 /// [`output_bytes`], [`transport_bytes`] per field, [`cells_bytes`], [`observe_bytes`]) for
 /// every order of at most [`early_depth`] wavefronts. The build, each transport, the cells and
@@ -801,7 +836,8 @@ pub fn ensure_transport_fits(
     // build.
     let build = (plan_build_bytes(sizes, beads, precision))
         .saturating_add(observe.map_or(0, observe_bytes));
-    let needed = build.max(arrays);
+    // The pool rounds the sum of its buffers up to its step, once.
+    let needed = in_chunks(build.max(arrays));
     fits(&part, needed, free)
 }
 

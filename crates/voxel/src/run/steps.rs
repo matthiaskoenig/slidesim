@@ -67,14 +67,15 @@ impl Field<'_> {
     }
 
     /// Waits until the steps queued have run ([`Transport::synchronize`]), the wait counted in
-    /// the field's steps: before the cells step with its blood on a CUDA device, so the field's
-    /// time, the host's wall time of its steps, holds the device's work they queued (the cells'
-    /// time is their kernels' alone, from CUDA events, so a wait inside the cells' step would
-    /// count nowhere). The wait costs about a launch's latency per split step and runs no work
-    /// twice: the cells' step reads its counts back right after its kernel, a wait for the
-    /// stream anyway. Timing the transport's steps by CUDA events as well would spare it, but
-    /// would change how every phase on the device is timed (by the host's wall clock after a
-    /// wait), which this does not.
+    /// the field's steps: on a CUDA device before the cells step with its blood, and at a stop
+    /// before the cells' totals are read (after the cells' field's last split step, and after
+    /// each other field's steps to the stop), so the field's time, the host's wall time of its
+    /// steps, holds the device's work they queued (the cells' time is their kernels' alone, from
+    /// CUDA events, so a wait inside the cells' step or their totals would count nowhere). The
+    /// wait costs about a launch's latency per split step and runs no work twice: the cells'
+    /// step reads its counts back right after its kernel, a wait for the stream anyway. Timing
+    /// the transport's steps by CUDA events as well would spare it, but would change how every
+    /// phase on the device is timed (by the host's wall clock after a wait), which this does not.
     ///
     /// Errors: those of [`Transport::synchronize`].
     fn settle(&mut self) -> Result<(), VoxelError> {
@@ -198,8 +199,10 @@ pub(super) struct Stepped {
 /// `voxel.full_resolution_times` does not list, and in trees mode the lumen concentrations of
 /// the vessel pieces, and steps on while the writer writes them, with a line of each field's
 /// progress and of the cells' on stderr. On a CUDA device the cells' field waits for its steps
-/// queued before the cells step, counted as its own, and the cells' time is the device's
-/// ([`Cells::device_time`]); the observation's sums and images are made there, its curves
+/// queued before the cells step and after its last split step to a stop, and with cells every
+/// other field for its steps to the stop, each wait counted as the field's own, since the
+/// cells' time is the device's ([`Cells::device_time`]) and the wait of their totals at the
+/// stop counts in no phase; the observation's sums and images are made there, its curves
 /// copied from it at every stop.
 ///
 /// Errors: those of [`Transport::advance_with`], [`Transport::amounts`],
@@ -256,12 +259,21 @@ pub(super) fn steps(
                 field.advance(t1, run.end)?;
                 t = t1;
             }
+            // The last half step's work waited for here, so it counts in the field's time, not
+            // in the wait of the cells' totals which follow at the stop (their time is their
+            // kernels' alone).
+            field.settle()?;
         }
         // Every other field (each one without cells) straight to the stop, as without cells:
         // the cells change none of its numbers.
         for (i, field) in fields.iter_mut().enumerate() {
             if coupled != Some(i) {
                 field.advance(stop.t, run.end)?;
+                if coupled.is_some() {
+                    // Its work waited for here, in its own time, not in the wait of the cells'
+                    // totals which follow.
+                    field.settle()?;
+                }
             }
         }
         now = stop.t;

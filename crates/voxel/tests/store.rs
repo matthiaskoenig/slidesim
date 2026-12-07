@@ -451,6 +451,75 @@ fn a_store_is_the_same_bit_for_bit_on_one_and_eight_threads() {
     }
 }
 
+#[test]
+fn a_level_written_shard_by_shard_is_the_bytes_of_a_write_of_the_whole_level() {
+    // Level 0 of 300 x 270 x 70 voxels in shards of 256 x 256 x 128: two along x and y, those
+    // at the far edges partly outside the level, the one at x and y >= 256 all NaN (no file);
+    // the coarse levels in a shard each.
+    let out = scratch("shard-by-shard");
+    let grid = grid([300, 270, 70]);
+    let values = per_voxel(&grid, |[i, j, k]| {
+        if i >= 256 && j >= 256 {
+            f32::NAN
+        } else {
+            ((i * 13 + j * 7 + k) % 17) as f32 / 3.0
+        }
+    });
+    on_threads(8, || {
+        let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"])).unwrap();
+        store.write_property("p", &values, None).unwrap();
+        store
+            .write_field("c", 0, &values, None, FieldLevels::All)
+            .unwrap();
+        store.finish().unwrap();
+    });
+    // Each shard where its voxels are: level 0 reads back as written, NaN where written NaN.
+    for path in ["/properties/p/0", "/fields/c/0"] {
+        let (_, read_back) = read::<f32>(&out, path);
+        assert_eq!(read_back.len(), values.len(), "{path}");
+        for (n, (a, b)) in read_back.iter().zip(&values).enumerate() {
+            assert!(
+                a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()),
+                "{path}: voxel {:?} reads {a}, written {b}",
+                grid.ijk(n)
+            );
+        }
+    }
+    let dir = out.join(RESULT_STORE);
+    let shards = files(&dir);
+    assert!(
+        shards.contains_key("properties/p/0/c/0/0/0"),
+        "{:?}",
+        shards.keys()
+    );
+    assert!(!shards.contains_key("properties/p/0/c/0/1/1"));
+    // Each level written again whole, on one thread so its chunks are encoded in C order.
+    let levels = contracts::level_dims(grid.dims).len();
+    let options = zarrs::array::CodecOptions::default()
+        .with_store_empty_chunks(false)
+        .with_concurrent_target(1);
+    on_threads(1, || {
+        for path in ["/properties/p", "/fields/c"] {
+            for k in 0..levels {
+                let array = open(&out, &format!("{path}/{k}"));
+                let all = array.subset_all();
+                let level: Vec<f32> = array.retrieve_array_subset(&all).unwrap();
+                array
+                    .store_array_subset_opt(&all, level.as_slice(), &options)
+                    .unwrap();
+            }
+        }
+    });
+    let whole = files(&dir);
+    assert_eq!(
+        shards.keys().collect::<Vec<_>>(),
+        whole.keys().collect::<Vec<_>>()
+    );
+    for (path, bytes) in &shards {
+        assert!(whole[path] == *bytes, "{path} differs");
+    }
+}
+
 /// Every file under `dir` by its path relative to it, with its bytes.
 fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
