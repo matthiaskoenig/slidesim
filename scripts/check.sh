@@ -149,7 +149,7 @@ fi
 step doctests cargo test --doc --workspace
 step rustdoc env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace --quiet
 
-mapfile -t shell_scripts < <(git ls-files '*.sh')
+mapfile -t shell_scripts < <(git ls-files '*.sh' '*.sbatch')
 mapfile -t python_scripts < <(git ls-files '*.py')
 # Ruff at one version for its lint and its format: a new release must not change either unseen
 ruff=(uvx --from ruff==0.17.6 ruff)

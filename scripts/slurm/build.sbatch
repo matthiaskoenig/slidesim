@@ -3,12 +3,12 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 # Builds the optimized native dependencies (scripts/deps/build-native.sh opt: PETSc, PT-Scotch,
-# Mmg and libCEED into deps/install/native-opt) and the release slidesim CLI, on the CPUs of one
-# node. The CLI needs no CUDA to build: it loads libcuda and libnvrtc when a run starts, so the
-# same binary runs on every GPU of the cluster and on the CPU. Then removes the dependencies'
-# build trees (deps/build), keeping the installation, the sources, the cargo caches and targets.
-# Submit it with scripts/slurm/submit.sh build (the site's partition, CPUs, memory and time);
-# scripts/slurm/setup.sh fetched what it needs.
+# Mmg and libCEED into deps/install/native-opt, again only where they changed) and the release
+# slidesim CLI, on the CPUs of one node. The CLI needs no CUDA to build: it loads libcuda and
+# libnvrtc when a run starts, so the same binary runs on every GPU of the cluster and on the CPU.
+# Then removes the dependencies' build trees (deps/build), keeping the installation, the sources,
+# the cargo caches and targets. Submit it with scripts/slurm/submit.sh build (the site's
+# partition, CPUs, memory and time); scripts/slurm/setup.sh fetched what it needs.
 set -euo pipefail
 
 REPO="${SLIDESIM_REPO:-$(git -C "${SLURM_SUBMIT_DIR:-$PWD}" rev-parse --show-toplevel)}"
@@ -33,8 +33,20 @@ echo "slidesim build on $(hostname) at $(date -Is): $(git rev-parse --short HEAD
   "$JOBS jobs"
 echo "compilers: $(mpicc --version | head -1), $(rustc --version)"
 
+# The dependencies are built again only where what they are built from changed: their versions,
+# their build scripts and patches, the -march and the modules (a stamp in the installation).
+stamp="$({
+  cat deps/versions.env scripts/deps/*.sh scripts/deps/patches/*
+  echo "$DEPS_MARCH $MODULES"
+} | sha256sum | cut -d' ' -f1)"
+stamp_file=deps/install/native-opt/slurm-build.stamp
 start=$SECONDS
-MARCH="$DEPS_MARCH" scripts/deps/build-native.sh opt
+if [[ -f "$stamp_file" && "$(cat "$stamp_file")" == "$stamp" ]]; then
+  echo "the dependencies in deps/install/native-opt are up to date"
+else
+  MARCH="$DEPS_MARCH" scripts/deps/build-native.sh opt
+  echo "$stamp" >"$stamp_file"
+fi
 deps_s=$((SECONDS - start))
 
 start=$SECONDS
