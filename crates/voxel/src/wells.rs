@@ -471,11 +471,12 @@ impl Wells {
     }
 
     /// The links of the well `w` with the voxels' tissue fractions `tissue`
-    /// ([`Wells::for_each_link`]): its voxels and their conductances, in the order of the voxels.
-    pub fn links(&self, w: usize, tissue: &[f32]) -> (Vec<u32>, Vec<f64>) {
+    /// ([`Wells::for_each_link`]): its voxels (their positions in the whole grid) and their
+    /// conductances, in the order of the voxels.
+    pub fn links(&self, w: usize, tissue: &[f32]) -> (Vec<u64>, Vec<f64>) {
         let (mut voxels, mut g) = (Vec::new(), Vec::new());
         self.for_each_link(w, tissue, |v, g_v| {
-            voxels.push(v as u32);
+            voxels.push(v as u64);
             g.push(g_v);
         });
         (voxels, g)
@@ -654,7 +655,7 @@ fn ball_of(
     let size = ranges.map(|r| r.end() - r.start() + 1);
     if let Some(&wide) = size.iter().find(|&&n| n > usize::from(u16::MAX)) {
         return Err(VoxelError::Capacity {
-            what: "voxels along an axis of a terminal's ball",
+            what: "voxels along an axis of a terminal's ball".into(),
             count: wide as u64,
             limit: u64::from(u16::MAX),
             within: "a row of a ball holds",
@@ -697,7 +698,7 @@ fn ball_of(
     let total = weights.iter().map(|w| conductance * w / weight).sum();
     if samples.len() as u64 > u64::from(u32::MAX) {
         return Err(VoxelError::Capacity {
-            what: "sample counts of a terminal's ball",
+            what: "sample counts of a terminal's ball".into(),
             count: samples.len() as u64,
             limit: u64::from(u32::MAX),
             within: "a 32-bit offset holds",
@@ -833,7 +834,7 @@ fn bins(dims: [usize; 3], wells: &[Well]) -> Result<Bins, VoxelError> {
 fn ensure_binned_fits(entries: u64) -> Result<(), VoxelError> {
     if entries > u64::from(u32::MAX) {
         return Err(VoxelError::Capacity {
-            what: "wells listed in the bins of the balls",
+            what: "wells listed in the bins of the balls".into(),
             count: entries,
             limit: u64::from(u32::MAX),
             within: "a 32-bit offset holds",

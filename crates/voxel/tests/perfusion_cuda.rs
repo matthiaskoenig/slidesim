@@ -390,8 +390,11 @@ fn the_well_csr_matvec_keeps_the_bits() {
 #[test]
 fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     let Some(dev) = cuda_or_skip() else { return };
-    // 4000^3 voxels of 1 um: some 6.4e10 voxels, far beyond any GPU, from the grid's dims alone.
-    let grid = Grid::new([[0.0; 3], [4000.0; 3]], 1.0).unwrap();
+    // 1600^3 voxels of 1 um: some 4.1e9 voxels, far beyond any GPU's memory, from the grid's
+    // dims alone, yet within the 32-bit positions of one card's slab (a grid past them is refused
+    // as such first: `a_beads_grid_past_32_bit_indices_is_refused_on_the_gpu_before_allocating`).
+    let grid = Grid::new([[0.0; 3], [1600.0; 3]], 1.0).unwrap();
+    assert!(grid.len() as u64 <= voxel::partition::SLAB_VOXELS_MAX);
     let free = dev.free_memory().unwrap();
     for precision in [Precision::Single, Precision::Double] {
         let needed = perfusion_bytes(grid.dims, &Default::default(), 0, precision);
@@ -804,9 +807,12 @@ fn a_beads_grid_past_32_bit_indices_is_refused_on_the_gpu_before_allocating() {
         })
         .unwrap_err();
         assert!(
-            matches!(error, VoxelError::Capacity { count, .. } if count == 1 << 33),
+            matches!(error, VoxelError::Capacity { count, limit, .. }
+                if (count, limit) == (1 << 33, u64::from(u32::MAX))),
             "{precision:?}: {error}"
         );
+        // The one card holds the grid as its slab, in 32-bit positions inside it.
+        assert!(error.to_string().contains("card 0's slab"), "{error}");
         assert!(
             matches!(
                 perfusion_bytes_of(&problem, precision),

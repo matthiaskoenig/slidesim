@@ -121,7 +121,7 @@ impl<'a> FlowOrder<'a> {
         let cells = tissue_cells as u64 + nodes as u64;
         if cells >= u64::from(NONE) {
             return Err(VoxelError::Capacity {
-                what: "transport cells",
+                what: "transport cells".into(),
                 count: cells,
                 limit: u64::from(NONE),
                 within: "a 32-bit index holds",
@@ -369,7 +369,7 @@ fn upwind_nodes(problem: &PerfusionProblem, flow: &PerfusionSolution) -> (Vec<us
 /// The crossings `x` as a byte. Errors: [`VoxelError::Capacity`] above 255.
 fn byte(x: u32) -> Result<u8, VoxelError> {
     u8::try_from(x).map_err(|_| VoxelError::Capacity {
-        what: "crossings of the cuts along a flow path",
+        what: "crossings of the cuts along a flow path".into(),
         count: u64::from(x),
         limit: u64::from(u8::MAX),
         within: "a byte holds",

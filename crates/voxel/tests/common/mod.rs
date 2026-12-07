@@ -22,8 +22,8 @@ pub struct WellLinks {
     pub terminal: u32,
     /// The terminal's node.
     pub node: u32,
-    /// The voxels of its links, ascending.
-    pub voxels: Vec<u32>,
+    /// The voxels of its links (their positions in the whole grid), ascending.
+    pub voxels: Vec<u64>,
     /// The conductance of each link.
     pub g: Vec<f64>,
 }

@@ -204,14 +204,17 @@ pub(crate) fn address<T>(buffer: &Buffer<T>, stream: &CudaStream) -> u64 {
     buffer.slice.device_ptr(stream).0
 }
 
-/// A capacity error of `count` of `what`, beyond `limit`, what a 32-bit index (less the bits a
-/// slot's word or a neighbour keeps) holds.
-pub(crate) fn too_many(what: &'static str, count: u64, limit: u64) -> VoxelError {
+/// The card a build runs on: one card, whose slab is the whole grid.
+const CARD: usize = 0;
+
+/// A capacity error of `count` of `what` in the slab of the card [`CARD`], beyond `limit`, what a
+/// 32-bit index inside a slab (less the bits a slot's word or a neighbour keeps) holds.
+pub(crate) fn too_many(what: &str, count: u64, limit: u64) -> VoxelError {
     VoxelError::Capacity {
-        what,
+        what: format!("{what} of card {CARD}'s slab"),
         count,
         limit,
-        within: "a 32-bit index holds",
+        within: "a 32-bit index inside a slab holds",
     }
 }
 
@@ -586,8 +589,9 @@ impl DeviceFlows {
     ///
     /// Errors: [`VoxelError::Contract`] for a perfusion that is not that of `problem` (its
     /// arrays' lengths), wells beside beads and a node without a finite positive volume;
-    /// [`VoxelError::Capacity`] for more cells, nodes, boundary faces, well links or segments of
-    /// the wells' boxes' rows than the device's 32-bit indices hold, before anything is built;
+    /// [`VoxelError::Capacity`] naming the card for more voxels, cells, nodes, boundary faces,
+    /// well links or segments of the wells' boxes' rows in its slab (the whole grid on one card)
+    /// than the device's 32-bit indices inside a slab hold, before anything is built;
     /// [`VoxelError::Memory`] where the build does not fit the
     /// device's free memory; [`VoxelError::Cycle`] for a flow against the pressures, naming its
     /// cells as the host's order does; [`VoxelError::Cuda`] where NVRTC or the driver fail.
@@ -757,6 +761,9 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
             )));
         }
     }
+    crate::partition::Partition::whole(grid.dims)
+        .slab(CARD)
+        .fits_32_bits(CARD)?;
     // An id per voxel and node, below the sorted positions' NONE.
     let ids = voxels as u64 + nodes as u64;
     if ids >= u64::from(NONE) {

@@ -95,9 +95,9 @@ fn a_voxel_finds_the_links_of_the_overlapping_and_cut_balls_with_their_bits() {
             (ball.origin[a] as usize..(ball.origin[a] + ball.size[a]) as usize).contains(&ijk[a])
         })
     };
-    let lumen: Vec<u32> = (0..grid.len())
+    let lumen: Vec<u64> = (0..grid.len())
         .filter(|&v| tissue[v] == 0.0 && in_box(v))
-        .map(|v| v as u32)
+        .map(|v| v as u64)
         .collect();
     assert!(!lumen.is_empty(), "no voxel wholly lumen in the ball's box");
     assert!(lumen.iter().all(|v| voxels.binary_search(v).is_err()));

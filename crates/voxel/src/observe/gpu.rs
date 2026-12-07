@@ -32,6 +32,7 @@ use crate::VoxelError;
 use crate::cells::Cells;
 use crate::cuda::memory::{Buffer, OBSERVE_PART, Released, observe_bytes};
 use crate::cuda::{CudaDevice, REDUCE, array, cuda_error, linear, literal};
+use crate::partition::{Partition, one_card_fits};
 use crate::reduce::{LANES, Neumaier, brick_count, tree_combine};
 use crate::transport::device_plan::{FlowsIn, address, download};
 use crate::transport::{PendingLevels, Transport};
@@ -216,13 +217,16 @@ impl DeviceObservation {
     /// its program compiled (or found), checked against the free memory
     /// ([`observe_bytes`]) before its lumen map and beads are uploaded and its sums allocated.
     ///
-    /// Errors: [`VoxelError::Contract`] for a constant which is not finite; [`VoxelError::Memory`]
+    /// Errors: [`VoxelError::Capacity`] naming card 0 where the grid, the one card's slab,
+    /// passes the 32-bit positions inside a slab ([`crate::partition::SLAB_VOXELS_MAX`]);
+    /// [`VoxelError::Contract`] for a constant which is not finite; [`VoxelError::Memory`]
     /// where they do not fit; [`VoxelError::Cuda`] where NVRTC or the driver fail.
     pub(super) fn new(
         of: &Observation,
         device: &CudaDevice,
         precision: Precision,
     ) -> Result<DeviceObservation, VoxelError> {
+        one_card_fits(of.grid.dims)?;
         let device = device.clone();
         let k = Kernels::of(of, &device, precision)?;
         device.ensure_fits(OBSERVE_PART, observe_bytes(&of.device_sizes()))?;
@@ -243,11 +247,20 @@ impl DeviceObservation {
         let groups = lumen.groups();
         let brick_count = brick_count(of.grid.dims);
         let q = of.quantities();
+        // The voxels by their positions inside the card's slab, the whole grid on one card.
+        let slab = Partition::whole(of.grid.dims).slab(0);
+        let local = |voxels: &[u64]| -> Vec<u32> {
+            (voxels.par_iter())
+                .map(|&v| slab.local(v).expect("a voxel of the card's slab"))
+                .collect()
+        };
+        let (lumen_voxels, piece_voxels) =
+            (local(lumen.lumen_voxels()), local(lumen.piece_voxels()));
         // The buffers in the order of `observe_buffers`.
         let parts: [&[u32]; MAP_PARTS] = [
-            lumen.lumen_voxels(),
+            &lumen_voxels,
             lumen.voxel_groups(),
-            lumen.piece_voxels(),
+            &piece_voxels,
             lumen.offsets(),
             lumen.pieces(),
             lumen.outside(),

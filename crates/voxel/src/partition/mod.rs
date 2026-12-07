@@ -13,6 +13,10 @@
 //! prefix of the weights is closest to `k / n` of their sum ([`Partition::new`]). The weight of a
 //! layer is its tissue cells ([`layer_weights`]). How many passes a sweep cut by a partition
 //! needs is counted by [`passes`].
+//!
+//! A voxel's position in the whole grid is 64-bit (the 20 um grid of the block holds 2.5e10
+//! voxels), its position inside a slab 32-bit ([`Slab::local`], [`Slab::global`]): a partition
+//! whose slab with its halo passes [`SLAB_VOXELS_MAX`] voxels is refused, naming the card.
 
 pub mod emulate;
 pub mod passes;
@@ -51,6 +55,19 @@ pub const ALIGN: usize = 1 << ALIGN_LEVELS;
 /// fewer; with blocks y needs fewer throughout. The structural bound ([`passes`]) is far above
 /// these on every axis.
 pub const DEFAULT_AXIS: Axis = Axis::Y;
+
+/// The most voxels a card's slab may hold with its halo ([`Slab::fits_32_bits`]): the positions
+/// inside a slab are 32-bit on the device (those in the whole grid 64-bit), `u32::MAX` itself
+/// left for the device's "none".
+pub const SLAB_VOXELS_MAX: u64 = u32::MAX as u64;
+
+/// Whether one card holds a grid of `dims` voxels, its one slab ([`Partition::whole`]), in 32-bit
+/// positions: the check of a device's work before it allocates.
+///
+/// Errors: [`VoxelError::Capacity`] naming card 0 where the grid passes [`SLAB_VOXELS_MAX`].
+pub(crate) fn one_card_fits(dims: [usize; 3]) -> Result<(), VoxelError> {
+    Partition::whole(dims).slab(0).fits_32_bits(0)
+}
 
 /// An axis of the grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -157,6 +174,69 @@ impl Slab {
         self.dims.iter().map(|&n| n as u64).product()
     }
 
+    /// The voxels of the slab with its halo: a layer of its neighbour's along the axis below it
+    /// and above it where it has one ([`Slab::halo_below`], [`Slab::halo_above`]).
+    pub fn voxels_with_halo(&self) -> u64 {
+        let layers =
+            self.range.len() + usize::from(self.halo_below()) + usize::from(self.halo_above());
+        let mut dims = self.dims;
+        dims[self.axis.index()] = layers;
+        dims.iter().map(|&n| n as u64).product()
+    }
+
+    /// Whether a card holds the slab with its halo in 32-bit positions: at most
+    /// [`SLAB_VOXELS_MAX`] voxels.
+    ///
+    /// Errors: [`VoxelError::Capacity`] naming `card` and the slab's voxels with its halo past
+    /// [`SLAB_VOXELS_MAX`].
+    pub fn fits_32_bits(&self, card: usize) -> Result<(), VoxelError> {
+        let voxels = self.voxels_with_halo();
+        if voxels > SLAB_VOXELS_MAX {
+            return Err(VoxelError::Capacity {
+                what: format!("voxels of card {card}'s slab with its halo"),
+                count: voxels,
+                limit: SLAB_VOXELS_MAX,
+                within: "a 32-bit position inside a slab holds",
+            });
+        }
+        Ok(())
+    }
+
+    /// The position inside the slab of the voxel at the position `global` in the whole grid (its
+    /// linear index, [`crate::Grid::index`]): its linear index in the slab's own voxels (`dims`,
+    /// x fastest, without the halo), `None` for a voxel of no layer of the slab or a position past
+    /// the grid. A slab that [`Slab::fits_32_bits`] holds every position in 32 bits.
+    ///
+    /// # Panics
+    ///
+    /// Where the slab's position passes `u32` (a slab that does not [`Slab::fits_32_bits`]).
+    pub fn local(&self, global: u64) -> Option<u32> {
+        let [nx, ny, nz] = self.grid.map(|n| n as u64);
+        if global >= nx * ny * nz {
+            return None;
+        }
+        let g = [global % nx, global / nx % ny, global / (nx * ny)];
+        let a = self.axis.index();
+        if !self.range.contains(&(g[a] as usize)) {
+            return None;
+        }
+        let [i, j, k]: [u64; 3] = std::array::from_fn(|d| g[d] - self.origin[d] as u64);
+        let [sx, sy, _] = self.dims.map(|n| n as u64);
+        let local = i + sx * (j + sy * k);
+        Some(u32::try_from(local).expect("a slab of 32-bit positions"))
+    }
+
+    /// The position in the whole grid of the voxel at the position `local` inside the slab, the
+    /// inverse of [`Slab::local`].
+    pub fn global(&self, local: u32) -> u64 {
+        let [sx, sy, _] = self.dims.map(|n| n as u64);
+        let local = u64::from(local);
+        let l = [local % sx, local / sx % sy, local / (sx * sy)];
+        let [i, j, k]: [u64; 3] = std::array::from_fn(|d| l[d] + self.origin[d] as u64);
+        let [nx, ny, _] = self.grid.map(|n| n as u64);
+        i + nx * (j + ny * k)
+    }
+
     /// Whether a slab lies below this one along the axis: a halo layer below it.
     pub fn halo_below(&self) -> bool {
         self.range.start > 0
@@ -183,7 +263,9 @@ impl Partition {
     ///
     /// Errors: [`VoxelError::Partition`] where `cards * blocks` exceeds `G` (more than one part,
     /// naming the axis and its voxels); [`VoxelError::Contract`] for no card or no block, or
-    /// weights that are not one per layer along the axis.
+    /// weights that are not one per layer along the axis; [`VoxelError::Capacity`] naming the
+    /// first card whose slab with its halo passes [`SLAB_VOXELS_MAX`] voxels
+    /// ([`Slab::fits_32_bits`]).
     pub fn new(
         dims: [usize; 3],
         axis: Axis,
@@ -219,13 +301,17 @@ impl Partition {
             cuts.extend(inner[..blocks].iter().map(|&c| slab[0] + c));
         }
         cuts.push(n);
-        Ok(Partition {
+        let partition = Partition {
             dims,
             axis,
             cards,
             blocks,
             cuts,
-        })
+        };
+        for card in 0..cards {
+            partition.slab(card).fits_32_bits(card)?;
+        }
+        Ok(partition)
     }
 
     /// The partition of a grid of `dims` voxels into one part on one card, along

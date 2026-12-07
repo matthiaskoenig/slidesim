@@ -66,7 +66,7 @@ pub use order::{OrderTimes, SweepOrder};
 pub use plan::{Boundary, DIFFUSION_SAFETY, InflowTable, PlanSizes, TransportPlan, check_step};
 
 use device_plan::FlowsIn;
-use plan::{NONE, TissueCoefficients};
+use plan::{NO_VOXEL, NONE, TissueCoefficients};
 
 /// The amounts of the field in the two compartments the blood carries it in, in mM um^3.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -368,7 +368,7 @@ impl Transport {
             )));
         }
         let dims = problem.grid.dims;
-        plan::step_within(&field.id, dt, f64::INFINITY, NONE, dims)?;
+        plan::step_within(&field.id, dt, f64::INFINITY, NO_VOXEL, dims)?;
         let (advect, initial) = (field.advection, field.initial);
         let state: Box<dyn gpu::DeviceTransport> = match &flows.inner {
             FlowsIn::Single(f) => {
@@ -384,7 +384,7 @@ impl Transport {
         if dt > bound {
             // The host names the voxel of the worst cell, the bound its own.
             check_step(problem, field, dt)?;
-            plan::step_within(&field.id, dt, bound, NONE, dims)?;
+            plan::step_within(&field.id, dt, bound, NO_VOXEL, dims)?;
         }
         let depth = match (advect, cells) {
             (_, 0) => 0,

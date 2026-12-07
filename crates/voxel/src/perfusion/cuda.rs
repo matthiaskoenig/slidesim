@@ -49,6 +49,7 @@ use crate::cuda::{
     linear,
 };
 use crate::fractions::SAMPLES;
+use crate::partition::{Partition, Slab, one_card_fits};
 use crate::reduce::{LANES, brick_count};
 use crate::{PerfusionProblem, VoxelError, WellSizes};
 
@@ -547,7 +548,7 @@ fn address<T>(buffer: &Buffer<T>, device: &CudaDevice) -> u64 {
 /// The free voxels beside the beads' faces on the device, whose pressures the imbalance reads:
 /// gathered there and downloaded alone.
 struct Gathered {
-    /// The voxels' linear indices, those of [`BeadFaces::voxels`].
+    /// The voxels' positions inside the card's slab, those of [`BeadFaces::voxels`].
     cells: Buffer<u32>,
     /// A pressure per cell of `cells`.
     values: Buffer<f64>,
@@ -556,13 +557,29 @@ struct Gathered {
 }
 
 impl Gathered {
-    /// The voxels `voxels` on `device`, `None` where there are none.
-    fn new(device: &CudaDevice, voxels: &[u32]) -> Result<Option<Gathered>, VoxelError> {
+    /// The voxels `voxels` (their positions in the whole grid) of the card's slab `slab` on
+    /// `device`, by their positions inside the slab; `None` where there are none.
+    ///
+    /// # Panics
+    ///
+    /// Where a voxel lies outside the slab, or the slab passes 32-bit positions
+    /// ([`Slab::fits_32_bits`], checked before the solve).
+    fn new(
+        device: &CudaDevice,
+        slab: &Slab,
+        voxels: &[u64],
+    ) -> Result<Option<Gathered>, VoxelError> {
         if voxels.is_empty() {
             return Ok(None);
         }
+        let local: Vec<u32> = (voxels.par_iter())
+            .map(|&v| {
+                slab.local(v)
+                    .expect("a bead face's voxel of the card's slab")
+            })
+            .collect();
         let mut cells = Buffer::zeros(device, voxels.len())?;
-        (device.stream().memcpy_htod(voxels, &mut cells.slice))
+        (device.stream().memcpy_htod(&local, &mut cells.slice))
             .map_err(|e| cuda_error("the bead faces' voxels", e))?;
         Ok(Some(Gathered {
             cells,
@@ -724,9 +741,11 @@ pub(crate) struct Times {
 /// The device memory the solve needs ([`perfusion_bytes`]) is checked against the free memory
 /// before anything is read or allocated.
 ///
-/// Errors: [`VoxelError::Memory`] where the solve does not fit the device; [`VoxelError::Cuda`]
-/// where the grid is too large for the kernels' launches or the driver or NVRTC fail; and the
-/// errors of the CPU's solve.
+/// Errors: [`VoxelError::Capacity`] naming card 0 where the grid, the one card's slab, passes the
+/// 32-bit positions inside a slab ([`crate::partition::SLAB_VOXELS_MAX`]), before anything is
+/// read or allocated; [`VoxelError::Memory`] where the solve does not fit the device;
+/// [`VoxelError::Cuda`] where the grid is too large for the kernels' launches or the driver or
+/// NVRTC fail; and the errors of the CPU's solve.
 pub(crate) fn solve(
     problem: &PerfusionProblem,
     device: &CudaDevice,
@@ -751,7 +770,8 @@ pub(crate) fn solve_timed(
     tolerances: &Tolerances,
     links: bool,
 ) -> Result<(PerfusionSolution, Kept, Times), VoxelError> {
-    let faces = BeadFaces::new(problem)?;
+    one_card_fits(problem.grid.dims)?;
+    let faces = BeadFaces::new(problem);
     let beads = faces.voxels.len();
     let links = fitting_wells(problem, device, beads, precision, links)?;
     check_launch_dims(problem.grid.dims)?;
@@ -788,7 +808,8 @@ pub(crate) fn check_at(
     device: &CudaDevice,
     x: Pair,
 ) -> Result<(f64, f64), VoxelError> {
-    let faces = BeadFaces::new(problem)?;
+    one_card_fits(problem.grid.dims)?;
+    let faces = BeadFaces::new(problem);
     let beads = faces.voxels.len();
     let links = fitting_wells(problem, device, beads, Precision::Double, true)?;
     check_launch_dims(problem.grid.dims)?;
@@ -976,7 +997,8 @@ impl<'a, R: Real> Gpu<'a, R> {
             .map(|d| Coefficients::zeros(device, d.iter().product()))
             .collect::<Result<Vec<_>, _>>()?;
         let wells = Wells::new(problem, device, R::PRECISION, links)?;
-        let gathered = Gathered::new(device, &faces.voxels)?;
+        let slab = Partition::whole(problem.grid.dims).slab(0);
+        let gathered = Gathered::new(device, &slab, &faces.voxels)?;
         let nodes_len = problem.graph.nodes.len();
         let mut gpu = Gpu {
             problem,

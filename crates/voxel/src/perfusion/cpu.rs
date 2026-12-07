@@ -428,14 +428,11 @@ pub(crate) fn iterate_of(problem: &PerfusionProblem, solution: &PerfusionSolutio
 
 /// The imbalance of the flows and the magnitudes `S` of the residual's terms at `x`, as the
 /// solve checks them ([`System::check`]).
-///
-/// Errors: [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
-/// holds.
-pub(crate) fn check_at(problem: &PerfusionProblem, x: &Pair) -> Result<(f64, f64), VoxelError> {
-    let faces = BeadFaces::new(problem)?;
+pub(crate) fn check_at(problem: &PerfusionProblem, x: &Pair) -> (f64, f64) {
+    let faces = BeadFaces::new(problem);
     let system = System::new(problem);
     let (balance, magnitude) = system.check(&faces, x, &system.rhs());
-    Ok((balance.imbalance, magnitude))
+    (balance.imbalance, magnitude)
 }
 
 /// The iterations the solve goes on past the residual's convergence without lowering the
@@ -573,8 +570,7 @@ pub(crate) fn solve(
     tolerances: &Tolerances,
 ) -> Result<PerfusionSolution, VoxelError> {
     let rtol = tolerances.residual;
-    // First: it refuses a grid its indices do not hold before the system is allocated.
-    let faces = BeadFaces::new(problem)?;
+    let faces = BeadFaces::new(problem);
     let mut system = System::new(problem);
     let tree = TreeSolver::new(&problem.graph, &held(problem), &problem.root_pa)?;
     let multigrid = Multigrid::of(problem, &system.tissue);

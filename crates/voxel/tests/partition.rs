@@ -242,3 +242,90 @@ fn a_box_cut_three_times_along_its_flow_takes_four_passes() {
     assert_eq!(count.passes, 1);
     assert!(count.revisited.is_empty());
 }
+
+/// The grid of 20 um over the block of 100 x 100 x 20 mm: 2.5e10 voxels.
+const BLOCK_20_UM: [usize; 3] = [5000, 5000, 1000];
+
+#[test]
+fn a_partition_of_2_5e10_voxels_cuts_by_its_weights() {
+    // Synthetic weights along x: three times the tissue in the first half of the layers.
+    let layer = (BLOCK_20_UM[1] * BLOCK_20_UM[2]) as u64;
+    let weights: Vec<u64> = (0..BLOCK_20_UM[0])
+        .map(|x| if x < 2500 { 3 * layer / 5 } else { layer / 5 })
+        .collect();
+    let partition = Partition::new(BLOCK_20_UM, Axis::X, 16, 1, &weights).unwrap();
+    let total: u64 = weights.iter().sum();
+    let group = 3 * layer / 5 * ALIGN as u64;
+    let mut voxels = 0;
+    for card in 0..16 {
+        let slab = partition.slab(card);
+        assert!(
+            slab.voxels() <= u64::from(u32::MAX),
+            "card {card}: {}",
+            slab.voxels()
+        );
+        let w = weight_of(&weights, slab.range.clone());
+        assert!(
+            (16 * w).abs_diff(total) <= 16 * group,
+            "slab {card}: {w} against W / 16 = {}",
+            total / 16
+        );
+        voxels += slab.voxels();
+    }
+    assert_eq!(voxels, 25_000_000_000);
+    // The dense half holds more slabs than the sparse one.
+    assert!(
+        partition.slab(7).range.end <= 2500,
+        "{:?}",
+        partition.slab(7)
+    );
+
+    // In the last slab, a voxel's position in the whole grid passes 32 bits, its position in the
+    // slab does not.
+    let last = partition.slab(15);
+    let index = |[i, j, k]: [usize; 3]| (i + 5000 * (j + 5000 * k)) as u64;
+    for ijk in [
+        [4500, 2500, 500],
+        [4999, 4999, 999],
+        [last.range.start, 0, 0],
+    ] {
+        let global = index(ijk);
+        let local = last.local(global).unwrap();
+        let [i, j, k] = [ijk[0] - last.range.start, ijk[1], ijk[2]];
+        assert_eq!(
+            u64::from(local),
+            (i + last.dims[0] * (j + 5000 * k)) as u64,
+            "{ijk:?}"
+        );
+        assert_eq!(last.global(local), global, "{ijk:?}");
+    }
+    assert!(index([4500, 2500, 500]) > u64::from(u32::MAX));
+    assert_eq!(
+        u64::from(last.local(index([4999, 4999, 999])).unwrap()),
+        last.voxels() - 1
+    );
+    // A voxel of another slab and a position past the grid are in none.
+    assert_eq!(last.local(index([last.range.start - 1, 0, 0])), None);
+    assert_eq!(last.local(25_000_000_000), None);
+    assert_eq!(partition.slab(0).local(index([4999, 0, 0])), None);
+}
+
+#[test]
+fn a_slab_past_32_bits_is_refused_naming_the_card() {
+    // Five slabs of some 1000 layers of 5000 x 1000 voxels: some 5e9 voxels each.
+    let weights = vec![5_000_000u64; BLOCK_20_UM[0]];
+    let refused = Partition::new(BLOCK_20_UM, Axis::X, 5, 1, &weights);
+    let Err(error @ VoxelError::Capacity { .. }) = refused else {
+        panic!("five slabs of 2.5e10 voxels: {refused:?}");
+    };
+    // Card 0 takes 62 groups of 16 layers (the first of two cuts as close to a fifth), and its
+    // halo a layer above them.
+    let VoxelError::Capacity { count, limit, .. } = &error else {
+        unreachable!()
+    };
+    assert_eq!((*count, *limit), (993 * 5_000_000, u64::from(u32::MAX)));
+    let message = error.to_string();
+    for part in ["card 0", "4965000000", "halo", "slab"] {
+        assert!(message.contains(part), "{part} in {message}");
+    }
+}

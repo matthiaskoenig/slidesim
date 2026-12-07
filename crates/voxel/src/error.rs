@@ -10,13 +10,13 @@ pub enum VoxelError {
     /// The vessel set cannot be read.
     #[error("vessel set: {0}")]
     Vessels(#[from] vessels::VesselError),
-    /// A count past what the engine holds: past its 32-bit indices (the voxels of a grid that
-    /// carries a vessel graph, the vessel pieces of the graph, the cells and faces of the
-    /// transport).
+    /// A count past what the engine holds: past its 32-bit indices (the voxels of a card's slab
+    /// with its halo, the vessel pieces of the graph, the cells and faces of the transport).
     #[error("at least {count} {what}, more than the {limit} {within}")]
     Capacity {
-        /// What is counted.
-        what: &'static str,
+        /// What is counted, naming the card whose slab holds it where the limit is a card's:
+        /// "voxels of card 0's slab with its halo".
+        what: String,
         /// The count reached.
         count: u64,
         /// The most there may be.

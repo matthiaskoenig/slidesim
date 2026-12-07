@@ -218,13 +218,15 @@ pub fn perfusion_bytes(
 
 /// [`perfusion_bytes`] of the solve of `problem` in `precision`, its counts from the problem.
 ///
-/// Errors: [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
-/// holds, which no solve takes.
+/// Errors: [`VoxelError::Capacity`] naming card 0 where the grid, the one card's slab, passes
+/// the 32-bit positions inside a slab ([`crate::partition::SLAB_VOXELS_MAX`]), which no solve
+/// takes.
 pub fn perfusion_bytes_of(
     problem: &PerfusionProblem,
     precision: Precision,
 ) -> Result<u64, VoxelError> {
-    let beads = BeadFaces::new(problem)?.voxels.len();
+    crate::partition::one_card_fits(problem.grid.dims)?;
+    let beads = BeadFaces::new(problem).voxels.len();
     Ok(perfusion_bytes(
         problem.grid.dims,
         &problem.wells.sizes(),

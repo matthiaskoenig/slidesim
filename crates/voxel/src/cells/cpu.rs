@@ -27,8 +27,8 @@ pub struct CpuCells {
     plan: Arc<TransportPlan>,
     /// The pool the blocks run on.
     pool: ThreadPool,
-    /// The voxel of each cell, its linear index ([`crate::Grid::index`]).
-    voxels: Vec<u32>,
+    /// The voxel of each cell, its position in the whole grid ([`crate::Grid::index`]).
+    voxels: Vec<u64>,
     /// Per cell its step and then its stored states, a cell after the other.
     cells: Vec<f64>,
     /// The counts of the steps so far.
@@ -53,8 +53,8 @@ impl CpuCells {
     /// `threads` threads, each cell's stored states from [`CellModel::initial`] in its voxel, its
     /// step 0.
     ///
-    /// Errors: [`VoxelError::Cells`] where the host build of the model fails or the index of a
-    /// cell's voxel passes `u32`; [`VoxelError::Solver`] where the pool cannot be built.
+    /// Errors: [`VoxelError::Cells`] where the host build of the model fails;
+    /// [`VoxelError::Solver`] where the pool cannot be built.
     pub(crate) fn new(
         model: Arc<CellModel>,
         plan: Arc<TransportPlan>,
@@ -63,15 +63,11 @@ impl CpuCells {
         let integrator = HostIntegrator::new(&model)?;
         let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
             .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
-        // The voxel of each cell as a u32, as the cell of each voxel: 4 bytes per tissue cell.
-        let mut voxels = vec![0u32; plan.tissue_cells];
+        // The voxel of each cell, its 64-bit position in the whole grid.
+        let mut voxels = vec![0u64; plan.tissue_cells];
         for (v, &c) in plan.voxel_cell.iter().enumerate() {
             if c != NONE {
-                voxels[c as usize] = u32::try_from(v).map_err(|_| {
-                    VoxelError::Cells(format!(
-                        "the voxel {v} of a cell is past the u32 indices of the cells' voxels"
-                    ))
-                })?;
+                voxels[c as usize] = v as u64;
             }
         }
         let width = model.stored.len() + 1;

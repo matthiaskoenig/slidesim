@@ -149,6 +149,23 @@ fn brick_ids_number_the_bricks_x_fastest() {
 }
 
 #[test]
+fn brick_ids_pass_32_bits() {
+    // The grid of 20 um over the block of 100 x 100 x 20 mm: 2.5e10 voxels.
+    let dims = [5000, 5000, 1000];
+    let [bx, by, bz] = bricks(dims);
+    assert_eq!([bx, by, bz], [313, 313, 63]);
+    let last = [4999, 4999, 999];
+    let id = (4999 / BRICK) as u64
+        + bx as u64 * ((4999 / BRICK) as u64 + by as u64 * (999 / BRICK) as u64);
+    assert_eq!(brick_of(dims, last), id);
+    assert_eq!(
+        id,
+        (bx * by * bz) as u64 - 1,
+        "the last voxel is in the last brick"
+    );
+}
+
+#[test]
 fn a_brick_sum_touches_exactly_the_voxels_of_its_brick() {
     let dims = [83, 47, 37];
     let [bx, by, bz] = bricks(dims);

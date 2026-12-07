@@ -14,17 +14,17 @@
 use rayon::prelude::*;
 
 use super::BLOCK;
-use crate::graph::INDEX_LIMIT;
+use crate::PerfusionProblem;
 use crate::reduce::{Accumulator, Neumaier};
-use crate::{PerfusionProblem, VoxelError};
 
 /// The pressure on one side of a bead face.
 #[derive(Debug, Clone, Copy)]
 enum Side {
     /// A bead voxel's: its bead's pressure.
     Held(f64),
-    /// A free voxel's: its position in [`BeadFaces::voxels`].
-    Free(u32),
+    /// A free voxel's: its position in the grid while the faces are found, then in
+    /// [`BeadFaces::voxels`].
+    Free(u64),
 }
 
 /// A face between a bead voxel and a voxel of another tag (a free voxel or another bead's).
@@ -45,9 +45,10 @@ struct Face {
 /// or another bead's voxel on its other side, never a voxel without a pressure.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BeadFaces {
-    /// The free voxels on a bead face by their linear index, each once, ascending: the
+    /// The free voxels on a bead face by their linear index in the whole grid (64-bit), each
+    /// once, ascending: the
     /// pressures the flows read, in this order.
-    pub(crate) voxels: Vec<u32>,
+    pub(crate) voxels: Vec<u64>,
     /// The faces in the order of the voxel below them and then of the axis.
     faces: Vec<Face>,
     /// Whether the problem has beads (its voxels' tags), even without a face.
@@ -57,28 +58,16 @@ pub(crate) struct BeadFaces {
 impl BeadFaces {
     /// The bead faces of `problem`, one layer of voxels at a time on the threads of the rayon
     /// pool; empty without beads.
-    ///
-    /// Errors: [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
-    /// holds (the free voxels are indexed as a well's), before any work.
-    pub(crate) fn new(problem: &PerfusionProblem) -> Result<BeadFaces, VoxelError> {
+    pub(crate) fn new(problem: &PerfusionProblem) -> BeadFaces {
         let tags = &problem.bead_tag;
         if tags.is_empty() {
-            return Ok(BeadFaces::default());
+            return BeadFaces::default();
         }
         let grid = &problem.grid;
-        if grid.len() as u64 > INDEX_LIMIT {
-            return Err(VoxelError::Capacity {
-                what: "voxels of a grid with beads",
-                count: grid.len() as u64,
-                limit: INDEX_LIMIT,
-                within: "a 32-bit index holds",
-            });
-        }
         let [nx, ny, nz] = grid.dims;
         let layer = nx * ny;
         let stride = [1, nx, layer];
-        // Below INDEX_LIMIT, checked above.
-        let index = |i: usize| i as u32;
+        let index = |i: usize| i as u64;
         let side = |i: usize| match tags[i] {
             0 => Side::Free(index(i)),
             tag => Side::Held(problem.bead_pa[tag as usize]),
@@ -112,7 +101,7 @@ impl BeadFaces {
             })
             .collect();
         let mut faces: Vec<Face> = layers.into_iter().flatten().collect();
-        let mut voxels: Vec<u32> = (faces.iter())
+        let mut voxels: Vec<u64> = (faces.iter())
             .flat_map(|face| face.sides)
             .filter_map(|side| match side {
                 Side::Free(v) => Some(v),
@@ -123,14 +112,14 @@ impl BeadFaces {
         voxels.dedup();
         for side in faces.iter_mut().flat_map(|face| &mut face.sides) {
             if let Side::Free(v) = side {
-                *v = voxels.binary_search(v).expect("a voxel of a bead face") as u32;
+                *v = voxels.binary_search(v).expect("a voxel of a bead face") as u64;
             }
         }
-        Ok(BeadFaces {
+        BeadFaces {
             voxels,
             faces,
             beads: true,
-        })
+        }
     }
 
     /// The pressures of [`BeadFaces::voxels`] from the free voxels' `x_t`, a value per voxel of
@@ -323,7 +312,7 @@ mod tests {
                 }
                 for (side, tag) in [(at, a), (next, b)] {
                     if tag == 0 {
-                        voxels.push(side as u32);
+                        voxels.push(side as u64);
                     }
                 }
                 kinds[d][usize::from(a != 0 && b != 0)] += 1;
@@ -339,7 +328,7 @@ mod tests {
             .num_threads(1)
             .build()
             .unwrap();
-        let faces = pool.install(|| BeadFaces::new(&problem)).unwrap();
+        let faces = pool.install(|| BeadFaces::new(&problem));
         assert!(faces.faces.len() > 2 * BLOCK, "{} faces", faces.faces.len());
         assert_eq!(faces.voxels, voxels);
         let found = pool.install(|| faces.flows(&faces.gather(&x_t)));

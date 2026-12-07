@@ -183,8 +183,7 @@ pub fn perfusion_timed(
 /// pressures of `solution` of `problem` (those of its unknowns, 0 at the other voxels): as the
 /// solve on the CUDA `device` checks them, in double, or with `None` as the CPU's solve does.
 ///
-/// Errors: [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
-/// holds; on a device, those of [`crate::perfusion::solve`] before its iterations.
+/// Errors: on a device, those of [`crate::perfusion::solve`] before its iterations.
 pub fn perfusion_check(
     problem: &PerfusionProblem,
     solution: &PerfusionSolution,
@@ -193,7 +192,7 @@ pub fn perfusion_check(
     let x = cpu::iterate_of(problem, solution);
     match device {
         Some(device) => cuda::check_at(problem, device, x),
-        None => cpu::check_at(problem, &x),
+        None => Ok(cpu::check_at(problem, &x)),
     }
 }
 

@@ -22,8 +22,8 @@ use crate::Wells;
 pub(crate) struct WellLink {
     /// The well, by its index in [`crate::Wells::wells`].
     pub(crate) well: u32,
-    /// The voxel (its linear index).
-    pub(crate) voxel: u32,
+    /// The voxel (its position in the whole grid, 64-bit).
+    pub(crate) voxel: u64,
     /// The well's node, by its index in the graph's nodes.
     pub(crate) node: u32,
     /// The flow from the node into the voxel in um^3/s, 0 where the field is not advected.
@@ -69,8 +69,8 @@ pub(crate) struct PlanWells {
     pub(crate) tissue_pa: Arc<[f64]>,
     /// The number of tissue cells, the first cells: a node `n`'s cell is `tissue_cells + n`.
     pub(crate) tissue_cells: usize,
-    /// The voxel of each tissue cell.
-    pub(crate) voxel_of: Vec<u32>,
+    /// The voxel of each tissue cell, its position in the whole grid.
+    pub(crate) voxel_of: Vec<u64>,
     /// Where each node's wells start in `node_wells`, and their end.
     pub(crate) node_offsets: Vec<u32>,
     /// The wells of each node, in their order.
@@ -88,9 +88,9 @@ impl PlanWells {
         nodes: usize,
         pressures: Option<(&[f64], &Arc<[f64]>)>,
     ) -> PlanWells {
-        let voxel_of: Vec<u32> = (voxel_cell.par_iter().enumerate())
+        let voxel_of: Vec<u64> = (voxel_cell.par_iter().enumerate())
             .filter(|&(_, &c)| c != NONE)
-            .map(|(v, _)| v as u32)
+            .map(|(v, _)| v as u64)
             .collect();
         assert_eq!(voxel_of.len(), tissue_cells, "a voxel per tissue cell");
         let (node_offsets, node_wells) = wells.by_node(nodes);
@@ -133,7 +133,7 @@ impl PlanWells {
         self.wells.for_each_covering(v, tissue, |w, g| {
             f(WellLink {
                 well: w as u32,
-                voxel: v as u32,
+                voxel: v as u64,
                 node: wells[w].node,
                 q: self.q(w, v, g),
             })
@@ -147,7 +147,7 @@ impl PlanWells {
         self.wells.for_each_link(w, tissue, |v, g| {
             f(WellLink {
                 well: w as u32,
-                voxel: v as u32,
+                voxel: v as u64,
                 node,
                 q: self.q(w, v, g),
             })
@@ -176,7 +176,7 @@ impl PlanWells {
                     segment,
                     WellLink {
                         well: w as u32,
-                        voxel: v as u32,
+                        voxel: v as u64,
                         node,
                         q: self.q(w, v, g),
                     },
