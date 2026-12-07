@@ -6,6 +6,8 @@
 
 mod common;
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
 use std::sync::Arc;
 
 use common::box_with_bead_faces;
@@ -413,13 +415,27 @@ fn cubic_model() -> CellModel {
 }
 
 /// The cell model of `sbml`, coupling its species `S` (in `Vb`, the cells in `Vc`) to the field
-/// `ged`, written into a scratch directory of the test `name`.
+/// `ged`, written into the directory `name` under the target's temporary directory. Several tests
+/// (one process each under nextest) load the same model at once: the file is named by its
+/// content and written whole by a rename, never removed, so no test sees another's half-written
+/// or removed file.
 fn inline_model(name: &str, sbml: &str) -> CellModel {
-    let dir = common::studies::scratch("cells", name);
-    std::fs::write(dir.join("model.xml"), sbml).unwrap();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("voxel-cells-{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut hasher = DefaultHasher::new();
+    sbml.hash(&mut hasher);
+    let file = format!("model-{:016x}.xml", hasher.finish());
+    let thread = format!("{:?}", std::thread::current().id());
+    let partial = dir.join(format!(
+        "{file}.{}.{}",
+        std::process::id(),
+        thread.replace(['(', ')'], "")
+    ));
+    std::fs::write(&partial, sbml).unwrap();
+    std::fs::rename(&partial, dir.join(&file)).unwrap();
     let (study, _) = study_cells();
     let spec = CellsSpec {
-        model: "model.xml".into(),
+        model: file.into(),
         species: vec![SpeciesLink {
             species: "S".into(),
             field: "ged".into(),
