@@ -13,7 +13,8 @@ use contracts::{
     CellSolverKind, ContractError, GridMeta, MeshOptions, MeshSource, RESULT_3_CONTRACT,
     Result3Meta, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource, ThreadsSummary,
     VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelObservationSummary, VoxelObservationTimings,
-    VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTerminals, check_voxels,
+    VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTerminals, check_cells_precision,
+    check_voxels,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
@@ -115,10 +116,11 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
-/// and for a study or scene that cannot be read or is not a voxel study; [`VoxelError::Cells`]
-/// for a cell model the voxel engine refuses, before the device ([`VoxelError::Contract`] for
-/// an agent's `cell_species` that is no species state of the model in its cells,
-/// [`observe::check_cell_species`], as early), and for its host build which
+/// for a study or scene that cannot be read or is not a voxel study, and once the device is
+/// known for a `cells.rtol` the precision used on it cannot hold ([`check_cells_precision`]);
+/// [`VoxelError::Cells`] for a cell model the voxel engine refuses, before the device
+/// ([`VoxelError::Contract`] for an agent's `cell_species` that is no species state of the model
+/// in its cells, [`observe::check_cell_species`], as early), and for its host build which
 /// fails on the CPU, before the vessel set is read ([`VoxelError::Cuda`] for its build by NVRTC
 /// which fails on a CUDA device, as early);
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
@@ -209,6 +211,9 @@ pub fn run_with(
         Device::Cpu { .. } => VoxelDevice::Cpu,
         Device::Cuda(_) => VoxelDevice::Cuda,
     };
+    // The cells' tolerance against the precision they run in, which the device decides: on the
+    // CPU double, whatever the study asks.
+    check_cells_precision(&study, on.precision_used(precision))?;
     if let Some(model) = &cell_model {
         // The build of the cell model for the device now, before the vessel set is read and
         // anything is solved: a compiler which fails (C++ on the CPU, NVRTC on a CUDA device)

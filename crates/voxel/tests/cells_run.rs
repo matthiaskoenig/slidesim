@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use contracts::{Scene, Study, VoxelSummary, check_voxels};
+use contracts::{Precision, Scene, Study, VoxelSummary, check_voxels};
 use serde_json::{Value, json};
 use voxel::VoxelError;
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
@@ -467,4 +467,34 @@ fn the_shipped_cell_studies_run_on_the_cpu_at_1000_um() {
             "{mode}: {periportal:?} {pericentral:?}"
         );
     }
+}
+
+/// The shipped beads cell study at 1000 um over 5 s with the cells' tolerances and the
+/// precision left at their defaults, written into `dir`.
+fn default_cells_study(dir: &Path) -> PathBuf {
+    shipped_named_study(dir, "vessels_10_ged_beads_cells", VOXEL_UM, |study| {
+        let cells = study["cells"].as_object_mut().unwrap();
+        cells.remove("rtol");
+        cells.remove("atol");
+        study["voxel"].as_object_mut().unwrap().remove("precision");
+        study["time"]["end"] = Value::from(5.0);
+        study["time"]["outputs"] = json!([0.0, 5.0]);
+        study["voxel"]["mri"]["level"] = Value::from(1);
+    })
+}
+
+#[test]
+fn a_cells_study_with_default_settings_runs_on_the_cpu() {
+    // The defaults are a single precision run and the cells at rtol 1e-6, which single cannot
+    // hold; the CPU computes in double whatever the study asks, so it runs the study.
+    let dir = dir("defaults");
+    let study = default_cells_study(&dir);
+    let loaded = Study::load(&study).unwrap();
+    assert_eq!(loaded.voxel.as_ref().unwrap().precision, Precision::Single);
+    let out = dir.join("out");
+    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    assert_eq!(summary.device.precision, Precision::Double);
+    let cells = summary.cells.expect("the summary has the cells");
+    assert_eq!((cells.rtol, cells.atol), (1e-6, 1e-9));
+    assert!(worst_residual(&out) <= 1e-12);
 }

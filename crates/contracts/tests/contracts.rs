@@ -1138,6 +1138,28 @@ fn cells_defaults() {
 }
 
 #[test]
+fn cells_tolerances_of_0_or_below_are_refused_by_name() {
+    for key in ["rtol", "atol"] {
+        for value in [0.0, -1e-6] {
+            let mut v: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(data("study-perfusion.json")).unwrap(),
+            )
+            .unwrap();
+            let mut cells = cells_json();
+            cells[key] = value.into();
+            v["cells"] = cells;
+            let error = Study::from_value(v, &data("study-perfusion.json"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("cells.{key} must be > 0, got {value}")),
+                "{key} {value}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn cells_unknown_field_lists_fields() {
     let scene = Scene::load(data("scene-maps.json")).unwrap();
     let mut c = cells_json();
@@ -2430,7 +2452,7 @@ fn inflow_times_must_increase_strictly() {
 #[test]
 fn voxel_options_take_their_defaults() {
     let options: VoxelOptions = serde_json::from_str("{}").unwrap();
-    assert_eq!(options.precision, Precision::Single);
+    assert_eq!(options.precision);
     assert_eq!(options.curve_dt, None);
     assert!(options.inflow.is_empty());
     assert_eq!(options.full_resolution_times, None);
@@ -2795,10 +2817,10 @@ fn voxel_cells_study() -> Study {
     study
 }
 
-fn voxel_cells_err(change: impl FnOnce(&mut contracts::CellsSpec), precision: Precision) -> String {
+fn voxel_cells_err(change: impl FnOnce(&mut contracts::CellsSpec)) -> String {
     let mut study = voxel_cells_study();
     change(study.cells.as_mut().unwrap());
-    contracts::check_voxel_cells(&study, precision)
+    contracts::check_voxel_cells(&study)
         .unwrap_err()
         .to_string()
 }
@@ -2807,11 +2829,11 @@ fn voxel_cells_err(change: impl FnOnce(&mut contracts::CellsSpec), precision: Pr
 fn a_voxel_study_couples_exactly_one_species() {
     let study = voxel_cells_study();
     assert_eq!(study.time.dt, 0.25);
-    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+    contracts::check_voxel_cells(&study).unwrap();
     let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
     check_voxels(&study, &scene).unwrap();
     let link = study.cells.as_ref().unwrap().species[0].clone();
-    let none = voxel_cells_err(|c| c.species.clear(), Precision::Single);
+    let none = voxel_cells_err(|c| c.species.clear());
     assert!(
         none.contains(
             "cells.species: the voxel engine couples one species of the cell model with one \
@@ -2819,10 +2841,7 @@ fn a_voxel_study_couples_exactly_one_species() {
         ),
         "{none}"
     );
-    let two = voxel_cells_err(
-        |c| c.species = vec![link.clone(), link.clone()],
-        Precision::Single,
-    );
+    let two = voxel_cells_err(|c| c.species = vec![link.clone(), link.clone()]);
     assert!(two.contains("with one field, got 2"), "{two}");
 }
 
@@ -2831,7 +2850,7 @@ fn a_voxel_split_step_must_be_an_even_multiple_of_the_step() {
     let step = |s: f64| {
         let mut study = voxel_cells_study();
         study.cells.as_mut().unwrap().split_step = s;
-        contracts::check_voxel_cells(&study, Precision::Single)
+        contracts::check_voxel_cells(&study)
     };
     assert!(step(5.0).is_ok());
     assert!(step(0.5).is_ok());
@@ -2865,7 +2884,7 @@ fn with_cells_the_curve_step_is_a_whole_multiple_of_the_split_step() {
             ..VoxelOptions::default()
         });
         assert_eq!(study.curve_dt(), curve_dt);
-        contracts::check_voxel_cells(&study, Precision::Single)
+        contracts::check_voxel_cells(&study)
     };
     for curve_dt in [0.5, 1.0, 5.0, 0.5 * 3.0] {
         assert!(with(curve_dt).is_ok(), "{curve_dt}");
@@ -2885,29 +2904,30 @@ fn with_cells_the_curve_step_is_a_whole_multiple_of_the_split_step() {
 }
 
 #[test]
-fn a_single_precision_voxel_study_needs_a_cells_rtol_of_at_least_1e_4() {
-    let low = |c: &mut contracts::CellsSpec| c.rtol = 1e-6;
-    let error = voxel_cells_err(low, Precision::Single);
+fn a_cells_rtol_below_1e_4_is_refused_where_the_cells_run_in_single() {
+    // The study's checks take the default rtol, 1e-6, in the default precision, single: the
+    // precision the cells run in is the device's (the CPU computes in double).
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    let mut study = voxel_cells_study();
+    study.cells.as_mut().unwrap().rtol = 1e-6;
+    assert!(study.voxel.is_none());
+    check_voxels(&study, &scene).unwrap();
+    let error = contracts::check_cells_precision(&study, Precision::Single)
+        .unwrap_err()
+        .to_string();
     assert!(
         error.contains(
-            "cells.rtol (1e-6) is below 1e-4, which the cells in voxel.precision single \
-             cannot hold: set cells.rtol >= 1e-4 or voxel.precision double"
+            "cells.rtol (1e-6) is below 1e-4, which the cells in single precision cannot hold \
+             (the default 1e-6 is one for double): set cells.rtol >= 1e-4, or run in double \
+             (voxel.precision double, or the CPU, which computes in double)"
         ),
         "{error}"
     );
-    let mut study = voxel_cells_study();
-    study.cells.as_mut().unwrap().rtol = 1e-6;
-    contracts::check_voxel_cells(&study, Precision::Double).unwrap();
+    contracts::check_cells_precision(&study, Precision::Double).unwrap();
     study.cells.as_mut().unwrap().rtol = contracts::SINGLE_CELLS_RTOL_MIN;
-    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
-}
-
-#[test]
-fn a_cells_rtol_which_is_not_a_number_is_refused_in_every_precision() {
-    for precision in [Precision::Single, Precision::Double] {
-        let error = voxel_cells_err(|c| c.rtol = f64::NAN, precision);
-        assert!(error.contains("cells.rtol is not a number"), "{error}");
-    }
+    contracts::check_cells_precision(&study, Precision::Single).unwrap();
+    study.cells = None;
+    contracts::check_cells_precision(&study, Precision::Single).unwrap();
 }
 
 #[test]
@@ -2929,9 +2949,9 @@ fn a_voxel_split_step_of_0_is_refused_naming_the_split_step() {
 fn the_field_of_the_cells_leaves_them_a_share_of_the_tissue() {
     // A porosity of 1 is all blood: the hepatocytes' share `1 - porosity` would be 0.
     let mut study = voxel_cells_study();
-    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+    contracts::check_voxel_cells(&study).unwrap();
     study.fields[0].porosity = Coefficient::Constant(1.0);
-    let error = contracts::check_voxel_cells(&study, Precision::Single)
+    let error = contracts::check_voxel_cells(&study)
         .unwrap_err()
         .to_string();
     assert!(
@@ -2946,12 +2966,12 @@ fn the_field_of_the_cells_leaves_them_a_share_of_the_tissue() {
     other.id = "other".into();
     study.fields[0].porosity = Coefficient::Constant(0.15);
     study.fields.push(other);
-    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+    contracts::check_voxel_cells(&study).unwrap();
 }
 
 #[test]
 fn voxel_cells_take_no_areas() {
-    let error = voxel_cells_err(|c| c.areas = Some(vec!["a".into()]), Precision::Single);
+    let error = voxel_cells_err(|c| c.areas = Some(vec!["a".into()]));
     assert!(
         error.contains(
             "cells.areas: a voxel grid has no area tags, every tissue voxel holds a cell"
@@ -2966,30 +2986,24 @@ fn voxel_cell_parameters_are_numbers() {
         map: "m".into(),
         points: vec![[0.0, 0.0], [1.0, 1.0]],
     });
-    let error = voxel_cells_err(
-        |c| {
-            c.parameters.push(contracts::CellParameter {
-                id: "p".into(),
-                value: table.clone(),
-                replace: None,
-            })
-        },
-        Precision::Single,
-    );
+    let error = voxel_cells_err(|c| {
+        c.parameters.push(contracts::CellParameter {
+            id: "p".into(),
+            value: table.clone(),
+            replace: None,
+        })
+    });
     assert!(
         error.contains("cells.parameters[1] 'p': the voxel engine takes a number"),
         "{error}"
     );
-    let error = voxel_cells_err(
-        |c| {
-            c.parameters[0].replace = Some(contracts::Replace {
-                map: "m".into(),
-                above: 0.5,
-                value: Coefficient::Constant(1.0),
-            })
-        },
-        Precision::Single,
-    );
+    let error = voxel_cells_err(|c| {
+        c.parameters[0].replace = Some(contracts::Replace {
+            map: "m".into(),
+            above: 0.5,
+            value: Coefficient::Constant(1.0),
+        })
+    });
     assert!(
         error.contains("cells.parameters[0] 'k': the voxel engine takes a number"),
         "{error}"
@@ -2998,7 +3012,7 @@ fn voxel_cell_parameters_are_numbers() {
 
 #[test]
 fn a_voxel_cell_species_names_a_field_of_the_study() {
-    let error = voxel_cells_err(|c| c.species[0].field = "nope".into(), Precision::Single);
+    let error = voxel_cells_err(|c| c.species[0].field = "nope".into());
     assert!(
         error.contains(
             "cells.species[0].field 'nope': the study has no field 'nope', its fields are [ged]"
