@@ -7,10 +7,13 @@
 //! compiled once per precision with `-DREAL=float` or `-DREAL=double` for the device's compute
 //! capability; the PTX is kept on disk under `$XDG_CACHE_HOME/slidesim/nvrtc` (else
 //! `~/.cache/slidesim/nvrtc`) by the SHA-256 of the source, the options and NVRTC's version, and
-//! in memory per device.
+//! in memory per device. Every NVRTC call runs on one thread of the engine's which lives until
+//! the process ends (`cuda::nvrtc`): a caller's thread which called NVRTC and ended while the
+//! process exited corrupted the heap.
 
 pub(crate) mod download;
 pub mod memory;
+pub(crate) mod nvrtc;
 pub(crate) mod scan;
 pub(crate) mod wells;
 
@@ -414,14 +417,15 @@ impl CudaDevice {
             Precision::Single => "float",
             Precision::Double => "double",
         };
-        let arch = nvrtc_arch(self.inner.capability)?;
+        let capability = self.inner.capability;
+        let ((major, minor), arch) =
+            nvrtc::call(move || Ok::<_, VoxelError>((nvrtc_version()?, nvrtc_arch(capability)?)))??;
         let mut options = vec![format!("-DREAL={real}")];
         options.extend(FIXED_OPTIONS.iter().map(|option| option.to_string()));
         options.extend(defines());
         options.push(format!("--gpu-architecture={arch}"));
         options.extend(flags.iter().map(|flag| flag.to_string()));
         let full = format!("{COMMON}\n{source}");
-        let (major, minor) = nvrtc_version()?;
         let mut hash = Sha256::new();
         hash.update(format!("nvrtc {major}.{minor}\n{}\n", options.join("\n")));
         hash.update(full.as_bytes());
@@ -432,16 +436,18 @@ impl CudaDevice {
         if let Some(text) = (cached.as_ref()).and_then(|p| std::fs::read_to_string(p).ok()) {
             return Ok(text);
         }
-        let compiled = cudarc::nvrtc::compile_ptx_with_opts(
-            &full,
-            CompileOptions {
+        let file = format!("{name}.cu");
+        let text = nvrtc::call(move || {
+            let options = CompileOptions {
                 options,
-                name: Some(format!("{name}.cu")),
+                name: Some(file),
                 ..Default::default()
-            },
-        )
+            };
+            (cudarc::nvrtc::compile_ptx_with_opts(&full, options))
+                .map(|compiled| compiled.to_src())
+                .map_err(|e| e.to_string())
+        })?
         .map_err(|e| cuda_error(&format!("NVRTC cannot compile the kernels {name}"), e))?;
-        let text = compiled.to_src();
         // The cache is a convenience: a directory that cannot be written leaves it out.
         if let Some(path) = cached {
             write_atomically(&path, &text);
@@ -500,7 +506,7 @@ impl Module {
     }
 }
 
-/// The version of NVRTC, major and minor.
+/// The version of NVRTC, major and minor: called on NVRTC's thread ([`nvrtc::call`]).
 fn nvrtc_version() -> Result<(i32, i32), VoxelError> {
     let (mut major, mut minor) = (0, 0);
     // SAFETY: NVRTC writes the two integers.
@@ -511,7 +517,8 @@ fn nvrtc_version() -> Result<(i32, i32), VoxelError> {
 }
 
 /// The virtual architecture to compile for on a device of compute capability `capability`: the
-/// newest NVRTC supports that is not newer than the device (PTX runs on later devices).
+/// newest NVRTC supports that is not newer than the device (PTX runs on later devices). Called
+/// on NVRTC's thread ([`nvrtc::call`]).
 fn nvrtc_arch(capability: (i32, i32)) -> Result<String, VoxelError> {
     let device = capability.0 * 10 + capability.1;
     let mut count = 0;
@@ -668,15 +675,16 @@ mod tests {
             assert!(!fixed.contains("fma."), "{precision:?}: {fixed}");
             assert!(fixed.contains("mul.") && fixed.contains("add."), "{fixed}");
             let options = vec![format!("-DREAL={real}"), "-DSCALE=2".into()];
-            let plain = cudarc::nvrtc::compile_ptx_with_opts(
-                FUSABLE,
-                cudarc::nvrtc::CompileOptions {
+            let plain = super::nvrtc::call(move || {
+                let options = cudarc::nvrtc::CompileOptions {
                     options,
                     ..Default::default()
-                },
-            )
-            .unwrap()
-            .to_src();
+                };
+                cudarc::nvrtc::compile_ptx_with_opts(FUSABLE, options)
+                    .unwrap()
+                    .to_src()
+            })
+            .unwrap();
             assert!(body(&plain).contains("fma."), "{precision:?}: {plain}");
         }
     }
