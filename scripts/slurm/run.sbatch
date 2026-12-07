@@ -55,17 +55,12 @@ copy_log() {
   cp "$log" "$OUT/run.log" || echo "warning: could not copy $log to $OUT/run.log" >&2
 }
 SAMPLER=
-LOCAL_DIR=
 # shellcheck disable=SC2329 # run by the trap below, and after the run
 stop_sampler() {
   [[ -z "$SAMPLER" ]] || kill "$SAMPLER" 2>/dev/null || true
   SAMPLER=
 }
-# shellcheck disable=SC2329 # run by the trap below
-drop_local() {
-  [[ -z "$LOCAL_DIR" ]] || rm -rf "$LOCAL_DIR"
-}
-trap 'stop_sampler; drop_local; copy_log' EXIT
+trap 'stop_sampler; copy_log' EXIT
 
 echo "slidesim run on $(hostname) at $(date -Is): job ${SLURM_JOB_ID:-none}," \
   "$(git -C "$REPO" rev-parse --short HEAD) of $REPO"
@@ -87,32 +82,13 @@ fi
 
 threads="${SLURM_CPUS_PER_TASK:-$(nproc)}"
 echo "CPUs: $threads asked for, $(nproc) granted to the job"
-# RUN_LOCAL=1: the run writes to the node's local disk ($TMPDIR, which Slurm may remove at the
-# job's end) and its store is copied to OUT after it; a job killed at its time limit loses it.
-target="$OUT"
-if [[ "${RUN_LOCAL:-0}" == 1 ]]; then
-  target="$(mktemp -d "${TMPDIR:-/tmp}/slidesim-run.XXXXXXXX")"
-  LOCAL_DIR="$target"
-  echo "the run writes to $target, then copies to $OUT"
-fi
 status=0
 # The host's peak (Maximum resident set size) by GNU time where the node has it.
 timer=()
 [[ ! -x /usr/bin/time ]] || timer=(/usr/bin/time -v)
-"${timer[@]}" "$SLIDESIM_BIN" run "$study" --out "$target" --device "$DEVICE" \
+"${timer[@]}" "$SLIDESIM_BIN" run "$study" --out "$OUT" --device "$DEVICE" \
   --threads "$threads" || status=$?
 stop_sampler
-if [[ -n "$LOCAL_DIR" ]]; then
-  start=$SECONDS
-  rm -rf "$OUT/result.zarr"
-  # The store and the summary, whatever the run left of them.
-  for item in result.zarr summary.json; do
-    [[ ! -e "$LOCAL_DIR/$item" ]] || cp -a "$LOCAL_DIR/$item" "$OUT/" || status=1
-  done
-  echo "copied the run from $LOCAL_DIR to $OUT in $((SECONDS - start)) s"
-  rm -rf "$LOCAL_DIR"
-  LOCAL_DIR=
-fi
 
 # The run's figures: the phases of summary.json and the card's most memory used.
 [[ ! -f "$OUT/summary.json" ]] || python3 - "$OUT" <<'PY' || true
