@@ -11,7 +11,8 @@ use std::time::Instant;
 
 use contracts::{FieldSpec, Precision, VoxelOptions, voxel_field};
 use voxel::cuda::memory::{
-    SWEEP_BYTES_PER_VOXEL_MAX, output_bytes, plan_build_bytes, sweep_bytes, well_link_buffers,
+    SWEEP_BYTES_PER_VOXEL_MAX, output_bytes, plan_build_bytes, sweep_budget_bytes, sweep_bytes,
+    voxel_map_bytes, well_link_buffers,
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::cuda_or_skip;
@@ -595,7 +596,8 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     // SLIDESIM_SWEEP_DEPTH, 0 by default), and of the build of its flows on the device at its
     // peak: the bytes per voxel and what is left of 24 GB (the design: at most 100 bytes per
     // voxel for the sweep and 10 % of the card free for set 1000 trees at 100 um, at the sweep
-    // with its output and at the build).
+    // with its output and at the build). The run's map of the voxels' slots, held by the flows
+    // once per run, counts with the output, as when the budget was set (sweep_budget_bytes).
     let Ok(path) = std::env::var("SLIDESIM_SWEEP_STUDY") else {
         eprintln!("SKIP: SLIDESIM_SWEEP_STUDY is not set");
         return;
@@ -616,7 +618,9 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     });
     // An RTX 4090's memory, 24564 MiB.
     let card = 24564u64 << 20;
-    let bytes = sweep_bytes(&sizes, depth, Precision::Single);
+    let bytes = sweep_budget_bytes(&sizes, depth, Precision::Single);
+    let map = voxel_map_bytes(&sizes, Precision::Single);
+    assert_eq!(bytes + map, sweep_bytes(&sizes, depth, Precision::Single));
     let build = plan_build_bytes(&sizes, beads, Precision::Single);
     // The links' rows: the starts of the voxels' and of the boxes' rows, the indices, the flows.
     let links: u64 = if sizes.wells.wells > 0 {
@@ -624,15 +628,15 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     } else {
         0
     };
-    let output = output_bytes(&sizes);
+    let output = output_bytes(&sizes) + map;
     let per_voxel = bytes as f64 / sizes.voxels as f64;
     let free = 1.0 - (bytes + output) as f64 / card as f64;
     let build_free = 1.0 - build as f64 / card as f64;
     eprintln!(
         "{path} at {} um: {} voxels, {} cells, {} wells, {} well links ({:.2} per voxel): the \
          sweep {bytes} bytes ({per_voxel:.1} per voxel, the links' rows {links} bytes), its \
-         output {output} ({:.1} per voxel), {:.1} % of 24564 MiB free; the build of its flows \
-         {build} bytes at its peak ({:.1} per voxel), {:.1} % free",
+         output with the voxels' slots {output} ({:.1} per voxel), {:.1} % of 24564 MiB free; \
+         the build of its flows {build} bytes at its peak ({:.1} per voxel), {:.1} % free",
         spec.voxel_um,
         sizes.voxels,
         sizes.cells,

@@ -395,19 +395,34 @@ fn no_concentration_goes_negative_on_the_gpu() {
         for s in 0..(END_S / SPLIT) as usize {
             let t = SPLIT * s as f64;
             split_step(&mut transport, &mut cells, t, SPLIT).unwrap();
-            let low = |values: &[f64]| {
-                (values.iter())
-                    .filter(|v| !v.is_nan())
-                    .fold(f64::INFINITY, |m, &v| m.min(v))
+            let at = t + SPLIT;
+            let blood = transport.state().unwrap();
+            assert!(
+                blood.iter().all(|u| u.is_finite()),
+                "{name} at {at} s: a value of the blood or the lumen not finite"
+            );
+            let blood = blood.iter().fold(f64::INFINITY, |m, &u| m.min(u));
+            // A tissue voxel off the beads has a cell, its states finite; the others NaN.
+            let problem = &perfused.problem;
+            let cell = |v: usize| {
+                problem.fractions.tissue[v] > 0.0 && problem.bead_tag.get(v).is_none_or(|&b| b == 0)
             };
-            let blood = low(&transport.state().unwrap());
-            let states = (cells.stored().unwrap().iter())
-                .map(|values| low(values))
-                .fold(f64::INFINITY, f64::min);
+            let mut states = f64::INFINITY;
+            for values in cells.stored().unwrap() {
+                for (v, &y) in values.iter().enumerate() {
+                    assert_eq!(
+                        y.is_finite(),
+                        cell(v),
+                        "{name} at {at} s: voxel {v}'s stored state {y}"
+                    );
+                    if cell(v) {
+                        states = states.min(y);
+                    }
+                }
+            }
             assert!(
                 blood >= 0.0 && states >= 0.0,
-                "{name} at {} s: the blood's least {blood:e}, the states' {states:e}",
-                t + SPLIT
+                "{name} at {at} s: the blood's least {blood:e}, the states' {states:e}"
             );
             (blood_low, states_low) = (blood_low.min(blood), states_low.min(states));
         }
@@ -460,7 +475,11 @@ fn conserved_pools_drift_less_than_1e_6_per_hour_in_single() {
     // The closed box at 400 um (no advection, no diffusion: each voxel's blood exchanges with its
     // cell alone) at tissue fractions 0.05 to 1, 0.5 mM of ged in the blood, in single precision
     // at rtol 1e-4, in split steps of 5 s over an hour: the conserved pool of the coupled law of
-    // each voxel ([`pools`]) ends within 1e-6 of its start, relative to it.
+    // each voxel ([`pools`]) ends within 1e-6 of its start, relative to it, the design's gate;
+    // and within 1e-12, the rounding of double: the blood's share is the rest of the pool and
+    // the register keeps what the rounding of the blood to `float` leaves out, so a register
+    // lost (1.4e-7 measured) or the blood taken from the integrator's own coupled species
+    // (1.5e-6) shows above it.
     let Some(dev) = cuda_or_skip() else { return };
     let fractions = tissue_fractions();
     let single = Precision::Single;
@@ -495,7 +514,11 @@ fn conserved_pools_drift_less_than_1e_6_per_hour_in_single() {
         cells.amounts().unwrap().coupled
     );
     assert!(cells.amounts().unwrap().coupled > 0.0, "no uptake");
-    assert!(drift <= 1e-6, "{drift:e} per hour");
+    assert!(drift <= 1e-6, "{drift:e} per hour, above the design's gate");
+    assert!(
+        drift <= 1e-12,
+        "{drift:e} per hour, above the rounding of double"
+    );
 }
 
 /// `model` with an integrator which reports a failing point with the status `status` instead of

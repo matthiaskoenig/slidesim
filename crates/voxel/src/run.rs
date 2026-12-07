@@ -360,13 +360,14 @@ pub fn run_with(
                         let built = DeviceFlows::build(assembled, perfusion, gpu)?;
                         let given = free.saturating_sub(gpu.lowest_free_memory().unwrap_or(free));
                         let per_voxel = |b: u64| b as f64 / assembled.grid.len() as f64;
+                        let peak = gpu.peak_bytes();
                         log::info!(
                             "voxel run: the transport's flows on the device in {:.3} s, {} \
-                             wavefronts; the build's peak {:.1} bytes per voxel held, {:.1} \
-                             taken from the device",
+                             wavefronts; the build's peak {peak} bytes held, {:.1} per voxel, \
+                             {:.1} per voxel taken from the device",
                             built.build_time(),
                             built.depth(),
-                            per_voxel(gpu.peak_bytes()),
+                            per_voxel(peak),
                             per_voxel(given)
                         );
                         flows = Some(built);

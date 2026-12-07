@@ -66,8 +66,14 @@ impl Field<'_> {
     }
 
     /// Waits until the steps queued have run ([`Transport::synchronize`]), the wait counted in
-    /// the field's steps: before the cells step with its blood on a CUDA device, so the time of
-    /// the transport's steps is the transport's and not the cells'.
+    /// the field's steps: before the cells step with its blood on a CUDA device, so the field's
+    /// time, the host's wall time of its steps, holds the device's work they queued (the cells'
+    /// time is their kernels' alone, from CUDA events, so a wait inside the cells' step would
+    /// count nowhere). The wait costs about a launch's latency per split step and runs no work
+    /// twice: the cells' step reads its counts back right after its kernel, a wait for the
+    /// stream anyway. Timing the transport's steps by CUDA events as well would spare it, but
+    /// would change how every phase on the device is timed (by the host's wall clock after a
+    /// wait), which this does not.
     ///
     /// Errors: those of [`Transport::synchronize`].
     fn settle(&mut self) -> Result<(), VoxelError> {

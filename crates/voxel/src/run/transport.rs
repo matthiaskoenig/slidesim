@@ -398,11 +398,36 @@ mod tests {
     use crate::VoxelError;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, cells_bytes, early_depth, flows_bytes, output_bytes, plan_build_bytes,
-        sweep_bytes, transport_bytes,
+        FlowCounts, GRANULE, cells_bytes, early_depth, flows_bytes, output_bytes, plan_build_bytes,
+        sweep_budget_bytes, sweep_bytes, transport_bytes, voxel_map_bytes,
     };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
+
+    #[test]
+    fn the_sweeps_budget_counts_the_voxels_map_aside() {
+        // The budget's figure of the sweep is the sweep's bytes less the run's map of the voxels'
+        // slots, which takes 4 bytes per voxel (and one past the last) in the pool's granules
+        // on a grid whose flows are above the pool's minimum, in either precision.
+        let (problem, _) = block();
+        let sizes = PlanSizes::of(&problem);
+        let large = PlanSizes {
+            voxels: 1 << 24,
+            cells: 1 << 23,
+            ..sizes
+        };
+        for precision in [Precision::Single, Precision::Double] {
+            let map = voxel_map_bytes(&large, precision);
+            assert_eq!(map, (4 * ((1u64 << 24) + 1)).next_multiple_of(GRANULE));
+            for (sizes, depth) in [(sizes, 7), (large, 7)] {
+                assert_eq!(
+                    sweep_budget_bytes(&sizes, depth, precision)
+                        + voxel_map_bytes(&sizes, precision),
+                    sweep_bytes(&sizes, depth, precision)
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_transport_beyond_the_free_memory_is_refused_before_the_solve_from_its_arrays() {

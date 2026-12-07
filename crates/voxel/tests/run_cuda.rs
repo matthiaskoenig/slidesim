@@ -504,7 +504,12 @@ fn a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
         g.projection,
         c.projection
     );
-    assert_eq!(g.split_steps, c.split_steps);
+    // In double the device's step attempts are the CPU's: the same integrator, the same steps.
+    assert_eq!(
+        (g.split_steps, g.steps_accepted, g.steps_rejected),
+        (c.split_steps, c.steps_accepted, c.steps_rejected),
+        "the split steps and the step attempts accepted and rejected"
+    );
     let (on_gpu, on_cpu) = (totals(&gpu_out), totals(&cpu_out));
     assert_eq!(
         on_gpu.keys().collect::<Vec<_>>(),
@@ -534,6 +539,12 @@ fn a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
         let difference = (actual.iter().zip(expected))
             .map(|(a, e)| (a - e).abs())
             .fold(0.0f64, f64::max);
+        // Each total on its own scale but two. The residual is itself relative to the balance's
+        // scale. The continuity compensation is a near-cancelling difference of flows: each run
+        // solves its own perfusion (on the device, on the CPU) to 1e-10, and what the two solves
+        // leave of the flows' continuity, some 1e-8 of the amounts, differs by some 1e-3 of
+        // itself; it enters the balance beside the amounts, so it is compared on the balance's
+        // scale as the residual is.
         let scale = match name.as_str() {
             "ged.residual" => 1.0,
             "ged.continuity" => balance,
@@ -560,12 +571,15 @@ fn a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
 fn a_cuda_run_with_cells_closes_its_balance() {
     // Set 10 in both modes at 400 um with the cells and the bolus over 60 s on the device: the
     // balance residual of the field (the blood, the lumen and the cells) at every curve time is
-    // at most 1e-12 in double and 1e-6 in single (the registers keep what the rounding of the
-    // values to `float` leaves out, so it is the rounding of double sums); the cells take up
-    // agent, and their timings are the device's.
+    // at most 1e-12 in double and 1e-6 in single, the design's gates; in single too at most
+    // 1e-12, the rounding of double sums, since the registers keep what the rounding of the
+    // values to `float` leaves out (a register lost shows above it); the cells take up agent,
+    // and their timings are the device's.
     let Some(_dev) = cuda_or_skip() else { return };
     for mode in ["trees", "beads"] {
+        // The design's gate and the rounding of double sums.
         for (precision, gate) in [(Precision::Double, 1e-12), (Precision::Single, 1e-6)] {
+            let rounding = 1e-12;
             let dir = scratch(&format!("cells-balance-{mode}-{precision:?}"));
             let study = cells_study(&dir, mode, 400.0, precision, &[0.0, 20.0, 60.0]);
             let out = dir.join("out");
@@ -579,7 +593,14 @@ fn a_cuda_run_with_cells_closes_its_balance() {
                  hold {:.6e} mM um^3 at the end",
                 in_cells.last().unwrap()
             );
-            assert!(worst <= gate, "{mode} in {precision:?}: {worst:e}");
+            assert!(
+                worst <= gate,
+                "{mode} in {precision:?}: {worst:e} above the design's gate"
+            );
+            assert!(
+                worst <= rounding,
+                "{mode} in {precision:?}: {worst:e} above the rounding of double sums"
+            );
             assert_eq!(
                 summary.transport[0].residual, worst,
                 "{mode} in {precision:?}"
@@ -621,18 +642,28 @@ const BYTES_CASES: [BytesCase; 1] = [BytesCase {
 /// their steps.
 const STEPS_PEAK: &str = "voxel run: the steps' peak on the device: ";
 
-/// The bytes of the last line of the device's peak of the steps the runs logged ([`LINES`]).
-fn steps_peak() -> u64 {
+/// The mark of the bytes of the device's peak in the run's line of the build of its flows.
+const BUILD_PEAK: &str = "; the build's peak ";
+
+/// The bytes the last line the runs logged ([`LINES`]) with `mark` gives right after it.
+fn logged_bytes(mark: &str) -> u64 {
     let lines = LINES.lock().unwrap();
     let line = (lines.iter().rev())
-        .find_map(|line| line.strip_prefix(STEPS_PEAK))
-        .expect("a CUDA run logs its steps' peak");
+        .find_map(|line| line.split_once(mark).map(|(_, rest)| rest))
+        .unwrap_or_else(|| panic!("a CUDA run logs a line with {mark:?}"));
     let bytes = line.split_whitespace().next().unwrap();
     bytes.parse().unwrap()
 }
 
+/// The device's peaks of the last run logged ([`LINES`]): of the build of its flows and of its
+/// steps.
+fn peaks() -> (u64, u64) {
+    (logged_bytes(BUILD_PEAK), logged_bytes(STEPS_PEAK))
+}
+
 /// The device's peak of the steps of a run of `case` over 5 s in single precision, with the
-/// cells or without them, and its summary.
+/// cells or without them, and its summary: the run's peak from the build of its flows on, the
+/// build's peak below the steps' (checked).
 fn bytes_of_a_run(case: &BytesCase, with_cells: bool) -> (u64, VoxelSummary, PathBuf) {
     let dir = scratch(&format!("cells-bytes-{}-{with_cells}", case.name));
     let study = cells_study(
@@ -650,7 +681,13 @@ fn bytes_of_a_run(case: &BytesCase, with_cells: bool) -> (u64, VoxelSummary, Pat
     }
     std::fs::write(&study, doc.to_string()).unwrap();
     let summary = run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(THREADS)).unwrap();
-    (steps_peak(), summary, study)
+    let (build, steps) = peaks();
+    assert!(
+        build <= steps,
+        "{} with the cells {with_cells}: the build's peak {build} above the steps' {steps}",
+        case.name
+    );
+    (steps, summary, study)
 }
 
 #[test]
@@ -665,7 +702,12 @@ fn the_cells_take_at_most_30_bytes_per_voxel() {
         let (without, _, _) = bytes_of_a_run(case, false);
         let (with, summary, study) = bytes_of_a_run(case, true);
         let voxels: usize = summary.grid.dims.iter().product();
-        let added = with - without;
+        let added = (with.checked_sub(without)).unwrap_or_else(|| {
+            panic!(
+                "{}: the steps' peak with the cells {with} below the one without them {without}",
+                case.name
+            )
+        });
         let per_voxel = added as f64 / voxels as f64;
         let spec = Study::load(&study).unwrap().cells.unwrap();
         let model = CellModel::load(&spec, study.parent().unwrap()).unwrap();

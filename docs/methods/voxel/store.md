@@ -106,15 +106,14 @@ of a run that diverged too), in a kernel on the sweep's stream after the step of
 the levels to be written (from level 0, or from level 2 at a time `voxel.full_resolution_times` does
 not list) are copied to the host on a stream of their own into one of two page-locked host buffers,
 while the sweep steps on. The writer reads them from the buffer as it starts their output time,
-which frees the buffer for the next. The levels take some 5 bytes per voxel of device memory (the
-levels in `float`, the coarse levels' sums in double; the slot of each voxel they read is the
-transport's flows') and the two buffers
-some 9 bytes per voxel of host memory, kept to the run's end. For set 10 with beads at 100 um on an
-RTX 4090 (2e8 voxels, about 0.9 GB of levels at an output time, the 1200 steps of 300 s and seven
-output times, 32 host threads; measured on 2026-12-06), the run waits 3.7 s in all for its store:
-0.6 s at the output times, 1.7 s for the writer (most of it for the last output time at the end) and
-the rest making the properties and the vessel pieces, where the run of #43 wrote each part before
-going on; the steps take 86 ms each.
+which frees the buffer for the next. The levels take some 9 bytes per voxel of device memory (the
+slot of each voxel, which the transport's flows hold once per run, the levels in `float`, the
+coarse levels' sums in double) and the two buffers some 9 bytes per voxel of host memory, kept to
+the run's end. For set 10 with beads at 100 um on an RTX 4090 (2e8 voxels, about 0.9 GB of levels
+at an output time, the 1200 steps of 300 s and seven output times, 32 host threads; measured on
+2026-12-06), the run waits 3.7 s in all for its store: 0.6 s at the output times, 1.7 s for the
+writer (most of it for the last output time at the end) and the rest making the properties and the
+vessel pieces, where the run of #43 wrote each part before going on; the steps take 86 ms each.
 
 Set 10 measurements: the beads run at 1000 um (100 x 100 x 20 voxels) writes a store of 1.1 MB,
 at 400 um (250 x 250 x 50 voxels) 12 MB.

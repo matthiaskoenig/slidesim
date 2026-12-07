@@ -39,15 +39,16 @@
 //! and the CUDA graph of a step, a kernel per wavefront ([`sweep_graph_bytes`]). A field's output
 //! comes on top ([`output_buffers`], some 4.9 bytes per voxel): the levels of its image at an
 //! output time as `float`, made on the device and copied to the host while the sweep steps on,
-//! and the coarse levels' means and weights in double. Estimated from the sizes of the buffers
-//! ([`sweep_bytes`], the graph at the depth of the run's sweep, the output aside), set 10 trees
-//! at 200 um takes 79.7 bytes per voxel in single precision, set 10 beads at 100 um 76.5 and set
-//! 1000 trees at 100 um 101.0: above the budget of [`SWEEP_BYTES_PER_VOXEL_MAX`] since the slot
-//! of each voxel (4 bytes per voxel) counts with the flows instead of the output, the sweep and
-//! its output together the 105.9 they were. Measured on an RTX 4090 in single precision (the
-//! run's line of the steps' peak: the buffers held from the transports' build to the end of the
-//! steps, the output's with them, the graph aside), set 10 at 200 um holds 80.9 bytes per voxel
-//! with trees and 80.7 with beads, at 100 um with beads 80.7, and set 1000 trees at 100 um 105.4.
+//! and the coarse levels' means and weights in double. The budget of the sweep
+//! ([`SWEEP_BYTES_PER_VOXEL_MAX`]) counts the run's map of the voxels' slots with the output, as
+//! when it was set ([`sweep_budget_bytes`], [`voxel_map_bytes`]): some 8.9 bytes per voxel with
+//! the output's. Estimated so from the sizes of the buffers (the graph at the depth of the run's
+//! sweep), set 10 trees at 200 um takes 75.7 bytes per voxel in single precision, set 10 beads at
+//! 100 um 72.5 and set 1000 trees at 100 um 97.0, within the budget. Measured on an RTX 4090 in
+//! single precision (the run's line of the steps' peak: the buffers held from the transports'
+//! build to the end of the steps, the graph aside), set 10 at 200 um holds 80.9 bytes per voxel
+//! with trees and 80.7 with beads, at 100 um with beads 80.7, and set 1000 trees at 100 um 105.4,
+//! of which the output and the map 8.9: the sweep 72.0, 71.8, 71.8 and 96.5.
 //!
 //! The cells of a cell model coupled to a field ([`crate::cells::Cells`]) keep per slot their
 //! stored states and their step in `REAL`, and per fixed brick of the grid the partial sums of
@@ -203,7 +204,8 @@ pub fn perfusion_bytes_of(
 pub const GRAPH_NODE_BYTES: u64 = 8 << 10;
 
 /// The most device memory the implicit sweep may take per voxel in single precision, in bytes:
-/// the transport's budget of plan 1.
+/// the transport's budget of plan 1, its flows and a field's transport without the run's map of
+/// the voxels' slots, which counts with the output ([`sweep_budget_bytes`]).
 pub const SWEEP_BYTES_PER_VOXEL_MAX: u64 = 100;
 
 /// The counts of a transport's flows on the device beside its plan's sizes ([`PlanSizes`]), which
@@ -286,6 +288,24 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
 /// the last ([`crate::transport::DeviceFlows`]' map of a run, from the build's order).
 fn voxel_slots_bytes(sizes: &PlanSizes) -> u64 {
     sizes.voxels.saturating_add(1).saturating_mul(4)
+}
+
+/// The device memory in bytes the run's map of the slot of each voxel takes among the flows of a
+/// plan of `sizes` in `precision`, with room for every count: [`flows_bytes`] with it less
+/// without it, as the pool takes them (4 bytes per voxel on a grid of a [`GRANULE`] or more).
+/// The flows hold the map once per run, read by the fields' images and the cells; the budget of
+/// the sweep ([`SWEEP_BYTES_PER_VOXEL_MAX`]) counts it with the output, as it did when the
+/// budget was set ([`sweep_budget_bytes`]).
+pub fn voxel_map_bytes(sizes: &PlanSizes, precision: Precision) -> u64 {
+    let buffers = flows_buffers(sizes, &FlowCounts::room(sizes), precision);
+    // The map is the flows' last buffer.
+    let (&map, without) = buffers.split_last().expect("the flows hold buffers");
+    debug_assert_eq!(
+        map,
+        voxel_slots_bytes(sizes),
+        "the flows' last buffer is the map"
+    );
+    pool_bytes(&buffers).saturating_sub(pool_bytes(without))
 }
 
 /// The bytes of each buffer of the transport of one field on the flows of a plan of `sizes` in
@@ -611,6 +631,15 @@ pub fn sweep_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precision) -> 
     (flows_bytes(sizes, &room, precision))
         .saturating_add(pool_bytes(&transport_buffers(sizes, &room, precision)))
         .saturating_add(sweep_graph_bytes(wavefronts))
+}
+
+/// The device memory in bytes of the implicit sweep of a plan of `sizes` with `wavefronts`
+/// wavefronts in `precision` as the budget of [`SWEEP_BYTES_PER_VOXEL_MAX`] counts it:
+/// [`sweep_bytes`] without the run's map of the voxels' slots ([`voxel_map_bytes`]), which the
+/// budget counts with the output ([`output_bytes`] beside it), as it did when the budget was
+/// set. The run's need is [`sweep_bytes`] and the output's, the map once.
+pub fn sweep_budget_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precision) -> u64 {
+    (sweep_bytes(sizes, wavefronts, precision)).saturating_sub(voxel_map_bytes(sizes, precision))
 }
 
 /// Checks that the transport of the fields `fields` through a problem of `sizes` (with beads

@@ -335,20 +335,22 @@ all: `voxel.full_resolution_times` keeps those two levels to the times it lists,
 levels hold every output time.
 
 The memory a run needs grows with the voxels of its box. On a GPU the sweep of set 10 at 200 um in
-the trees mode takes 79.7 bytes per voxel in single precision, at 100 um set 10 with beads 76.5 and
-set 1000 in the trees mode 101.0, by the estimate from the sizes of its buffers (the slot of each
-voxel, 4 bytes, among them; set 1000's well links add a table of their compressed rows, 8 bytes per
-link); the runs hold 80.9, 80.7 and 105.4 bytes per voxel during the steps with the field's output
-(measured: the run's log line `the steps' peak on the device`). With cells the gadoxetate model
-adds 20.0 bytes per voxel of tissue (four stored states and the step in `float`), measured 18.9
-with trees and 20.0 with beads, so set 10 at 200 um holds 99.8 and 100.7 bytes per voxel with them
-and set 10 at 100 um with beads 100.7 (20.1 GB). A 24 GB card thus holds set 10 at 100 um with or
-without cells (2e8 voxels) and set 1000 in the trees mode at 100 um without them: 2e8 voxels and
-the 6.7e8 well links of its 3003 balls of 4000 um (3.35 per voxel, their table 5.4 GB) take 21.2
-GB with the output's levels, and with the CUDA context its run left about 3.6 GB of the card's 25.3
-GB free, 14 % (measured: the least of samples of `nvidia-smi` every 100 ms); with the cells, 3.6 GB
-more, its run is refused before the perfusion, needing 24.9 GB of the 24.8 GB free. The transport's
-flows and the order of its sweep are built on the device from the perfusion's pressures there (the build of the flows), at a peak of
+the trees mode takes 72.1 bytes per voxel in single precision (measured); at 100 um set 10 with
+beads takes 72.5 and set 1000 in the trees mode 97.0 by the estimate from the sizes of its buffers,
+and the runs measured 72.7 and 97.0 during the steps (set 1000's well links add a table of their
+compressed rows, 8 bytes per link). A 24 GB card thus holds set 10 at 100 um (2e8 voxels, 14.5 GB)
+and set 1000 in the trees mode at 100 um: 2e8 voxels and the 6.7e8 well links of its 3003 balls of
+4000 um (3.35 per voxel, their table 5.4 GB) take 19.4 GB; with the output's levels and the slot of
+each voxel (9 bytes per voxel) and the CUDA context its run left about 3.6 GB of the card's 25.3 GB
+free, 14 % (measured: the least of samples of `nvidia-smi` every 100 ms). A run logs the bytes its
+buffers held during the steps (`the steps' peak on the device`): 80.9 bytes per voxel for set 10
+at 200 um with trees, 80.7 with beads at 200 um and at 100 um, 105.4 for set 1000 at 100 um. With
+cells the gadoxetate model adds 20.0 bytes per voxel of tissue (four stored states and the step in
+`float`), measured 18.9 with trees and 20.0 with beads, so set 10 at 200 um holds 99.8 and 100.7
+bytes per voxel with them and set 10 at 100 um with beads 100.7 (20.1 GB): a 24 GB card holds it
+with cells too, while set 1000 at 100 um with cells, 3.6 GB more, is refused before the
+perfusion, needing 24.9 GB of the 24.8 GB free. The transport's flows and the order of its sweep
+are built on the device from the perfusion's pressures there (the build of the flows), at a peak of
 69 bytes per voxel for set 10 with beads at 100 um and 88 for set 1000 in the trees mode (measured),
 below the sweep's. A grid too large is refused right after the perfusion problem is assembled,
 before the solve, the error naming the bytes needed and free; that check counts the graph of a step
