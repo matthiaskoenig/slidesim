@@ -225,7 +225,7 @@ pub fn perfusion_bytes_of(
     problem: &PerfusionProblem,
     precision: Precision,
 ) -> Result<u64, VoxelError> {
-    crate::partition::one_card_fits(problem.grid.dims)?;
+    crate::partition::one_card_slab(problem.grid.dims)?;
     let beads = BeadFaces::new(problem).voxels.len();
     Ok(perfusion_bytes(
         problem.grid.dims,

@@ -32,7 +32,7 @@ use crate::VoxelError;
 use crate::cells::Cells;
 use crate::cuda::memory::{Buffer, OBSERVE_PART, Released, observe_bytes};
 use crate::cuda::{CudaDevice, REDUCE, array, cuda_error, linear, literal};
-use crate::partition::{Partition, one_card_fits};
+use crate::partition::one_card_slab;
 use crate::reduce::{LANES, Neumaier, brick_count, tree_combine};
 use crate::transport::device_plan::{FlowsIn, address, download};
 use crate::transport::{PendingLevels, Transport};
@@ -226,7 +226,8 @@ impl DeviceObservation {
         device: &CudaDevice,
         precision: Precision,
     ) -> Result<DeviceObservation, VoxelError> {
-        one_card_fits(of.grid.dims)?;
+        // The voxels by their positions inside the card's slab, the whole grid on one card.
+        let slab = one_card_slab(of.grid.dims)?;
         let device = device.clone();
         let k = Kernels::of(of, &device, precision)?;
         device.ensure_fits(OBSERVE_PART, observe_bytes(&of.device_sizes()))?;
@@ -247,8 +248,6 @@ impl DeviceObservation {
         let groups = lumen.groups();
         let brick_count = brick_count(of.grid.dims);
         let q = of.quantities();
-        // The voxels by their positions inside the card's slab, the whole grid on one card.
-        let slab = Partition::whole(of.grid.dims).slab(0);
         let local = |voxels: &[u64]| -> Vec<u32> {
             (voxels.par_iter())
                 .map(|&v| slab.local(v).expect("a voxel of the card's slab"))

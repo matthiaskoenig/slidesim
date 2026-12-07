@@ -36,6 +36,7 @@ use crate::cuda::memory::{
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, WellsArg, wells_source};
 use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
+use crate::partition::{ONE_CARD, one_card_slab};
 use crate::perfusion::DevicePerfusion;
 use crate::reduce::{self, LANES};
 use crate::{PerfusionProblem, VoxelError};
@@ -204,14 +205,11 @@ pub(crate) fn address<T>(buffer: &Buffer<T>, stream: &CudaStream) -> u64 {
     buffer.slice.device_ptr(stream).0
 }
 
-/// The card a build runs on: one card, whose slab is the whole grid.
-const CARD: usize = 0;
-
-/// A capacity error of `count` of `what` in the slab of the card [`CARD`], beyond `limit`, what a
-/// 32-bit index inside a slab (less the bits a slot's word or a neighbour keeps) holds.
+/// A capacity error of `count` of `what` in the slab of the card [`ONE_CARD`], beyond `limit`,
+/// what a 32-bit index inside a slab (less the bits a slot's word or a neighbour keeps) holds.
 pub(crate) fn too_many(what: &str, count: u64, limit: u64) -> VoxelError {
     VoxelError::Capacity {
-        what: format!("{what} of card {CARD}'s slab"),
+        what: format!("{what} of card {ONE_CARD}'s slab"),
         count,
         limit,
         within: "a 32-bit index inside a slab holds",
@@ -761,9 +759,7 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
             )));
         }
     }
-    crate::partition::Partition::whole(grid.dims)
-        .slab(CARD)
-        .fits_32_bits(CARD)?;
+    one_card_slab(grid.dims)?;
     // An id per voxel and node, below the sorted positions' NONE.
     let ids = voxels as u64 + nodes as u64;
     if ids >= u64::from(NONE) {

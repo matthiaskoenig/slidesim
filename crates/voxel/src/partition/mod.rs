@@ -61,12 +61,19 @@ pub const DEFAULT_AXIS: Axis = Axis::Y;
 /// left for the device's "none".
 pub const SLAB_VOXELS_MAX: u64 = u32::MAX as u64;
 
-/// Whether one card holds a grid of `dims` voxels, its one slab ([`Partition::whole`]), in 32-bit
-/// positions: the check of a device's work before it allocates.
+/// The card of a run on one card, whose slab is the whole grid ([`Partition::whole`]): the card
+/// the device's checks name and whose slab its positions are mapped into.
+pub(crate) const ONE_CARD: usize = 0;
+
+/// The slab of [`ONE_CARD`] of a grid of `dims` voxels, the whole grid, checked to hold its
+/// positions in 32 bits ([`Slab::fits_32_bits`]): the check of a device's work before it
+/// allocates, and the slab its voxels' positions are mapped into ([`Slab::local`]).
 ///
 /// Errors: [`VoxelError::Capacity`] naming card 0 where the grid passes [`SLAB_VOXELS_MAX`].
-pub(crate) fn one_card_fits(dims: [usize; 3]) -> Result<(), VoxelError> {
-    Partition::whole(dims).slab(0).fits_32_bits(0)
+pub(crate) fn one_card_slab(dims: [usize; 3]) -> Result<Slab, VoxelError> {
+    let slab = Partition::whole(dims).slab(ONE_CARD);
+    slab.fits_32_bits(ONE_CARD)?;
+    Ok(slab)
 }
 
 /// An axis of the grid.

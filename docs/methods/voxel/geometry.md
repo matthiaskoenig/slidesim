@@ -27,9 +27,13 @@ The other pages name a voxel by this linear index alone, as \(i\) or \(j\).
 
 A voxel owns its lower faces, so a point on an upper face of the box lies in no voxel. Every
 per-voxel array of the engine (fractions, conductances, pressures, concentrations) is one
-contiguous array in this order, a structure of arrays; indices are 32-bit, so a grid holds at
-most 2^32 voxels (a 20 um window of 2e8 voxels fits, the whole liver of 1.5e9 voxels too; the
-scale-out to several GPUs splits the grid into subdomains).
+contiguous array in this order, a structure of arrays. A voxel's position in the whole grid is
+64-bit: the block of 100 x 100 x 20 mm holds 1.6e9 voxels at 50 um and 2.5e10 at 20 um, past the
+2^32 a 32-bit index holds. On a card a voxel's position inside the card's slab is 32-bit, so a
+slab with its halo (a layer of each neighbouring slab) holds at most `u32::MAX` voxels
+(`SLAB_VOXELS_MAX`); a partition that would cut a larger slab is refused naming the card and its
+voxels, and on one card the whole grid is that card's slab
+([across several cards](transport.md#across-several-cards)).
 
 ## The vessel trees as graphs of pieces
 

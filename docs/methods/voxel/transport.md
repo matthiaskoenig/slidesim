@@ -585,6 +585,12 @@ cut again into \(K\) **blocks** by the same rule, which the card sweeps as chain
 \(n = \text{cards} \cdot K\) parts follow each other along the axis, part \(p\) on card
 \(\lfloor p / K \rfloor\).
 
+A voxel's position in the whole grid is 64-bit, its position inside a slab 32-bit
+(`Slab::local`, `Slab::global`): a slab with its halo, a layer of each neighbouring slab, holds at
+most `SLAB_VOXELS_MAX = u32::MAX` voxels, and the partition refuses a cut past it, naming the card
+and its voxels. Five slabs of the 20 um grid of the block (2.5e10 voxels) are refused; sixteen
+fit.
+
 **The cuts.** The layers along the axis fall into \(G = \lfloor n_a / 16 \rfloor\) groups of 16,
 the remainder joining the last, so every part has at least 16 layers; one part takes the whole axis
 whatever its length. A partition of more parts than groups is refused before anything is allocated,

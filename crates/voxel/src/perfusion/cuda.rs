@@ -49,7 +49,7 @@ use crate::cuda::{
     linear,
 };
 use crate::fractions::SAMPLES;
-use crate::partition::{Partition, Slab, one_card_fits};
+use crate::partition::{Slab, one_card_slab};
 use crate::reduce::{LANES, brick_count};
 use crate::{PerfusionProblem, VoxelError, WellSizes};
 
@@ -770,7 +770,7 @@ pub(crate) fn solve_timed(
     tolerances: &Tolerances,
     links: bool,
 ) -> Result<(PerfusionSolution, Kept, Times), VoxelError> {
-    one_card_fits(problem.grid.dims)?;
+    let slab = one_card_slab(problem.grid.dims)?;
     let faces = BeadFaces::new(problem);
     let beads = faces.voxels.len();
     let links = fitting_wells(problem, device, beads, precision, links)?;
@@ -778,14 +778,18 @@ pub(crate) fn solve_timed(
     let start = Instant::now();
     let mut times = Times::default();
     let solved = match precision {
-        Precision::Single => Gpu::<f32>::new(problem, device, faces, links).and_then(|gpu| {
-            times.setup = start.elapsed().as_secs_f64();
-            gpu.solve(tolerances, &mut times)
-        }),
-        Precision::Double => Gpu::<f64>::new(problem, device, faces, links).and_then(|gpu| {
-            times.setup = start.elapsed().as_secs_f64();
-            gpu.solve(tolerances, &mut times)
-        }),
+        Precision::Single => {
+            Gpu::<f32>::new(problem, device, &slab, faces, links).and_then(|gpu| {
+                times.setup = start.elapsed().as_secs_f64();
+                gpu.solve(tolerances, &mut times)
+            })
+        }
+        Precision::Double => {
+            Gpu::<f64>::new(problem, device, &slab, faces, links).and_then(|gpu| {
+                times.setup = start.elapsed().as_secs_f64();
+                gpu.solve(tolerances, &mut times)
+            })
+        }
     };
     // The buffers are freed into the driver's stream-ordered pool, which gives the memory back to
     // the device at the next synchronization: now, so the memory is free again once the solve
@@ -808,12 +812,12 @@ pub(crate) fn check_at(
     device: &CudaDevice,
     x: Pair,
 ) -> Result<(f64, f64), VoxelError> {
-    one_card_fits(problem.grid.dims)?;
+    let slab = one_card_slab(problem.grid.dims)?;
     let faces = BeadFaces::new(problem);
     let beads = faces.voxels.len();
     let links = fitting_wells(problem, device, beads, Precision::Double, true)?;
     check_launch_dims(problem.grid.dims)?;
-    let checked = Gpu::<f64>::new(problem, device, faces, links).and_then(|mut gpu| {
+    let checked = Gpu::<f64>::new(problem, device, &slab, faces, links).and_then(|mut gpu| {
         upload(device, &x.t, &mut gpu.t[X])?;
         gpu.n[X] = x.n;
         gpu.check()
@@ -972,11 +976,13 @@ fn upload(device: &CudaDevice, values: &[f64], buffer: &mut Buffer<f64>) -> Resu
 }
 
 impl<'a, R: Real> Gpu<'a, R> {
-    /// The system of `problem` on `device`, the voxels' well links stored with `links`: the
-    /// levels built, the vectors at 0.
+    /// The system of `problem` on `device`, whose card holds the grid as its slab `slab`
+    /// ([`one_card_slab`]), the voxels' well links stored with `links`: the levels built, the
+    /// vectors at 0.
     fn new(
         problem: &'a PerfusionProblem,
         device: &'a CudaDevice,
+        slab: &Slab,
         faces: BeadFaces,
         links: bool,
     ) -> Result<Self, VoxelError> {
@@ -997,8 +1003,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             .map(|d| Coefficients::zeros(device, d.iter().product()))
             .collect::<Result<Vec<_>, _>>()?;
         let wells = Wells::new(problem, device, R::PRECISION, links)?;
-        let slab = Partition::whole(problem.grid.dims).slab(0);
-        let gathered = Gathered::new(device, &slab, &faces.voxels)?;
+        let gathered = Gathered::new(device, slab, &faces.voxels)?;
         let nodes_len = problem.graph.nodes.len();
         let mut gpu = Gpu {
             problem,
