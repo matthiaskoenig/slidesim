@@ -2897,16 +2897,21 @@ fn box_region(id: &str, min: [f64; 3], max: [f64; 3]) -> serde_json::Value {
 
 #[test]
 fn a_region_id_must_be_a_plain_name_given_once() {
-    let ok = box_region("a", [0.0; 3], [800.0; 3]);
+    let plain = "the id must be non-empty, not 'all' (the whole grid) and hold neither '/' nor '.'";
     for id in ["", "all", "a/b", "a.b"] {
         let error =
             observation_err(serde_json::json!({"regions": [box_region(id, [0.0; 3], [800.0; 3])]}));
-        assert!(error.contains("voxel.regions[0]"), "{id}: {error}");
-        assert!(error.contains("id"), "{id}: {error}");
+        assert!(
+            error.contains(&format!("voxel.regions[0] '{id}': {plain}")),
+            "{id}: {error}"
+        );
     }
+    let ok = box_region("a", [0.0; 3], [800.0; 3]);
     let error = observation_err(serde_json::json!({"regions": [ok.clone(), ok]}));
-    assert!(error.contains("voxel.regions[1]"), "{error}");
-    assert!(error.contains("second region"), "{error}");
+    assert!(
+        error.contains("voxel.regions[1] 'a': a second region of the same id"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -3090,7 +3095,13 @@ fn the_mri_defaults_are_the_gadoxetate_models() {
             ..MriProtocol::default()
         }
     );
-    assert_eq!(mri.blood_r1(), 6.4);
+    assert_eq!(mri.blood_r1(), Some(6.4));
+    assert_eq!(MriProtocol::default().blood_r1(), None);
+    let off = MriProtocol {
+        field_t: Some(2.0),
+        ..MriProtocol::default()
+    };
+    assert_eq!(off.blood_r1(), None);
     let agent: contracts::MriAgent = serde_json::from_str(r#"{"field": "ged"}"#).unwrap();
     assert_eq!(agent.r1, contracts::Shares::default());
     assert_eq!(agent.r2s, contracts::Shares::default());
@@ -3100,7 +3111,7 @@ fn the_mri_defaults_are_the_gadoxetate_models() {
             field_t: Some(t),
             ..MriProtocol::default()
         };
-        assert_eq!(mri.blood_r1(), r1);
+        assert_eq!(mri.blood_r1(), Some(r1));
     }
     // A protocol with the defaults loads.
     let (value, scene) = observation_study_json(serde_json::json!({

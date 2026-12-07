@@ -464,17 +464,14 @@ impl Default for MriProtocol {
 }
 
 impl MriProtocol {
-    /// Gadoxetate's r1 in blood at `field_t` from [`ZIEMIAN_2021_BLOOD_R1`], in 1/(mM s).
-    ///
-    /// Panics where `field_t` is absent or not one of the table's strengths, which
-    /// [`VoxelOptions`]' checks refuse where an agent needs it.
-    pub fn blood_r1(&self) -> f64 {
-        let t = self.field_t.expect("mri.field_t is absent");
+    /// Gadoxetate's r1 in blood at `field_t` from [`ZIEMIAN_2021_BLOOD_R1`], in 1/(mM s); `None`
+    /// where `field_t` is absent or not one of the table's strengths.
+    pub fn blood_r1(&self) -> Option<f64> {
+        let t = self.field_t?;
         ZIEMIAN_2021_BLOOD_R1
             .iter()
             .find(|&&(field, _)| field == t)
             .map(|&(_, r1)| r1)
-            .unwrap_or_else(|| panic!("mri.field_t {t} is no field strength of the table"))
     }
 }
 
@@ -820,8 +817,9 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         voxel_field(f)?;
         if f.id == "mri" || f.id == "ct" {
             return Err(invalid(format!(
-                "field '{}': the name is one of the result's own arrays (mri, ct; a field id holds no '.', so the cells.* arrays clash with none): \
-                 name the field otherwise",
+                "field '{}': the id is the name of an array of the result's signals (mri, ct): \
+                 name the field otherwise (the cells.* arrays clash with none, a field id holds \
+                 no '.')",
                 f.id
             )));
         }
@@ -1234,6 +1232,96 @@ mod tests {
                 .to_string();
             assert!(error.contains("voxel.inflow[0]"), "{point:?}: {error}");
             assert!(error.contains("finite"), "{point:?}: {error}");
+        }
+    }
+
+    /// The error of the options' checks for MRI and CT protocols with one agent each, after
+    /// `change`; the options are built as structs, as JSON cannot carry a NaN or an infinity.
+    fn observation_err(change: impl FnOnce(&mut VoxelOptions)) -> String {
+        let (fields, time) = study();
+        let field = fields[0].id.clone();
+        let mut options = VoxelOptions {
+            mri: Some(MriProtocol {
+                field_t: Some(3.0),
+                agents: vec![MriAgent {
+                    field: field.clone(),
+                    cell_species: None,
+                    r1: Shares::default(),
+                    r2s: Shares::default(),
+                }],
+                ..MriProtocol::default()
+            }),
+            ct: Some(CtProtocol {
+                hu0: 40.0,
+                agents: vec![CtAgent {
+                    field,
+                    cell_species: None,
+                    k: [1.0; 3],
+                }],
+            }),
+            ..VoxelOptions::default()
+        };
+        options.validate(&fields, &time, None).unwrap();
+        change(&mut options);
+        options
+            .validate(&fields, &time, None)
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn a_sequence_number_which_is_not_finite_is_refused_naming_its_key() {
+        for bad in [f64::NAN, f64::INFINITY] {
+            type Set = fn(&mut MriProtocol, f64);
+            let setters: [(&str, Set); 5] = [
+                ("tr_s", |m, v| m.tr_s = v),
+                ("te_s", |m, v| m.te_s = v),
+                ("t1_s", |m, v| m.t1_s = v),
+                ("t2s_s", |m, v| m.t2s_s = v),
+                ("m0", |m, v| m.m0 = v),
+            ];
+            for (key, set) in setters {
+                let error = observation_err(|o| set(o.mri.as_mut().unwrap(), bad));
+                assert!(
+                    error.contains(&format!("voxel.mri.{key} must be finite and > 0")),
+                    "{key} {bad}: {error}"
+                );
+            }
+            let error = observation_err(|o| o.mri.as_mut().unwrap().flip_deg = bad);
+            assert!(
+                error.contains("voxel.mri.flip_deg must be in (0, 180)"),
+                "{bad}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relaxivity_which_is_not_finite_is_refused_naming_its_key() {
+        for bad in [f64::NAN, f64::INFINITY] {
+            let error = observation_err(|o| o.mri.as_mut().unwrap().agents[0].r1.lumen = Some(bad));
+            assert!(
+                error.contains("voxel.mri.agents[0].r1 must be finite"),
+                "{error}"
+            );
+            let error =
+                observation_err(|o| o.mri.as_mut().unwrap().agents[0].r2s.cells = Some(bad));
+            assert!(
+                error.contains("voxel.mri.agents[0].r2s must be finite"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ct_number_which_is_not_finite_is_refused_naming_its_key() {
+        for bad in [f64::NAN, f64::NEG_INFINITY] {
+            let error = observation_err(|o| o.ct.as_mut().unwrap().hu0 = bad);
+            assert!(error.contains("voxel.ct.hu0 must be finite"), "{error}");
+            let error = observation_err(|o| o.ct.as_mut().unwrap().agents[0].k[2] = bad);
+            assert!(
+                error.contains("voxel.ct.agents[0].k must be finite"),
+                "{error}"
+            );
         }
     }
 }
