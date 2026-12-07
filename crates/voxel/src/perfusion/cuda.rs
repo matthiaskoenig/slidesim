@@ -296,6 +296,8 @@ struct Wells {
     to_voxels: CudaFunction,
     /// The sums over each ball (`ball_sums`).
     ball_sums: CudaFunction,
+    /// The sums over each ball with their segments' sums, for the tests (`ball_parts`).
+    ball_parts: CudaFunction,
 }
 
 impl Wells {
@@ -329,6 +331,7 @@ impl Wells {
             host_sums: vec![0.0; n],
             to_voxels: module.function("to_voxels")?,
             ball_sums: module.function("ball_sums")?,
+            ball_parts: module.function("ball_parts")?,
         }))
     }
 
@@ -1794,7 +1797,8 @@ pub enum BallTerm {
 /// combined from ([`crate::Well`]'s `segments` on; NaN for a segment without a link): the
 /// segments' sums, then the wells'.
 ///
-/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails (the
+/// kernel is the module's of the wells, [`Wells::new`]).
 pub(crate) fn ball_parts(
     problem: &PerfusionProblem,
     device: &CudaDevice,
@@ -1810,13 +1814,6 @@ pub(crate) fn ball_parts(
         BallTerm::Terminal => TERMINAL,
     };
     wells.upload_nodes(device, problem, x_n, term == BallTerm::Magnitude)?;
-    let module = device.module(
-        "wells",
-        &format!("{REDUCE}\n{}\n{SCAN}\n{WELLS_KERNELS}", wells_source()),
-        Precision::Double,
-        &[scan_items().as_str()],
-    )?;
-    let kernel = module.function("ball_parts")?;
     let x = Buffer::from_host(device, x_t)?;
     let first: Vec<u64> = problem.wells.wells().iter().map(|w| w.segments).collect();
     let first = Buffer::from_host(device, &first)?;
@@ -1826,7 +1823,7 @@ pub(crate) fn ball_parts(
     let cfg = linear(wells.host_sums.len() * 32, BALL_THREADS);
     launch!(
         device,
-        kernel,
+        wells.ball_parts,
         cfg,
         &arg,
         &wells.tissue.slice,

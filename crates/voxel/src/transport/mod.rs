@@ -696,9 +696,11 @@ impl Transport {
         Ok(Amounts { blood, lumen })
     }
 
-    /// The rate `q_in / S` of each cell in 1/s (0 where the field is not advected), whose
-    /// greatest times the step is the Courant number ([`Transport::courant`]), for the tests
-    /// ([`crate::testing::sweep_rates`]): on the CPU the plan's ([`TransportPlan::in_flows`]).
+    /// The rate `q_in / S` of each cell in 1/s, whose greatest times the step is the Courant
+    /// number ([`Transport::courant`]), for the tests ([`crate::testing::sweep_rates`]): on the
+    /// CPU from the plan's in-flows ([`TransportPlan::in_flows`]), which are 0 where the field is
+    /// not advected (its plan carries no flows, [`TransportPlan::new`]); on a CUDA device 0
+    /// there too, as its kernel does not read the flows of a field that is not advected.
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
     pub(crate) fn rates(&self) -> Result<Vec<f64>, VoxelError> {

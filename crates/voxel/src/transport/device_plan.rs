@@ -586,8 +586,9 @@ impl DeviceFlows {
     ///
     /// Errors: [`VoxelError::Contract`] for a perfusion that is not that of `problem` (its
     /// arrays' lengths), wells beside beads and a node without a finite positive volume;
-    /// [`VoxelError::Capacity`] for more cells, nodes, boundary faces or well links than the
-    /// device's 32-bit indices hold; [`VoxelError::Memory`] where the build does not fit the
+    /// [`VoxelError::Capacity`] for more cells, nodes, boundary faces, well links or segments of
+    /// the wells' boxes' rows than the device's 32-bit indices hold, before anything is built;
+    /// [`VoxelError::Memory`] where the build does not fit the
     /// device's free memory; [`VoxelError::Cycle`] for a flow against the pressures, naming its
     /// cells as the host's order does; [`VoxelError::Cuda`] where NVRTC or the driver fail.
     pub fn build(
@@ -776,6 +777,16 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
         return Err(too_many(
             "well links",
             sizes.well_links,
+            u64::from(u32::MAX),
+        ));
+    }
+    // The sweep indexes the segments of the wells' boxes' rows, up to the last box's end, in
+    // 32 bits.
+    let segments = problem.wells.sizes().segments;
+    if segments > u64::from(u32::MAX) {
+        return Err(too_many(
+            "segments of the wells' boxes' rows",
+            segments,
             u64::from(u32::MAX),
         ));
     }
@@ -1539,15 +1550,6 @@ impl<R: Real> Flows<R> {
                 let well_count = problem.wells.len();
                 let mut rows = Vec::with_capacity(well_count);
                 for (i, well) in problem.wells.wells().iter().enumerate() {
-                    // The sweep indexes the segments up to the box's last in 32 bits.
-                    let end = well.segments + well.box_segments();
-                    if end > u64::from(u32::MAX) {
-                        return Err(too_many(
-                            "segments of the wells' boxes' rows",
-                            end,
-                            u32::MAX.into(),
-                        ));
-                    }
                     let count = problem.wells.box_rows(i) as u32;
                     rows.push(WellRowsArg {
                         first: well.segments as u32,

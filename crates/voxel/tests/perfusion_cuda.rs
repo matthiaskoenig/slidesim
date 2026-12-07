@@ -267,12 +267,19 @@ fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
     // flow out on the device, and the sum of each segment of its box's rows it is combined from
     // (the parts a card holding part of the ball sums), have the bits of the CPU's, so that a
     // device summing a segment, a row or the rows' tree in another order fails here even where
-    // the wells' sums agree.
+    // the wells' sums agree. With -0.0 at every voxel and node, too: every flow in is a sum of
+    // -0.0 terms, -0.0 on the CPU, which a device padding a row or a block of rows with +0.0
+    // (rather than -0.0, the identity of the addition) would make +0.0.
     let Some(dev) = cuda_or_skip() else { return };
     let problem = set_10_problem("trees", 400.0);
-    let x_t = common::spread_values(problem.grid.len(), 3);
-    let x_n = common::spread_values(problem.graph.nodes.len(), 5);
-    let x = (x_t.as_slice(), x_n.as_slice());
+    let spread = (
+        common::spread_values(problem.grid.len(), 3),
+        common::spread_values(problem.graph.nodes.len(), 5),
+    );
+    let zeros = (
+        vec![-0.0; problem.grid.len()],
+        vec![-0.0; problem.graph.nodes.len()],
+    );
     // Each segment's sum by its well, its row and its place in the row, with its bits.
     let segments = |parts: &testing::BallParts| -> Vec<((usize, usize, usize), u64)> {
         let mut all = Vec::new();
@@ -287,24 +294,35 @@ fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
         }
         all
     };
-    for term in [BallTerm::Flow, BallTerm::Magnitude, BallTerm::Terminal] {
+    let cases = [("spread", &spread), ("-0.0", &zeros)];
+    for (term, (name, (x_t, x_n))) in [BallTerm::Flow, BallTerm::Magnitude, BallTerm::Terminal]
+        .into_iter()
+        .flat_map(|term| cases.map(|case| (term, case)))
+    {
+        let x = (x_t.as_slice(), x_n.as_slice());
         let host = on_one_thread(|| testing::ball_parts(&problem, x, term, None)).unwrap();
         let device = testing::ball_parts(&problem, x, term, Some(&dev)).unwrap();
         let several = (host.segments.iter().flatten())
             .filter(|row| row.iter().filter(|s| !s.is_nan()).count() > 1)
             .count();
         eprintln!(
-            "{term:?}: {} wells, {several} rows of several segments",
+            "{term:?} of {name}: {} wells, {several} rows of several segments",
             host.sums.len()
         );
         assert!(several > 0, "{term:?}: no row of several segments");
+        if name == "-0.0" && term == BallTerm::Flow {
+            assert!(
+                (host.sums.iter()).all(|s| s.to_bits() == (-0.0f64).to_bits()),
+                "{term:?} of -0.0: the CPU's sums are not all -0.0"
+            );
+        }
         let (h, d) = (segments(&host), segments(&device));
         assert_eq!(d.len(), h.len(), "{term:?}: the segments");
         let differing: Vec<_> = (h.iter().zip(&d)).filter(|(h, d)| h != d).collect();
         assert!(
             differing.is_empty(),
-            "{term:?}: {} segments' sums differ, the first (well, row, segment) and bits on the \
-             CPU and the device: {:?}",
+            "{term:?} of {name}: {} segments' sums differ, the first (well, row, segment) and \
+             bits on the CPU and the device: {:?}",
             differing.len(),
             differing.first()
         );
@@ -313,7 +331,7 @@ fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
             .collect();
         assert!(
             wells.is_empty(),
-            "{term:?}: {} wells' sums differ, the first {:?}",
+            "{term:?} of {name}: {} wells' sums differ, the first {:?}",
             wells.len(),
             wells.first().map(|&w| (w, host.sums[w], device.sums[w]))
         );

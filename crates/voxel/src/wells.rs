@@ -956,6 +956,18 @@ mod tests {
             ball_sum(&[]).to_bits(),
             "a box of no rows"
         );
+        // Terms of -0.0 sum to -0.0: the rows and the segments start at -0.0, the identity.
+        let negative_zero = wells.sum_links(0, &tissue, &mut BallSum::default(), |_, _| -0.0);
+        assert_eq!(
+            negative_zero.to_bits(),
+            (-0.0f64).to_bits(),
+            "terms of -0.0"
+        );
+        assert_eq!(
+            ball_sum(&[vec![-0.0, -0.0], vec![], vec![-0.0]]).to_bits(),
+            (-0.0f64).to_bits(),
+            "rows of -0.0"
+        );
         let serial = terms.iter().fold(-0.0, |sum, t| sum + t);
         assert_ne!(
             got.to_bits(),

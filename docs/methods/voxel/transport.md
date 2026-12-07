@@ -154,11 +154,11 @@ copied to the device after the solve and freed as the build goes (`transport/dev
    pressure, so it sorts earlier and its block runs, and a chain of waits ends at a cell whose
    upwind cells are all done. No lane of a warp ever blocks: a cell whose upwind cells are not all
    done tries again in the warp's next round. A ball's node, whose upwind voxels are many, takes its
-   warp for them: the voxels of its wells' links into the node are listed per row of each box before
-   the pass, and the warp reads 32 of them at a time and combines them by a maximum of their depths
-   and an OR of their cycle flags through the warp's shuffles and votes. An upwind cell whose
-   pressure is not above the cell's is a flow against the pressures: the first in the sorted order
-   is kept by an integer minimum and named in the error as on the CPU;
+   warp for them: the voxels of its wells' links into the node are listed per segment of each box's
+   rows before the pass, and the warp reads 32 of them at a time and combines them by a maximum of
+   their depths and an OR of their cycle flags through the warp's shuffles and votes. An upwind
+   cell whose pressure is not above the cell's is a flow against the pressures: the first in the
+   sorted order is kept by an integer minimum and named in the error as on the CPU;
 3. the same stable radix sort orders the cells by their depth, from the order of their ids, in as
    many passes of 8 bits as the depth needs: a counting sort per pass, so each wavefront's cells
    ascend by their index, as the CPU's do. The cells take their slots in that order, a wavefront one
