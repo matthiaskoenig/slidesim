@@ -541,7 +541,8 @@ mod tests {
                 // before the perfusion; the cells make theirs after the build.
                 let build = plan_build_bytes(&sizes, false, precision)
                     + observe.map_or(0, |o| observe_bytes(&o));
-                let bound = build.max(arrays);
+                // The greater in the pool's steps, as the pool rounds the sum of its buffers.
+                let bound = build.max(arrays).next_multiple_of(POOL_CHUNK);
                 let fit =
                     |free| ensure_fields_fit(&problem, &fields, cells, observe, precision, free);
                 assert!(fit(bound).is_ok());
@@ -603,7 +604,12 @@ mod tests {
             let fit = |observed: Option<&ObserveSizes>, free: u64| {
                 ensure_transport_fits(&sizes, false, &["ged"], None, observed, precision, free)
             };
-            for (observed, bound) in [(Some(&observed), build + observe), (None, build)] {
+            // Their sum in the pool's steps.
+            let pool = |bytes: u64| bytes.next_multiple_of(POOL_CHUNK);
+            for (observed, bound) in [
+                (Some(&observed), pool(build + observe)),
+                (None, pool(build)),
+            ] {
                 assert!(fit(observed, bound).is_ok());
                 let refused = fit(observed, bound - 1);
                 let Err(VoxelError::Memory { needed, free, .. }) = refused else {
