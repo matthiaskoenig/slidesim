@@ -4,12 +4,15 @@
 //! The cell model of a voxel holds the voxel's blood amount of the coupled field as its coupled
 //! species, `y[link] = A / volume` in the model's units (its compartments are the voxel's volume
 //! shares). Before the step the total `T_j` of every conservation law of the model is taken in
-//! double; after the integration each species below 0 goes to 0, each law is projected back onto
-//! its total by scaling its states but the coupled one, and the blood gets what the coupled law
-//! leaves for it: `A' = volume (T - sum_{k in law, k != link} w_k y_k) / w_link`. So the voxel's
-//! total of the law is exact by construction in double, and the exchange with the blood is
-//! `A - A'`. In single precision the blood's concentration is a `float`, and the register of the
-//! voxel keeps what its rounding leaves out of `A'`.
+//! double, the coupled species' term from the blood's amount in double; after the integration
+//! each species below 0 goes to 0, each law is projected back onto its total by scaling its
+//! states but the coupled one, and the blood gets what the coupled law leaves for it:
+//! `A' = volume (T - sum_{k in law, k != link} w_k y_k) / w_link`. So the voxel's total of the
+//! law is exact by construction to the rounding of double, and the exchange with the blood is
+//! `A - A'`. In single precision the cell model's states and the blood's concentration
+//! are `float`s: the register of the voxel keeps what the rounding of the concentration leaves
+//! out of `A'`, and the totals do not see the rounding of `A / volume` to the integrator's
+//! input, so a voxel's total closes in single as in double.
 
 use std::fmt;
 use std::sync::Arc;
@@ -45,9 +48,9 @@ impl CellReal for f32 {
     }
 }
 
-/// `<prefix>rodas3_host` of a host build with `REAL` `R` ([`sbmlsim_c::CudaSource::host_function`]):
-/// `n`, `t0`, `t1`, the states, the parameters, the steps, the status, the step attempts, `rtol`,
-/// `atol` and the most step attempts.
+/// `<prefix>rodas3_host` of a host build with `REAL` `R`
+/// ([`sbmlsim_c::CudaSource::host_function`]): `n`, `t0`, `t1`, the states, the parameters, the
+/// steps, the status, the step attempts, `rtol`, `atol` and the most step attempts.
 type HostRodas3<R> =
     unsafe extern "C" fn(i64, R, R, *mut R, *const R, *mut R, *mut i32, *mut i32, R, R, i32);
 
@@ -200,8 +203,8 @@ pub struct Coupled {
 /// t     = the voxel's tissue fraction (f32 to f64); S = porosity * t * volume
 /// p     = [porosity * t, (1 - porosity) * t, parameters...]        each to REAL
 /// A     = S * u + register                                         double
-/// y     = [stored states], y[link] = REAL(A / volume)
-/// T_j   = sum_{k in law j} w_k * y_k                               double, k ascending
+/// y     = [stored states], y[link] = REAL(A / volume)              the integrator's input
+/// T_j   = sum_{k in law j} w_k * x_k, x_link = A / volume, else y_k  double, k ascending
 /// integrate y from REAL(t0 / time_unit_s) to REAL(t1 / time_unit_s), the cell's step h
 /// species states below 0 -> 0
 /// each law j: s_j = sum_{k in j} w_k * y_k (double); if s_j > 0: y_k = REAL(y_k * (T_j / s_j))
@@ -239,9 +242,22 @@ pub fn couple<R: CellReal>(
     for (&k, &value) in model.stored.iter().zip(cell.stored.iter()) {
         y[k] = value;
     }
-    y[model.link] = R::of(amount / voxel.volume);
+    // The plan's text takes the coupled term of T from y[link], rounded to REAL; in single that
+    // moved each voxel's total by the rounding of A / volume to `float` every split step (about
+    // 6e-8 of the blood's amount). The term is the blood's amount in double instead (ruling of
+    // Task 6), so a voxel's total closes in single as in double; in double the two are the same.
+    let linked = amount / voxel.volume;
+    y[model.link] = R::of(linked);
     let laws = || std::iter::once(&model.law).chain(&model.other_laws);
-    let totals: Vec<f64> = laws().map(|law| law_sum(law, &y)).collect();
+    let totals: Vec<f64> = laws()
+        .map(|law| {
+            let mut total = 0.0;
+            for &(k, w) in law {
+                total += w * if k == model.link { linked } else { y[k].into() };
+            }
+            total
+        })
+        .collect();
     let mut h = *cell.h;
     let time = [t0, t1].map(|t| R::of(t / model.time_unit_s));
     let run = integrator.integrate(

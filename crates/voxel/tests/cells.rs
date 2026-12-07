@@ -223,43 +223,56 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
 }
 
 #[test]
-fn the_single_cell_step_keeps_the_rounding_of_its_blood_in_the_register() {
+fn a_single_cell_step_closes_each_voxel_with_its_register() {
+    // Each voxel alone through `couple` in single precision: random blood and random amounts in
+    // the cell, two split steps (the second starting from the register the first left). The
+    // voxel's total, `S u + R + H sum_{k in law, k != link} w_k y_k`, closes to the rounding of
+    // double; without the register it would not.
     let (model, _) = gadoxetate();
     let volume = VOXEL_UM.powi(3);
     let fractions = tissue_fractions();
     let integrator = HostIntegrator::<f32>::new(&model).unwrap();
-    let w_link = model.law.iter().find(|&&(k, _)| k == model.link).unwrap().1;
-    let random = random_state(fractions.len(), 17);
+    let m = model.stored.len();
+    let random = random_state(fractions.len() * (m + 1), 17);
     let (mut worst, mut without) = (0.0f64, 0.0f64);
     for (i, &t) in fractions.iter().enumerate() {
         let mut u = random[i] as f32;
-        let mut stored = vec![0.0f32; model.stored.len()];
+        let mut stored: Vec<f32> = (model.stored.iter().enumerate())
+            .map(|(j, &k)| match model.species[k] {
+                true => (0.1 * t * random[fractions.len() + i * m + j]) as f32,
+                false => 0.0,
+            })
+            .collect();
         let (mut register, mut h) = (0.0, 0.0f32);
         let storage = POROSITY * t * volume;
-        // The cell's total of the law: the blood's amount as a `float` of the cell model.
-        let amount = storage * f64::from(u) + register;
-        let total = w_link * f64::from((amount / volume) as f32);
         let voxel = Voxel {
             tissue: t as f32,
             porosity: POROSITY,
             volume,
         };
-        let cell = CellState {
-            u: &mut u,
-            register: &mut register,
-            stored: &mut stored,
-            h: &mut h,
+        let in_cell = |stored: &[f32]| {
+            let stored: Vec<f64> = stored.iter().map(|&y| f64::from(y)).collect();
+            volume * in_cell(&model, &stored)
         };
-        let coupled = couple(&model, &integrator, 0.0, SPLIT, voxel, cell);
-        assert_eq!(coupled.status, 0, "voxel {i}");
-        let stored: Vec<f64> = stored.iter().map(|&y| f64::from(y)).collect();
-        let blood = storage * f64::from(u);
-        let after = blood + register + volume * in_cell(&model, &stored);
-        worst = worst.max(((after - volume * total) / (volume * total)).abs());
-        without = without.max(((after - register - volume * total) / (volume * total)).abs());
+        for s in 0..2 {
+            let before = storage * f64::from(u) + register + in_cell(&stored);
+            let cell = CellState {
+                u: &mut u,
+                register: &mut register,
+                stored: &mut stored,
+                h: &mut h,
+            };
+            let t0 = SPLIT * s as f64;
+            let coupled = couple(&model, &integrator, t0, t0 + SPLIT, voxel, cell);
+            assert_eq!(coupled.status, 0, "voxel {i}, split step {s}");
+            let blood = storage * f64::from(u);
+            let after = blood + register + in_cell(&stored);
+            worst = worst.max(((after - before) / before).abs());
+            without = without.max(((after - register - before) / before).abs());
+        }
     }
     eprintln!("the total with the register {worst:.3e}, without it {without:.3e}");
-    assert!(worst <= 1e-12, "{worst:e}");
+    assert!(worst <= 1e-15, "{worst:e}");
     assert!(without > 1e-10, "the register holds nothing: {without:e}");
 }
 
@@ -399,10 +412,16 @@ fn cubic() -> String {
     )
 }
 
-/// The cell model [`cubic`], coupling `S` to the field `ged`, written into a scratch directory.
+/// The cell model [`cubic`].
 fn cubic_model() -> CellModel {
-    let dir = common::studies::scratch("cells", "cubic");
-    std::fs::write(dir.join("model.xml"), cubic()).unwrap();
+    inline_model("cubic", &cubic())
+}
+
+/// The cell model of `sbml`, coupling its species `S` (in `Vb`, the cells in `Vc`) to the field
+/// `ged`, written into a scratch directory of the test `name`.
+fn inline_model(name: &str, sbml: &str) -> CellModel {
+    let dir = common::studies::scratch("cells", name);
+    std::fs::write(dir.join("model.xml"), sbml).unwrap();
     let (study, _) = study_cells();
     let spec = CellsSpec {
         model: "model.xml".into(),
@@ -498,4 +517,85 @@ fn the_cell_step_is_bitwise_alike_on_one_and_four_threads() {
         bits
     };
     assert!(run(1) == run(4), "the cells differ on one and four threads");
+}
+
+/// A cell model of the chain `S -> P -> Q`, each of mass action, at 100 and 1e5 per min: the
+/// coupled species `S` (in `Vb`) goes into the cells (`P` and `Q` in `Vc`), and both `S` and `P`
+/// fall to 0 within a split step. At rtol 1e-2 and atol 1e-4 Rodas3 overshoots below 0: without
+/// the clamp of the coupled step, `P` ends the first split step of 0.5 mM at -1.3e-10 (measured).
+fn chain_model() -> CellModel {
+    let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
+    let species = |id: &str, c: &str| {
+        format!(
+            r#"<species id="{id}" compartment="{c}" initialConcentration="0" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false"/>"#
+        )
+    };
+    let reference = |id: &str| {
+        format!(r#"<speciesReference species="{id}" stoichiometry="1" constant="true"/>"#)
+    };
+    let reaction = |id: &str, from: &str, to: &str, k: &str| {
+        format!(
+            r#"<reaction id="{id}" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts><kineticLaw><math {math}><apply><times/><ci>{k}</ci><ci>{from}</ci></apply></math></kineticLaw></reaction>"#,
+            reference(from),
+            reference(to)
+        )
+    };
+    let sbml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="chain"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{}{}{}</listOfSpecies><listOfParameters><parameter id="k1" value="100" constant="true"/><parameter id="k2" value="1e5" constant="true"/></listOfParameters><listOfReactions>{}{}</listOfReactions></model></sbml>"#,
+        species("S", "Vb"),
+        species("P", "Vc"),
+        species("Q", "Vc"),
+        reaction("r1", "S", "P", "k1"),
+        reaction("r2", "P", "Q", "k2"),
+    );
+    let mut model = inline_model("chain", &sbml);
+    model.rtol = 1e-2;
+    model.atol = 1e-4;
+    model
+}
+
+#[test]
+fn a_state_overshooting_below_0_is_clamped_and_the_voxel_still_closes() {
+    // One voxel through `couple`, 0.5 mM of fresh blood before each of six split steps: every
+    // species state and the blood stay >= 0, and the voxel's total closes. Without the clamp the
+    // overshoot either stays in a stored state or, in the coupled species, takes the blood's
+    // amount below 0, which the blood drops.
+    let model = chain_model();
+    let integrator = HostIntegrator::<f64>::new(&model).unwrap();
+    let volume = VOXEL_UM.powi(3);
+    let storage = POROSITY * volume;
+    let voxel = Voxel {
+        tissue: 1.0,
+        porosity: POROSITY,
+        volume,
+    };
+    let (mut u, mut register, mut h) = (0.0, 0.0, 0.0);
+    let mut stored = vec![0.0; model.stored.len()];
+    for s in 0..6 {
+        u += 0.5;
+        let before = storage * u + volume * in_cell(&model, &stored);
+        let cell = CellState {
+            u: &mut u,
+            register: &mut register,
+            stored: &mut stored,
+            h: &mut h,
+        };
+        let t0 = SPLIT * s as f64;
+        let coupled = couple(&model, &integrator, t0, t0 + SPLIT, voxel, cell);
+        assert_eq!(coupled.status, 0, "split step {s}");
+        let after = storage * u + volume * in_cell(&model, &stored);
+        eprintln!("split step {s}: blood {u:e}, cell {stored:?}, total {after:e}");
+        assert!(u >= 0.0, "split step {s}: the blood {u:e}");
+        for (&k, &y) in model.stored.iter().zip(&stored) {
+            if model.species[k] {
+                let id = &model.source.state_ids[k];
+                assert!(y >= 0.0, "split step {s}: {id} {y:e}");
+            }
+        }
+        let relative = ((after - before) / before).abs();
+        assert!(
+            relative <= 1e-12,
+            "split step {s}: the total changed by {relative:e}"
+        );
+    }
 }
