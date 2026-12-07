@@ -40,8 +40,11 @@ mkdir -p "$OUT"
 # it ends.
 # shellcheck disable=SC2329 # run by the trap below
 copy_log() {
-  local log
-  log="$(scontrol show job "${SLURM_JOB_ID:-}" 2>/dev/null | sed -n 's/^ *StdOut=//p')" || true
+  local job="${SLURM_JOB_ID:-}" log
+  # A task of an array by its array and task IDs: one task's own job ID is that of the whole
+  # array, for which scontrol shows every task.
+  [[ -z "${SLURM_ARRAY_JOB_ID:-}" ]] || job="${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}"
+  log="$(scontrol show job "$job" 2>/dev/null | sed -n 's/^ *StdOut=//p')" || true
   [[ -z "$log" || ! -f "$log" ]] || cp "$log" "$OUT/run.log"
 }
 SAMPLER=
