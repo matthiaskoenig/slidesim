@@ -145,13 +145,13 @@ pub(super) struct Stepped {
 
 /// The steps of a run from time 0 to `time.end`: every field of `fields` advanced together from
 /// stop to stop of `run` (each stop ends the step before it, [`Transport::advance_with`]). With
-/// `cells` the interval to a stop is cut into split steps at the multiples of `cells.split_step`
-/// from time 0 ([`split_end`]), the stop ending the last however short (an output time inside a
-/// split step ends it there; curve times, at multiples of the split step, end none early): each
-/// split step from `t` to `t + tau` advances the cells' field to `t + tau /
-/// 2`, steps the cells from `t` to `t + tau` with its blood ([`Cells::step`]), and advances it
+/// `cells` the interval of their field to a stop is cut into split steps at the multiples of
+/// `cells.split_step` from time 0 ([`split_end`]), the stop ending the last however short (an
+/// output time inside a split step ends it there; curve times, at multiples of the split step,
+/// end none early): each split step from `t` to `t + tau` advances the cells' field to `t + tau
+/// / 2`, steps the cells from `t` to `t + tau` with its blood ([`Cells::step`]), and advances it
 /// to `t + tau` (Strang splitting), each half in whole steps of the transport's step and its
-/// rest as [`Transport::advance`] does; every other field advances to `t + tau` in one go, as
+/// rest as [`Transport::advance`] does; every other field advances from stop to stop, as
 /// without cells, so the cells change no other field's numbers. At every stop it
 /// takes each field's totals, with the amounts of the cells in their field's
 /// ([`Curves::take`]); at each output time it submits each field's levels to `writer`
@@ -195,33 +195,28 @@ pub(super) fn steps(
     };
     let mut now = 0.0;
     for stop in run.stops {
-        match &mut cells {
-            None => {
-                for field in &mut fields {
-                    field.advance(stop.t, run.end)?;
-                }
+        if let Some(cells) = &mut cells {
+            // The field of the cells in split steps from the last stop to this one, ending at
+            // the multiples of the split step between them; none at a stop at the time already
+            // reached (time 0). Each split step: the field to its half, the cells over the
+            // whole of it, the field to its end.
+            let field = &mut fields[cells.field];
+            let mut t = now;
+            while t < stop.t {
+                let t1 = split_end(t, stop.t, cells.spec.split_step);
+                field.advance(t + 0.5 * (t1 - t), run.end)?;
+                let stepping = Instant::now();
+                (cells.cells).step(&mut field.run.transport, t, t1)?;
+                cells.steps += stepping.elapsed();
+                field.advance(t1, run.end)?;
+                t = t1;
             }
-            Some(cells) => {
-                // Split steps from the last stop to this one, ending at the multiples of the
-                // split step between them; none at a stop at the time already reached (time 0).
-                let mut t = now;
-                while t < stop.t {
-                    let t1 = split_end(t, stop.t, cells.spec.split_step);
-                    // The coupled field to the half, the cells over the whole split step, then
-                    // every field to its end: a field the cells do not touch takes the split
-                    // step whole, as in a run without cells.
-                    let half = t + 0.5 * (t1 - t);
-                    fields[cells.field].advance(half, run.end)?;
-                    let stepping = Instant::now();
-                    cells
-                        .cells
-                        .step(&mut fields[cells.field].run.transport, t, t1)?;
-                    cells.steps += stepping.elapsed();
-                    for field in &mut fields {
-                        field.advance(t1, run.end)?;
-                    }
-                    t = t1;
-                }
+        }
+        // Every other field (each one without cells) straight to the stop, as without cells:
+        // the cells change none of its numbers.
+        for (i, field) in fields.iter_mut().enumerate() {
+            if coupled != Some(i) {
+                field.advance(stop.t, run.end)?;
             }
         }
         now = stop.t;

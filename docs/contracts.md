@@ -446,7 +446,8 @@ split step ends it there; the curve step, a whole multiple of the split step, en
 each split step advances the field of the cells half of it, steps the cells of every tissue voxel
 over the whole of it with the voxel's blood ([Cells](methods/voxel/cells.md)), and advances that
 field the other half (Strang splitting), each half in whole steps and the rest as above; every
-other field advances over the whole split step at once, as without cells. A cell model that fails
+other field advances from stop to stop, as without cells, so the cells change none of its
+numbers. A cell model that fails
 in a voxel stops the run with an error naming the voxel `[i, j, k]`, the split step and the
 reason (its step below 1e-10 of the split step, or 10 000 step attempts), and the run leaves no
 store or summary behind. The cells run on the CPU alone so far: a study with cells on a CUDA
@@ -455,15 +456,19 @@ blood alone: its coefficients are constants (no table over a map), with a diffus
 coefficient > 0, a `porosity` (the blood's share of the tissue) in (0, 1], no `decay` and no `source` (a
 cell's uptake belongs to the cell models), an `initial` concentration >= 0 and `dirichlet`
 boundaries alone; a study of another is refused before the vessel set is read. A `cells`
-section is checked with the study and holds exactly one `species` link to a field of the study, no `areas` (a voxel
-grid has no area tags, every tissue voxel holds a cell), `parameters` which are numbers (no
+section is checked with the study and holds exactly one `species` link to a field of the study,
+whose `porosity` is below 1 (the cells hold the rest of the tissue, `1 - porosity`), no `areas` (a
+voxel grid has no area tags, every tissue voxel holds a cell), `parameters` which are numbers (no
 table over a map, no `replace`), a `split_step` of `2 k time.dt` for an integer k >= 1 (the
-cells run between two halves of whole transport steps) and a curve step (`voxel.curve_dt`, by
-default the split step) of a whole multiple of the split step. With `voxel.precision` single, `rtol` is
-at least 1e-4, which the single precision cells can hold. The voxel engine integrates the cells
-by Rodas3 on its device and writes the model's states, so `cells.solver` where it is `engine`
-and a non-empty `cells.outputs` are not run, as are `result.raster` and the finite elements'
-`solver` and `mesh` options: a run lists those its study names in one line on stderr.
+cells run between two halves of whole transport steps), a curve step (`voxel.curve_dt`, by
+default the split step) of a whole multiple of the split step and a `rtol` which is a number;
+with `voxel.precision` single, `rtol` is at least 1e-4, which the single precision cells can
+hold. The cell model's coupled species sits in the blood compartment (`cells.volumes.blood`),
+which the run checks as it loads the model. The voxel engine integrates the cells by Rodas3 and
+writes their totals (their amounts per species and the field's amount in them, the `totals` of
+[result/3](#result3)); the model's states per voxel come later. So `cells.solver` where it is
+`engine` and a non-empty `cells.outputs` are not run, as are `result.raster` and the finite
+elements' `solver` and `mesh` options: a run lists those its study names in one line on stderr.
 
 ### Cells
 

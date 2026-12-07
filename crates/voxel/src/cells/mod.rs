@@ -27,7 +27,9 @@ pub use model::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel};
 /// ([`crate::reduce::grid_sum`] of [`crate::reduce::Neumaier`]) times the voxel volume `H`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellAmounts {
-    /// Per stored state ([`CellModel::stored`]), `H sum_v y_k`: the amount of a species.
+    /// Per species state the cells store ([`CellModel::stored`], [`CellModel::species`]), in
+    /// their order, `H sum_v y_k`: the species' amount in the cells. A stored state which is no
+    /// species (a time the model counts) has none.
     pub states: Vec<f64>,
     /// The coupled field's amount in the cells, `H sum_v sum_{k in law, k != link} (w_k /
     /// w_link) y_k` over the conservation law of the coupled species ([`CellModel::law`]): with

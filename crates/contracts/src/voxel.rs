@@ -483,6 +483,15 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         }
         voxel_field(f)?;
     }
+    if study.cells.is_some() {
+        // Before the default curve step, the split step with cells: a split step it refuses is
+        // named for itself.
+        let precision = study
+            .voxel
+            .as_ref()
+            .map_or_else(Precision::default, |v| v.precision);
+        check_voxel_cells(study, precision)?;
+    }
     if study.voxel.as_ref().is_none_or(|v| v.curve_dt.is_none()) {
         // The default `curve_dt` against `time.end`; a `curve_dt` the study gives is checked as
         // it loads.
@@ -490,13 +499,6 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     }
     for (n, inflow) in study.voxel.iter().flat_map(|v| &v.inflow).enumerate() {
         inflow_only(&format!("voxel.inflow[{n}]"), &inflow.tag)?;
-    }
-    if study.cells.is_some() {
-        let precision = study
-            .voxel
-            .as_ref()
-            .map_or_else(Precision::default, |v| v.precision);
-        check_voxel_cells(study, precision)?;
     }
     Ok(())
 }
@@ -506,11 +508,12 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
 pub const SINGLE_CELLS_RTOL_MIN: f64 = 1e-4;
 
 /// Checks the `cells` section of a voxel study (none: nothing to check): one species of the
-/// cell model linked to one field of the study, no area tags, parameters which are numbers, a
+/// cell model linked to one field of the study, whose porosity is below 1 (the cells' share of
+/// the tissue is `1 - porosity`), no area tags, parameters which are numbers, a
 /// `split_step` of `2 k time.dt` for an integer `k >= 1` (the cells run between two halves of
 /// whole transport steps), a curve step ([`Study::curve_dt`]) of a whole multiple of
-/// `split_step` (curve times cut no split step), and in single `precision` a `rtol` of at least
-/// [`SINGLE_CELLS_RTOL_MIN`].
+/// `split_step` (curve times cut no split step), a `rtol` which is a number, and in single
+/// `precision` one of at least [`SINGLE_CELLS_RTOL_MIN`].
 /// [`check_voxels`] runs it.
 pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), ContractError> {
     let Some(cells) = &study.cells else {
@@ -524,10 +527,23 @@ pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), Cont
         )));
     }
     let link = &cells.species[0];
-    if !study.fields.iter().any(|f| f.id == link.field) {
+    let Some(field) = study.fields.iter().find(|f| f.id == link.field) else {
+        let ids: Vec<&str> = study.fields.iter().map(|f| f.id.as_str()).collect();
         return Err(invalid(format!(
-            "cells.species[0].field '{0}': the study has no field '{0}'",
-            link.field
+            "cells.species[0].field '{0}': the study has no field '{0}', its fields are [{1}]",
+            link.field,
+            ids.join(", ")
+        )));
+    };
+    // A porosity which is no number [`check_voxels`] refuses for the field.
+    if let Coefficient::Constant(porosity) = field.porosity
+        && porosity >= 1.0
+    {
+        return Err(invalid(format!(
+            "field '{}': porosity {porosity} leaves the cells no share of the tissue (1 - \
+             porosity): the field the cells take up (cells.species[0].field) needs a porosity \
+             below 1",
+            field.id
         )));
     }
     if cells.areas.is_some() {
@@ -561,10 +577,12 @@ pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), Cont
              more often (output times alone cut them)"
         )));
     }
-    if precision == Precision::Single && (cells.rtol.is_nan() || cells.rtol < SINGLE_CELLS_RTOL_MIN)
-    {
+    if cells.rtol.is_nan() {
+        return Err(invalid("cells.rtol is not a number".into()));
+    }
+    if precision == Precision::Single && cells.rtol < SINGLE_CELLS_RTOL_MIN {
         return Err(invalid(format!(
-            "cells.rtol ({}) is below 1e-4, which the cells in voxel.precision single cannot \
+            "cells.rtol ({:e}) is below 1e-4, which the cells in voxel.precision single cannot \
              hold: set cells.rtol >= 1e-4 or voxel.precision double",
             cells.rtol
         )));

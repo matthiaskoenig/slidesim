@@ -99,11 +99,14 @@ inside the transport solve, [Cell models](../cells.md#driven-coupling)) is not n
 Strang splitting is second order in \(\tau\) for smooth problems and symmetric; the error of the
 split is checked against smaller split steps.
 
-**Conservation in single precision.** In `float` at rtol 1e-4 the conserved pools of a model
-drift (about 3e-4 per hour in the spike). After each split step the float runs project the states
-of each voxel back onto the model's linear conservation laws, the totals the closed voxel keeps
-([Shampine 1999](#references) discusses such projections and when they help); the double runs at
-rtol 1e-6 serve for validation. How the projection weighs the states is still open.
+**Conservation.** In `float` at rtol 1e-4 the conserved pools of a model drift (about 3e-4 per
+hour in the spike). After each split step every run, in either precision, projects the states of
+each voxel back onto the model's linear conservation laws, the totals the closed voxel keeps
+([Shampine 1999](#references) discusses such projections and when they help): the species states
+below 0 are set to 0; for each law, with \(T\) its total before the split step and \(s\) its sum
+after, the law's states other than the coupled species are scaled by \(T / s\); and the rest of
+the coupled law's total goes to the blood. In double the projection stays at the rounding; the
+double runs at rtol 1e-6 serve for validation.
 
 ## References
 

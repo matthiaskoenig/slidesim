@@ -190,6 +190,7 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
             tissue: t as f32,
             porosity: POROSITY,
             volume,
+            storage: POROSITY * f64::from(t as f32) * volume,
         };
         let cell = CellState {
             u: &mut u,
@@ -251,6 +252,7 @@ fn a_single_cell_step_closes_each_voxel_with_its_register() {
             tissue: t as f32,
             porosity: POROSITY,
             volume,
+            storage: POROSITY * f64::from(t as f32) * volume,
         };
         let in_cell = |stored: &[f32]| {
             let stored: Vec<f64> = stored.iter().map(|&y| f64::from(y)).collect();
@@ -341,9 +343,13 @@ fn a_voxel_without_agent_stays_without_agent() {
             assert!(values.iter().all(|y| y.is_finite()), "split step {s}: {id}");
             if model.species[k] {
                 assert!(values.iter().all(|&y| y == 0.0), "split step {s}: {id}");
-                assert_eq!(amounts.states[j], 0.0, "split step {s}: {id}");
             }
         }
+        // An amount per species state the cells store, none for a state which is no species
+        // (the model's time `tsim`).
+        let species = (model.stored.iter()).filter(|&&k| model.species[k]).count();
+        assert!(species < model.stored.len());
+        assert_eq!(amounts.states, vec![0.0; species], "split step {s}");
     }
     assert_eq!(cells.stats().projection, 0.0);
     assert_eq!(cells.stats().split_steps, 5);
@@ -561,6 +567,7 @@ fn a_state_overshooting_below_0_is_clamped_and_the_voxel_still_closes() {
         tissue: 1.0,
         porosity: POROSITY,
         volume,
+        storage: POROSITY * volume,
     };
     let (mut u, mut register, mut h) = (0.0, 0.0, 0.0);
     let mut stored = vec![0.0; model.stored.len()];

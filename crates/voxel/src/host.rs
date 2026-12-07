@@ -56,6 +56,9 @@ pub struct HostPhases {
     /// each stored state ([`HostRun::cells`]): 8 bytes (a double) on the CPU; none on a CUDA
     /// device, which holds the cells.
     pub cell_value: u64,
+    /// What the index of each tissue voxel's cell adds to the transport's phase, the voxel of
+    /// the cell ([`HostRun::cells`]): 4 bytes (a `u32`) on the CPU; none on a CUDA device.
+    pub cell_index: u64,
 }
 
 impl HostPhases {
@@ -67,7 +70,9 @@ impl HostPhases {
             .field
             .saturating_mul(run.fields.saturating_sub(1) as u64);
         let cells = match run.cells {
-            Some(stored) => self.cell_value.saturating_mul(stored as u64 + 1),
+            Some(stored) => {
+                (self.cell_value.saturating_mul(stored as u64 + 1)).saturating_add(self.cell_index)
+            }
             None => 0,
         };
         let plan = self.plan.saturating_add(more);
@@ -97,13 +102,15 @@ impl HostPhases {
 /// vessel set and the graph come on top. A field's own transport is the growth of the run's
 /// peak (`/usr/bin/time`'s largest resident size) from one field to two, set 10 on 8 threads over
 /// 1 s: at 200 um (2.5e7 voxels) 170.0 bytes per voxel with beads and 169.6 with trees, at 400 um
-/// (3.1e6 voxels) 221 and 184. A cell's values are its step and its stored states in double.
+/// (3.1e6 voxels) 221 and 184. A cell's values are its step and its stored states in double, its
+/// index its voxel's.
 pub const CPU_PHASES: HostPhases = HostPhases {
     perfusion: 141,
     plan: 210,
     transport: 190,
     field: 152,
     cell_value: 8,
+    cell_index: 4,
 };
 
 /// The phases of a run on a CUDA device, whose solve, transport's plan and transport keep their
@@ -128,6 +135,7 @@ pub const CUDA_PHASES: HostPhases = HostPhases {
     transport: 18,
     field: 0,
     cell_value: 0,
+    cell_index: 0,
 };
 
 /// The least host memory in bytes `run` takes on `device`: the peak of its phases
@@ -262,10 +270,11 @@ mod tests {
             assert_eq!(phases.per_voxel(&run(1, 3, None)), three);
             assert!(three > peak && three < phases.perfusion + 3 * phases.plan);
             assert_eq!(host_bytes(&run(1_000, 3, None), &device), 1_000 * three);
-            // The cells' step and five stored states, a double each, in the transport's phase.
+            // The cells' step and five stored states, a double each, and their voxel's index,
+            // in the transport's phase.
             let cells = (phases.perfusion)
                 .max(phases.plan)
-                .max(phases.transport + 6 * 8);
+                .max(phases.transport + 6 * 8 + 4);
             assert_eq!(phases.per_voxel(&run(1, 1, Some(5))), cells);
             assert_eq!(host_bytes(&run(1_000, 1, Some(5)), &device), 1_000 * cells);
         }

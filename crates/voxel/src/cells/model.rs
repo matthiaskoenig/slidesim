@@ -91,29 +91,31 @@ impl CellModel {
     /// (events, delays, algebraic rules), with its message; a model a math of which reads the
     /// time ([`sbmlsim_abi::ModelDescription::time_dependent`]: the voxel engine integrates each
     /// split step from the model's time 0, so the model must be autonomous); a spec which
-    /// couples other than one species or sets a parameter to other than a number; a coupled
-    /// species which is no state or a state which stores its concentration; a coupled species
-    /// in no conservation law; laws with a negative coefficient or sharing a state; a species in
-    /// a compartment other than the two of the voxel which a rule changes or a parameter of the
-    /// study sets (the voxel engine holds it at its default size); and a species in a
-    /// compartment of a default size which is no positive number.
+    /// couples other than one species or sets a parameter to other than a number (the guards of
+    /// [`contracts::check_voxel_cells`], in its words); a coupled species which is no state, a
+    /// state which stores its concentration or a species outside the blood compartment
+    /// (`cells.volumes.blood`); a coupled species in no conservation law; laws with a negative
+    /// coefficient or sharing a state; a species in a compartment other than the two of the
+    /// voxel which a rule changes or a parameter of the study sets (the voxel engine holds it at
+    /// its default size); and a species in a compartment of a default size which is no positive
+    /// number.
     pub fn load(spec: &CellsSpec, study_dir: &Path) -> Result<CellModel, VoxelError> {
         let path = study_dir.join(&spec.model);
         let sbml = std::fs::read_to_string(&path)
             .map_err(|e| refused(format!("cannot read {}: {e}", path.display())))?;
+        // The guards of `contracts::check_voxel_cells`, in its words: the spec comes unchecked.
         let [coupled] = spec.species.as_slice() else {
             return Err(refused(format!(
-                "the voxel engine couples one species of the cell model with one field, got {}",
+                "cells.species: the voxel engine couples one species of the cell model with one \
+                 field, got {}",
                 spec.species.len()
             )));
         };
-        let parameters = spec
-            .parameters
-            .iter()
-            .map(|p| match (&p.value, &p.replace) {
+        let parameters = (spec.parameters.iter().enumerate())
+            .map(|(i, p)| match (&p.value, &p.replace) {
                 (Coefficient::Constant(value), None) => Ok(*value),
                 _ => Err(refused(format!(
-                    "the parameter '{}' takes a number in the voxel engine",
+                    "cells.parameters[{i}] '{}': the voxel engine takes a number",
                     p.id
                 ))),
             })
@@ -134,7 +136,7 @@ impl CellModel {
             ));
         }
         let states = &source.description.states;
-        let link = link_state(states, &coupled.species)?;
+        let link = link_state(states, &coupled.species, blood)?;
         let (law, other_laws) = laws(&source.conservation, link, &source.state_ids)?;
         let compartments = &source.description.parameters;
         let n = states.len();
@@ -226,14 +228,23 @@ fn amount_of(state: &Entity) -> Option<&String> {
     }
 }
 
-/// The state of the coupled species `id`, which stores its amount.
-fn link_state(states: &[Entity], id: &str) -> Result<usize, VoxelError> {
+/// The state of the coupled species `id`, which stores its amount and sits in the blood
+/// compartment `blood` (`cells.volumes.blood`), the voxel's blood it exchanges with.
+fn link_state(states: &[Entity], id: &str, blood: &str) -> Result<usize, VoxelError> {
     let Some(k) = states.iter().position(|s| s.id == id) else {
         return Err(refused(format!(
             "the coupled species '{id}' is no state of the model"
         )));
     };
     match &states[k].kind {
+        EntityKind::Species {
+            compartment,
+            stores_concentration: false,
+            ..
+        } if compartment != blood => Err(refused(format!(
+            "cells.species '{id}' is in the compartment '{compartment}', not in the blood \
+             compartment '{blood}' (cells.volumes.blood)"
+        ))),
         EntityKind::Species {
             stores_concentration: false,
             ..

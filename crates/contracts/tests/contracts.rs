@@ -2751,7 +2751,7 @@ fn a_single_precision_voxel_study_needs_a_cells_rtol_of_at_least_1e_4() {
     let error = voxel_cells_err(low, Precision::Single);
     assert!(
         error.contains(
-            "cells.rtol (0.000001) is below 1e-4, which the cells in voxel.precision single \
+            "cells.rtol (1e-6) is below 1e-4, which the cells in voxel.precision single \
              cannot hold: set cells.rtol >= 1e-4 or voxel.precision double"
         ),
         "{error}"
@@ -2760,6 +2760,53 @@ fn a_single_precision_voxel_study_needs_a_cells_rtol_of_at_least_1e_4() {
     study.cells.as_mut().unwrap().rtol = 1e-6;
     contracts::check_voxel_cells(&study, Precision::Double).unwrap();
     study.cells.as_mut().unwrap().rtol = contracts::SINGLE_CELLS_RTOL_MIN;
+    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+}
+
+#[test]
+fn a_cells_rtol_which_is_not_a_number_is_refused_in_every_precision() {
+    for precision in [Precision::Single, Precision::Double] {
+        let error = voxel_cells_err(|c| c.rtol = f64::NAN, precision);
+        assert!(error.contains("cells.rtol is not a number"), "{error}");
+    }
+}
+
+#[test]
+fn a_voxel_split_step_of_0_is_refused_naming_the_split_step() {
+    // The default curve step is the split step: a split step of 0 is refused for itself, before
+    // the curve times it would give.
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    let mut study = voxel_cells_study();
+    study.cells.as_mut().unwrap().split_step = 0.0;
+    let error = check_voxels(&study, &scene).unwrap_err().to_string();
+    assert!(
+        error.contains("cells.split_step (0) must be an even multiple of time.dt"),
+        "{error}"
+    );
+    assert!(!error.contains("voxel.curve_dt"), "{error}");
+}
+
+#[test]
+fn the_field_of_the_cells_leaves_them_a_share_of_the_tissue() {
+    // A porosity of 1 is all blood: the hepatocytes' share `1 - porosity` would be 0.
+    let mut study = voxel_cells_study();
+    contracts::check_voxel_cells(&study, Precision::Single).unwrap();
+    study.fields[0].porosity = Coefficient::Constant(1.0);
+    let error = contracts::check_voxel_cells(&study, Precision::Single)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(
+            "field 'ged': porosity 1 leaves the cells no share of the tissue (1 - porosity): \
+             the field the cells take up (cells.species[0].field) needs a porosity below 1"
+        ),
+        "{error}"
+    );
+    // A field the cells do not take up may be all blood.
+    let mut other = study.fields[0].clone();
+    other.id = "other".into();
+    study.fields[0].porosity = Coefficient::Constant(0.15);
+    study.fields.push(other);
     contracts::check_voxel_cells(&study, Precision::Single).unwrap();
 }
 
@@ -2814,7 +2861,9 @@ fn voxel_cell_parameters_are_numbers() {
 fn a_voxel_cell_species_names_a_field_of_the_study() {
     let error = voxel_cells_err(|c| c.species[0].field = "nope".into(), Precision::Single);
     assert!(
-        error.contains("cells.species[0].field 'nope': the study has no field 'nope'"),
+        error.contains(
+            "cells.species[0].field 'nope': the study has no field 'nope', its fields are [ged]"
+        ),
         "{error}"
     );
 }

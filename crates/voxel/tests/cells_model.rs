@@ -9,8 +9,9 @@ mod common;
 use std::path::PathBuf;
 
 use common::cells::{POROSITY, engine_states, gadoxetate, study_cells};
-use contracts::{CellParameter, CellsSpec, Coefficient, Precision, SpeciesLink, VolumeLink};
+use contracts::{CellParameter, CellsSpec, Coefficient, SpeciesLink, VolumeLink};
 use voxel::VoxelError;
+use voxel::cells::coupling::CellReal;
 use voxel::cells::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel};
 
 #[test]
@@ -70,28 +71,6 @@ fn the_gadoxetate_model_couples_ged_ext_with_ged_and_ged_lumen_and_holds_ged_bi_
     );
 }
 
-/// The floating type of a host build of the cell model, `f64` or `f32`.
-trait Real: Copy + Default + Into<f64> {
-    /// The precision of the build.
-    const PRECISION: Precision;
-    /// The value nearest `value`.
-    fn of(value: f64) -> Self;
-}
-
-impl Real for f64 {
-    const PRECISION: Precision = Precision::Double;
-    fn of(value: f64) -> f64 {
-        value
-    }
-}
-
-impl Real for f32 {
-    const PRECISION: Precision = Precision::Single;
-    fn of(value: f64) -> f32 {
-        value as f32
-    }
-}
-
 /// `<prefix>rodas3_point` of a host build with `REAL` `R`, as the source declares it.
 type Rodas3Point<R> =
     unsafe extern "C" fn(i64, i64, R, R, *mut R, *const R, *mut R, *mut i32, *mut i32, R, R, i32);
@@ -125,7 +104,7 @@ fn cuda_start(model: &CellModel, t: f64) -> Vec<f64> {
 /// The worst difference of the host build in `R` at `rtol` (the study's `atol`) from the
 /// engine over 30 min in split steps of 5 s, each point's step kept from one to the next: per
 /// state, the largest difference over the points relative to the state's largest value there.
-fn worst_against_the_engine<R: Real>(rtol: f64) -> f64 {
+fn worst_against_the_engine<R: CellReal>(rtol: f64) -> f64 {
     let (model, sbml) = gadoxetate();
     // The states of the gadoxetate model after 30 min from 0.5 mM of ged_ext in the blood at
     // each tissue fraction.
@@ -439,6 +418,81 @@ fn a_law_with_a_negative_coefficient_is_refused() {
             "the conservation law S - B of the model has the negative coefficient -1 of 'B'"
         ) && message
             .contains("the voxel engine projects onto disjoint laws with coefficients >= 0"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_coupled_species_outside_the_blood_is_refused() {
+    // S in the cells, or in a compartment of a fixed size: the voxel engine exchanges the
+    // coupled species with the voxel's blood, so it must sit in cells.volumes.blood.
+    for (name, place) in [("in_cells", "Vc"), ("in_fixed", "Vf")] {
+        let sbml = inline_model(
+            &[("Vb", 1.0), ("Vc", 1.0), ("Vf", 2.0)],
+            &[("S", place, 1.0), ("P", "Vb", 1.0)],
+            &[(&["S"], &["P"])],
+            "",
+        );
+        let message = refusal(load_inline(name, &sbml, Vec::new()));
+        assert!(
+            message.contains(&format!(
+                "cells.species 'S' is in the compartment '{place}', not in the blood \
+                 compartment 'Vb' (cells.volumes.blood)"
+            )),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn the_load_refuses_a_spec_check_voxel_cells_refuses_in_its_words() {
+    // CellModel::load takes a spec no check has seen: it keeps the guards of
+    // `contracts::check_voxel_cells` on the species and the parameters, in its words.
+    let dir = common::studies::scratch("cells_model", "unchecked_spec");
+    std::fs::write(dir.join("model.xml"), chain()).unwrap();
+    let (study, _) = study_cells();
+    let spec = CellsSpec {
+        model: PathBuf::from("model.xml"),
+        species: vec![
+            SpeciesLink {
+                species: "S".into(),
+                field: "ged".into(),
+            };
+            2
+        ],
+        volumes: VolumeLink {
+            blood: "Vb".into(),
+            cells: "Vc".into(),
+        },
+        parameters: Vec::new(),
+        outputs: Vec::new(),
+        ..study
+    };
+    let message = refusal(CellModel::load(&spec, &dir));
+    assert!(
+        message.contains(
+            "cells.species: the voxel engine couples one species of the cell model with one \
+             field, got 2"
+        ),
+        "{message}"
+    );
+    let table = CellParameter {
+        id: "k".into(),
+        value: Coefficient::Constant(1.0),
+        replace: Some(contracts::Replace {
+            map: "m".into(),
+            above: 0.5,
+            value: Coefficient::Constant(2.0),
+        }),
+    };
+    let one = CellsSpec {
+        species: spec.species[..1].to_vec(),
+        parameters: vec![table],
+        ..spec
+    };
+    let message = refusal(CellModel::load(&one, &dir));
+    assert!(
+        message.contains("cells.parameters[0] 'k': the voxel engine takes a number"),
         "{message}"
     );
 }

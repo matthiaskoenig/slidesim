@@ -161,9 +161,9 @@ fn wall(seconds: f64) -> String {
 
 /// The time courses of the amounts in the cells coupled to a field, a value per curve time.
 pub(super) struct CellCurves {
-    /// The species states the cells store, by their id and their place among the stored states
-    /// ([`CellModel::stored`]).
-    species: Vec<(String, usize)>,
+    /// The ids of the species states the cells store, in the order of their amounts
+    /// ([`CellAmounts::states`]).
+    species: Vec<String>,
     /// The field's amount in the cells ([`CellAmounts::coupled`]).
     coupled: Vec<f64>,
     /// The amount of each species state of `species`.
@@ -173,9 +173,9 @@ pub(super) struct CellCurves {
 impl CellCurves {
     /// No values yet, of the cells of `model`.
     pub(super) fn new(model: &CellModel) -> CellCurves {
-        let species: Vec<(String, usize)> = (model.stored.iter().enumerate())
-            .filter(|&(_, &k)| model.species[k])
-            .map(|(j, &k)| (model.source.state_ids[k].clone(), j))
+        let species: Vec<String> = (model.stored.iter())
+            .filter(|&&k| model.species[k])
+            .map(|&k| model.source.state_ids[k].clone())
             .collect();
         CellCurves {
             amounts: vec![Vec::new(); species.len()],
@@ -255,8 +255,9 @@ impl Curves {
             (None, None) => 0.0,
             (Some(curves), Some(cells)) => {
                 curves.coupled.push(cells.coupled);
-                for (values, &(_, j)) in curves.amounts.iter_mut().zip(&curves.species) {
-                    values.push(cells.states[j]);
+                assert_eq!(cells.states.len(), curves.species.len(), "the species");
+                for (values, &amount) in curves.amounts.iter_mut().zip(&cells.states) {
+                    values.push(amount);
                 }
                 cells.coupled
             }
@@ -374,7 +375,7 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
             format!("the amount of {id} in the cells"),
             cells.coupled,
         ));
-        for ((state, _), values) in cells.species.into_iter().zip(cells.amounts) {
+        for (state, values) in cells.species.into_iter().zip(cells.amounts) {
             totals.push(total(
                 format!("cells.{state}.amount"),
                 amount,

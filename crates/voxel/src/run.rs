@@ -52,8 +52,9 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///
 /// The run takes the study and its scene (`format: "voxels"`, checked against the study by
 /// [`check_voxels`]) first, before it opens a device, so their errors are the run's whatever
-/// `device` asks for; with them the cell model of the study's `cells` ([`CellModel::load`]);
-/// then the vessel set. It assembles the perfusion problem and solves it on `device`
+/// `device` asks for; with them the cell model of the study's `cells` ([`CellModel::load`]),
+/// built on the host once the device is known ([`CellModel::host_library`]); then the vessel
+/// set. It assembles the perfusion problem and solves it on `device`
 /// ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where it opens and
 /// else the CPU, with a line on stderr saying why) with `threads` host threads (else
 /// [`THREADS_ENV`], else the CPUs the process may use), in the study's `voxel.precision` on CUDA
@@ -66,8 +67,8 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// Strang splitting, in split steps at the multiples of `cells.split_step` from time 0, a stop
 /// ending the last before it (an output time inside a split step ends it; the curve step is a
 /// whole multiple of the split step, so curve times end none early), each half a split step of
-/// the cells' field, the cells over the whole split step and the other half, every other field
-/// over the whole split step. It writes the store:
+/// the cells' field, the cells over the whole split step and the other half; every other field
+/// advances from stop to stop, as without cells. It writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
@@ -104,7 +105,8 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// study with cells on a CUDA device, which runs them on the CPU alone so far;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// and for a study or scene that cannot be read or is not a voxel study; [`VoxelError::Cells`]
-/// for a cell model the voxel engine refuses, before the device;
+/// for a cell model the voxel engine refuses, before the device, and for its host build which
+/// fails, before the vessel set is read;
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
 /// ([`host::ensure_host_fits`]), before the vessel set is read;
 /// [`VoxelError::Step`] for a `time.dt` above the diffusion bound of a field, once the problem is
@@ -167,7 +169,7 @@ pub fn run_with(
         Some(spec) => Some(Arc::new(CellModel::load(spec, study_dir)?)),
         None => None,
     };
-    let generated = generating.elapsed().as_secs_f64();
+    let mut generated = generating.elapsed().as_secs_f64();
     let on = match device {
         DeviceChoice::Cuda => Device::Cuda(CudaDevice::open(0)?),
         // Auto falls back to the CPU only where no CUDA device opens, saying why; an error of
@@ -193,6 +195,14 @@ pub fn run_with(
         return Err(VoxelError::Cuda(
             "the cells of a voxel study run on the CPU alone so far".into(),
         ));
+    }
+    if let Some(model) = &cell_model {
+        // The host build of the cell model now, before the vessel set is read and anything is
+        // solved: a C++ compiler which fails stops the run at once. The cells' own build after
+        // the plans finds it in sbmlsim-core's cache.
+        let building = Instant::now();
+        model.host_library(on.precision_used(precision))?;
+        generated += building.elapsed().as_secs_f64();
     }
     // The host memory the run takes at least, before it reads or allocates anything large.
     let voxels = spec.dims()?.iter().map(|&n| n as u64).product();
@@ -222,7 +232,7 @@ pub fn run_with(
         }
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
-        // The cell model's code generated in the setup is the cells' phase.
+        // The cell model's code generated and built in the setup is the cells' phase.
         let setup = started.elapsed().as_secs_f64() - generated;
 
         log::info!("voxel run: perfusion");
@@ -481,14 +491,14 @@ fn writer_threads(on: &Device, threads: usize) -> usize {
 
 /// The parts of `study` the voxel engine does not run, as the study names them:
 /// `cells.solver` where it is `engine` and `cells.outputs` where it is not empty (the engine
-/// integrates the cells by Rodas3 on its device and writes the model's states), `result.raster`,
+/// integrates the cells by Rodas3 and writes their totals; the model's states per voxel come
+/// later), `result.raster`,
 /// `time.adaptive` where it is true (the step is `time.dt`), and the finite elements' `solver`
 /// and `mesh` options where the study sets them. The run prints them in one line on stderr.
 pub fn parts_not_run(study: &Study) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(cells) = &study.cells {
-        // The voxel engine integrates the cells by Rodas3 on its device and writes the model's
-        // states.
+        // The voxel engine integrates the cells by Rodas3 and writes their totals alone so far.
         if cells.solver == CellSolverKind::Engine {
             parts.push("cells.solver".into());
         }

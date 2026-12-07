@@ -290,11 +290,13 @@ fn the_split_error_falls_with_the_split_step() {
 #[test]
 fn the_cells_leave_the_other_fields_alone() {
     // A second field beside the one the cells take up: its totals with the cells are bitwise
-    // those of the run without them, since it takes every split step whole, as it takes the
-    // stops without cells (the curve times, every split step, are the stops of both runs).
+    // those of the run without them, since it advances from stop to stop as without cells and
+    // never to the ends of the split steps between them. Curve times every two split steps (10
+    // s) and an output time at 12.1 s, off the grid of the transport's step: from 12.1 s an
+    // end of a split step at 15 s would shorten a step of the transport there.
     let dir = dir("other-field");
     let two_fields = |cells: bool| {
-        let mut study = cells_study(&dir, "beads", 0.25, 5.0, &[0.0, 20.0], 5.0);
+        let mut study = cells_study(&dir, "beads", 0.25, 5.0, &[0.0, 12.1, 20.0], 10.0);
         let mut doc: Value =
             serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
         let mut other = doc["fields"][0].clone();

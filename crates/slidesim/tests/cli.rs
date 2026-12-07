@@ -2971,6 +2971,47 @@ fn the_voxel_summary_reports_the_cells() {
     assert!(amounts[3] > 0.0, "{amounts:?}");
 }
 
+/// A voxel run with cells builds its cell model on the host before it reads the vessel set or
+/// solves anything: with a C++ compiler that fails (and a cache of its own, so no earlier build
+/// is reused), the run stops with the build's error, not the vessel set's (a missing file), and
+/// leaves no output directory.
+#[test]
+fn a_voxel_run_with_cells_builds_its_cell_model_before_the_perfusion() {
+    let dir = scratch("a_voxel_run_with_cells_builds_its_cell_model_before_the_perfusion");
+    let fem = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/vessels/vessels_10_ged.study.json");
+    let fem: Value = serde_json::from_str(&std::fs::read_to_string(&fem).unwrap()).unwrap();
+    let mut cells = fem["cells"].clone();
+    let model = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/vessels")
+        .join(cells["model"].as_str().unwrap());
+    cells["model"] = Value::from(model.canonicalize().unwrap().display().to_string());
+    let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 5.0], |study| {
+        study["cells"] = cells;
+        study["voxel"] = serde_json::json!({"precision": "double"});
+    });
+    let scene_path = dir.join("beads_1000.scene.json");
+    let mut scene: Value =
+        serde_json::from_str(&std::fs::read_to_string(&scene_path).unwrap()).unwrap();
+    scene["mesh"]["path"] = Value::from(dir.join("missing.vtp").display().to_string());
+    std::fs::write(&scene_path, scene.to_string()).unwrap();
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let cache = dir.join("c-cache");
+    let run = slidesim_with_env(
+        &run_args,
+        &[
+            ("CXX", Path::new("false")),
+            ("SBMLSIM_C_CACHE", cache.as_path()),
+        ],
+    );
+    assert!(!run.status.unwrap().success(), "{}", run.stdout);
+    assert!(run.stderr.contains("the cell model: "), "{}", run.stderr);
+    assert!(!run.stderr.contains("missing.vtp"), "{}", run.stderr);
+    assert!(!out.exists());
+}
+
 /// A run into the directory of an earlier one replaces its store and summary: a trees run after
 /// a beads run leaves no `bead_tag`; a run refused for its study or scene alone leaves them in
 /// place; and a run that fails later leaves neither behind, nor a partial store of its own.

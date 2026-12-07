@@ -199,6 +199,9 @@ pub struct Voxel {
     pub porosity: f64,
     /// The volume of a voxel in um^3.
     pub volume: f64,
+    /// The voxel's blood volume in um^3, `porosity * tissue * volume`: the storage of its cell
+    /// in the transport ([`crate::transport::TransportPlan::storage`]), its one source.
+    pub storage: f64,
 }
 
 /// What the coupling of a voxel changes: its blood and its cell.
@@ -259,7 +262,7 @@ pub struct Coupled {
 /// order of operations the CUDA kernel repeats, `R` the cell model's `REAL`:
 ///
 /// ```text
-/// t     = the voxel's tissue fraction (f32 to f64); S = porosity * t * volume
+/// t     = the voxel's tissue fraction (f32 to f64); S = its storage (the transport's)
 /// p     = [porosity * t, (1 - porosity) * t, parameters...]        each to REAL
 /// A     = S * u + register                                         double
 /// y     = [stored states], y[link] = REAL(A / volume)              the integrator's input
@@ -297,7 +300,7 @@ pub fn couple<R: CellReal>(
     assert_eq!(scratch.totals.len(), 1 + model.other_laws.len(), "the laws");
     let CellScratch { p, y, totals } = scratch;
     let t = f64::from(voxel.tissue);
-    let storage = voxel.porosity * t * voxel.volume;
+    let storage = voxel.storage;
     let shares = [voxel.porosity * t, (1.0 - voxel.porosity) * t];
     for (slot, &value) in p.iter_mut().zip(shares.iter().chain(&model.parameters)) {
         *slot = R::of(value);
