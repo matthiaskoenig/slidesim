@@ -8,4 +8,6 @@ HWLOC_COMPONENTS = "-gl"
 # longer than nextest waits for a test's output to close (its `leak-timeout`), and nextest calls
 # the test LEAK. Isolated, the singleton starts no daemon (it never spawns processes); 80 ms of
 # each start less too. Open MPI 4 (MPICH starts none; under mpiexec this setting is not read).
+# Open MPI names every isolated singleton alike, so that they would share one session directory,
+# which each removes when it finalizes: `Petsc::init` gives each its own.
 OMPI_MCA_ess_singleton_isolated = "1"
