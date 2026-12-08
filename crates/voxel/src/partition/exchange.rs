@@ -148,20 +148,52 @@ impl Barrier {
     }
 }
 
-/// What a rank sent to another in the current swap: `None` until sent and after received.
-type Mail = Mutex<Option<Vec<u8>>>;
+/// The kind of a collective call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Swap,
+    AllGather,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Swap => "swap",
+            Kind::AllGather => "all_gather",
+        }
+    }
+}
+
+/// The collective call a rank is in: its number (the calls of a rank count from 1) and its kind.
+/// All ranks are in the same call between the two barriers of it.
+#[derive(Clone, Copy)]
+struct Call {
+    round: u64,
+    kind: Kind,
+}
+
+/// What a rank staged for another: the bytes, which stay (with their capacity) after they are
+/// copied out, and the round that staged them (0: none yet). Only the bytes of the current round
+/// are read, so the bytes of an earlier one are never taken for them.
+struct Mail {
+    round: u64,
+    bytes: Vec<u8>,
+}
 
 /// The exchange of ranks which are threads of one process: a sender stages its bytes in the
 /// mailbox of the receiver, a barrier later the receiver copies them out, and another barrier
 /// lets the senders go on. The mailboxes and gather buffers keep their capacity: no allocation
-/// after the first call of a size.
+/// after the first call of a size. Calls which do not match (a send nobody receives, a receive
+/// nobody sends, other sizes, a swap against an all_gather) abort the exchange with an error.
 pub struct HostExchange {
     ranks: usize,
     barrier: Barrier,
     /// `mail[from * ranks + to]`.
-    mail: Vec<Mail>,
+    mail: Vec<Mutex<Mail>>,
     /// The buffer of each rank in an `all_gather`.
     gather: Vec<Mutex<Vec<u8>>>,
+    /// The call each rank is in.
+    calls: Vec<Mutex<Call>>,
 }
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -175,8 +207,23 @@ impl HostExchange {
         Arc::new(HostExchange {
             ranks,
             barrier: Barrier::new(ranks),
-            mail: (0..ranks * ranks).map(|_| Mutex::new(None)).collect(),
+            mail: (0..ranks * ranks)
+                .map(|_| {
+                    Mutex::new(Mail {
+                        round: 0,
+                        bytes: Vec::new(),
+                    })
+                })
+                .collect(),
             gather: (0..ranks).map(|_| Mutex::new(Vec::new())).collect(),
+            calls: (0..ranks)
+                .map(|_| {
+                    Mutex::new(Call {
+                        round: 0,
+                        kind: Kind::Swap,
+                    })
+                })
+                .collect(),
         })
     }
 
@@ -192,6 +239,61 @@ impl HostExchange {
         }
         Err(self.fail(rank, format!("rank {rank} of {} ranks", self.ranks)))
     }
+
+    /// Enters the next call of `rank`, of `kind`; its round.
+    fn begin(&self, rank: usize, kind: Kind) -> u64 {
+        let mut call = locked(&self.calls[rank]);
+        call.round += 1;
+        call.kind = kind;
+        call.round
+    }
+
+    /// Checks, between the barriers, that every rank is in the call `round` of `kind`.
+    fn agree(&self, rank: usize, round: u64, kind: Kind) -> Result<(), VoxelError> {
+        for (other, call) in self.calls.iter().enumerate() {
+            let call = *locked(call);
+            if call.round != round || call.kind != kind {
+                return Err(self.fail(
+                    rank,
+                    format!(
+                        "rank {rank} is in {} number {round} where rank {other} is in {} number {}",
+                        kind.name(),
+                        call.kind.name(),
+                        call.round
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The arguments of a swap of `rank` as they must be: other ranks of the exchange, each once.
+    fn check_swap(
+        &self,
+        rank: usize,
+        sends: &[Outgoing<'_>],
+        receives: &[Incoming<'_>],
+    ) -> Result<(), VoxelError> {
+        for (n, send) in sends.iter().enumerate() {
+            let to = send.to;
+            if to >= self.ranks || to == rank {
+                return Err(self.fail(rank, format!("rank {rank} sends to rank {to}")));
+            }
+            if sends[..n].iter().any(|earlier| earlier.to == to) {
+                return Err(self.fail(rank, format!("rank {rank} sends to rank {to} twice")));
+            }
+        }
+        for (n, receive) in receives.iter().enumerate() {
+            let from = receive.from;
+            if from >= self.ranks || from == rank {
+                return Err(self.fail(rank, format!("rank {rank} receives from rank {from}")));
+            }
+            if receives[..n].iter().any(|earlier| earlier.from == from) {
+                return Err(self.fail(rank, format!("rank {rank} receives from rank {from} twice")));
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Exchange for HostExchange {
@@ -206,64 +308,61 @@ impl Exchange for HostExchange {
         receives: &mut [Incoming<'_>],
     ) -> Result<(), VoxelError> {
         self.check_rank(rank)?;
+        self.check_swap(rank, sends, receives)?;
+        let round = self.begin(rank, Kind::Swap);
         for send in sends {
-            if send.to >= self.ranks || send.to == rank {
-                let to = send.to;
-                return Err(self.fail(rank, format!("rank {rank} sends to rank {to}")));
-            }
             let mut mail = locked(&self.mail[rank * self.ranks + send.to]);
-            let buffer = mail.get_or_insert_with(Vec::new);
-            buffer.clear();
-            buffer.extend_from_slice(send.bytes);
+            mail.round = round;
+            mail.bytes.clear();
+            mail.bytes.extend_from_slice(send.bytes);
         }
         self.barrier.wait()?;
-        let mut mismatch = None;
+        self.agree(rank, round, Kind::Swap)?;
         for receive in receives.iter_mut() {
-            if receive.from >= self.ranks || receive.from == rank {
-                mismatch = Some(format!("rank {rank} receives from rank {}", receive.from));
-                break;
+            let from = receive.from;
+            let mail = locked(&self.mail[from * self.ranks + rank]);
+            let wanted = receive.bytes.len();
+            if mail.round != round {
+                return Err(self.fail(
+                    rank,
+                    format!(
+                        "rank {from} sends nothing to rank {rank}, which expects {wanted} bytes"
+                    ),
+                ));
             }
-            let mut mail = locked(&self.mail[receive.from * self.ranks + rank]);
-            match mail.as_ref() {
-                Some(sent) if sent.len() == receive.bytes.len() => {
-                    receive.bytes.copy_from_slice(sent);
-                }
-                Some(sent) => {
-                    mismatch = Some(format!(
-                        "rank {} sends {} bytes to rank {rank}, which expects {}",
-                        receive.from,
-                        sent.len(),
-                        receive.bytes.len()
-                    ));
-                    break;
-                }
-                None => {
-                    mismatch = Some(format!(
-                        "rank {} sends nothing to rank {rank}, which expects {} bytes",
-                        receive.from,
-                        receive.bytes.len()
-                    ));
-                    break;
-                }
+            if mail.bytes.len() != wanted {
+                let sent = mail.bytes.len();
+                return Err(self.fail(
+                    rank,
+                    format!(
+                        "rank {from} sends {sent} bytes to rank {rank}, which expects {wanted}"
+                    ),
+                ));
             }
-            // Received: a later swap which sends nothing here is seen as such. The buffer
-            // stays in the mailbox for its capacity.
-            *mail = None;
+            receive.bytes.copy_from_slice(&mail.bytes);
         }
-        if let Some(message) = mismatch {
-            return Err(self.fail(rank, message));
+        for from in (0..self.ranks).filter(|&from| from != rank) {
+            let sent = locked(&self.mail[from * self.ranks + rank]).round == round;
+            if sent && !receives.iter().any(|receive| receive.from == from) {
+                return Err(self.fail(
+                    rank,
+                    format!("rank {from} sends to rank {rank}, which does not receive from it"),
+                ));
+            }
         }
         self.barrier.wait()
     }
 
     fn all_gather(&self, rank: usize, mine: &[u8], all: &mut Gathered) -> Result<(), VoxelError> {
         self.check_rank(rank)?;
+        let round = self.begin(rank, Kind::AllGather);
         {
             let mut slot = locked(&self.gather[rank]);
             slot.clear();
             slot.extend_from_slice(mine);
         }
         self.barrier.wait()?;
+        self.agree(rank, round, Kind::AllGather)?;
         all.bytes.clear();
         all.offsets.clear();
         all.offsets.push(0);
