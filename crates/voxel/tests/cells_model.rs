@@ -1039,3 +1039,70 @@ fn a_start_reading_a_study_parameter_starts_at_the_study_value() {
         assert_eq!(model.initial[state("y")], CellInitial::Value(value));
     }
 }
+
+/// The study's parameter `id` at `value`.
+fn study_parameter(id: &str, value: f64) -> CellParameter {
+    CellParameter {
+        id: id.into(),
+        value: Coefficient::Constant(value),
+        replace: None,
+    }
+}
+
+#[test]
+fn a_study_parameter_an_assignment_rule_sets_is_refused_naming_it() {
+    // The parameter c is the target of an assignment rule (c = 2 k): the rule sets it at every
+    // point, so the study's value would be dropped without a word. The load refuses it, naming
+    // the parameter, its key and the rule.
+    let ci = |id: &str| format!("<ci>{id}</ci>");
+    let sbml = with_starts("").replace(
+        "<listOfRules>",
+        &format!(
+            r#"<listOfRules><assignmentRule variable="c"><math {MATH}><apply><times/><cn>2</cn>{}</apply></math></assignmentRule>"#,
+            ci("k")
+        ),
+    );
+    let sbml = sbml.replace(
+        r#"<parameter id="c" value="0.25" constant="true"/>"#,
+        r#"<parameter id="c" value="0.25" constant="false"/>"#,
+    );
+    // The model loads without the study's value of c.
+    load_inline("rule_parameter_free", &sbml, Vec::new()).unwrap();
+    let parameters = vec![study_parameter("k", 1.0), study_parameter("c", 0.5)];
+    let message = refusal(load_inline("rule_parameter", &sbml, parameters));
+    assert!(
+        message.contains(
+            "cells.parameters[1] 'c': an assignment rule of the model sets it at every point, \
+             so the study's value would not hold: leave it out of cells.parameters or set the \
+             parameters the rule reads"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_study_parameter_the_model_does_not_have_is_refused_naming_it() {
+    // The study sets `nope`, which the model does not have, and `y`, a state of the model (of a
+    // rate rule), not a parameter: each refused naming the key, as before the study's values
+    // were set in the model.
+    let sbml = with_starts("");
+    for (name, id, what) in [
+        (
+            "unknown_parameter",
+            "nope",
+            "the model has no parameter 'nope'",
+        ),
+        (
+            "state_parameter",
+            "y",
+            "'y' is a state of the model, not a parameter",
+        ),
+    ] {
+        let parameters = vec![study_parameter(id, 0.5)];
+        let message = refusal(load_inline(name, &sbml, parameters));
+        assert!(
+            message.contains(&format!("cells.parameters[0] '{id}': {what}")),
+            "{name}: {message}"
+        );
+    }
+}

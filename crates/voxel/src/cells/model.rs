@@ -130,11 +130,13 @@ impl CellModel {
     /// links a species to a field not among `fields`, links other than one species to a field
     /// of the blood phase and at most one to a field of the bile phase, links one of the bile
     /// phase without `cells.volumes.bile` or sets a parameter to other than a number (the guards
-    /// of [`contracts::check_voxel_cells`], in its words); a linked species which is no state, a
-    /// state which stores its concentration or a species outside the compartment of its field's
-    /// phase (`cells.volumes.blood`, `cells.volumes.bile`); a blood species in no conservation
-    /// law; a bile species outside the blood species' law; laws with a negative coefficient or
-    /// sharing a state; a species in a compartment other than those of the voxel which a rule
+    /// of [`contracts::check_voxel_cells`], in its words); a parameter of the study the model does
+    /// not have, which is a state of it or which an assignment rule sets (the rule would override
+    /// the study's value), naming its key; a linked species which is no state, a state which
+    /// stores its concentration or a species outside the compartment of its field's phase
+    /// (`cells.volumes.blood`, `cells.volumes.bile`); a blood species in no conservation law; a
+    /// bile species outside the blood species' law; laws with a negative coefficient or sharing a
+    /// state; a species in a compartment other than those of the voxel which a rule
     /// changes or a parameter of the study sets (the voxel engine holds it at its default size);
     /// a species in a compartment of a default size which is no positive number; a model whose
     /// start reads the compartments' sizes or the amounts other than as a species' initial
@@ -165,6 +167,7 @@ impl CellModel {
             .collect::<Result<Vec<f64>, VoxelError>>()?;
         let document = sbmlsim_sbml::read(&sbml).map_err(|e| refused(e.to_string()))?;
         let mut ir = sbmlsim_ir::build(&document).map_err(|e| refused(e.to_string()))?;
+        check_study_parameters(&ir, &spec.parameters)?;
         with_study_values(&mut ir, &spec.parameters, &parameters);
         let (blood, cells) = (&spec.volumes.blood, &spec.volumes.cells);
         let bile = spec.volumes.bile.as_ref();
@@ -645,13 +648,43 @@ fn fixed_compartments(
     Ok(fixed)
 }
 
+/// Checks that each of the study's `parameters` (`cells.parameters`) is a parameter of the model
+/// `ir` that no assignment rule sets: the study's value is the parameter's at every point, which
+/// a rule would override.
+///
+/// Errors: [`VoxelError::Cells`] naming the key and the parameter: one the model does not have, a
+/// state of the model (of a rate rule, say), and one an assignment rule sets.
+fn check_study_parameters(ir: &Model, parameters: &[CellParameter]) -> Result<(), VoxelError> {
+    for (i, p) in parameters.iter().enumerate() {
+        let (at, id) = (format!("cells.parameters[{i}] '{}'", p.id), &p.id);
+        match ir.symbol(id) {
+            Some(Symbol::Param(k)) => {
+                if (ir.assignment_rules.iter()).any(|r| r.target == Symbol::Param(k)) {
+                    return Err(refused(format!(
+                        "{at}: an assignment rule of the model sets it at every point, so the \
+                         study's value would not hold: leave it out of cells.parameters or set \
+                         the parameters the rule reads"
+                    )));
+                }
+            }
+            Some(Symbol::State(_)) => {
+                return Err(refused(format!(
+                    "{at}: '{id}' is a state of the model, not a parameter"
+                )));
+            }
+            _ => return Err(refused(format!("{at}: the model has no parameter '{id}'"))),
+        }
+    }
+    Ok(())
+}
+
 /// Sets each parameter of the study's `parameters` (`cells.parameters`, of the values `values`)
 /// in the model `ir` to the study's value and drops its own start (an initial assignment): the
 /// model's start is then evaluated with the study's values, so a start which reads such a
 /// parameter (an initial concentration `c` set by the study, say) starts the voxels where the
 /// study's model starts, not at the model's default. The parameters are the CUDA source's point
-/// parameters, which take the study's value per point anyway; an id which is no parameter of the
-/// model is left to the source's generation to refuse.
+/// parameters, which take the study's value per point anyway; each is a parameter of the model
+/// which no assignment rule sets ([`check_study_parameters`]).
 fn with_study_values(ir: &mut Model, parameters: &[CellParameter], values: &[f64]) {
     for (p, &value) in parameters.iter().zip(values) {
         if let Some(Symbol::Param(i)) = ir.symbol(&p.id) {

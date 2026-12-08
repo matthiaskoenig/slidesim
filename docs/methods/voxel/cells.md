@@ -64,7 +64,11 @@ initial concentration, or an initial assignment of one from numbers and paramete
 compartment, and an assignment rule, which the model evaluates at the voxel's sizes (its degree
 checked as the rates' are). A parameter of `cells.parameters` takes the study's value in the
 start too: the model's start is evaluated with it, its own start in the model replaced, so a
-species whose initial concentration is such a parameter starts at the study's value.
+species whose initial concentration is such a parameter starts at the study's value. Each entry
+of `cells.parameters` names a parameter of the model which no assignment rule sets: an id the
+model does not have, a state of the model (of a rate rule, say) and a parameter an assignment
+rule sets (the rule would override the study's value at every point) are refused at load, naming
+the entry's key.
 
 A species of any other compartment sits in a compartment of a fixed size, the model's default in
 litres in every voxel, which the engine gives the model as that many litres over the voxel's,
