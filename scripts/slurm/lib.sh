@@ -26,6 +26,7 @@ site_load() { # <repo>
   MODULE_INIT="${MODULE_INIT:-}"
   SLURM_ACCOUNT="${SLURM_ACCOUNT:-}"
   SLURM_QOS="${SLURM_QOS:-}"
+  VESSELS_DIR="${VESSELS_DIR:-$SLIDESIM_PREFIX/vessels}"
 }
 
 # Fails where the setting `var` is unset or still holds a <placeholder> of the example.
@@ -146,10 +147,13 @@ slurm_mb() { # <size>
 }
 
 # Fails unless the arguments of a run are valid: STUDY a file, PRECISION single, double, `-` or
-# empty, VOXEL_UM a positive number, `-` or empty.
-check_run() { # <study> [precision] [voxel_um]
-  local study="$1" precision="${2:-}" voxel="${3:-}"
+# empty, VOXEL_UM a positive number, `-` or empty, VESSELS a directory (`vessels_dir`), `-` or
+# empty.
+check_run() { # <study> [precision] [voxel_um] [vessels]
+  local study="$1" precision="${2:-}" voxel="${3:-}" vessels="${4:-}"
   [[ -f "$study" ]] || { echo "error: no study $study" >&2; return 2; }
+  [[ "$vessels" =~ ^(-|)$ || -d "$(vessels_dir "$vessels")" ]] ||
+    { echo "error: no vessel set $(vessels_dir "$vessels")" >&2; return 2; }
   [[ "$precision" =~ ^(single|double|-|)$ ]] ||
     { echo "error: precision $precision: single, double or -" >&2; return 2; }
   [[ "$voxel" =~ ^(-|)$ || "$voxel" =~ ^[0-9]+([.][0-9]*)?([eE][+-]?[0-9]+)?$ ]] ||
@@ -158,9 +162,16 @@ check_run() { # <study> [precision] [voxel_um]
     { echo "error: voxel size $voxel: must be positive" >&2; return 2; }
 }
 
+# The directory of the vessel set `vessels` on stdout: a relative one under the site's
+# VESSELS_DIR.
+vessels_dir() { # <vessels>
+  if [[ "$1" == /* ]]; then echo "$1"; else echo "$VESSELS_DIR/$1"; fi
+}
+
 # The runs of the list `list` into the array RUNS: its lines without carriage returns, less the
-# empty ones and the comments. A line is `STUDY OUT [PRECISION [VOXEL_UM]]`, split at blanks
-# (paths with blanks are not supported), its relative STUDY relative to the list's directory.
+# empty ones and the comments. A line is `STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]]`, split at
+# blanks (paths with blanks are not supported), its relative STUDY relative to the list's
+# directory.
 read_list() { # <list>
   local list="$1" line
   RUNS=()

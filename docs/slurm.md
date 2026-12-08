@@ -87,7 +87,7 @@ after such a migration, remove `deps/install/native-opt` and run the setup again
 ## One run
 
 ```bash
-scripts/slurm/submit.sh run STUDY OUT [PRECISION [VOXEL_UM]]
+scripts/slurm/submit.sh run STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]]
 ```
 
 ```bash
@@ -102,12 +102,15 @@ GPU=any scripts/slurm/submit.sh run studies/trees_cells_100.study.json cells-100
 
 `submit.sh` prints the job ID; `squeue --me` shows the job, and its log is
 `$LOG_DIR/slidesim-run-<job ID>.out`. `STUDY` is a study of a voxels scene; `OUT` the output
-directory, a relative one under `RUNS_DIR`. `PRECISION` (`single` or `double`) and `VOXEL_UM`
-change the study's `voxel.precision` and the scene's `voxel_um` without editing them; `-` keeps
-the study's. `submit.sh` checks them before it submits: the study exists, the precision is
-`single`, `double` or `-`, the voxel size a number. `run.sbatch` can also be submitted with
-`sbatch` and options of one's own, its arguments then also as the environment variables
-`SLIDESIM_STUDY`, `SLIDESIM_OUT`, `SLIDESIM_PRECISION` and `SLIDESIM_VOXEL_UM`.
+directory, a relative one under `RUNS_DIR`. `PRECISION` (`single` or `double`), `VOXEL_UM` and
+`VESSELS` change the study's `voxel.precision`, the scene's `voxel_um` and the scene's vessel set
+(its `mesh.path`, a relative one under the site's `VESSELS_DIR`, by default
+`$SLIDESIM_PREFIX/vessels`) without editing them, so a study of set 10 runs on set 1000 alike; `-`
+keeps the study's. `submit.sh` checks them before it submits: the study exists, the precision is
+`single`, `double` or `-`, the voxel size a number, the vessel set a directory. `run.sbatch` can
+also be submitted with `sbatch` and options of one's own, its arguments then also as the
+environment variables `SLIDESIM_STUDY`, `SLIDESIM_OUT`, `SLIDESIM_PRECISION`, `SLIDESIM_VOXEL_UM`
+and `SLIDESIM_VESSELS`.
 
 The job runs `slidesim run --device cuda --threads $SLURM_CPUS_PER_TASK`. The output directory
 holds:
@@ -197,7 +200,7 @@ observation's images, against 4.4 GB) to Lustre.
 scripts/slurm/submit.sh array scripts/slurm/smoke.list
 ```
 
-A list holds one run per line, `STUDY OUT [PRECISION [VOXEL_UM]]`, split at blanks (so no
+A list holds one run per line, `STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]]`, split at blanks (so no
 blanks in the paths), its relative studies relative to the list's directory; `#` starts a
 comment, and carriage returns (a list written on Windows) are dropped. `submit.sh` checks every
 line before it submits, sizes the array to the list
@@ -211,6 +214,36 @@ studies/trees_cells.study.json cells-400um single 400
 studies/trees_cells.study.json cells-200um single 200
 studies/trees_cells.study.json cells-100um single 100
 ```
+
+A sweep over vessel sets is a list of the same study with different `VESSELS`, each a directory
+of `VESSELS_DIR` holding a set's `graphs/`. `scripts/slurm/bile.list` runs the hepatobiliary study
+on sets 10, 100 and 1000 at 100 um ([The hepatobiliary runs](#the-hepatobiliary-runs)):
+
+```text
+bile_100um.study.json bile/10-100um single 100
+bile_100um.study.json bile/100-100um single 100 Rectangle_quad_100
+bile_100um.study.json bile/1000-100um single 100 Rectangle_quad_1000
+```
+
+## The hepatobiliary runs
+
+The shipped bile study ([Gadoxetate](methods/voxel/gadoxetate.md)) on vessel sets 10, 100 and
+1000 at 100 um, one A100 80 GB each: a bile run needs some 225 bytes per voxel on the device by
+the run's early check, 45 GB at 100 um, more than an RTX 4090 or an L40S holds. Sets 100 and 1000
+come from the vessel trees' repository, their `graphs/` copied under `VESSELS_DIR`:
+
+```bash
+# On the workstation, from the directory of the trees' sets, for sets 100 and 1000:
+rsync -a --mkpath Rectangle_quad_1000/graphs 'cluster:/path/to/prefix/vessels/Rectangle_quad_1000/'
+# On the login node:
+GPU=a100 RUN_MEM=64G RUN_TIME=02:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
+```
+
+`scripts/slurm/bile_100um.study.json` is the shipped study but for its images: at 100 um every
+image from level 1 at each of the 181 output times would write some 65 GB
+([Store](methods/voxel/store.md#the-pyramids)), so it writes the fields, the hepatocytes' agent
+and the MRI from level 2 every 10 s, from level 1 every 60 s and every image from level 0 at 0
+and 1800 s.
 
 ## Fetching and viewing a run
 

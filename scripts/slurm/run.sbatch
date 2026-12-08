@@ -3,12 +3,13 @@
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 # One voxel run of slidesim on one GPU (docs/slurm.md).
-# Usage: run.sbatch STUDY OUT [PRECISION [VOXEL_UM]], or the same as the environment variables
-# SLIDESIM_STUDY, SLIDESIM_OUT, SLIDESIM_PRECISION and SLIDESIM_VOXEL_UM; SLIDESIM_DEVICE
-# (default cuda) is the run's --device.
+# Usage: run.sbatch STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]], or the same as the environment
+# variables SLIDESIM_STUDY, SLIDESIM_OUT, SLIDESIM_PRECISION, SLIDESIM_VOXEL_UM and
+# SLIDESIM_VESSELS; SLIDESIM_DEVICE (default cuda) is the run's --device.
 # STUDY is a study/1 file of a voxels scene; OUT the output directory, a relative one under the
 # site's RUNS_DIR; PRECISION single or double sets the study's voxel.precision, VOXEL_UM the
-# scene's voxel edge in um (`-` or empty keeps the file's). Writes OUT/input/ (the study and scene
+# scene's voxel edge in um, VESSELS the directory of its vessel set, a relative one under the
+# site's VESSELS_DIR (`-` or empty keeps the file's). Writes OUT/input/ (the study and scene
 # that ran, derive_study.py), OUT/result.zarr and OUT/summary.json (slidesim), OUT/nvidia-smi.txt
 # and OUT/gpu.csv (the card, and its memory and load every second), and at the end OUT/run.log,
 # the job's log. A run into the OUT of an earlier one first removes all of these but the store,
@@ -25,15 +26,17 @@ STUDY="${1:-${SLIDESIM_STUDY:-}}"
 OUT="${2:-${SLIDESIM_OUT:-}}"
 PRECISION="${3:-${SLIDESIM_PRECISION:-}}"
 VOXEL_UM="${4:-${SLIDESIM_VOXEL_UM:-}}"
+VESSELS="${5:-${SLIDESIM_VESSELS:-}}"
 DEVICE="${SLIDESIM_DEVICE:-cuda}"
 [[ -n "$STUDY" && -n "$OUT" ]] || {
-  echo "usage: run.sbatch STUDY OUT [PRECISION [VOXEL_UM]]" >&2
+  echo "usage: run.sbatch STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]]" >&2
   exit 2
 }
-check_run "$STUDY" "$PRECISION" "$VOXEL_UM"
+check_run "$STUDY" "$PRECISION" "$VOXEL_UM" "$VESSELS"
 [[ "$OUT" == /* ]] || OUT="$RUNS_DIR/$OUT"
 [[ "$PRECISION" != - ]] || PRECISION=
 [[ "$VOXEL_UM" != - ]] || VOXEL_UM=
+if [[ "$VESSELS" =~ ^(-|)$ ]]; then VESSELS=; else VESSELS="$(vessels_dir "$VESSELS")"; fi
 
 site_modules
 site_env
@@ -72,11 +75,12 @@ trap 'stop_sampler; copy_log' EXIT
 echo "slidesim run on $(hostname) at $(date -Is): job ${SLURM_JOB_ID:-none}," \
   "$(git -C "$REPO" rev-parse --short HEAD) of $REPO"
 echo "study $STUDY, out $OUT, precision ${PRECISION:-of the study}," \
-  "voxel ${VOXEL_UM:-of the scene} um, device $DEVICE"
+  "voxel ${VOXEL_UM:-of the scene} um, vessels ${VESSELS:-of the scene}, device $DEVICE"
 
 derive=(python3 "$REPO/scripts/slurm/derive_study.py" "$STUDY" "$OUT/input")
 [[ -z "$PRECISION" ]] || derive+=(--precision "$PRECISION")
 [[ -z "$VOXEL_UM" ]] || derive+=(--voxel-um "$VOXEL_UM")
+[[ -z "$VESSELS" ]] || derive+=(--vessels "$VESSELS")
 study="$("${derive[@]}")"
 
 if [[ "$DEVICE" != cpu ]] && command -v nvidia-smi >/dev/null; then
