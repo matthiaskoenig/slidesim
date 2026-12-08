@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLockWriteGuard};
 
 use contracts::{Precision, Study, VoxelPhases, VoxelSummary, voxel_field};
 use cudarc::driver::CudaContext;
@@ -89,6 +89,7 @@ fn numbers(out: &Path) -> Value {
 #[test]
 fn a_single_precision_run_is_the_same_on_every_run() {
     let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for mode in ["trees", "beads"] {
         let dir = scratch(mode);
         let study = study(&dir, mode, 1000.0);
@@ -147,6 +148,7 @@ fn a_single_precision_run_is_the_same_on_every_run() {
 #[test]
 fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound() {
     let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let dir = scratch("time-dt");
     let path = study(&dir, "trees", 1000.0);
     let on_cuda = run(&path, &dir.join("cuda"), DeviceChoice::Cuda, Some(1)).unwrap();
@@ -203,11 +205,15 @@ impl log::Log for Lines {
     fn flush(&self) {}
 }
 
-/// Keeps the run's lines in [`LINES`] from now on.
-fn keep_lines() {
+/// Keeps the runs' lines in [`LINES`] from now on, the lines kept before dropped: a test holding
+/// the devices alone (`_alone`, [`voxel::testing::device_alone`]), so that the lines kept from
+/// then on are those of its own runs, though the logger is the process's and the tests run as
+/// threads of one process under `cargo test`.
+fn keep_lines(_alone: &RwLockWriteGuard<'static, ()>) {
     // The logger of a process is set once: a test after another in the same process keeps it.
     let _ = log::set_logger(&Lines);
     log::set_max_level(log::LevelFilter::Info);
+    LINES.lock().unwrap().clear();
 }
 
 /// The device memory the refusals' tests leave free, below what a transport of set 10 trees
@@ -222,10 +228,11 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     // the run is refused with the transport's need and
     // the free bytes once the problem is assembled, before the perfusion is solved (no progress
     // line of it), and leaves no output. The free memory is the device's: the test runs alone
-    // (.config/nextest.toml) and needs an idle GPU, which no other process allocates on
-    // meanwhile (`CUDA_VISIBLE_DEVICES`).
+    // (.config/nextest.toml, and `device_alone` among the tests of a process) and needs an idle
+    // GPU, which no other process allocates on meanwhile (`CUDA_VISIBLE_DEVICES`).
     let Some(dev) = cuda_or_skip() else { return };
-    keep_lines();
+    let alone = voxel::testing::device_alone();
+    keep_lines(&alone);
     let dir = scratch("refused");
     let study = study(&dir, "trees", 400.0);
     let out = dir.join("out");
@@ -321,6 +328,7 @@ fn the_device_pyramid_equals_the_host_pyramid_bit_for_bit() {
     // single and double after 40 steps, every level and the coarse ones: the transport's levels
     // are those of its concentrations and the blood volume fractions, made on the host.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for (dims, seed) in [([7, 5, 3], 1), ([37, 21, 13], 2)] {
         let mut levels = vec![dims];
         while levels.last().unwrap().iter().any(|&n| n > 1) {
@@ -398,6 +406,7 @@ fn a_cuda_run_writes_what_its_fields_read() {
     // the trees mode `vessels/ged` holds its lumen concentrations at each output time, written by
     // the store's writer as the levels.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for mode in ["beads", "trees"] {
         let dir = scratch(&format!("writes-what-it-reads-{mode}"));
         let path = study(&dir, mode, 400.0);
@@ -500,6 +509,7 @@ fn a_cuda_run_in_single_refuses_the_default_cells_rtol_before_the_perfusion() {
     // refused naming the tolerance and writes no store (the CPU runs it, in double: the test
     // of cells_run.rs).
     let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let dir = scratch("cells-default-rtol");
     let study = studies::shipped_named_study(&dir, "vessels_10_ged_beads_cells", 1000.0, |study| {
         let cells = study["cells"].as_object_mut().unwrap();
@@ -546,6 +556,7 @@ fn a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     // and the continuity residual of its flows, some 1e-8 of the amounts, is what the two
     // solves leave, the same to some 1e-3 of itself alone.
     let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let dir = scratch("cells-double");
     let study = cells_study(&dir, "trees", 400.0, Precision::Double, &[0.0, 20.0, 60.0]);
     let (gpu_out, cpu_out) = (dir.join("cuda"), dir.join("cpu"));
@@ -639,8 +650,11 @@ fn a_cuda_run_with_cells_closes_its_balance() {
     // phases add up to the total within 0.5 s and 2 % of it (the gaps measured 0.016 to 0.029 s
     // of totals of 2.4 to 3.8 s; the transport's last half step before a stop, waited for at the
     // cells' totals there, once fell between them: 1.2 s of 3.8 s here, some 55 s of a run at
-    // 100 um), also with a second field beside the cells' one.
+    // 100 um), also with a second field beside the cells' one. The test takes the device alone
+    // among the tests of a process: beside their runs, which share the context's default stream
+    // and the CPUs, the gap reached 0.72 s of 7.7 s under plain `cargo test`.
     let Some(_dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     for mode in ["trees", "beads"] {
         // The design's gate and the rounding of double sums.
         for (precision, gate) in [(Precision::Double, 1e-12), (Precision::Single, 1e-6)] {
@@ -730,6 +744,7 @@ fn a_failed_cell_model_on_the_gpu_leaves_no_store() {
     // of the cell step after it has created its store and queued the output at time 0 on the
     // copy stream and to the writer, and leaves neither the store nor a summary behind.
     let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for precision in [Precision::Double, Precision::Single] {
         let dir = scratch(&format!("cells-failed-{precision:?}"));
         let model = dir.join("cubic.xml");
@@ -887,7 +902,8 @@ fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
     // takes beyond the observation's buffers (the pool's 32 MiB at the least, measured by
     // `the_observation_takes_of_the_driver_what_it_counts`).
     let Some(_dev) = cuda_or_skip() else { return };
-    keep_lines();
+    let alone = voxel::testing::device_alone();
+    keep_lines(&alone);
     for case in &BYTES_CASES {
         let (without, _, _) = bytes_of_a_run(case, false);
         let (with, summary, study) = bytes_of_a_run(case, true);

@@ -128,6 +128,7 @@ fn assert_matches(gpu: &PerfusionSolution, cpu: &PerfusionSolution, rel: f64, wh
 #[test]
 fn gpu_double_perfusion_matches_the_cpu() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     for mode in ["trees", "beads"] {
         let problem = set_10_problem(mode, 1000.0);
@@ -141,6 +142,7 @@ fn gpu_double_perfusion_matches_the_cpu() {
 #[test]
 fn gpu_perfusion_of_a_tree_entering_the_box_three_times_balances_and_matches_the_cpu() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     let problem = three_entries_problem();
     let cpu = solve("three entries, CPU", &problem, &ONE, Precision::Double);
@@ -158,6 +160,7 @@ fn gpu_perfusion_of_overlapping_balls_cut_by_the_box_and_the_lumen_balances_and_
     // by the lumen, a venous ball cut by the box. Each terminal's flow is that of its well's
     // links, and the roots' flows balance the terminals'.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     let problem = overlapping_wells();
     let cpu = solve("overlapping balls, CPU", &problem, &ONE, Precision::Double);
@@ -192,6 +195,7 @@ fn gpu_perfusion_of_overlapping_balls_cut_by_the_box_and_the_lumen_balances_and_
 #[test]
 fn gpu_single_perfusion_reaches_the_same_tolerance() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     for mode in ["trees", "beads"] {
         let problem = set_10_problem(mode, 1000.0);
@@ -226,6 +230,7 @@ fn solution_bits(solution: &PerfusionSolution) -> Vec<u64> {
 #[test]
 fn gpu_perfusion_is_bitwise_reproducible() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     for mode in ["trees", "beads"] {
         let problem = set_10_problem(mode, 1000.0);
@@ -244,6 +249,7 @@ fn the_device_imbalance_equals_the_host_imbalance() {
     // device (the tissue's rows in the CPU's blocks, the wells' couplings per well and over the
     // wells) have the bits of the CPU's.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for mode in ["trees", "beads"] {
         let problem = set_10_problem(mode, 1000.0);
         let what = format!("set 10 {mode} at 1000 um");
@@ -271,6 +277,7 @@ fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
     // -0.0 terms, -0.0 on the CPU, which a device padding a row or a block of rows with +0.0
     // (rather than -0.0, the identity of the addition) would make +0.0.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let problem = set_10_problem("trees", 400.0);
     let spread = (
         common::spread_values(problem.grid.len(), 3),
@@ -353,6 +360,7 @@ const TREES_400_PRESSURES: u64 = 0x629f_d88e_bc18_2d5d;
 #[test]
 fn the_well_csr_matvec_keeps_the_bits() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let problem = set_10_problem("trees", 400.0);
     // The links found from the balls at each use, as where they do not fit, and stored.
     for from_balls in [true, false] {
@@ -382,6 +390,7 @@ fn the_well_csr_matvec_keeps_the_bits() {
 #[test]
 fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     // 1600^3 voxels of 1 um: some 4.1e9 voxels, far beyond any GPU's memory, from the grid's
     // dims alone, yet within the 32-bit positions of one card's slab (a grid past them is refused
     // as such first: `a_beads_grid_past_32_bit_indices_is_refused_on_the_gpu_before_allocating`).
@@ -447,12 +456,14 @@ fn the_device_memory_of_a_solve_stays_within_its_estimate() {
     // The estimate counts each buffer rounded up to 2 MiB, the driver's large page: it bounds
     // both the bytes of the engine's buffers and what the driver takes from the free memory for
     // them (its own rounding and allocations included). The free memory is the device's, which
-    // other processes on a shared GPU move too: the test runs alone (.config/nextest.toml), and
-    // what the driver took counts only from a solve after which the free memory is back where it
-    // was, within the tolerance; after `ATTEMPTS` solves without, that check is skipped with its
-    // reason printed. The engine's own buffers are always checked. An idle GPU, which no other
-    // process allocates on meanwhile (`CUDA_VISIBLE_DEVICES`), checks the driver's too.
+    // other processes on a shared GPU move too: the test runs alone (.config/nextest.toml, and
+    // `device_alone` among the tests of a process), and what the driver took counts only from a
+    // solve after which the free memory is back where it was, within the tolerance; after
+    // `ATTEMPTS` solves without, that check is skipped with its reason printed. The engine's own
+    // buffers are always checked. An idle GPU, which no other process allocates on meanwhile
+    // (`CUDA_VISIBLE_DEVICES`), checks the driver's too.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let gpu = Device::Cuda(dev.clone());
     for mode in ["trees", "beads"] {
         let problem = set_10_problem(mode, 1000.0);
@@ -528,6 +539,7 @@ fn a_grid_of_one_level_solves_on_the_gpu_as_on_the_cpu() {
     // At most 8 voxels along each axis: the multigrid is its coarsest level alone, whose
     // coefficients are the operator's.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     let problem = box_with_bead_faces([7, 5, 4], 100.0, 1000.0, 200.0);
     let cpu = solve("7x5x4 box, CPU", &problem, &ONE, Precision::Double);
@@ -545,6 +557,7 @@ fn grids_of_odd_sides_solve_on_the_gpu_as_on_the_cpu() {
     // children, and the kernels of the finest level (`half_sweep_fine`, `residual_restrict_fine`,
     // `coarsen_fine`, `prolong_fine`) run on odd sides.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     for dims in [[33, 17, 9], [65; 3]] {
         let problem = box_with_bead_faces(dims, 100.0, 1000.0, 200.0);
@@ -567,6 +580,7 @@ fn the_gpu_holds_the_imbalance_to_its_rounding_floor_as_the_cpu() {
     // An imbalance tolerance far below the floor: the GPU's `S`, summed on the device, gives the
     // CPU's tolerance to the rounding of the sums, and both precisions converge to it.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
     let tolerances = Tolerances {
@@ -598,6 +612,7 @@ fn a_rounding_floor_above_the_ceiling_fails_on_the_gpu() {
     // As on the CPU: pressures offset by 1e10 Pa put the imbalance's rounding floor above
     // IMBALANCE_CEILING, and the solve fails naming the cause.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     let problem = box_with_bead_faces([33, 17, 9], 100.0, 1e10 + 1000.0, 1e10 + 200.0);
     for precision in [Precision::Double, Precision::Single] {
@@ -625,6 +640,7 @@ fn the_imbalance_may_take_many_iterations_after_the_residual_on_the_gpu() {
     // imbalance of 1e-12, and the solve goes on while the imbalance falls, in either precision
     // (the stall of the vessel set of 10,000 terminals per tree at 100 um in single precision).
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     let problem = rough_box([33, 17, 9], 100.0, 1000.0, 200.0);
     let lagging = Tolerances {
@@ -672,6 +688,7 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
     // As on the CPU: 10 iterations without an imbalance below 0.9 times its lowest, the error
     // names the iterate of the lowest imbalance, within the residual's tolerance.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
     let tolerances = Tolerances {
@@ -721,6 +738,7 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate_on_the_gpu() {
 #[ignore = "a benchmark of minutes, for the report on a CUDA machine"]
 fn gpu_perfusion_timings_on_set_10() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let threads = std::env::var("SLIDESIM_CPU_THREADS")
         .ok()
         .and_then(|t| t.parse().ok())
@@ -792,6 +810,7 @@ fn gpu_perfusion_timings_on_set_10() {
 #[test]
 fn a_beads_grid_past_32_bit_indices_is_refused_on_the_gpu_before_allocating() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let problem = beads_past_32_bit_indices();
     for precision in [Precision::Double, Precision::Single] {
         let error = on_one_thread(|| {
@@ -831,6 +850,7 @@ fn a_device_dot_is_the_plain_grid_sum_of_its_bricks_bit_for_bit() {
     // are cut short and on one of more bricks than the tree's block has threads (1683 > 1024),
     // with values of many magnitudes, so that another order of the additions shows in the bits.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for dims in [[83, 47, 37], [520, 260, 40]] {
         let n = dims.iter().product::<usize>() as u64;
         let scale = |i: u64| 10f64.powi((i % 13) as i32 - 6);

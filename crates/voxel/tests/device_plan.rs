@@ -127,6 +127,7 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
     // flow the host's rounded to `float` once, each residual (summed from the rounded flows)
     // within their rounding of the host's.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for mode in ["trees", "beads"] {
         for voxel_um in [1000.0, 400.0] {
             let name = format!("set 10 {mode} at {voxel_um} um");
@@ -257,6 +258,7 @@ fn a_ball_row_wider_than_a_warp_gives_the_host_residuals_bit_for_bit() {
     // than once. In double the device's depths, the cells by wavefront, the flows into each cell
     // and each continuity residual are the host plan's bits.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let name = "set 10 trees at 400 um with balls of 8000 um";
     let (problem, flow, field, options) = perfused_with("trees", 400.0, Some(8000.0));
     let widest = widest_row(&problem);
@@ -336,6 +338,7 @@ fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
     // rate of every cell (the parts of the Courant number), the concentrations after each of three
     // steps and the sums of the balls' tasks of each step are the CPU's bits.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let name = "set 10 trees at 400 um with balls of 8000 um";
     let (problem, flow, field, options) = perfused_with("trees", 400.0, Some(8000.0));
     let plan = on_threads(THREADS, || {
@@ -424,6 +427,7 @@ fn a_negative_conductance_is_refused_as_a_cycle() {
     // makes its flow run against the pressures, from the lower voxel's pressure to the higher;
     // the build refuses it as a cycle naming both voxels and their pressures.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (mut problem, flow, _, _) = perfused("trees", 1000.0);
     let [nx, ny, _] = problem.grid.dims;
     let free = |v: usize| problem.fractions.tissue[v] > 0.0;
@@ -469,6 +473,7 @@ fn a_run_on_the_device_plan_equals_the_cpu_bit_for_bit() {
     // concentrations, the amounts, the boundaries' totals and the compensation's amount of the
     // sweep on the device's plan are the CPU's bits.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (problem, flow, field, options) = perfused("trees", 400.0);
     let plan = on_threads(THREADS, || {
         TransportPlan::new(&problem, &flow, &field, &options)
@@ -519,6 +524,7 @@ fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
     // diffusion bound (the beads' links among its faces), the depth (one wavefront) and the
     // Courant number (0).
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (problem, flow, mut field, options) = perfused("beads", 1000.0);
     field.advection = false;
     let plan = on_threads(THREADS, || {
@@ -559,9 +565,10 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
     // build of the flows (the perfusion's pressures and conductances on the device) through a
     // transport's first steps (its output's buffers allocated with it), the device memory the
     // driver gave up at its peak is at most SWEEP_BYTES_PER_VOXEL_MAX per voxel. The free memory
-    // is the device's: the test runs alone (.config/nextest.toml) on a GPU no other process
-    // allocates on meanwhile.
+    // is the device's: the test runs alone (.config/nextest.toml, and `device_alone` among the
+    // tests of a process) on a GPU no other process allocates on meanwhile.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
     let options = Case::named("set10_trees_400um_bolus").options();
     dev.ensure_fits("a test's first reading of the free memory", 0)
