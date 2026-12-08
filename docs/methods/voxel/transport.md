@@ -402,13 +402,25 @@ diffusive conductance), and a cell reads those of its faces towards \(-x\), \(-y
 neighbours'. A slot holds a word (its tissue fraction, or the node's index), its voxel, the flow
 and conductance of its three faces towards \(+x\), \(+y\), \(+z\) and its value, its new value
 and, in single, a register. A cell's neighbours are the slots of its voxel's neighbours in the
-run's map of the voxels' slots, 8 bytes per cell in place of the 24 of six slots stored, for a step
-11 % longer with beads and 5 % with trees (set 10 at 200 um: the gather of the map's slots, a few
-scattered loads more per cell). The bead links are numbered by
-their cell's voxel and direction, and a record of 32 bytes per 28 voxels (the first bead link of the
-28, then per voxel a byte of the directions of its bead links) gives a cell its own from its voxel
-in one load; the face of a bead link is the boundary face's. Recomputing the conductances from the
-tissue fractions instead of storing them took 43 % more time.
+run's map of the voxels' slots, 8 bytes per cell in place of the 24 of six slots stored. Gathered
+through the map, they cost a round of dependent loads per cell (a step 11 % longer with beads and
+5 % with trees, set 10 at 200 um), which the launch of each wavefront takes back: beside its own
+cells it **stages the next wavefront's neighbours**, a thread per cell of the next wavefront of at
+most 131 072 cells writing its six neighbours' slots and its bead links' directions and first to a
+scratch of two halves (32 bytes a cell, 8 MiB), which the next wavefront reads side by side with
+its words, off the chain of the values. A tissue cell's word marks the cells with bead links (bit
+30, always 0 in a fraction of at most 1), so only those load their record. Medians of five
+alternating runs of 40 steps on an RTX 4090 in single:
+
+| Set 10 at 200 um | Six slots stored | Through the map | Staged | Staged, bead bit |
+| --- | --- | --- | --- | --- |
+| beads | 19.44 ms | 21.67 ms | 20.37 ms | 19.09 ms |
+| trees | 27.51 ms | 29.00 ms | 28.30 ms | 26.75 ms |
+
+The bead links are numbered by their cell's voxel and direction, and a record of 32 bytes per 28
+voxels (the first bead link of the 28, then per voxel a byte of the directions of its bead links)
+gives a cell its own from its voxel in one load; the face of a bead link is the boundary face's.
+Recomputing the conductances from the tissue fractions instead of storing them took 43 % more time.
 
 **The kernel.** One thread takes a cell, in blocks of one warp, one launch per wavefront; a tissue
 cell issues the loads of all its faces first, whether they exist or not, which took 24.6 ms of a
@@ -427,28 +439,30 @@ values at once, took the step's extra time over the booking per block of slots i
 length, the parity of the value buffers and the inflows at its start and end are read from a device
 buffer, so one graph serves every step.
 
-**The wells.** A well link of the trees mode is stored once where the sweep with it keeps within
-64 bytes per voxel in `float` and a tenth of the card free (set 10 at 200 um), else walked from the
-wells' balls at each use, the voxels' pressures and fractions kept (9 bytes per voxel, set 1000 at
-100 um, whose 6.7e8 links would take 22 more): each flow \(g\,(p_n - p_v)\) in double rounded once,
-as the build rounds a stored one, so either way gives the same bits. Stored, it is a table of 8
-bytes per link (an
-index and the flow) in the order the wells give: each voxel's links whose flow runs from the node
-into it, in the wells' order, and each ball row's links whose flow runs from a voxel into its node,
-per segment of the row (its voxels between two of the grid's multiples of 16 along \(x\)).
-The table is built on the device in the build of the flows ([The upwind graph and its
-order](#the-upwind-graph-and-its-order)): the links into each tissue cell are counted at its slot
-and those into each ball's node per segment of its box's rows, the counts scanned into the start
-of each slot's links and, after them, of each segment's, one table of compressed rows for both,
-and each link written in its place with its flow in double rounded once. A node's in-flows from a
-ball, its continuity residual and its rate in the Courant number are sums over the ball in the
-shape of every ball sum ([Perfusion](perfusion.md#trees-mode-terminals-as-wells)): per segment its
-links left to right, per row its segments' sums, the rows' sums in a fixed tree, so that the cards
-holding parts of a ball sum their segments and the node's sum does not depend on where the ball is
-cut. A node that some ball's links flow into takes the sum over them in **tasks**: a task is a warp
-over 32 rows of the ball's box, a lane per row, which sums its rows in the fixed tree, and the last
-task of the node to finish (an integer counter, no float atomics) combines the tasks' sums in the
-same tree and finishes the node, as the CPU's sum does, so that these sums have the same bits too.
+**The wells.** A well link of the trees mode is stored once where the sweep with it keeps within 64
+bytes per voxel in `float` and a tenth of the card free (set 10 at 200 um), or takes no more than
+walking them would, else walked from the wells' balls at each use, the voxels' pressures and
+fractions kept (9 bytes per voxel, set 1000 at 100 um, whose 6.7e8 links would take 22 more): each
+flow \(g\,(p_n - p_v)\) in double rounded once, as the build rounds a stored one, so either way
+gives the same bits. Walking costs a step 41 % more (set 10 trees at 200 um: 37.6 ms against 26.7 ms
+stored, some 1.5 us more per wavefront, the dependent loads through the bins and the balls). Stored,
+it is a table of 8 bytes per link (an index and the flow) in the order the wells give: each voxel's
+links whose flow runs from the node into it, in the wells' order, and each ball row's links whose
+flow runs from a voxel into its node, per segment of the row (its voxels between two of the grid's
+multiples of 16 along \(x\)). The table is built on the device in the build of the flows ([The
+upwind graph and its order](#the-upwind-graph-and-its-order)): the links into each tissue cell are
+counted at its slot and those into each ball's node per segment of its box's rows, the counts
+scanned into the start of each slot's links and, after them, of each segment's, one table of
+compressed rows for both, and each link written in its place with its flow in double rounded once. A
+node's in-flows from a ball, its continuity residual and its rate in the Courant number are sums
+over the ball in the shape of every ball sum
+([Perfusion](perfusion.md#trees-mode-terminals-as-wells)): per segment its links left to right, per
+row its segments' sums, the rows' sums in a fixed tree, so that the cards holding parts of a ball
+sum their segments and the node's sum does not depend on where the ball is cut. A node that some
+ball's links flow into takes the sum over them in **tasks**: a task is a warp over 32 rows of the
+ball's box, a lane per row, which sums its rows in the fixed tree, and the last task of the node to
+finish (an integer counter, no float atomics) combines the tasks' sums in the same tree and finishes
+the node, as the CPU's sum does, so that these sums have the same bits too.
 
 **Volume sources.** Where the perfusion has a volume source ([The implicit
 step](#the-implicit-step)), the build of the flows computes each tissue cell's source in the phase
