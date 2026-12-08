@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use petsc::Petsc;
-use test_support::{Mpiexec, run_with_timeout};
+use test_support::run_with_timeout;
 
 /// The part a run of a test of this file plays.
 const ROLE: &str = "SLIDESIM_SESSION_TEST_ROLE";
@@ -47,22 +47,24 @@ fn a_singleton_which_does_not_finalize_leaves_no_session_dir() {
 
 /// Runs `test` of this binary again as `role`, an isolated singleton, in a temporary directory
 /// of its own (away from the session directories of other processes of the machine), and checks
-/// that it passes and leaves nothing there. Skipped but for Open MPI.
+/// that it passes and leaves nothing there. Skipped but for Open MPI 4, the MPI of PETSc's build
+/// (the only one with isolated singletons).
 fn run_alone(test: &str, role: &str) {
-    if !Mpiexec::find().is_some_and(|m| m.is_open_mpi()) {
-        eprintln!("skipped: not Open MPI");
+    // SAFETY: a function of the shim without arguments, which returns a constant.
+    if unsafe { petsc::sys::petsc_sys_open_mpi_major_version() } != 4 {
+        eprintln!("skipped: not Open MPI 4");
         return;
     }
-    let tmp = std::env::temp_dir().join(format!("slidesim-session-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path();
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args([test, "--exact", "--nocapture"])
         .env(ROLE, role)
-        .env("TMPDIR", &tmp)
+        .env("TMPDIR", tmp)
         .env("OMPI_MCA_ess_singleton_isolated", "1");
     let run = run_with_timeout(cmd);
-    let left: Vec<_> = std::fs::read_dir(&tmp).unwrap().flatten().collect();
-    std::fs::remove_dir_all(&tmp).unwrap();
+    let left: Vec<_> = std::fs::read_dir(tmp).unwrap().flatten().collect();
+    drop(dir);
     assert!(
         run.status.is_some_and(|s| s.success()),
         "the {role} failed ({:?}):\n{}\n{}",

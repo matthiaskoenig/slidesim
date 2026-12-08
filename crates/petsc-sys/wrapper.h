@@ -30,6 +30,8 @@ int petsc_sys_mpi_allreduce_in_place(void *values, int count, MPI_Datatype datat
 int petsc_sys_mpi_bcast(void *buffer, int count, MPI_Datatype datatype, int root, MPI_Comm comm);
 int petsc_sys_mpi_barrier(MPI_Comm comm);
 int petsc_sys_mpi_abort(MPI_Comm comm, int code);
+/* OMPI_MAJOR_VERSION of mpi.h, 0 for another MPI. */
+int petsc_sys_open_mpi_major_version(void);
 
 /* MPI_Gather of one int per process, MPI_Gatherv of bytes (MPIUNI defines both as macros). */
 int petsc_sys_mpi_gather_int(int value, int *values, int root, MPI_Comm comm);

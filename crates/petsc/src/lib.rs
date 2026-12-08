@@ -46,6 +46,7 @@ mod matrix;
 mod metric;
 mod options;
 mod pc;
+mod session;
 mod sf;
 mod snes;
 mod ts;
@@ -75,6 +76,7 @@ pub use matrix::{ThreadedMults, threaded_mults};
 pub use metric::MetricOptions;
 pub use options::{OptionsScope, get as global_option, set_global_reproducible_ptap};
 pub use pc::Pc;
+pub use session::launched_processes;
 pub use sf::{Leaf, Sf};
 pub use snes::Snes;
 pub use ts::{ExactFinalTime, Implicit, ProblemType, Ts};
@@ -96,83 +98,6 @@ pub fn cuda_device_count() -> Result<usize> {
 }
 
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
-
-/// The MCA parameter of Open MPI 4 for the top of a process's session directory tree, read from
-/// the environment by `MPI_Init`.
-#[cfg(target_os = "linux")]
-const OPEN_MPI_TOP_SESSION_DIR: &str = "OMPI_MCA_orte_top_session_dir";
-
-/// Gives this process a session directory tree of its own if it is an isolated singleton of
-/// Open MPI (`OMPI_MCA_ess_singleton_isolated`, set for the tests in .cargo/config.toml), before
-/// `MPI_Init`: [`OPEN_MPI_TOP_SESSION_DIR`] is `ompi.<uid>.singleton.<pid>` in Open MPI's
-/// temporary directory, which Open MPI removes when the process finalizes.
-///
-/// Open MPI 4 names every isolated singleton alike (`[[0,1],0]`), so that by default all of them
-/// of a user on a machine share the session directory `ompi.<host>.<uid>/jf.0/1/0` in the
-/// temporary directory, and each one removes the whole of `jf.0` when it finalizes, under the
-/// others which still run. A singleton which starts meanwhile fails in `MPI_Init` ("A call to
-/// mkdir was unable to create the desired directory ... File exists": the directory its `mkdir`
-/// found is gone when it looks at it).
-///
-/// Set whatever the process inherited: a singleton started by another (the CLI by a test) has its
-/// value. A process started by a launcher (`mpiexec`, Slurm) is not a singleton and is left
-/// alone; its session directory is its launcher's.
-///
-/// A process which exits without finalizing MPI (PETSc dropped inside a callback stays
-/// initialized) removes the tree at its exit ([`remove_session_dir`]), which Open MPI leaves.
-#[cfg(target_os = "linux")]
-fn own_open_mpi_session_dir() {
-    let env = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-    let isolated = std::env::var("OMPI_MCA_ess_singleton_isolated").is_ok_and(|v| {
-        let v = v.trim().to_ascii_lowercase();
-        ["true", "yes", "enabled"].contains(&v.as_str()) || v.parse::<i64>().is_ok_and(|n| n != 0)
-    });
-    let launched = ["OMPI_COMM_WORLD_SIZE", "PMIX_RANK", "PMI_SIZE"]
-        .into_iter()
-        .any(|name| std::env::var_os(name).is_some());
-    if !isolated || launched {
-        return;
-    }
-    // Open MPI's temporary directory: `orte_tmpdir_base`, else that of `opal_tmp_directory`.
-    let tmp = ["OMPI_MCA_orte_tmpdir_base", "TMPDIR", "TEMP", "TMP"]
-        .into_iter()
-        .find_map(env)
-        .unwrap_or_else(|| "/tmp".into());
-    // SAFETY: geteuid cannot fail.
-    let uid = unsafe { libc::geteuid() };
-    let top =
-        std::path::Path::new(&tmp).join(format!("ompi.{uid}.singleton.{}", std::process::id()));
-    // SAFETY: once per process (`INITIALIZED`), before PETSc and MPI start, on the thread which
-    // then initializes them; Rust reads the environment under std's lock, and the C libraries of
-    // slidesim read it in PETSc and MPI only, which run on this thread.
-    unsafe { std::env::set_var(OPEN_MPI_TOP_SESSION_DIR, &top) };
-    if SESSION_DIR.set((std::process::id(), top)).is_ok() {
-        // SAFETY: an `extern "C"` fn without arguments, which does not unwind. A failure to
-        // register leaves the tree, as Open MPI would.
-        unsafe { libc::atexit(remove_session_dir) };
-    }
-}
-
-/// The process which set [`OPEN_MPI_TOP_SESSION_DIR`] and its value.
-#[cfg(target_os = "linux")]
-static SESSION_DIR: std::sync::OnceLock<(u32, std::path::PathBuf)> = std::sync::OnceLock::new();
-
-/// At the exit of the process: removes its session directory tree of Open MPI
-/// ([`own_open_mpi_session_dir`]) if it is still there, as it is when MPI is not finalized. In
-/// the process which made it only, not in a child forked without `exec`.
-#[cfg(target_os = "linux")]
-extern "C" fn remove_session_dir() {
-    if let Some((pid, top)) = SESSION_DIR.get()
-        && *pid == std::process::id()
-    {
-        // Gone already when MPI was finalized; other errors are ignored at the exit.
-        let _ = std::fs::remove_dir_all(top);
-    }
-}
-
-/// Nothing: slidesim runs Open MPI on Linux only.
-#[cfg(not(target_os = "linux"))]
-fn own_open_mpi_session_dir() {}
 
 thread_local! {
     /// Whether this thread initialized PETSc: its owner.
@@ -267,7 +192,7 @@ impl Petsc {
             ));
         }
         OWNER.with(|owner| owner.set(true));
-        own_open_mpi_session_dir();
+        session::own_open_mpi_session_dir();
         let mut argv: Vec<*mut c_char> = args.iter().map(|a| a.as_ptr().cast_mut()).collect();
         argv.push(null_mut());
         let mut argc = args.len() as c_int;

@@ -283,11 +283,6 @@ impl Mpiexec {
         }
     }
 
-    /// Whether it is Open MPI's (else MPICH's).
-    pub fn is_open_mpi(&self) -> bool {
-        self.open_mpi
-    }
-
     /// `mpiexec -n ranks program`, in its own process group (so that [`run_with_timeout`] can
     /// kill mpiexec and every process), with no binding: the processes keep the CPUs of the
     /// test (Open MPI binds each to a core, or with 3 or more to a socket, of the whole machine
