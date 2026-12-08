@@ -436,7 +436,7 @@ fn the_float_sweep_keeps_its_bits_with_its_freed_buffers_poisoned() {
     // engine set to all ones when it is dropped (`poison_freed_buffers`), the perfusion's and the
     // build's included: the pin's bits, so no kernel of them reads a buffer after its free.
     let Some(dev) = cuda_or_skip() else { return };
-    let _shared = voxel::testing::device_shared();
+    let _alone = voxel::testing::device_alone();
     let _poisoned = voxel::testing::poison_freed_buffers();
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
     let mut transport = perfused.gpu(&dev, Precision::Single, DEFAULT_DT);
@@ -454,9 +454,10 @@ fn every_sweep_keeps_its_bits_with_its_freed_buffers_poisoned() {
     // built and stepped 40 times, with every buffer of the engine set to all ones when it is
     // dropped (`poison_freed_buffers`) and without: the same bits, so no kernel of the perfusion,
     // the build of the flows or the sweep reads a buffer after its free, in the trees mode or the
-    // beads mode.
+    // beads mode. The test takes the device alone, so that no other test's poison reaches its
+    // plain runs (with SLIDESIM_POISON_FREED=1 both are poisoned: the pins check those).
     let Some(dev) = cuda_or_skip() else { return };
-    let _shared = voxel::testing::device_shared();
+    let _alone = voxel::testing::device_alone();
     let hashes = |case: &Case| {
         let perfused = Perfused::on(&dev, case);
         [Precision::Single, Precision::Double].map(|precision| {

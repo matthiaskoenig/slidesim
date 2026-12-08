@@ -1608,6 +1608,18 @@ impl<R: Real> Flows<R> {
         );
         // Of the problem's arrays the flows keep none; of the order the voxels' slots.
         drop((pressure, inputs));
+        // No kernel reads the build's arguments after the nodes' rows: their sizes stay, and
+        // every address, of an array freed now or of one the flows keep, is 0.
+        a = PlanArg {
+            voxels: a.voxels,
+            nodes: a.nodes,
+            tissue_cells: a.tissue_cells,
+            cells: a.cells,
+            nx: a.nx,
+            ny: a.ny,
+            nz: a.nz,
+            ..PlanArg::default()
+        };
 
         // 4. The residuals in the order of the bricks, which the sweeps' compensation reads.
         let brick_first = brick_firsts(grid.dims, &voxel_slot);

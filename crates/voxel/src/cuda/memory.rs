@@ -907,8 +907,7 @@ impl<T> Drop for Buffer<T> {
             let (ptr, _) = self.slice.device_ptr(stream);
             // SAFETY: the buffer's `bytes` on the device, written in the stream's order after
             // every launch and copy queued before, and freed after (the slice's drop, below).
-            // A failure is the stream's, which its next use reports.
-            let _ = unsafe {
+            let poisoned = unsafe {
                 cudarc::driver::result::memset_d8_async(
                     ptr,
                     0xff,
@@ -916,6 +915,9 @@ impl<T> Drop for Buffer<T> {
                     stream.cu_stream(),
                 )
             };
+            // As the slice's own drop does: the context keeps the error, which its next call
+            // returns.
+            stream.context().record_err(poisoned);
         }
         self.device.release(self.bytes);
     }

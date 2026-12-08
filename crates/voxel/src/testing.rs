@@ -29,9 +29,13 @@ static DEVICES: RwLock<()> = RwLock::new(());
 
 /// A test's use of the CUDA devices of its process beside the other tests which share them: a
 /// test which neither measures the devices' free memory nor changes what the engine does for
-/// every test of its process holds it, so that no test which does runs at the same time. Tests
-/// run as threads of one process under `cargo test`, as processes of their own under nextest,
-/// where the guard waits for nothing.
+/// every test of its process holds it, so that no test which does runs at the same time; the
+/// tests which do ([`fail_device_snapshots`], [`poison_freed_buffers`]) hold [`device_alone`].
+/// Tests run as threads of one process under `cargo test`, as processes of their own under
+/// nextest, where the guard waits for nothing. A test takes its guard right after
+/// [`cuda_or_skip`]: opening a device retains the process's primary context and takes a handle
+/// of its default stream, allocating nothing on the device and changing nothing another test
+/// sees, so it needs no guard.
 pub fn device_shared() -> RwLockReadGuard<'static, ()> {
     DEVICES.read().unwrap_or_else(|e| e.into_inner())
 }
@@ -47,8 +51,10 @@ pub fn device_alone() -> RwLockWriteGuard<'static, ()> {
 /// dropped, before its memory is freed, in this process while the guard it returns lives: a
 /// kernel which reads a buffer after its free, before another allocation has taken its memory,
 /// then reads NaNs and all-ones words and indices instead of the values it held, as it would
-/// once another thread of the process had taken the memory. The engine's results are the same
-/// where no kernel does, so tests sharing the devices ([`device_shared`]) may run beside it.
+/// once another thread of the process had taken the memory. It changes what the engine does for
+/// every test of the process, so a test which poisons holds the devices alone
+/// ([`device_alone`]): a test beside it which compares its results against poisoned ones would
+/// compare poisoned against poisoned. [`POISON_FREED_ENV`] poisons every test of its process.
 #[must_use = "the buffers are poisoned only while the guard lives"]
 pub fn poison_freed_buffers() -> PoisonedFrees {
     (crate::cuda::memory::POISONED_FREES).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
