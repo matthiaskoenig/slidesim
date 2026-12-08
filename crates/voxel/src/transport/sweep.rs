@@ -27,8 +27,9 @@
 //! well's terms in the shape of every ball sum ([`crate::wells::ball_sum`]): per segment of each
 //! row of its ball's box between the grid's multiples of 16 along x, the segments' sums along the
 //! row and the rows' sums (along x, by y and then z) combined in the fixed tree of
-//! [`tree_combine`], the shape a device, or the cards holding parts of the ball, sum a node's ball
-//! in.
+//! [`tree_combine`], the shape a device, or the cards holding parts of the ball, sum a node's
+//! ball in. The parts of a partition ([`super::parts`]) step their cells with the same sums
+//! ([`sums_in`]) and update ([`new_value`]), a cell's volume source included.
 //! In single precision a device carries the rounding of each new value as a remainder (R26),
 //! `(S_c + dt q_out) (u_c'' - u_c')` of its value `u_c''` in double, into the cell's next step; in
 //! double there is none.

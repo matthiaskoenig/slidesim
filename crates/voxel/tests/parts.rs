@@ -10,11 +10,11 @@ use common::sweep::{cut, results};
 use common::transport::{field, plan_at};
 use contracts::{Precision, VoxelOptions};
 use rayon::ThreadPoolBuilder;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use voxel::partition::passes::{PassCount, count_crossings};
 use voxel::partition::{Axis, Partition};
-use voxel::perfusion::{self, PerfusionSolution};
+use voxel::perfusion::{self, PerfusionSolution, VolumeSource};
 use voxel::transport::{SweepOrder, Transport, TransportPlan};
 use voxel::{Device, PerfusionProblem};
 
@@ -66,6 +66,12 @@ fn bounded(seconds: u64, body: impl FnOnce() + Send + 'static) {
 /// `V_terminal` of inflow 1 on it, cut into 3 cards along x: the problem's plan at [`DT`] and the
 /// partition, whose part 0 holds no tissue.
 fn box_with_an_empty_part() -> (TransportPlan, Partition) {
+    box_with_an_empty_part_and(None)
+}
+
+/// [`box_with_an_empty_part`] with the volume source `source` on its unchanged flows (so the
+/// continuity residual carries it).
+fn box_with_an_empty_part_and(source: Option<VolumeSource>) -> (TransportPlan, Partition) {
     let dims = [48, 4, 4];
     let mut problem = box_with_bead_faces(dims, 100.0, 0.0, 1.0);
     let mut tissue = problem.fractions.tissue.to_vec();
@@ -76,7 +82,10 @@ fn box_with_an_empty_part() -> (TransportPlan, Partition) {
     }
     problem.fractions.tissue = tissue.into();
     let device = Device::Cpu { threads: 1 };
-    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    let flow = PerfusionSolution {
+        volume_source: source,
+        ..perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap()
+    };
     let field = field(0.0, true, &["V_terminal"], 1.0);
     let plan = plan_at(&problem, &flow, &field, &VoxelOptions::default(), DT);
     let partition = cut(&problem, Axis::X, 3, 1);
@@ -198,6 +207,104 @@ fn two_cuts_of_set_10_trees_equal_the_whole_within_the_count() {
             vec![cut(problem, Axis::X, 3, 1), cut(problem, Axis::Y, 3, 2)]
         };
         equals_the_whole_within_the_count("trees", two, FEW_STEPS);
+    });
+}
+
+/// The volume sources of the tests on `voxels` voxels: a secretion of 1e-3 of the tissue's volume
+/// per s on every voxel, and a sink of 1e-6 per s on the even voxels alone (the voxels' bits).
+fn sources(voxels: usize) -> [VolumeSource; 2] {
+    let even: Arc<[u64]> = vec![0x5555_5555_5555_5555; voxels.div_ceil(64)].into();
+    [
+        VolumeSource {
+            rate_per_s: 1e-3,
+            voxels: None,
+        },
+        VolumeSource {
+            rate_per_s: -1e-6,
+            voxels: Some(even),
+        },
+    ]
+}
+
+/// The name of a volume source in a message.
+fn source_named(source: &VolumeSource) -> String {
+    let on = if source.voxels.is_some() {
+        " on the even voxels"
+    } else {
+        ""
+    };
+    format!("the source {} per s{on}", source.rate_per_s)
+}
+
+/// Set 10 in each mode at 400 um with the bolus and each of [`sources`] on its unchanged flows
+/// (so the continuity residual carries it), cut along x (the balls' rows split into segments)
+/// and into blocks along y: each part sweeps its cells with their sources, so the parts equal the
+/// whole grid bit for bit, which the source moves.
+#[test]
+fn a_partitioned_sweep_with_a_volume_source_equals_the_whole_bit_for_bit() {
+    on_pool(|| {
+        for mode in ["beads", "trees"] {
+            let case = Case {
+                mode,
+                voxel_um: 400.0,
+                bolus: true,
+            };
+            let Perfused {
+                problem,
+                flow,
+                field,
+                ..
+            } = Perfused::new(&case);
+            let without = whole(
+                &plan_at(&problem, &flow, &field, &case.options(), DT),
+                FEW_STEPS,
+            );
+            for source in sources(problem.grid.len()) {
+                let what = format!("{mode} with {}", source_named(&source));
+                let flow = PerfusionSolution {
+                    volume_source: Some(source),
+                    ..flow.clone()
+                };
+                let plan = plan_at(&problem, &flow, &field, &case.options(), DT);
+                let reference = whole(&plan, FEW_STEPS);
+                assert!(reference != without, "{what}: the source moves no bit");
+                for partition in [cut(&problem, Axis::X, 3, 1), cut(&problem, Axis::Y, 3, 2)] {
+                    let parted = Transport::on_parts(plan.clone(), &partition, THREADS).unwrap();
+                    let (parted, _) = stepped(parted, FEW_STEPS);
+                    assert!(
+                        results(&parted) == reference,
+                        "{what}, {}: not the whole grid's bits",
+                        named(&partition)
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// The fast twin of the test of set 10 with a volume source: the box with a part without
+/// tissue with each of [`sources`], 3 cards along x, every step's flows crossing the cuts.
+#[test]
+fn a_box_with_a_volume_source_on_parts_equals_the_whole_bit_for_bit() {
+    on_pool(|| {
+        let (plain, _) = box_with_an_empty_part();
+        let without = whole(&plain, STEPS);
+        for source in sources(48 * 4 * 4) {
+            let what = source_named(&source);
+            let (plan, partition) = box_with_an_empty_part_and(Some(source));
+            let reference = whole(&plan, STEPS);
+            assert!(reference != without, "{what}: the source moves no bit");
+            let parted = Transport::on_parts(plan, &partition, THREADS).unwrap();
+            let (parted, passes) = stepped(parted, STEPS);
+            assert!(
+                results(&parted) == reference,
+                "{what}: not the whole grid's bits"
+            );
+            assert!(
+                passes.iter().any(|&p| p > 1),
+                "{what}: the flows cross the cuts: {passes:?}"
+            );
+        }
     });
 }
 

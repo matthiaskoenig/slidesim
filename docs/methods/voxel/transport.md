@@ -790,7 +790,9 @@ the part alone (`SweepOrder::of_part`). What it reads of another part arrives ac
 - **The cut values**, in each pass: the new values of the cells next to a cut whose tissue face's
   flow runs across it into the neighbour. A part keeps them where it keeps its own cells' new
   values, so its sweep reads an upwind cell the same way whichever part holds it, with the one
-  formula of the whole grid's sweep. A field without advection sends none and takes one pass.
+  formula of the whole grid's sweep, a cell's volume source included (its \(q_{\text{out}}\) and
+  its residual net of the source are the plan's, whichever part holds it). A field without
+  advection sends none and takes one pass.
 - **The ball segments**, in each pass: a node has a copy on every part, which sweeps it alike. Its
   in-flow from its ball is summed per segment of the ball's rows (between the grid's multiples of
   16 along x), and a segment lies in one part of any partition. That part sums the segment's
