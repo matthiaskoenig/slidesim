@@ -54,39 +54,55 @@ fn front_error(run: &Extract, reference: &Extract) -> f64 {
         .fold(0.0, f64::max)
 }
 
-#[test]
-fn the_front_error_halves_with_the_step() {
-    // Set 10 trees at 1000 um with the bolus to 60 s, at the steps 1, 0.5 and 0.25 s against one
-    // fine reference at 1 / 64 s: first-order upwind backward Euler halves its error with the
-    // step (the design: order 1.0 +- 0.15). On the perfusion the design measured it on, before
-    // the calibration: the shipped study's slower flow is not yet asymptotic at 1 s (orders 0.84
-    // and 0.93), and its step is held by the time error and the pins of the test below.
-    let case = Case::named("set10_trees_1000um_bolus");
-    let end = 60.0;
-    let steps = [1.0, 0.5, 0.25];
-    let (errors, fine_dt) = on_threads(CI_THREADS, || {
-        let perfused = Perfused::recorded(&case);
-        let fine_dt = 0.015625;
+/// The front errors ([`front_error`]) of `perfused`'s bolus to `end` s at `steps` against one
+/// fine reference at `fine_dt`, and the orders between successive steps, asserted to be
+/// 1.0 +- 0.15: first-order upwind backward Euler halves its error with the step.
+fn assert_first_order(what: &str, perfused: &Perfused, end: f64, steps: &[f64], fine_dt: f64) {
+    let errors: Vec<f64> = on_threads(CI_THREADS, || {
         let reference = perfused.run(fine_dt, end);
-        let errors: Vec<f64> = (steps.iter())
+        (steps.iter())
             .map(|&dt| front_error(&perfused.run(dt, end), &reference))
-            .collect();
-        (errors, fine_dt)
+            .collect()
     });
     let orders: Vec<f64> = errors.windows(2).map(|e| (e[0] / e[1]).log2()).collect();
     let shown: Vec<String> = errors.iter().map(|e| format!("{e:.4e}")).collect();
-    eprintln!(
-        "{}: e(dt) against {fine_dt} s at {steps:?} s: {shown:?}, orders {orders:.3?}",
-        case.name()
-    );
+    eprintln!("{what}: e(dt) against {fine_dt} s at {steps:?} s: {shown:?}, orders {orders:.3?}");
     for (k, order) in orders.iter().enumerate() {
         assert!(
             (0.85..=1.15).contains(order),
-            "the order from {} s to {} s is {order:.3}, not 1.0 +- 0.15 (errors {shown:?})",
+            "{what}: the order from {} s to {} s is {order:.3}, not 1.0 +- 0.15 (errors {shown:?})",
             steps[k],
             steps[k + 1]
         );
     }
+}
+
+#[test]
+fn the_front_error_halves_with_the_step() {
+    // Set 10 trees at 1000 um with the bolus to 60 s. On the perfusion the design measured the
+    // order on, before the calibration: the steps 1, 0.5 and 0.25 s against 1 / 64 s (the design:
+    // order 1.0 +- 0.15).
+    let case = Case::named("set10_trees_1000um_bolus");
+    let end = 60.0;
+    let recorded = on_threads(CI_THREADS, || Perfused::recorded(&case));
+    assert_first_order(
+        "set 10 trees, recorded perfusion",
+        &recorded,
+        end,
+        &[1.0, 0.5, 0.25],
+        1.0 / 64.0,
+    );
+    // On the shipped, calibrated study, whose slower flow is not yet asymptotic at 1 s (orders
+    // 0.84 and 0.93 from 1 s): the steps 0.5, 0.25 and 0.125 s against 1 / 128 s, the same
+    // ratios (orders 0.90 and 0.97).
+    let shipped = on_threads(CI_THREADS, || Perfused::new(&case));
+    assert_first_order(
+        "set 10 trees, shipped study",
+        &shipped,
+        end,
+        &[0.5, 0.25, 0.125],
+        1.0 / 128.0,
+    );
 }
 
 /// Asserts that the amounts of `run` equal those of `pin` to 1e-12 relative, at the same times
