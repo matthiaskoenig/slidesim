@@ -824,4 +824,9 @@ fn a_bile_study_runs_on_the_cpu_with_the_excreted_amount_and_the_fluid_balance()
     assert!(ged_bile[first_b..rows].iter().all(|&c| c == 1.0));
     let flows: Vec<f64> = store_array(&out, "/vessels/flow");
     assert!(flows.iter().all(|q| q.is_finite()));
+    // The bile flows towards B's root in every piece of B: negative from the root's side, the
+    // first piece, at the root, carrying it all.
+    let of_b = &flows[first_b..];
+    assert!(of_b.iter().all(|&q| q <= 0.0), "{of_b:?}");
+    assert!(of_b[0] < 0.0, "{of_b:?}");
 }

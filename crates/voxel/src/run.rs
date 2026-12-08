@@ -168,7 +168,15 @@ pub fn run_with(
     threads: Option<usize>,
     on_store: impl FnOnce(&Path) + Send,
 ) -> Result<VoxelSummary, VoxelError> {
-    run_solving_to(study_path, out, device, threads, PERFUSION_RTOL, on_store)
+    run_solving_to(
+        study_path,
+        out,
+        device,
+        threads,
+        PERFUSION_RTOL,
+        on_store,
+        &|_| {},
+    )
 }
 
 /// [`run`] with the perfusion solved to the relative tolerance `perfusion_rtol` (its residual
@@ -186,10 +194,44 @@ pub fn run_with_perfusion_rtol(
     threads: Option<usize>,
     perfusion_rtol: f64,
 ) -> Result<VoxelSummary, VoxelError> {
-    run_solving_to(study_path, out, device, threads, perfusion_rtol, |_| {})
+    run_solving_to(
+        study_path,
+        out,
+        device,
+        threads,
+        perfusion_rtol,
+        |_| {},
+        &|_| {},
+    )
 }
 
-/// [`run_with`] with the perfusion solved to `perfusion_rtol`.
+/// [`run_with_perfusion_rtol`], calling `on_flows` with the phase as each build of a phase's
+/// transport flows on a CUDA device starts, within the time the run counts for the build: the
+/// tests' hook to lengthen a build and see where its time lands in the summary.
+///
+/// Errors: those of [`run_with_perfusion_rtol`].
+#[doc(hidden)]
+pub fn run_with_flows_hook(
+    study_path: &Path,
+    out: &Path,
+    device: DeviceChoice,
+    threads: Option<usize>,
+    perfusion_rtol: f64,
+    on_flows: &(dyn Fn(Phase) + Sync),
+) -> Result<VoxelSummary, VoxelError> {
+    run_solving_to(
+        study_path,
+        out,
+        device,
+        threads,
+        perfusion_rtol,
+        |_| {},
+        on_flows,
+    )
+}
+
+/// [`run_with`] with the perfusion solved to `perfusion_rtol`, calling `on_flows` as each build
+/// of a phase's device flows starts ([`run_with_flows_hook`]).
 fn run_solving_to(
     study_path: &Path,
     out: &Path,
@@ -197,6 +239,7 @@ fn run_solving_to(
     threads: Option<usize>,
     perfusion_rtol: f64,
     on_store: impl FnOnce(&Path) + Send,
+    on_flows: &(dyn Fn(Phase) + Sync),
 ) -> Result<VoxelSummary, VoxelError> {
     let started = Instant::now();
     log::info!("voxel run: setup");
@@ -385,10 +428,15 @@ fn run_solving_to(
         let of_phase = |phase: Phase| study.fields.iter().any(|f| f.phase == phase);
         // On a CUDA device the blood's transport flows are built there once from its solve,
         // shared by every field of the blood phase; their build frees the solve's arrays, so
-        // before the bile's solve.
+        // before the bile's solve. Its wall time is the plan's of the phase's first field.
+        let (mut blood_build, mut bile_build) = (0.0, 0.0);
         let blood_flows = match (&on, on_device) {
             (Device::Cuda(gpu), Some(perfusion)) if of_phase(Phase::Blood) => {
-                Some(device_flows(&problem, perfusion, gpu, Phase::Blood)?)
+                let building = Instant::now();
+                on_flows(Phase::Blood);
+                let built = device_flows(&problem, perfusion, gpu, Phase::Blood)?;
+                blood_build = building.elapsed().as_secs_f64();
+                Some(built)
             }
             _ => None,
         };
@@ -423,7 +471,10 @@ fn run_solving_to(
                 if let (Device::Cuda(gpu), Some(on_device)) = (&on, on_device)
                     && of_phase(Phase::Bile)
                 {
+                    let building = Instant::now();
+                    on_flows(Phase::Bile);
                     bile_flows = Some(device_flows(bile, on_device, gpu, Phase::Bile)?);
+                    bile_build = building.elapsed().as_secs_f64();
                 }
                 Some(solved)
             }
@@ -536,12 +587,14 @@ fn run_solving_to(
             problem: Some(problem),
             solution: on_cpu.then_some(solution),
             flows: blood_flows,
+            build: blood_build,
             last: last_of(Phase::Blood),
         };
         let mut bile = PhaseFlows {
             problem: bile_problem,
             solution: bile_solution.filter(|_| on_cpu),
             flows: bile_flows,
+            build: bile_build,
             last: last_of(Phase::Bile),
         };
         for phase in [&mut blood, &mut bile] {
@@ -563,6 +616,8 @@ fn run_solving_to(
                 Phase::Bile => &mut bile,
             };
             let last = phase.last == Some(i);
+            // The build of the phase's flows on a CUDA device counts in its first field's plan.
+            let built = std::mem::take(&mut phase.build);
             let assembled = phase
                 .problem
                 .as_ref()
@@ -590,7 +645,7 @@ fn run_solving_to(
             fields.push(FieldRun {
                 spec: field,
                 transport,
-                plan: planning.elapsed().as_secs_f64(),
+                plan: built + planning.elapsed().as_secs_f64(),
             });
         }
 
@@ -711,6 +766,10 @@ struct PhaseFlows {
     solution: Option<PerfusionSolution>,
     /// Its flows built on a CUDA device, which every transport there shares.
     flows: Option<DeviceFlows>,
+    /// The wall time in s of the build of `flows`, which the plan of the phase's first field
+    /// counts (and so the phase `transport`, as where each plan builds its own order on the
+    /// CPU); 0 once counted, without flows and on the CPU.
+    build: f64,
     /// The last field of the phase, by its place among the study's fields; `None` where the
     /// phase has none.
     last: Option<usize>,
@@ -998,9 +1057,10 @@ fn fluid_balance(
 /// cells to a field of the bile phase (the cells couple to the blood alone; the second link of
 /// the cells comes with Task 11 of docs/superpowers/plans/2026-12-07-voxel-biliary.md), and with
 /// a field of the bile phase the observation of `voxel.regions`, `voxel.mri` or `voxel.ct` (the
-/// observation of the bile, which comes with Task 12, which would leave the bile field's agent
-/// out of the curves and the images). The cells' images and every other part of a study with the
-/// bile phase run: its fields of both phases, its summary of the bile and its fluid balance.
+/// observation of the bile field comes with Task 12; observing the blood alone would leave the
+/// bile's agent out of the curves and the images). The cells' images and every other part of a
+/// study with the bile phase run: its fields of both phases, its summary of the bile and its fluid
+/// balance.
 fn refuse_unrun_bile(study: &Study) -> Result<(), VoxelError> {
     let refused = |message: String| Err(VoxelError::Contract(ContractError::Invalid(message)));
     let of_bile = |id: &str| (study.fields.iter()).any(|f| f.id == id && f.phase == Phase::Bile);

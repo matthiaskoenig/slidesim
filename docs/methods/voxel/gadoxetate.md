@@ -303,9 +303,10 @@ the sum over the secreting voxels. Both hold to the solves' tolerances: the firs
 \(Q_A + Q_P\), within the sum of the blood's and the bile's imbalance tolerances (4.2e-9 in set 10
 at 1000 um and 2.5e-8 at 400 um, growing with the voxels by the rounding of the blood's), the
 second within the bile's. The summary reports the four root flows, the secretion,
-\((Q_A + Q_P - Q_V - Q_B) / (Q_A + Q_P)\) and its bound (`perfusion.fluid`; [Usage](../../usage.md)):
-in set 10 with `bile.k` 1e-3 the secretion is 9.01e8 um^3/s, about 3e-4 of \(Q_A + Q_P\), and
-the residual -6.4e-10 at 1000 um and 7.7e-9 at 400 um, the blood's own imbalance.
+\((Q_A + Q_P - Q_V - Q_B) / (Q_A + Q_P)\) and its bound (`perfusion.fluid`;
+[Usage](../../usage.md)): in set 10 with `bile.k` 1e-3 the secretion is 9.01e8 um^3/s, about
+3e-4 of \(Q_A + Q_P\), and the residual -6.4e-10 at 1000 um and 7.7e-9 at 400 um, the blood's
+own imbalance.
 
 **Agent.** The agent that entered at A and P since the start is in the blood, in the lumen of A,
 P and V, in the hepatocytes, in the bile and in B's lumen, or has left at V or, as the excreted

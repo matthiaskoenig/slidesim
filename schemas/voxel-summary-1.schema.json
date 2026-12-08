@@ -263,7 +263,7 @@
       "description": "The steady flow of the bile: the secretion of the tissue drained through the biliary tree B\nto its root. The root's pressure and flow are among [`VoxelPerfusionSummary::roots`]\n(`B_root`). Flows in um^3/s, pressures in Pa.",
       "properties": {
         "dry_tissue_um3": {
-          "description": "The tissue volume in um^3 that secretes nothing: tissue that reaches no ball of a terminal\nof B through the bile's open faces, or none of A, P or V through the blood's (cut off by\nthe lumen or the box). Its bile pressure is no unknown but at the balls of B.",
+          "description": "The tissue volume in um^3 that secretes nothing: tissue that reaches no ball of a terminal\nof B through the bile's open faces, or none of A, P or V through the blood's (cut off by\nthe lumen or the box). Its bile pressure is NaN, being no unknown of the bile's solve,\nexcept in the voxels of B's balls.",
           "format": "double",
           "type": "number"
         },
@@ -793,7 +793,7 @@
           "type": "number"
         },
         "plan": {
-          "description": "The plan (the finite volumes, the order of the sweep) and the transport on its device.",
+          "description": "The plan (the finite volumes, the order of the sweep) and the transport on its device; on\na CUDA device the plan of the first field of a phase also builds the flows of the phase,\nwhich its fields share.",
           "format": "double",
           "type": "number"
         },

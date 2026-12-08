@@ -173,7 +173,8 @@ pub struct VoxelBileSummary {
     pub secretion_um3_per_s: f64,
     /// The tissue volume in um^3 that secretes nothing: tissue that reaches no ball of a terminal
     /// of B through the bile's open faces, or none of A, P or V through the blood's (cut off by
-    /// the lumen or the box). Its bile pressure is no unknown but at the balls of B.
+    /// the lumen or the box). Its bile pressure is NaN, being no unknown of the bile's solve,
+    /// except in the voxels of B's balls.
     pub dry_tissue_um3: f64,
     /// The highest bile pressure of a tissue voxel.
     pub highest_pressure_pa: f64,
@@ -284,7 +285,9 @@ pub struct VoxelTransportSummary {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelTransportTimings {
-    /// The plan (the finite volumes, the order of the sweep) and the transport on its device.
+    /// The plan (the finite volumes, the order of the sweep) and the transport on its device; on
+    /// a CUDA device the plan of the first field of a phase also builds the flows of the phase,
+    /// which its fields share.
     pub plan: f64,
     /// The steps from time 0 to `time.end`, with the totals at the curve times.
     pub steps: f64,

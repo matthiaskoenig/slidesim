@@ -24,7 +24,9 @@ use voxel::cuda::memory::{
     CELLS_BYTES_PER_VOXEL_MAX, POOL_CHUNK, cells_bytes, observe_buffers, observe_bytes,
 };
 use voxel::observe::Observation;
-use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with, run_with_perfusion_rtol};
+use voxel::run::{
+    DeviceChoice, SUMMARY_FILE, run, run_with, run_with_flows_hook, run_with_perfusion_rtol,
+};
 use voxel::store::{RESULT_STORE, multiscale};
 use voxel::testing::{cuda_or_skip, device_pyramid};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport};
@@ -747,11 +749,17 @@ fn a_cuda_run_with_cells_closes_its_balance() {
     phases_add_up(&summary.phases, "trees in Single with two fields");
 }
 
+/// The time each build of a phase's flows on the device is lengthened by in
+/// `a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double`: above the 0.5 s and the 2 % the
+/// phases may miss of the total ([`phases_add_up`]).
+const FLOWS_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// Asserts that the phases `phases` of the run `what` add up to its total, within 0.5 s and 2 %
 /// of it.
 fn phases_add_up(phases: &VoxelPhases, what: &str) {
     let sum = phases.setup
         + phases.perfusion
+        + phases.bile
         + phases.transport
         + phases.cells
         + phases.observation
@@ -1001,7 +1009,9 @@ fn a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double() {
     // root flow and the fluid balance agree to 1e-10, and every total of the store is within
     // 1e-10 of the CPU's, relative to the largest magnitude of its time course (the residuals
     // absolute, each continuity on its field's balance scale, as
-    // `a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double` compares them).
+    // `a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double` compares them). Each build
+    // of a phase's flows on the device is lengthened by FLOWS_DELAY: it counts in the plan of
+    // the phase's first field and in the transport, so the phases still add up to the total.
     let Some(_dev) = cuda_or_skip() else { return };
     let alone = voxel::testing::device_alone();
     keep_lines(&alone);
@@ -1012,9 +1022,27 @@ fn a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double() {
     let (gpu_out, cpu_out) = (dir.join("cuda"), dir.join("cpu"));
     let rtol = CELLS_PERFUSION_RTOL;
     LINES.lock().unwrap().clear();
-    let gpu =
-        run_with_perfusion_rtol(&study, &gpu_out, DeviceChoice::Cuda, Some(THREADS), rtol).unwrap();
+    let delay = |_| std::thread::sleep(FLOWS_DELAY);
+    let gpu = run_with_flows_hook(
+        &study,
+        &gpu_out,
+        DeviceChoice::Cuda,
+        Some(THREADS),
+        rtol,
+        &delay,
+    )
+    .unwrap();
     let lines = LINES.lock().unwrap().clone();
+    phases_add_up(&gpu.phases, "trees with bile in Double");
+    for transport in &gpu.transport {
+        assert!(
+            transport.timings.plan >= FLOWS_DELAY.as_secs_f64(),
+            "{} of the {} phase: the plan {} s lacks its phase's build of the flows",
+            transport.field,
+            transport.phase.name(),
+            transport.timings.plan
+        );
+    }
     let at = |mark: &str| {
         (lines.iter().position(|l| l.contains(mark)))
             .unwrap_or_else(|| panic!("no line with {mark:?}: {lines:#?}"))

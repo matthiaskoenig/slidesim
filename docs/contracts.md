@@ -1001,21 +1001,20 @@ state in a compartment of a fixed size (the bile and the intestinal lumen of the
 model) is its concentration in that compartment, the model's default size in litres in every
 voxel, which holds what the voxel's hepatocytes put there.
 
-`vessels` holds the pieces of the trees' graph, the part of a vessel segment inside one voxel or
-the part outside the box on the way from a root to the box (slivers merged), tree by tree, each
-tree from its root to its leaves; a piece outside the box has its `start` and `end` outside it,
-and its flow and concentrations as any piece. The attribute `trees` of
-the group lists the letters of the trees (`A`, `P`, `V`, then with `bile` `B`, the bile's graph
-after the blood's) in the order of their first piece. Each
-array but `tree` has the attribute `units`. The flow of a piece is negative where the fluid flows
-towards its root (the venous and the biliary tree); in the beads mode, which does not simulate the trees, the
-pieces are those of the same graph and every flow is NaN, and where the trees do not rasterize as
-that graph (a segment away from the terminals without a positive radius)
-the store has no `vessels` and the run says why on stderr: the
-beads need only the terminals. `vessels/<field>` holds the concentration of each field in the
-lumen of each piece at every output time; NaN in the pieces of the other phase's trees (B's for a
-field of the blood phase, A's, P's and V's for one of the bile phase) and in the beads mode, which
-does not transport the trees.
+`vessels` holds the pieces of the trees' graph, the part of a vessel segment inside one voxel or the
+part outside the box on the way from a root to the box (slivers merged), tree by tree, each tree
+from its root to its leaves; a piece outside the box has its `start` and `end` outside it, and its
+flow and concentrations as any piece. The attribute `trees` of the group lists the letters of the
+trees (`A`, `P`, `V`, then with `bile` `B`, the bile's graph after the blood's) in the order of
+their first piece. Each array but `tree` has the attribute `units`. The flow of a piece is negative
+where the fluid flows towards its root (the venous and the biliary tree); in the beads mode, which
+does not simulate the trees, the pieces are those of the same graph and every flow is NaN, and where
+the trees do not rasterize as that graph (a segment away from the terminals without a positive
+radius) the store has no `vessels` and the run says why on stderr: the beads need only the
+terminals. `vessels/<field>` holds the concentration of each field in the lumen of each piece at
+every output time; NaN in the pieces of the other phase's trees (B's for a field of the blood phase,
+A's, P's and V's for one of the bile phase) and in the beads mode, which does not transport the
+trees.
 
 `totals` holds the time courses of the run at the output times and the curve times (every
 `voxel.curve_dt` from 0, and `time.end`), merged in ascending order, each time once,
@@ -1076,42 +1075,41 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   on it, its timings do.
 - `grid`: the voxel grid, as the root attributes of `result/3`.
 - `perfusion`: the terminal mode (`terminals`), the vessel pieces of the graph (`nodes`, 0 with
-  beads), per root (trees) its tag, root point pressure and flow into the tree (`roots`), per
-  bead tag (beads) its pressure and the flow out of its beads into the tissue (`beads`, negative
-  for the draining `V_terminal`; with `bile` `B_root` after the blood's roots, its pressure
-  `bile.root_pressure_pa` and its flow negative, the bile leaving), per terminal of the A, P and
-  V trees (`terminal_flows`, trees;
-  in the order of `T.arrow`, row by row) its `tree`, its `row` of `T.arrow` (its terminal unit,
-  from 0; with the tree it names the terminal), its point `at_um` and the flow from its vessel
-  into the tissue (`flow_um3_per_s`, negative where it drains the tissue), and the solve: the conjugate gradient's `iterations`, the
-  relative `residual`, the flows' `imbalance`, `|inflow - outflow| / inflow`, and the
-  `imbalance_tolerance` it was held to, `max(rtol, eps * S / inflow)` with `S` the sum over the
-  unknowns of `|A| |x| + |b|`: the rounding of the residual, which grows with the grid, puts a
-  floor under the imbalance (about 0.15 of `eps * S / inflow`), and the tolerance stays above
-  it. With `bile` (`null` without) the bile's solve in `bile`: its `iterations`, `residual`,
-  `imbalance` and `imbalance_tolerance` as the blood's, the secretion into the bile
-  (`secretion_um3_per_s`, `bile.secretion_per_s` times the tissue volume of the secreting voxels),
-  the tissue volume that does not secrete (`dry_tissue_um3`, voxels no terminal of B or none of
-  A, P and V reaches), the `highest_pressure_pa` of the bile in a tissue voxel and per terminal of
-  B its `row`, `at_um` and `flow_um3_per_s` (negative, the bile draining into B); and the fluid
-  balance `A + P = V + B` in `fluid`: `inflow_um3_per_s` (A and P), `venous_um3_per_s` and
-  `biliary_um3_per_s` (out at the V and the B roots), the `secretion_um3_per_s`, the `residual`
-  `(A + P - V - B) / (A + P)` and its bound `tolerance`, the sum of the two solves'
-  `imbalance_tolerance`s. Flows in um^3/s, pressures in Pa.
+  beads), per root (trees) its tag, root point pressure and flow into the tree (`roots`), per bead
+  tag (beads) its pressure and the flow out of its beads into the tissue (`beads`, negative for the
+  draining `V_terminal`; with `bile` `B_root` after the blood's roots, its pressure
+  `bile.root_pressure_pa` and its flow negative, the bile leaving), per terminal of the A, P and V
+  trees (`terminal_flows`, trees; in the order of `T.arrow`, row by row) its `tree`, its `row` of
+  `T.arrow` (its terminal unit, from 0; with the tree it names the terminal), its point `at_um` and
+  the flow from its vessel into the tissue (`flow_um3_per_s`, negative where it drains the tissue),
+  and the solve: the conjugate gradient's `iterations`, the relative `residual`, the flows'
+  `imbalance`, `|inflow - outflow| / inflow`, and the `imbalance_tolerance` it was held to,
+  `max(rtol, eps * S / inflow)` with `S` the sum over the unknowns of `|A| |x| + |b|`: the rounding
+  of the residual, which grows with the grid, puts a floor under the imbalance (about 0.15 of `eps *
+  S / inflow`), and the tolerance stays above it. With `bile` (`null` without) the bile's solve in
+  `bile`: its `iterations`, `residual`, `imbalance` and `imbalance_tolerance` as the blood's, the
+  secretion into the bile (`secretion_um3_per_s`, `bile.secretion_per_s` times the tissue volume of
+  the secreting voxels), the tissue volume that does not secrete (`dry_tissue_um3`, voxels no
+  terminal of B or none of A, P and V reaches), the `highest_pressure_pa` of the bile in a tissue
+  voxel and per terminal of B its `row`, `at_um` and `flow_um3_per_s` (negative, the bile draining
+  into B); and the fluid balance `A + P = V + B` in `fluid`: `inflow_um3_per_s` (A and P),
+  `venous_um3_per_s` and `biliary_um3_per_s` (out at the V and the B roots), the
+  `secretion_um3_per_s`, the `residual` `(A + P - V - B) / (A + P)` and its bound `tolerance`, the
+  sum of the two solves' `imbalance_tolerance`s. Flows in um^3/s, pressures in Pa.
 - `transport`: per field, in the order of the study's fields, its `field` (the `id`), its `phase`
-  (`blood` or `bile`), its step
-  `dt` (s, the study's `time.dt`; a step that ends past an output or curve time is shortened to
-  it), its diffusion bound `bound_dt` (s, `0.45 min S / sum D` over the cells, at least `dt`;
-  `null` where nothing diffuses, no cell having a diffusive face, so no bound holds), the
-  `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront solved together
-  after the cells upwind of them), the `courant` number of the step (`dt max (sum Q_in) / S` over the
-  cells with the flows into each, which the implicit sweep allows at any value), the largest
-  balance `residual` over the output and curve times (the totals' `<id>.residual`) and its
-  `timings` in s: `plan` (the finite volumes, the order of the sweep, the transport on its device),
-  `steps` (the steps with the totals) and `output` (the wall time the transport waited for its
-  output at the output times: the field's levels made, on a CUDA device only queued there, and
-  they and its lumen concentrations handed to the store's writer, which writes them on threads of
-  its own while the steps go on).
+  (`blood` or `bile`), its step `dt` (s, the study's `time.dt`; a step that ends past an output or
+  curve time is shortened to it), its diffusion bound `bound_dt` (s, `0.45 min S / sum D` over the
+  cells, at least `dt`; `null` where nothing diffuses, no cell having a diffusive face, so no bound
+  holds), the `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront
+  solved together after the cells upwind of them), the `courant` number of the step (`dt max (sum
+  Q_in) / S` over the cells with the flows into each, which the implicit sweep allows at any value),
+  the largest balance `residual` over the output and curve times (the totals' `<id>.residual`) and
+  its `timings` in s: `plan` (the finite volumes, the order of the sweep, the transport on its
+  device; on a CUDA device the first field of each phase with the build of the phase's flows, which
+  its fields share), `steps` (the steps with the totals) and `output` (the wall time the transport
+  waited for its output at the output times: the field's levels made, on a CUDA device only queued
+  there, and they and its lumen concentrations handed to the store's writer, which writes them on
+  threads of its own while the steps go on).
 - `cells`: `null` for a study without cells; else the SBML `model` as the study names it, the
   `field` the cells exchange with and the model's coupled `species`, the ids of the `states` each
   tissue voxel stores (every state of the model but the coupled species, which the field holds)
@@ -1138,16 +1136,15 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   levels made; handing them to the store's writer counts as output).
 - `phases`: the time in s of `setup` (the study, the scene, the vessel set and the perfusion
   problem; the cell model aside), `perfusion` (the solve), `bile` (the bile's solve, 0 without
-  `bile`), `transport` (the fields' plans and
-  steps), `cells` (the cells' `setup` and `steps`, 0 without cells; on a CUDA device `steps` is the
-  device's time of their kernels, and the copies of their counts and amounts between the host and
-  the device after each split step count in no phase), `observation` (its setup, the lumen map and
-  the regions, its `curves` and `volumes`; with cells and without regions, MRI or CT the cells'
-  images alone, 0 without either), `output` (the wall time the
-  run waited for its store: the properties and the vessels with, in the beads mode, the trees'
+  `bile`), `transport` (the fields' plans and steps), `cells` (the cells' `setup` and `steps`, 0
+  without cells; on a CUDA device `steps` is the device's time of their kernels, and the copies of
+  their counts and amounts between the host and the device after each split step count in no phase),
+  `observation` (its setup, the lumen map and the regions, its `curves` and `volumes`; with cells
+  and without regions, MRI or CT the cells' images alone, 0 without either), `output` (the wall time
+  the run waited for its store: the properties and the vessels with, in the beads mode, the trees'
   graph handed to the store's writer, the fields at the output times, the wait for the writer to
-  finish and the totals; the writing itself overlaps the plans and the steps) and `total`;
-  exactly these keys.
+  finish and the totals; the writing itself overlaps the plans and the steps) and `total`; exactly
+  these keys.
 - A run removes the store and the summary of an earlier run in its directory once the study, its
   scene and the vessel set are read and checked, so a run that fails after that leaves neither
   behind, and it removes what it wrote of its own store (the properties of a perfusion whose
