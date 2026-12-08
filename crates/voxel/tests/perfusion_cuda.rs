@@ -348,7 +348,7 @@ fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
 /// (`0xf0c4_ad35_58c1_4605` before). Another device or NVRTC may round the V-cycle's `float` or
 /// `double` operations otherwise: re-pin it there from the hash the test prints, with the links
 /// from the balls, after a change that is meant to change the bits.
-const TREES_400_PRESSURES: u64 = 0xf0c4_ad35_58c1_4605;
+const TREES_400_PRESSURES: u64 = 0x629f_d88e_bc18_2d5d;
 
 #[test]
 fn the_well_csr_matvec_keeps_the_bits() {

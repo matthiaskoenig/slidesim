@@ -522,7 +522,7 @@ perfusion phase of the run's summary, the median of three runs; the GPU on the p
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | beads, 1000 um | 200,000 | 0 | 12 | 7.0e-11 | 4.3e-12 | 1e-10 | 0.08 s |
 | beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 1e-10 | 1.6 s |
-| trees, 1000 um | 200,000 | 1,119 | 8 | 5.9e-14 | 6.8e-10 | 4.1e-9 | 0.07 s |
+| trees, 1000 um | 200,000 | 1,119 | 8 | 5.9e-14 | 6.5e-10 | 4.1e-9 | 0.05 s |
 
 ## Verification
 
