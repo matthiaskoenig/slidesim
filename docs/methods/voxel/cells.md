@@ -41,9 +41,14 @@ give the concentrations of those litres because every rate of the model is homog
 1 in its compartments' sizes and amounts: scaling both by \(c\) scales the rate of each species
 by \(c\) and leaves its concentrations. The gadoxetate model is: each rate law is proportional to
 `Vli` (the uptake `GEDIM_OATP1B1` and `GEDIM_OATP1B3`, the export `GEDEX2PL` and the excretion
-`GEDEX`). The load of a cell model checks it, evaluating each reaction's rate at a point and at
-twice its compartments and amounts, and refuses a model whose rate does not double, naming the
-reaction. So the model's amounts are per voxel volume: times \(H \cdot 10^{-15}\) they are mmol,
+`GEDEX`). The load of a cell model checks it from the form of the math, not from values at a
+point: the compartments and the amounts are of degree 1, the parameters of degree 0, a product
+adds its factors' degrees, a sum, a maximum or the pieces of a `piecewise` take the one degree of
+their terms, a comparison takes two sides of one degree, any other function terms of degree 0.
+It refuses a reaction's rate of another degree than 1 (a rate rule's of another than its
+state's), naming the reaction, so a threshold on an amount or a volume (a `piecewise` on
+`V S > 1e-6`, a `max` with a number), which would take one branch at the voxel's scale and the
+other in litres, is refused too. So the model's amounts are per voxel volume: times \(H \cdot 10^{-15}\) they are mmol,
 and an amount of the engine in mM um^3 times \(10^{-15}\) is one in mmol. The species `ged_ext`
 of the model is the blood concentration of the field `ged`.
 
@@ -58,10 +63,16 @@ bile phase, `testdata/models/gdeobdtpa_liver_bile.xml` (generated from the plain
 \(\beta\, \theta\), and `ged_ext`, `ged` and `ged_bi` are one conservation law.
 
 **Tolerances.** `cells.atol` is a concentration in mM. The integrator's absolute tolerance, one
-number for every state of every voxel, is `cells.atol` times the smallest share of the tissue's
-phases (\(\phi\), \(\beta\) where above 0, \(1 - \phi - \beta\)), so the error control is that of
-the concentrations at a tolerance no looser than `cells.atol` in any phase, and does not depend
-on the voxel's size: a voxel of 100 um takes the same steps to the same concentrations as one of
+number for every state of every voxel, is `cells.atol` times the lesser share of the blood and
+the hepatocytes, \(m = \min(\phi, 1 - \phi - \beta)\). A state of a phase of the share \(s\) in a
+voxel of the tissue fraction \(\theta\) is then controlled at the concentration tolerance
+\(\text{atol}\, m / (s\, \theta)\): at most `cells.atol` \(/ \theta\) in the blood and the
+hepatocytes (`cells.atol` itself in their lesser share of a voxel all tissue), and
+\(\text{atol}\, m / (\beta\, \theta)\) in the bile, which the minimum leaves out: with \(\beta\)
+far below the others (0.005 against 0.15 at the defaults) it would tighten every state by their
+ratio, 30 times, for bile concentrations already controlled to \(3 \cdot 10^{-8}\) mM, far below
+their values (the relative tolerance still binds). The error control does not depend on the
+voxel's size: a voxel of 100 um takes the same steps to the same concentrations as one of
 400 um, and in `float` one of 20 um (a blood of about \(10^{-12}\) L) the steps of one of 400 um
 (the tests `the_cells_take_the_same_steps_at_any_voxel_size` and
 `the_float_cells_hold_at_20_um`).
@@ -186,6 +197,15 @@ per voxel to the steps' peak on the device, and the observation's arrays 0.2 and
 card's 25.3 GB free, 20 %. The balance residual of the field stays at 2.2e-16 and 2.9e-16, the
 largest projection onto the conservation laws is 5.8e-7 and 6.2e-7, and no stored value is
 negative.
+
+These figures predate `cells.atol` as a concentration (the integrator's atol then `cells.atol`
+per amount in units of the voxel's share). Remeasured on 2026-12-08 the same way, against a
+build before the change in the same session, the integrator's atol of `cells.atol`
+\(\min(\phi, 1 - \phi - \beta)\) gives 2.69e10 and 2.53e10 accepted steps (2.63e10 and 2.48e10
+before, 2.3 % and 2.1 % more; 2.2 % and 1.5 % rejected), 5.04 and 4.61 s for the cells' split
+steps (4.96 and 4.54 s before), and a largest projection of 6.6e-7 for both (5.8e-7 and 6.2e-7
+before); the runs took 139 and 162 s in all (141 and 156 s before, the store's share of them
+varying from run to run).
 
 ## References
 

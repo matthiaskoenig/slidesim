@@ -200,7 +200,7 @@ pub struct Voxel {
     pub shares: PhaseShares,
     /// The volume of a voxel in um^3.
     pub volume: f64,
-    /// The voxel's blood volume in um^3, `porosity * tissue * volume`: the storage of its cell
+    /// The voxel's blood volume in um^3, `shares.blood * tissue * volume`: the storage of its cell
     /// in the transport ([`crate::transport::TransportPlan::storage`]), its one source.
     pub storage: f64,
 }

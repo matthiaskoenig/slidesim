@@ -23,9 +23,9 @@ use std::sync::Arc;
 use contracts::{CellParameter, CellsSpec, Coefficient, Precision};
 use sbmlsim_abi::{Entity, EntityKind};
 use sbmlsim_c::{BuildOptions, ConservationLaw, CudaSource, Library, generate_cuda_model};
-use sbmlsim_ir::{Model, SelectionKind, SpeciesValue, Symbol};
+use sbmlsim_ir::{Expr, Model, Op, SelectionKind, SpeciesValue, Symbol};
 
-use super::{LITRES_PER_UM3, PhaseShares};
+use super::{PhaseShares, fixed_size};
 use crate::VoxelError;
 
 /// The most step attempts of the cell model of one voxel in one split step; more fail the
@@ -121,10 +121,9 @@ impl CellModel {
     /// which a rule changes or a parameter of the study sets (the voxel engine holds it at its
     /// default size); a species in a compartment of a default size which is no positive number;
     /// and a model a rate of which is not homogeneous of degree 1 in its compartments' sizes and
-    /// amounts, naming the reaction or the rate rule: at a point of the voxel's phases (blood
-    /// 0.15, hepatocytes 0.8, bile 0.05) and at the point of twice the compartments' sizes and
-    /// amounts, the rate of each reaction and of each rate rule of an amount doubles, and that of
-    /// any other rate rule stays (to rounding).
+    /// amounts by the form of its math (a reaction's rate or a rate rule of an amount of
+    /// another degree than 1, a rate rule of another state of another than 0, a threshold on an
+    /// amount or a volume), naming the reaction or the rate rule.
     pub fn load(spec: &CellsSpec, study_dir: &Path) -> Result<CellModel, VoxelError> {
         let path = study_dir.join(&spec.model);
         let sbml = std::fs::read_to_string(&path)
@@ -215,7 +214,8 @@ impl CellModel {
             compartment.push(place);
             initial.push(start);
         }
-        homogeneous(&ir, &source, [phases.len(), fixed_ids.len()], &parameters)?;
+        let volumes: Vec<&String> = phases.iter().copied().chain(&fixed_ids).collect();
+        homogeneous(&ir, &volumes)?;
         Ok(CellModel {
             link,
             field: coupled.field.clone(),
@@ -252,14 +252,17 @@ impl CellModel {
         let phases = [shares.blood * tissue, shares.cells() * tissue];
         let bile = self.bile.then_some(shares.bile * tissue);
         (phases.into_iter().chain(bile))
-            .chain((self.fixed.iter()).map(move |&litres| litres / (volume_um3 * LITRES_PER_UM3)))
+            .chain((self.fixed.iter()).map(move |&litres| fixed_size(litres, volume_um3)))
             .chain(self.parameters.iter().copied())
     }
 
     /// The integrator's absolute tolerance of the amounts in units of the voxel's volume in a
-    /// voxel of the phases `shares`: `cells.atol`, a concentration, times the smallest share of
-    /// the tissue's phases ([`PhaseShares::least`]), the same in every voxel of a run, so that
-    /// the error control does not depend on the voxel's size.
+    /// voxel of the phases `shares`: `cells.atol`, a concentration, times the lesser share of the
+    /// blood and the hepatocytes ([`PhaseShares::least`]), the same in every voxel of a run, so
+    /// that the error control does not depend on the voxel's size. In a voxel of the tissue
+    /// fraction `t` a phase of the share `s` takes the concentration tolerance
+    /// `cells.atol least / (s t)`: at most `cells.atol / t` in the blood and the hepatocytes,
+    /// `cells.atol least / (beta t)` in the bile.
     pub fn integration_atol(&self, shares: PhaseShares) -> f64 {
         self.atol * shares.least()
     }
@@ -495,136 +498,254 @@ fn fixed_compartments(
     Ok(fixed)
 }
 
-/// The relative difference of two rates which [`homogeneous`] takes as equal: rounding, not a
-/// rate of another degree.
-const HOMOGENEITY_TOLERANCE: f64 = 1e-10;
+/// The degree of an expression of the cell model in the scale `c` of its compartments' sizes
+/// and amounts ([`homogeneous`]): the expression at the sizes and amounts `c` times is `c^d`
+/// times its value (for every `c > 0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Degree {
+    /// `c^d` times its value.
+    Of(f64),
+    /// The number 0, of every degree.
+    Zero,
+    /// A condition whose truth no scale changes.
+    Truth,
+}
 
-/// Checks that every rate of the model `ir` (of the CUDA source `source`, whose first point
-/// parameters are its `phases` compartments of the voxel's phases and its `fixed` compartments
-/// of a fixed size, the study's parameters `parameters` after them) is
-/// homogeneous of degree 1 in the compartments' sizes and the amounts: at a point of the voxel's
-/// phases (blood 0.15, hepatocytes 0.8, bile 0.05 of a voxel, a fixed compartment at its
-/// default) with each species at a concentration of 0.5 to 1 mM and every other state at its
-/// initial value, and at the point with those sizes and amounts twice, the rate of each reaction
-/// and of each rate rule of a species' amount doubles, and the rate rule of any other state
-/// stays, each to [`HOMOGENEITY_TOLERANCE`] (both not finite counts as equal). Only then do the
-/// compartments in units of the voxel's volume give the concentrations of their sizes in litres.
+/// Degrees which differ by less are equal: a root's fraction, not another degree.
+const DEGREE_TOLERANCE: f64 = 1e-9;
+
+/// Checks that every rate of the model `ir` is homogeneous of degree 1 in the compartments'
+/// sizes and the amounts, from the form of its math: the compartments `volumes` (the voxel's
+/// phases and the compartments of a fixed size, the point parameters the engine sizes in units
+/// of the voxel's volume) and the species stored as amounts are of degree 1, every other value
+/// of degree 0 (a parameter, a compartment of none of the species, a state which is no species
+/// or stores a concentration), the number 0 of every degree, a value of an assignment rule of
+/// the degree of its math; a product adds its factors' degrees, a quotient subtracts them, a
+/// power of a number multiplies them, a root divides them; a sum, a difference, `abs`, `max`,
+/// `min` and the values of a piecewise take the one degree of their terms; a comparison is a
+/// condition no scale changes where its two sides have one degree, and so are `and`, `or`,
+/// `xor`, `not` and `implies` of such conditions; any other function takes terms of degree 0
+/// and is of degree 0. The rate of each reaction and of each rate rule of a species' amount is
+/// of degree 1, that of a rate rule of any other state of degree 0. Only then is the model in
+/// units of the voxel's volume (the scale `c = 1 / (h^3 LITRES_PER_UM3)`, 1e6 at 1000 um to
+/// 1.25e11 at 20 um) the model in litres at every point: a rate of another degree, a threshold
+/// on an amount or a volume (`piecewise`, `max`, `min`, a comparison with a number), a function
+/// of an amount, is refused, whatever its value at a point.
 ///
-/// Errors: [`VoxelError::Cells`] naming the reaction or the state and the rates.
-fn homogeneous(
-    ir: &Model,
-    source: &CudaSource,
-    [phases, fixed]: [usize; 2],
-    parameters: &[f64],
-) -> Result<(), VoxelError> {
-    let index = |id: &str| match ir.symbol(id) {
-        Some(Symbol::Param(i)) => i as usize,
-        _ => unreachable!("a point parameter of the source is a parameter of its model"),
-    };
-    let description = &source.description;
-    let initial = |entities: &[Entity], id: &str, default: f64| {
-        (entities.iter().find(|e| e.id == id)).map_or(default, |e| e.initial)
-    };
-    let mut p: Vec<f64> = (ir.parameters.iter())
-        .map(|e| initial(&description.parameters, &e.id, e.default))
-        .collect();
-    let volumes = phases + fixed;
-    let compartments: Vec<usize> = (source.parameter_ids[..volumes].iter())
-        .map(|id| index(id))
-        .collect();
-    for (&i, share) in compartments[..phases].iter().zip([0.15, 0.8, 0.05]) {
-        p[i] = share;
-    }
-    for (id, &value) in source.parameter_ids[volumes..].iter().zip(parameters) {
-        p[index(id)] = value;
-    }
-    let n = ir.states.len();
-    let amount = |k: usize| match &ir.states[k].kind {
-        sbmlsim_ir::EntityKind::Species {
-            compartment: Symbol::Param(c),
-            value: SpeciesValue::Amount,
-            ..
-        } => Some(*c as usize),
-        _ => None,
-    };
-    let y: Vec<f64> = (0..n)
-        .map(|k| match amount(k) {
-            Some(c) => (0.5 + 0.5 * k as f64 / n as f64) * p[c],
-            None => initial(&description.states, &ir.states[k].id, ir.states[k].default),
-        })
-        .collect();
-    let mut p2 = p.clone();
-    for &i in &compartments {
-        p2[i] = 2.0 * p[i];
-    }
-    let y2: Vec<f64> = (0..n)
-        .map(|k| match amount(k) {
-            Some(_) => 2.0 * y[k],
-            None => y[k],
-        })
-        .collect();
-    let (once, twice) = (rates(ir, y, p), rates(ir, y2, p2));
-    for ((what, r1, factor), (_, r2, _)) in once.into_iter().zip(twice) {
-        let expected = factor * r1;
-        let equal = (!r1.is_finite() && !r2.is_finite())
-            || (r2 - expected).abs() <= HOMOGENEITY_TOLERANCE * r2.abs().max(expected.abs());
-        if !equal {
-            return Err(refused(format!(
-                "the rate of {what} is {r1:e} at a point and {r2:e} at the point of twice its \
-                 compartments' sizes and amounts, not {expected:e}: the voxel engine sizes the \
-                 compartments in units of the voxel's volume, which gives the concentrations \
-                 of their sizes in litres only where each rate is homogeneous of degree 1 in \
-                 the compartments' sizes and the amounts (a reaction's rate an amount per time, \
-                 proportional to a volume)"
-            )));
+/// Errors: [`VoxelError::Cells`] naming the reaction or the rate rule and the cause.
+fn homogeneous(ir: &Model, volumes: &[&String]) -> Result<(), VoxelError> {
+    let mut degrees: Vec<Option<Result<Degree, String>>> = vec![None; ir.parameters.len()];
+    let mut state_degrees: Vec<Option<Result<Degree, String>>> = vec![None; ir.states.len()];
+    for volume in volumes {
+        if let Some(Symbol::Param(i)) = ir.symbol(volume) {
+            degrees[i as usize] = Some(Ok(Degree::Of(1.0)));
         }
+    }
+    let amount = |state: &sbmlsim_ir::Entity| {
+        matches!(
+            state.kind,
+            sbmlsim_ir::EntityKind::Species {
+                value: SpeciesValue::Amount,
+                ..
+            }
+        )
+    };
+    for (k, state) in ir.states.iter().enumerate() {
+        let degree = if amount(state) { 1.0 } else { 0.0 };
+        state_degrees[k] = Some(Ok(Degree::Of(degree)));
+    }
+    // The assignment rules in their order of dependency: each reads only what is before it.
+    for rule in &ir.assignment_rules {
+        let degree = {
+            let read = |symbol: Symbol| symbol_degree(&degrees, &state_degrees, symbol);
+            degree(&rule.expr, &read).map_err(|cause| {
+                let id = &ir.entity(rule.target).id;
+                format!("{cause}, in the assignment rule of '{id}'")
+            })
+        };
+        match rule.target {
+            Symbol::Param(i) => degrees[i as usize] = Some(degree),
+            Symbol::State(i) => state_degrees[i as usize] = Some(degree),
+            _ => {}
+        }
+    }
+    let read = |symbol: Symbol| symbol_degree(&degrees, &state_degrees, symbol);
+    let reactions = (ir.selections.iter())
+        .filter(|s| s.kind == SelectionKind::ReactionRate)
+        .map(|s| (format!("the reaction '{}'", s.id), &s.expr, 1.0));
+    let rules = (ir.rate_rules.iter()).filter_map(|id| match ir.symbol(id) {
+        Some(Symbol::State(k)) => {
+            let state = &ir.states[k as usize];
+            let expected = if amount(state) { 1.0 } else { 0.0 };
+            Some((
+                format!("the rate rule of '{id}'"),
+                &ir.rates[k as usize],
+                expected,
+            ))
+        }
+        _ => None,
+    });
+    for (what, expr, expected) in reactions.chain(rules) {
+        let cause = match degree(expr, &read) {
+            Ok(Degree::Zero) => continue,
+            Ok(Degree::Of(d)) if (d - expected).abs() <= DEGREE_TOLERANCE => continue,
+            Ok(Degree::Of(d)) => format!("of degree {d}, not {expected},"),
+            Ok(Degree::Truth) => "a condition, not a number,".to_string(),
+            Err(cause) => format!("of no one degree ({cause})"),
+        };
+        return Err(refused(format!(
+            "the rate of {what} is {cause} in the compartments' sizes and the amounts: the \
+             voxel engine sizes the compartments in units of the voxel's volume, which gives the \
+             concentrations of their sizes in litres only where each rate is homogeneous of \
+             degree 1 in them (a reaction's rate an amount per time, proportional to a volume, \
+             with no threshold on an amount or a volume)"
+        )));
     }
     Ok(())
 }
 
-/// The rates of the model `ir` at the states `y` and the parameters `p`, the assignment rules
-/// evaluated first in their order (the model's time 0): per reaction and per rate rule of a
-/// state, what it is, its rate and the factor by which it scales with the compartments' sizes
-/// and the amounts ([`homogeneous`]): 2 for a reaction and a species' amount, 1 for another
-/// state.
-fn rates(ir: &Model, mut y: Vec<f64>, mut p: Vec<f64>) -> Vec<(String, f64, f64)> {
-    fn read(y: &[f64], p: &[f64]) -> impl Fn(Symbol) -> f64 {
-        move |symbol| match symbol {
-            Symbol::State(i) => y[i as usize],
-            Symbol::Param(i) => p[i as usize],
-            Symbol::Time => 0.0,
-            _ => f64::NAN,
+/// The degree of the symbol `symbol` ([`Degree`]) among those of the parameters `params` and
+/// the states `states` (`None` of a parameter: of degree 0).
+fn symbol_degree(
+    params: &[Option<Result<Degree, String>>],
+    states: &[Option<Result<Degree, String>>],
+    symbol: Symbol,
+) -> Result<Degree, String> {
+    match symbol {
+        Symbol::Param(i) => params[i as usize].clone().unwrap_or(Ok(Degree::Of(0.0))),
+        Symbol::State(i) => states[i as usize].clone().unwrap_or(Ok(Degree::Of(0.0))),
+        Symbol::Time => Ok(Degree::Of(0.0)),
+        other => Err(format!("it reads {other:?}, which a model's math does not")),
+    }
+}
+
+/// The degree of the expression `expr` ([`Degree`], [`homogeneous`]), the symbols' degrees from
+/// `read`.
+///
+/// Errors: the cause, in words, where it has none.
+fn degree(expr: &Expr, read: &impl Fn(Symbol) -> Result<Degree, String>) -> Result<Degree, String> {
+    let number = |d: Degree| match d {
+        Degree::Truth => Err("it computes with a condition as a number".to_string()),
+        d => Ok(d),
+    };
+    // The one degree of terms which add, compare or bound each other.
+    let one = |degrees: &[Degree], what: &str| -> Result<Degree, String> {
+        let mut found = Degree::Zero;
+        for &d in degrees {
+            match (number(d)?, found) {
+                (Degree::Zero, _) => {}
+                (d, Degree::Zero) => found = d,
+                (Degree::Of(a), Degree::Of(b)) if (a - b).abs() <= DEGREE_TOLERANCE => {}
+                (Degree::Of(a), Degree::Of(b)) => {
+                    return Err(format!("it {what} terms of the degrees {b} and {a}"));
+                }
+                _ => unreachable!("numbers only"),
+            }
+        }
+        Ok(found)
+    };
+    let zero_degree = |d: Degree, what: &str| match number(d)? {
+        Degree::Zero => Ok(()),
+        Degree::Of(d) if d.abs() <= DEGREE_TOLERANCE => Ok(()),
+        Degree::Of(d) => Err(format!("it takes {what} of a term of degree {d}")),
+        Degree::Truth => unreachable!("numbers only"),
+    };
+    // The value of an exponent or a root's degree, a number of no symbol.
+    let constant = |e: &Expr, what: &str| {
+        let mut symbols = false;
+        e.visit_symbols(&mut |_| symbols = true);
+        let value = sbmlsim_ir::eval::eval(e, &|_| f64::NAN);
+        match !symbols && value.is_finite() {
+            true => Ok(value),
+            false => Err(format!(
+                "it takes {what} which is no number of a term of a degree"
+            )),
+        }
+    };
+    match expr {
+        Expr::Number(n) if *n == 0.0 => Ok(Degree::Zero),
+        Expr::Number(_) => Ok(Degree::Of(0.0)),
+        Expr::Bool(_) => Ok(Degree::Truth),
+        Expr::Symbol(symbol) => read(*symbol),
+        Expr::Piecewise { pieces, otherwise } => {
+            let mut values = Vec::with_capacity(pieces.len() + 1);
+            for (value, condition) in pieces {
+                if degree(condition, read)? != Degree::Truth {
+                    return Err("it takes a piece on a condition which is no comparison".into());
+                }
+                values.push(degree(value, read)?);
+            }
+            if let Some(o) = otherwise {
+                values.push(degree(o, read)?);
+            }
+            one(&values, "takes pieces of")
+        }
+        Expr::Apply { op, args } => {
+            let degrees: Vec<Degree> = (args.iter())
+                .map(|a| degree(a, read))
+                .collect::<Result<_, _>>()?;
+            match op {
+                Op::Plus | Op::Minus => one(&degrees, "adds"),
+                Op::Abs | Op::Max | Op::Min | Op::XorSign => one(&degrees, "bounds"),
+                Op::Times => {
+                    let mut sum = 0.0;
+                    let mut zero = false;
+                    for &d in &degrees {
+                        match number(d)? {
+                            Degree::Zero => zero = true,
+                            Degree::Of(d) => sum += d,
+                            Degree::Truth => unreachable!("numbers only"),
+                        }
+                    }
+                    Ok(if zero { Degree::Zero } else { Degree::Of(sum) })
+                }
+                Op::Divide => match (number(degrees[0])?, number(degrees[1])?) {
+                    (_, Degree::Zero) => Err("it divides by 0".into()),
+                    (Degree::Zero, _) => Ok(Degree::Zero),
+                    (Degree::Of(a), Degree::Of(b)) => Ok(Degree::Of(a - b)),
+                    _ => unreachable!("numbers only"),
+                },
+                Op::Power => match number(degrees[0])? {
+                    Degree::Of(d) if d.abs() <= DEGREE_TOLERANCE => {
+                        zero_degree(degrees[1], "a power")?;
+                        Ok(Degree::Of(0.0))
+                    }
+                    Degree::Of(d) => Ok(Degree::Of(d * constant(&args[1], "an exponent")?)),
+                    _ => {
+                        zero_degree(degrees[1], "a power")?;
+                        Ok(Degree::Zero)
+                    }
+                },
+                Op::Root => {
+                    let (n, x) = match args.len() {
+                        1 => (2.0, degrees[0]),
+                        _ => (constant(&args[0], "a root's degree")?, degrees[1]),
+                    };
+                    match number(x)? {
+                        Degree::Of(d) => Ok(Degree::Of(d / n)),
+                        zero => Ok(zero),
+                    }
+                }
+                Op::Eq | Op::Neq | Op::Gt | Op::Lt | Op::Geq | Op::Leq => {
+                    one(&degrees, "compares").map(|_| Degree::Truth)
+                }
+                Op::And | Op::Or | Op::Xor | Op::Not | Op::Implies => {
+                    match degrees.iter().all(|&d| d == Degree::Truth) {
+                        true => Ok(Degree::Truth),
+                        false => Err("it takes a logical operator of a number".into()),
+                    }
+                }
+                Op::Delay => {
+                    zero_degree(degrees[1], "a delay")?;
+                    number(degrees[0])
+                }
+                _ => {
+                    for &d in &degrees {
+                        zero_degree(d, &format!("the function {op:?}"))?;
+                    }
+                    Ok(Degree::Of(0.0))
+                }
+            }
         }
     }
-    for rule in &ir.assignment_rules {
-        let value = sbmlsim_ir::eval::eval(&rule.expr, &read(&y, &p));
-        match rule.target {
-            Symbol::State(i) => y[i as usize] = value,
-            Symbol::Param(i) => p[i as usize] = value,
-            _ => {}
-        }
-    }
-    let at = read(&y, &p);
-    let reactions = (ir.selections.iter())
-        .filter(|s| s.kind == SelectionKind::ReactionRate)
-        .map(|s| {
-            let rate = sbmlsim_ir::eval::eval(&s.expr, &at);
-            (format!("the reaction '{}'", s.id), rate, 2.0)
-        });
-    let rules = (ir.rate_rules.iter()).filter_map(|id| match ir.symbol(id) {
-        Some(Symbol::State(k)) => {
-            let k = k as usize;
-            let factor = match &ir.states[k].kind {
-                sbmlsim_ir::EntityKind::Species {
-                    value: SpeciesValue::Amount,
-                    ..
-                } => 2.0,
-                _ => 1.0,
-            };
-            let rate = sbmlsim_ir::eval::eval(&ir.rates[k], &at);
-            Some((format!("the rate rule of '{id}'"), rate, factor))
-        }
-        _ => None,
-    });
-    reactions.chain(rules).collect()
 }

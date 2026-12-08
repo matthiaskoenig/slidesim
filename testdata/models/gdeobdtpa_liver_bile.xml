@@ -19,8 +19,7 @@ the bile via MRP2, encoded in <a href="http://sbml.org">SBML</a> format.</p>
           <li>Gd-EOB-DTPA is not metabolized and does not enter red blood cells</li>
           <li>uptake and export are irreversible saturable transports with the Km of
 the in vitro studies (Nassif2012, Jia2014)</li>
-          <li>the bile is not a store: the biliary excretion passes on into the
-intestinal lumen (<code>GEDBIEX</code>), Gd-EOB-DTPA is not reabsorbed from the gut</li>
+          <li>the bile is a phase of the tissue: the biliary excretion stays in the bile (<code>ged_bi</code>), whose flow carries it into the biliary tree</li>
         </ul>
         <p>The content of this model has been carefully created in a manual research effort.</p>
         <h2>Terms of use</h2>
@@ -305,8 +304,7 @@ implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.</p></bo
       <species metaid="meta_ged_bi" sboTerm="SBO:0000247" id="ged_bi" name="Gd-EOB-DTPA (bile)" compartment="Vbi" initialConcentration="0" substanceUnits="mmole" hasOnlySubstanceUnits="false" boundaryCondition="false" constant="false">
         <notes>
           <body xmlns="http://www.w3.org/1999/xhtml">
-            <p>Gd-EOB-DTPA in the bile canaliculi, which pass it on into the
-intestinal lumen (<code>GEDBIEX</code>).</p>
+            <p>Gd-EOB-DTPA in the bile canaliculi, whose flow carries it into the biliary tree.</p>
           </body>
         </notes>
         <annotation>

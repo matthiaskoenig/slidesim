@@ -15,10 +15,12 @@ voxel engine's bile phase the bile is a phase of the tissue whose flow carries t
 biliary tree, so the variant drops that pass-through: the reaction `GEDBIEX`, the species
 `ged_lumen`, the compartment `Vlumen` and their ports. The excreted gadoxetate stays in the bile
 `ged_bi` (in `Vbi`), and `ged_ext`, `ged` and `ged_bi` are one conservation law. The variant's
-model id is `gdeobdtpa_liver_bile`, and its notes start with a paragraph naming this script as
-its source. Everything else is the plain model's, as libsbml writes it.
+model id is `gdeobdtpa_liver_bile`, its notes start with a paragraph naming this script as its
+source, and the notes of the model and of `ged_bi` which describe the pass-through describe the
+bile phase instead. Everything else is the plain model's, as libsbml writes it.
 """
 
+import re
 import sys
 
 import libsbml
@@ -37,6 +39,35 @@ NOTE = (
 )
 
 
+# The notes of the plain model which describe the pass-through, as patterns across their line
+# breaks, and what the variant says instead: (the element's id, the pattern, the text).
+NOTES = [
+    (
+        "gdeobdtpa_liver",
+        (
+            r"<li>the bile is not a store: the biliary excretion passes on into the\s+"
+            r"intestinal lumen \(<code>GEDBIEX</code>\), Gd-EOB-DTPA is not reabsorbed from the "
+            r"gut</li>"
+        ),
+        (
+            "<li>the bile is a phase of the tissue: the biliary excretion stays in the bile "
+            "(<code>ged_bi</code>), whose flow carries it into the biliary tree</li>"
+        ),
+    ),
+    (
+        "ged_bi",
+        (
+            r"<p>Gd-EOB-DTPA in the bile canaliculi, which pass it on into the\s+"
+            r"intestinal lumen \(<code>GEDBIEX</code>\)\.</p>"
+        ),
+        (
+            "<p>Gd-EOB-DTPA in the bile canaliculi, whose flow carries it into the biliary "
+            "tree.</p>"
+        ),
+    ),
+]
+
+
 def fail(message: str) -> None:
     """Exit 1 with `message`."""
     sys.exit(f"bile_variant.py: {message}")
@@ -48,11 +79,26 @@ def checked(status: int, what: str) -> None:
         fail(f"{what}: {libsbml.OperationReturnValue_toString(status)}")
 
 
+def renote(element: libsbml.SBase, pattern: str, text: str) -> None:
+    """Replace the one match of `pattern` in the notes of `element` by `text`."""
+    notes, found = re.subn(pattern, text, element.getNotesString())
+    if found != 1:
+        fail(
+            f"the notes of '{element.getId()}' describe the pass-through {found} times, not once"
+        )
+    checked(element.setNotes(notes), f"the notes of '{element.getId()}'")
+
+
 def variant(document: libsbml.SBMLDocument) -> None:
     """Turn the plain model of `document` into the variant in place."""
     model = document.getModel()
     if model is None or model.getId() != "gdeobdtpa_liver":
         fail("the input is not the model gdeobdtpa_liver")
+    for element, pattern, text in NOTES:
+        target = model if element == model.getId() else model.getSpecies(element)
+        if target is None:
+            fail(f"the model has no '{element}'")
+        renote(target, pattern, text)
     for element, remove in [
         (REACTION, model.removeReaction),
         (SPECIES, model.removeSpecies),

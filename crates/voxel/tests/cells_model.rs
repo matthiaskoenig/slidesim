@@ -256,9 +256,15 @@ fn compartments_are_shares_of_the_voxel_and_their_litres_are_physical() {
     // The point parameters are those sizes, then the study's parameter.
     let point: Vec<f64> = model.point(shares, t, volume).collect();
     assert_eq!(point, [0.15 * t, cells_share * t, 0.005 * t, 1.0]);
-    // The absolute tolerance, a concentration, scaled by the least share, the bile's.
-    assert_eq!(model.integration_atol(shares), 1e-9 * 0.005);
-    assert_eq!(shares.least(), 0.005);
+    // The absolute tolerance, a concentration, scaled by the lesser share of the blood and the
+    // hepatocytes (the blood's), not by the bile's.
+    assert_eq!(model.integration_atol(shares), 1e-9 * 0.15);
+    assert_eq!(shares.least(), 0.15);
+    let thin_blood = PhaseShares {
+        blood: 0.9,
+        bile: 0.005,
+    };
+    assert_eq!(thin_blood.least(), 1.0 - 0.9 - 0.005);
     // A compartment of a fixed size is its litres in every voxel: the plain model's bile of 1 L
     // and lumen of 0.1 L, in units of a voxel of 100 um and of 20 um.
     let (plain, _) = gadoxetate();
@@ -309,6 +315,105 @@ fn a_rate_not_homogeneous_in_the_volumes_is_refused_naming_it() {
             && message.contains("homogeneous of degree 1"),
         "{message}"
     );
+}
+
+/// The kinetic law of [`inline_model`]'s first reaction, `k Vb S`, in MathML.
+const LAW: &str = "<apply><times/><ci>k</ci><ci>Vb</ci><ci>S</ci></apply>";
+
+/// The model of [`inline_model`] of `S` (blood) -> `P` (cells) with the kinetic law `law` in
+/// place of `k Vb S` and the constant parameter `g = 0` beside `k`.
+fn inline_law(law: &str) -> String {
+    inline_model(
+        &UNIT,
+        &[("S", "Vb", 1.0), ("P", "Vc", 1.0)],
+        &[(&["S"], &["P"])],
+        "",
+    )
+    .replace(LAW, law)
+    .replace(
+        r#"<parameter id="k" value="1" constant="false"/>"#,
+        r#"<parameter id="k" value="1" constant="false"/><parameter id="g" value="0" constant="true"/>"#,
+    )
+}
+
+#[test]
+fn a_rate_with_a_threshold_in_the_volumes_is_refused_naming_it() {
+    // `k Vb S` while the amount `Vb S` is above 1e-6, else 0: in units of the voxel's volume
+    // (amounts of about 0.1) the first piece holds, in litres (about 1e-10 mmol in a voxel of
+    // 100 um) the other. Close to the voxel's phases both points of a factor 2 hold the first.
+    let amount = "<apply><times/><ci>Vb</ci><ci>S</ci></apply>";
+    let threshold = format!(
+        "<piecewise><piece>{LAW}<apply><gt/>{amount}<cn>1e-6</cn></apply></piece>\
+         <otherwise><cn>0</cn></otherwise></piecewise>"
+    );
+    // `k Vb S` but at least 1e-12, an amount per time, at any scale.
+    let floor = format!("<apply><max/>{LAW}<cn>1e-12</cn></apply>");
+    for (name, law, cause) in [
+        (
+            "threshold",
+            threshold,
+            "it compares terms of the degrees 1 and 0",
+        ),
+        ("floor", floor, "it bounds terms of the degrees 1 and 0"),
+    ] {
+        let message = refusal(load_inline(name, &inline_law(&law), Vec::new()));
+        assert!(
+            message.contains("the rate of the reaction 'r0' is of no one degree")
+                && message.contains(cause)
+                && message.contains("homogeneous of degree 1"),
+            "{name}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_rate_of_0_at_any_point_is_checked_for_its_degree_all_the_same() {
+    // `g S` of the constant `g = 0`: 0 at every point, a concentration per time in its form,
+    // and so any other `g` (a change of the model, a parameter of a study) gives a rate of
+    // another degree. A check of values at points takes it as homogeneous; it is refused.
+    let message = refusal(load_inline(
+        "zero_rate",
+        &inline_law("<apply><times/><ci>g</ci><ci>S</ci></apply>"),
+        Vec::new(),
+    ));
+    assert!(
+        message.contains("the rate of the reaction 'r0' is of degree 0, not 1")
+            && message.contains("homogeneous of degree 1"),
+        "{message}"
+    );
+}
+
+#[test]
+fn rates_homogeneous_through_pieces_and_bounds_are_loaded() {
+    // Pieces of the same degree on conditions of concentrations, a maximum of two amounts per
+    // time, a comparison of an amount with 0 and a concentration's Michaelis-Menten term: each
+    // homogeneous of degree 1 in the compartments' sizes and the amounts at every scale.
+    let twice = "<apply><times/><cn>2</cn><ci>k</ci><ci>Vb</ci><ci>S</ci></apply>";
+    let other = "<apply><times/><ci>k</ci><ci>Vc</ci><ci>P</ci></apply>";
+    let amount = "<apply><times/><ci>Vb</ci><ci>S</ci></apply>";
+    let saturating = "<apply><divide/><apply><times/><ci>Vb</ci><ci>S</ci></apply>\
+                      <apply><plus/><cn>0.5</cn><ci>S</ci></apply></apply>";
+    for (name, law) in [
+        (
+            "pieces",
+            format!(
+                "<piecewise><piece>{LAW}<apply><lt/><ci>S</ci><cn>0.5</cn></apply></piece>\
+                 <otherwise>{twice}</otherwise></piecewise>"
+            ),
+        ),
+        ("bound", format!("<apply><max/>{LAW}{other}</apply>")),
+        (
+            "positive",
+            format!(
+                "<piecewise><piece>{LAW}<apply><gt/>{amount}<cn>0</cn></apply></piece>\
+                 <otherwise><cn>0</cn></otherwise></piecewise>"
+            ),
+        ),
+        ("saturating", saturating.to_string()),
+    ] {
+        let loaded = load_inline(name, &inline_law(&law), Vec::new());
+        assert!(loaded.is_ok(), "{name}: {:?}", loaded.err());
+    }
 }
 
 /// The namespace declaration of MathML.

@@ -416,16 +416,27 @@ impl PhaseShares {
         1.0 - self.blood - self.bile
     }
 
-    /// The smallest share above 0 of the blood, the bile and the hepatocytes: the factor which
-    /// turns `cells.atol`, a concentration, into the integrator's absolute tolerance of an
-    /// amount in units of the voxel's volume ([`CellModel::integration_atol`]); 1 where none is
-    /// above 0.
+    /// The lesser share above 0 of the blood and the hepatocytes, `min(phi, 1 - phi - beta)`:
+    /// the factor which turns `cells.atol`, a concentration, into the integrator's absolute
+    /// tolerance of an amount in units of the voxel's volume ([`CellModel::integration_atol`]);
+    /// 1 where neither is above 0. The bile's share is left out: far below the others (0.005
+    /// against 0.15 at the defaults), it would tighten every state's tolerance by their ratio,
+    /// where its states take a concentration tolerance of `cells.atol` times this over `beta`
+    /// (3e-8 mM at the defaults, far below the bile's concentrations; the relative tolerance
+    /// still binds).
     pub fn least(&self) -> f64 {
-        [self.blood, self.bile, self.cells()]
+        [self.blood, self.cells()]
             .into_iter()
             .filter(|&share| share > 0.0)
             .fold(1.0, f64::min)
     }
+}
+
+/// The size of a compartment of `litres` L in units of a voxel of `volume_um3` um^3: its litres
+/// over the voxel's, `litres / (h^3 LITRES_PER_UM3)`, the same compartment in every voxel
+/// ([`size`], [`CellModel::point`]; the CUDA kernel computes it with the same operations).
+pub fn fixed_size(litres: f64, volume_um3: f64) -> f64 {
+    litres / (volume_um3 * LITRES_PER_UM3)
 }
 
 /// The size of the compartment of the state `k` of `model` in a voxel of the tissue fraction
@@ -439,7 +450,7 @@ pub fn size(model: &CellModel, shares: PhaseShares, k: usize, tissue: f64, volum
         CellCompartment::Blood => shares.blood * tissue,
         CellCompartment::Cells => shares.cells() * tissue,
         CellCompartment::Bile => shares.bile * tissue,
-        CellCompartment::Fixed(litres) => litres / (volume_um3 * LITRES_PER_UM3),
+        CellCompartment::Fixed(litres) => fixed_size(litres, volume_um3),
         CellCompartment::None => 1.0,
     }
 }

@@ -739,7 +739,11 @@ fn the_cells_take_the_same_steps_at_any_voxel_size() {
             (large.accepted, large.rejected),
             "{name}"
         );
-        assert!(worst <= 1e-12, "{name}: {worst:e} at value {at}");
+        // Exactly: the voxel's size enters no operation of the step.
+        assert_eq!(
+            small.values, large.values,
+            "{name}: {worst:e} at value {at}"
+        );
     }
 }
 

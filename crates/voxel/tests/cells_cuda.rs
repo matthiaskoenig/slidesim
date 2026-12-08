@@ -14,8 +14,8 @@ mod common;
 use std::sync::Arc;
 
 use common::cells::{
-    CUBIC_FAILING, POROSITY, cubic_model, engine_states, gadoxetate, inner, size, still_field,
-    tissue_box, tissue_box_at, tissue_fractions,
+    CUBIC_FAILING, POROSITY, bile_cells, cubic_model, engine_states, gadoxetate, inner, size,
+    still_field, tissue_box, tissue_box_at, tissue_fractions,
 };
 use common::reference::{Case, DEFAULT_DT};
 use common::sweep::on_cuda;
@@ -204,64 +204,89 @@ fn gpu_double_cells_equal_the_cpu_to_1e_10() {
     let model = Arc::new(model);
     let mut worst_of_all = 0.0f64;
     for case in cases() {
-        let name = case.name();
-        let perfused = Perfused::on(&dev, &case);
-        let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
-        let double = Precision::Double;
-        let mut cpu_cells = Cells::new(Arc::clone(&model), &mut cpu, 0.0, THREADS, double).unwrap();
-        let mut gpu_cells = Cells::new(Arc::clone(&model), &mut gpu, 0.0, THREADS, double).unwrap();
-        assert!(matches!(gpu_cells, Cells::Cuda(_)));
-        let mut worst = Worst::default();
-        for s in 0..(END_S / SPLIT) as usize {
-            let t = SPLIT * s as f64;
-            split_step(&mut cpu, &mut cpu_cells, t, SPLIT).unwrap();
-            split_step(&mut gpu, &mut gpu_cells, t, SPLIT).unwrap();
-            worst.update((&gpu, &gpu_cells), (&cpu, &cpu_cells));
-        }
-        let (c, g) = (cpu_cells.stats(), gpu_cells.stats());
-        let amounts = gpu_cells.amounts().unwrap();
-        eprintln!(
-            "{name}: worst relative differences: blood {:.3e}, stored {:.3e}, amounts {:.3e}; \
-             the states as written: {} values a float from the CPU's over the split steps; step \
-             attempts accepted {} / {}, rejected {} / {} (GPU / CPU), projection \
-             {:.3e} / {:.3e}; the cells' coupled amount {:.6e}",
-            worst.blood,
-            worst.stored,
-            worst.amounts,
-            worst.states_differing,
-            g.accepted,
-            c.accepted,
-            g.rejected,
-            c.rejected,
-            g.projection,
-            c.projection,
-            amounts.coupled
-        );
-        assert!(amounts.coupled > 0.0, "{name}: the cells took up nothing");
-        // The same split steps and step attempts: the device integrates each cell as the CPU
-        // does. The largest projection is a pool's move at the rounding of double (about 1e-15),
-        // which the last bits of the states set: the device's `pow` of the step control differs
-        // from the host's there (the states differ by about 4e-15), so it is held to the values'
-        // 1e-10, not to its bits.
-        assert_eq!(
-            (g.split_steps, g.accepted, g.rejected),
-            (c.split_steps, c.accepted, c.rejected),
-            "{name}: the GPU's counts and the CPU's"
-        );
-        assert!(
-            (g.projection - c.projection).abs() <= 1e-10,
-            "{name}: the GPU's projection {:e} and the CPU's {:e}",
-            g.projection,
-            c.projection
-        );
-        let all = [worst.blood, worst.stored, worst.amounts];
-        worst_of_all = all.into_iter().fold(worst_of_all, f64::max);
-        assert!(all.iter().all(|&w| w <= 1e-10), "{name}: {worst:?}");
-        // The states as written are the CPU's `float`s, or where the two doubles straddle the
-        // midpoint of two `float`s the next one.
-        assert!(worst.states_spacings <= 1.0, "{name}: {worst:?}");
+        let worst = double_against_the_cpu(&dev, &model, 0.0, &case);
+        worst_of_all = worst_of_all.max(worst);
     }
     eprintln!("worst of all cases: {worst_of_all:.3e}");
+}
+
+#[test]
+fn gpu_double_bile_cells_equal_the_cpu_to_1e_10() {
+    // The variant of the bile phase, its bile `Vbi` the voxel's share `beta t`: the kernel's
+    // third phase and its point without a fixed compartment, on the trees of 1000 um.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (spec, dir) = bile_cells();
+    let model = Arc::new(CellModel::load(&spec, &dir).unwrap());
+    assert!(model.bile && model.fixed.is_empty());
+    let case = cases().next().unwrap();
+    double_against_the_cpu(&dev, &model, BILE, &case);
+}
+
+/// The bile's share of the tissue of [`gpu_double_bile_cells_equal_the_cpu_to_1e_10`], the
+/// default `bile.fraction`.
+const BILE: f64 = 0.005;
+
+/// The cells of `model` with the bile's share `bile` on the device in double against the CPU
+/// over the run of `case` ([`END_S`]): the same split steps and step attempts, the blood, the
+/// stored states and the amounts within 1e-10 of the CPU's after every split step, the states
+/// as written the CPU's `float`s or the next; the worst relative difference.
+fn double_against_the_cpu(dev: &CudaDevice, model: &Arc<CellModel>, bile: f64, case: &Case) -> f64 {
+    let name = case.name();
+    let perfused = Perfused::on(dev, case);
+    let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(dev, Precision::Double));
+    let double = Precision::Double;
+    let mut cpu_cells = Cells::new(Arc::clone(model), &mut cpu, bile, THREADS, double).unwrap();
+    let mut gpu_cells = Cells::new(Arc::clone(model), &mut gpu, bile, THREADS, double).unwrap();
+    assert!(matches!(gpu_cells, Cells::Cuda(_)));
+    let mut worst = Worst::default();
+    for s in 0..(END_S / SPLIT) as usize {
+        let t = SPLIT * s as f64;
+        split_step(&mut cpu, &mut cpu_cells, t, SPLIT).unwrap();
+        split_step(&mut gpu, &mut gpu_cells, t, SPLIT).unwrap();
+        worst.update((&gpu, &gpu_cells), (&cpu, &cpu_cells));
+    }
+    let (c, g) = (cpu_cells.stats(), gpu_cells.stats());
+    let amounts = gpu_cells.amounts().unwrap();
+    eprintln!(
+        "{name}: worst relative differences: blood {:.3e}, stored {:.3e}, amounts {:.3e}; \
+         the states as written: {} values a float from the CPU's over the split steps; step \
+         attempts accepted {} / {}, rejected {} / {} (GPU / CPU), projection \
+         {:.3e} / {:.3e}; the cells' coupled amount {:.6e}",
+        worst.blood,
+        worst.stored,
+        worst.amounts,
+        worst.states_differing,
+        g.accepted,
+        c.accepted,
+        g.rejected,
+        c.rejected,
+        g.projection,
+        c.projection,
+        amounts.coupled
+    );
+    assert!(amounts.coupled > 0.0, "{name}: the cells took up nothing");
+    // The same split steps and step attempts: the device integrates each cell as the CPU
+    // does. The largest projection is a pool's move at the rounding of double (about 1e-15), a
+    // difference of the last bits of the states, which the device's `pow` of the step control
+    // sets apart from the host's (the states differ by about 4e-15; the projections by up to
+    // 0.2 % of themselves): on both it is at the rounding, far below the values' 1e-10.
+    assert_eq!(
+        (g.split_steps, g.accepted, g.rejected),
+        (c.split_steps, c.accepted, c.rejected),
+        "{name}: the GPU's counts and the CPU's"
+    );
+    assert!(
+        g.projection <= 1e-13 && c.projection <= 1e-13,
+        "{name}: the GPU's projection {:e} and the CPU's {:e}",
+        g.projection,
+        c.projection
+    );
+    let all = [worst.blood, worst.stored, worst.amounts];
+    assert!(all.iter().all(|&w| w <= 1e-10), "{name}: {worst:?}");
+    // The states as written are the CPU's `float`s, or where the two doubles straddle the
+    // midpoint of two `float`s the next one.
+    assert!(worst.states_spacings <= 1.0, "{name}: {worst:?}");
+    all.into_iter().fold(0.0, f64::max)
 }
 
 /// The bits of a run of the cells on `dev` in `precision` of `perfused` over [`END_S`]: the
