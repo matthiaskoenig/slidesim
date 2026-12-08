@@ -21,7 +21,7 @@ use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution, VolumeSource};
 use voxel::reduce::{Neumaier, brick_count, brick_sum, chunk_sum, chunks};
-use voxel::testing::{cuda_or_skip, sweep_parts};
+use voxel::testing::{self, WellLinks, cuda_or_skip, sweep_parts};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan};
 use voxel::{CudaDevice, Device, PerfusionProblem};
 
@@ -1036,10 +1036,16 @@ fn gpu_sweep_timings_on_set_10() {
     // launch of the graph, waited for) and the host time of the launch alone, over
     // SLIDESIM_TIMINGS_STEPS steps (20) after one that warms. SLIDESIM_TIMINGS_CASES (`beads:100`
     // or a study's `path.study.json:100`, say) runs other cases (the perfusion on the CPU's 32
-    // threads below 200 um, on CUDA from 200 um).
+    // threads below 200 um, on CUDA from 200 um). SLIDESIM_TIMINGS_LINKS `stored` or `walked`
+    // takes the well links so, else where a run keeps them.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let steps: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
+    let links = match std::env::var("SLIDESIM_TIMINGS_LINKS").as_deref() {
+        Ok("stored") => WellLinks::Stored,
+        Ok("walked") => WellLinks::FromBalls,
+        _ => WellLinks::WhereKept,
+    };
     for (mode, voxel_um) in timing_cases() {
         let start = Instant::now();
         let (spec, perfusion_spec, field, raw, options) = timing_case(&mode, voxel_um);
@@ -1060,9 +1066,12 @@ fn gpu_sweep_timings_on_set_10() {
         });
         let setup = start.elapsed().as_secs_f64();
         let built = Instant::now();
-        let flows = on_threads(32, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
+        let flows = on_threads(32, || {
+            testing::device_flows(&problem, perfusion, &dev, links)
+        })
+        .unwrap();
         let plan = built.elapsed().as_secs_f64();
-        let (cells, depth) = (flows.cells(), flows.depth());
+        let (cells, depth, stored) = (flows.cells(), flows.depth(), flows.stores_well_links());
         let mut transport = Transport::on_device(
             &flows,
             &problem,
@@ -1091,7 +1100,8 @@ fn gpu_sweep_timings_on_set_10() {
         }
         let n = f64::from(steps);
         eprintln!(
-            "{mode} at {voxel_um} um: {cells} cells, D {depth}, setup {setup:.1} s, \
+            "{mode} at {voxel_um} um: {cells} cells, D {depth}, links stored {stored}, setup \
+             {setup:.1} s, \
              the build of the flows {plan:.2} s, the plan phase with the transport {build:.2} s, \
              graph {:.1} MB; a step {:.2} ms ({:.3} us per wavefront), its launch {:.3} ms; 1200 \
              steps {:.1} s",
