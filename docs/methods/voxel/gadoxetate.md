@@ -231,7 +231,11 @@ permeability](perfusion.md#the-biles-permeability)), what it fixes is their resi
 does not change with the voxel size: a set with more terminals of B puts less bile through each
 and has lower bile pressures at the same \(k\), by the well model.
 The bile's mean residence time in the tissue is \(\beta / s\), about 1040 s, which is why the
-studies of the hepatobiliary phase run 1800 s. The secretion is small against the blood: 0.29
+studies of the hepatobiliary phase run 1800 s. The shipped one, `vessels_10_ged_trees_bile.study.json`
+([Example studies](../../examples.md#gadoxetate-on-the-voxel-grid)), keeps the cell studies' inflow,
+ged at 0.5 mM at A's and P's roots for the whole 1800 s: its aim is to show how ged distributes
+in the tissue, between the blood, the hepatocytes and the bile, under a constant supply, not the
+signal of a bolus as the plasma clears it. The secretion is small against the blood: 0.29
 uL/min per mL of tissue against a perfusion of about 1 mL/min per mL, about \(3 \times 10^{-4}\)
 of it (the finite element study puts 0.20 L/min through set 10's block of 200 cm^3, [Example
 studies](../../examples.md#gadoxetate-through-the-tissue); the voxel engine's trees perfusion is
