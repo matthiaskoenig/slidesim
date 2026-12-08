@@ -2,3 +2,10 @@
 # Open MPI's hwloc probes the X server for GPUs and prints "Authorization required" on a desktop
 # session without X authorization; slidesim needs no GL topology.
 HWLOC_COMPONENTS = "-gl"
+# A process which initializes Open MPI without mpiexec (a singleton: each test which runs on one
+# process, and the CLI run by a test) starts Open MPI's daemon `orted` by default, which keeps
+# the process's stdout and stderr open until it notices the process ended. Under load that takes
+# longer than nextest waits for a test's output to close (its `leak-timeout`), and nextest calls
+# the test LEAK. Isolated, the singleton starts no daemon (it never spawns processes); 80 ms of
+# each start less too. Open MPI 4 (MPICH starts none; under mpiexec this setting is not read).
+OMPI_MCA_ess_singleton_isolated = "1"
