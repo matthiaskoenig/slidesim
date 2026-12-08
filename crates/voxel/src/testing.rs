@@ -189,6 +189,28 @@ impl Drop for FailingSnapshots {
     }
 }
 
+/// The guard of the staged neighbours' scratch of the CUDA sweeps built while the returned
+/// [`StageGuard`] lives: each allocates past its scratch a guard of as many words as the scratch
+/// holds at most, `2 * 8 * STAGE_CELLS` ([`crate::cuda::memory::STAGE_CELLS`]), and the read of
+/// its state ([`crate::transport::Transport::state`]) fails where a kernel wrote into it. One
+/// test at a time in a process.
+pub fn guard_the_stage() -> StageGuard {
+    let words = (2 * 8 * crate::cuda::memory::STAGE_CELLS) as usize;
+    crate::transport::gpu::STAGE_GUARD.store(words, std::sync::atomic::Ordering::Relaxed);
+    StageGuard(())
+}
+
+/// The guard of [`guard_the_stage`]: while it lives, the CUDA sweeps built guard their staged
+/// neighbours' scratch; dropped, the ones built after do not.
+#[derive(Debug)]
+pub struct StageGuard(());
+
+impl Drop for StageGuard {
+    fn drop(&mut self) {
+        crate::transport::gpu::STAGE_GUARD.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The environment variable which, set to `1`, makes a test that needs a CUDA device fail where
 /// none opens instead of skipping: set on the machines with a GPU (hu-gpu).
 pub const REQUIRE_CUDA_ENV: &str = "SLIDESIM_REQUIRE_CUDA";

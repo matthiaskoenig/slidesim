@@ -248,40 +248,39 @@ __device__ __forceinline__ Around around_of(const Arrays& a, u32 v, u32 w) {
     return r;
 }
 
-// The staged neighbours of the wavefronts of at most STAGE_CELLS cells (`wavefront`): per cell
-// of such a wavefront, in the order of its cells, what it reads of its neighbours (`Around`), an
-// array of STAGE_CELLS per word: its six neighbours' slots, then with beads its bead links'
-// directions and first. The launch of a wavefront stages the next one's beside its own cells, so a
-// cell reads its neighbours in the round of its own word, side by side and coalesced, in place of
-// a round of gathers through the voxels' map after it.
-#ifndef STAGE_CELLS
-#error "the engine defines STAGE_CELLS, the most cells of a wavefront whose neighbours are staged"
-#endif
-constexpr u32 STAGED_WORDS = 8;
+// The staged neighbours of the wavefronts of at most `stride` cells (`wavefront`, the host's
+// `stage_stride`, the least of STAGE_CELLS and the plan's cells): per cell of such a wavefront, in
+// the order of its cells, what it reads of its neighbours (`Around`), an array of `stride` per
+// word: its six neighbours' slots, then with beads its bead links' directions and first. The launch
+// of a wavefront stages the next one's beside its own cells, so a cell reads its neighbours in the
+// round of its own word, side by side and coalesced, in place of a round of gathers through the
+// voxels' map after it.
 
-// Stages the cell in slot `s`, the `i`th of its wavefront, into `out` (nothing for a node).
-__device__ __forceinline__ void stage_cell(const Arrays& a, u64 s, u32 i, u32* out) {
+// Stages the cell in slot `s`, the `i`th of its wavefront, into `out` of `stride` cells per word
+// (nothing for a node).
+__device__ __forceinline__ void stage_cell(const Arrays& a, u64 s, u32 i, u32* out, u32 stride) {
     const u32 w = a.word[s], v = a.voxel[s];
     if (w & NODE) return;
     const Around r = around_of(a, v, w);
 #pragma unroll
-    for (int k = 0; k < 6; ++k) out[k * STAGE_CELLS + i] = r.nb[k];
+    for (int k = 0; k < 6; ++k) out[k * stride + i] = r.nb[k];
     if (a.bead_links != nullptr) {
-        out[6 * STAGE_CELLS + i] = r.beads;
-        out[7 * STAGE_CELLS + i] = r.first;
+        out[6 * stride + i] = r.beads;
+        out[7 * stride + i] = r.first;
     }
 }
 
-// The staged neighbours of the `i`th cell of its wavefront in `in` (`stage_cell`).
-__device__ __forceinline__ Around staged_of(const Arrays& a, const u32* in, u32 i) {
+// The staged neighbours of the `i`th cell of its wavefront in `in` of `stride` cells per word
+// (`stage_cell`).
+__device__ __forceinline__ Around staged_of(const Arrays& a, const u32* in, u32 i, u32 stride) {
     Around r;
 #pragma unroll
-    for (int k = 0; k < 6; ++k) r.nb[k] = in[k * STAGE_CELLS + i];
+    for (int k = 0; k < 6; ++k) r.nb[k] = in[k * stride + i];
     r.beads = 0;
     r.first = 0;
     if (a.bead_links != nullptr) {
-        r.beads = in[6 * STAGE_CELLS + i];
-        r.first = in[7 * STAGE_CELLS + i];
+        r.beads = in[6 * stride + i];
+        r.first = in[7 * stride + i];
     }
     return r;
 }
@@ -566,11 +565,12 @@ __device__ void ball_task(const Arrays& a, u32 t, u32 lane, double h, const REAL
 // node whose balls flow into it is its tasks'), then the tasks `tasks[task_first..task_first +
 // tasks]` a warp each (from thread `cells` rounded up to a whole warp), then the next wavefront's
 // cells `next_start..next_start + next_cells` staged into `stage_out` a thread each, where it has
-// at most STAGE_CELLS (`stage_cell`; none, `next_cells` 0, else). The cells read their neighbours
-// from `stage_in` where the last launch staged them, else through the voxels' map.
+// at most `stage_stride` (`stage_cell`; none, `next_cells` 0, else). The cells read their
+// neighbours from `stage_in` where the last launch staged them, else through the voxels' map.
 extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
     wavefront(const Arrays a, u32 start, u32 cells, u32 task_first, u32 tasks,
-              const u32* stage_in, u32* stage_out, u32 next_start, u32 next_cells) {
+              const u32* stage_in, u32* stage_out, u32 stage_stride, u32 next_start,
+              u32 next_cells) {
     constexpr u32 WARPS = WAVEFRONT_THREADS / 32;
     __shared__ double stack[WARPS][2 * 32];
     __shared__ u32 blocks[WARPS][32];
@@ -589,7 +589,7 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
         const u32 w = a.word[s], v = a.voxel[s];
         asm volatile("" : : "r"(v));
         if (stage_in != nullptr) {
-            const Around around = staged_of(a, stage_in, t);
+            const Around around = staged_of(a, stage_in, t, stage_stride);
             if (!(w & NODE)) {
                 tissue_cell<true>(a, s, v, slot_tissue(w), around, h, u, next);
             } else if (!(w & BALL)) {
@@ -607,7 +607,7 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
     const u32 task_threads = cell_threads + 32 * tasks;
     if (t >= task_threads) {
         const u32 i = t - task_threads;
-        if (i < next_cells) stage_cell(a, (u64)next_start + i, i, stage_out);
+        if (i < next_cells) stage_cell(a, (u64)next_start + i, i, stage_out, stage_stride);
         return;
     }
     const u32 task = (t - cell_threads) / 32;

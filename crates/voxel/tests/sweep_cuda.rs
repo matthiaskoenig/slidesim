@@ -915,6 +915,27 @@ fn the_sweep_reads_back_the_state_in_voxel_order() {
     assert_eq!(transport.nodes().unwrap(), nodes);
 }
 
+#[test]
+fn the_staged_neighbours_stay_within_their_scratch_on_a_small_plan() {
+    // A channel of 20 voxels between two beads has far fewer cells than STAGE_CELLS, and its
+    // every wavefront but the first is staged, with its bead links: the kernels write and read
+    // the staged neighbours within the scratch the host allocates for its cells, a guard past it
+    // untouched, in both precisions.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _guard = testing::guard_the_stage();
+    let (problem, flow) = source_channel(20, 1e6, 0.0);
+    for precision in [Precision::Double, Precision::Single] {
+        let options = VoxelOptions::default();
+        let field = channel_field(300.0);
+        let mut transport = on_cuda(&problem, &flow, &field, &options, 1.0, &dev, precision);
+        transport.advance(10.0).unwrap();
+        assert_eq!(transport.steps(), 10);
+        if let Err(e) = transport.state() {
+            panic!("{precision:?}: {e}");
+        }
+    }
+}
+
 /// The free memory of `dev` now.
 fn free_now(dev: &CudaDevice) -> u64 {
     dev.free_memory().unwrap()

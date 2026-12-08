@@ -29,6 +29,7 @@
 //! cells has the shape of [`crate::reduce`], through the voxels' slots ([`Flows::voxel_slots`])
 //! and the nodes': in double the CPU's bits in the values and in the amounts alike.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cudarc::driver::{
@@ -42,7 +43,7 @@ use super::sweep::boundary_totals;
 use super::{BallChunkSums, DeviceBlood, PendingLevels};
 use crate::VoxelError;
 use crate::cuda::memory::{
-    Buffer, Released, STAGE_CELLS, stage_words, transport_bytes, transport_part,
+    Buffer, Released, stage_stride, stage_words, transport_bytes, transport_part,
 };
 use crate::cuda::wells::wells_source;
 use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
@@ -269,11 +270,36 @@ fn launch_of(w: &Wavefront, staged: u32) -> LaunchConfig {
     linear(threads, WAVEFRONT_THREADS)
 }
 
+/// The words of a guard past the staged neighbours' scratch of the sweeps built while a test's
+/// [`crate::testing::guard_the_stage`] lives, each [`STAGE_CANARY`]: 0, none, else the reads of a
+/// sweep's state fail where a kernel wrote into it.
+pub(crate) static STAGE_GUARD: AtomicUsize = AtomicUsize::new(0);
+
+/// The word of the guard past the staged neighbours' scratch ([`STAGE_GUARD`]).
+const STAGE_CANARY: u32 = 0xa5a5_a5a5;
+
 /// Whether the cells of the wavefront `d` of `wavefronts` read their neighbours staged by the
-/// launch before (`sweep.cu`'s `stage_cell`): every wavefront but the first of at most
-/// [`STAGE_CELLS`] cells.
-fn staged(wavefronts: &[Wavefront], d: usize) -> bool {
-    d > 0 && u64::from(wavefronts[d].cells) <= STAGE_CELLS
+/// launch before (`sweep.cu`'s `stage_cell`): every wavefront but the first of at most `stride`
+/// cells ([`stage_stride`]).
+fn staged(wavefronts: &[Wavefront], d: usize, stride: u64) -> bool {
+    d > 0 && u64::from(wavefronts[d].cells) <= stride
+}
+
+/// The staged neighbours' scratch of `words` words on `device`, all 0, and past it `guard` words
+/// of [`STAGE_CANARY`] ([`STAGE_GUARD`]).
+///
+/// Errors: [`VoxelError::Cuda`] where the allocation or the copy fails.
+fn stage_scratch(
+    device: &CudaDevice,
+    words: usize,
+    guard: usize,
+) -> Result<Buffer<u32>, VoxelError> {
+    if guard == 0 {
+        return Buffer::zeros(device, words);
+    }
+    let mut host = vec![0u32; words + guard];
+    host[words..].fill(STAGE_CANARY);
+    Buffer::from_host(device, &host)
 }
 
 /// The kernels of the sweep.
@@ -368,6 +394,8 @@ pub(crate) struct Sweep<R: Real> {
     /// The staged neighbours of two wavefronts, the one stepped and the next, a half each
     /// ([`stage_words`]): the wavefront `d` reads the half `d % 2`.
     stage: Buffer<u32>,
+    /// The words of the guard past `stage` ([`STAGE_GUARD`]), 0 without one.
+    stage_guard: usize,
     /// The addresses of the buffers and the constants, as the kernels take them.
     arrays: ArraysArg,
     /// The parts of the sums over the cells, as the kernels take them.
@@ -421,9 +449,8 @@ impl<R: Real> Sweep<R> {
             transport_bytes(&flows.sizes, &flows.counts, launches, R::PRECISION),
         )?;
         let wt = format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}");
-        let stage = format!("-DSTAGE_CELLS={STAGE_CELLS}");
         let source = format!("{REDUCE}\n{}\n{}\n{SOURCE}", wells_source(), beads_source());
-        let options = [wt.as_str(), stage.as_str()];
+        let options = [wt.as_str()];
         let module = device.module("sweep", &source, R::PRECISION, &options)?;
         let k = Kernels {
             wavefront: module.function("wavefront")?,
@@ -459,6 +486,7 @@ impl<R: Real> Sweep<R> {
             }),
             None => None,
         };
+        let stage_guard = STAGE_GUARD.load(Ordering::Relaxed);
         let mut sweep = Sweep {
             device: device.clone(),
             k,
@@ -478,7 +506,8 @@ impl<R: Real> Sweep<R> {
             node_values: Mutex::new(Buffer::zeros(&device, nodes)?),
             step: Buffer::zeros(&device, 3 + 2 * boundaries)?,
             step_host: vec![0; 3 + 2 * boundaries],
-            stage: Buffer::zeros(&device, stage_words(&flows.sizes) as usize)?,
+            stage: stage_scratch(&device, stage_words(&flows.sizes) as usize, stage_guard)?,
+            stage_guard,
             arrays: ArraysArg::default(),
             parts_arg: PartsArg::default(),
             graph: None,
@@ -682,14 +711,20 @@ impl<R: Real> Sweep<R> {
         let arrays = &self.arrays;
         if self.advect {
             let fronts = &self.flows.wavefronts;
-            // The halves of the staged neighbours.
+            // The halves of the staged neighbours, `stride` cells per word.
+            let stride = stage_stride(&self.flows.sizes);
+            let stage_stride = stride as u32;
             let half = stage_words(&self.flows.sizes) / 2;
             let stage = address(&self.stage, stream);
             let halves = [stage, stage + 4 * half];
             for (d, w) in fronts.iter().enumerate() {
-                let stage_in = if staged(fronts, d) { halves[d % 2] } else { 0 };
+                let stage_in = if staged(fronts, d, stride) {
+                    halves[d % 2]
+                } else {
+                    0
+                };
                 let (stage_out, next_start, next_cells) =
-                    if d + 1 < fronts.len() && staged(fronts, d + 1) {
+                    if d + 1 < fronts.len() && staged(fronts, d + 1, stride) {
                         let next = &fronts[d + 1];
                         (halves[(d + 1) % 2], next.start, next.cells)
                     } else {
@@ -706,6 +741,7 @@ impl<R: Real> Sweep<R> {
                     &w.tasks,
                     &stage_in,
                     &stage_out,
+                    &stage_stride,
                     &next_start,
                     &next_cells
                 )?;
@@ -742,6 +778,32 @@ impl<R: Real> Sweep<R> {
     /// The concentration of each slot.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    /// Checks the guard past the staged neighbours' scratch ([`STAGE_GUARD`]), if any.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails or a kernel wrote into the guard.
+    fn check_stage_guard(&self) -> Result<(), VoxelError> {
+        if self.stage_guard == 0 {
+            return Ok(());
+        }
+        let words = stage_words(&self.flows.sizes) as usize;
+        let what = "the guard of the staged neighbours from the device";
+        let guard = download(
+            &self.device,
+            &self.stage,
+            words..words + self.stage_guard,
+            what,
+        )?;
+        match guard.iter().position(|&w| w != STAGE_CANARY) {
+            None => Ok(()),
+            Some(k) => Err(VoxelError::Cuda(format!(
+                "a kernel wrote {} of the {} words of the guard past the staged neighbours' \
+                 scratch of {words} words, the first {k} words past its end",
+                guard.iter().filter(|&&w| w != STAGE_CANARY).count(),
+                self.stage_guard
+            ))),
+        }
+    }
+
     fn values(&self) -> Result<Vec<R>, VoxelError> {
         let what = "the concentrations from the device";
         download(
@@ -784,6 +846,7 @@ impl<R: Real> DeviceTransport for Sweep<R> {
     }
 
     fn state(&self) -> Result<Vec<f64>, VoxelError> {
+        self.check_stage_guard()?;
         let u = self.values()?;
         Ok((self.flows.cell_slots().par_iter())
             .map(|&s| u[s as usize].to_f64())
