@@ -165,7 +165,8 @@ fn default_bile_viscosity() -> f64 {
 ///
 /// Of the 1.6 kPa drop from the highest pressure to the root, the tissue carries 33 Pa (it is
 /// close to one pressure), the well of B's terminal nearest the highest pressure 1227 Pa and B's
-/// edges 340 Pa, which no `k` changes. So `k` in effect fits the resistance of the openings of set
+/// edges 340 Pa, which do not scale with `k` (328 Pa at 0.108, as the flows among the terminals
+/// shift). So `k` in effect fits the resistance of the openings of set
 /// 10's 11 terminals of B (radius 84 um), `Q mu / (4 pi k r_w)` each by the well conductance:
 /// analytic, with no voxel size, hence the same value on every grid. A set with more terminals of
 /// B puts less flow through each, and its bile pressures at this `k` are lower by the well model,

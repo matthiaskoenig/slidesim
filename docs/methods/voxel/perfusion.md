@@ -603,7 +603,7 @@ bile_calibration --study testdata/studies/voxels/vessels_10_ged_trees_bile.study
 ```
 
 The drop from the highest pressure to the root is that of the tissue and the wells, whose
-conductances are proportional to \(k\), and of B's edges, which no \(k\) changes, so it is
+conductances are proportional to \(k\), and of B's edges, which do not scale with \(k\), so it is
 close to \(c / k + d\): from `--k-start` (the study's `bile.k` by default) a first step takes it
 as \(c / k\), then secant steps on \(\ln k\) of \(\ln(p_{\max} - p_{\text{root}}) - \ln(2000 -
 p_{\text{root}})\) end it when the highest pressure is within 1 % of the target. Each solve is the
@@ -661,10 +661,11 @@ model's openings, not a second calibration; they are measured with the runs of t
 **The root's pressure.** `B_root` is 400 Pa, the 3.0 +- 2.5 mmHg measured in the common bile duct
 of healthy volunteers ([Gadoxetate](gadoxetate.md#the-bile-phase)). The root's pressure shifts
 every bile pressure by the same amount and changes no flow, so it sets the drop the calibration
-fits: 1.6 kPa from the highest bile pressure to the root. B's edges take 340 Pa of it at any
-\(k\) (Poiseuille's conductances at the bile's viscosity), so \(k\) sets the other 1260 Pa,
-nearly all across the openings; no \(k\) takes the highest pressure below about
-\(p_{\text{root}} + 340\) Pa. With the root at 1000 Pa, as before the measured value was taken,
+fits: 1.6 kPa from the highest bile pressure to the root. B's edges take 340 Pa of it, by
+Poiseuille's conductances at the bile's viscosity, which do not scale with \(k\), so \(k\) sets
+the other 1260 Pa, nearly all across the openings. The edges' drop moves a little with \(k\), as
+the flows among the terminals and the highest voxel shift (328 Pa at \(k\) = 0.108), so the
+highest pressure stays above about \(p_{\text{root}}\) + 330 to 340 Pa whatever \(k\) is. With the root at 1000 Pa, as before the measured value was taken,
 the same target left \(k\) 670 Pa to set and gave \(k\) = 0.108 um^2; at that root the default
 \(k\) of 0.0609 would give a highest pressure of about 2.6 kPa.
 

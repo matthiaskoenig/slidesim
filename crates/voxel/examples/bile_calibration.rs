@@ -365,13 +365,15 @@ fn calibrate(args: &Args, on_solve: &mut (dyn FnMut(&Value) + Send)) -> Result<V
         // The points `(k, highest pressure)` solved so far.
         let first = args.k_start.unwrap_or(bile.k);
         let (highest, edges) = solve(first)?;
-        // No k takes the highest pressure below the root's and B's edges' drop to the terminal
-        // nearest the highest voxel: the edges' conductances are Poiseuille's, not k's.
+        // The highest pressure stays above the root's and B's edges' drop to the terminal nearest
+        // the highest voxel: the edges' conductances are Poiseuille's, not k's. The drop moves a
+        // little with k (the flows among the terminals and the highest voxel shift: 340 Pa at
+        // 0.0609 um^2, 328 Pa at 0.108 on set 10), so the first solve's is the bound's estimate.
         if args.target_pa <= root + edges {
             return Err(format!(
                 "--target-pa {} is not above the root's pressure and the drop along B's edges to \
-                 the terminal nearest the highest pressure, {:.1} Pa at the first k, which no k \
-                 changes",
+                 the terminal nearest the highest pressure, {:.1} Pa at the first k, which k \
+                 changes little",
                 args.target_pa,
                 root + edges
             ));
@@ -498,14 +500,15 @@ mod tests {
 
     #[test]
     fn a_target_no_k_reaches_is_refused_naming_the_drop_along_b() {
-        // B's edges carry about 340 Pa from the terminal nearest the highest voxel to the root
-        // at any k: no k brings the highest pressure down to 700 Pa, 300 Pa above the root.
+        // B's edges carry 328 to 340 Pa from the terminal nearest the highest voxel to the root
+        // between k 0.108 and 0.0609: a highest pressure of 700 Pa, 300 Pa above the root, is
+        // out of reach.
         let error = calibrate(&shipped(1000.0, 700.0), &mut |_| {}).unwrap_err();
         let prefix = "--target-pa 700 is not above the root's pressure and the drop along B's \
                       edges to the terminal nearest the highest pressure, ";
         assert!(error.starts_with(prefix), "{error}");
         assert!(
-            error.ends_with(" Pa at the first k, which no k changes"),
+            error.ends_with(" Pa at the first k, which k changes little"),
             "{error}"
         );
     }

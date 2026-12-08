@@ -144,7 +144,8 @@ in rats is 21.8 cmH2O, 2.1 kPa, Cotting and Reichen 1989) with the default secre
 run per set is part of the work, and the default is the set 10 value with its derivation in the
 contract docs, as the perfusion's `k_across` and terminal conductance totals have theirs.
 With `B_root` at 400 Pa (the user's decision of 2026-12-08) the calibration on set 10 gives
-`k` = 0.0609 um^2 (0.060932 at 100 um, the same to three digits at 200, 400 and 1000 um); with
+`k` = 0.0609 um^2 (0.060932 at 100 um, 0.060937 at 200 um, 0.060941 at 400 um and 0.060934 at
+1000 um, the table of perfusion.md); with
 the 1000 Pa first chosen it gave 0.108.
 
 ### The bile field

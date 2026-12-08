@@ -1083,6 +1083,9 @@ fn the_observation_takes_of_the_driver_what_it_counts() {
     let Some(dev) = cuda_or_skip() else { return };
     // No other test of the process allocates meanwhile.
     let _alone = voxel::testing::device_alone();
+    if !voxel::testing::process_memory_or_skip(&dev) {
+        return;
+    }
     let own = || voxel::testing::process_memory(&dev).unwrap();
     let perfused = Perfused::on(&dev, &trees_400(), false);
     let observation = perfused.host_observation(None);
@@ -1134,6 +1137,9 @@ fn at_100_um_the_observation_takes_of_the_driver_no_more_than_it_counts() {
     // process (.config/nextest.toml), which no other test allocates in meanwhile.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
+    if !voxel::testing::process_memory_or_skip(&dev) {
+        return;
+    }
     let own = || voxel::testing::process_memory(&dev).unwrap();
     let model = gadoxetate().0;
     let shipped = |mode: &str| -> Vec<VoxelRegion> {

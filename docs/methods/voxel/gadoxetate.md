@@ -222,7 +222,8 @@ the root's pressure shifts every bile pressure by the same amount and changes no
 set what `k` is calibrated for: the target of 2 kPa leaves a drop of 1.6 kPa from the highest bile
 pressure to the root: 33 Pa of it in the tissue, which is close to one pressure, 1227 Pa across
 the well of B's terminal nearest the highest pressure, from its ball to its node, and 340 Pa along
-B's edges, which no \(k\) changes. With the root at 1000 Pa the same target took \(k\) = 0.108
+B's edges, which do not scale with \(k\) (they move a little as the flows among the terminals
+shift: 328 Pa at \(k\) = 0.108). With the root at 1000 Pa the same target took \(k\) = 0.108
 um^2.
 
 The permeability is calibrated once on set 10 and used for every set. Since the drop sits across

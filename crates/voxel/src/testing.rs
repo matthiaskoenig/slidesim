@@ -27,10 +27,12 @@ pub fn trim_pool(device: &CudaDevice) -> Result<(), VoxelError> {
 /// the device (NVML's, through `nvidia-smi --query-compute-apps=pid,used_memory`, in whole MiB):
 /// unlike the device's free memory ([`CudaDevice::free_memory`]) it does not move with what other
 /// processes on the same device allocate meanwhile. A test that measures what the engine takes
-/// of the driver on a shared device measures the change of it.
+/// of the driver on a shared device measures the change of it, after
+/// [`process_memory_or_skip`].
 ///
 /// Errors: [`VoxelError::Cuda`] where `nvidia-smi` does not run or fails, or does not list this
-/// process on the device (it holds no context there).
+/// process on the device (its pid is another than the driver's, as in a container's own pid
+/// namespace, or `nvidia-smi` lists no processes, as under MIG).
 pub fn process_memory(device: &CudaDevice) -> Result<u64, VoxelError> {
     let uuid = device.uuid()?;
     let output = std::process::Command::new("nvidia-smi")
@@ -42,7 +44,6 @@ pub fn process_memory(device: &CudaDevice) -> Result<u64, VoxelError> {
         ])
         .output()
         .map_err(|e| VoxelError::Cuda(format!("nvidia-smi, this process's memory: {e}")))?;
-    let text = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
         return Err(VoxelError::Cuda(format!(
             "nvidia-smi, this process's memory on {uuid}: {} {}",
@@ -50,19 +51,54 @@ pub fn process_memory(device: &CudaDevice) -> Result<u64, VoxelError> {
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    let pid = std::process::id().to_string();
-    let mib = (text.lines())
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mib = process_mib(&text, std::process::id())
+        .map_err(|e| VoxelError::Cuda(format!("{e} on {uuid}")))?;
+    Ok(mib << 20)
+}
+
+/// The memory in MiB of the process `pid` in `csv`, the lines `pid, used_memory` of
+/// `nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,nounits`.
+///
+/// Errors: where no line names `pid` (the process holds no context on the device, or its pid is
+/// another than the driver's, as in a container's own pid namespace or under MIG, where
+/// `nvidia-smi` lists no processes) or its memory is not a whole number.
+pub(crate) fn process_mib(csv: &str, pid: u32) -> Result<u64, String> {
+    let pid = pid.to_string();
+    let used = (csv.lines())
         .filter_map(|line| line.split_once(','))
         .find(|(p, _)| p.trim() == pid)
-        .map(|(_, used)| used.trim().parse::<u64>())
+        .map(|(_, used)| used.trim())
         .ok_or_else(|| {
-            VoxelError::Cuda(format!(
-                "nvidia-smi lists no memory of this process ({pid}) on {uuid}: {}",
-                text.trim()
-            ))
-        })?
-        .map_err(|e| VoxelError::Cuda(format!("nvidia-smi, this process's memory: {e}")))?;
-    Ok(mib << 20)
+            format!(
+                "nvidia-smi lists no memory of this process ({pid}) among {:?}",
+                csv.trim()
+            )
+        })?;
+    used.parse::<u64>()
+        .map_err(|e| format!("nvidia-smi, the memory of this process ({pid}): {used:?}: {e}"))
+}
+
+/// Whether a test can measure this process's memory on `device` ([`process_memory`]): `true`
+/// where it can; else, where `SLIDESIM_REQUIRE_CUDA` is `1`, a panic naming why, otherwise a
+/// printed `SKIP` naming why and `false`, the test to return.
+///
+/// # Panics
+///
+/// Where the memory cannot be measured and `SLIDESIM_REQUIRE_CUDA` is `1`.
+pub fn process_memory_or_skip(device: &CudaDevice) -> bool {
+    match process_memory(device) {
+        Ok(_) => true,
+        Err(e) => {
+            if std::env::var(REQUIRE_CUDA_ENV).is_ok_and(|v| v == "1") {
+                panic!(
+                    "{REQUIRE_CUDA_ENV}=1 and this process's device memory cannot be measured: {e}"
+                );
+            }
+            eprintln!("SKIP: this process's device memory cannot be measured ({e})");
+            false
+        }
+    }
 }
 
 /// The CUDA devices of a test process, which its tests share or take alone ([`device_shared`],
@@ -486,4 +522,33 @@ pub fn device_grid_dot(
     b: &[f64],
 ) -> Result<f64, VoxelError> {
     cuda::tissue_dot(device, dims, a, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::process_mib;
+
+    #[test]
+    fn the_memory_of_this_process_is_read_from_its_line() {
+        let csv = "1234, 512\n5678, 203\n";
+        assert_eq!(process_mib(csv, 5678), Ok(203));
+        assert_eq!(process_mib(csv, 1234), Ok(512));
+    }
+
+    #[test]
+    fn a_process_nvidia_smi_does_not_list_is_an_error_naming_it() {
+        // Another pid namespace (a container) or MIG, where no process is listed.
+        for csv in ["1234, 512\n", "", "No running processes found\n"] {
+            let error = process_mib(csv, 42).unwrap_err();
+            assert!(
+                error.starts_with("nvidia-smi lists no memory of this process (42) among "),
+                "{error}"
+            );
+        }
+        let error = process_mib("42, [N/A]\n", 42).unwrap_err();
+        assert!(
+            error.starts_with("nvidia-smi, the memory of this process (42): \"[N/A]\": "),
+            "{error}"
+        );
+    }
 }

@@ -99,7 +99,7 @@ Each PR is green in CI and carries in its description the output of `SLIDESIM_RE
 **Interfaces:**
 - Produces:
   - `#[serde(rename_all = "lowercase")] pub enum Phase { #[default] Blood, Bile }`; `FieldSpec.phase: Phase` (`#[serde(default, skip_serializing_if = ...)]`).
-  - `Study.bile: Option<Bile>`; `pub struct Bile { pub fraction: f64 /* 0.005 */, pub secretion_per_s: f64 /* 4.8e-6 */, pub viscosity: f64 /* 0.001 */, pub k: f64 /* required until Task 14 */, pub root_pressure_pa: f64 /* 1000 */, pub terminal_ball_um: Option<f64>, pub terminal_conductance_total_um3_per_s_pa: Option<f64> }`, each default a `fn` in `study.rs`, the docs stating the spec's derivations.
+  - `Study.bile: Option<Bile>`; `pub struct Bile { pub fraction: f64 /* 0.005 */, pub secretion_per_s: f64 /* 4.8e-6 */, pub viscosity: f64 /* 0.001 */, pub k: f64 /* required until Task 14 */, pub root_pressure_pa: f64 /* 400 */, pub terminal_ball_um: Option<f64>, pub terminal_conductance_total_um3_per_s_pa: Option<f64> }`, each default a `fn` in `study.rs`, the docs stating the spec's derivations.
   - `VolumeLink.bile: Option<String>`; `Shares.bile: Option<f64>` (a bile field's phase; default the blood table's r1 at `field_t`).
   - `pub fn check_voxel_bile(study: &Study, spec: &VoxelSpec) -> Result<(), ContractError>`, called by `check_voxels`; `voxel_field(field: &FieldSpec, bile: Option<&Bile>) -> Result<VoxelField, ContractError>` with `VoxelField.phase: Phase` (a bile field's porosity is `bile.fraction`).
   - `voxel::run` refuses a study with `bile` or a bile field: `VoxelError::Contract` "bile: the voxel engine does not run the bile phase yet (docs/superpowers/plans/2026-12-07-voxel-biliary.md, Task 10)"; removed by Task 10.
