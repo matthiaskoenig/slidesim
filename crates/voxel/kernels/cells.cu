@@ -37,13 +37,13 @@
 // the linked ones, the bile `B' = volume y[CELL_BILE_LINK]`, `u_bile = REAL(B' / S_bile)` (0
 // where B' <= 0) and in single its register `B' - S_bile u_bile`, the blood `A' = volume (T -
 // sum_{k != CELL_LINK} w_k y_k) / w_link`, `u = REAL(A' / S)` (0 where A' <= 0) and in single
-// the register `A' - S u`. A cell whose integration fails changes nothing. The counts of the split step are integer atomics (`counts`): the
-// failure as the least `slot << 32 | status` (the integrator's status as it returns it, its 32
-// bits: 1 where the step fell below its least, 2 where the step attempts ran out, any other a
-// status it does not define), the accepted and rejected step attempts, and the largest
-// projection `|T - s| / max(T, atol sum_k |w_k|)` as the bits of a non-negative double, whose
-// order is that of the doubles. No atomic adds a float and no value is written by two threads: a
-// split step gives the same bits on every run.
+// the register `A' - S u`. A cell whose integration fails changes nothing. The counts of the
+// split step are integer atomics (`counts`): the failure as the least `slot << 32 | status` (the
+// integrator's status as it returns it, its 32 bits: 1 where the step fell below its least, 2
+// where the step attempts ran out, any other a status it does not define), the accepted and
+// rejected step attempts, and the largest projection `|T - s| / max(T, atol sum_k |w_k|)` as the
+// bits of a non-negative double, whose order is that of the doubles. No atomic adds a float and
+// no value is written by two threads: a split step gives the same bits on every run.
 
 #if !defined(CELL_POINT) || !defined(CELL_N) || !defined(CELL_LINK) || !defined(CELL_MAX_STEPS)
 #error "CELL_POINT, CELL_N, CELL_LINK, CELL_MAX_STEPS: undefined (the engine defines them)"
