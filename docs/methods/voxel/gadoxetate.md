@@ -122,8 +122,9 @@ the voxel's \(\beta\, \theta\, V\).
 
 **The tolerance as a concentration.** `cells.atol` is a concentration in mM. The integrator's
 absolute tolerance, one number for every state of every voxel, is `cells.atol` times
-\(\min(\phi, 1 - \phi - \beta)\), the same in every voxel, so the error control does not depend
-on the voxel's size. The bile's share is left out of the minimum: \(\beta\) is 30 times below
+\(\min(\phi, 1 - \phi - \beta)\), the same in every voxel, so the error control of the blood's,
+the hepatocytes' and the bile's states does not depend on the voxel's size (that of a
+compartment of a fixed size does: [Cell models](cells.md#the-ode-per-voxel)). The bile's share is left out of the minimum: \(\beta\) is 30 times below
 \(\phi\) at the defaults and would tighten every state by that much, while the bile's
 concentrations are already controlled to about \(3 \times 10^{-8}\) mM at the shipped studies'
 `cells.atol` of \(10^{-9}\) mM in a voxel all tissue ([Cell models](cells.md#the-ode-per-voxel)).

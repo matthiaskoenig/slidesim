@@ -259,10 +259,12 @@ impl CellModel {
     /// The integrator's absolute tolerance of the amounts in units of the voxel's volume in a
     /// voxel of the phases `shares`: `cells.atol`, a concentration, times the lesser share of the
     /// blood and the hepatocytes ([`PhaseShares::least`]), the same in every voxel of a run, so
-    /// that the error control does not depend on the voxel's size. In a voxel of the tissue
-    /// fraction `t` a phase of the share `s` takes the concentration tolerance
+    /// that the error control of the phases' states does not depend on the voxel's size. In a
+    /// voxel of the tissue fraction `t` a phase of the share `s` takes the concentration tolerance
     /// `cells.atol least / (s t)`: at most `cells.atol / t` in the blood and the hepatocytes,
-    /// `cells.atol least / (beta t)` in the bile.
+    /// `cells.atol least / (beta t)` in the bile. A compartment of a fixed size is not a phase:
+    /// its size in units of the voxel's volume ([`fixed_size`]) grows as the voxel shrinks, so its
+    /// states' concentration tolerance `cells.atol least / size` does depend on the voxel.
     pub fn integration_atol(&self, shares: PhaseShares) -> f64 {
         self.atol * shares.least()
     }

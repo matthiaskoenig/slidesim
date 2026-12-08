@@ -28,29 +28,28 @@ Each voxel \(v\) integrates its own initial value problem
 \frac{d\mathbf{y}_v}{dt} = \mathbf{f}(t, \mathbf{y}_v, \lambda_v),
 \]
 
-with the states \(\mathbf{y}_v\) of the model and the parameters \(\lambda_v\) of the
-voxel.
-The model's compartments are the voxel's phases in units of the voxel's volume \(H = h^3\): the
-plasma `Vext` is the voxel's blood share \(\phi\, \theta\), the liver `Vli` its hepatocytes'
-\((1 - \phi - \beta)\, \theta\) and, in the variant of the bile phase, the bile `Vbi` its bile
-share \(\beta\, \theta\) (\(\phi\) the porosity of the field, \(\beta\) the study's
-`bile.fraction`, 0 without bile, \(\theta\) the tissue fraction). In litres these are the
-voxel's \(\phi\, \theta\, H\), \((1 - \phi - \beta)\, \theta\, H\) and \(\beta\, \theta\, H\)
-times \(10^{-15}\) L per um^3 (`voxel::cells::LITRES_PER_UM3`, the one conversion). The shares
-give the concentrations of those litres because every rate of the model is homogeneous of degree
-1 in its compartments' sizes and amounts: scaling both by \(c\) scales the rate of each species
-by \(c\) and leaves its concentrations. The gadoxetate model is: each rate law is proportional to
-`Vli` (the uptake `GEDIM_OATP1B1` and `GEDIM_OATP1B3`, the export `GEDEX2PL` and the excretion
-`GEDEX`). The load of a cell model checks it from the form of the math, not from values at a
-point: the compartments and the amounts are of degree 1, the parameters of degree 0, a product
-adds its factors' degrees, a sum, a maximum or the pieces of a `piecewise` take the one degree of
-their terms, a comparison takes two sides of one degree, any other function terms of degree 0.
-It refuses a reaction's rate of another degree than 1 (a rate rule's of another than its
-state's), naming the reaction, so a threshold on an amount or a volume (a `piecewise` on
-`V S > 1e-6`, a `max` with a number), which would take one branch at the voxel's scale and the
-other in litres, is refused too. So the model's amounts are per voxel volume: times \(H \cdot 10^{-15}\) they are mmol,
-and an amount of the engine in mM um^3 times \(10^{-15}\) is one in mmol. The species `ged_ext`
-of the model is the blood concentration of the field `ged`.
+with the states \(\mathbf{y}_v\) of the model and the parameters \(\lambda_v\) of the voxel. The
+model's compartments are the voxel's phases in units of the voxel's volume \(H = h^3\): the plasma
+`Vext` is the voxel's blood share \(\phi\, \theta\), the liver `Vli` its hepatocytes' \((1 - \phi -
+\beta)\, \theta\) and, in the variant of the bile phase, the bile `Vbi` its bile share \(\beta\,
+\theta\) (\(\phi\) the porosity of the field, \(\beta\) the study's `bile.fraction`, 0 without bile,
+\(\theta\) the tissue fraction). In litres these are the voxel's \(\phi\, \theta\, H\), \((1 - \phi
+- \beta)\, \theta\, H\) and \(\beta\, \theta\, H\) times \(10^{-15}\) L per um^3
+(`voxel::cells::LITRES_PER_UM3`, the one conversion). The shares give the concentrations of those
+litres because every rate of the model is homogeneous of degree 1 in its compartments' sizes and
+amounts: scaling both by \(c\) scales the rate of each species by \(c\) and leaves its
+concentrations. The gadoxetate model is: each rate law is proportional to `Vli` (the uptake
+`GEDIM_OATP1B1` and `GEDIM_OATP1B3`, the export `GEDEX2PL` and the excretion `GEDEX`). The load of a
+cell model checks it from the form of the math, not from values at a point: the compartments and the
+amounts are of degree 1, the parameters of degree 0, a product adds its factors' degrees, a sum, a
+maximum or the pieces of a `piecewise` take the one degree of their terms, a comparison takes two
+sides of one degree, any other function terms of degree 0. It refuses a reaction's rate of another
+degree than 1 (a rate rule's of another than its state's), naming the reaction, so a threshold on an
+amount or a volume (a `piecewise` on `V S > 1e-6`, a `max` with a number), which would take one
+branch at the voxel's scale and the other in litres, is refused too. So the model's amounts are per
+voxel volume: times \(H \cdot 10^{-15}\) they are mmol, and an amount of the engine in mM um^3 times
+\(10^{-15}\) is one in mmol. The species `ged_ext` of the model is the blood concentration of the
+field `ged`.
 
 A species of any other compartment sits in a compartment of a fixed size, the model's default in
 litres in every voxel, which the engine gives the model as that many litres over the voxel's,
@@ -71,11 +70,16 @@ hepatocytes (`cells.atol` itself in their lesser share of a voxel all tissue), a
 \(\text{atol}\, m / (\beta\, \theta)\) in the bile, which the minimum leaves out: with \(\beta\)
 far below the others (0.005 against 0.15 at the defaults) it would tighten every state by their
 ratio, 30 times, for bile concentrations already controlled to \(3 \cdot 10^{-8}\) mM, far below
-their values (the relative tolerance still binds). The error control does not depend on the
-voxel's size: a voxel of 100 um takes the same steps to the same concentrations as one of
-400 um, and in `float` one of 20 um (a blood of about \(10^{-12}\) L) the steps of one of 400 um
-(the tests `the_cells_take_the_same_steps_at_any_voxel_size` and
-`the_float_cells_hold_at_20_um`).
+their values (the relative tolerance still binds). For the states of the blood, the hepatocytes
+and the bile the error control does not depend on the voxel's size: a voxel of 100 um takes the
+same steps to the same concentrations as one of 400 um, and in `float` one of 20 um (a blood of
+about \(10^{-12}\) L) the steps of one of 400 um (the tests
+`the_cells_take_the_same_steps_at_any_voxel_size` and `the_float_cells_hold_at_20_um`). A state
+of a compartment of a fixed size is not: its size in units of the voxel's volume grows as the
+voxel shrinks, so its concentration is controlled at `cells.atol` \(m\) over that size, tighter
+in a smaller voxel (for the plain model's bile of 1 L at 100 um about \(10^{-19}\) mM). In the
+gadoxetate model those compartments are sinks no rate reads back, so the steps do not change
+with the voxel.
 
 ## Rodas3
 
