@@ -159,6 +159,36 @@ pub fn run_with(
     threads: Option<usize>,
     on_store: impl FnOnce(&Path) + Send,
 ) -> Result<VoxelSummary, VoxelError> {
+    run_solving_to(study_path, out, device, threads, PERFUSION_RTOL, on_store)
+}
+
+/// [`run`] with the perfusion solved to the relative tolerance `perfusion_rtol` (its residual
+/// and its flows' imbalance) instead of the run's 1e-10: the tests' hook to compare two runs
+/// whose own perfusions agree far below what they compare (a CUDA run against a CPU run, each
+/// solving its own perfusion).
+///
+/// Errors: those of [`run`], and [`VoxelError::Contract`] for a tolerance that is not finite
+/// and positive.
+#[doc(hidden)]
+pub fn run_with_perfusion_rtol(
+    study_path: &Path,
+    out: &Path,
+    device: DeviceChoice,
+    threads: Option<usize>,
+    perfusion_rtol: f64,
+) -> Result<VoxelSummary, VoxelError> {
+    run_solving_to(study_path, out, device, threads, perfusion_rtol, |_| {})
+}
+
+/// [`run_with`] with the perfusion solved to `perfusion_rtol`.
+fn run_solving_to(
+    study_path: &Path,
+    out: &Path,
+    device: DeviceChoice,
+    threads: Option<usize>,
+    perfusion_rtol: f64,
+    on_store: impl FnOnce(&Path) + Send,
+) -> Result<VoxelSummary, VoxelError> {
     let started = Instant::now();
     log::info!("voxel run: setup");
     let threads = run_threads(threads)?;
@@ -304,11 +334,11 @@ pub fn run_with(
         let (solution, mut on_device) = match &on {
             Device::Cuda(gpu) => {
                 let (solution, on_device) =
-                    perfusion::solve_on_device(&problem, gpu, precision, PERFUSION_RTOL)?;
+                    perfusion::solve_on_device(&problem, gpu, precision, perfusion_rtol)?;
                 (solution, Some(on_device))
             }
             Device::Cpu { .. } => (
-                perfusion::solve(&problem, &on, precision, PERFUSION_RTOL)?,
+                perfusion::solve(&problem, &on, precision, perfusion_rtol)?,
                 None,
             ),
         };

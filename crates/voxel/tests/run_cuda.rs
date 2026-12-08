@@ -23,7 +23,7 @@ use voxel::cuda::memory::{
     CELLS_BYTES_PER_VOXEL_MAX, POOL_CHUNK, cells_bytes, observe_buffers, observe_bytes,
 };
 use voxel::observe::Observation;
-use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
+use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with, run_with_perfusion_rtol};
 use voxel::store::{RESULT_STORE, multiscale};
 use voxel::testing::{cuda_or_skip, device_pyramid};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport};
@@ -546,22 +546,45 @@ fn totals(out: &Path) -> BTreeMap<String, Vec<f64>> {
         .collect()
 }
 
+/// The relative tolerance both runs of
+/// `a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double` solve their own perfusion to:
+/// two solves to the run's 1e-10 differ in their flows by up to that tolerance, which the root
+/// inflows then carry (1.3e-10 of `ged.inflow.P_root` with B's lumen carved), so the two runs
+/// would differ by their perfusions rather than by their transport and cells.
+const CELLS_PERFUSION_RTOL: f64 = 1e-12;
+
 #[test]
 fn a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     // Set 10 trees at 400 um with the cells and the bolus over 60 s in double, on the device and
-    // on the CPU: every total of the store within 1e-10 of the CPU's, relative to the largest
-    // magnitude of the CPU's time course; the balance residual, itself relative, to 1e-10
-    // absolute; the compensation of the flows' continuity residual relative to the balance's
-    // scale, `amount(0) + inflow`, as the residual: each run solves its own perfusion to 1e-10,
-    // and the continuity residual of its flows, some 1e-8 of the amounts, is what the two
-    // solves leave, the same to some 1e-3 of itself alone.
+    // on the CPU, each solving its own perfusion to CELLS_PERFUSION_RTOL, so that the flows they
+    // transport over are the same far below the gate: every total of the store within 1e-10 of
+    // the CPU's, relative to the largest magnitude of the CPU's time course; the balance
+    // residual, itself relative, to 1e-10 absolute; the compensation of the flows' continuity
+    // residual relative to the balance's scale, `amount(0) + inflow`, as the residual: the
+    // continuity residual of the flows, a small share of the amounts, is what each solve leaves,
+    // its own difference of near-cancelling flows.
     let Some(_dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let dir = scratch("cells-double");
     let study = cells_study(&dir, "trees", 400.0, Precision::Double, &[0.0, 20.0, 60.0]);
     let (gpu_out, cpu_out) = (dir.join("cuda"), dir.join("cpu"));
-    let gpu = run(&study, &gpu_out, DeviceChoice::Cuda, Some(THREADS)).unwrap();
-    let cpu = run(&study, &cpu_out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let rtol = CELLS_PERFUSION_RTOL;
+    let gpu =
+        run_with_perfusion_rtol(&study, &gpu_out, DeviceChoice::Cuda, Some(THREADS), rtol).unwrap();
+    let cpu =
+        run_with_perfusion_rtol(&study, &cpu_out, DeviceChoice::Cpu, Some(THREADS), rtol).unwrap();
+    for (on, summary) in [("GPU", &gpu), ("CPU", &cpu)] {
+        let p = &summary.perfusion;
+        eprintln!(
+            "{on} perfusion: {} iterations, residual {:.3e}, imbalance {:.3e} (tolerance {:.3e})",
+            p.iterations, p.residual, p.imbalance, p.imbalance_tolerance
+        );
+        assert!(
+            p.residual <= rtol,
+            "{on}: the perfusion's residual {:e}",
+            p.residual
+        );
+    }
     assert_eq!(gpu.device.precision, Precision::Double);
     let (g, c) = (gpu.cells.unwrap(), cpu.cells.unwrap());
     eprintln!(
