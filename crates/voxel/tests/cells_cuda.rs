@@ -202,6 +202,7 @@ impl Worst {
 #[test]
 fn gpu_double_cells_equal_the_cpu_to_1e_10() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     let mut worst_of_all = 0.0f64;
@@ -217,6 +218,7 @@ fn gpu_double_bile_cells_equal_the_cpu_to_1e_10() {
     // The variant of the bile phase, its bile `Vbi` the voxel's share `beta t`: the kernel's
     // third phase and its point without a fixed compartment, on the trees of 1000 um.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (spec, dir) = bile_cells();
     let model = Arc::new(CellModel::load(&spec, &common::cells::fields(), &dir).unwrap());
     assert!(model.bile && model.fixed.is_empty());
@@ -329,6 +331,7 @@ fn bits_of_a_run(
 #[test]
 fn two_gpu_runs_of_the_cells_give_the_same_bits() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     for case in cases() {
@@ -350,6 +353,7 @@ fn a_single_precision_run_with_cells_balances_exactly() {
     // into its fixed-point amount and book what they took in the same units, so the transport's
     // fixed-point balance is 0 after every split step, and the cells took up agent.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     for case in cases() {
@@ -411,6 +415,7 @@ fn gpu_cells_follow_the_engine() {
     // sbmlsim-core's engine at rtol 1e-10: per state, the largest difference over the voxels
     // relative to the largest value there.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let fractions = tissue_fractions();
     let (gadoxetate, sbml) = gadoxetate();
     let (_, ends) = engine_states(&gadoxetate, &sbml, &fractions, 0.5, 1800.0);
@@ -467,6 +472,7 @@ fn no_concentration_goes_negative_on_the_gpu() {
     // lumen ([`Transport::state`]) and every stored state of the cells ([`Cells::stored`]) are
     // at or above 0.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     let single = Precision::Single;
@@ -574,6 +580,7 @@ fn conserved_pools_drift_less_than_1e_6_per_hour_in_single() {
     // lost (1.4e-7 measured) or the blood taken from the integrator's own coupled species
     // (1.5e-6) shows above it.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let fractions = tissue_fractions();
     let single = Precision::Single;
     let model = Arc::new(CellModel {
@@ -651,6 +658,7 @@ fn a_failing_cell_model_on_the_gpu_names_its_voxel_and_status_as_the_cpu() {
     // the CPU report the same error. One failing voxel: where several fail the device names the
     // voxel of the lowest slot, the CPU the lowest voxel.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let thin = [3, 2, 2];
     let budget = |max_steps| CellModel {
         max_steps,
@@ -739,6 +747,7 @@ fn the_cells_program_is_cached_per_model() {
     // and the gadoxetate model with another budget of step attempts (another define) on the same
     // device: the first two share their module, every other is a module of its own.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (mut transport, _) = closed_box_on(&dev, Precision::Double, |_| 1.0, |_| {});
     let mut cells_of = |model: CellModel| {
         Cells::new(
@@ -772,6 +781,7 @@ fn the_cells_on_the_gpu_take_the_blood_of_their_transport_in_its_precision() {
     // the transport they were made for alone: not another transport's on other flows, nor one on
     // the CPU. The transport refused stays as it was, so its own cells then step on it.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     let (mut transport, _) = closed_box_on(&dev, Precision::Double, |_| 1.0, |_| {});
@@ -833,6 +843,7 @@ fn the_cells_launch_once_per_step_of_their_transport() {
     // split step of the cells before a step of the transport is refused, and after a step the
     // cells step again; the fixed-point balance stays 0 throughout.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (gadoxetate, _) = gadoxetate();
     let model = Arc::new(CellModel {
         rtol: 1e-4,
@@ -868,6 +879,7 @@ fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
     // their need per cell (four stored states and the step, 20 bytes) is within the budget of the
     // cells per voxel.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     assert_eq!(

@@ -479,7 +479,8 @@ pub fn sweep_ball_chunks(transport: &Transport) -> Result<BallChunkSums, VoxelEr
 /// [`SweepOrder::of_part`].
 pub fn part_order_in_plan(plan: &TransportPlan, partition: &Partition, part: usize) -> SweepOrder {
     let tissue_part = crate::transport::order::tissue_parts(plan, partition);
-    SweepOrder::of_part_in_plan(plan, &tissue_part, part)
+    let spatial = crate::transport::order::spatial_order(plan).expect("the plan took its keys");
+    SweepOrder::of_part_in_plan(plan, &tissue_part, &spatial, part)
 }
 
 /// Applies `f` to the blood of the tissue cells of `transport` on the CPU, as the cells exchange

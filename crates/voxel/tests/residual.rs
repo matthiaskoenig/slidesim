@@ -131,6 +131,7 @@ fn a_stagnated_solve_reports_the_true_residual() {
 #[test]
 fn an_imbalance_failure_on_the_gpu_reports_the_true_residual() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let gpu = Device::Cuda(dev);
     let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
     for precision in [Precision::Double, Precision::Single] {

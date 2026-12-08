@@ -88,7 +88,7 @@ impl SweepOrder {
         let depth = depths(plan, &visit, Some(&pressures), |_| true)?;
         drop(visit);
         drop(pressures);
-        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan));
+        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan)?);
         let times = OrderTimes {
             sort,
             depth: deepening.elapsed().as_secs_f64(),
@@ -136,7 +136,7 @@ impl SweepOrder {
         let sort = sorting.elapsed().as_secs_f64();
         let deepening = Instant::now();
         let depth = depths(plan, &visit, Some(&pressures), member)?;
-        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan));
+        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan)?);
         let times = OrderTimes {
             sort,
             depth: deepening.elapsed().as_secs_f64(),
@@ -152,10 +152,12 @@ impl SweepOrder {
     /// [`SweepOrder::of_part`] of the part `part` whose tissue cells are those of `tissue_part`
     /// (the part of each tissue cell, [`tissue_parts`]), its cells visited in the order of
     /// `plan`'s own ([`TransportPlan::order`]), each after the cells upwind of it, without the
-    /// pressures: the same wavefronts.
+    /// pressures: the same wavefronts, each in the order of `spatial` (the plan's
+    /// [`spatial_order`], which the caller sorts once for all the parts).
     pub(crate) fn of_part_in_plan(
         plan: &TransportPlan,
         tissue_part: &[u32],
+        spatial: &[u32],
         part: usize,
     ) -> SweepOrder {
         let member = |c: usize| c >= plan.tissue_cells || tissue_part[c] as usize == part;
@@ -164,7 +166,7 @@ impl SweepOrder {
             .collect();
         let depth = depths(plan, &visit, None, member)
             .expect("without the pressures no upwind cell is refused");
-        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan));
+        let (cells, offsets) = wavefronts(&depth, spatial);
         SweepOrder {
             depth,
             cells,
@@ -330,40 +332,84 @@ fn depths(
     Ok(depth)
 }
 
+/// The most voxels along an axis of a grid whose voxels take Morton keys ([`morton`]): 2^21,
+/// indices of 21 bits.
+pub(crate) const MORTON_AXIS: usize = 1 << 21;
+
 /// The Morton key of the voxel `(i, j, k)`: the bits of `i`, `j` and `k` interleaved, bit `b` of
-/// `i` at `3 b`, of `j` at `3 b + 1`, of `k` at `3 b + 2` (up to 2^21 voxels along each axis):
-/// voxels close in the grid are close in the key (`plan.cu`'s `morton`).
-pub(crate) fn morton([i, j, k]: [usize; 3]) -> u64 {
-    /// The low 21 bits of `x`, each moved to three times its place.
-    fn spread(x: usize) -> u64 {
-        let mut x = x as u64 & 0x1f_ffff;
-        x = (x | x << 32) & 0x1f_0000_0000_ffff;
-        x = (x | x << 16) & 0x1f_0000_ff00_00ff;
-        x = (x | x << 8) & 0x100f_00f0_0f00_f00f;
-        x = (x | x << 4) & 0x10c3_0c30_c30c_30c3;
-        x = (x | x << 2) & 0x1249_2492_4924_9249;
-        x
+/// `i` at `3 b`, of `j` at `3 b + 1`, of `k` at `3 b + 2`: voxels close in the grid are close in
+/// the key (`plan.cu`'s `morton`). `None` for an index at or above [`MORTON_AXIS`], whose bits
+/// past the 21st no key holds.
+pub(crate) fn morton(ijk: [usize; 3]) -> Option<u64> {
+    if ijk.iter().any(|&x| x >= MORTON_AXIS) {
+        return None;
     }
-    spread(i) | spread(j) << 1 | spread(k) << 2
+    let [i, j, k] = ijk.map(spread);
+    Some(i | j << 1 | k << 2)
+}
+
+/// The 21 bits of `x` (below [`MORTON_AXIS`]), each moved to three times its place.
+fn spread(x: usize) -> u64 {
+    let mut x = x as u64;
+    x = (x | x << 32) & 0x1f_0000_0000_ffff;
+    x = (x | x << 16) & 0x1f_0000_ff00_00ff;
+    x = (x | x << 8) & 0x100f_00f0_0f00_f00f;
+    x = (x | x << 4) & 0x10c3_0c30_c30c_30c3;
+    x = (x | x << 2) & 0x1249_2492_4924_9249;
+    x
+}
+
+/// The index whose bits are every third bit of `key` from its lowest: [`spread`] undone.
+fn gather(key: u64) -> usize {
+    let mut x = key & 0x1249_2492_4924_9249;
+    x = (x | x >> 2) & 0x10c3_0c30_c30c_30c3;
+    x = (x | x >> 4) & 0x100f_00f0_0f00_f00f;
+    x = (x | x >> 8) & 0x1f_0000_ff00_00ff;
+    x = (x | x >> 16) & 0x1f_0000_0000_ffff;
+    x = (x | x >> 32) & 0x1f_ffff;
+    x as usize
+}
+
+/// Refuses a grid of `dims` whose voxels take no Morton key ([`morton`]): more voxels along an
+/// axis than [`MORTON_AXIS`].
+///
+/// Errors: [`VoxelError::Capacity`] naming the axis's voxels and the limit.
+pub(crate) fn check_morton(dims: [usize; 3]) -> Result<(), VoxelError> {
+    let most = dims.into_iter().max().unwrap_or(0);
+    if most > MORTON_AXIS {
+        return Err(VoxelError::Capacity {
+            what: "voxels along an axis".into(),
+            count: most as u64,
+            limit: MORTON_AXIS as u64,
+            within: "the Morton key of a voxel, which orders each wavefront, holds",
+        });
+    }
+    Ok(())
 }
 
 /// The cells of `plan` in the order of the cells of a wavefront: the tissue cells by the Morton
-/// key of their voxel ([`morton`]), then the nodes ascending; sorted on the threads of the rayon
-/// pool.
-fn spatial_order(plan: &TransportPlan) -> Vec<u32> {
+/// key of their voxel ([`morton`]), then the nodes ascending. The keys, distinct per voxel, are
+/// computed once and sorted on the threads of the rayon pool (8 bytes per tissue cell), each
+/// voxel read back from its key.
+///
+/// Errors: [`VoxelError::Capacity`] for a grid of more voxels along an axis than [`MORTON_AXIS`]
+/// ([`check_morton`]).
+pub(crate) fn spatial_order(plan: &TransportPlan) -> Result<Vec<u32>, VoxelError> {
+    check_morton(plan.dims)?;
     let [nx, ny, _] = plan.dims;
     let key = |v: usize| morton([v % nx, (v / nx) % ny, v / (nx * ny)]);
-    let mut voxels: Vec<usize> = (plan.voxel_cell.par_iter().enumerate())
-        .filter_map(|(v, &c)| (c != NONE).then_some(v))
+    let mut keys: Vec<u64> = (plan.voxel_cell.par_iter().enumerate())
+        .filter_map(|(v, &c)| (c != NONE).then(|| key(v).expect("checked dims")))
         .collect();
-    voxels.par_sort_unstable_by_key(|&v| key(v));
-    (voxels.par_iter().map(|&v| plan.voxel_cell[v]))
+    keys.par_sort_unstable();
+    let voxel = |key: u64| gather(key) + nx * (gather(key >> 1) + ny * gather(key >> 2));
+    Ok((keys.par_iter().map(|&k| plan.voxel_cell[voxel(k)]))
         .chain(
             (plan.tissue_cells..plan.cells())
                 .into_par_iter()
                 .map(|c| c as u32),
         )
-        .collect()
+        .collect())
 }
 
 /// The cells by `depth` and then in the order of `spatial` (every cell once, [`spatial_order`]),
@@ -419,7 +465,7 @@ fn name(plan: &TransportPlan, c: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::morton;
+    use super::{MORTON_AXIS, check_morton, gather, morton};
 
     #[test]
     fn the_morton_key_interleaves_the_bits_of_the_three_indices() {
@@ -441,12 +487,38 @@ mod tests {
             [5, 9, 3],
             [top, 0, top],
         ] {
-            assert_eq!(morton(ijk), naive(ijk), "{ijk:?}");
+            assert_eq!(morton(ijk), Some(naive(ijk)), "{ijk:?}");
         }
-        assert_eq!(morton([top, top, top]), (1 << 63) - 1);
+        assert_eq!(morton([top, top, top]), Some((1 << 63) - 1));
         for n in 0..4096usize {
             let ijk = [n * 2_654_435_761 % top, n * 40_503 % top, n * 977 % top];
-            assert_eq!(morton(ijk), naive(ijk), "{ijk:?}");
+            let key = morton(ijk).unwrap();
+            assert_eq!(key, naive(ijk), "{ijk:?}");
+            // Each index read back from the key.
+            assert_eq!([gather(key), gather(key >> 1), gather(key >> 2)], ijk);
         }
+    }
+
+    #[test]
+    fn the_morton_key_refuses_an_index_of_2_to_the_21_and_above() {
+        // An index of 2^21 has a 22nd bit, which the key would drop: no key, where masking it
+        // would give the voxel (0, j, k) a second voxel's key.
+        for ijk in [
+            [MORTON_AXIS, 0, 0],
+            [0, MORTON_AXIS, 0],
+            [0, 0, MORTON_AXIS + 5],
+        ] {
+            assert_eq!(morton(ijk), None, "{ijk:?}");
+        }
+        assert!(morton([MORTON_AXIS - 1, 0, 0]).is_some());
+        // A grid of 2^21 voxels along an axis takes keys, one more does not.
+        assert!(check_morton([MORTON_AXIS, 1, 1]).is_ok());
+        let error = check_morton([1, MORTON_AXIS + 1, 1])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("2097153 voxels along an axis, more than the 2097152"),
+            "{error}"
+        );
     }
 }

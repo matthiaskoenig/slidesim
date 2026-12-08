@@ -175,8 +175,10 @@ copied to the device after the solve and freed as the build goes (`transport/dev
    of their ids, every node's key \(2^{3b}\) above every voxel's for the \(b\) bits of the
    largest index along an axis (\(\lceil (3b + 1)/8 \rceil\) passes, 4 at 100 um), then by their
    depth in as many passes of 8 bits as the depth needs: a counting sort per pass, so each
-   wavefront's cells follow the Morton order and the nodes ascend after them, as the CPU's do. The
-   cells take their slots in that order, a wavefront one range of slots;
+   wavefront's cells follow the Morton order and the nodes ascend after them, as the CPU's do (the
+   Morton passes add 0.1 s to the build of set 1000's flows at 100 um, 4.08 s against 3.97, the
+   medians of four builds each on GPU 1 of hu-gpu, 2026-12-08). The cells take their slots in that
+   order, a wavefront one range of slots;
 4. the flows of the faces, \(g\,(p_a - p_b)\) in double rounded once to the precision's type, and
    the rows of the slots: the tissue cells' neighbours and residuals, the well links' table in
    compressed rows (**The wells** in [On the GPU](#on-the-gpu)) and the nodes' rows. A node's warp
@@ -630,15 +632,21 @@ and a term per cell \(b\). The 50 um row is one card's share of the goal's block
 2000 x 400 voxels (3.2e8, x from 40 to 60 mm, the terminals there, 804 of 4004, their total
 conductance scaled to them), the well links walked as they must be there:
 
-| Case | \(N_w\) | Cells per front: mean, median, largest | Chain | Gaps | \(a\) | \(b\) | \(R^2\) | \(N_w a\) | Bytes held | Of 1008 GB/s |
+| Case | \(N_w\) | Cells per front: mean, median, largest | Chain | Gaps | \(a\) | \(b\) | \(R^2\) | Floor \(N_w \times 3\) us | Bytes held | Held per time |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| set 1000, 100 um, links stored | 7346 | 24 767, 10 859, 93 370 | 221 ms | 0.3 ms | 12.2 us | 0.72 ns | 0.30 | 90 ms | 16.8 GB | 7.6 % |
-| set 1000, 100 um, links walked | 7346 | 24 767, 10 859, 93 370 | 372 ms | 0.3 ms | 10.2 us | 1.63 ns | 0.97 | 75 ms | 12.4 GB | 3.3 % |
-| slab of set 1000, 50 um, walked | 13 323 | 21 523, 13 990, 103 555 | 474 ms | 0.6 ms | 5.7 us | 1.39 ns | 0.96 | 77 ms | 19.3 GB | 4.0 % |
+| set 1000, 100 um, links stored | 7346 | 24 767, 10 859, 93 370 | 221 ms | 0.3 ms | (12.2 us) | (0.72 ns) | 0.30 | 22 ms, 10 % | 16.8 GB | 76 GB/s, 7.6 % |
+| set 1000, 100 um, links walked | 7346 | 24 767, 10 859, 93 370 | 372 ms | 0.3 ms | 10.2 us | 1.63 ns | 0.97 | 22 ms, 6 % | 12.4 GB | 33 GB/s, 3.3 % |
+| slab of set 1000, 50 um, walked | 13 323 | 21 523, 13 990, 103 555 | 474 ms | 0.6 ms | 5.7 us | 1.39 ns | 0.96 | 40 ms, 8 % | 19.3 GB | 41 GB/s, 4.0 % |
 
-The bytes held are the sweep's buffers, the least a step reads (the counters of the card are
-open to its administrators only, and Nsight Systems samples none of them on hu-gpu). By the size
-of their fronts:
+The fit of the stored step is poor (\(R^2\) 0.30: its fronts' times depend on more than their
+cells, the tasks of the wells' balls among them), so its \(a\) and \(b\) are no estimate of a fixed and a
+per-cell cost; the walked fits are (\(R^2\) 0.96 and 0.97). The floor is the time of a front
+of fewer than 256 cells, measured directly (2.7 to 3.5 us), times the fronts: the most that
+fewer or persistent launches can save. The bytes held are the sweep's buffers, each counted once;
+held per time is a lower bound of the step's traffic, of the card's 1008 GB/s, not the traffic
+itself: the 32-byte sector a scattered 4-byte load fetches, the walk of the balls' bins and the
+atomics are not counted (the counters of the card are open to its administrators only, and
+Nsight Systems samples none of them on hu-gpu). By the size of their fronts:
 
 | Cells per front | 100 um stored: fronts, ms | 100 um walked: ms | 50 um slab walked: fronts, ms |
 | --- | --- | --- | --- |
@@ -652,16 +660,33 @@ of their fronts:
 What this says for the design of the chain (fewer or persistent launches, Ruling A10f):
 
 - **The launches are not the cost.** Within the graph a kernel starts 0.04 us after the one before
-  ends, 0.3 ms of a step. A front of fewer than 256 cells takes 2.7 to 3.5 us, the floor of a
-  front: some 20 ms of a step at 100 um, 43 ms in the 50 um slab, whose fronts are smaller.
-- **The fixed term is a sixth to two fifths.** \(N_w a\) is 75 to 90 ms at 100 um (20 % of the
-  walked chain, 41 % of the stored) and 77 ms at 50 um (16 %): a persistent sweep or fused small
-  fronts could save at most that, and not all of it, as the
-  persistent kernel measured before shows (below 2.2 % at 100 um, [On the GPU](#on-the-gpu)).
-- **Most of the time is per cell, at a low rate.** The fronts of 4096 to 65 535 cells take 63 %
-  of the walked step at 50 um at 1.4 to 2.5 ns a cell, a warp per block and a few warps per
-  multiprocessor, each cell a chain of dependent loads (its slot, its neighbours' slots, their
-  values, its links): latency within the kernel, not the memory's bandwidth.
+  ends, 0.3 ms of a step. The floor of the fronts, about 3 us each, is 6 to 10 % of a step: a
+  persistent sweep or fused small fronts could save at most that, and not all of it, as the
+  persistent kernel measured before shows (below 2.2 % at 100 um, [On the GPU](#on-the-gpu)), and
+  a barrier across the grid costs about as much as a launch within the graph.
+- **The time grows with the cells, within one wave.** A front's kernel runs blocks of one warp
+  (32 threads); an RTX 4090 keeps 24 blocks resident on each of its 128 multiprocessors, some 98
+  000 cells, so a front of 4096 to 65 535 cells runs in a single wave. Were the step bound by the
+  latency of a cell's chain of dependent loads alone, such a front's time would hardly grow with
+  its cells; it grows linearly, at 1.4 to 2.5 ns a cell in the 50 um slab (the walked fit's
+  \(R^2\) 0.96), and these fronts take 63 % of its step. That is the mark of a per-cell
+  throughput bound. Some 20 scattered sectors of 32 bytes a cell at 1.39 ns would already move
+  some 460 GB/s, half of the card's.
+- **What bounds it is not measured.** Without the counters it stays open whether the sectors
+  fetched from the memory, the cache, the walk of the balls' bins or the atomics set the rate.
+  Blocks of 32 threads hold at most 24 of the 48 warps a multiprocessor of the card can keep
+  (50 % occupancy), which bounds how much of the latency other warps hide.
+
+Open questions for the design of the chain (Ruling A10f):
+
+1. The traffic per cell: a session with the card's counters (Nsight Compute or the metrics of
+   Nsight Systems, from hu-gpu's administrators), or the walked kernel ablated (the walk stubbed,
+   the neighbours' loads alone) with its sectors per cell counted from the code.
+2. The occupancy: fronts of blocks of 64 and 128 threads, or several fronts' warps per block.
+3. The walk: its share of the walked step's per-cell term, and the window walked ahead
+   (A10e), which takes it off the chain.
+4. The passes across the cuts of PR 3 multiply the step: at 446 ms a walked step of the 50 um
+   slab (below), more than about 1.1 passes a step on average misses the 600 s goal.
 
 **The cells of a wavefront in memory order.** Before, a wavefront's cells were in the order of
 their voxels: consecutive in a front are cells of a surface across many rows, so a warp's 32 lanes
@@ -670,9 +695,10 @@ Morton order of their voxels ([The upwind graph and its order](#the-upwind-graph
 a warp's cells lie in a small box of the grid. The values and the amounts are the same bits (no
 value depends on the order within a front; the integer amounts commute), so no pin moved. The
 traced chain fell from 221 to 158 ms stored and from 372 to 315 ms walked, the term per cell from
-0.72 to 0.46 ns stored and from 1.63 to 1.33 ns walked, the term per front not at all (10.1 and
-9.8 us). The steps, alternating three rounds against the order of the voxels on GPU 1 (median of
-20 steps each, the build of the flows included in neither):
+0.72 to 0.46 ns stored (a poor fit, as above) and from 1.63 to 1.33 ns walked, the walked term
+per front not at all (10.2 to 9.8 us): what more cells sharing their sectors does. The steps,
+alternating three rounds against the order of the voxels on GPU 1 (median of 20 steps each, the
+build of the flows included in neither):
 
 | Case | Order of the voxels (3 rounds) | Morton order (3 rounds) | Median |
 | --- | --- | --- | --- |

@@ -1191,6 +1191,36 @@ fn a_sink_its_in_flow_cannot_carry_is_refused_on_the_device_as_on_the_cpu() {
 }
 
 #[test]
+fn a_grid_of_more_than_2_to_the_21_voxels_along_an_axis_is_refused() {
+    // A channel of 2^21 + 2 voxels along x: an index along x past 21 bits, which the Morton key
+    // ordering each wavefront does not hold. The CPU's plan and the build of the flows on the
+    // device refuse it naming the voxels along the axis and the limit, where a key masked to 21
+    // bits would give two voxels one key.
+    let (problem, flow) = source_channel(1 << 21, 1e4, 0.0);
+    assert_eq!(problem.grid.dims, [(1 << 21) + 2, 1, 1]);
+    let field = channel_field(300.0);
+    let refused = |error: VoxelError| {
+        let message = error.to_string();
+        assert!(
+            message.contains("2097154 voxels along an axis, more than the 2097152")
+                && message.contains("Morton key"),
+            "{message}"
+        );
+    };
+    match TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()) {
+        Ok(_) => panic!("the CPU's plan took the channel"),
+        Err(error) => refused(error),
+    }
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let perfusion = DevicePerfusion::upload(&problem, &flow, &dev).unwrap();
+    match DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored) {
+        Ok(_) => panic!("the flows on the device took the channel"),
+        Err(error) => refused(error),
+    }
+}
+
+#[test]
 fn the_flows_hold_the_cpu_source_by_its_bits() {
     // A channel of 100 voxels (two words of bits) whose flows carry a secretion of 2 % of a
     // voxel's volume per s, the source on its even voxels: the flows on the device find the CPU

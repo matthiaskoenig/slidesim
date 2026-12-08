@@ -146,15 +146,22 @@ state's, the MRI's, the CT's), into a half of a staging buffer of two chunks, it
 the other; levels 1 to 4, and level 4's means and weights in double, are made from it a block per
 voxel of level 4 into the block's record in the same half; and both are copied into one of two
 page-locked host buffers on a stream of their own, while the next chunk is made into the other
-half. A chunk waits for the copies of the chunk two before it, so the steps after the output time
-start once the last chunk is made, its copies running beside them, and the transport's values are
-read before the step after the output writes them. The steps so wait for the copies of all but the
-last two chunks: on GPU 1 of hu-gpu (2026-12-08, `gpu_output_timings_on_set_10`, medians of ten
-rounds, two runs) an output costs the steps 39.8 ms with set 10 beads at 100 um, where level 0
-held whole cost them 11.4 (its 0.8 GB left the device while the next steps ran), and its levels
-are read 285 ms after the call (176), level 0 placed from its blocks on the host; with trees at
-200 um 5.1 ms (1.4) and 49 ms (36). A run of seven output times pays some 0.2 s for the 4 bytes
-per voxel. Levels 1 to 4 written by the
+half. The kernels of an image run in the order of the engine's stream, before the step after the
+output time, so they read the values and states as everything queued before them left them: the
+order of the one stream, not a wait, is what has the transport's values read before a later step
+writes them. A chunk waits for the copies of the chunk two before it, which read the half of the
+staging buffer it writes, so the steps after the output time start once the last chunk is made,
+the copies of the last two chunks running beside them: they wait for some one copy of level 0
+more per output time than when level 0 was held whole, whatever the number of images, as each
+image already waited for the copy of the image before (its level 0 read from the one buffer). On
+GPU 1 of hu-gpu (2026-12-08, `gpu_output_timings_on_set_10`, medians of ten rounds, two runs) an
+output costs the steps 39.8 ms with set 10 beads at 100 um, where level 0 held whole cost them
+11.4 (its 0.8 GB left the device while the next steps ran), and with trees at 200 um 5.1 ms
+(1.4). A run of seven output times pays some 0.2 s for the 4 bytes per voxel; one of 181 output
+times at 100 um some 6 s, 9 s in a slab of 3.2e8 voxels at 50 um. The levels are read 285 ms
+after the call with beads at 100 um (176 before), 49 ms with trees at 200 um (36): the host now
+places level 0 from its blocks, an index per value, where it copied it before, off the steps'
+path on the writer's threads. Levels 1 to 4 written by the
 kernel straight into the host buffer, mapped into the device's addresses, cost the steps 18 ms
 per output time with set 10 trees at 200 um and 170 ms with beads at 100 um on an RTX 4090 of
 hu-gpu, where the staging costs them 1.3 and 11.3 ms (all the levels on the device cost 1.4 and

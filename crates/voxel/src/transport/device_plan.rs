@@ -79,10 +79,6 @@ enum SortBy {
     Morton = 2,
 }
 
-/// The most voxels along an axis of a grid whose voxels have Morton keys
-/// ([`super::order::morton`]): 2^21, the indices of 21 bits.
-const MORTON_AXIS: u64 = 1 << 21;
-
 /// The passes of a byte of the radix sort by the Morton keys of the cells of a grid of `dims`
 /// (`plan.cu`'s `key_of`): the voxels' keys below 2^(3 bits) for the `bits` bits of the greatest
 /// index along an axis, the nodes' 2^(3 bits).
@@ -940,10 +936,7 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
         return Err(too_many("transport nodes", nodes as u64, u64::from(BALL)));
     }
     // The Morton keys of the voxels, which order each wavefront, take 21 bits of an index.
-    let most = grid.dims.into_iter().max().unwrap_or(0) as u64;
-    if most > MORTON_AXIS {
-        return Err(too_many("voxels along an axis", most, MORTON_AXIS));
-    }
+    super::order::check_morton(grid.dims)?;
     let sizes = PlanSizes {
         source: perfusion.volume_source.is_some(),
         ..PlanSizes::of(problem)

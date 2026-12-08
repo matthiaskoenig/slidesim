@@ -269,7 +269,8 @@ fn placed(
 /// [`Pyramid::image`]), each on the engine's stream once the copies before have read what it
 /// overwrites, and copied to the host on the device's stream of the copies ([`Downloads`]) chunk
 /// by chunk as they are made. The engine's stream waits for the copies of the chunk two before
-/// a chunk's, so a field's values are read before the step after the output writes them.
+/// a chunk's, which read the half of the staging buffer the chunk writes; the stream's own order
+/// has the values read before a later step writes them.
 pub(crate) struct Pyramid {
     /// The device.
     device: CudaDevice,
