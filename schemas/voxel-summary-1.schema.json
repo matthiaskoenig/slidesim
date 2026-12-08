@@ -508,13 +508,13 @@
       "description": "The observation of a voxel run: the region curves at every output and curve time, and the\nimages of the MRI signal and the CT attenuation at every output time.",
       "properties": {
         "lumen_unreached": {
-          "description": "The lumen voxels that reach no voxel holding vessel pieces through lumen voxels: their\nlumen counts with concentration 0.",
+          "description": "The lumen voxels of a phase that reach no voxel holding vessel pieces of the phase through\nits lumen voxels, summed over the two phases: their lumen counts with concentration 0.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "lumen_voxels": {
-          "description": "The voxels which hold lumen (a tissue fraction below 1, in the trees mode), each with the\nvessel pieces whose concentration is its lumen's.",
+          "description": "The voxels which hold lumen of a phase (a share of the blood's trees A, P and V, or of\nthe biliary tree B in a study with a field of the bile phase), each with the vessel pieces\nof its phase whose concentration is its lumen's, summed over the two phases: a voxel\nholding the lumen of both counts in each.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

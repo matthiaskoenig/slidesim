@@ -530,9 +530,9 @@ mod tests {
     use crate::VoxelError;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, GRANULE, ObserveSizes, POOL_CHUNK, cells_bytes, early_depth, flows_bytes,
-        observe_bytes, output_bytes, plan_build_bytes, sweep_budget_bytes, sweep_bytes,
-        transport_bytes, voxel_map_bytes,
+        FlowCounts, GRANULE, LumenSizes, ObserveSizes, POOL_CHUNK, cells_bytes, early_depth,
+        flows_bytes, observe_bytes, output_bytes, plan_build_bytes, sweep_budget_bytes,
+        sweep_bytes, transport_bytes, voxel_map_bytes,
     };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
@@ -581,11 +581,16 @@ mod tests {
         // An observation of four regions, MRI and CT with a lumen.
         let observed = ObserveSizes {
             dims: PlanSizes::of(&problem).dims,
-            lumen_voxels: 40,
-            groups: 3,
-            pieces: 12,
-            outside: 5,
-            fields: 1,
+            phases: [
+                LumenSizes {
+                    lumen_voxels: 40,
+                    groups: 3,
+                    pieces: 12,
+                    outside: 5,
+                    fields: 1,
+                },
+                LumenSizes::default(),
+            ],
             regions: 5,
             quantities: 8,
             beads: false,
@@ -715,11 +720,16 @@ mod tests {
         };
         let observed = ObserveSizes {
             dims: sizes.dims,
-            lumen_voxels: 1 << 20,
-            groups: 1 << 16,
-            pieces: 1 << 16,
-            outside: 5,
-            fields: 1,
+            phases: [
+                LumenSizes {
+                    lumen_voxels: 1 << 20,
+                    groups: 1 << 16,
+                    pieces: 1 << 16,
+                    outside: 5,
+                    fields: 1,
+                },
+                LumenSizes::default(),
+            ],
             regions: 5,
             quantities: 8,
             beads: false,

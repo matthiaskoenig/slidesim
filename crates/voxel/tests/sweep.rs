@@ -493,7 +493,7 @@ fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
     // (h^2 (1 + t))`, twice a full voxel's, the worst a partial voxel gets.
     let h = 100.0;
     let grid = Grid::new([[0.0; 3], [3.0 * h; 3]], h).unwrap();
-    let mut fractions = Fractions::new(&grid, &[], false);
+    let mut fractions = Fractions::new(&grid, &[], &[], false);
     let mut tissue = vec![1.0; grid.len()];
     tissue[grid.index([1, 1, 1])] = 1e-6;
     fractions.tissue = tissue.into();

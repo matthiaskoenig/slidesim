@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use contracts::{
-    FieldSpec, Precision, RESULT_3_CONTRACT, Result3Meta, VoxelOptions, VoxelRegion, VoxelSummary,
+    FieldSpec, GADOXETATE_R1_CELLS, MriAgent, MriProtocol, Phase, Precision, RESULT_3_CONTRACT,
+    Result3Meta, Shares, VoxelOptions, VoxelRegion, VoxelSummary,
 };
 use rayon::ThreadPoolBuilder;
 use serde_json::{Value, json};
@@ -24,7 +25,11 @@ use voxel::{Fractions, Grid, PerfusionProblem};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
-use common::cells::gadoxetate;
+use common::bile;
+use common::cells::{
+    BILE, POROSITY, bile_of, fields as link_fields, gadoxetate, still_bile, still_field,
+    tissue_box, two_links,
+};
 use common::observe::{HU0, K, R2S, mri, observed_study, options};
 use common::studies::scratch;
 use common::sweep::random_state;
@@ -89,6 +94,7 @@ impl Observed {
         });
         let observation = Observation::new(
             &problem,
+            None,
             &options,
             std::slice::from_ref(&field),
             model.as_deref(),
@@ -284,8 +290,9 @@ fn a_uniform_field_gives_the_closed_form_signal() {
     one_thread();
     // Blood 0.3 mM, lumen 0.5 mM and hepatocytes 1.2 mM everywhere: each voxel's rates are the
     // protocol's base rates and the agent's terms of its blood, lumen and cell shares, the lumen
-    // that of its group (none where no vessel piece is reached); its signal the spoiled
-    // gradient echo of them. With no agent anywhere it is the tissue's own.
+    // that of its group (none where no vessel piece is reached) and its share the blood's trees'
+    // (B's lumen holds none of the blood); its signal the spoiled gradient echo of them. With no
+    // agent anywhere it is the tissue's own.
     let mut observed = Observed::set_10("trees", 1000.0, true, options(0, true, Vec::new()));
     let (cb, cl, cc) = (0.3, 0.5, 1.2);
     observed.set(|_| cb, |_| cl, |_| cc, |_| 0.0);
@@ -296,13 +303,20 @@ fn a_uniform_field_gives_the_closed_form_signal() {
         observed.porosity(),
         observed.problem.fractions.tissue.clone(),
     );
-    let lumen = observed.observation.lumen();
+    let lumen = observed.observation.lumen(Phase::Blood);
     let (signal, _) = observed.signals();
     let mut tissue_voxels = 0;
+    let fractions = &observed.problem.fractions;
+    assert!(!fractions.bile_lumen.is_empty(), "set 10 has B");
     for (v, &t) in tissue.iter().enumerate() {
         let t = f64::from(t);
         let reached = lumen.group_of(v as u64).is_some();
-        let shares = [p * t, 1.0 - t, (1.0 - p) * t];
+        let share = lumen.share_of(v as u64);
+        assert_eq!(
+            share + f64::from(fractions.bile_lumen_of(v as u64)),
+            1.0 - t
+        );
+        let shares = [p * t, share, (1.0 - p) * t];
         let c = [cb, if reached { cl } else { 0.0 }, cc];
         let (mut rate1, mut rate2) = (1.0 / protocol.t1_s, 1.0 / protocol.t2s_s);
         for i in 0..3 {
@@ -579,16 +593,17 @@ fn a_wide_vessel_lends_its_pieces_to_its_wall_voxels() {
     // lumen carved from the tissue: every voxel of its lumen is reached, and holds the lumen of
     // the piece of its cross-section's middle voxel (of the first or last piece beyond the
     // vessel's ends, its caps). Each piece's concentration differs.
-    let problem = tube_in(300.0, 1000.0, 9);
-    let (grid, graph) = (problem.grid, &problem.graph);
+    let mut problem = tube_in(300.0, 1000.0, 9);
+    let grid = problem.grid;
     let capsule = Capsule {
         a: [100.0, 450.0, 450.0],
         b: [4100.0, 450.0, 450.0],
         r: 300.0,
     };
-    let fractions = Fractions::new(&grid, &[capsule], true);
-    let storage: Vec<f64> = graph.nodes.iter().map(|n| n.volume_um3).collect();
-    let map = LumenMap::new(graph, &grid, &fractions.tissue, &storage);
+    let fractions = Fractions::new(&grid, &[capsule], &[], true);
+    problem.fractions = Arc::new(fractions.clone());
+    let map = LumenMap::of(&problem);
+    let graph = &problem.graph;
     let nodes: Vec<f64> = (0..graph.nodes.len()).map(|n| 1.0 + n as f64).collect();
     let middle: Vec<usize> = (0..grid.dims[0])
         .map(|i| {
@@ -669,7 +684,7 @@ fn a_fully_lumen_voxel_shows_its_lumen() {
     let (signal, hu) = observed.signals();
     let protocol = mri(0, None);
     let constants = MriConstants::of(&protocol);
-    let lumen = observed.observation.lumen();
+    let lumen = observed.observation.lumen(Phase::Blood);
     assert_eq!(lumen.unreached(), 0);
     for v in 0..observed.problem.grid.len() {
         let group = lumen.group_of(v as u64).expect("every voxel is lumen");
@@ -705,6 +720,7 @@ fn observation_is_bitwise_alike_on_one_and_four_threads() {
         pool.install(|| {
             let observation = Observation::new(
                 &observed.problem,
+                None,
                 &options(1, true, regions.clone()),
                 std::slice::from_ref(&observed.field),
                 observed.model.as_deref(),
@@ -1023,4 +1039,393 @@ fn a_cell_species_outside_the_cells_is_refused_before_the_outputs() {
         std::fs::read_to_string(out.join(SUMMARY_FILE)).unwrap(),
         "earlier"
     );
+}
+
+/// The MRI protocol at [`common::observe::FIELD_T`] and level 0 with the agents of the blood's
+/// field `ged` (its cell species `cell_species`) and of the bile's field `ged_bile`, each of the
+/// default r1 and r2* (r1 in the bile and in B's lumen the blood table's at the field strength,
+/// r2* 0).
+fn bile_mri(cell_species: Option<&str>) -> MriProtocol {
+    let agent = |field: &str, cell_species: Option<&str>| MriAgent {
+        field: field.into(),
+        cell_species: cell_species.map(String::from),
+        r1: Shares::default(),
+        r2s: Shares::default(),
+    };
+    MriProtocol {
+        level: 0,
+        field_t: Some(common::observe::FIELD_T),
+        agents: vec![agent("ged", cell_species), agent("ged_bile", None)],
+        ..MriProtocol::default()
+    }
+}
+
+/// The blood's field `ged` and the bile's field `ged_bile`, their transports, the cells of the
+/// variant of the bile phase linked to both where the study has cells, and the observation of
+/// the blood's problem `problem` and the bile's `bile`.
+struct WithBile {
+    problem: PerfusionProblem,
+    bile: PerfusionProblem,
+    transports: [Transport; 2],
+    model: Option<Arc<CellModel>>,
+    cells: Option<Cells>,
+    observation: Observation,
+}
+
+impl WithBile {
+    /// The tissue box ([`tissue_box`]) of every inner voxel at the tissue fraction 0.9 with the
+    /// bile phase of the share [`BILE`] ([`bile_of`]): `ged` and `ged_bile` at `blood` and
+    /// `bile` mM, neither flowing nor diffusing, the cells where `cells`, on one thread.
+    fn tissue_box(blood: f64, bile: f64, cells: bool, options: VoxelOptions) -> WithBile {
+        let (problem, flow) = tissue_box(|_| f64::from(0.9f32));
+        let bile_problem = bile_of(&problem);
+        let fields = [still_field(blood), still_bile(bile)];
+        WithBile::of(
+            problem,
+            bile_problem,
+            [&flow, &flow],
+            fields,
+            cells,
+            options,
+        )
+    }
+
+    /// Set 10 trees at 1000 um with the bile phase of the tests ([`bile::set_10_phases`]), both
+    /// phases perfused in double on one thread: `ged` (0.5 mM at A's and P's roots) and
+    /// `ged_bile` at 0 mM, the cells where `cells`.
+    fn set_10(cells: bool, options: VoxelOptions) -> WithBile {
+        let (_, _, of_bile, _) = bile::set_10_bile(1000.0);
+        let phases = bile::set_10_phases(1000.0, of_bile.secretion_per_s);
+        let double = Precision::Double;
+        let blood_flow = bile::solve("blood", &phases.blood, &ONE, double);
+        let bile_flow = bile::solve("bile", &phases.bile, &ONE, double);
+        let fields = [
+            common::transport::field(0.0, true, &["A_root", "P_root"], 0.5),
+            bile::bile_field(0.0),
+        ];
+        WithBile::of(
+            phases.blood,
+            phases.bile,
+            [&blood_flow, &bile_flow],
+            fields,
+            cells,
+            options,
+        )
+    }
+
+    /// The problems `problem` and `bile` with their perfusions `flows` and `fields`.
+    fn of(
+        problem: PerfusionProblem,
+        bile: PerfusionProblem,
+        flows: [&PerfusionSolution; 2],
+        fields: [FieldSpec; 2],
+        cells: bool,
+        options: VoxelOptions,
+    ) -> WithBile {
+        let mut transports = [
+            Transport::new(plan_at(&problem, flows[0], &fields[0], &options, DT), 1).unwrap(),
+            Transport::new(plan_at(&bile, flows[1], &fields[1], &options, DT), 1).unwrap(),
+        ];
+        let model = cells.then(|| {
+            let (spec, dir) = two_links();
+            Arc::new(CellModel::load(&spec, &link_fields(), &dir).unwrap())
+        });
+        let cells = (model.as_ref()).map(|model| {
+            let [blood, bile] = &mut transports;
+            Cells::new(
+                Arc::clone(model),
+                blood,
+                Some(bile),
+                BILE,
+                1,
+                Precision::Double,
+            )
+            .unwrap()
+        });
+        let observation =
+            Observation::new(&problem, Some(&bile), &options, &fields, model.as_deref()).unwrap();
+        WithBile {
+            problem,
+            bile,
+            transports,
+            model,
+            cells,
+            observation,
+        }
+    }
+
+    /// The transports of the observation, in the order of the fields.
+    fn transports(&self) -> [&Transport; 2] {
+        [&self.transports[0], &self.transports[1]]
+    }
+
+    /// The MRI signal and, where the study has CT, the CT attenuation of each voxel.
+    fn signals(&self) -> (Vec<f64>, Option<Vec<f64>>) {
+        let transports = self.transports();
+        let now = (self.observation)
+            .at(&transports, self.cells.as_ref())
+            .unwrap();
+        let signals = now.signals().unwrap();
+        (signals.mri.unwrap(), signals.ct)
+    }
+
+    /// The region curves now, by their names.
+    fn curves(&self) -> Vec<(String, f64)> {
+        let transports = self.transports();
+        let now = (self.observation)
+            .at(&transports, self.cells.as_ref())
+            .unwrap();
+        (self.observation.names().into_iter())
+            .zip(now.curves().unwrap())
+            .collect()
+    }
+
+    /// Sets the state of the field `f` (0 the blood's, 1 the bile's): its tissue cells to
+    /// `tissue(cell)`, its nodes to `nodes(node)`.
+    fn set(&mut self, f: usize, tissue: impl Fn(usize) -> f64, nodes: impl Fn(usize) -> f64) {
+        let transport = &mut self.transports[f];
+        let tissue_cells = transport.plan().unwrap().tissue_cells();
+        let state: Vec<f64> = (0..transport.cells())
+            .map(|c| {
+                if c < tissue_cells {
+                    tissue(c)
+                } else {
+                    nodes(c - tissue_cells)
+                }
+            })
+            .collect();
+        transport.set_state(&state).unwrap();
+    }
+}
+
+#[test]
+fn the_mri_counts_the_agent_in_bile_with_its_share() {
+    one_thread();
+    // Every inner voxel of the box holds tissue 0.9 (phi 0.15, beta 0.005), 2 mM of the agent in
+    // its bile and none in its blood, its lumen (the beads have none) or its cells: its R1 is
+    // the tissue's own and r1_bile beta t 2 (r1_bile the blood table's at 3 T), its R2* the
+    // tissue's own (r2*_bile 0), each the CPU's sum in the agents' order, and its signal the
+    // spoiled gradient echo of them, bit for bit. A bead voxel has no signal.
+    let protocol = bile_mri(None);
+    let options = VoxelOptions {
+        precision: Precision::Double,
+        mri: Some(protocol.clone()),
+        ..VoxelOptions::default()
+    };
+    let with_bile = WithBile::tissue_box(0.0, 2.0, false, options);
+    let c = MriConstants::of(&protocol);
+    let r1_bile = protocol.blood_r1().unwrap();
+    let (signal, _) = with_bile.signals();
+    let tissue = &with_bile.problem.fractions.tissue;
+    let beads = &with_bile.problem.bead_tag;
+    let mut inner = 0;
+    for v in 0..signal.len() {
+        if beads[v] != 0 {
+            assert!(signal[v].is_nan(), "{v}");
+            continue;
+        }
+        let t = f64::from(tissue[v]);
+        assert_eq!(t, f64::from(0.9f32), "{v}");
+        let r1 = c.r1_0 + r1_bile * (BILE * t) * 2.0;
+        let expected = spgr(&c, r1, c.r2s_0);
+        assert_eq!(signal[v].to_bits(), expected.to_bits(), "{v}");
+        // The agent in the bile brightens the voxel.
+        assert!(signal[v] > spgr(&c, c.r1_0, c.r2s_0), "{v}");
+        inner += 1;
+    }
+    assert_eq!(inner, 64);
+}
+
+#[test]
+fn the_hepatocytes_share_shrinks_by_the_bile() {
+    one_thread();
+    // With the bile phase the hepatocytes hold (1 - phi - beta) t of a voxel: the cells of the
+    // variant linked to the blood and the bile, 1.5 mM of `ged` in them, nothing elsewhere. The
+    // region's mean in the cells is the amount over (1 - phi - beta) t V, not over (1 - phi) t
+    // V; the MRI's cells' term r1_cells (1 - phi - beta) t times the concentration in them, the
+    // CPU's bits.
+    let protocol = bile_mri(Some("ged"));
+    let options = VoxelOptions {
+        precision: Precision::Double,
+        mri: Some(protocol.clone()),
+        ..VoxelOptions::default()
+    };
+    let mut with_bile = WithBile::tissue_box(0.0, 0.0, true, options);
+    let model = with_bile.model.clone().unwrap();
+    let ged = (model.stored.iter())
+        .position(|&k| model.source.state_ids[k] == "ged")
+        .unwrap();
+    let tissue = with_bile.problem.fractions.tissue.clone();
+    let share = |v: usize| (1.0 - POROSITY - BILE) * f64::from(tissue[v]);
+    let cells = with_bile.cells.as_mut().unwrap();
+    let mut stored = cells.stored().unwrap();
+    for (j, values) in stored.iter_mut().enumerate() {
+        for (v, value) in values.iter_mut().enumerate() {
+            if !value.is_nan() {
+                *value = if j == ged { 1.5 * share(v) } else { 0.0 };
+            }
+        }
+    }
+    cells.set_stored(&stored).unwrap();
+    let curves = with_bile.curves();
+    let volume = with_bile.problem.grid.voxel_volume_um3();
+    let (mut amount, mut held, mut without_bile) = (0.0, 0.0, 0.0);
+    for (v, y) in stored[ged].iter().enumerate() {
+        if !y.is_nan() {
+            amount += y * volume;
+            held += share(v) * volume;
+            without_bile += (1.0 - POROSITY) * f64::from(tissue[v]) * volume;
+        }
+    }
+    let got = curve(&curves, "region.all.ged.amount.cells");
+    assert!(close(got, amount, 1e-12), "{got} {amount}");
+    let mean = curve(&curves, "region.all.ged.mean.cells");
+    assert!(
+        close(mean, amount / held, 1e-12),
+        "{mean} {}",
+        amount / held
+    );
+    assert!(close(mean, 1.5, 1e-12), "{mean}");
+    assert!(!close(mean, amount / without_bile, 1e-3), "{mean}");
+    let c = MriConstants::of(&protocol);
+    let (signal, _) = with_bile.signals();
+    let mut checked = 0;
+    for (v, y) in stored[ged].iter().enumerate() {
+        if y.is_nan() {
+            continue;
+        }
+        let s = share(v);
+        let r1 = c.r1_0 + GADOXETATE_R1_CELLS * s * (y / s);
+        assert_eq!(signal[v].to_bits(), spgr(&c, r1, c.r2s_0).to_bits(), "{v}");
+        checked += 1;
+    }
+    assert_eq!(checked, 64);
+}
+
+#[test]
+fn the_lumen_of_b_is_the_bile_phases_at_the_biles_concentration() {
+    one_thread();
+    // Set 10 trees with the bile phase: B's lumen is the bile's lumen map's and the rest of a
+    // voxel's lumen the blood's, the two shares together its lumen `1 - t`. With 3 mM in B's
+    // pieces and nothing elsewhere, a voxel's R1 is the tissue's own and r1 times its share of
+    // B's lumen times its bile group's concentration: the blood's lumen holds none of it.
+    let protocol = bile_mri(None);
+    let options = VoxelOptions {
+        precision: Precision::Double,
+        mri: Some(protocol.clone()),
+        ..VoxelOptions::default()
+    };
+    let mut with_bile = WithBile::set_10(false, options);
+    with_bile.set(0, |_| 0.0, |_| 0.0);
+    with_bile.set(1, |_| 0.0, |_| 3.0);
+    let (blood, of_bile) = (
+        with_bile.observation.lumen(Phase::Blood),
+        with_bile.observation.lumen(Phase::Bile),
+    );
+    assert_eq!(blood, &LumenMap::of(&with_bile.problem));
+    assert_eq!(of_bile, &LumenMap::of(&with_bile.bile));
+    assert!(!of_bile.lumen_voxels().is_empty());
+    assert_eq!(of_bile.unreached(), 0);
+    let tissue = &with_bile.problem.fractions.tissue;
+    let (mut with_b, mut both) = (0, 0);
+    for (v, &t) in tissue.iter().enumerate() {
+        let (a, b) = (blood.share_of(v as u64), of_bile.share_of(v as u64));
+        assert_eq!(a + b, 1.0 - f64::from(t), "{v}");
+        with_b += usize::from(b > 0.0);
+        both += usize::from(a > 0.0 && b > 0.0);
+    }
+    eprintln!("{with_b} voxels with B's lumen, {both} with the blood's too");
+    assert!(with_b > 100, "{with_b}");
+    let c = MriConstants::of(&protocol);
+    let r1 = protocol.blood_r1().unwrap();
+    let nodes = vec![3.0; with_bile.bile.graph.nodes.len()];
+    let (signal, _) = with_bile.signals();
+    for (v, &s) in signal.iter().enumerate() {
+        let in_b = of_bile.group_of(v as u64).map_or(0.0, |g| {
+            let c = of_bile.concentration(g, &nodes);
+            assert!(close(c, 3.0, 1e-15), "{v}: {c}");
+            c
+        });
+        let expected = spgr(&c, c.r1_0 + r1 * of_bile.share_of(v as u64) * in_b, c.r2s_0);
+        assert!(close(s, expected, 1e-15), "{v}: {s} {expected}");
+    }
+}
+
+#[test]
+fn a_bile_field_has_region_curves_and_images() {
+    // Set 10 trees at 1000 um with the bile phase over 20 s, the bile's field at 1 mM at the
+    // start, regions and MRI of both fields: the store has the bile field's images, its level 1
+    // the mean of its blocks weighted by their bile volume `beta t`; the totals the bile
+    // field's region curves in its bile and B's lumen, `all`'s the field's own amounts.
+    let dir = dir("bile-run");
+    let study = bile::bile_study(&dir, 1000.0, 1.0, &[0.0, 10.0, 20.0], |study| {
+        study["voxel"] = json!({
+            "precision": "double",
+            "curve_dt": 5.0,
+            "regions": [{"id": "left", "min_um": [0, 0, 0], "max_um": [50000, 100000, 20000]}],
+            "mri": serde_json::to_value(bile_mri(None)).unwrap(),
+        });
+    });
+    let out = dir.join("out");
+    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let names: Vec<String> = ["amount", "mean"]
+        .iter()
+        .flat_map(|what| ["bile", "lumen"].map(|c| format!("region.left.ged_bile.{what}.{c}")))
+        .collect();
+    for name in &names {
+        let values = total(&out, name);
+        assert_eq!(values.len(), 5, "{name}");
+        assert!(values.iter().all(|x| x.is_finite()), "{name}: {values:?}");
+    }
+    for what in ["bile", "lumen"] {
+        let all = total(&out, &format!("region.all.ged_bile.amount.{what}"));
+        let field = total(&out, &format!("ged_bile.amount.{what}"));
+        assert!(field[0] > 0.0, "{what}");
+        for (a, f) in all.iter().zip(&field) {
+            assert!(close(*a, *f, 1e-12), "{what}: {a} {f}");
+        }
+    }
+    let mri = total(&out, "region.left.mri");
+    assert!(mri.iter().all(|s| s.is_finite()), "{mri:?}");
+    let observation = summary.observation.as_ref().expect("an observation");
+    assert_eq!(observation.regions, ["all", "left"]);
+    // The bile field's image at the last output: level 1 its blocks' means by `beta t`.
+    let (fine, shape) = level_at(&out, "ged_bile", 0, 2);
+    let (coarse, _) = level_at(&out, "ged_bile", 1, 2);
+    let [nz, ny, nx] = [shape[1], shape[2], shape[3]].map(|n| n as usize);
+    let grid = Grid::new([[0.0; 3], [100_000.0, 100_000.0, 20_000.0]], 1000.0).unwrap();
+    assert_eq!(grid.dims, [nx, ny, nz]);
+    let (_, _, of_bile, _) = bile::set_10_bile(1000.0);
+    let phases = bile::set_10_phases(1000.0, of_bile.secretion_per_s);
+    let tissue = &phases.bile.fractions.tissue;
+    let [cx, cy] = [nx.div_ceil(2), ny.div_ceil(2)];
+    let mut checked = 0;
+    for k in 0..nz.div_ceil(2) {
+        for j in 0..cy {
+            for i in 0..cx {
+                let (mut sum, mut weights) = (0.0, 0.0);
+                for kk in 2 * k..(2 * k + 2).min(nz) {
+                    for jj in 2 * j..(2 * j + 2).min(ny) {
+                        for ii in 2 * i..(2 * i + 2).min(nx) {
+                            let v = ii + nx * (jj + ny * kk);
+                            if fine[v].is_nan() {
+                                continue;
+                            }
+                            let w = f64::from((BILE * f64::from(tissue[v])) as f32);
+                            sum += w * f64::from(fine[v]);
+                            weights += w;
+                        }
+                    }
+                }
+                let got = f64::from(coarse[i + cx * (j + cy * k)]);
+                if weights == 0.0 {
+                    assert!(got.is_nan(), "[{i}, {j}, {k}]: {got}");
+                    continue;
+                }
+                assert!(close(got, sum / weights, 1e-6), "[{i}, {j}, {k}]");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 1000, "{checked}");
 }

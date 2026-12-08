@@ -103,7 +103,7 @@ pub fn tube_in(r_um: f64, dp: f64, across: usize) -> PerfusionProblem {
         pressure_pa: Some(0.0),
         conductance: 1e12 * g_max,
     });
-    let mut fractions = Fractions::new(&grid, &[], false);
+    let mut fractions = Fractions::new(&grid, &[], &[], false);
     std::sync::Arc::make_mut(&mut fractions.tissue).fill(0.0);
     PerfusionProblem {
         grid,

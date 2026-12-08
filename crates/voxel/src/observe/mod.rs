@@ -3,19 +3,24 @@
 //! regions of the study, and the images of the store besides the fields: the cells' species, the
 //! MRI and the CT.
 //!
-//! A voxel holds three compartments, each a share of it: the blood of its tissue (`porosity t`
-//! for a field of that porosity and the tissue fraction `t`), its cells (`(1 - porosity) t`) and
-//! the lumen of the vessels (`1 - t` in the trees mode; 0 with beads, which do not transport the
-//! trees). The blood's concentration is the transport's, the cells' that of the agent's species
-//! of the cell model in the hepatocytes, the lumen's that of the vessel pieces of the voxel's
-//! group ([`LumenMap`]). A bead voxel holds none of them: its signal and attenuation are NaN.
+//! A voxel holds the compartments of two phases, each a share of it. The blood's: the blood of
+//! its tissue (`phi t` for a field of the porosity `phi` and the tissue fraction `t`), its cells
+//! (`(1 - phi - beta) t`, `beta` the bile's share, 0 without the study's `bile`) and the lumen of
+//! the trees A, P and V; the bile's: the bile of its tissue (`beta t`) and the lumen of the tree
+//! B. A voxel's lumen `1 - t` is the two phases' together, each its share of its lumen map
+//! ([`LumenMap::of`]); with beads, which do not transport the trees, there is none. A field's
+//! concentration in its phase's tissue share is the transport's, the cells' that of the agent's
+//! species of the cell model in the hepatocytes, the lumen's that of the vessel pieces of the
+//! voxel's group in its phase's map. A bead voxel holds none of them: its signal and attenuation
+//! are NaN.
 //!
 //! The MRI's rates of a voxel are `R1 = 1 / T1 + sum r1 v C` and `R2* = 1 / T2* + sum r2* v C`
-//! over its agents and their compartments ([`signal::rate`]), its signal the spoiled gradient
-//! echo of them ([`signal::spgr`]); the CT's attenuation `HU = hu0 + sum k v C`
-//! ([`signal::hounsfield`]). The images average the signal, not the concentrations: level `m` of
-//! `mri` (the protocol's `level`) is the MRI volume, each voxel the plain mean of the signals of
-//! its `2^m` voxels on a side.
+//! over its agents and their compartments ([`signal::rate`]), in a fixed order: per agent by its
+//! field's phase, a field of the blood its blood, its lumen and its cells, a field of the bile its
+//! bile and its lumen; its signal the spoiled gradient echo of them ([`signal::spgr`]); the CT's
+//! attenuation `HU = hu0 + sum k v C` ([`signal::hounsfield`]), of fields of the blood. The
+//! images average the signal, not the concentrations: level `m` of `mri` (the protocol's `level`)
+//! is the MRI volume, each voxel the plain mean of the signals of its `2^m` voxels on a side.
 //!
 //! On the CPU and on a CUDA device (`kernels/observe.cu`) alike, in double; every sum over voxels
 //! per fixed brick of the grid in the shape of [`crate::reduce`], so the curves are the same bits
@@ -30,15 +35,15 @@ pub mod regions;
 pub mod signal;
 
 use contracts::{
-    ContractError, FieldSpec, GADOXETATE_R1_CELLS, MriProtocol, Precision, Shares, VoxelOptions,
-    voxel_field,
+    ContractError, FieldSpec, GADOXETATE_R1_CELLS, MriProtocol, Phase, Precision, Shares,
+    VoxelOptions, voxel_field,
 };
 
 use std::sync::{Arc, OnceLock};
 
-use crate::cells::{CellCompartment, CellModel, Cells};
+use crate::cells::{CellCompartment, CellModel, Cells, PhaseShares};
 use crate::cuda::CudaDevice;
-use crate::cuda::memory::ObserveSizes;
+use crate::cuda::memory::{LumenSizes, ObserveSizes};
 use crate::reduce::{Accumulator, Neumaier};
 use crate::store::{OutputPlan, Total};
 use crate::transport::{PendingLevels, Transport};
@@ -52,13 +57,37 @@ use signal::MriConstants;
 /// ([`crate::store::multiscale::coarse_levels`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageWeight {
-    /// By each voxel's blood volume `porosity t` (of the cells' field): a concentration in the
-    /// blood.
+    /// By each voxel's blood volume `phi t` (`phi` the porosity of the cells' field): a
+    /// concentration in the blood.
     Blood,
-    /// By each voxel's cell volume `(1 - porosity) t`: a concentration in the hepatocytes.
+    /// By each voxel's cell volume `(1 - phi - beta) t` (`beta` the bile's share, 0 without the
+    /// study's `bile`): a concentration in the hepatocytes.
     Cells,
+    /// By each voxel's bile volume `beta t`: a concentration in the bile.
+    Bile,
     /// Plainly: a signal, or a concentration in a compartment of a fixed size.
     Plain,
+}
+
+impl ImageWeight {
+    /// The share of the tissue of a voxel a coarse level weighs it by with the phases `shares`:
+    /// `None` for [`ImageWeight::Plain`].
+    pub fn share(self, shares: PhaseShares) -> Option<f64> {
+        match self {
+            ImageWeight::Blood => Some(shares.blood),
+            ImageWeight::Cells => Some(shares.cells()),
+            ImageWeight::Bile => Some(shares.bile),
+            ImageWeight::Plain => None,
+        }
+    }
+}
+
+/// The place of the phase `phase` among the observation's lumen maps: the blood's first.
+pub(crate) fn phase_index(phase: Phase) -> usize {
+    match phase {
+        Phase::Blood => 0,
+        Phase::Bile => 1,
+    }
 }
 
 /// The signals of each voxel ([`Snapshot::signals`]), in double, NaN in a bead voxel.
@@ -95,9 +124,8 @@ fn cell_images(model: &CellModel) -> Vec<(String, usize, ImageWeight)> {
         .map(|(j, &k)| {
             let weight = match model.compartment[k] {
                 CellCompartment::Blood => ImageWeight::Blood,
-                // The bile's volume `beta t` is a constant multiple of the hepatocytes' `(1 - phi
-                // - beta) t`, so it weighs a block's mean as theirs does.
-                CellCompartment::Cells | CellCompartment::Bile => ImageWeight::Cells,
+                CellCompartment::Cells => ImageWeight::Cells,
+                CellCompartment::Bile => ImageWeight::Bile,
                 CellCompartment::Fixed(_) | CellCompartment::None => ImageWeight::Plain,
             };
             (format!("cells.{}", model.source.state_ids[k]), j, weight)
@@ -168,29 +196,34 @@ fn invalid(message: String) -> VoxelError {
 struct ObservedField {
     /// Its id.
     id: String,
-    /// Its porosity: its blood's share of the tissue.
+    /// Its phase.
+    phase: Phase,
+    /// Its phase's share of the tissue: its porosity `phi` (the blood's), or the bile's `beta`.
     porosity: f64,
-    /// Whether the cells are coupled to it.
+    /// Whether the cells are coupled to it (by their blood link).
     cells: bool,
 }
 
-/// An agent of a protocol: a field, its species in the cells and a coefficient per compartment.
+/// An agent of a protocol: a field, its species in the cells and a coefficient per compartment of
+/// its field's phase.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Agent {
     /// The field, by its place among the study's.
     field: usize,
     /// Its species in the cells, by its place among the stored states; `None`: none there.
     cell: Option<usize>,
-    /// The coefficients in the blood, the lumen and the cells: r1 (MRI) or k (CT).
+    /// The coefficients in the compartments of the field's phase, r1 (MRI) or k (CT): in the
+    /// blood, the lumen and the cells for a field of the blood, in the bile, the lumen and none
+    /// (0) for a field of the bile.
     first: [f64; 3],
-    /// The r2* in the blood, the lumen and the cells (MRI); 0 for CT.
+    /// The r2* in the same compartments (MRI); 0 for CT.
     second: [f64; 3],
 }
 
 /// The cells as the observation sees them.
 #[derive(Debug, Clone)]
 struct CellsOf {
-    /// The porosity of the field they are coupled to.
+    /// The porosity `phi` of the field they are coupled to by their blood link.
     porosity: f64,
     /// The images of their species states: the name, the place among the stored states and the
     /// weight.
@@ -221,8 +254,12 @@ pub struct Observation {
     beads: Vec<u8>,
     /// The study's fields.
     fields: Vec<ObservedField>,
-    /// The lumen of the voxels: empty where the study has neither regions, MRI nor CT.
-    lumen: LumenMap,
+    /// The bile's share `beta` of the tissue, 0 without the study's `bile`.
+    bile_share: f64,
+    /// The lumen of the voxels of each phase, the blood's and the bile's
+    /// ([`phase_index`]): empty where the study has neither regions, MRI nor CT, the bile's
+    /// where it has no field of the bile phase.
+    lumen: [LumenMap; 2],
     /// The regions of the curves.
     regions: Regions,
     /// The MRI's constants and agents.
@@ -241,32 +278,39 @@ pub struct Observation {
 }
 
 impl Observation {
-    /// The observation of `options` (its `regions`, `mri` and `ct`) over the grid of `problem`
-    /// with the study's fields `fields` and its cell model `model`, on the threads of the rayon
-    /// pool it is called in: the lumen map of the problem's graph and tissue where the study has
-    /// regions, MRI or CT ([`observes`]), and the images of the cells' species where it has cells.
+    /// The observation of `options` (its `regions`, `mri` and `ct`) over the grid of `problem`,
+    /// the blood's problem, and `bile`, the bile's beside it where the study has the bile phase,
+    /// with the study's fields `fields` (of both phases) and its cell model `model`, on the
+    /// threads of the rayon pool it is called in: the lumen map of each phase where the study has
+    /// regions, MRI or CT ([`observes`]; [`LumenMap::of`] of each problem, the bile's where a
+    /// field is of the bile phase), and the images of the cells' species where it has cells.
     ///
     /// Errors: [`VoxelError::Contract`] for an agent's cell species that is no species state of
     /// the model in the cells ([`check_cell_species`]), and for what the contract's checks
     /// refuse: an agent's field or the cells' field not among `fields`, a field whose porosity
-    /// the voxel engine does not take, a cell species without a model, and an agent without its
-    /// blood's r1 or a field strength of the table.
+    /// the voxel engine does not take, a field of the bile phase without the bile's problem, a
+    /// cell species without a model, a CT agent of a field of the bile phase, and an agent without
+    /// its own phase's r1 (blood or bile) or a field strength of the table.
     pub fn new(
         problem: &PerfusionProblem,
+        bile: Option<&PerfusionProblem>,
         options: &VoxelOptions,
         fields: &[FieldSpec],
         model: Option<&CellModel>,
     ) -> Result<Observation, VoxelError> {
         let coupled = model.map(|m| m.blood_link().field.as_str());
+        let of_bile = bile.and_then(|b| b.bile.as_ref());
         let fields = (fields.iter())
             .map(|f| {
                 Ok(ObservedField {
                     id: f.id.clone(),
-                    porosity: voxel_field(f, None)?.porosity,
+                    phase: f.phase,
+                    porosity: voxel_field(f, of_bile)?.porosity,
                     cells: coupled == Some(f.id.as_str()),
                 })
             })
             .collect::<Result<Vec<_>, VoxelError>>()?;
+        let bile_share = of_bile.map_or(0.0, |b| b.fraction);
         let field_of = |key: &str, id: &str| {
             (fields.iter().position(|f| f.id == id))
                 .ok_or_else(|| invalid(format!("{key}.field '{id}': not a field of the study")))
@@ -299,11 +343,13 @@ impl Observation {
                 let agents = (protocol.agents.iter().enumerate())
                     .map(|(i, a)| {
                         let key = format!("voxel.mri.agents[{i}]");
+                        let field = field_of(&key, &a.field)?;
+                        let phase = fields[field].phase;
                         Ok(Agent {
-                            field: field_of(&key, &a.field)?,
+                            field,
                             cell: cell_of(&key, &a.cell_species)?,
-                            first: mri_r1(protocol, &a.r1, &key)?,
-                            second: shares(&a.r2s, [0.0; 3]),
+                            first: mri_r1(protocol, &a.r1, phase, &key)?,
+                            second: shares(&a.r2s, phase, [0.0; 3]),
                         })
                     })
                     .collect::<Result<Vec<_>, VoxelError>>()?;
@@ -316,8 +362,15 @@ impl Observation {
                 let agents = (protocol.agents.iter().enumerate())
                     .map(|(i, a)| {
                         let key = format!("voxel.ct.agents[{i}]");
+                        let field = field_of(&key, &a.field)?;
+                        if fields[field].phase == Phase::Bile {
+                            return Err(invalid(format!(
+                                "{key}.field '{}': a CT agent is of a field of the blood phase",
+                                a.field
+                            )));
+                        }
                         Ok(Agent {
-                            field: field_of(&key, &a.field)?,
+                            field,
                             cell: cell_of(&key, &a.cell_species)?,
                             first: a.k,
                             second: [0.0; 3],
@@ -329,20 +382,29 @@ impl Observation {
             None => None,
         };
         let grid = problem.grid;
-        let tissue = &problem.fractions.tissue;
+        let with_bile = fields.iter().any(|f| f.phase == Phase::Bile);
         let lumen = if observes(options) {
-            let graph = &problem.graph;
-            let storage: Vec<f64> = graph.nodes.iter().map(|n| n.volume_um3).collect();
-            LumenMap::new(graph, &grid, tissue, &storage)
+            let of_bile = match (with_bile, bile) {
+                (false, _) => LumenMap::default(),
+                (true, Some(bile)) => LumenMap::of(bile),
+                (true, None) => {
+                    return Err(invalid(
+                        "the observation of a field of the bile phase needs the bile's problem"
+                            .into(),
+                    ));
+                }
+            };
+            [LumenMap::of(problem), of_bile]
         } else {
-            LumenMap::default()
+            Default::default()
         };
         let regions = Regions::new(&grid, &options.regions);
         let mut observation = Observation {
             grid,
-            tissue: Arc::clone(tissue),
+            tissue: Arc::clone(&problem.fractions.tissue),
             beads: problem.bead_tag.clone(),
             fields,
+            bile_share,
             lumen,
             regions,
             mri,
@@ -358,9 +420,20 @@ impl Observation {
         Ok(observation)
     }
 
+    /// The phases' shares of the tissue: the blood's that of the cells' field (1 without cells),
+    /// the bile's `beta`.
+    fn shares(&self) -> PhaseShares {
+        PhaseShares {
+            blood: self.cells.as_ref().map_or(1.0, |c| c.porosity),
+            bile: self.bile_share,
+        }
+    }
+
     /// The time courses of the curves, per region (`all` first) and field: the amounts in the
-    /// blood, the lumen and, for the field of the cells, the cells, then the mean concentrations
-    /// in the same compartments; then per region the mean MRI signal and the mean attenuation.
+    /// compartments of its phase, for a field of the blood the blood, the lumen and, for the
+    /// field of the cells, the cells, for a field of the bile the bile and the lumen, then the
+    /// mean concentrations in the same compartments; then per region the mean MRI signal and the
+    /// mean attenuation.
     fn make_columns(&self) -> Vec<Column> {
         let mut columns = Vec::new();
         let column = |name: String, units: &'static str, description: String| Column {
@@ -371,14 +444,16 @@ impl Observation {
         for r in self.regions.ids() {
             for field in &self.fields {
                 let id = &field.id;
-                let compartments: &[&str] = if field.cells {
-                    &["blood", "lumen", "cells"]
-                } else {
-                    &["blood", "lumen"]
+                let compartments: &[&str] = match (field.phase, field.cells) {
+                    (Phase::Blood, true) => &["blood", "lumen", "cells"],
+                    (Phase::Blood, false) => &["blood", "lumen"],
+                    (Phase::Bile, _) => &["bile", "lumen"],
                 };
-                let of = |c: &str| match c {
-                    "blood" => "the tissue's blood",
-                    "lumen" => "the lumen of the vessel pieces lying in it",
+                let of = |c: &str| match (c, field.phase) {
+                    ("blood", _) => "the tissue's blood",
+                    ("bile", _) => "the tissue's bile",
+                    ("lumen", Phase::Blood) => "the lumen of the pieces of A, P and V lying in it",
+                    ("lumen", Phase::Bile) => "the lumen of the pieces of B lying in it",
                     _ => "the hepatocytes (its law's species in cells.volumes.cells)",
                 };
                 for c in compartments {
@@ -424,10 +499,11 @@ impl Observation {
     }
 
     /// The names of the curves [`Snapshot::curves`] gives, in its order: per region `r`
-    /// (`all` first) and field `id` `region.<r>.<id>.amount.blood`, `.amount.lumen`, for the
-    /// field of the cells `.amount.cells`, then `region.<r>.<id>.mean.` of the same, and per
-    /// region `region.<r>.mri` and `region.<r>.ct` where the study has them. None without
-    /// regions, MRI and CT.
+    /// (`all` first) and field `id` of the blood `region.<r>.<id>.amount.blood`, `.amount.lumen`,
+    /// for the field of the cells `.amount.cells`, of the bile `region.<r>.<id>.amount.bile`,
+    /// `.amount.lumen`, then `region.<r>.<id>.mean.` of the same, and per region
+    /// `region.<r>.mri` and `region.<r>.ct` where the study has them. None without regions, MRI
+    /// and CT.
     pub fn names(&self) -> Vec<String> {
         self.columns.iter().map(|c| c.name.clone()).collect()
     }
@@ -465,36 +541,43 @@ impl Observation {
         &self.regions
     }
 
-    /// The lumen of the voxels: empty without regions, MRI and CT.
-    pub fn lumen(&self) -> &LumenMap {
-        &self.lumen
+    /// The lumen of the voxels of `phase`: empty without regions, MRI and CT, the bile's without a
+    /// field of the bile phase.
+    pub fn lumen(&self, phase: Phase) -> &LumenMap {
+        &self.lumen[phase_index(phase)]
     }
 
-    /// The counts of its arrays on a CUDA device ([`crate::cuda::memory::observe_bytes`]): its
-    /// lumen map's, its fields', its regions' and its quantities'; none (all 0) where it takes no
-    /// curves, which needs none.
+    /// The counts of its arrays on a CUDA device ([`crate::cuda::memory::observe_bytes`]): per
+    /// phase its lumen map's and its fields', its regions' and its quantities'; none (all 0)
+    /// where it takes no curves, which needs none.
     pub fn device_sizes(&self) -> ObserveSizes {
         if !self.takes_curves() {
             return ObserveSizes::default();
         }
-        let lumen = &self.lumen;
+        let phase = |phase: Phase| {
+            let lumen = self.lumen(phase);
+            LumenSizes {
+                lumen_voxels: lumen.lumen_voxels().len() as u64,
+                groups: lumen.groups() as u64,
+                pieces: lumen.pieces().len() as u64,
+                outside: lumen.outside().len() as u64,
+                fields: self.fields.iter().filter(|f| f.phase == phase).count() as u64,
+            }
+        };
         ObserveSizes {
             dims: self.grid.dims,
-            lumen_voxels: lumen.lumen_voxels().len() as u64,
-            groups: lumen.groups() as u64,
-            pieces: lumen.pieces().len() as u64,
-            outside: lumen.outside().len() as u64,
-            fields: self.fields.len() as u64,
+            phases: [phase(Phase::Blood), phase(Phase::Bile)],
             regions: self.regions.len() as u64,
             quantities: self.quantities() as u64,
             beads: !self.beads.is_empty(),
         }
     }
 
-    /// The quantities of each region summed over its voxels: per field the blood's amount and
-    /// volume, the lumen's, and for the cells' field the hepatocytes' (the amount of the law's
-    /// species in them over the voxel volume, and their share of the voxel); then the MRI's sum
-    /// and count of finite signals, and the CT's.
+    /// The quantities of each region summed over its voxels: per field the amount and volume in
+    /// its phase's share of the tissue (the blood or the bile), the lumen's of its phase, and for
+    /// the cells' field the hepatocytes' (the amount of the law's species in them over the voxel
+    /// volume, and their share of the voxel); then the MRI's sum and count of finite signals, and
+    /// the CT's.
     fn quantities(&self) -> usize {
         let per_field: usize = (self.fields.iter())
             .map(|f| if f.cells { 6 } else { 4 })
@@ -548,8 +631,8 @@ impl Observation {
 
     /// The levels from `first` on of an image whose level 0 is `values`, as the store writes
     /// them ([`crate::store::multiscale::levels_from`]): each coarse level the mean of its block
-    /// weighted per `weight` (by the blood or the cell volume of the cells' field, or plain), on
-    /// the threads of the rayon pool it is called in.
+    /// weighted per `weight` (by the blood, the cell or the bile volume, [`ImageWeight::share`]
+    /// of the phases' shares, or plain), on the threads of the rayon pool it is called in.
     pub fn image_levels(
         &self,
         values: Vec<f32>,
@@ -557,12 +640,7 @@ impl Observation {
         first: usize,
     ) -> Vec<Vec<f32>> {
         let dims = contracts::level_dims(self.grid.dims);
-        let porosity = self.cells.as_ref().map_or(1.0, |c| c.porosity);
-        let share = match weight {
-            ImageWeight::Blood => Some(porosity),
-            ImageWeight::Cells => Some(1.0 - porosity),
-            ImageWeight::Plain => None,
-        };
+        let share = weight.share(self.shares());
         let weights: Option<Vec<f32>> = share.map(|share| {
             use rayon::prelude::*;
             (self.tissue.par_iter())
@@ -573,32 +651,52 @@ impl Observation {
     }
 }
 
-/// The r1 of an agent of `protocol` in the blood, the lumen and the cells from its `r1`: the
-/// blood's given or the table's at the protocol's field strength, the lumen's given or the
-/// blood's, the cells' given or [`GADOXETATE_R1_CELLS`].
+/// The r1 of an agent of `protocol` of a field of `phase` in its compartments from its `r1`: of
+/// the blood in the blood, the lumen and the cells, the blood's given or the table's at the
+/// protocol's field strength, the lumen's given or the blood's, the cells' given or
+/// [`GADOXETATE_R1_CELLS`]; of the bile in the bile and the lumen (and 0 in the cells it has
+/// none of), the bile's given or the table's, the lumen's given or the bile's.
 ///
-/// Errors: [`VoxelError::Contract`] where neither gives the blood's (the study's check refuses
-/// it as the study loads).
-fn mri_r1(protocol: &MriProtocol, r1: &Shares, key: &str) -> Result<[f64; 3], VoxelError> {
-    let blood = (r1.blood.or_else(|| protocol.blood_r1())).ok_or_else(|| {
+/// Errors: [`VoxelError::Contract`] where neither gives the phase's own (the study's check
+/// refuses it as the study loads).
+fn mri_r1(
+    protocol: &MriProtocol,
+    r1: &Shares,
+    phase: Phase,
+    key: &str,
+) -> Result<[f64; 3], VoxelError> {
+    let (name, given) = match phase {
+        Phase::Blood => ("blood", r1.blood),
+        Phase::Bile => ("bile", r1.bile),
+    };
+    let own = (given.or_else(|| protocol.blood_r1())).ok_or_else(|| {
         invalid(format!(
-            "{key}.r1.blood: absent, and voxel.mri.field_t is no field strength of the table"
+            "{key}.r1.{name}: absent, and voxel.mri.field_t is no field strength of the table"
         ))
     })?;
-    Ok(shares(
-        r1,
-        [blood, r1.lumen.unwrap_or(blood), GADOXETATE_R1_CELLS],
-    ))
+    let cells = match phase {
+        Phase::Blood => GADOXETATE_R1_CELLS,
+        Phase::Bile => 0.0,
+    };
+    Ok(shares(r1, phase, [own, r1.lumen.unwrap_or(own), cells]))
 }
 
-/// The values of `shares` in the blood, the lumen and the cells, each absent one its default of
-/// `defaults`.
-fn shares(shares: &Shares, defaults: [f64; 3]) -> [f64; 3] {
-    [
-        shares.blood.unwrap_or(defaults[0]),
-        shares.lumen.unwrap_or(defaults[1]),
-        shares.cells.unwrap_or(defaults[2]),
-    ]
+/// The values of `shares` in the compartments of a field of `phase`, each absent one its default
+/// of `defaults`: in the blood, the lumen and the cells for the blood, in the bile, the lumen and
+/// none (0) for the bile.
+fn shares(shares: &Shares, phase: Phase, defaults: [f64; 3]) -> [f64; 3] {
+    match phase {
+        Phase::Blood => [
+            shares.blood.unwrap_or(defaults[0]),
+            shares.lumen.unwrap_or(defaults[1]),
+            shares.cells.unwrap_or(defaults[2]),
+        ],
+        Phase::Bile => [
+            shares.bile.unwrap_or(defaults[0]),
+            shares.lumen.unwrap_or(defaults[1]),
+            0.0,
+        ],
+    }
 }
 
 impl Observation {
@@ -674,7 +772,7 @@ impl Observation {
                         .into(),
                 ));
             }
-            Now::Cuda(gpu::DeviceView::new(self, transports, cells)?)
+            Now::Cuda(Box::new(gpu::DeviceView::new(self, transports, cells)?))
         } else if self.takes_curves() {
             // The view of the transports and the cells on the CPU where the study has regions,
             // MRI or CT; the cells' images alone need none.
@@ -719,8 +817,8 @@ enum Now<'a> {
     /// On the CPU: the view of the transports and the cells where the study has regions, MRI or
     /// CT.
     Cpu(Option<cpu::View<'a>>),
-    /// On a CUDA device.
-    Cuda(gpu::DeviceView<'a>),
+    /// On a CUDA device: boxed, its kernels' arguments of both phases some 300 bytes.
+    Cuda(Box<gpu::DeviceView<'a>>),
 }
 
 /// The observation of a run's states at one time ([`Observation::at`]).
@@ -871,7 +969,7 @@ impl Snapshot<'_> {
 mod tests {
     use std::sync::{Arc, OnceLock};
 
-    use super::{CellsOf, ImageWeight, LumenMap, Observation, Regions};
+    use super::{CellsOf, ImageWeight, Observation, Regions};
     use crate::Grid;
 
     /// An observation of a grid of 66 x 1 x 1 voxels (two levels, the second of 33 voxels, each
@@ -888,7 +986,8 @@ mod tests {
             tissue: Arc::from(tissue),
             beads: Vec::new(),
             fields: Vec::new(),
-            lumen: LumenMap::default(),
+            bile_share: 0.0,
+            lumen: Default::default(),
             regions: Regions::new(&grid, &[]),
             mri: None,
             ct: None,
@@ -947,5 +1046,31 @@ mod tests {
         );
         let cells = all_blood.image_levels(values, ImageWeight::Cells, 1);
         assert!(cells[0].iter().all(|x| x.is_nan()));
+    }
+
+    #[test]
+    fn a_bile_image_averages_by_the_bile_share_and_the_cells_shrink_by_it() {
+        // The blocks of the blood's test with the blood's share 0.5 and the bile's 0.5: the bile's
+        // weights `beta t` are the blood's, so the same means; the hepatocytes' share `1 - phi -
+        // beta` is 0, so their image is NaN in every coarse voxel; with the bile's share 0.25
+        // they hold a quarter of the tissue, the blood's means again.
+        let mut tissue = vec![1.0f32; 66];
+        tissue[1] = 0.5;
+        tissue[3] = 0.25;
+        (tissue[4], tissue[5]) = (0.0, 0.0);
+        let mut values = vec![0.0f32; 66];
+        values[..6].copy_from_slice(&[1.0, 4.0, f32::NAN, 3.0, 3.0, 4.0]);
+        let mut of = observation(tissue, 0.5);
+        let blood = of.image_levels(values.clone(), ImageWeight::Blood, 1);
+        of.bile_share = 0.5;
+        let bile = of.image_levels(values.clone(), ImageWeight::Bile, 1);
+        assert_eq!(bile[0][..2], [2.0, 3.0]);
+        let bits = |level: &[f32]| level.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
+        assert_eq!(bits(&bile[0]), bits(&blood[0]));
+        let cells = of.image_levels(values.clone(), ImageWeight::Cells, 1);
+        assert!(cells[0].iter().all(|x| x.is_nan()));
+        of.bile_share = 0.25;
+        let cells = of.image_levels(values, ImageWeight::Cells, 1);
+        assert_eq!(bits(&cells[0][..2]), bits(&blood[0][..2]));
     }
 }

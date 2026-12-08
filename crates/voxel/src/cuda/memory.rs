@@ -729,21 +729,13 @@ pub fn sweep_budget_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precisi
 }
 
 /// The counts of the arrays of a run's observation on a device ([`observe_buffers`]), from its
-/// lumen map, its regions and its quantities ([`crate::observe::Observation::device_sizes`]).
+/// lumen maps, its regions and its quantities ([`crate::observe::Observation::device_sizes`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ObserveSizes {
     /// The voxels of the grid along each axis.
     pub dims: [usize; 3],
-    /// The voxels with lumen.
-    pub lumen_voxels: u64,
-    /// The groups of the lumen map: the voxels holding vessel pieces.
-    pub groups: u64,
-    /// The vessel pieces in the box.
-    pub pieces: u64,
-    /// The vessel pieces outside the box.
-    pub outside: u64,
-    /// The fields of the study.
-    pub fields: u64,
+    /// Per phase, the blood's and the bile's, its lumen map's counts and its fields.
+    pub phases: [LumenSizes; 2],
     /// The regions, `all` among them.
     pub regions: u64,
     /// The quantities summed per region over its voxels.
@@ -752,16 +744,39 @@ pub struct ObserveSizes {
     pub beads: bool,
 }
 
+impl ObserveSizes {
+    /// The fields of the study, of both phases.
+    pub fn fields(&self) -> u64 {
+        (self.phases.iter()).fold(0u64, |n, p| n.saturating_add(p.fields))
+    }
+}
+
+/// The counts of a phase's lumen map and fields in a run's observation on a device
+/// ([`ObserveSizes`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LumenSizes {
+    /// The voxels with lumen of the phase.
+    pub lumen_voxels: u64,
+    /// The groups of the lumen map: the voxels holding vessel pieces of the phase.
+    pub groups: u64,
+    /// The vessel pieces of the phase in the box.
+    pub pieces: u64,
+    /// The vessel pieces of the phase outside the box.
+    pub outside: u64,
+    /// The fields of the phase.
+    pub fields: u64,
+}
+
 /// The bytes of each buffer of a run's observation of the counts `observe` on a device
 /// (`observe::gpu`), in the order it allocates them, saturating at `u64::MAX`:
-/// the lumen map, the fields' addresses and the sums, each part of a buffer at least one value.
-/// The lumen map: per voxel with lumen its index and its group, 8 bytes; the lumen map's groups
-/// (their voxels and where their pieces start), its pieces in and outside the box; with beads a
-/// bit per voxel. Per field the addresses of its values and registers. The sums: per field the
-/// amount and volume of each group in double and the compensated sums of the pieces outside the
-/// box; per fixed brick of the grid ([`crate::reduce::BRICK`]) a compensated sum of each
-/// quantity of each region. Some 0.6 bytes per voxel on set 10 trees at 400 um with four
-/// regions, MRI and CT.
+/// the lumen maps, the fields' addresses and the sums, each part of a buffer at least one value.
+/// A lumen map, the blood's and then the bile's: per voxel with lumen its index, its share and
+/// its group, 12 bytes; the lumen map's groups (their voxels and where their pieces start), its
+/// pieces in and outside the box; after them, with beads, a bit per voxel. Per field the
+/// addresses of its values and registers. The sums: per field the amount and volume of each
+/// group of its phase's map in double and the compensated sums of the pieces outside the box;
+/// per fixed brick of the grid ([`crate::reduce::BRICK`]) a compensated sum of each quantity of
+/// each region. Some 0.6 bytes per voxel on set 10 trees at 400 um with four regions, MRI and CT.
 pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
     let o = observe;
     let total = |parts: &[u64]| (parts.iter()).fold(0u64, |n, &p| n.saturating_add(p.max(1)));
@@ -772,25 +787,34 @@ pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
     } else {
         0
     };
-    let map = total(&[
-        o.lumen_voxels,
-        o.lumen_voxels,
-        o.groups,
-        o.groups.saturating_add(1),
-        o.pieces,
-        o.outside,
-        beads,
-    ]);
-    let sums = total(&[
-        o.groups.saturating_mul(o.fields).saturating_mul(2),
-        o.fields.saturating_mul(4),
+    let maps = (o.phases.iter()).fold(0u64, |n, p| {
+        n.saturating_add(total(&[
+            p.lumen_voxels,
+            p.lumen_voxels,
+            p.lumen_voxels,
+            p.groups,
+            p.groups.saturating_add(1),
+            p.pieces,
+            p.outside,
+        ]))
+    });
+    let map = maps.saturating_add(beads.max(1));
+    let fields = o.fields();
+    let groups = (o.phases.iter()).fold(0u64, |n, p| {
+        n.saturating_add(total(&[p
+            .groups
+            .saturating_mul(p.fields)
+            .saturating_mul(2)]))
+    });
+    let sums = groups.saturating_add(total(&[
+        fields.saturating_mul(4),
         (bricks.saturating_mul(o.regions))
             .saturating_mul(o.quantities)
             .saturating_mul(2),
-    ]);
+    ]));
     vec![
         map.saturating_mul(4),
-        o.fields.saturating_mul(2).max(1).saturating_mul(8),
+        fields.saturating_mul(2).max(1).saturating_mul(8),
         sums.saturating_mul(8),
     ]
 }

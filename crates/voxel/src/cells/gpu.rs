@@ -274,8 +274,8 @@ impl DeviceCells {
     /// ([`crate::transport::pyramid::Pyramid::image`]): level 0 its concentration in its
     /// compartment per voxel as [`DeviceCells::each_state`] gives it (`kernels/cells.cu`'s
     /// `state_level`), each coarse level weighted per `weight` by the voxels' share of the
-    /// cells' field's porosity (the bile's weighed as the hepatocytes', [`ImageWeight`]); on
-    /// their way to the host.
+    /// tissue of the cells' phases ([`ImageWeight::share`]: the blood's, the hepatocytes' or the
+    /// bile's); on their way to the host.
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch, the copy or a host buffer's allocation fails.
     pub(crate) fn image(
@@ -741,7 +741,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         let slot = address(&self.flows.voxel_slots, stream);
         let voxels = self.flows.sizes.voxels;
         let j = j as u64;
-        (self.flows.pyramid).image(weight, self.shares.blood, first, |out| {
+        (self.flows.pyramid).image(weight, self.shares, first, |out| {
             let mut builder = stream.launch_builder(&self.k.state_level);
             builder.arg(&arg).arg(&slot).arg(&voxels).arg(&j).arg(&out);
             // SAFETY: the arguments are the kernel's, in number, type and order; the voxels'

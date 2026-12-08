@@ -373,6 +373,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
         fractions: Arc::new(Fractions {
             lumen: Vec::new(),
             tissue: Vec::new().into(),
+            bile_lumen: Vec::new(),
         }),
         phase: Phase::Blood,
         volume_source: None,

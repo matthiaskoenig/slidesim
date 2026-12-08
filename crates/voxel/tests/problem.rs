@@ -980,13 +980,23 @@ fn the_biliary_lumen_is_carved_from_the_tissue() {
     let every = [blood.as_slice(), bile.as_slice()].concat();
     let (blood, bile, every) = on_threads(1, || {
         (
-            Fractions::new(&grid, &blood, true),
-            Fractions::new(&grid, &bile, true),
-            Fractions::new(&grid, &every, true),
+            Fractions::new(&grid, &blood, &[], true),
+            Fractions::new(&grid, &bile, &bile, true),
+            Fractions::new(&grid, &every, &bile, true),
         )
     });
-    // The carved fractions are those of the lumen of the four trees together, bit for bit.
+    // The carved fractions are those of the lumen of the four trees together, bit for bit, B's
+    // share of each voxel that of its lumen alone where it has some.
     assert_eq!(**carved, every);
+    let alone: Vec<(u64, f32)> = (bile.lumen.iter().enumerate())
+        .filter(|&(_, &f)| f > 0.0)
+        .map(|(v, &f)| (v as u64, f))
+        .collect();
+    assert!(!alone.is_empty());
+    assert_eq!(carved.bile_lumen, alone);
+    for &(v, b) in &carved.bile_lumen {
+        assert!(b <= carved.lumen[v as usize], "voxel {v}");
+    }
     let (total, blood_um3, bile_um3) = (
         lumen_um3(&grid, carved),
         lumen_um3(&grid, &blood),

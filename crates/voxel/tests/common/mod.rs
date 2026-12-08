@@ -154,7 +154,7 @@ pub fn box_with_bead_faces(
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Arc::new(Fractions::new(&grid, &[], false)),
+        fractions: Arc::new(Fractions::new(&grid, &[], &[], false)),
         phase: Phase::Blood,
         volume_source: None,
         bile: None,
@@ -205,6 +205,7 @@ pub fn beads_past_32_bit_indices() -> PerfusionProblem {
         fractions: Arc::new(Fractions {
             lumen: Vec::new(),
             tissue: Vec::new().into(),
+            bile_lumen: Vec::new(),
         }),
         phase: Phase::Blood,
         volume_source: None,

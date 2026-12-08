@@ -252,7 +252,7 @@ fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem 
         wells: Default::default(),
         graph,
         root_pa: vec![dp, 0.0],
-        fractions: Arc::new(Fractions::new(&grid, &[], false)),
+        fractions: Arc::new(Fractions::new(&grid, &[], &[], false)),
         phase: Phase::Blood,
         volume_source: None,
         bile: None,

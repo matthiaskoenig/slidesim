@@ -12,12 +12,13 @@
     lumen carved from the tissue in every scene of the trees mode ([Grid and
     geometry](geometry.md#the-vessel-trees-as-graphs-of-pieces)), the bile's pressure solve with
     the secretion and the blood's matching sink, the fields of the bile phase with the excreted
-    amount at `B_root`, the summary of the bile and of the fluid balance, and the cells coupled to
-    the blood and the bile with the balance of the agent over both phases. A run refuses the
-    regions, the MRI and the CT beside a field of the bile phase, naming what is missing. To
-    come, as designed on this page in the sections marked so: the MRI and CT of the agent in
-    bile, and the default of the bile's permeability `k`, calibrated so that the highest bile
-    pressure in set 10 stays near 2 kPa; its value follows with that calibration.
+    amount at `B_root`, the summary of the bile and of the fluid balance, the cells coupled to
+    the blood and the bile with the balance of the agent over both phases, and the observation of
+    both phases: the MRI of the agent in the bile and in B's lumen, the hepatocytes' share
+    shrunk by the bile's, and the region curves and images of the fields of the bile phase
+    ([Observation](observation.md)). To come, as designed on this page in the sections marked
+    so: the default of the bile's permeability `k`, calibrated so that the highest bile pressure
+    in set 10 stays near 2 kPa; its value follows with that calibration.
 
 Gadoxetate (Gd-EOB-DTPA) is a contrast agent of the liver's MRI that the hepatocytes take up from
 the blood and excrete into the bile. Its signal over the first minutes shows the blood and the
@@ -109,7 +110,7 @@ and the hepatocytes, the rest:
 | blood | \(V_{\mathrm{ext}} = \phi\, \theta\, V\) | `Vext` (`cells.volumes.blood`) |
 | bile | \(V_{\mathrm{bi}} = \beta\, \theta\, V\) | `Vbi` (`cells.volumes.bile`) |
 | hepatocytes | \(V_{\mathrm{li}} = (1 - \phi - \beta)\, \theta\, V\) | `Vli` (`cells.volumes.cells`) |
-| lumen of the trees | \((1 - \theta)\, V\) | none: the vessel nodes' own |
+| lumen of the trees | \((1 - \theta)\, V\), B's share of it the bile's, the rest the blood's | none: the vessel nodes' own |
 
 In litres these are the volumes in um^3 times \(10^{-15}\) L per um^3
 (`voxel::cells::LITRES_PER_UM3`, the one conversion of the engine): at \(h = 100\) um and \(\theta =
@@ -172,13 +173,12 @@ bile by secretion, without the agent.
 
 ## The bile phase
 
-!!! info "To come"
+!!! info "Partly implemented"
 
     The bile's pressure solve with the secretion and the blood's sink, the bile field, the cells'
-    link to it and the summary of the bile are implemented, on the contract of `study.bile` and
-    the transport with volume sources; the observation of the agent in bile follows this design.
-    Until it comes, a run refuses the regions, the MRI and the CT beside a field of the bile
-    phase.
+    link to it, the summary of the bile and the observation of the agent in bile are
+    implemented, on the contract of `study.bile` and the transport with volume sources. To come:
+    the calibrated default of `bile.k` (below).
 
 The hepatocytes secrete bile fluid into the canaliculi at a constant rate \(s\) per volume of
 tissue (`bile.secretion_per_s`). The bile flows through the bile phase by Darcy's law, with the
@@ -330,6 +330,18 @@ field's. The secretion books no amount, its water carrying no agent. No concentr
 is negative. In set 10 with trees at 1000 um, `bile.k` 1e-3, the bolus and the variant over 300 s
 in double the residual stays at 3.7e-16; the bile then holds 4.8e11 mM um^3 of the agent and
 6.8e10 have left at B (the test `a_bile_study_with_cells_balances_to_1e_12`).
+
+**Observation.** The MRI counts the agent wherever it is ([Observation](observation.md)): in the
+blood, the lumen of A, P and V and the hepatocytes, whose share is \((1 - \phi - \beta)\, \theta\)
+with the bile, and in the bile, \(\beta\, \theta\), and B's lumen, each at its own concentration and
+with its own \(r_1\) (`r1.bile` and `r1.lumen` of the bile field's agent, by default gadoxetate's
+\(r_1\) in blood at the field strength: to our knowledge its relaxivity in bile is not measured).
+B's lumen is the bile's lumen map's, never the blood's, so a bile duct beside a portal vein shows
+the bile's agent, not the blood's. A field of the bile phase has its region curves
+(`region.<r>.<id>.amount.bile`, `.amount.lumen` and their means) and its images, which average a
+block by the voxels' bile volume; the CT counts the fields of the blood alone. Of 2 mM in the bile
+of a voxel of tissue 0.9, \(1/T_1\) gains \(6.4 \cdot 0.005 \cdot 0.9 \cdot 2 = 0.058\) 1/s at 3 T,
+3 % of the tissue's own \(1/T_1\) (1.8 1/s).
 
 ## References
 

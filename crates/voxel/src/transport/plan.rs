@@ -1491,7 +1491,7 @@ pub(crate) mod tests {
                 terminals: Vec::new(),
             },
             root_pa: Vec::new(),
-            fractions: Arc::new(Fractions::new(&grid, &[], false)),
+            fractions: Arc::new(Fractions::new(&grid, &[], &[], false)),
             phase: Phase::Blood,
             volume_source: None,
             bile: None,
@@ -1550,7 +1550,7 @@ pub(crate) mod tests {
             terminals: Vec::new(),
         };
         let n = grid.len();
-        let fractions = Fractions::new(&grid, &[], false);
+        let fractions = Fractions::new(&grid, &[], &[], false);
         let centre = |v: usize| grid.centre_um(grid.ijk(v));
         let balls = [(3, centre(3), 1.0), (4, centre(4), 1.0)];
         let wells = Wells::of_balls(&grid, &fractions.tissue, 30.0, &balls);

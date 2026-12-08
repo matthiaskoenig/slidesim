@@ -374,11 +374,13 @@ pub struct VoxelObservationSummary {
     /// The level of the image `mri` that is the MRI volume, `voxel.mri.level`; `None` (`null`)
     /// without MRI.
     pub mri_level: Option<u32>,
-    /// The voxels which hold lumen (a tissue fraction below 1, in the trees mode), each with the
-    /// vessel pieces whose concentration is its lumen's.
+    /// The voxels which hold lumen of a phase (a share of the blood's trees A, P and V, or of
+    /// the biliary tree B in a study with a field of the bile phase), each with the vessel pieces
+    /// of its phase whose concentration is its lumen's, summed over the two phases: a voxel
+    /// holding the lumen of both counts in each.
     pub lumen_voxels: u64,
-    /// The lumen voxels that reach no voxel holding vessel pieces through lumen voxels: their
-    /// lumen counts with concentration 0.
+    /// The lumen voxels of a phase that reach no voxel holding vessel pieces of the phase through
+    /// its lumen voxels, summed over the two phases: their lumen counts with concentration 0.
     pub lumen_unreached: u64,
     /// The time of the observation.
     pub timings: VoxelObservationTimings,

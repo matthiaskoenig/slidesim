@@ -66,18 +66,20 @@ voxels \(i\) of level 0 in its block \(B\),
 \bar u_B = \frac{\sum_{i \in B} V_i\, u_i}{\sum_{i \in B} V_i},
 \]
 
-NaN where the weights sum to 0, the voxels whose value is NaN left out. Each level is made from
-the one before with the summed weights, which gives the same mean as summing over level 0
-directly, in double precision and in a fixed order. The weight \(V_i\) is the volume of the
-quantity's compartment in voxel \(i\): for the concentration of the blood the blood volume
-\(\phi\, \theta_i\, h^3\), so a coarse value is the concentration of the blood in that block and
-the amount is preserved across levels. A species of the cells takes the volume of its compartment
-in the voxel: the hepatocytes' \((1 - \phi)\, \theta_i\, h^3\) for a state in the cells, the blood
-volume for one in the blood, and the plain mean for a compartment of a fixed size (the bile and
-the intestinal lumen of the gadoxetate model). The properties (pressure, fractions), the MRI
-signal and the HU take the plain mean of their finite values, so that a coarser MRI level is the
-MRI at a coarser resolution: level `mri_level` is the MRI volume, each voxel the mean signal of
-its \(2^m\) voxels on a side ([Observation](observation.md#mri-spoiled-gradient-echo)).
+NaN where the weights sum to 0, the voxels whose value is NaN left out. Each level is made from the
+one before with the summed weights, which gives the same mean as summing over level 0 directly, in
+double precision and in a fixed order. The weight \(V_i\) is the volume of the quantity's
+compartment in voxel \(i\): for the concentration of the blood the blood volume \(\phi\, \theta_i\,
+h^3\), so a coarse value is the concentration of the blood in that block and the amount is preserved
+across levels; for a field of the bile phase its bile volume \(\beta\, \theta_i\, h^3\). A species
+of the cells takes the volume of its compartment in the voxel: the hepatocytes' \((1 - \phi -
+\beta)\, \theta_i\, h^3\) for a state in the cells (\(\beta\) the bile's share, 0 without the
+study's `bile`), the blood volume for one in the blood, the bile volume for one in the voxel's bile
+(`cells.volumes.bile`), and the plain mean for a compartment of a fixed size (the bile and the
+intestinal lumen of the plain gadoxetate model). The properties (pressure, fractions), the MRI
+signal and the HU take the plain mean of their finite values, so that a coarser MRI level is the MRI
+at a coarser resolution: level `mri_level` is the MRI volume, each voxel the mean signal of its
+\(2^m\) voxels on a side ([Observation](observation.md#mri-spoiled-gradient-echo)).
 
 An image at one output time is a whole pyramid, of which level 0 holds some 7/8 of the voxels
 and level 1 most of the rest. A study chooses per output time which images are written and from

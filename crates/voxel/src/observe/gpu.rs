@@ -8,11 +8,13 @@
 //! first 16 hexadecimal digits of the SHA-256 of the program>` in the precision of the flows.
 //!
 //! Its arrays ([`DeviceObservation`], [`crate::cuda::memory::observe_buffers`]), made by
-//! [`Observation::on_device`] (a run's before its perfusion): the host's lumen map as it is, with
-//! beads a bit per voxel, per field the addresses of its values and registers (written at each
-//! snapshot), the amount and volume of each group, the sums of the pieces outside the box and per
-//! fixed brick the sums of each region's quantities. A snapshot ([`DeviceView`]) computes the
-//! groups' amounts and volumes; its curves sum the quantities per brick on the device, a launch
+//! [`Observation::on_device`] (a run's before its perfusion): the host's lumen map of each phase
+//! as it is, with beads a bit per voxel, per field the addresses of its values and registers
+//! (written at each snapshot), per field the amount and volume of each group of its phase's map,
+//! the sums of the pieces outside the box and per fixed brick the sums of each region's
+//! quantities. A snapshot ([`DeviceView`]) takes the transports of each phase on the flows of
+//! their phase (the blood's and the bile's) and computes the groups' amounts and volumes; its
+//! curves sum the quantities per brick on the device, a launch
 //! per region and part of the quantities (each field's, the MRI's, the CT's: no kernel takes
 //! local memory however many regions and fields), and combine the bricks on the host by
 //! [`tree_combine`], the CPU's shape ([`crate::reduce`]), a quantity's column per task of the
@@ -22,14 +24,14 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 
-use contracts::Precision;
+use contracts::{Phase, Precision};
 use cudarc::driver::{CudaFunction, DeviceRepr, PushKernelArg};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
-use super::{Agent, ImageWeight, Observation, RegionSums, invalid};
+use super::{Agent, ImageWeight, Observation, RegionSums, invalid, phase_index};
 use crate::VoxelError;
-use crate::cells::Cells;
+use crate::cells::{Cells, PhaseShares};
 use crate::cuda::memory::{Buffer, OBSERVE_PART, Released, observe_bytes};
 use crate::cuda::{CudaDevice, REDUCE, array, cuda_error, linear, literal};
 use crate::partition::one_card_slab;
@@ -50,6 +52,30 @@ const OBSERVE_THREADS: u32 = 256;
 
 const _: () = assert!(OBSERVE_THREADS.is_multiple_of(32));
 
+/// The flows and the lumen map of a phase in the kernels' arguments: `observe.cu`'s
+/// `ObservePhase`, field for field, every field 8 bytes; an address of 0 for an array there is
+/// none of, all 0 for a phase without fields.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct PhaseArg {
+    voxel_slot: u64,
+    word: u64,
+    node_slot: u64,
+    node_storage: u64,
+    slots: u64,
+    lumen_voxels: u64,
+    lumen_n: u64,
+    lumen_shares: u64,
+    lumen_groups: u64,
+    piece_voxels: u64,
+    groups: u64,
+    offsets: u64,
+    pieces: u64,
+    outside: u64,
+    outside_n: u64,
+    group_sums: u64,
+}
+
 /// The arguments of the kernels: `observe.cu`'s `Observe`, field for field, every field 8 bytes;
 /// an address of 0 for an array there is none of.
 #[repr(C)]
@@ -58,30 +84,18 @@ struct ObserveArg {
     nx: u64,
     ny: u64,
     nz: u64,
-    voxel_slot: u64,
-    word: u64,
-    node_slot: u64,
-    node_storage: u64,
     y: u64,
-    slots: u64,
-    lumen_voxels: u64,
-    lumen_n: u64,
-    lumen_groups: u64,
-    piece_voxels: u64,
-    groups: u64,
-    offsets: u64,
-    pieces: u64,
-    outside: u64,
-    outside_n: u64,
     beads: u64,
     fields: u64,
-    group_sums: u64,
     outside_sums: u64,
     partials: u64,
+    /// The blood's and the bile's.
+    phases: [PhaseArg; 2],
 }
 
-// The kernels' `Observe` holds 23 fields of 8 bytes.
-const _: () = assert!(std::mem::size_of::<ObserveArg>() == 23 * 8);
+// The kernels' `ObservePhase` holds 16 fields of 8 bytes, their `Observe` 8 and two phases.
+const _: () = assert!(std::mem::size_of::<PhaseArg>() == 16 * 8);
+const _: () = assert!(std::mem::size_of::<ObserveArg>() == 40 * 8);
 
 // SAFETY: plain old data of the kernels' `Observe`, field for field.
 unsafe impl DeviceRepr for ObserveArg {}
@@ -149,12 +163,16 @@ pub(super) fn kernels_local_bytes(
         .collect()
 }
 
-/// The parts of the lumen map's buffer: the voxels with lumen, their groups, the groups' voxels,
-/// their pieces' starts, the pieces, those outside the box, the beads.
-const MAP_PARTS: usize = 7;
+/// The parts of a phase's lumen map in the map's buffer: the voxels with lumen, their shares, their
+/// groups, the groups' voxels, their pieces' starts, the pieces, those outside the box.
+const PHASE_PARTS: usize = 7;
 
-/// The parts of the sums' buffer: the groups', those of the pieces outside the box, the bricks'.
-const SUM_PARTS: usize = 3;
+/// The parts of the lumen maps' buffer: the blood's map's, the bile's map's, the beads.
+const MAP_PARTS: usize = 2 * PHASE_PARTS + 1;
+
+/// The parts of the sums' buffer: the groups' of the blood's map, of the bile's, those of the
+/// pieces outside the box, the bricks'.
+const SUM_PARTS: usize = 4;
 
 /// The starts of parts of `lengths` values one after the other, each at least one value, and
 /// their total.
@@ -176,24 +194,26 @@ pub(super) struct DeviceObservation {
     device: CudaDevice,
     /// The kernels.
     k: Kernels,
-    /// The lumen map and the beads, one after the other from [`MAP_PARTS`]' starts: the voxels
-    /// with lumen ascending, the group of each, the voxels holding pieces (a group each), where
-    /// each group's pieces start and the end of the last, the pieces of the groups, those
-    /// outside the box, and a bit per voxel set for a bead's (one word unread in the trees mode).
+    /// The lumen maps and the beads, one after the other from [`MAP_PARTS`]' starts: per phase,
+    /// the blood's and the bile's, the voxels with lumen ascending, the share of each (a `float`'s
+    /// bits) and its group, the voxels holding pieces (a group each), where each group's pieces
+    /// start and the end of the last, the pieces of the groups, those outside the box; then a bit
+    /// per voxel set for a bead's (one word unread in the trees mode).
     map: Buffer<u32>,
     /// Where each part of `map` starts.
     map_starts: [usize; MAP_PARTS],
     /// Per field the addresses of its values and its registers, written at each snapshot: held
     /// by a snapshot while it lives, one at a time.
     fields: Mutex<Buffer<u64>>,
-    /// The sums, one after the other from [`SUM_PARTS`]' starts: per field and group the amount
-    /// and the volume of its pieces, per field the compensated sums of the amount and the volume
-    /// of the pieces outside the box, per brick, region and quantity a compensated sum.
+    /// The sums, one after the other from [`SUM_PARTS`]' starts: per phase, per field of the
+    /// phase and group of its map the amount and the volume of its pieces; per field the
+    /// compensated sums of the amount and the volume of the pieces outside the box, per brick,
+    /// region and quantity a compensated sum.
     sums: Buffer<f64>,
     /// Where each part of `sums` starts.
     sum_starts: [usize; SUM_PARTS],
-    /// The voxels with lumen, the groups and the pieces outside the box.
-    counts: [usize; 3],
+    /// Per phase the voxels with lumen, the groups, the pieces outside the box and the fields.
+    counts: [[usize; 4]; 2],
     /// Whether the problem has beads.
     with_beads: bool,
     /// The precision of the program, that of the flows it observes.
@@ -206,8 +226,7 @@ impl std::fmt::Debug for DeviceObservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DeviceObservation")
             .field("device", &self.device)
-            .field("lumen_voxels", &self.counts[0])
-            .field("groups", &self.counts[1])
+            .field("counts", &self.counts)
             .finish()
     }
 }
@@ -232,7 +251,6 @@ impl DeviceObservation {
         let k = Kernels::of(of, &device, precision)?;
         device.ensure_fits(OBSERVE_PART, observe_bytes(&of.device_sizes()))?;
         let (free, held) = (device.free_memory()?, device.live_bytes());
-        let lumen = &of.lumen;
         let beads: Vec<u32> = if of.beads.is_empty() {
             Vec::new()
         } else {
@@ -245,7 +263,6 @@ impl DeviceObservation {
             words
         };
         let fields = of.fields.len();
-        let groups = lumen.groups();
         let brick_count = brick_count(of.grid.dims);
         let q = of.quantities();
         let local = |voxels: &[u64]| -> Vec<u32> {
@@ -253,27 +270,52 @@ impl DeviceObservation {
                 .map(|&v| slab.local(v).expect("a voxel of the card's slab"))
                 .collect()
         };
-        let (lumen_voxels, piece_voxels) =
-            (local(lumen.lumen_voxels()), local(lumen.piece_voxels()));
+        let maps = [Phase::Blood, Phase::Bile].map(|phase| of.lumen(phase));
+        let located: Vec<[Vec<u32>; 3]> = (maps.iter())
+            .map(|lumen| {
+                let shares = lumen.lumen_shares().iter().map(|s| s.to_bits()).collect();
+                [
+                    local(lumen.lumen_voxels()),
+                    shares,
+                    local(lumen.piece_voxels()),
+                ]
+            })
+            .collect();
         // The buffers in the order of `observe_buffers`.
-        let parts: [&[u32]; MAP_PARTS] = [
-            &lumen_voxels,
-            lumen.voxel_groups(),
-            &piece_voxels,
-            lumen.offsets(),
-            lumen.pieces(),
-            lumen.outside(),
-            &beads,
-        ];
+        let mut parts: Vec<&[u32]> = Vec::with_capacity(MAP_PARTS);
+        for (lumen, [voxels, shares, piece_voxels]) in maps.iter().zip(&located) {
+            parts.extend([
+                voxels.as_slice(),
+                shares,
+                lumen.voxel_groups(),
+                piece_voxels,
+                lumen.offsets(),
+                lumen.pieces(),
+                lumen.outside(),
+            ]);
+        }
+        parts.push(&beads);
+        let parts: [&[u32]; MAP_PARTS] = parts.try_into().expect("the parts of the maps");
         let (map_starts, total) = starts(parts.map(<[u32]>::len));
         let mut values = vec![0u32; total];
         for (part, &start) in parts.iter().zip(&map_starts) {
             values[start..start + part.len()].copy_from_slice(part);
         }
         let map = Buffer::from_host(&device, &values)?;
+        let counts = [Phase::Blood, Phase::Bile].map(|phase| {
+            let lumen = of.lumen(phase);
+            let fields = of.fields.iter().filter(|f| f.phase == phase).count();
+            [
+                lumen.lumen_voxels().len(),
+                lumen.groups(),
+                lumen.outside().len(),
+                fields,
+            ]
+        });
         let fields_buffer = Buffer::zeros(&device, 2 * fields)?;
         let (sum_starts, total) = starts([
-            2 * groups * fields,
+            2 * counts[0][1] * counts[0][3],
+            2 * counts[1][1] * counts[1][3],
             4 * fields,
             2 * brick_count * of.regions.len() * q,
         ]);
@@ -292,7 +334,7 @@ impl DeviceObservation {
             fields: Mutex::new(fields_buffer),
             sums,
             sum_starts,
-            counts: [lumen.lumen_voxels().len(), groups, lumen.outside().len()],
+            counts,
             with_beads: !beads.is_empty(),
             precision,
             device: device.clone(),
@@ -324,15 +366,16 @@ struct Observed<'a> {
 
 impl<'a> DeviceView<'a> {
     /// The snapshot of `of` over the transports `transports` (one per field of the study in
-    /// their order where it takes the curves) and the cells `cells`, all on a CUDA device: where
-    /// it takes the curves, its arrays made at the first (for the transports' flows), the
-    /// addresses of the fields' values written and the amounts and volumes of the lumen map's
-    /// groups computed, after the steps queued.
+    /// their order where it takes the curves, each on the flows of its field's phase, the
+    /// blood's or the bile's) and the cells `cells` (on the blood's flows), all on a CUDA device:
+    /// where it takes the curves, its arrays made at the first (for the transports' flows), the
+    /// addresses of the fields' values written and the amounts and volumes of the groups of each
+    /// phase's lumen map computed, after the steps queued.
     ///
     /// Errors: [`VoxelError::Contract`] for transports other than one per field where it takes
-    /// the curves, transports or cells on other flows than each other's or than those it made
-    /// its arrays for, and a snapshot while another lives; those of [`DeviceObservation::new`];
-    /// [`VoxelError::Cuda`] where a copy or a launch fails.
+    /// the curves, transports of a phase or cells on other flows than each other's or than those
+    /// it made its arrays for, and a snapshot while another lives; those of
+    /// [`DeviceObservation::new`]; [`VoxelError::Cuda`] where a copy or a launch fails.
     pub(super) fn new(
         of: &'a Observation,
         transports: &[&'a Transport],
@@ -341,25 +384,39 @@ impl<'a> DeviceView<'a> {
         let bloods: Vec<_> = (transports.iter())
             .map(|t| t.device_blood().expect("transports on a device"))
             .collect();
-        let flows = bloods.first().map(|&(_, flows)| flows);
-        if let Some(flows) = flows
-            && !bloods.iter().all(|(_, f)| f.same(flows))
-        {
-            return Err(invalid(
-                "the observation takes transports on the same flows of a CUDA device".into(),
-            ));
+        // The flows of each phase: those of its fields' transports (a field the observation does
+        // not know of the blood's, which the checks of the curves below refuse).
+        let phase_of = |id: &str| {
+            (of.fields.iter())
+                .find(|f| f.id == id)
+                .map_or(Phase::Blood, |f| f.phase)
+        };
+        let mut flows: [Option<&'a FlowsIn>; 2] = [None, None];
+        for (t, (_, f)) in transports.iter().zip(&bloods) {
+            let p = phase_index(phase_of(t.field()));
+            match flows[p] {
+                None => flows[p] = Some(*f),
+                Some(g) if g.same(f) => {}
+                Some(_) => {
+                    return Err(invalid(
+                        "the observation takes the transports of a phase on the same flows of a \
+                         CUDA device"
+                            .into(),
+                    ));
+                }
+            }
         }
         let cells = cells.map(|c| c.on_device().expect("cells on a device"));
-        if let (Some(cells), Some(flows)) = (cells, flows)
+        if let (Some(cells), Some(flows)) = (cells, flows[0])
             && cells.states_address().1 != flows.arrays().voxel_slots
         {
             return Err(invalid(
-                "the observation takes cells on the flows of its transports".into(),
+                "the observation takes cells on the flows of its transports of the blood".into(),
             ));
         }
         let mut view = DeviceView {
             of,
-            flows,
+            flows: flows[0].or(flows[1]),
             observed: None,
         };
         if !of.takes_curves() {
@@ -373,7 +430,6 @@ impl<'a> DeviceView<'a> {
                  {ids:?}"
             )));
         }
-        let flows = flows.expect("a transport per field");
         if FAIL_SNAPSHOTS.load(Ordering::Relaxed) {
             return Err(VoxelError::Cuda(
                 "the observation's snapshot on the device fails as the tests asked".into(),
@@ -384,14 +440,15 @@ impl<'a> DeviceView<'a> {
                 "the observation's arrays are not on the device (Observation::on_device)".into(),
             )
         })?;
-        if !on.device.same(flows.device()) || on.precision != flows.precision() {
-            return Err(invalid(
-                "the observation's arrays are on another device or in another precision than \
-                 the transports"
-                    .into(),
-            ));
+        for flows in flows.iter().flatten() {
+            if !on.device.same(flows.device()) || on.precision != flows.precision() {
+                return Err(invalid(
+                    "the observation's arrays are on another device or in another precision \
+                     than the transports"
+                        .into(),
+                ));
+            }
         }
-        let arrays = flows.arrays();
         let mut fields = match on.fields.try_lock() {
             Ok(fields) => fields,
             Err(TryLockError::Poisoned(e)) => e.into_inner(),
@@ -408,43 +465,65 @@ impl<'a> DeviceView<'a> {
         (stream.memcpy_htod(&addresses, &mut fields.slice))
             .map_err(|e| cuda_error("the fields' addresses to the device", e))?;
         let [nx, ny, nz] = of.grid.dims.map(|n| n as u64);
-        let [lumen_n, groups, outside_n] = on.counts.map(|n| n as u64);
         let (map_at, sums_at) = (address(&on.map, stream), address(&on.sums, stream));
         let map = |k: usize| map_at + 4 * on.map_starts[k] as u64;
         let sum = |k: usize| sums_at + 8 * on.sum_starts[k] as u64;
+        let phase = |p: usize| -> PhaseArg {
+            let Some(flows) = flows[p] else {
+                return PhaseArg::default();
+            };
+            let arrays = flows.arrays();
+            let [lumen_n, groups, outside_n, _] = on.counts[p].map(|n| n as u64);
+            let part = |k: usize| map(p * PHASE_PARTS + k);
+            PhaseArg {
+                voxel_slot: arrays.voxel_slots,
+                word: arrays.word,
+                node_slot: arrays.node_slots,
+                node_storage: arrays.node_storage,
+                slots: arrays.slots,
+                lumen_voxels: part(0),
+                lumen_n,
+                lumen_shares: part(1),
+                lumen_groups: part(2),
+                piece_voxels: part(3),
+                groups,
+                offsets: part(4),
+                pieces: part(5),
+                outside: part(6),
+                outside_n,
+                group_sums: sum(p),
+            }
+        };
         let arg = ObserveArg {
             nx,
             ny,
             nz,
-            voxel_slot: arrays.voxel_slots,
-            word: arrays.word,
-            node_slot: arrays.node_slots,
-            node_storage: arrays.node_storage,
             y: cells.map_or(0, |c| c.states_address().0),
-            slots: arrays.slots,
-            lumen_voxels: map(0),
-            lumen_n,
-            lumen_groups: map(1),
-            piece_voxels: map(2),
-            groups,
-            offsets: map(3),
-            pieces: map(4),
-            outside: map(5),
-            outside_n,
-            beads: if on.with_beads { map(6) } else { 0 },
+            beads: if on.with_beads {
+                map(2 * PHASE_PARTS)
+            } else {
+                0
+            },
             fields: address(&fields, stream),
-            group_sums: sum(0),
-            outside_sums: sum(1),
-            partials: sum(2),
+            outside_sums: sum(2),
+            partials: sum(3),
+            phases: [phase(0), phase(1)],
         };
-        let mut builder = stream.launch_builder(&on.k.groups);
-        builder.arg(&arg);
-        // SAFETY: the argument is the kernels' `Observe`: the flows' arrays of the transports
-        // borrowed for the snapshot, the observation's own of their sizes (a pair of amount and
-        // volume per field and group), the fields' addresses of a value and a register buffer
-        // per slot each.
-        unsafe { builder.launch(linear(of.fields.len() * on.counts[1], OBSERVE_THREADS)) }
-            .map_err(|e| cuda_error("the kernel groups", e))?;
+        for (p, [_, groups, _, fields]) in on.counts.iter().enumerate() {
+            let threads = groups * fields;
+            if threads == 0 {
+                continue;
+            }
+            let p = p as u32;
+            let mut builder = stream.launch_builder(&on.k.groups);
+            builder.arg(&arg).arg(&p);
+            // SAFETY: the argument is the kernels' `Observe`: the flows' arrays of the transports
+            // of each phase borrowed for the snapshot, the observation's own of their sizes (a
+            // pair of amount and volume per field of the phase and group of its map), the fields'
+            // addresses of a value and a register buffer per slot each; `p` a phase with fields.
+            unsafe { builder.launch(linear(threads, OBSERVE_THREADS)) }
+                .map_err(|e| cuda_error("the kernel groups", e))?;
+        }
         view.observed = Some(Observed {
             on,
             _fields: fields,
@@ -491,7 +570,7 @@ impl<'a> DeviceView<'a> {
             }
         }
         let what = "the observation's sums from the device";
-        let [_, outside_at, partials_at] = on.sum_starts;
+        let [_, _, outside_at, partials_at] = on.sum_starts;
         let outside = download(
             &on.device,
             &on.sums,
@@ -576,7 +655,12 @@ impl<'a> DeviceView<'a> {
         let flows = self
             .flows
             .expect("the flows of a snapshot taking the curves");
-        (flows.pyramid()).image(ImageWeight::Plain, 0.0, first, |level| {
+        // A signal is plain: no share of the tissue weighs it.
+        let plain = PhaseShares {
+            blood: 0.0,
+            bile: 0.0,
+        };
+        (flows.pyramid()).image(ImageWeight::Plain, plain, first, |level| {
             self.signal_level(mri, level, 0)
         })
     }
@@ -619,15 +703,33 @@ fn program(of: &Observation) -> Result<(String, String), VoxelError> {
         c += &format!("constexpr int {name} = {value};\n");
     }
     c += &format!(
-        "constexpr double OBS_VOLUME = {};\nconstexpr double OBS_CELLS_POROSITY = {};\n",
+        "constexpr double OBS_VOLUME = {};\nconstexpr double OBS_CELLS_POROSITY = {};\n\
+         constexpr double OBS_BILE = {};\n",
         number(of.grid.voxel_volume_um3())?,
-        number(cells_porosity)?
+        number(cells_porosity)?,
+        number(of.bile_share)?
     );
     c += &array(
         "double",
         "OBS_POROSITY",
         &doubles(&mut of.fields.iter().map(|f| f.porosity))?,
     );
+    // Each field's phase and its place among its phase's fields, and the fields of each phase.
+    let phases: Vec<usize> = of.fields.iter().map(|f| phase_index(f.phase)).collect();
+    let in_phase = (phases.iter().enumerate())
+        .map(|(f, &p)| phases[..f].iter().filter(|&&q| q == p).count() as i64);
+    c += &array(
+        "int",
+        "OBS_PHASE",
+        &ints(&mut phases.iter().map(|&p| p as i64)),
+    );
+    c += &array("int", "OBS_IN_PHASE", &ints(&mut in_phase.into_iter()));
+    // The fields of each phase as constants of the compiler, so that the code of a phase without
+    // fields is left out.
+    for (p, name) in ["OBS_BLOOD_FIELDS", "OBS_BILE_FIELDS"].iter().enumerate() {
+        let n = phases.iter().filter(|&&q| q == p).count();
+        c += &format!("constexpr int {name} = {n};\n");
+    }
     c += &array(
         "int",
         "OBS_IN_CELLS_J",

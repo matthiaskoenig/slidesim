@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
-    BileTerminalFlow, CellSolverKind, ContractError, FieldSpec, GridMeta, MeshOptions, MeshSource,
-    Phase, RESULT_3_CONTRACT, Result3Meta, Scene, SolverOptions, Study, TagFlow, TerminalFlow,
+    BileTerminalFlow, CellSolverKind, ContractError, GridMeta, MeshOptions, MeshSource, Phase,
+    RESULT_3_CONTRACT, Result3Meta, Scene, SolverOptions, Study, TagFlow, TerminalFlow,
     ThreadsSource, ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice,
     VoxelFluidBalance, VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary,
     VoxelPhases, VoxelSummary, VoxelTerminals, check_cells_precision, check_voxels,
@@ -248,7 +248,6 @@ fn run_solving_to(
     let study = Study::load(study_path)?;
     let scene = Scene::load(&study.scene)?;
     check_voxels(&study, &scene)?;
-    refuse_unrun_bile(&study)?;
     let MeshSource::Voxels(spec) = &scene.mesh else {
         unreachable!("check_voxels refuses a scene of another format");
     };
@@ -368,16 +367,20 @@ fn run_solving_to(
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
         // The observation of the regions, the MRI and the CT, and the images of the cells, of the
-        // fields of the blood phase, from the blood's problem's grid, tissue and vessel pieces.
+        // fields of both phases, from the blood's problem's grid and tissue and each phase's
+        // vessel pieces.
         let observing = Instant::now();
         let observation = if cell_model.is_some() || observe::observes(&options) {
             log::info!("voxel run: observation: setup");
             let model = cell_model.as_deref();
-            let observed: Vec<FieldSpec> = (study.fields.iter())
-                .filter(|f| f.phase == Phase::Blood)
-                .cloned()
-                .collect();
-            Some(Observation::new(&problem, &options, &observed, model)?)
+            let bile = bile_problem.as_ref();
+            Some(Observation::new(
+                &problem,
+                bile,
+                &options,
+                &study.fields,
+                model,
+            )?)
         } else {
             None
         };
@@ -729,8 +732,14 @@ fn run_solving_to(
                 .map(|observation| VoxelObservationSummary {
                     regions: observation.regions().ids().to_vec(),
                     mri_level: observation.mri_level(),
-                    lumen_voxels: observation.lumen().lumen_voxels().len() as u64,
-                    lumen_unreached: observation.lumen().unreached(),
+                    lumen_voxels: [Phase::Blood, Phase::Bile]
+                        .map(|phase| observation.lumen(phase).lumen_voxels().len() as u64)
+                        .iter()
+                        .sum(),
+                    lumen_unreached: [Phase::Blood, Phase::Bile]
+                        .map(|phase| observation.lumen(phase).unreached())
+                        .iter()
+                        .sum(),
                     timings: VoxelObservationTimings {
                         curves: stepped.curves_time,
                         volumes: stepped.volumes_time,
@@ -1061,34 +1070,6 @@ fn fluid_balance(
     }
 }
 
-/// Refuses the part of a study with the bile phase the engine does not run yet: with a field of
-/// the bile phase the observation of `voxel.regions`, `voxel.mri` or `voxel.ct` (observing the
-/// blood alone would leave the bile's agent out of the curves and the images). The cells' images
-/// and every other part of a study with the bile phase run: its fields of both phases, the cells
-/// linked to the blood and the bile, its summary of the bile and its fluid balance.
-fn refuse_unrun_bile(study: &Study) -> Result<(), VoxelError> {
-    let refused = |message: String| Err(VoxelError::Contract(ContractError::Invalid(message)));
-    let options = study.voxel.clone().unwrap_or_default();
-    if let Some(field) = (study.fields.iter()).find(|f| f.phase == Phase::Bile)
-        && observe::observes(&options)
-    {
-        let key = if !options.regions.is_empty() {
-            "voxel.regions"
-        } else if options.mri.is_some() {
-            "voxel.mri"
-        } else {
-            "voxel.ct"
-        };
-        return refused(format!(
-            "{key}: the voxel engine does not observe the field '{}' of the bile phase yet: \
-             leave out voxel.regions, voxel.mri and voxel.ct in a study with a field of the bile \
-             phase",
-            field.id
-        ));
-    }
-    Ok(())
-}
-
 /// Makes the output directory `out` if missing and removes the outputs of an earlier run in it,
 /// the store and the summary, so a run that fails leaves none of them behind.
 fn prepare_out(out: &Path) -> Result<(), VoxelError> {
@@ -1118,7 +1099,7 @@ mod tests {
     use contracts::VoxelTerminals;
     use vessels::TreeId;
 
-    use super::{parts_not_run, refuse_unrun_bile, tree_tag};
+    use super::{parts_not_run, tree_tag};
 
     /// The trees study of set 10, as loaded.
     fn study() -> Study {
@@ -1163,45 +1144,5 @@ mod tests {
         cells.solver = contracts::CellSolverKind::Batched;
         cells.outputs.clear();
         assert!(parts_not_run(&study).is_empty());
-    }
-
-    #[test]
-    fn a_bile_study_runs_but_the_observation_of_its_bile() {
-        // The bile phase runs with its fields of both phases and the cells linked to both; the
-        // observation of regions, MRI or CT with a field of the bile phase is refused.
-        let mut study = study();
-        study.bile = Some(serde_json::from_value(serde_json::json!({"k": 1.0})).unwrap());
-        refuse_unrun_bile(&study).unwrap();
-        let mut field = study.fields[0].clone();
-        field.id = "ged_bile".into();
-        field.phase = contracts::Phase::Bile;
-        field.boundaries.clear();
-        study.fields.push(field);
-        refuse_unrun_bile(&study).unwrap();
-
-        let mut linked = study.clone();
-        let cells = serde_json::json!({
-            "model": "cell.xml", "solver": "batched", "time_unit_s": 60.0,
-            "species": [{"species": "S", "field": "ged"}, {"species": "B", "field": "ged_bile"}],
-            "volumes": {"blood": "Vb", "cells": "Vc", "bile": "Vbi"},
-            "parameters": [], "split_step": 0.5
-        });
-        linked.cells = Some(serde_json::from_value(cells).unwrap());
-        refuse_unrun_bile(&linked).unwrap();
-
-        let mut observed = study.clone();
-        let regions = serde_json::json!({
-            "regions": [{"id": "left", "min_um": [0, 0, 0], "max_um": [1, 1, 1]}]
-        });
-        observed.voxel = Some(serde_json::from_value(regions).unwrap());
-        assert_eq!(
-            refuse_unrun_bile(&observed).unwrap_err().to_string(),
-            "voxel.regions: the voxel engine does not observe the field 'ged_bile' of the bile \
-             phase yet: leave out voxel.regions, voxel.mri and voxel.ct in a study with a field \
-             of the bile phase"
-        );
-        // Without the field of the bile phase the observation runs.
-        observed.fields.pop();
-        refuse_unrun_bile(&observed).unwrap();
     }
 }

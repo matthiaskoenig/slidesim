@@ -968,7 +968,8 @@ fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
                 let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
                 let options = loaded.voxel.clone().unwrap_or_default();
                 let observation =
-                    Observation::new(&problem, &options, &loaded.fields, Some(&model)).unwrap();
+                    Observation::new(&problem, None, &options, &loaded.fields, Some(&model))
+                        .unwrap();
                 // The run's observation on the device where it takes the curves, as the run
                 // counts it; the cells' images alone take the run's pyramid.
                 let observe = (observation.takes_curves()).then(|| observation.device_sizes());

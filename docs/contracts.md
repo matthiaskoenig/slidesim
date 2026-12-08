@@ -977,29 +977,33 @@ time.
 After the study's fields, with cells, an image `cells.<state>` per species state the cells store,
 in the order of the model's states: the state's concentration in its compartment at every output
 time (mM in the model's units, NaN in a voxel without a cell: a bead, no tissue), each coarse
-level weighted by the compartment's volume in the voxels (the hepatocytes `(1 - porosity) *
-tissue_fraction`, the blood `porosity * tissue_fraction`; plain for a compartment of a fixed size,
-the bile and the intestinal lumen of the gadoxetate model). Then with `voxel.mri` the image `mri`,
-the MRI signal of each voxel, and with `voxel.ct` the image `ct`, its attenuation in HU, both NaN
-in a bead voxel, each coarse level the plain mean of the finite values: level `mri_level` is the
-MRI volume, a voxel of `2^m` voxels on a side holding the mean signal of its voxels, as a scanner
-averages the signal and not the concentrations. Both are written from at most level `mri_level`
-wherever `voxel.images` writes them, so the MRI volume and the CT at its resolution are there
-whenever the image is.
-A voxel's compartments are its blood (`porosity * tissue_fraction` of a field), its cells (`(1 -
-porosity) * tissue_fraction`) and the lumen of the vessels (`1 - tissue_fraction` with trees, 0
-with beads, which do not transport the trees); the cells' concentration is that of the agent's
-`cell_species`, the lumen's the storage-weighted mean of the vessel pieces of the voxel's own (the
-pieces whose midpoint lies in it) or else of the voxel holding pieces nearest it through voxels
-with lumen (breadth first over the 26 neighbours; of the voxels reached in the same step the
+level weighted by the compartment's volume in the voxels (the hepatocytes `(1 - porosity -
+bile.fraction) * tissue_fraction`, the blood `porosity * tissue_fraction`, the voxel's bile
+`cells.volumes.bile` `bile.fraction * tissue_fraction`; plain for a compartment of a fixed size,
+the bile and the intestinal lumen of the plain gadoxetate model). Then with `voxel.mri` the image
+`mri`, the MRI signal of each voxel, and with `voxel.ct` the image `ct`, its attenuation in HU,
+both NaN in a bead voxel, each coarse level the plain mean of the finite values: level `mri_level`
+is the MRI volume, a voxel of `2^m` voxels on a side holding the mean signal of its voxels, as a
+scanner averages the signal and not the concentrations. Both are written from at most level
+`mri_level` wherever `voxel.images` writes them, so the MRI volume and the CT at its resolution
+are there whenever the image is. A voxel's compartments are those of two phases: of the blood its
+blood (`porosity * tissue_fraction` of a field), its cells (`(1 - porosity - bile.fraction) *
+tissue_fraction`, `bile.fraction` 0 without `bile`) and the lumen of A, P and V; of the bile its
+bile (`bile.fraction * tissue_fraction`) and the lumen of B. The lumen `1 - tissue_fraction` (with
+trees; 0 with beads, which do not transport the trees) splits into B's share, its samples inside a
+capsule of B, and the blood's, the rest; B's lumen holds no agent without a field of the bile
+phase. The cells' concentration is that of the agent's `cell_species`, a phase's lumen's the
+storage-weighted mean of the vessel pieces of its trees of the voxel's own (the pieces whose
+midpoint lies in it) or else of the voxel holding pieces nearest it through voxels with lumen of
+the phase (breadth first over the 26 neighbours; of the voxels reached in the same step the
 nearest by the distance of their centres, of equals the lowest), 0 where no such voxel is reached.
 The MRI signal is the spoiled gradient echo `m0 sin(a) (1 - E1) / (1 - cos(a) E1) exp(-te R2*)`,
-`E1 = exp(-tr R1)`, of the rates `R1 = 1 / t1 + sum r1 v C` and `R2* = 1 / t2s + sum r2s v C`
-over the agents and their compartments (fast water exchange), the attenuation `hu0 + sum k v C`;
-in double, the terms of each agent in the order blood, lumen, cells. The image `cells.<state>` of a
-state in a compartment of a fixed size (the bile and the intestinal lumen of the plain gadoxetate
-model) is its concentration in that compartment, the model's default size in litres in every
-voxel, which holds what the voxel's hepatocytes put there.
+`E1 = exp(-tr R1)`, of the rates `R1 = 1 / t1 + sum r1 v C` and `R2* = 1 / t2s + sum r2s v C` over
+the agents and their compartments (fast water exchange), the attenuation `hu0 + sum k v C`; in
+double, the terms of each agent in the order of its field's phase: blood, lumen, cells, or bile,
+lumen. The image `cells.<state>` of a state in a compartment of a fixed size (the bile and the
+intestinal lumen of the plain gadoxetate model) is its concentration in that compartment, the
+model's default size in litres in every voxel, which holds what the voxel's hepatocytes put there.
 
 `vessels` holds the pieces of the trees' graph, the part of a vessel segment inside one voxel or the
 part outside the box on the way from a root to the box (slivers merged), tree by tree, each tree
@@ -1041,17 +1045,17 @@ With `voxel.regions`, `voxel.mri` or `voxel.ct`, after every field's totals, per
 
 | Name | Meaning |
 | --- | --- |
-| `region.<r>.<id>.amount.blood` | the amount of the field in the blood of the region's voxels |
-| `region.<r>.<id>.amount.lumen` | the amount in the lumen of the vessel pieces lying in the region's voxels (a voxel's own pieces, those whose midpoint lies in it); for `all` with the pieces outside the box too, which lie in no region |
+| `region.<r>.<id>.amount.blood` | the amount of the field in the blood of the region's voxels; `region.<r>.<id>.amount.bile`, in the bile, for a field of the bile phase |
+| `region.<r>.<id>.amount.lumen` | the amount in the lumen of the vessel pieces of the field's phase (A, P and V, or B) lying in the region's voxels (a voxel's own pieces, those whose midpoint lies in it); for `all` with the pieces outside the box too, which lie in no region |
 | `region.<r>.<id>.amount.cells` | for the field of the cells only: the field's amount in the hepatocytes of the region's voxels, the species of the coupled species' conservation law in `cells.volumes.cells` each weighted by its coefficient over the coupled species' (the concentration the MRI and the CT see there); unlike `<id>.amount.cells` without the species in a compartment of a fixed size (the bile, the intestinal lumen), which are no cells |
-| `region.<r>.<id>.mean.blood`, `.mean.lumen`, `.mean.cells` | the amount over the compartment's volume in the region (the blood volume of its voxels, the lumen volume of its pieces, the cell volume `(1 - porosity) * tissue_fraction` of its voxels with a cell), in mM; NaN where the volume is 0 |
+| `region.<r>.<id>.mean.blood`, `.mean.lumen`, `.mean.cells` | the amount over the compartment's volume in the region (the blood volume of its voxels, the lumen volume of its pieces, the cell volume `(1 - porosity - bile.fraction) * tissue_fraction` of its voxels with a cell), in mM; NaN where the volume is 0; `.mean.bile` over the bile volume for a field of the bile phase |
 
 and per region, after its fields', `region.<r>.mri` (the mean MRI signal over the region's voxels
 with a finite signal, units `1`) and `region.<r>.ct` (the mean attenuation, HU), with the
 protocols. Each sum runs over the voxels per fixed brick of 16^3 voxels combined in a fixed tree
 (the pieces of a voxel and those outside the box in the order of their indices), so the curves are
-the same bits on any number of threads; `all`'s blood and lumen amounts are those of the field's
-totals to rounding (1e-12 relative). A run on a CUDA device observes there in the same fixed
+the same bits on any number of threads; `all`'s blood (or bile) and lumen amounts are those of the
+field's totals to rounding (1e-12 relative). A run on a CUDA device observes there in the same fixed
 order and without atomics: in double its region amounts, volumes and means and its CT are the
 CPU's bits, its MRI signals within 1e-13 of the CPU's (the device's `exp`); in either precision
 two runs give the same bits. Its images are made on the device as the fields' are. An agent's
@@ -1132,10 +1136,11 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   before them and the copies of the cells' counts and amounts aside).
 - `observation`: `null` for a study without `voxel.regions`, `voxel.mri` and `voxel.ct`; else the
   `regions` of the curves (`all` first), the `mri_level` (`null` without MRI), the `lumen_voxels`
-  (the voxels with lumen) and of them the `lumen_unreached` (those that reach no voxel holding
-  vessel pieces, their lumen at concentration 0), and its `timings` in s: `curves` (the region
-  curves at the output and curve times) and `volumes` (the images at the output times, their
-  levels made; handing them to the store's writer counts as output).
+  (the voxels with lumen of a phase, summed over the blood's map and, with a field of the bile
+  phase, the bile's) and of them the `lumen_unreached` (those that reach no voxel holding vessel
+  pieces of their phase, their lumen at concentration 0), and its `timings` in s: `curves` (the
+  region curves at the output and curve times) and `volumes` (the images at the output times,
+  their levels made; handing them to the store's writer counts as output).
 - `phases`: the time in s of `setup` (the study, the scene, the vessel set and the perfusion
   problem; the cell model aside), `perfusion` (the solve), `bile` (the bile's solve, 0 without
   `bile`), `transport` (the fields' plans and steps), `cells` (the cells' `setup` and `steps`, 0

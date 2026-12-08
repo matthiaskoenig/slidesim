@@ -360,11 +360,8 @@ pub(super) fn steps(
             field.curves.take(&field.run.transport, of_cells, bile)?;
             field.steps += taking.elapsed();
         }
-        // The observation's fields are those of the blood phase.
-        let transports: Vec<&Transport> = (fields.iter())
-            .filter(|f| f.run.spec.phase == Phase::Blood)
-            .map(|f| &f.run.transport)
-            .collect();
+        // The observation's fields are the study's, of both phases.
+        let transports: Vec<&Transport> = fields.iter().map(|f| &f.run.transport).collect();
         let of_cells = cells.as_ref().map(|cells| &cells.cells);
         let observing = run
             .observation

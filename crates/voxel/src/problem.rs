@@ -145,12 +145,12 @@ impl PerfusionProblem {
                 Vec::new(),
             ),
         };
-        let capsules = if spec.carve_lumen {
+        let (capsules, bile) = if spec.carve_lumen {
             lumen_capsules(raw)?
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        let fractions = Arc::new(Fractions::new(&grid, &capsules, spec.carve_lumen));
+        let fractions = Arc::new(Fractions::new(&grid, &capsules, &bile, spec.carve_lumen));
         let face_g = faces(&grid, &fractions.tissue, sigma);
 
         let problem = match spec.terminals {

@@ -184,7 +184,7 @@ pub fn device_pyramid(
 /// The levels from `first` on of an image of the levels `levels` (finest first, each the one
 /// before halved rounding up) whose level 0 is `values`, written on `device` and averaged there
 /// by the run's pyramid ([`crate::observe::Snapshot::images`]) per `weight`: every voxel a cell
-/// whose tissue fraction is `tissue`, of a field of `porosity`. They are the bits of
+/// whose tissue fraction is `tissue`, of the phases `shares`. They are the bits of
 /// [`crate::observe::Observation::image_levels`] of the same level 0 (`values` itself where
 /// `first` is 0, its NaN `f32::NAN`).
 ///
@@ -195,7 +195,7 @@ pub fn device_image(
     values: &[f32],
     tissue: &[f32],
     weight: crate::observe::ImageWeight,
-    porosity: f64,
+    shares: crate::cells::PhaseShares,
     first: usize,
 ) -> Result<Vec<Vec<f32>>, VoxelError> {
     let slot: Vec<u32> = (0..values.len() as u32).collect();
@@ -205,7 +205,7 @@ pub fn device_image(
     let stream = device.stream();
     let (word, slot) = (address(&word, stream), address(&slot, stream));
     let pyramid = Pyramid::new(device, Precision::Single, levels.to_vec(), slot, word)?;
-    let pending = pyramid.image(weight, porosity, first, |level0| {
+    let pending = pyramid.image(weight, shares, first, |level0| {
         // SAFETY: level 0 of the pyramid holds a `float` per voxel of `values`; the pyramid's
         // kernels, which the stream runs after the copy, read it.
         unsafe { cudarc::driver::result::memcpy_htod_async(level0, values, stream.cu_stream()) }

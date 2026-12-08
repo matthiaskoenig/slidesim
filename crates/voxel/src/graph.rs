@@ -642,20 +642,26 @@ impl Builder<'_> {
 /// The lumen of every tree of `raw`, the biliary tree's with the blood's, as capsules in um, a
 /// capsule per segment of the radius the graph gives it ([`VesselGraph::rasterize`]), in the
 /// order of the trees and of their segments: the space the vessels and the bile ducts take from
-/// the tissue.
+/// the tissue; and those of the biliary tree B among them, its lumen
+/// ([`crate::Fractions::bile_lumen`]).
 ///
 /// Errors: [`VoxelError::Vessels`] naming the tree and the segment for a radius that is not
 /// finite and positive.
-pub(crate) fn lumen_capsules(raw: &VesselTrees) -> Result<Vec<Capsule>, VoxelError> {
-    let mut capsules = Vec::new();
+pub(crate) fn lumen_capsules(
+    raw: &VesselTrees,
+) -> Result<(Vec<Capsule>, Vec<Capsule>), VoxelError> {
+    let (mut capsules, mut bile) = (Vec::new(), Vec::new());
     for tree in &raw.trees {
         for (s, segment) in tree.segments.iter().enumerate() {
             let (a, b) = (um(segment.a), um(segment.b));
             let r = segment_radius_um(tree.id, s, segment, a, b)?;
             capsules.push(Capsule { a, b, r });
+            if tree.id == TreeId::B {
+                bile.push(Capsule { a, b, r });
+            }
         }
     }
-    Ok(capsules)
+    Ok((capsules, bile))
 }
 
 /// The radius of a segment in um: its `radius_mm` where the file states one, else that of a
