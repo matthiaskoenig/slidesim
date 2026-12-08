@@ -463,6 +463,33 @@ fn cells_study(
     })
 }
 
+#[test]
+fn a_cuda_run_in_single_refuses_the_default_cells_rtol_before_the_perfusion() {
+    // The shipped beads cell study with the cells' tolerances and the precision at their
+    // defaults: in single on the device, where the default rtol of 1e-6 cannot hold, the run is
+    // refused naming the tolerance and writes no store (the CPU runs it, in double: the test
+    // of cells_run.rs).
+    let Some(_dev) = cuda_or_skip() else { return };
+    let dir = scratch("cells-default-rtol");
+    let study = studies::shipped_named_study(&dir, "vessels_10_ged_beads_cells", 1000.0, |study| {
+        let cells = study["cells"].as_object_mut().unwrap();
+        cells.remove("rtol");
+        cells.remove("atol");
+        study["voxel"].as_object_mut().unwrap().remove("precision");
+        study["voxel"]["mri"]["level"] = Value::from(1);
+    });
+    let out = dir.join("out");
+    let error = run(&study, &out, DeviceChoice::Cuda, Some(THREADS)).unwrap_err();
+    assert!(matches!(error, VoxelError::Contract(_)), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("cells.rtol (1e-6) is below 1e-4, which the cells in single precision"),
+        "{error}"
+    );
+    assert!(!out.join(RESULT_STORE).exists(), "the run wrote a store");
+}
+
 /// The totals of the store in `out` by their names.
 fn totals(out: &Path) -> BTreeMap<String, Vec<f64>> {
     let store = out.join(RESULT_STORE);

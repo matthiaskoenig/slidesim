@@ -852,15 +852,9 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     if let Some(options) = &study.voxel {
         check_observation_grid(options, spec)?;
     }
-    if study.cells.is_some() {
-        // Before the default curve step, the split step with cells: a split step it refuses is
-        // named for itself.
-        let precision = study
-            .voxel
-            .as_ref()
-            .map_or_else(Precision::default, |v| v.precision);
-        check_voxel_cells(study, precision)?;
-    }
+    // Before the default curve step, the split step with cells: a split step it refuses is named
+    // for itself.
+    check_voxel_cells(study)?;
     if study.voxel.as_ref().is_none_or(|v| v.curve_dt.is_none()) {
         // The default `curve_dt` against `time.end`; a `curve_dt` the study gives is checked as
         // it loads.
@@ -906,19 +900,39 @@ fn check_observation_grid(options: &VoxelOptions, spec: &VoxelSpec) -> Result<()
     Ok(())
 }
 
-/// The smallest `cells.rtol` of a study in `voxel.precision` single: the cells' states are
-/// single precision floats, which hold no tolerance below it.
+/// The smallest `cells.rtol` of cells which run in single precision: their states are single
+/// precision floats, which hold no tolerance below it.
 pub const SINGLE_CELLS_RTOL_MIN: f64 = 1e-4;
+
+/// Checks the `cells.rtol` of a voxel study (no cells: nothing to check) against the precision
+/// the cells run in, `precision`: the one the run uses on its device, not the study's
+/// `voxel.precision` (the CPU computes in double whatever the study asks). In single it must be
+/// at least [`SINGLE_CELLS_RTOL_MIN`]; the default `cells.rtol`, 1e-6, is one for double. A run
+/// calls it once it knows its device, before it builds the cells.
+pub fn check_cells_precision(study: &Study, precision: Precision) -> Result<(), ContractError> {
+    let Some(cells) = &study.cells else {
+        return Ok(());
+    };
+    if precision == Precision::Single && cells.rtol < SINGLE_CELLS_RTOL_MIN {
+        return Err(invalid(format!(
+            "cells.rtol ({:e}) is below 1e-4, which the cells in single precision cannot hold \
+             (the default 1e-6 is one for double): set cells.rtol >= 1e-4, or run in double \
+             (voxel.precision double, or the CPU, which computes in double)",
+            cells.rtol
+        )));
+    }
+    Ok(())
+}
 
 /// Checks the `cells` section of a voxel study (none: nothing to check): one species of the
 /// cell model linked to one field of the study, whose porosity is below 1 (the cells' share of
 /// the tissue is `1 - porosity`), no area tags, parameters which are numbers, a
 /// `split_step` of `2 k time.dt` for an integer `k >= 1` (the cells run between two halves of
 /// whole transport steps), a curve step ([`Study::curve_dt`]) of a whole multiple of
-/// `split_step` (curve times cut no split step), a `rtol` which is a number, and in single
-/// `precision` one of at least [`SINGLE_CELLS_RTOL_MIN`].
-/// [`check_voxels`] runs it.
-pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), ContractError> {
+/// `split_step` (curve times cut no split step). The tolerances are positive numbers by
+/// [`Study::load`]; their bound in single precision depends on the device
+/// ([`check_cells_precision`]). [`check_voxels`] runs it.
+pub fn check_voxel_cells(study: &Study) -> Result<(), ContractError> {
     let Some(cells) = &study.cells else {
         return Ok(());
     };
@@ -978,16 +992,6 @@ pub fn check_voxel_cells(study: &Study, precision: Precision) -> Result<(), Cont
             "voxel.curve_dt ({curve_dt}) must be a whole multiple of cells.split_step ({s}): \
              curve times in between would cut the split steps of the cells, which then run \
              more often (output times alone cut them)"
-        )));
-    }
-    if cells.rtol.is_nan() {
-        return Err(invalid("cells.rtol is not a number".into()));
-    }
-    if precision == Precision::Single && cells.rtol < SINGLE_CELLS_RTOL_MIN {
-        return Err(invalid(format!(
-            "cells.rtol ({:e}) is below 1e-4, which the cells in voxel.precision single cannot \
-             hold: set cells.rtol >= 1e-4 or voxel.precision double",
-            cells.rtol
         )));
     }
     Ok(())

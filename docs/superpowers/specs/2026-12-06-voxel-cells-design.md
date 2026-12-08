@@ -1,6 +1,6 @@
 # Voxel scale-up B: cell models and MRI on the voxel grid
 
-Status: draft for the user's review, 2026-12-06. A short design. It builds the voxel core
+Status: implemented (PRs #46, #48, #49 and #52), 2026-12-07; drafted 2026-12-06. A short design. It builds the voxel core
 design's steps 3 and 4 (`2026-12-04-voxel-core-design.md`, sections "Cell models and coupling",
 "Observation" and "Result store"), which stay the authority except where this document changes
 them. It is built in parallel with scale-up A (`2026-12-06-voxel-multi-gpu-design.md`).
@@ -37,11 +37,15 @@ on one card, as the first model on the way to many species and larger models.
 - **Transport.** The transport is now the implicit upwind sweep (#43), not multirate. Strang
   splitting stays: half a split step of sweep steps, the cell models over the whole split step,
   half a split step of sweep steps. The split step is the study's `split_step` (required, 5 s in
-  the shipped studies); it must be an even multiple of every field's step (0.25 s by default,
-  lower where a field's diffusion bound lowers it), else the run refuses with a named reason. An output or curve time inside a split step ends
-  that split step early, as the transport already shortens its step to hit such times; with the
-  default curve step of 1 s the cells thus run every second (the adaptive Rodas3 step, not the
-  split, sets most of their cost).
+  the shipped studies); it must be an even multiple of `time.dt`, the step of every field (0.25 s
+  in the shipped studies), else the run refuses with a named reason. A `time.dt` above a field's
+  diffusion bound is refused, not lowered. An output time inside a split step ends that split
+  step early, as the transport already shortens its step to hit such times. Curve times do not:
+  with cells the curve step (`voxel.curve_dt`) must be a whole multiple of the split step and
+  defaults to it, so the curves are taken at the ends of split steps and the cells run every
+  split step, not every second (the adaptive Rodas3 step, not the split, sets most of their
+  cost). Fields the cells do not take up step straight to the next stop, as in a run without
+  cells.
 - **Balance.** The exchange per voxel is the change of the blood amount over the cell step, so
   the balance closes by construction, as the core design states; the run's bookkeeping gains
   the cell amounts per compartment.
@@ -50,8 +54,11 @@ on one card, as the first model on the way to many species and larger models.
 - **Where cells live.** Every tissue voxel holds a cell model; bead voxels are boundaries, not
   cells, and hold none, so the beads stay pure inflow conditions.
 - **The lumen in MRI and CT.** The lumen's volume fraction is the voxel's sampled `f_lumen`; its
-  concentration is the volume-weighted mean of the vessel nodes whose pieces the clipping put in
-  that voxel, from a voxel-to-piece map the clipping already makes on the host.
+  concentration is the storage-weighted mean of the vessel pieces of the voxel's own (the pieces
+  whose midpoint lies in it), or else of the group of pieces of the voxel nearest it through
+  voxels with lumen (breadth first over the 26 neighbours; of the voxels reached in the same step
+  the nearest by the distance of their centres, of equals the lowest), 0 where no such voxel is
+  reached. The map from voxels to groups is made on the host from the clipping's pieces.
 - **MRI resolution.** The MRI voxel is `2^m` fine voxels on a side. The signal is computed per
   fine voxel and stored as a field whose pyramid averages the signal, so level `m` is the MRI
   volume and coarser levels are coarser MRI; this also aligns with scale-up A's cuts at

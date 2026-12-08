@@ -466,8 +466,10 @@ hold the rest of the tissue, `1 - porosity`), no `areas` (a voxel grid has no ar
 tissue voxel holds a cell), `parameters` which are numbers (no table over a map, no `replace`), a
 `split_step` of `2 k time.dt` for an integer k >= 1 (the cells run between two halves of whole
 transport steps), a curve step (`voxel.curve_dt`, by default the split step) of a whole multiple of
-the split step and a `rtol` which is a number; with `voxel.precision` single, `rtol` is at least
-1e-4, which the single precision cells can hold. The cell model's coupled species sits in the blood
+the split step; `rtol` and `atol` are above 0. Where the cells run in single precision, on a CUDA
+device with `voxel.precision` single, `rtol` is at least 1e-4, which they can hold: the run checks
+it once it knows its device, so a study at the default `rtol` of 1e-6 runs on the CPU, which
+computes in double, and is refused on a CUDA device in single. The cell model's coupled species sits in the blood
 compartment (`cells.volumes.blood`), which the run checks as it loads the model. The voxel engine
 integrates the cells by Rodas3 and writes their totals (their amounts per species and the field's
 amount in them, the `totals` of [result/3](#result3)) and its species states per voxel at every
@@ -507,10 +509,10 @@ names in one line on stderr.
 | `time_unit_s` | seconds per time unit of the model (> 0) |
 | `areas` | the area tags of the mesh which hold cells (default all) |
 | `species` | the model species exchanged with fields: `{"species": <model id>, "field": <field id>}` |
-| `volumes` | the compartments of the model set per element: `blood` to the porosity, `cells` to one minus the porosity (only their ratio matters) |
+| `volumes` | the compartments of the model set per element: `blood` to the porosity, `cells` to one minus the porosity (only their ratio matters to the species of these two; a species of another compartment, such as the bile, keeps the model's default size of its compartment) |
 | `parameters` | model parameters set per element: `id` and `value` (a coefficient, averaged over the element's tissue); `replace` sets `value` of the replacement where the element mean of `map` is above `above` |
 | `split_step` | the split step of the coupling (s, > 0, at least `time.dt`) |
-| `rtol`, `atol` | tolerances of the cell solver (default 1e-6 and 1e-9) |
+| `rtol`, `atol` | tolerances of the cell solver, each above 0 (default 1e-6 and 1e-9) |
 | `outputs` | extra targets of assignment rules written per cell to `cells_<index>.vtu` |
 
 The linked fields and the maps named by `parameters` must exist (checked with the study); the
@@ -947,7 +949,9 @@ nearest by the distance of their centres, of equals the lowest), 0 where no such
 The MRI signal is the spoiled gradient echo `m0 sin(a) (1 - E1) / (1 - cos(a) E1) exp(-te R2*)`,
 `E1 = exp(-tr R1)`, of the rates `R1 = 1 / t1 + sum r1 v C` and `R2* = 1 / t2s + sum r2s v C`
 over the agents and their compartments (fast water exchange), the attenuation `hu0 + sum k v C`;
-in double, the terms of each agent in the order blood, lumen, cells.
+in double, the terms of each agent in the order blood, lumen, cells. The image `cells.<state>` of a
+state in a compartment of a fixed size (the bile and the intestinal lumen of the gadoxetate model)
+is a model-internal amount over the compartment's default size, not a physical concentration.
 
 `vessels` holds the pieces of the trees' graph, the part of a vessel segment inside one voxel or
 the part outside the box on the way from a root to the box (slivers merged), tree by tree, each

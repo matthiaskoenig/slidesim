@@ -180,6 +180,11 @@ impl Cells {
     /// state at once ([`Cells::each_state`] holds one at a time).
     ///
     /// Errors: none on the CPU; [`VoxelError::Cuda`] where a copy fails.
+    ///
+    /// For the tests alone (the cells' states compared across devices and with references), not
+    /// part of the crate's API: a run writes the states through [`Cells::each_state`] on the CPU
+    /// and the device's images on a CUDA device.
+    #[doc(hidden)]
     pub fn states(&self) -> Result<Vec<Vec<f32>>, VoxelError> {
         let all: Vec<usize> = (0..self.model().stored.len()).collect();
         let mut states = Vec::with_capacity(all.len());
@@ -209,6 +214,10 @@ impl Cells {
     /// without a cell.
     ///
     /// Errors: none on the CPU; [`VoxelError::Cuda`] where a copy fails.
+    ///
+    /// For the tests alone (the cells' states as they hold them, against the conservation laws
+    /// and the engine), not part of the crate's API.
+    #[doc(hidden)]
     pub fn stored(&self) -> Result<Vec<Vec<f64>>, VoxelError> {
         match self {
             Cells::Cpu(cells) => Ok(cells.stored_values()),

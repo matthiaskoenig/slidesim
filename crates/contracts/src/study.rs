@@ -427,11 +427,13 @@ pub struct CellsSpec {
     /// cells along the fields), must be > 0 and >= `time.dt`.
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub split_step: f64,
-    /// Relative tolerance of the cell solver, default 1e-6.
+    /// Relative tolerance of the cell solver (> 0), default 1e-6.
     #[serde(default = "default_rtol")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
     pub rtol: f64,
-    /// Absolute tolerance of the cell solver, default 1e-9.
+    /// Absolute tolerance of the cell solver (> 0), default 1e-9.
     #[serde(default = "default_atol")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
     pub atol: f64,
     /// Extra assignment rule targets written per cell (states and rules are checked at study
     /// start against the compiled model); default none.
@@ -789,6 +791,11 @@ impl CellsSpec {
             ("atol", self.atol),
         ] {
             finite(&format!("cells.{what}"), x)?;
+        }
+        for (what, x) in [("rtol", self.rtol), ("atol", self.atol)] {
+            if x <= 0.0 {
+                return Err(invalid(format!("cells.{what} must be > 0, got {x}")));
+            }
         }
         if self.time_unit_s <= 0.0 {
             return Err(invalid(format!(

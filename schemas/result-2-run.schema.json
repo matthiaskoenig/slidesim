@@ -172,7 +172,8 @@
         },
         "atol": {
           "default": 1e-9,
-          "description": "Absolute tolerance of the cell solver, default 1e-9.",
+          "description": "Absolute tolerance of the cell solver (> 0), default 1e-9.",
+          "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
         },
@@ -201,7 +202,8 @@
         },
         "rtol": {
           "default": 1e-6,
-          "description": "Relative tolerance of the cell solver, default 1e-6.",
+          "description": "Relative tolerance of the cell solver (> 0), default 1e-6.",
+          "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
         },
