@@ -19,12 +19,15 @@
 //! whose slab with its halo passes [`SLAB_VOXELS_MAX`] voxels is refused, naming the card.
 
 pub mod emulate;
+pub mod exchange;
 pub mod passes;
 
 use std::ops::Range;
 
 use contracts::ContractError;
 use rayon::prelude::*;
+
+pub use exchange::{Exchange, Gathered, HostExchange, Incoming, Outgoing, on_ranks};
 
 use crate::transport::plan::free;
 use crate::{PerfusionProblem, VoxelError};

@@ -100,6 +100,16 @@ filter = "binary_id(voxel::fractions) & test(=lumen_fraction_is_bitwise_alike_on
 threads-required = 7
 priority = 90
 
+# 5 threads: the ranks of the exchange.
+[[profile.default.overrides]]
+filter = """
+binary_id(voxel::exchange) & (test(=a_swap_delivers_each_neighbours_bytes) \
+                            | test(=all_gather_gives_every_rank_the_same_bytes_in_rank_order) \
+                            | test(=a_failing_rank_ends_the_others_with_an_error_not_a_hang))
+"""
+threads-required = 5
+priority = 90
+
 # 4: 4 processes, 4 threads, or 2 processes of 2 threads.
 [[profile.default.overrides]]
 filter = """
@@ -408,6 +418,9 @@ filter = """
                                        | test(=a_second_live_snapshot_on_the_device_is_refused) \
                                        | test(=a_failed_observation_on_the_device_leaves_no_store)))) \
 | (binary_id(voxel::fractions) & test(=lumen_fraction_is_bitwise_alike_on_two_and_seven_threads)) \
+| (binary_id(voxel::exchange) & (test(=a_swap_delivers_each_neighbours_bytes) \
+   | test(=all_gather_gives_every_rank_the_same_bytes_in_rank_order) \
+   | test(=a_failing_rank_ends_the_others_with_an_error_not_a_hang))) \
 | ((binary_id(slidesim::driven) & (test(=runs_on_four_processes_are_reproducible) \
                                    | test(=transport_bitwise_across_threads))) \
    | (binary_id(cells::batched) & (test(=failing_cell_block_agrees_on_2_processes) \

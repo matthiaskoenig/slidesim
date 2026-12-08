@@ -213,6 +213,10 @@ pub enum VoxelError {
         /// The magnitudes `S` in um^3/s.
         magnitude: f64,
     },
+    /// The exchange between cards failed or was aborted by a rank that failed
+    /// ([`crate::partition::Exchange`]).
+    #[error("the exchange between cards: {0}")]
+    Exchange(String),
     /// The study or the scene is invalid.
     #[error(transparent)]
     Contract(#[from] contracts::ContractError),
