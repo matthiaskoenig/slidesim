@@ -18,6 +18,17 @@ static_assert(COARSEST * COARSEST * COARSEST <= COARSEST_THREADS,
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
+// The volume source of the tissue cell of the voxel `v` of the tissue fraction `t` in REAL (the
+// host's `VolumeSource::at`): `rate t volume` in double where the voxel's bit of `voxels` is set
+// (the bit `v % 64` of the word `v / 64`), else 0, rounded to REAL once. The build of the flows
+// takes it into each cell's continuity residual, the sweep into each cell's out-flows: the same
+// bits from the same voxel's bit and fraction.
+__device__ __forceinline__ REAL volume_source(const u64* voxels, double rate, double volume, u64 v,
+                                              float t) {
+    const bool on = (voxels[v / 64] >> (v % 64)) & 1;
+    return (REAL)(on ? rate * (double)t * volume : 0.0);
+}
+
 // The 3D kernels run a thread per cell along x (or per second cell, a red-black half sweep),
 // a block row per (y, z): blockIdx.y is j and blockIdx.z is k.
 

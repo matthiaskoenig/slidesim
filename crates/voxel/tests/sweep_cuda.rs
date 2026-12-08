@@ -731,11 +731,11 @@ fn a_sink_its_in_flow_cannot_carry_is_refused_on_the_device_as_on_the_cpu() {
 }
 
 #[test]
-fn the_flows_hold_the_cpu_source_and_give_back_its_bits() {
+fn the_flows_hold_the_cpu_source_by_its_bits() {
     // A channel of 100 voxels (two words of bits) whose flows carry a secretion of 2 % of a
-    // voxel's volume per s, the source on its even voxels: the flows on the device hold the CPU
-    // plan's source and continuity (to the bit in double, as rounded to `float` in single), and
-    // they hold `REAL` more per cell than without a source, the bits given back after the build.
+    // voxel's volume per s, the source on its even voxels: the flows on the device find the CPU
+    // plan's source and hold its continuity (to the bit in double, as rounded to `float` in
+    // single), and they hold the source's bits more than without a source, 16 bytes.
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let (problem, mut flow) = source_channel(100, 1e6, 0.02);
@@ -749,7 +749,6 @@ fn the_flows_hold_the_cpu_source_and_give_back_its_bits() {
     };
     let field = channel_field(300.0);
     let plan = TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap();
-    let cells = plan.cells() as u64;
     let built = |flow: &PerfusionSolution, precision: Precision| {
         let before = dev.live_bytes();
         let perfusion = DevicePerfusion::upload(&problem, flow, &dev)
@@ -758,17 +757,13 @@ fn the_flows_hold_the_cpu_source_and_give_back_its_bits() {
         let flows = DeviceFlows::build(&problem, perfusion, &dev).unwrap();
         (dev.live_bytes() - before, flows)
     };
-    for (precision, real) in [(Precision::Double, 8u64), (Precision::Single, 4)] {
+    for precision in [Precision::Double, Precision::Single] {
         let (without, flows) = built(&none, precision);
         assert!(flows.view().unwrap().source.is_empty());
         drop(flows);
         let (with, flows) = built(&flow, precision);
         eprintln!("{precision:?}: the flows hold {without} bytes without a source, {with} with it");
-        assert_eq!(
-            with - without,
-            real * cells,
-            "{precision:?}: the source's bytes"
-        );
+        assert_eq!(with - without, 16, "{precision:?}: the source's bytes");
         let view = flows.view().unwrap();
         let held = |values: &[f64]| -> Vec<u64> {
             (values.iter())
@@ -815,10 +810,12 @@ fn a_device_volume_source_whose_bits_do_not_cover_the_voxels_is_refused() {
 
 #[test]
 fn the_counted_sweep_bytes_include_the_source() {
-    // A plan of 2^24 cells, whose source of 4 or 8 bytes a cell fills whole granules of the
-    // pool: with a source the flows and the sweep count `REAL` more per cell.
+    // A plan of 2^24 voxels and cells, whose source's bits (a word per 64 voxels, 2 MiB) fill a
+    // whole granule of the pool: with a source the flows and the sweep count its bits, in either
+    // precision.
     let (problem, _) = source_channel(3, 1e4, 0.0);
     let without = PlanSizes {
+        voxels: 1 << 24,
         cells: 1 << 24,
         ..PlanSizes::of(&problem)
     };
@@ -827,15 +824,15 @@ fn the_counted_sweep_bytes_include_the_source() {
         source: true,
         ..without
     };
-    for (precision, real) in [(Precision::Single, 4u64), (Precision::Double, 8)] {
+    for precision in [Precision::Single, Precision::Double] {
         let room = FlowCounts::room(&without, precision);
         let flows = flows_bytes(&with, &room, precision) - flows_bytes(&without, &room, precision);
         let sweep = sweep_bytes(&with, 100, precision) - sweep_bytes(&without, 100, precision);
         eprintln!(
             "{precision:?}: the source adds {flows} bytes to the flows, {sweep} to the sweep"
         );
-        assert_eq!(flows, real << 24, "{precision:?}: the flows");
-        assert_eq!(sweep, real << 24, "{precision:?}: the sweep");
+        assert_eq!(flows, 8 << 18, "{precision:?}: the flows");
+        assert_eq!(sweep, 8 << 18, "{precision:?}: the sweep");
     }
 }
 
@@ -1296,6 +1293,12 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
             peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
             "{:.2} bytes per voxel at the peak",
             peak as f64 / voxels
+        );
+        // What the run checks, the estimate at the flows' depth, keeps within the limit too.
+        assert!(
+            estimate as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+            "source {sourced}: the estimate {:.2} bytes per voxel",
+            estimate as f64 / voxels
         );
         assert!(
             buffers_estimate >= buffers && buffers_estimate as f64 <= 1.02 * buffers as f64,

@@ -47,8 +47,8 @@ static_assert(THREADS == SCAN_THREADS, "the scans' blocks are the build's");
 
 // The arrays of the plan's build and its sizes: the Rust `transport::device_plan::PlanArg`,
 // field for field, every field 8 bytes but the wells' (`wells.cuh`'s `Wells`, 72), last. A
-// pointer is 0 where the problem has none of its array, or before it is allocated: `source` is 0
-// where the perfusion has no volume source.
+// pointer is 0 where the problem has none of its array, or before it is allocated:
+// `source_voxels` is 0 where the perfusion has no volume source.
 struct Plan {
     u64 voxels;         // V: the voxels, and the first node's id
     u64 nodes;          // N
@@ -92,11 +92,11 @@ struct Plan {
     u32* into_node;    // per well: 1 where some link of it flows into its node
     double rate;       // the volume source per s and um^3 of tissue
     double volume;     // the volume of a voxel in um^3
-    const u64* source_voxels;  // the voxels with the source, a bit each; 0 for every voxel
-    REAL* source;      // per slot: its tissue cell's volume source; 0 without a source
+    const u64* source_voxels;  // the voxels with the source, a bit each (all set where every
+                               // voxel has it); 0 without a source
     Wells wells;
 };
-static_assert(sizeof(Plan) == 46 * 8 + sizeof(Wells), "the Rust PlanArg");
+static_assert(sizeof(Plan) == 45 * 8 + sizeof(Wells), "the Rust PlanArg");
 static_assert(THREADS == 256, "a thread per digit of a radix pass");
 
 // The global thread of a 1D launch.
@@ -623,9 +623,8 @@ __device__ __forceinline__ double link_flow_of(double q) {
 
 // Per tissue cell (a thread per voxel): its word, its voxel and its continuity residual from the
 // flows as the slots hold them (in REAL), summed in the order of its row: its tissue faces, its
-// well links, its bead links, less its volume source as the slot holds it (in REAL) where the
-// perfusion has one (the host's `net_outflows_of`). The source is the host's `VolumeSource::at`:
-// `rate tissue volume` where the voxel's bit is set (every voxel without bits), else 0.
+// well links, its bead links, less its volume source in REAL where the perfusion has one (the
+// host's `net_outflows_of`; `volume_source`, common.cuh, as the sweep finds it).
 extern "C" __global__ void __launch_bounds__(THREADS) tissue_rows(const Plan a) {
     const u64 v = thread_index();
     if (v >= a.voxels || !is_free(a, v)) return;
@@ -656,13 +655,11 @@ extern "C" __global__ void __launch_bounds__(THREADS) tissue_rows(const Plan a) 
             if (mask >> k & 1u) inflow += (double)a.bound_flow[bead_link_at(mask, first, k)];
         }
     }
-    if (a.source == nullptr) {
+    if (a.source_voxels == nullptr) {
         a.residual[s] = (REAL)(-inflow);
         return;
     }
-    const bool on = a.source_voxels == nullptr || ((a.source_voxels[v / 64] >> (v % 64)) & 1);
-    const REAL source = (REAL)(on ? a.rate * (double)tissue_of(a, v) * a.volume : 0.0);
-    a.source[s] = source;
+    const REAL source = volume_source(a.source_voxels, a.rate, a.volume, v, tissue_of(a, v));
     a.residual[s] = (REAL)(-inflow - (double)source);
 }
 

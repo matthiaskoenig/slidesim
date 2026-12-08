@@ -17,7 +17,7 @@
 // (the records of beads.cuh); a tissue face keeps its signed flow (from its lower cell to its
 // upper one) and its diffusive conductance at its lower cell's slot, an array per axis, so a cell
 // reads its faces towards -axis at its neighbours'. A tissue cell's volume source, where the flows
-// have one, is a REAL at its slot. The well links are compressed rows of (slot, flow), the flow the positive one along the link: a tissue cell's links whose flow runs from the
+// have one, follows from its voxel's bit and its fraction (`volume_source`, common.cuh). The well links are compressed rows of (slot, flow), the flow the positive one along the link: a tissue cell's links whose flow runs from the
 // node into it, in the order of the wells (the slot the node's), then a ball's links whose flow
 // runs into its node, per segment of each row of the ball's box (its voxels between two of the
 // grid's multiples of 16 along x) in the order of the voxels (the slot the voxel's cell's). Where
@@ -114,7 +114,9 @@ struct Arrays {
     double* reg;                 // per slot: the register (single precision alone)
     const REAL* residual;        // per cell in the order of the bricks (`Parts::brick_first`,
                                  // then the nodes): the continuity residual, rounded to REAL
-    const REAL* source;          // per slot: a tissue cell's volume source; 0 for none
+    const u64* source_voxels;    // the voxels with a volume source, a bit each (all set where
+                                 // every voxel has it); none without a source
+    double source_rate;          // the volume source per s and um^3 of tissue
     const double* node_storage;  // per node: its storage
     const u32* link_start;       // per slot and one more: its in-flowing links' start (none:
                                  // beads, or the links walked)
@@ -142,7 +144,7 @@ struct Arrays {
     double* continuity;          // per brick, then per chunk of the nodes: the compensation's
                                  // amount, a compensated sum
 };
-static_assert(sizeof(Arrays) == 43 * 8, "the Rust ArraysArg");
+static_assert(sizeof(Arrays) == 44 * 8, "the Rust ArraysArg");
 
 // The parts of the sums over the cells (reduce.cuh), for the kernels that take them alone (the
 // wavefronts' launches keep the smaller `Arrays`): the Rust `transport::gpu::PartsArg`, field for
@@ -306,8 +308,9 @@ __device__ void tissue_cell(const Arrays& a, u64 s, u32 v, float ts, double h, c
     const u64 C = a.cells;
     const REAL uc = u[s];
     const double reg = register_of(a, s);
-    const bool sourced = ADVECT && a.source != nullptr;
-    const REAL source = sourced ? a.source[s] : (REAL)0;
+    const bool sourced = ADVECT && a.source_voxels != nullptr;
+    const REAL source =
+        sourced ? volume_source(a.source_voxels, a.source_rate, a.volume, v, ts) : (REAL)0;
     u32 links = 0, links_end = 0;
     if (ADVECT && a.link_start != nullptr) {
         links = a.link_start[s];
@@ -850,7 +853,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
 // `h` is not above 0 (its sink exceeds what its in-flow and storage carry), into `first` by a
 // 64-bit integer atomicMin (the voxels' positions are 64-bit; all ones where there is none): a
 // thread per voxel of the `voxels`, its slot in `voxel_slot` (NONE for no cell), on flows with a
-// volume source (`a.source` set).
+// volume source (`a.source_voxels` set).
 extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     sinks(const Arrays a, const u32* voxel_slot, u64 voxels, double h, u64* first) {
     const u64 v = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
@@ -858,13 +861,15 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     const u32 s = voxel_slot[v];
     if (s == NONE) return;
     const float t = __uint_as_float(a.word[s]);
-    const double q_out = tissue_in_flow(a, s, t) + (double)a.source[s];
+    const REAL source = volume_source(a.source_voxels, a.source_rate, a.volume, v, t);
+    const double q_out = tissue_in_flow(a, s, t) + (double)source;
     const double room = tissue_storage(a, t) + h * q_out;
     if (!(room > 0.0)) atomicMin(first, v);
 }
 
 // The in-flow and the volume source of the tissue cell in slot `s` into `out`: one thread.
 extern "C" __global__ void sink_of(const Arrays a, u64 s, double* out) {
-    out[0] = tissue_in_flow(a, s, __uint_as_float(a.word[s]));
-    out[1] = (double)a.source[s];
+    const float t = __uint_as_float(a.word[s]);
+    out[0] = tissue_in_flow(a, s, t);
+    out[1] = (double)volume_source(a.source_voxels, a.source_rate, a.volume, a.voxel[s], t);
 }

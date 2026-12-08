@@ -8,8 +8,8 @@
 //! The sweep reads the flows built on the device ([`super::DeviceFlows`]), which the fields of a
 //! run share: the cells in their slots (by wavefront, the empty voxels in none), per slot its
 //! word, its voxel (whose neighbours' slots, through the voxels' map, are the cell's neighbours),
-//! the signed flows of its tissue faces towards `+x`, `+y` and `+z`, its continuity residual and,
-//! where the perfusion has one, its volume source in `REAL`, with beads the records of the bead links, in the trees mode its well links, stored or
+//! the signed flows of its tissue faces towards `+x`, `+y` and `+z`, its continuity residual in
+//! `REAL` and, where the perfusion has one, the voxels' bits of its volume source, with beads the records of the bead links, in the trees mode its well links, stored or
 //! walked from the wells' balls at each use with the same bits; per node its storage and
 //! its in-flowing edges and roots; per boundary face its cell's slot, boundary and flow; the
 //! wavefronts as ranges of slots, and the nodes whose balls flow into them as tasks of 32 rows of
@@ -196,7 +196,8 @@ struct ArraysArg {
     diffusive: u64,
     reg: u64,
     residual: u64,
-    source: u64,
+    source_voxels: u64,
+    source_rate: f64,
     node_storage: u64,
     link_start: u64,
     link_index: u64,
@@ -222,8 +223,8 @@ struct ArraysArg {
     continuity: u64,
 }
 
-// The kernels' `Arrays` holds 43 fields of 8 bytes, the grid's dims two.
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 43 * 8);
+// The kernels' `Arrays` holds 44 fields of 8 bytes, the grid's dims two.
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 44 * 8);
 
 // SAFETY: plain old data of the kernels' `Arrays`, field for field.
 unsafe impl DeviceRepr for ArraysArg {}
@@ -508,10 +509,11 @@ impl<R: Real> Sweep<R> {
             },
             residual: address(&f.residual, stream),
             // A field that is not advected has no flows to carry a source.
-            source: match &f.source {
-                Some(source) if advect => address(source, stream),
+            source_voxels: match &f.source {
+                Some(source) if advect => address(&source.voxels, stream),
                 _ => 0,
             },
+            source_rate: f.source.as_ref().map_or(0.0, |q| q.rate_per_s),
             node_storage: address(&f.node_storage, stream),
             link_start: stored.map_or(0, |w| address(&w.csr.start, stream)),
             link_index: stored.map_or(0, |w| address(&w.csr.index, stream)),

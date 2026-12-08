@@ -453,9 +453,11 @@ same tree and finishes the node, as the CPU's sum does, so that these sums have 
 **Volume sources.** Where the perfusion has a volume source ([The implicit
 step](#the-implicit-step)), the build of the flows computes each tissue cell's source in the phase
 of its rows, as the CPU's plan does: the source's rate times the voxel's tissue fraction and volume
-where the voxel's bit is set (every voxel where the source has no bits), the bits on the device for
-that phase alone. The cell's slot holds the source in `REAL`, and its continuity residual net of
-the source as the slot holds it. The sweep takes \(q_{\text{out}} = q_{\text{in}} + Q_c\) where the
+where the voxel's bit is set (every voxel where the source has no bits), rounded to `REAL`, and the
+cell's continuity residual net of it. The flows keep the voxels' bits (a byte per 8 voxels, all
+set where the source has none) and the rate, not a value per cell (4 bytes a cell in single), and
+the sweep finds each cell's source from its voxel's bit and its tissue fraction with the build's
+operations, so the same bits. The sweep takes \(q_{\text{out}} = q_{\text{in}} + Q_c\) where the
 flows hold a source and \(q_{\text{in}}\) where they hold none, the CPU's operations either way; a
 field that is not advected reads no source. A transport on the device refuses a step at which a
 tissue cell's sink exceeds what its in-flow carries, \(S_c + \Delta t\, q_{\text{out}} \le 0\),

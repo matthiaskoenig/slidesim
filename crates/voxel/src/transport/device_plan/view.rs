@@ -36,8 +36,9 @@ pub struct FlowsView {
     /// segments row after row, each row's left to right; none for another cell
     /// ([`crate::transport::TransportPlan::ball_segment_links`]).
     pub segment_links: Vec<Vec<u32>>,
-    /// The volume source of each tissue cell as the device holds it, in the order of the tissue
-    /// cells; empty where the flows have none ([`crate::transport::TransportPlan::source`]).
+    /// The volume source of each tissue cell from the voxels' bits the device holds, in `REAL`
+    /// as the build and the sweep find it, in the order of the tissue cells; empty where the
+    /// flows have none ([`crate::transport::TransportPlan::source`]).
     pub source: Vec<f64>,
 }
 
@@ -119,9 +120,12 @@ impl<R: Real> Flows<R> {
         };
         let flow = download(d, &self.flow, 0..3 * c, what)?;
         let residual = download(d, &self.residual, 0..c, what)?;
-        let held_source = match &self.source {
-            Some(source) => download(d, source, 0..c, what)?,
-            None => Vec::new(),
+        let source_bits = match &self.source {
+            Some(q) => {
+                let bits = download(d, &q.voxels, 0..q.voxels.slice.len(), what)?;
+                Some((bits, q.rate_per_s, q.volume))
+            }
+            None => None,
         };
         let bn = self.bound_of_host.len();
         let bound_flow = download(d, &self.bound_flow, 0..bn, what)?;
@@ -170,23 +174,27 @@ impl<R: Real> Flows<R> {
         let tissue_cells = c - self.nodes;
         let mut source = vec![
             0.0;
-            if held_source.is_empty() {
-                0
-            } else {
+            if source_bits.is_some() {
                 tissue_cells
+            } else {
+                0
             }
         ];
         let mut in_flows = vec![Vec::new(); c];
         let mut segment_links = vec![Vec::new(); c];
         for s in 0..c {
             let cell = slot_cell[s] as usize;
-            if let Some(q) = source.get_mut(cell) {
-                *q = held_source[s].to_f64();
-            }
             let w = word[s];
             let into = &mut in_flows[cell];
             if w & NODE == 0 {
                 let v = voxel[s] as usize;
+                if let (Some(q), Some((bits, rate, volume))) = (source.get_mut(cell), &source_bits)
+                {
+                    // `common.cuh`'s `volume_source`.
+                    let on = bits[v / 64] >> (v % 64) & 1 == 1;
+                    let t = f64::from(f32::from_bits(w));
+                    *q = R::from_f64(if on { rate * t * volume } else { 0.0 }).to_f64();
+                }
                 for k in 0..FACES {
                     let other = neighbour(dims, v, k).map_or(NONE, |w| self.voxel_slot[w]);
                     if other == NONE {

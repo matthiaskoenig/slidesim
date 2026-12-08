@@ -15,10 +15,10 @@
 //!    p_w)` in double rounded to `REAL` once, and the bead links, numbered by their cell's voxel
 //!    and direction, with the records a cell finds its own from (`kernels/beads.cuh`); the
 //!    conductances are freed;
-//! 3. the rows: per slot its word, its voxel and its continuity residual, and with a volume
-//!    source each tissue cell's (the voxels' bits of the source uploaded for the while); the well
-//!    links into each tissue cell and into each ball's node where the flows store them; per node its word
-//!    and residual; the pressures and the voxels' fractions are freed, but where the sweep walks
+//! 3. the rows: per slot its word, its voxel and its continuity residual, net of a tissue cell's
+//!    volume source where the perfusion has one (from the voxels' bits of the source, which the
+//!    flows keep for the sweep); the well links into each tissue cell and into each ball's node
+//!    where the flows store them; per node its word and residual; the pressures and the voxels' fractions are freed, but where the sweep walks
 //!    the wells' balls, which reads them.
 //!
 //! A cell's neighbours are the slots of its voxel's neighbours in the grid, through the slot of
@@ -218,12 +218,11 @@ struct PlanArg {
     rate: f64,
     volume: f64,
     source_voxels: u64,
-    source: u64,
     wells: WellsArg,
 }
 
-// The kernels' `Plan`: 46 fields of 8 bytes and the wells.
-const _: () = assert!(std::mem::size_of::<PlanArg>() == 46 * 8 + 72);
+// The kernels' `Plan`: 45 fields of 8 bytes and the wells.
+const _: () = assert!(std::mem::size_of::<PlanArg>() == 45 * 8 + 72);
 
 // SAFETY: plain old data of the kernels' `Plan`, field for field.
 unsafe impl DeviceRepr for PlanArg {}
@@ -416,7 +415,7 @@ pub(crate) struct Flows<R: Real> {
     /// other), from the cell to its neighbour, in um^3/s; 0 where there is no face.
     pub(crate) flow: Buffer<R>,
     /// The continuity residual of each cell in `REAL`, held in `REAL`, net of a tissue cell's
-    /// volume source as [`Flows::source`] holds it, in the order of the bricks of the grid
+    /// volume source ([`Flows::source`]), in the order of the bricks of the grid
     /// ([`crate::reduce`]): each brick's tissue cells in ascending in-brick position from
     /// [`Flows::brick_first`] on, then the nodes in their order. The sweeps' compensation reads
     /// it side by side.
@@ -424,9 +423,9 @@ pub(crate) struct Flows<R: Real> {
     /// The first of each brick's tissue cells in [`Flows::residual`], and after the last the
     /// tissue cells: the first node's.
     pub(crate) brick_first: Buffer<u32>,
-    /// The volume source of each slot's tissue cell in um^3/s ([`super::TransportPlan::source`])
-    /// in `REAL`, 0 at the nodes' slots; `None` where the perfusion has no source.
-    pub(crate) source: Option<Buffer<R>>,
+    /// The volume source of the tissue cells ([`super::TransportPlan::source`]); `None` where
+    /// the perfusion has none.
+    pub(crate) source: Option<FlowSource>,
     /// The longest step in s at which the sinks of the tissue cells were checked and carried
     /// (`sweep.cu`'s `sinks`), per storage of a tissue cell (the bits of a field's porosity and
     /// of the voxel's volume): the flows are fixed, so a step up to it needs no check.
@@ -1023,13 +1022,48 @@ struct Faces<R: Real> {
     first_root: usize,
 }
 
-/// The slots' rows: their words, voxels, continuity residuals and volume sources.
+/// The slots' rows: their words, voxels and continuity residuals.
 struct Rows<R: Real> {
     word: Buffer<u32>,
     voxel: Buffer<u32>,
     residual: Buffer<R>,
-    /// The volume source of each slot's tissue cell, where the perfusion has one.
-    source: Option<Buffer<R>>,
+}
+
+/// The volume source of the tissue cells of the flows: per voxel a bit, set where the voxel has
+/// the source (every bit where the perfusion's source has none, [`VolumeSource::voxels`]), and
+/// its rate. A tissue cell's source is `rate t volume` in double rounded to `REAL` where its
+/// voxel's bit is set, `t` its tissue fraction and `volume` the voxel's (`common.cuh`'s
+/// `volume_source`, the host's [`VolumeSource::at`]): the build takes it into the continuity
+/// residuals, the sweep into the out-flows.
+pub(crate) struct FlowSource {
+    /// The voxels' bits, the bit `v % 64` of the word `v / 64` the voxel `v`'s.
+    pub(crate) voxels: Buffer<u64>,
+    /// The volume added per s and um^3 of tissue in 1/s.
+    pub(crate) rate_per_s: f64,
+    /// The volume of a voxel in um^3.
+    pub(crate) volume: f64,
+}
+
+impl FlowSource {
+    /// The volume source `source` of a grid of `voxels` voxels of `volume` um^3 on `device`.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where an allocation or a copy fails.
+    fn upload(
+        device: &CudaDevice,
+        source: &VolumeSource,
+        voxels: usize,
+        volume: f64,
+    ) -> Result<FlowSource, VoxelError> {
+        let bits = match source.voxels.as_deref() {
+            Some(bits) => Buffer::from_host(device, bits)?,
+            None => Buffer::from_host(device, &vec![u64::MAX; voxels.div_ceil(64).max(1)])?,
+        };
+        Ok(FlowSource {
+            voxels: bits,
+            rate_per_s: source.rate_per_s,
+            volume,
+        })
+    }
 }
 
 impl Builder<'_> {
@@ -1397,16 +1431,14 @@ impl Builder<'_> {
         Ok(out)
     }
 
-    /// The rows of the tissue cells of `a` (phase 3): each slot's word, voxel and residual, and with
-    /// the volume source `source` of a grid of voxels of `volume` um^3 each tissue cell's source
-    /// ([`VolumeSource::at`]), the voxels' bits of the source on the device for the launch alone.
+    /// The rows of the tissue cells of `a` (phase 3): each slot's word, voxel and residual, net
+    /// of the volume source `source` where the perfusion has one.
     ///
-    /// Errors: [`VoxelError::Cuda`] where an allocation, a copy or a launch fails.
+    /// Errors: [`VoxelError::Cuda`] where an allocation or a launch fails.
     fn rows<R: Real>(
         &self,
         a: &mut PlanArg,
-        source: Option<&VolumeSource>,
-        volume: f64,
+        source: Option<&FlowSource>,
     ) -> Result<Rows<R>, VoxelError> {
         let (device, s) = (self.device, self.stream());
         let cells = a.cells as usize;
@@ -1414,30 +1446,19 @@ impl Builder<'_> {
             word: Buffer::<u32>::zeros(device, cells)?,
             voxel: Buffer::zeros(device, cells)?,
             residual: Buffer::<R>::zeros(device, cells)?,
-            source: match source {
-                Some(_) => Some(Buffer::<R>::zeros(device, cells)?),
-                None => None,
-            },
-        };
-        let bits = match source.and_then(|q| q.voxels.as_deref()) {
-            Some(bits) => Some(Buffer::from_host(device, bits)?),
-            None => None,
         };
         a.word = address(&rows.word, s);
         a.voxel = address(&rows.voxel, s);
         a.residual = address(&rows.residual, s);
-        a.source = rows.source.as_ref().map_or(0, |b| address(b, s));
-        a.source_voxels = bits.as_ref().map_or(0, |b| address(b, s));
+        a.source_voxels = source.map_or(0, |q| address(&q.voxels, s));
         a.rate = source.map_or(0.0, |q| q.rate_per_s);
-        a.volume = volume;
+        a.volume = source.map_or(0.0, |q| q.volume);
         launch!(
             s,
             self.k.tissue_rows,
             linear(a.voxels as usize, THREADS),
             &*a
         )?;
-        // The bits are freed in the stream's order, after the launch.
-        drop(bits);
         a.source_voxels = 0;
         Ok(rows)
     }
@@ -1703,8 +1724,16 @@ impl<R: Real> Flows<R> {
 
         // 3. The rows: the tissue cells', the well links, the nodes'.
         let rowing = Instant::now();
-        let volume = grid.voxel_volume_um3();
-        let rows = b.rows::<R>(&mut a, volume_source.as_ref(), volume)?;
+        let source = match &volume_source {
+            Some(q) => Some(FlowSource::upload(
+                device,
+                q,
+                voxels,
+                grid.voxel_volume_um3(),
+            )?),
+            None => None,
+        };
+        let rows = b.rows::<R>(&mut a, source.as_ref())?;
         device.synchronize()?;
         let tissue_time = rowing.elapsed().as_secs_f64();
         let linking = Instant::now();
@@ -1881,7 +1910,7 @@ impl<R: Real> Flows<R> {
             flow: faces.flow,
             residual,
             brick_first,
-            source: rows.source,
+            source,
             sinks_carried: Mutex::new(Vec::new()),
             node_storage: Buffer::from_host(device, &storage)?,
             wells,

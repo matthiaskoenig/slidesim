@@ -457,9 +457,9 @@ fn walked_buffers(sizes: &PlanSizes) -> Vec<u64> {
 ///
 /// Per cell (a slot: the empty voxels have none) the continuity residual in `REAL`, its word,
 /// its voxel and the signed flows of its three faces towards `+x`, `+y`, `+z` in `REAL`: 24 bytes
-/// per cell in single, 36 in double, with a volume source ([`PlanSizes::source`]) its source in
-/// `REAL` too, 28 and 44; a cell's neighbours are the slots of its voxel's neighbours
-/// in the grid. In the `trees` mode either the stored well links (per link its index and flow in
+/// per cell in single, 36 in double; a cell's neighbours are the slots of its voxel's neighbours
+/// in the grid. With a volume source ([`PlanSizes::source`]) its voxels' bits, a word per 64
+/// voxels, from which the sweep finds each cell's source. In the `trees` mode either the stored well links (per link its index and flow in
 /// `REAL`, 8 bytes in single, and the starts of each cell's and each segment of the wells' boxes'
 /// rows' links, [`well_link_buffers`]) or what the sweep walks the balls with (a byte and a
 /// pressure in double per voxel, 9 bytes, and the wells' arrays); then per well its box's rows and
@@ -475,7 +475,7 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
     let s = sizes;
     let mut buffers = vec![bytes(s.cells, real)];
     if s.source {
-        buffers.push(bytes(s.cells, real));
+        buffers.push(source_bits_bytes(s));
     }
     if s.wells.wells > 0 {
         if counts.stored_links {
@@ -516,6 +516,12 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
         voxel_slots_bytes(s),
     ]);
     buffers
+}
+
+/// The bytes of the voxels' bits of the volume source of a plan of `sizes` on the device
+/// ([`crate::transport::DeviceFlows`]): a word per 64 voxels.
+fn source_bits_bytes(sizes: &PlanSizes) -> u64 {
+    sizes.voxels.div_ceil(64).max(1).saturating_mul(8)
 }
 
 /// The bytes of the slot of each voxel of a plan of `sizes` on the device, and one value past
@@ -728,8 +734,9 @@ fn scan_bytes(n: u64) -> Vec<u64> {
 ///   links and their groups' counts, the slots' flows and the boundary faces with the bead links'
 ///   keys.
 /// - The rows: the voxels' pressures and slots (with a volume source its voxels' bits), the slots'
-///   flows and words, voxels and residuals (and sources), the boundary faces, and the well links' starts and rows where they are stored (or
-///   the counts of the links into the nodes per segment where the sweep walks them).
+///   flows and words, voxels and residuals, the boundary faces, and the well links' starts and
+///   rows where they are stored (or the counts of the links into the nodes per segment where the
+///   sweep walks them).
 /// - The residuals put in the order of the bricks: the flows' buffers and the slots' residuals
 ///   twice.
 pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> u64 {
@@ -837,12 +844,18 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
         }
         links.push(bytes(s.wells.wells, 4));
     }
+    let source = if s.source {
+        vec![source_bits_bytes(s)]
+    } else {
+        Vec::new()
+    };
     let rows = phase(&[
         &inputs,
         &[pressure, index, node_slot, flow],
         &beads,
         &bound,
         &[bytes(c, 4), bytes(c, 4), bytes(c, real)],
+        &source,
         &links,
     ]);
 
@@ -1010,6 +1023,14 @@ pub fn flows_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision)
 }
 
 /// The device memory in bytes the implicit sweep of a plan of `sizes` with `wavefronts`
+/// wavefronts needs in `precision`, with room for every count and the well links stored where a
+/// run keeps them ([`FlowCounts::room`]), as the run allocates it: its flows ([`flows_bytes`]) and
+/// the transport of a field ([`transport_buffers`]) each in the pool's granules, and its graph
+/// ([`sweep_graph_bytes`]), saturating at `u64::MAX`. From the sizes alone, which the problem
+/// fixes before its perfusion is solved: a run checks it with its [`early_depth`] before the
+/// solve, the transport with the order's depth before it allocates. Per cell 52 bytes in single,
+/// 76 in double, and 4 per voxel, the run's map of the voxels' slots; with a volume source
+/// ([`PlanSizes::source`]) its voxels' bits, a byte per 8 voxels.
 pub fn sweep_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precision) -> u64 {
     let room = FlowCounts::room(sizes, precision);
     (flows_bytes(sizes, &room, precision))

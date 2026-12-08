@@ -323,7 +323,7 @@ pub struct PlanSizes {
     /// The boundaries: the bead tags where the problem has beads, and the roots.
     pub boundaries: u64,
     /// Whether the tissue cells have a volume source ([`TransportPlan::source`], from the
-    /// perfusion's [`VolumeSource`]): the flows on a device hold a `REAL` per cell for it.
+    /// perfusion's [`VolumeSource`]): the flows on a device hold its voxels' bits.
     /// [`PlanSizes::of`] takes the problem's ([`PerfusionProblem::volume_source`]), which its
     /// solve carries into the solution.
     pub source: bool,
