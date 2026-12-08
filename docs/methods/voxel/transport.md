@@ -588,8 +588,8 @@ cut again into \(K\) **blocks** by the same rule, which the card sweeps as chain
 A voxel's position in the whole grid is 64-bit, its position inside a slab 32-bit
 (`Slab::local`, `Slab::global`): a slab with its halo, a layer of each neighbouring slab, holds at
 most `SLAB_VOXELS_MAX = u32::MAX` voxels, and the partition refuses a cut past it, naming the card
-and its voxels. Five slabs of the 20 um grid of the block (2.5e10 voxels) are refused; sixteen
-fit.
+and its voxels. Of the 20 um grid of the block (2.5e10 voxels), five slabs are refused (5e9 voxels
+each); six fit when the tissue is balanced along the axis, and the test cuts sixteen.
 
 **The cuts.** The layers along the axis fall into \(G = \lfloor n_a / 16 \rfloor\) groups of 16,
 the remainder joining the last, so every part has at least 16 layers; one part takes the whole axis
@@ -723,7 +723,7 @@ from them.
 reference of the sweeps on several cards: one rank per card on a host thread of its own, the ranks
 exchanging what crosses a cut over the host's exchange (`partition::exchange`), a rank's blocks on
 it, a block's sweep on the threads of the transport's pool. A step on a rank is the rule every
-device repeats (`transport/passes.rs`); a value crossing a block's cut goes by a copy, one crossing
+device repeats (`transport/pass_loop.rs`); a value crossing a block's cut goes by a copy, one crossing
 a card's cut by the exchange:
 
 ```text
@@ -771,10 +771,13 @@ one-card bits. The tests (`crates/voxel/tests/parts.rs`, steps of 0.25 s of the 
 check the state, the amounts, the totals and the compensation bit for bit and every step's passes
 within the structural count: in the full suite on set 10 with beads and with trees at 400 um, 20
 steps, cut into 2 to 5 cards along x, 2 cards of 3 blocks along x, 3 cards of 2 blocks along y and
-2 and 3 cards along z; in the fast tests on its trees, 3 steps, cut into 3 cards of 2 blocks along
-y and 2 cards along z. The fast tests also check a part without tissue, which takes part in every
-exchange with empty buffers; the parts on a pool of one thread; a field without advection in one
-pass; and a ball across a cut along x that feeds its node from both sides.
+2 and 3 cards along z; in the fast tests on its trees, 3 steps, cut into 3 cards along x and 3
+cards of 2 blocks along y. The fast tests also check a part without tissue, which takes part in
+every exchange with empty buffers; the parts on a pool of one thread; a state set and blood changed
+from outside, which reach the parts; a field without advection in one pass, from a state that
+varies from cell to cell; and a ball across a cut along z whose links feed its node from both
+sides, a node that feeds the tissue (its segment sums cross the cut in every pass), reached by the
+bolus within the 3 steps.
 
 **One-card baseline** (main at `a6ee70f`, release CLI, one RTX 4090, single, 300 s; 2026-12-07,
 the shared machine at a load of 60 to 80): the phases from `summary.json`, the device's peak from

@@ -112,10 +112,13 @@ filter = """
                                | test(=two_sends_to_one_rank_are_an_error) \
                                | test(=two_receives_from_one_rank_are_an_error) \
                                | test(=a_swap_against_an_all_gather_is_an_error) \
-                               | test(=a_swap_allocates_nothing_after_its_first_call_of_a_size))) \
+                               | test(=a_swap_allocates_nothing_after_its_first_call_of_a_size) \
+                               | test(=a_rank_that_returns_early_ends_the_others_with_an_error_not_a_hang) \
+                               | test(=ranks_that_return_together_leave_the_exchange_open_for_the_next_run))) \
 | (binary_id(voxel::parts) & (test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit) \
                              | test(=two_cuts_of_set_10_trees_equal_the_whole_within_the_count) \
                              | test(=a_part_without_tissue_takes_part_in_every_exchange) \
+                             | test(=a_state_set_and_blood_changed_reach_the_parts_bit_for_bit) \
                              | test(=a_field_without_advection_takes_one_pass_and_equals_the_whole) \
                              | test(=a_ball_across_a_cut_feeds_its_node_from_both_sides) \
                              | test(=a_parts_order_from_the_pressures_is_that_of_the_plans_order)))
@@ -153,6 +156,7 @@ filter = """
                                | test(=a_run_writes_the_region_curves_and_the_images))) \
 | (binary_id(voxel::emulate) & (test(=the_parted_sweep_settles_on_the_one_card_bits_in_double) \
                                | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single) \
+                               | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single_in_its_first_steps) \
                                | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes))) \
 | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                 | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
@@ -311,10 +315,11 @@ slow-timeout = { period = "120s", terminate-after = 8 }
 # - the stores of the tiny 3D lobule on 1 and 2 processes, as meshed and refined once (12 s and
 #   44 s locally; the runs of the small 3D lobule of slidesim's mesh3d check its store on one
 #   process).
-# - the emulated sweep of the partitions of set 10 at 400 um in double against the one-card sweep
-#   and its passes counted where the values differ against the full passes (90 s and 41 s
-#   locally; the sweep in single, 18 s, stays), and the partitioned CPU sweep of set 10 cut 8
-#   ways against the whole sweep (165 s locally; its twin of 2 cuts and 3 steps, 10 s, stays).
+# - the emulated sweep of the partitions of set 10 at 400 um in double and in single against the
+#   one-card sweep and its passes counted where the values differ against the full passes (90 s,
+#   18 s and 41 s locally; the sweep in single in its first 3 steps, 9 s, stays), and the
+#   partitioned CPU sweep of set 10 cut 8 ways against the whole sweep (165 s locally; its twin
+#   of 2 cuts and 3 steps, 10 s, stays).
 # - the meshes of vessel trees which take more than 10 s on CI (20 to 97 s each there, about 720 s
 #   of test time together): the meshes of the tree of 10 terminals in mesh's vessels (its block
 #   above every cutoff stays), those of the four trees of the vessels crate's domain (a cutoff
@@ -363,6 +368,7 @@ not (
                                    | test(=transport_bitwise_across_threads) \
                                    | test(/^runs_on_[a-z]+_processes_are_reproducible$/)))
   | (binary_id(voxel::emulate) & (test(=the_parted_sweep_settles_on_the_one_card_bits_in_double) \
+      | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single) \
       | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes)))
   | (binary_id(voxel::parts) & test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
@@ -450,10 +456,13 @@ filter = """
                                   | test(=two_sends_to_one_rank_are_an_error) \
                                   | test(=two_receives_from_one_rank_are_an_error) \
                                   | test(=a_swap_against_an_all_gather_is_an_error) \
-                                  | test(=a_swap_allocates_nothing_after_its_first_call_of_a_size))) \
+                                  | test(=a_swap_allocates_nothing_after_its_first_call_of_a_size) \
+                                  | test(=a_rank_that_returns_early_ends_the_others_with_an_error_not_a_hang) \
+                                  | test(=ranks_that_return_together_leave_the_exchange_open_for_the_next_run))) \
    | (binary_id(voxel::parts) & (test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit) \
                                 | test(=two_cuts_of_set_10_trees_equal_the_whole_within_the_count) \
                                 | test(=a_part_without_tissue_takes_part_in_every_exchange) \
+                                | test(=a_state_set_and_blood_changed_reach_the_parts_bit_for_bit) \
                                 | test(=a_field_without_advection_takes_one_pass_and_equals_the_whole) \
                                 | test(=a_ball_across_a_cut_feeds_its_node_from_both_sides) \
                                 | test(=a_parts_order_from_the_pressures_is_that_of_the_plans_order)))) \
@@ -484,6 +493,7 @@ filter = """
                                   | test(=a_run_writes_the_region_curves_and_the_images))) \
    | (binary_id(voxel::emulate) & (test(=the_parted_sweep_settles_on_the_one_card_bits_in_double) \
                                   | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single) \
+                                  | test(=the_parted_sweep_settles_on_the_one_card_bits_in_single_in_its_first_steps) \
                                   | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes))) \
    | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                    | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \

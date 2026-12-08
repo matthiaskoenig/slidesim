@@ -235,6 +235,20 @@ pub fn part_order_in_plan(plan: &TransportPlan, partition: &Partition, part: usi
     SweepOrder::of_part_in_plan(plan, &tissue_part, part)
 }
 
+/// Applies `f` to the blood of the tissue cells of `transport` on the CPU, as the cells exchange
+/// with it (the concentrations of its tissue cells in mM); nothing on a CUDA device.
+pub fn change_blood(transport: &mut Transport, f: impl FnOnce(&mut [f64])) {
+    if let crate::transport::Blood::Cpu { u, .. } = transport.blood() {
+        f(u);
+    }
+}
+
+/// Whether each node of `plan` feeds no tissue (the venous tree), which the parts of a CPU sweep
+/// cut by a partition ([`Transport::on_parts`]) sweep once after the last pass.
+pub fn venous_nodes(plan: &TransportPlan) -> Vec<bool> {
+    crate::transport::parts::venous_nodes(plan)
+}
+
 /// A boundary face as the totals order it: a bead link by the global voxel of its cell and the
 /// direction from it to the bead (0 to 5: -z, -y, -x, +x, +y, +z), or a root by its index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

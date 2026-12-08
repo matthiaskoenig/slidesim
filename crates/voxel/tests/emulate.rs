@@ -13,6 +13,9 @@ use voxel::transport::Transport;
 /// The steps of 0.25 s each test takes: the first 2 s, while the bolus enters.
 const STEPS: usize = 8;
 
+/// The steps of the fast twin in single.
+const FEW_STEPS: usize = 3;
+
 /// The study's step in s.
 const DT: f64 = 0.25;
 
@@ -76,8 +79,10 @@ fn the_parted_sweep_settles_on_the_one_card_bits_in_double() {
     }
 }
 
-#[test]
-fn the_parted_sweep_settles_on_the_one_card_bits_in_single() {
+/// Set 10 with trees at 400 um in single, cut into 3 slabs along x, `steps` steps: the parted
+/// emulation settles on the one card's bits, in float values, some step crossing the cuts and
+/// some register carrying a rounding.
+fn settles_on_the_one_card_bits_in_single(steps: usize) {
     let pool = ThreadPoolBuilder::new().num_threads(4).build().unwrap();
     let (problem, flow, field) = set_10_flow_at("trees", 400.0);
     let plan = plan_at(&problem, &flow, &field, &Default::default(), DT);
@@ -90,7 +95,7 @@ fn the_parted_sweep_settles_on_the_one_card_bits_in_single() {
         let parted = PartedSweep::new(&plan, &partition, Precision::Single).unwrap();
         let mut state: EmulatedState = whole.initial();
         let mut most = 0;
-        for k in 0..STEPS {
+        for k in 0..steps {
             let t = k as f64 * DT;
             let (next, _) = whole.step(&state, t, DT).unwrap();
             let (cut, passes) = parted.step(&state, t, DT).unwrap();
@@ -105,6 +110,17 @@ fn the_parted_sweep_settles_on_the_one_card_bits_in_single() {
             "a register carries a rounding"
         );
     });
+}
+
+#[test]
+fn the_parted_sweep_settles_on_the_one_card_bits_in_single() {
+    settles_on_the_one_card_bits_in_single(STEPS);
+}
+
+/// The fast twin of the test in single: its first steps, while the bolus enters.
+#[test]
+fn the_parted_sweep_settles_on_the_one_card_bits_in_single_in_its_first_steps() {
+    settles_on_the_one_card_bits_in_single(FEW_STEPS);
 }
 
 #[test]

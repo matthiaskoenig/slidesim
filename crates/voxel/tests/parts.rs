@@ -24,6 +24,9 @@ const STEPS: usize = 20;
 /// The steps of the fast tests: the bolus has entered the first cells.
 const FEW_STEPS: usize = 3;
 
+/// The steps of the test of a ball across a cut: the bolus reaches a node fed across the cut.
+const BALL_STEPS: usize = 3;
+
 /// The step in s.
 const DT: f64 = 0.25;
 
@@ -185,13 +188,14 @@ fn the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit() {
     });
 }
 
-/// The fast twin of the full test: cards and blocks along y, cards along z (the cuts along x,
-/// which split the balls' rows, in `a_ball_across_a_cut_feeds_its_node_from_both_sides`).
+/// The fast twin of the full test: cards along x, which split the balls' rows into segments,
+/// and cards of blocks along y (the cut along z in
+/// `a_ball_across_a_cut_feeds_its_node_from_both_sides`).
 #[test]
 fn two_cuts_of_set_10_trees_equal_the_whole_within_the_count() {
     on_pool(|| {
         let two = |problem: &PerfusionProblem| {
-            vec![cut(problem, Axis::Y, 3, 2), cut(problem, Axis::Z, 2, 1)]
+            vec![cut(problem, Axis::X, 3, 1), cut(problem, Axis::Y, 3, 2)]
         };
         equals_the_whole_within_the_count("trees", two, FEW_STEPS);
     });
@@ -226,6 +230,29 @@ fn a_partitioned_sweep_on_one_thread_ends_and_equals_the_whole() {
 }
 
 #[test]
+fn a_state_set_and_blood_changed_reach_the_parts_bit_for_bit() {
+    on_pool(|| {
+        let (plan, partition) = box_with_an_empty_part();
+        // A state of every cell from 0 to 1 mM, in no order of the cells, then from the fifth
+        // step the blood of the tissue cells halved as the cells would take it.
+        let cells = plan.cells();
+        let state: Vec<f64> = (0..cells)
+            .map(|c| ((c * 7919) % 1000) as f64 / 1000.0)
+            .collect();
+        let run = |mut transport: Transport| {
+            transport.set_state(&state).unwrap();
+            transport.advance(5.0 * DT).unwrap();
+            voxel::testing::change_blood(&mut transport, |u| u.iter_mut().for_each(|u| *u *= 0.5));
+            transport.advance(STEPS as f64 * DT).unwrap();
+            results(&transport)
+        };
+        let reference = run(Transport::new(plan.clone(), THREADS).unwrap());
+        let parted = run(Transport::on_parts(plan, &partition, THREADS).unwrap());
+        assert!(parted == reference, "not the whole grid's bits");
+    });
+}
+
+#[test]
 fn a_field_without_advection_takes_one_pass_and_equals_the_whole() {
     on_pool(|| {
         let case = Case {
@@ -241,39 +268,73 @@ fn a_field_without_advection_takes_one_pass_and_equals_the_whole() {
         } = Perfused::new(&case);
         field.advection = false;
         let plan = plan_at(&problem, &flow, &field, &case.options(), DT);
-        let reference = whole(&plan, FEW_STEPS);
+        // Without advection the bolus enters by diffusion alone: the cells start from a state
+        // that varies from cell to cell, which the diffusion carries across the cuts.
+        let state: Vec<f64> = (0..plan.cells())
+            .map(|c| ((c * 7919) % 1000) as f64 / 1000.0)
+            .collect();
+        let from_state = |mut transport: Transport| {
+            transport.set_state(&state).unwrap();
+            transport
+        };
+        let (whole, passes) = stepped(
+            from_state(Transport::new(plan.clone(), THREADS).unwrap()),
+            FEW_STEPS,
+        );
+        assert!(passes.iter().all(|&p| p == 1), "{passes:?}");
         let partition = cut(&problem, Axis::X, 4, 1);
-        let parted = Transport::on_parts(plan, &partition, THREADS).unwrap();
+        let parted = from_state(Transport::on_parts(plan, &partition, THREADS).unwrap());
         let (parted, passes) = stepped(parted, FEW_STEPS);
         assert!(passes.iter().all(|&p| p == 1), "{passes:?}");
-        assert!(results(&parted) == reference, "not the whole grid's bits");
+        assert!(
+            results(&parted) == results(&whole),
+            "not the whole grid's bits"
+        );
+        assert!(
+            parted.state().unwrap() != state,
+            "the diffusion has changed the state"
+        );
     });
 }
 
 #[test]
 fn a_ball_across_a_cut_feeds_its_node_from_both_sides() {
     on_pool(|| {
+        // On set 10 with trees at 400 um no cut along x has such a well: 2 cards along z have two.
         let (problem, flow, plan) = set_10_bolus("trees");
-        let partition = cut(&problem, Axis::X, 3, 1);
-        // A well whose links flowing into its node (q < 0) lie in two parts.
-        let fed_across = (0..problem.wells.len()).any(|w| {
-            let (voxels, flows) = flow.well_flows(&problem, w);
-            let mut parts: Vec<usize> = (voxels.iter().zip(&flows))
-                .filter(|&(_, &q)| q < 0.0)
-                .map(|(&v, _)| partition.part_of(problem.grid.ijk(v as usize)))
-                .collect();
-            parts.sort_unstable();
-            parts.dedup();
-            parts.len() > 1
-        });
+        let partition = cut(&problem, Axis::Z, 2, 1);
+        // A well whose links flowing into its node (q < 0) lie in two parts, and whose node feeds
+        // the tissue: its segment sums cross the cut in every pass, not once after the last.
+        let venous = voxel::testing::venous_nodes(&plan);
+        let wells = problem.wells.wells();
+        let fed_across: Vec<usize> = (0..wells.len())
+            .filter(|&w| {
+                let (voxels, flows) = flow.well_flows(&problem, w);
+                let mut parts: Vec<usize> = (voxels.iter().zip(&flows))
+                    .filter(|&(_, &q)| q < 0.0)
+                    .map(|(&v, _)| partition.part_of(problem.grid.ijk(v as usize)))
+                    .collect();
+                parts.sort_unstable();
+                parts.dedup();
+                parts.len() > 1 && !venous[wells[w].node as usize]
+            })
+            .collect();
         assert!(
-            fed_across,
-            "a ball across a cut feeds its node from both sides"
+            !fed_across.is_empty(),
+            "a ball across a cut feeds a node that feeds the tissue"
         );
-        let reference = whole(&plan, FEW_STEPS);
-        let parted = Transport::on_parts(plan, &partition, THREADS).unwrap();
-        let (parted, _) = stepped(parted, FEW_STEPS);
+        let reference = whole(&plan, BALL_STEPS);
+        let parted = Transport::on_parts(plan.clone(), &partition, THREADS).unwrap();
+        let (parted, passes) = stepped(parted, BALL_STEPS);
         assert!(results(&parted) == reference, "not the whole grid's bits");
+        assert!(passes.iter().any(|&p| p > 1), "{passes:?}");
+        // The bolus has reached such a node: its segment sums were not all zero.
+        let state = parted.state().unwrap();
+        let tissue = plan.tissue_cells();
+        assert!(
+            (fed_across.iter()).any(|&w| state[tissue + wells[w].node as usize] > 0.0),
+            "the bolus reaches a node fed across the cut within {BALL_STEPS} steps"
+        );
     });
 }
 

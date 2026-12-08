@@ -74,13 +74,30 @@ pub trait Exchange: Send + Sync {
     /// Ends every call of every rank, blocked or to come, with [`VoxelError::Exchange`] naming
     /// `rank` and `reason`. The first abort stays; later ones change nothing.
     fn abort(&self, rank: usize, reason: &str);
+
+    /// Starts a run of the ranks ([`on_ranks`]): no rank has returned.
+    fn open(&self);
+
+    /// The rank `rank` has returned from its run: a call of another rank waiting for it, blocked
+    /// or to come, ends with [`VoxelError::Exchange`] naming both ranks.
+    fn returned(&self, rank: usize);
 }
 
-/// What the barrier holds: the ranks waiting, the number of rounds so far and the abort.
+/// What the barrier holds: the ranks waiting, the number of rounds so far, the abort and the
+/// first rank that returned from its run.
 struct BarrierState {
     waiting: usize,
     generation: u64,
     aborted: Option<String>,
+    returned: Option<usize>,
+}
+
+/// Why a wait at the barrier ended without all ranks.
+enum Stop {
+    /// The exchange was aborted, for this reason.
+    Aborted(String),
+    /// This rank returned from its run, and will not arrive.
+    Returned(usize),
 }
 
 /// A barrier of `ranks` threads which can be poisoned: an abort wakes every thread waiting and
@@ -99,6 +116,7 @@ impl Barrier {
                 waiting: 0,
                 generation: 0,
                 aborted: None,
+                returned: None,
             }),
             released: Condvar::new(),
         }
@@ -109,12 +127,15 @@ impl Barrier {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Waits for all ranks; an error when the exchange is or gets aborted before the last rank
-    /// arrives.
-    fn wait(&self) -> Result<(), VoxelError> {
+    /// Waits for all ranks; stopped when the exchange is or gets aborted, or a rank returns from
+    /// its run, before the last rank arrives.
+    fn wait(&self) -> Result<(), Stop> {
         let mut state = self.lock();
         if let Some(reason) = &state.aborted {
-            return Err(VoxelError::Exchange(reason.clone()));
+            return Err(Stop::Aborted(reason.clone()));
+        }
+        if let Some(rank) = state.returned {
+            return Err(Stop::Returned(rank));
         }
         state.waiting += 1;
         if state.waiting == self.ranks {
@@ -130,9 +151,24 @@ impl Barrier {
                 return Ok(());
             }
             if let Some(reason) = &state.aborted {
-                return Err(VoxelError::Exchange(reason.clone()));
+                return Err(Stop::Aborted(reason.clone()));
+            }
+            if let Some(rank) = state.returned {
+                return Err(Stop::Returned(rank));
             }
         }
+    }
+
+    /// No rank has returned: a new run of the ranks starts.
+    fn open(&self) {
+        self.lock().returned = None;
+    }
+
+    /// The rank `rank` returned from its run; the first one stays.
+    fn returned(&self, rank: usize) {
+        let mut state = self.lock();
+        state.returned.get_or_insert(rank);
+        self.released.notify_all();
     }
 
     fn abort(&self, reason: String) {
@@ -240,6 +276,26 @@ impl HostExchange {
         Err(self.fail(rank, format!("rank {rank} of {} ranks", self.ranks)))
     }
 
+    /// Waits at the barrier in the call of `rank`; a rank that returned from its run aborts the
+    /// exchange with an error naming it and the call `rank` is in.
+    fn wait(&self, rank: usize) -> Result<(), VoxelError> {
+        match self.barrier.wait() {
+            Ok(()) => Ok(()),
+            Err(Stop::Aborted(reason)) => Err(VoxelError::Exchange(reason)),
+            Err(Stop::Returned(other)) => {
+                let call = *locked(&self.calls[rank]);
+                Err(self.fail(
+                    rank,
+                    format!(
+                        "rank {other} has returned while rank {rank} is in {} number {}",
+                        call.kind.name(),
+                        call.round
+                    ),
+                ))
+            }
+        }
+    }
+
     /// Enters the next call of `rank`, of `kind`; its round.
     fn begin(&self, rank: usize, kind: Kind) -> u64 {
         let mut call = locked(&self.calls[rank]);
@@ -316,7 +372,7 @@ impl Exchange for HostExchange {
             mail.bytes.clear();
             mail.bytes.extend_from_slice(send.bytes);
         }
-        self.barrier.wait()?;
+        self.wait(rank)?;
         self.agree(rank, round, Kind::Swap)?;
         for receive in receives.iter_mut() {
             let from = receive.from;
@@ -350,7 +406,7 @@ impl Exchange for HostExchange {
                 ));
             }
         }
-        self.barrier.wait()
+        self.wait(rank)
     }
 
     fn all_gather(&self, rank: usize, mine: &[u8], all: &mut Gathered) -> Result<(), VoxelError> {
@@ -361,7 +417,7 @@ impl Exchange for HostExchange {
             slot.clear();
             slot.extend_from_slice(mine);
         }
-        self.barrier.wait()?;
+        self.wait(rank)?;
         self.agree(rank, round, Kind::AllGather)?;
         all.bytes.clear();
         all.offsets.clear();
@@ -370,17 +426,26 @@ impl Exchange for HostExchange {
             all.bytes.extend_from_slice(&locked(slot));
             all.offsets.push(all.bytes.len());
         }
-        self.barrier.wait()
+        self.wait(rank)
     }
 
     fn abort(&self, rank: usize, reason: &str) {
         self.barrier.abort(format!("rank {rank}: {reason}"));
     }
+
+    fn open(&self) {
+        self.barrier.open();
+    }
+
+    fn returned(&self, rank: usize) {
+        self.barrier.returned(rank);
+    }
 }
 
 /// Runs `f(rank)` on one scoped thread per rank of `exchange` and returns the results in rank
-/// order. A rank which returns an error or panics aborts the exchange, so that the others end
-/// with an error instead of waiting for it; the error returned is the first one by rank that is
+/// order. A rank which returns an error or panics aborts the exchange, and one which returns
+/// while another still waits for it in a call ends that call with an error, so that the others
+/// end with an error instead of waiting for it; the error returned is the first one by rank that is
 /// not itself the effect of the abort ([`VoxelError::Exchange`]), else the first one. A panic
 /// goes on in the caller.
 ///
@@ -391,6 +456,7 @@ pub fn on_ranks<T: Send>(
     f: impl Fn(usize) -> Result<T, VoxelError> + Sync,
 ) -> Result<Vec<T>, VoxelError> {
     let ranks = exchange.ranks();
+    exchange.open();
     let results: Vec<std::thread::Result<Result<T, VoxelError>>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..ranks)
             .map(|rank| {
@@ -402,7 +468,7 @@ pub fn on_ranks<T: Send>(
                     match &outcome {
                         Ok(Err(error)) => exchange.abort(rank, &error.to_string()),
                         Err(_) => exchange.abort(rank, "panicked"),
-                        Ok(Ok(_)) => {}
+                        Ok(Ok(_)) => exchange.returned(rank),
                     }
                     outcome
                 })

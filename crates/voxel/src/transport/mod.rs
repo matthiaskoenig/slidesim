@@ -42,7 +42,7 @@ pub(crate) mod device_plan;
 pub(crate) mod gpu;
 pub mod order;
 pub(crate) mod parts;
-pub(crate) mod passes;
+pub(crate) mod pass_loop;
 pub(crate) mod plan;
 pub(crate) mod pyramid;
 pub(crate) mod sweep;
@@ -217,7 +217,7 @@ impl CpuState {
     /// caller's thread, since a worker of `pool` waiting for the ranks would leave them one
     /// thread fewer, none on a pool of one.
     ///
-    /// Errors: those of a partitioned step ([`passes::step_on_rank`]).
+    /// Errors: those of a partitioned step ([`pass_loop::step_on_rank`]).
     fn step(
         &mut self,
         pool: &ThreadPool,

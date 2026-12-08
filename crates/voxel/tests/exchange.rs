@@ -351,6 +351,35 @@ fn a_swap_against_an_all_gather_is_an_error() {
 }
 
 #[test]
+fn a_rank_that_returns_early_ends_the_others_with_an_error_not_a_hang() {
+    // Rank 0 gathers once and returns; ranks 1 and 2 gather twice: the second gather of each
+    // fails, naming the rank which returned.
+    exchange_error(3, "rank 0 has returned while rank", |exchange, rank| {
+        let calls = if rank == 0 { 1 } else { 2 };
+        for _ in 0..calls {
+            exchange.all_gather(rank, &[1], &mut Gathered::default())?;
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn ranks_that_return_together_leave_the_exchange_open_for_the_next_run() {
+    bounded(|| {
+        let exchange: Arc<dyn Exchange> = HostExchange::new(3);
+        for run in 0..3 {
+            let gathered = on_ranks(Arc::clone(&exchange), |rank| {
+                let mut all = Gathered::default();
+                exchange.all_gather(rank, &[rank as u8], &mut all)?;
+                Ok(all.of(2).to_vec())
+            })
+            .unwrap_or_else(|e| panic!("run {run}: {e}"));
+            assert_eq!(gathered, vec![vec![2u8]; 3], "run {run}");
+        }
+    });
+}
+
+#[test]
 fn a_swap_allocates_nothing_after_its_first_call_of_a_size() {
     bounded(|| {
         const RANKS: usize = 3;

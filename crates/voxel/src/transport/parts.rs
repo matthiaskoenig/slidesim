@@ -40,7 +40,7 @@ use rayon::prelude::*;
 
 use super::PassStats;
 use super::order::{SweepOrder, tissue_parts};
-use super::passes::{PartSweep, step_on_rank};
+use super::pass_loop::{Buffers, PartSweep, step_on_rank};
 use super::plan::{NONE, TransportPlan};
 use super::sweep::{self, Every, Segments, Visit};
 use crate::VoxelError;
@@ -152,7 +152,7 @@ impl Layout {
 /// Whether each node of `plan` feeds no tissue: no flow runs from it into a tissue cell, over a
 /// well link or through the nodes downwind of it (the venous tree; with no advection every node).
 /// Visited against the plan's order, each node after the nodes downwind of it.
-fn venous_nodes(plan: &TransportPlan) -> Vec<bool> {
+pub(crate) fn venous_nodes(plan: &TransportPlan) -> Vec<bool> {
     let tissue = plan.tissue_cells;
     let mut feeds = vec![false; plan.cells() - tissue];
     for &c in plan.order().cells().iter().rev() {
@@ -839,6 +839,14 @@ struct Tally {
     sum: u64,
 }
 
+/// A rank of [`Parts`]: its blocks and the buffers of its exchanges.
+struct Rank {
+    /// The parts of the rank, its blocks in their order.
+    blocks: Vec<CpuPart>,
+    /// The buffers its steps reuse.
+    buffers: Buffers,
+}
+
 /// The CPU's sweep cut into the parts of a partition, one rank per card, and the values gathered
 /// from them after each step.
 pub(crate) struct Parts {
@@ -846,8 +854,8 @@ pub(crate) struct Parts {
     shared: Arc<Shared>,
     /// The exchange between the ranks.
     exchange: Arc<HostExchange>,
-    /// The parts of each rank, its blocks in their order.
-    ranks: Vec<Mutex<Vec<CpuPart>>>,
+    /// Each rank: its blocks in their order and its buffers.
+    ranks: Vec<Mutex<Rank>>,
     /// The value of each cell in mM, gathered from the parts after each step; set from outside, it
     /// reaches the parts before the next step.
     pub(crate) u: Vec<f64>,
@@ -900,10 +908,13 @@ impl Parts {
         let blocks = partition.blocks();
         let ranks = (0..partition.cards())
             .map(|card| {
-                let parts = (card * blocks..(card + 1) * blocks)
+                let blocks = (card * blocks..(card + 1) * blocks)
                     .map(|p| CpuPart::new(&shared, p))
                     .collect();
-                Mutex::new(parts)
+                Mutex::new(Rank {
+                    blocks,
+                    buffers: Buffers::default(),
+                })
             })
             .collect();
         Parts {
@@ -933,8 +944,8 @@ impl Parts {
         let exchange: Arc<dyn Exchange> = self.exchange.clone();
         let ranks = &self.ranks;
         let passes = on_ranks(Arc::clone(&exchange), |rank| {
-            let mut blocks = locked(&ranks[rank]);
-            step_on_rank(rank, &*exchange, &mut blocks, t, h)
+            let Rank { blocks, buffers } = &mut *locked(&ranks[rank]);
+            step_on_rank(rank, &*exchange, blocks, buffers, t, h)
         })?;
         debug_assert!(passes.windows(2).all(|w| w[0] == w[1]), "{passes:?}");
         let passes = passes[0];
@@ -969,7 +980,7 @@ impl Parts {
     /// Calls `f` with each part.
     fn each_part(&self, mut f: impl FnMut(&CpuPart)) {
         for rank in &self.ranks {
-            locked(rank).iter().for_each(&mut f);
+            locked(rank).blocks.iter().for_each(&mut f);
         }
     }
 
@@ -992,7 +1003,7 @@ impl Parts {
     fn scatter(&mut self) {
         let tissue = self.shared.plan.tissue_cells;
         for rank in &self.ranks {
-            for part in locked(rank).iter_mut() {
+            for part in locked(rank).blocks.iter_mut() {
                 for &c in &part.cells {
                     part.u[c as usize] = self.u[c as usize];
                 }

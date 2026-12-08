@@ -193,7 +193,7 @@ A card holding part of a ball sums its segments; the rows and the tree are combi
 ### Task 6: The partitioned CPU reference
 
 **Files:**
-- Create: `crates/voxel/src/transport/parts.rs`, `crates/voxel/src/transport/passes.rs`, `crates/voxel/tests/parts.rs`
+- Create: `crates/voxel/src/transport/parts.rs`, `crates/voxel/src/transport/pass_loop.rs`, `crates/voxel/tests/parts.rs`
 - Modify: `crates/voxel/src/transport/{mod,order,sweep,plan}.rs`, `crates/voxel/src/error.rs`, `crates/voxel/tests/common/sweep.rs`, `.config/nextest.toml`, `docs/methods/voxel/transport.md` ("Across several cards": the pass loop, the reductions)
 
 **Interfaces:**
@@ -202,7 +202,7 @@ A card holding part of a ball sums its segments; the rows and the tree are combi
   - `Transport::on_parts(plan: TransportPlan, partition: &Partition, threads: usize) -> Result<Transport, VoxelError>`: the CPU sweep cut into the partition's parts, one rank per card on `HostExchange`, each rank's blocks in it; every other `Transport` method as for `Transport::new` (`state()` gathered in cell order).
   - `Transport::passes(&self) -> PassStats` with `pub struct PassStats { pub min: u32, pub mean: f64, pub max: u32 }` (over the steps so far; 1 for an unpartitioned transport).
   - `SweepOrder::of_part(plan: &TransportPlan, flow: &PerfusionSolution, partition: &Partition, part: usize) -> Result<SweepOrder, VoxelError>`: the part's tissue cells and every node, depths from upwind cells of the same part only.
-  - `transport::passes::{PartSweep, step_on_rank, MAX_PASSES}` (`pub(crate)`; the device implements `PartSweep` in Task 14), values as bytes so one trait serves both precisions:
+  - `transport::pass_loop::{PartSweep, step_on_rank, MAX_PASSES}` (`pub(crate)`; the device implements `PartSweep` in Task 14), values as bytes so one trait serves both precisions:
     ```rust
     trait PartSweep {
         fn part(&self) -> usize;
@@ -242,7 +242,7 @@ A pass never writes what a later pass of the same step reads as the step's start
   - `a_part_without_tissue_takes_part_in_every_exchange` (Review Focus 2): `common::box_with_bead_faces([48, 4, 4], 100.0, 0.0, 1.0)` with the tissue fraction 0 in `x < 16`, 3 parts along X: runs, equals the whole bit for bit.
   - `a_field_without_advection_takes_one_pass_and_equals_the_whole`: `advection = false`, X 4 cards: every step 1 pass, bits equal.
   - `a_ball_across_a_cut_feeds_its_node_from_both_sides` (Review Focus 3): set 10 trees at 400 um, X 3 cards: assert some well's box crosses a cut and has a link with `q < 0`; bits equal the whole.
-  - In `passes.rs`: `a_pass_loop_that_never_settles_stops_with_an_error` (a fake `PartSweep` whose received values change every pass: `VoxelError::Passes` with `passes == MAX_PASSES`).
+  - In `pass_loop.rs`: `a_pass_loop_that_never_settles_stops_with_an_error` (a fake `PartSweep` whose received values change every pass: `VoxelError::Passes` with `passes == MAX_PASSES`).
 - [ ] **Step 2: Run**; expect FAIL. **Step 3: Implement** (`sweep.rs`'s `Step::value` reads its upwind values through one lookup that tells local from received; no second per-cell formula).
 - [ ] **Step 4: Run** `-p voxel`; expect PASS; `scripts/check.sh --fast`.
 - [ ] **Step 5: Commit** `feat(voxel): the partitioned CPU sweep, equal to the whole bit for bit`; then `scripts/check.sh`, the hu-gpu test run, PR 1 with Task 1's table and baseline, review (superpowers:requesting-code-review), fix, merge when green and reviewed.
@@ -362,7 +362,7 @@ V-cycle: levels 0..=3 on the slab, red-black colour from global coordinates, the
 ### Task 14: The plan and the sweep on several cards
 
 **Files:**
-- Modify: `crates/voxel/src/transport/{device_plan.rs,gpu.rs,mod.rs,passes.rs}`, `crates/voxel/kernels/{plan.cu,sweep.cu}`, `crates/voxel/src/cuda/memory.rs`, `crates/voxel/tests/{device_plan,sweep_cuda}.rs`, `crates/voxel/tests/common/sweep.rs`, `.config/nextest.toml`
+- Modify: `crates/voxel/src/transport/{device_plan.rs,gpu.rs,mod.rs,pass_loop.rs}`, `crates/voxel/kernels/{plan.cu,sweep.cu}`, `crates/voxel/src/cuda/memory.rs`, `crates/voxel/tests/{device_plan,sweep_cuda}.rs`, `crates/voxel/tests/common/sweep.rs`, `.config/nextest.toml`
 
 **Interfaces:**
 - Consumes: `Card`, `solve_on_card`'s `DevicePerfusion`, `PartSweep`, `step_on_rank`, `SweepOrder::of_part` (the reference of the per-part depths).

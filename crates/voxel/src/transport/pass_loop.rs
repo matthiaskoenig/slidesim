@@ -82,9 +82,14 @@ struct Routes {
     remote: Vec<(usize, usize)>,
 }
 
-/// The buffers a rank's exchanges reuse from pass to pass.
+/// The buffers a rank's exchanges reuse from pass to pass and from step to step: the caller
+/// keeps one per rank ([`step_on_rank`]).
 #[derive(Default)]
-struct Buffers {
+pub(crate) struct Buffers {
+    /// The routes of the rank's blocks, from its first step on.
+    routes: Option<Routes>,
+    /// Whether each block's received values changed in the last pass.
+    changed: Vec<bool>,
     /// The bytes of each remote route sent, copied out of its block.
     sent: Vec<Vec<u8>>,
     /// The bytes of each remote route received, copied into its block.
@@ -97,8 +102,8 @@ struct Buffers {
 
 /// The step of `h` s from `t` of the blocks `blocks` of rank `rank` with the other ranks over
 /// `exchange`: the parts from `rank * K` on, `K = blocks.len()`, in their order. The passes until
-/// no value received across a cut changes, then the venous nodes and the booking. Returns the
-/// passes.
+/// no value received across a cut changes, then the venous nodes and the booking, in `buffers`,
+/// the rank's from step to step. Returns the passes.
 ///
 /// Errors: [`VoxelError::Passes`] where the values still change after [`MAX_PASSES`] passes;
 /// [`VoxelError::Exchange`] where the exchange fails; those of the blocks.
@@ -110,6 +115,7 @@ pub(crate) fn step_on_rank(
     rank: usize,
     exchange: &dyn Exchange,
     blocks: &mut [impl PartSweep],
+    buffers: &mut Buffers,
     t: f64,
     h: f64,
 ) -> Result<u32, VoxelError> {
@@ -117,33 +123,48 @@ pub(crate) fn step_on_rank(
     for (b, block) in blocks.iter().enumerate() {
         assert_eq!(block.part(), rank * k + b, "the blocks of rank {rank}");
     }
-    let routes = routes(blocks);
-    let mut buffers = Buffers::default();
+    let routes = buffers.routes.take().unwrap_or_else(|| routes(blocks));
+    let stepped = pass_loop(rank, exchange, blocks, &routes, buffers, t, h);
+    buffers.routes = Some(routes);
+    stepped
+}
+
+/// The passes of [`step_on_rank`] on the routes `routes` of the rank's blocks.
+fn pass_loop(
+    rank: usize,
+    exchange: &dyn Exchange,
+    blocks: &mut [impl PartSweep],
+    routes: &Routes,
+    buffers: &mut Buffers,
+    t: f64,
+    h: f64,
+) -> Result<u32, VoxelError> {
     for block in blocks.iter_mut() {
         block.begin(t, h)?;
     }
-    trade(rank, exchange, blocks, &routes, &mut buffers)?;
+    trade(rank, exchange, blocks, routes, buffers)?;
     for block in blocks.iter_mut() {
         block.settle();
     }
-    let mut changed = vec![true; k];
+    buffers.changed.clear();
+    buffers.changed.resize(blocks.len(), true);
     let mut pass = 0;
     loop {
         pass += 1;
-        for (block, &changed) in blocks.iter_mut().zip(&changed) {
+        for (block, &changed) in blocks.iter_mut().zip(&buffers.changed) {
             if changed {
                 block.sweep()?;
             }
         }
-        trade(rank, exchange, blocks, &routes, &mut buffers)?;
-        gather(rank, exchange, blocks, PartSweep::segments, &mut buffers)?;
+        trade(rank, exchange, blocks, routes, buffers)?;
+        gather(rank, exchange, blocks, PartSweep::segments, buffers)?;
         for block in blocks.iter_mut() {
             block.set_segments(&buffers.all);
         }
-        for (block, changed) in blocks.iter_mut().zip(&mut changed) {
+        for (block, changed) in blocks.iter_mut().zip(&mut buffers.changed) {
             *changed = block.settle();
         }
-        let mine = u8::from(changed.iter().any(|&c| c));
+        let mine = u8::from(buffers.changed.iter().any(|&c| c));
         exchange.all_gather(rank, &[mine], &mut buffers.all)?;
         if buffers.all.bytes.iter().all(|&c| c == 0) {
             break;
@@ -316,7 +337,8 @@ mod tests {
     fn a_pass_loop_that_never_settles_stops_with_an_error() {
         let exchange = HostExchange::new(1);
         let mut blocks = [Restless { pass: 0 }];
-        let error = step_on_rank(0, &*exchange, &mut blocks, 0.0, 0.25).unwrap_err();
+        let mut buffers = Buffers::default();
+        let error = step_on_rank(0, &*exchange, &mut blocks, &mut buffers, 0.0, 0.25).unwrap_err();
         match error {
             VoxelError::Passes { field, passes } => {
                 assert_eq!((field.as_str(), passes), ("ged", MAX_PASSES));

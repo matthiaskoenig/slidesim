@@ -62,7 +62,7 @@ use crate::wells::BallSum;
 
 /// The cells of a wavefront a thread of the pool takes at once: a wavefront of at most this many
 /// runs on the calling thread.
-pub(crate) const CHUNK: usize = 64;
+pub(crate) const CELLS_PER_TASK: usize = 64;
 
 /// The state of an implicit transport on the CPU.
 #[derive(Debug)]
@@ -440,7 +440,7 @@ impl Visit for Every {
 /// `u` at the step's start, writing each new value to `next`: the step of `h` s with the
 /// boundaries' inflow `start` and `end` at its start and its end, the ball segments from
 /// `segments`, of the cells `visit` takes as due. The cells of a wavefront run in blocks of
-/// [`CHUNK`] on the threads of the rayon pool it is called in.
+/// [`CELLS_PER_TASK`] on the threads of the rayon pool it is called in.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sweep_fronts<'a, V: Visit>(
     plan: &TransportPlan,
@@ -479,10 +479,12 @@ pub(crate) fn sweep_fronts<'a, V: Visit>(
                 }
             }
         };
-        if cells.len() <= CHUNK {
+        if cells.len() <= CELLS_PER_TASK {
             run(&mut Rows::default(), cells);
         } else {
-            cells.par_chunks(CHUNK).for_each_init(Rows::default, run);
+            cells
+                .par_chunks(CELLS_PER_TASK)
+                .for_each_init(Rows::default, run);
         }
     }
 }

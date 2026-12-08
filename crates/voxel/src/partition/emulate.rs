@@ -26,11 +26,11 @@ use rayon::prelude::*;
 use super::Partition;
 use crate::VoxelError;
 use crate::transport::TransportPlan;
-use crate::transport::sweep::{CHUNK, Rows, Sums, new_value, sums};
+use crate::transport::sweep::{CELLS_PER_TASK, Rows, Sums, new_value, sums};
 
 /// The most passes a step may take before it is an error: the structural count of a partition
 /// of set 1000 at 100 um stays below 256.
-pub const MAX_PASSES: u32 = 4096;
+pub const MAX_EMULATED_PASSES: u32 = 4096;
 
 /// The state of an emulated sweep: the value of each cell (tissue cells, then nodes) and, in
 /// single precision, its register.
@@ -250,7 +250,7 @@ impl<'a> PartedSweep<'a> {
 
     /// The state after the step of `h` s from `t` from `state`, and its passes.
     ///
-    /// Errors: [`VoxelError::Solver`] for more than [`MAX_PASSES`] passes.
+    /// Errors: [`VoxelError::Solver`] for more than [`MAX_EMULATED_PASSES`] passes.
     pub fn step(
         &self,
         state: &EmulatedState,
@@ -289,9 +289,9 @@ impl<'a> PartedSweep<'a> {
             if !changed {
                 break;
             }
-            if changes.len() as u32 >= MAX_PASSES {
+            if changes.len() as u32 >= MAX_EMULATED_PASSES {
                 return Err(VoxelError::Solver(format!(
-                    "the emulated sweep of {p} parts did not settle in {MAX_PASSES} passes"
+                    "the emulated sweep of {p} parts did not settle in {MAX_EMULATED_PASSES} passes"
                 )));
             }
             (prev.par_iter_mut().enumerate()).for_each(|(c, v)| *v = load(c));
@@ -380,10 +380,12 @@ impl<'a> PartedSweep<'a> {
         let order = plan.order();
         for d in 0..order.depth() {
             let cells = order.wavefront(d);
-            if cells.len() <= CHUNK {
+            if cells.len() <= CELLS_PER_TASK {
                 run(&mut Rows::default(), cells);
             } else {
-                cells.par_chunks(CHUNK).for_each_init(Rows::default, run);
+                cells
+                    .par_chunks(CELLS_PER_TASK)
+                    .for_each_init(Rows::default, run);
             }
         }
     }
@@ -398,7 +400,7 @@ impl<'a> PartedSweep<'a> {
     /// each slot whose new value differs, within its part. The values of the cut after a pass are
     /// those of the slots computed and the one-card step's elsewhere.
     ///
-    /// Errors: [`VoxelError::Solver`] for more than [`MAX_PASSES`] passes.
+    /// Errors: [`VoxelError::Solver`] for more than [`MAX_EMULATED_PASSES`] passes.
     pub fn passes(
         &self,
         scratch: &mut PassScratch,
@@ -504,7 +506,7 @@ impl<'a> PartedSweep<'a> {
                         }
                     });
                 };
-                let found: Vec<(Vec<usize>, Vec<usize>)> = (bucket.par_chunks(CHUNK))
+                let found: Vec<(Vec<usize>, Vec<usize>)> = (bucket.par_chunks(CELLS_PER_TASK))
                     .map_init(Rows::default, |rows, chunk| {
                         let mut found = (Vec::new(), Vec::new());
                         for &slot in chunk {
@@ -535,11 +537,11 @@ impl<'a> PartedSweep<'a> {
                 scratch.pass = pass;
                 break;
             }
-            if changes.len() as u32 >= MAX_PASSES {
+            if changes.len() as u32 >= MAX_EMULATED_PASSES {
                 // The stamps of this step's passes stay below those of the scratch's next step.
                 scratch.pass = pass;
                 return Err(VoxelError::Solver(format!(
-                    "the emulated sweep of {p} parts did not settle in {MAX_PASSES} passes"
+                    "the emulated sweep of {p} parts did not settle in {MAX_EMULATED_PASSES} passes"
                 )));
             }
             deviating = computed;
