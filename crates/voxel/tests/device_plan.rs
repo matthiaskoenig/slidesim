@@ -11,8 +11,8 @@
 
 use contracts::{FieldSpec, Precision, VoxelOptions};
 use voxel::cuda::memory::{
-    SWEEP_BYTES_PER_VOXEL_MAX, early_depth, flows_buffers, flows_bytes, output_buffers,
-    output_bytes, plan_build_bytes, sweep_bytes, transport_buffers, transport_bytes,
+    early_depth, flows_buffers, flows_bytes, output_buffers, output_bytes, plan_build_bytes,
+    sweep_bytes, transport_buffers, transport_bytes,
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::{
@@ -28,6 +28,13 @@ mod common;
 use common::reference::{Case, DEFAULT_DT};
 use common::sweep::on_cuda;
 use common::transport::set_10;
+
+/// The most device memory the implicit sweep may take per voxel in single precision, in bytes:
+/// the speed plan's budget of its flows and a field's transport without the run's map of the
+/// voxels' slots, which counts with the output ([`voxel::cuda::memory::sweep_budget_bytes`]); above
+/// the run's [`voxel::cuda::memory::BYTES_PER_VOXEL_MAX`], which the perfusion keeps and the sweep
+/// does not yet.
+const SWEEP_BUDGET_PER_VOXEL: u64 = 100;
 
 /// The threads of the host's work: the problems, the perfusions, the plans.
 const THREADS: usize = 8;
@@ -564,7 +571,7 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
     // Set 10 trees at 200 um in single precision, the perfusion solved on the device: from the
     // build of the flows (the perfusion's pressures and conductances on the device) through a
     // transport's first steps (its output's buffers allocated with it), the device memory the
-    // driver gave up at its peak is at most SWEEP_BYTES_PER_VOXEL_MAX per voxel. The free memory
+    // driver gave up at its peak is at most SWEEP_BUDGET_PER_VOXEL per voxel. The free memory
     // is the device's: the test runs alone (.config/nextest.toml, and `device_alone` among the
     // tests of a process) on a GPU no other process allocates on meanwhile.
     let Some(dev) = cuda_or_skip() else { return };
@@ -632,7 +639,7 @@ fn the_device_plan_peaks_within_100_bytes_per_voxel() {
         sweep as f64 / sizes.voxels as f64,
     );
     assert!(
-        per_voxel <= SWEEP_BYTES_PER_VOXEL_MAX as f64,
+        per_voxel <= SWEEP_BUDGET_PER_VOXEL as f64,
         "{per_voxel} bytes per voxel"
     );
     assert!(

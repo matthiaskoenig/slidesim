@@ -103,6 +103,7 @@ filter = """
                                     | test(=a_failed_observation_on_the_device_leaves_no_store) \
                                     | test(=gpu_mri_with_bile_matches_the_cpu_to_1e_10) \
                                     | test(=the_observation_kernels_of_both_phases_take_no_local_memory)))\
+| (binary_id(voxel::perfusion_cuda) & test(=the_perfusion_peaks_within_64_bytes_per_voxel_in_single))\
 """
 threads-required = 8
 priority = 90
@@ -497,7 +498,8 @@ filter = """
                                        | test(=a_second_live_snapshot_on_the_device_is_refused) \
                                        | test(=a_failed_observation_on_the_device_leaves_no_store) \
                                        | test(=gpu_mri_with_bile_matches_the_cpu_to_1e_10) \
-                                       | test(=the_observation_kernels_of_both_phases_take_no_local_memory)))) \
+                                       | test(=the_observation_kernels_of_both_phases_take_no_local_memory))) \
+   | (binary_id(voxel::perfusion_cuda) & test(=the_perfusion_peaks_within_64_bytes_per_voxel_in_single))) \
 | (binary_id(voxel::fractions) & (test(=lumen_fraction_is_bitwise_alike_on_two_and_seven_threads) \
                                  | test(=lumen_shares_are_the_fractions_above_0_on_any_number_of_threads))) \
 | ((binary_id(voxel::exchange) & (test(=a_swap_delivers_each_neighbours_bytes) \

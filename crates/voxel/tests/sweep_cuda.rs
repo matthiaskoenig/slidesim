@@ -13,8 +13,8 @@ use std::time::Instant;
 
 use contracts::{FieldSpec, Precision, VoxelOptions, voxel_field};
 use voxel::cuda::memory::{
-    FlowCounts, SWEEP_BYTES_PER_VOXEL_MAX, flows_bytes, output_bytes, plan_build_bytes,
-    sweep_budget_bytes, sweep_bytes, voxel_map_bytes, well_link_buffers,
+    FlowCounts, flows_bytes, output_bytes, plan_build_bytes, sweep_budget_bytes, sweep_bytes,
+    voxel_map_bytes, well_link_buffers,
 };
 use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
@@ -33,6 +33,13 @@ use common::reference::{
 };
 use common::sweep::{channel_field, on_cuda, random_state, source_channel};
 use common::transport::{balance, set_10};
+
+/// The most device memory the implicit sweep may take per voxel in single precision, in bytes:
+/// the speed plan's budget of its flows and a field's transport without the run's map of the
+/// voxels' slots, which counts with the output ([`voxel::cuda::memory::sweep_budget_bytes`]); above
+/// the run's [`voxel::cuda::memory::BYTES_PER_VOXEL_MAX`], which the perfusion keeps and the sweep
+/// does not yet.
+const SWEEP_BUDGET_PER_VOXEL: u64 = 100;
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
 /// end of the minute.
@@ -1226,7 +1233,7 @@ fn the_sweep_of_a_study_fits_its_estimate() {
         100.0 * build_free
     );
     assert!(
-        per_voxel <= SWEEP_BYTES_PER_VOXEL_MAX as f64 && free >= 0.1 && build_free >= 0.1,
+        per_voxel <= SWEEP_BUDGET_PER_VOXEL as f64 && free >= 0.1 && build_free >= 0.1,
         "{per_voxel} bytes per voxel, {:.1} % free, {:.1} % free at the build's peak",
         100.0 * free,
         100.0 * build_free

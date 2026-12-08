@@ -12,7 +12,7 @@ use std::time::Instant;
 use contracts::{MeshSource, Phase, Precision, Scene, Study};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
-use voxel::cuda::memory::{GRANULE, perfusion_bytes, solve_bytes};
+use voxel::cuda::memory::{BYTES_PER_VOXEL_MAX, GRANULE, perfusion_bytes, solve_bytes};
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
 use voxel::reduce::{Accumulator, Plain, grid_sum};
 use voxel::testing::{self, BallTerm, cuda_or_skip};
@@ -38,6 +38,12 @@ fn on_one_thread<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 
 /// The problem of set 10 in a mode (`beads` or `trees`) at `voxel_um`, assembled on one thread.
 fn set_10_problem(mode: &str, voxel_um: f64) -> PerfusionProblem {
+    on_one_thread(|| set_10_problem_here(mode, voxel_um))
+}
+
+/// The problem of set 10 in a mode (`beads` or `trees`) at `voxel_um`, assembled on the threads
+/// of the current rayon pool.
+fn set_10_problem_here(mode: &str, voxel_um: f64) -> PerfusionProblem {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
     let study = Study::load(dir.join(format!("vessels_10_ged_{mode}.study.json"))).unwrap();
     let scene = Scene::load(&study.scene).unwrap();
@@ -47,7 +53,7 @@ fn set_10_problem(mode: &str, voxel_um: f64) -> PerfusionProblem {
     spec.voxel_um = voxel_um;
     let raw = VesselTrees::load(&spec.path).unwrap();
     let perfusion = study.perfusion.unwrap();
-    on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap()
+    PerfusionProblem::assemble(&spec, &perfusion, &raw).unwrap()
 }
 
 /// Solves `problem` on `device` in `precision` on one host thread, and prints the iterations,
@@ -346,7 +352,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     assert!(grid.len() as u64 <= voxel::partition::SLAB_VOXELS_MAX);
     let free = dev.free_memory().unwrap();
     for precision in [Precision::Single, Precision::Double] {
-        let needed = perfusion_bytes(grid.dims, &Default::default(), 0, precision);
+        let needed = perfusion_bytes(grid.dims, &Default::default(), None, false, precision);
         assert!(needed > free, "{needed} bytes fit in {free}");
         match dev.ensure_fits("the perfusion solve", needed) {
             Err(VoxelError::Memory {
@@ -386,7 +392,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
                 assert_eq!(part, "the perfusion solve of the blood");
                 assert_eq!(
                     needed,
-                    perfusion_bytes(problem.grid.dims, &Default::default(), 0, precision)
+                    perfusion_bytes(problem.grid.dims, &Default::default(), None, false, precision)
                 );
                 assert!(needed > free);
             }
@@ -462,6 +468,51 @@ fn the_device_memory_of_a_solve_stays_within_its_estimate() {
     }
 }
 
+/// The threads of a test that assembles and solves set 10 at 200 um (.config/nextest.toml).
+const THREADS: usize = 8;
+
+#[test]
+fn the_perfusion_peaks_within_64_bytes_per_voxel_in_single() {
+    // Set 10 trees at 200 um (2.5e7 voxels, 33 wells) in single precision: the engine's buffers
+    // take at most BYTES_PER_VOXEL_MAX bytes per voxel at the solve's peak, and the estimate the
+    // solve checks against the free memory counts them, at most 2 % above.
+    let Some(dev) = cuda_or_skip() else { return };
+    let gpu = Device::Cuda(dev.clone());
+    let pool = ThreadPoolBuilder::new()
+        .num_threads(THREADS)
+        .build()
+        .unwrap();
+    let problem = pool.install(|| set_10_problem_here("trees", 200.0));
+    let voxels = problem.grid.len() as f64;
+    dev.reset_peak_bytes();
+    let start = Instant::now();
+    let solution = pool
+        .install(|| perfusion::solve(&problem, &gpu, Precision::Single, RTOL))
+        .unwrap();
+    let seconds = start.elapsed().as_secs_f64();
+    let peak = dev.peak_bytes();
+    let estimate = solve_bytes(&problem, true, Precision::Single).unwrap();
+    eprintln!(
+        "set 10 trees at 200 um, single: {} iterations, residual {:.3e}, imbalance {:.3e} in \
+         {seconds:.3} s; the buffers {peak} bytes at the peak ({:.2} per voxel), the estimate \
+         {estimate} ({:.2} per voxel)",
+        solution.iterations,
+        solution.residual,
+        solution.imbalance,
+        peak as f64 / voxels,
+        estimate as f64 / voxels,
+    );
+    assert!(
+        peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+        "{:.2} bytes per voxel at the peak",
+        peak as f64 / voxels
+    );
+    assert!(
+        estimate >= peak && estimate as f64 <= 1.02 * peak as f64,
+        "the estimate {estimate} against the peak {peak}"
+    );
+}
+
 #[test]
 fn single_precision_needs_less_device_memory_than_double() {
     // Without a device: the bytes per voxel of grids of a flat, a long-and-flat, an odd cubic and
@@ -474,14 +525,19 @@ fn single_precision_needs_less_device_memory_than_double() {
     ] {
         let voxels = dims.iter().product::<usize>() as f64;
         let [single, double] = [Precision::Single, Precision::Double].map(|precision| {
-            perfusion_bytes(dims, &Default::default(), 0, precision) as f64 / voxels
+            perfusion_bytes(dims, &Default::default(), None, false, precision) as f64 / voxels
         });
         eprintln!("{dims:?}: {single:.1} bytes per voxel in single, {double:.1} in double");
         assert!(single <= double, "{dims:?}");
         if voxels > 1e7 {
-            // 48 bytes of vectors and 32 of coefficients in double either way; the levels' REAL.
+            // The faces in double either way; the search direction, the preconditioner's
+            // vectors and the levels in REAL.
             assert!(single < 0.9 * double, "{dims:?}: {single} against {double}");
             assert!(double < 110.0, "{dims:?}: {double}");
+            assert!(
+                single <= BYTES_PER_VOXEL_MAX as f64,
+                "{dims:?}: {single} bytes per voxel in single"
+            );
         }
     }
 }
