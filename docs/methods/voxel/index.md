@@ -126,6 +126,7 @@ The flows of the steady perfusion then drive the transport over every split step
 | `result/3` with the properties, the fields over time, the vessels with their lumen concentrations and the totals; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
 | Transport: implicit upwind sweep, CPU and GPU, in `slidesim run` | [Transport](transport.md) | implemented |
 | Cell models and their coupling | [Cell models](cells.md) | coupling by Strang splitting on the CPU and on the GPU implemented (integrator from sbmlsim-core 0.74.0) |
+| The gadoxetate model: its variant, the compartments in litres, the bile phase | [The gadoxetate model](gadoxetate.md) | the model, its compartments, the contract of the bile phase and the transport with volume sources implemented; the bile solve, the bile field and the cells coupled to both planned |
 | MRI and CT signal, region curves, on the CPU and on the GPU | [Observation](observation.md) | implemented |
 | 3D viewer of the pyramids | [Result store](store.md#reading-the-pyramids) | planned |
 | 20 um windows, performance | - | planned |
@@ -279,6 +280,9 @@ voxel` makes a missing device an error.
   the flows' acyclic graph, the diffusion bound, accuracy and the GPU's wavefronts.
 - [Cell models](cells.md): the per-voxel ODE with Rodas3 on the GPU, the sparse LU, Strang
   splitting with the transport, the closed voxel and the projection onto the conservation laws.
+- [The gadoxetate model](gadoxetate.md): the liver model of gadoxetate and its variant, the
+  voxel's blood, hepatocytes and bile in litres, the bile phase that flows to the biliary tree,
+  the coupling of both fields and the cells over a split step, the balances of fluid and agent.
 - [Observation](observation.md): the compartments of a voxel and its lumen, MRI by the spoiled
   gradient echo with fast water exchange, CT as linear Hounsfield units, the region curves.
 - [Result store](store.md): `result/3`, OME-Zarr 0.5 multiscale images on Zarr v3, 3D pyramids
