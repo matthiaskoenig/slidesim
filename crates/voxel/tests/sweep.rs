@@ -665,8 +665,9 @@ fn the_continuity_is_brick_sums_over_the_steps() {
 /// (`without_sources_the_sweep_keeps_its_bits`): recorded before the sweep took volume sources,
 /// which a perfusion without them must not change by a bit. The trees' re-pinned on main with
 /// #58 (`0x48b6_56b9_508d_7472` before), whose partition-independent sums move the trees' bits and
-/// keep the beads': main without the sources gives the same hashes.
-const SWEEP_TREES_1000_BITS: u64 = 0x7f24_4321_0af0_7f6e;
+/// keep the beads', and again on the calibrated perfusion of #57 (`0x7f24_4321_0af0_7f6e`
+/// before): the sweep without the sources, on #58 and that perfusion, gives the same hashes.
+const SWEEP_TREES_1000_BITS: u64 = 0x2f70_e48d_2a88_0ea0;
 /// See [`SWEEP_TREES_1000_BITS`].
 const SWEEP_BEADS_1000_BITS: u64 = 0x9ce3_bcaf_651c_f8fa;
 
