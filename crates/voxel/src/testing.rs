@@ -98,11 +98,22 @@ impl Drop for FailingSnapshots {
 /// none opens instead of skipping: set on the machines with a GPU (hu-gpu).
 pub const REQUIRE_CUDA_ENV: &str = "SLIDESIM_REQUIRE_CUDA";
 
+/// The environment variable which, set to `1`, poisons every freed buffer of the engine for the
+/// whole test process from its first [`cuda_or_skip`] on ([`poison_freed_buffers`]): a run of
+/// the CUDA tests with it finds a kernel that reads a buffer after its free.
+pub const POISON_FREED_ENV: &str = "SLIDESIM_POISON_FREED";
+
 /// The CUDA device 0 for a test, or `None` after printing `SKIP: no CUDA device` (and why) where
-/// none opens: a test starts with `let Some(dev) = cuda_or_skip() else { return };`.
+/// none opens: a test starts with `let Some(dev) = cuda_or_skip() else { return };`. Where
+/// [`POISON_FREED_ENV`] is `1`, the freed buffers of the process are poisoned from then on.
 ///
 /// Panics where no device opens and [`REQUIRE_CUDA_ENV`] is `1`.
 pub fn cuda_or_skip() -> Option<CudaDevice> {
+    static POISONED: std::sync::Once = std::sync::Once::new();
+    if std::env::var(POISON_FREED_ENV).is_ok_and(|v| v == "1") {
+        // The guard is kept for the process: every test of it after this one poisons too.
+        POISONED.call_once(|| std::mem::forget(poison_freed_buffers()));
+    }
     match CudaDevice::open(0) {
         Ok(device) => Some(device),
         Err(e) => {
