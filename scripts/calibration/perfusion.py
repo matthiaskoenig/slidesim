@@ -285,12 +285,21 @@ def residuals(n: dict, targets: dict) -> list[float]:
     ]
 
 
+class CalibrationError(Exception):
+    """A fit that cannot go on: its message says why."""
+
+
 def solve_linear(a: list[list[float]], b: list[float]) -> list[float]:
-    """`a x = b` for a small square `a`, by Gaussian elimination with partial pivoting."""
+    """`a x = b` for a small square `a`, by Gaussian elimination with partial pivoting.
+
+    Raises CalibrationError for a singular `a`.
+    """
     n = len(b)
     m = [row[:] + [b[i]] for i, row in enumerate(a)]
     for c in range(n):
         p = max(range(c, n), key=lambda r: abs(m[r][c]))
+        if m[p][c] == 0.0:
+            raise CalibrationError(f"the matrix is singular in column {c}")
         m[c], m[p] = m[p], m[c]
         for r in range(c + 1, n):
             f = m[r][c] / m[c][c]
@@ -303,7 +312,11 @@ def solve_linear(a: list[list[float]], b: list[float]) -> list[float]:
 
 
 def fit(solver: Solver, values: dict, sets: list[str], voxel_um: float) -> dict:
-    """The totals of A, P and V meeting the targets on `sets`: Gauss-Newton in their logarithms."""
+    """The totals of A, P and V meeting the targets on `sets`: Gauss-Newton in their logarithms.
+
+    Raises CalibrationError where the totals do not move the targets (a singular Jacobian) or
+    the Gauss-Newton step is zero away from the targets.
+    """
     targets = values["targets"]
     x = [math.log(values[f"G_{t}_total"]) for t in TREES]
 
@@ -344,9 +357,20 @@ def fit(solver: Solver, values: dict, sets: list[str], voxel_um: float) -> dict:
             for i in range(3)
         ]
         jtr = [-sum(columns[i][k] * r[k] for k in range(len(r))) for i in range(3)]
-        dx = solve_linear(jtj, jtr)
+        try:
+            dx = solve_linear(jtj, jtr)
+        except CalibrationError as e:
+            raise CalibrationError(
+                f"iteration {iteration}: the totals do not move the targets at a cost of "
+                f"{cost:.4g} ({e})"
+            ) from e
+        largest = max(abs(d) for d in dx)
+        if largest == 0.0:
+            raise CalibrationError(
+                f"iteration {iteration}: the Gauss-Newton step is zero at a cost of {cost:.4g}"
+            )
         # A step of at most a factor of e in any total, halved while it does not lower the cost.
-        scale = min(1.0, 1.0 / max(abs(d) for d in dx))
+        scale = min(1.0, 1.0 / largest)
         while scale > 0.1:
             trial = [x[i] + scale * dx[i] for i in range(3)]
             if sum(v * v for v in misfit(trial)) < cost:
@@ -466,7 +490,10 @@ def main() -> None:
             )
         )
     elif args.command == "fit":
-        fitted = fit(solver, values, sets, args.voxel_um)
+        try:
+            fitted = fit(solver, values, sets, args.voxel_um)
+        except CalibrationError as e:
+            sys.exit(f"fit: {e}")
         values.update(fitted)
         Path(args.values).write_text(json.dumps(values, indent=2) + "\n")
         print(json.dumps(fitted))

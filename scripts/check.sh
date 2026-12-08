@@ -133,7 +133,7 @@ fi
 # ShellCheck checks the scripts of their steps, as on the runners of CI, which have it.
 step "workflow lint" uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1 \
   actionlint .github/workflows/*.yml
-step "script tests" uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py
+step "script tests" uvx --with numpy --with matplotlib pytest -q scripts/tests
 # The generated bile variant of the gadoxetate cell model is its generator's output.
 step "generated cell model" bash scripts/tests/bile_variant_current.sh
 step clippy cargo clippy --workspace --all-targets -- -D warnings
