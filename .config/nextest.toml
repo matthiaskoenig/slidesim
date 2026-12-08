@@ -114,7 +114,7 @@ filter = """
                                | test(=a_swap_against_an_all_gather_is_an_error) \
                                | test(=a_swap_allocates_nothing_after_its_first_call_of_a_size))) \
 | (binary_id(voxel::parts) & (test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit) \
-                             | test(=the_passes_never_exceed_the_count) \
+                             | test(=two_cuts_of_set_10_trees_equal_the_whole_within_the_count) \
                              | test(=a_part_without_tissue_takes_part_in_every_exchange) \
                              | test(=a_field_without_advection_takes_one_pass_and_equals_the_whole) \
                              | test(=a_ball_across_a_cut_feeds_its_node_from_both_sides) \
@@ -268,6 +268,15 @@ binary_id(voxel::accuracy) \
 """
 slow-timeout = { period = "120s", terminate-after = 5 }
 
+# The partitioned CPU sweep of set 10 at 400 um with beads and trees, cut 8 ways, 20 steps each,
+# against the whole sweep: about 165 s alone locally on 4 threads, more within the full suite.
+# Reported as slow after two minutes, ended after sixteen.
+[[profile.default.overrides]]
+filter = """
+binary_id(voxel::parts) & test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit)\
+"""
+slow-timeout = { period = "120s", terminate-after = 8 }
+
 # The fast tests (`--profile fast`, `scripts/check.sh --fast`, after each change; CI runs them in
 # the profile ci below). The default profile, the full suite, runs locally before a pull request
 # (scripts/check.sh). Local only are, measured on the Open MPI leg of CI (4 CPUs):
@@ -304,7 +313,8 @@ slow-timeout = { period = "120s", terminate-after = 5 }
 #   process).
 # - the emulated sweep of the partitions of set 10 at 400 um in double against the one-card sweep
 #   and its passes counted where the values differ against the full passes (90 s and 41 s
-#   locally; the sweep in single, 18 s, stays).
+#   locally; the sweep in single, 18 s, stays), and the partitioned CPU sweep of set 10 cut 8
+#   ways against the whole sweep (165 s locally; its twin of 2 cuts and 3 steps, 10 s, stays).
 # - the meshes of vessel trees which take more than 10 s on CI (20 to 97 s each there, about 720 s
 #   of test time together): the meshes of the tree of 10 terminals in mesh's vessels (its block
 #   above every cutoff stays), those of the four trees of the vessels crate's domain (a cutoff
@@ -354,6 +364,7 @@ not (
                                    | test(/^runs_on_[a-z]+_processes_are_reproducible$/)))
   | (binary_id(voxel::emulate) & (test(=the_parted_sweep_settles_on_the_one_card_bits_in_double) \
       | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes)))
+  | (binary_id(voxel::parts) & test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit))
   | (binary_id(simulation::simulation) & test(=mesh_override_matches_generated))
   | (binary_id(simulation::result) & (test(=result_is_partition_independent) \
                                      | test(/^three_d_/)))
@@ -441,7 +452,7 @@ filter = """
                                   | test(=a_swap_against_an_all_gather_is_an_error) \
                                   | test(=a_swap_allocates_nothing_after_its_first_call_of_a_size))) \
    | (binary_id(voxel::parts) & (test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit) \
-                                | test(=the_passes_never_exceed_the_count) \
+                                | test(=two_cuts_of_set_10_trees_equal_the_whole_within_the_count) \
                                 | test(=a_part_without_tissue_takes_part_in_every_exchange) \
                                 | test(=a_field_without_advection_takes_one_pass_and_equals_the_whole) \
                                 | test(=a_ball_across_a_cut_feeds_its_node_from_both_sides) \

@@ -802,7 +802,7 @@ impl PartSweep for CpuPart {
         changed
     }
 
-    fn venous_segments(&mut self) -> &[u8] {
+    fn venous_segments(&mut self) -> Result<&[u8], VoxelError> {
         let mut segments = std::mem::take(&mut self.venous_segments);
         self.own_segments(
             &self.shared.layout.venous[self.part],
@@ -810,11 +810,12 @@ impl PartSweep for CpuPart {
             &mut segments,
         );
         self.venous_segments = segments;
-        &self.venous_segments
+        Ok(&self.venous_segments)
     }
 
-    fn set_venous_segments(&mut self, all: &Gathered) {
+    fn set_venous_segments(&mut self, all: &Gathered) -> Result<(), VoxelError> {
         self.take_segments(all, |layout, p| &layout.venous[p]);
+        Ok(())
     }
 
     fn finish(&mut self) -> Result<(), VoxelError> {

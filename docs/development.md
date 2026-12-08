@@ -172,7 +172,9 @@ which only the full suite runs:
   `lobule_spt_runs`, `output_bytes_equal_across_threads`, `driven_bitwise_across_threads`) and on
   the slide field (`slide_field_*`), `result_is_partition_independent`, the convergence orders
   of the flow on the tagged mesh and of its conservative velocity and the bound of the multigrid
-  iterations, and the 2-process runs of the mesh, the flow and the multigrid.
+  iterations, the emulated and the partitioned CPU sweeps of set 10 against the one-card sweep
+  (`voxel::emulate`, `the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit`; their fast twins
+  stay), and the 2-process runs of the mesh, the flow and the multigrid.
 
 They were about 567 s of the 915 s of test time on a CI runner when last measured, before the
 bytes of the driven coupling on 1 and 4 threads (about 80 s locally) joined and before the tests

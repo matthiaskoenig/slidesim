@@ -767,12 +767,14 @@ The parts book as they hold the cells: a boundary face by the part of its cell (
 a brick of \(16^3\) voxels by the part of its layers (the cuts sit at multiples of 16, so a brick
 lies in one part), the chunks of the nodes by part 0. Gathered into the arrays of the whole grid and
 combined in the fixed tree, the amounts, the boundaries' totals and the compensation have the
-one-card bits. The tests (`crates/voxel/tests/parts.rs`, 20 steps of 0.25 s of the bolus in double)
-check the state, the amounts, the totals and the compensation bit for bit on set 10 with beads and
-with trees at 400 um, cut into 2 to 5 cards along x, 2 cards of 3 blocks along x, 3 cards of 2
-blocks along y and 2 and 3 cards along z, every step's passes within the structural count; a part
-without tissue, which takes part in every exchange with empty buffers; a field without advection
-in one pass; and a ball across a cut that feeds its node from both sides.
+one-card bits. The tests (`crates/voxel/tests/parts.rs`, steps of 0.25 s of the bolus in double)
+check the state, the amounts, the totals and the compensation bit for bit and every step's passes
+within the structural count: in the full suite on set 10 with beads and with trees at 400 um, 20
+steps, cut into 2 to 5 cards along x, 2 cards of 3 blocks along x, 3 cards of 2 blocks along y and
+2 and 3 cards along z; in the fast tests on its trees, 3 steps, cut into 3 cards of 2 blocks along
+y and 2 cards along z. The fast tests also check a part without tissue, which takes part in every
+exchange with empty buffers; the parts on a pool of one thread; a field without advection in one
+pass; and a ball across a cut along x that feeds its node from both sides.
 
 **One-card baseline** (main at `a6ee70f`, release CLI, one RTX 4090, single, 300 s; 2026-12-07,
 the shared machine at a load of 60 to 80): the phases from `summary.json`, the device's peak from

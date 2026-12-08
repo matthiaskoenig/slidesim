@@ -212,13 +212,22 @@ impl CpuState {
         }
     }
 
-    /// One step of `plan` of `h` s from `t`, on the threads of the rayon pool it is called in.
+    /// One step of `plan` of `h` s from `t` on the threads of `pool`. A partitioned step runs its
+    /// ranks on threads of their own, which install their sweeps into `pool`; it runs on the
+    /// caller's thread, since a worker of `pool` waiting for the ranks would leave them one
+    /// thread fewer, none on a pool of one.
     ///
     /// Errors: those of a partitioned step ([`passes::step_on_rank`]).
-    fn step(&mut self, plan: &TransportPlan, t: f64, h: f64) -> Result<(), VoxelError> {
+    fn step(
+        &mut self,
+        pool: &ThreadPool,
+        plan: &TransportPlan,
+        t: f64,
+        h: f64,
+    ) -> Result<(), VoxelError> {
         match self {
             CpuState::Whole(sweep) => {
-                sweep.step(plan, t, h);
+                pool.install(|| sweep.step(plan, t, h));
                 Ok(())
             }
             CpuState::Parts(parts) => parts.step(t, h),
@@ -582,11 +591,9 @@ impl Transport {
             each(t + h, *steps, wait)
         };
         match &mut self.backend {
-            Backend::Cpu { pool, state, plan } => pool.install(|| {
-                steps_to(start, t_end, dt, |t, h| {
-                    state.step(plan, t, h)?;
-                    count(t, h, &|| Ok(()))
-                })
+            Backend::Cpu { pool, state, plan } => steps_to(start, t_end, dt, |t, h| {
+                state.step(pool, plan, t, h)?;
+                count(t, h, &|| Ok(()))
             })?,
             Backend::Cuda { state, .. } => steps_to(start, t_end, dt, |t, h| {
                 state.step(boundaries, t, h)?;

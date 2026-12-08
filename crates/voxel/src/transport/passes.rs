@@ -62,9 +62,13 @@ pub(crate) trait PartSweep {
     fn settle(&mut self) -> bool;
     /// The sums of the segments of its voxels of the balls whose nodes feed no tissue (the
     /// venous tree), from the settled values.
-    fn venous_segments(&mut self) -> &[u8];
+    ///
+    /// Errors: those of the device computing or reading them.
+    fn venous_segments(&mut self) -> Result<&[u8], VoxelError>;
     /// Takes in the venous segment sums of every part ([`PartSweep::venous_segments`]).
-    fn set_venous_segments(&mut self, all: &Gathered);
+    ///
+    /// Errors: those of the device taking them in.
+    fn set_venous_segments(&mut self, all: &Gathered) -> Result<(), VoxelError>;
     /// Ends the step: the nodes that feed no tissue, the booking of the boundary faces, the
     /// bricks and the compensation, and the new values committed.
     fn finish(&mut self) -> Result<(), VoxelError>;
@@ -153,11 +157,11 @@ pub(crate) fn step_on_rank(
     }
     buffers.mine.clear();
     for block in blocks.iter_mut() {
-        buffers.mine.extend_from_slice(block.venous_segments());
+        buffers.mine.extend_from_slice(block.venous_segments()?);
     }
     exchange.all_gather(rank, &buffers.mine, &mut buffers.all)?;
     for block in blocks.iter_mut() {
-        block.set_venous_segments(&buffers.all);
+        block.set_venous_segments(&buffers.all)?;
         block.finish()?;
     }
     Ok(pass)
@@ -297,10 +301,12 @@ mod tests {
         fn settle(&mut self) -> bool {
             true
         }
-        fn venous_segments(&mut self) -> &[u8] {
-            &[]
+        fn venous_segments(&mut self) -> Result<&[u8], VoxelError> {
+            Ok(&[])
         }
-        fn set_venous_segments(&mut self, _: &Gathered) {}
+        fn set_venous_segments(&mut self, _: &Gathered) -> Result<(), VoxelError> {
+            Ok(())
+        }
         fn finish(&mut self) -> Result<(), VoxelError> {
             panic!("a step that never settles does not finish");
         }

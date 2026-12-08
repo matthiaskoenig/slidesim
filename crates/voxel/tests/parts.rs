@@ -10,14 +10,19 @@ use common::sweep::{cut, results};
 use common::transport::{field, plan_at};
 use contracts::{Precision, VoxelOptions};
 use rayon::ThreadPoolBuilder;
+use std::sync::mpsc;
+use std::time::Duration;
 use voxel::partition::passes::{PassCount, count_crossings};
 use voxel::partition::{Axis, Partition};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::transport::{SweepOrder, Transport, TransportPlan};
 use voxel::{Device, PerfusionProblem};
 
-/// The steps each test takes, of [`DT`] each: the first 5 s, while the bolus enters.
+/// The steps of the full test, of [`DT`] each: the first 5 s, while the bolus enters.
 const STEPS: usize = 20;
+
+/// The steps of the fast tests: the bolus has entered the first cells.
+const FEW_STEPS: usize = 3;
 
 /// The step in s.
 const DT: f64 = 0.25;
@@ -27,11 +32,53 @@ const THREADS: usize = 4;
 
 /// `f` on a rayon pool of [`THREADS`] threads: the partitions' weights and orders are built on it.
 fn on_pool<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    on_threads(THREADS, f)
+}
+
+/// `f` on a rayon pool of `threads` threads.
+fn on_threads<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
     let pool = ThreadPoolBuilder::new()
-        .num_threads(THREADS)
+        .num_threads(threads)
         .build()
         .unwrap();
     pool.install(f)
+}
+
+/// Runs `body` on a thread and fails the test if it has not ended within `seconds`: a hang of
+/// the ranks (on a thread of its own, which the test leaves behind) fails the test.
+fn bounded(seconds: u64, body: impl FnOnce() + Send + 'static) {
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+        let _ = done.send(outcome);
+    });
+    match ended.recv_timeout(Duration::from_secs(seconds)) {
+        Ok(Ok(())) => {}
+        Ok(Err(payload)) => std::panic::resume_unwind(payload),
+        Err(_) => panic!("the partitioned steps did not end within {seconds} s: they hang"),
+    }
+}
+
+/// A box of 48 x 4 x 4 voxels of 100 um with bead faces and no tissue at x < 16, the field
+/// `V_terminal` of inflow 1 on it, cut into 3 cards along x: the problem's plan at [`DT`] and the
+/// partition, whose part 0 holds no tissue.
+fn box_with_an_empty_part() -> (TransportPlan, Partition) {
+    let dims = [48, 4, 4];
+    let mut problem = box_with_bead_faces(dims, 100.0, 0.0, 1.0);
+    let mut tissue = problem.fractions.tissue.to_vec();
+    for (v, t) in tissue.iter_mut().enumerate() {
+        if problem.grid.ijk(v)[0] < 16 {
+            *t = 0.0;
+        }
+    }
+    problem.fractions.tissue = tissue.into();
+    let device = Device::Cpu { threads: 1 };
+    let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
+    let field = field(0.0, true, &["V_terminal"], 1.0);
+    let plan = plan_at(&problem, &flow, &field, &VoxelOptions::default(), DT);
+    let partition = cut(&problem, Axis::X, 3, 1);
+    assert_eq!(partition.part_range(0), 0..16, "part 0 holds no tissue");
+    (plan, partition)
 }
 
 /// Set 10 in `mode` at 400 um with the bolus of [`Case::options`]: the problem, its perfusion and
@@ -52,8 +99,9 @@ fn set_10_bolus(mode: &'static str) -> (PerfusionProblem, PerfusionSolution, Tra
     (problem, flow, plan)
 }
 
-/// The partitions of the tests: along x 2 to 5 cards and 2 cards of 3 blocks, along y 3 cards
-/// of 2 blocks, along z 2 and 3 cards (set 10 at 400 um has 50 voxels along z: at most 3 parts).
+/// The partitions of the full test: along x 2 to 5 cards and 2 cards of 3 blocks, along y 3
+/// cards of 2 blocks, along z 2 and 3 cards (set 10 at 400 um has 50 voxels along z: at most 3
+/// parts).
 fn partitions(problem: &PerfusionProblem) -> Vec<Partition> {
     let mut all: Vec<Partition> = (2..=5).map(|n| cut(problem, Axis::X, n, 1)).collect();
     all.push(cut(problem, Axis::X, 2, 3));
@@ -73,11 +121,11 @@ fn named(partition: &Partition) -> String {
     )
 }
 
-/// `transport` after [`STEPS`] steps, one at a time, with the most passes of each step.
-fn stepped(mut transport: Transport) -> (Transport, Vec<u32>) {
-    let mut passes = Vec::with_capacity(STEPS);
+/// `transport` after `steps` steps, one at a time, with the most passes of each step.
+fn stepped(mut transport: Transport, steps: usize) -> (Transport, Vec<u32>) {
+    let mut passes = Vec::with_capacity(steps);
     let mut before = 0;
-    for k in 1..=STEPS {
+    for k in 1..=steps {
         transport.advance(k as f64 * DT).unwrap();
         let stats = transport.passes();
         // One step since the last: its passes are the new most or not above it, and the mean
@@ -90,81 +138,90 @@ fn stepped(mut transport: Transport) -> (Transport, Vec<u32>) {
     (transport, passes)
 }
 
-/// The results of `plan` on the whole grid after [`STEPS`] steps ([`results`]).
-fn whole(plan: &TransportPlan) -> Vec<u64> {
-    let (transport, passes) = stepped(Transport::new(plan.clone(), THREADS).unwrap());
+/// The results of `plan` on the whole grid after `steps` steps ([`results`]).
+fn whole(plan: &TransportPlan, steps: usize) -> Vec<u64> {
+    let (transport, passes) = stepped(Transport::new(plan.clone(), THREADS).unwrap(), steps);
     assert!(passes.iter().all(|&p| p == 1), "{passes:?}");
     results(&transport)
+}
+
+/// Set 10 in `mode` at 400 um cut into each of `partitions`, `steps` steps: the results equal
+/// the whole grid's bit for bit, every step's passes lie within the count of the cuts'
+/// crossings, and some step takes more than one pass.
+fn equals_the_whole_within_the_count(
+    mode: &'static str,
+    partitions: impl Fn(&PerfusionProblem) -> Vec<Partition>,
+    steps: usize,
+) {
+    let (problem, flow, plan) = set_10_bolus(mode);
+    let reference = whole(&plan, steps);
+    let mut crossed = false;
+    for partition in partitions(&problem) {
+        let crossings = count_crossings(&problem, &flow, &partition).unwrap();
+        let count = PassCount::of(&crossings).passes;
+        let parted = Transport::on_parts(plan.clone(), &partition, THREADS).unwrap();
+        let (parted, passes) = stepped(parted, steps);
+        assert!(
+            results(&parted) == reference,
+            "{mode}, {}: not the whole grid's bits",
+            named(&partition)
+        );
+        assert!(
+            passes.iter().all(|&p| (1..=count).contains(&p)),
+            "{mode}, {}: passes {passes:?} beyond 1..={count}",
+            named(&partition)
+        );
+        crossed |= passes.iter().any(|&p| p > 1);
+    }
+    assert!(crossed, "{mode}: some step took more than one pass");
 }
 
 #[test]
 fn the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit() {
     on_pool(|| {
         for mode in ["beads", "trees"] {
-            let (problem, _, plan) = set_10_bolus(mode);
-            let reference = whole(&plan);
-            let mut crossed = false;
-            for partition in partitions(&problem) {
-                let parted = Transport::on_parts(plan.clone(), &partition, THREADS).unwrap();
-                let (parted, passes) = stepped(parted);
-                assert!(
-                    results(&parted) == reference,
-                    "{mode}, {}: not the whole grid's bits",
-                    named(&partition)
-                );
-                crossed |= passes.iter().any(|&p| p > 1);
-            }
-            assert!(crossed, "{mode}: some step took more than one pass");
+            equals_the_whole_within_the_count(mode, partitions, STEPS);
         }
     });
 }
 
+/// The fast twin of the full test: cards and blocks along y, cards along z (the cuts along x,
+/// which split the balls' rows, in `a_ball_across_a_cut_feeds_its_node_from_both_sides`).
 #[test]
-fn the_passes_never_exceed_the_count() {
+fn two_cuts_of_set_10_trees_equal_the_whole_within_the_count() {
     on_pool(|| {
-        for mode in ["beads", "trees"] {
-            let (problem, flow, plan) = set_10_bolus(mode);
-            for partition in partitions(&problem) {
-                let crossings = count_crossings(&problem, &flow, &partition).unwrap();
-                let count = PassCount::of(&crossings).passes;
-                let parted = Transport::on_parts(plan.clone(), &partition, THREADS).unwrap();
-                let (_, passes) = stepped(parted);
-                assert!(
-                    passes.iter().all(|&p| (1..=count).contains(&p)),
-                    "{mode}, {}: passes {passes:?} beyond 1..={count}",
-                    named(&partition)
-                );
-            }
-        }
+        let two = |problem: &PerfusionProblem| {
+            vec![cut(problem, Axis::Y, 3, 2), cut(problem, Axis::Z, 2, 1)]
+        };
+        equals_the_whole_within_the_count("trees", two, FEW_STEPS);
     });
 }
 
 #[test]
 fn a_part_without_tissue_takes_part_in_every_exchange() {
     on_pool(|| {
-        let dims = [48, 4, 4];
-        let mut problem = box_with_bead_faces(dims, 100.0, 0.0, 1.0);
-        let mut tissue = problem.fractions.tissue.to_vec();
-        for (v, t) in tissue.iter_mut().enumerate() {
-            if problem.grid.ijk(v)[0] < 16 {
-                *t = 0.0;
-            }
-        }
-        problem.fractions.tissue = tissue.into();
-        let device = Device::Cpu { threads: 1 };
-        let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();
-        let field = field(0.0, true, &["V_terminal"], 1.0);
-        let plan = plan_at(&problem, &flow, &field, &VoxelOptions::default(), DT);
-        let partition = cut(&problem, Axis::X, 3, 1);
-        assert_eq!(partition.part_range(0), 0..16, "part 0 holds no tissue");
-        let reference = whole(&plan);
+        let (plan, partition) = box_with_an_empty_part();
+        let reference = whole(&plan, STEPS);
         let parted = Transport::on_parts(plan, &partition, THREADS).unwrap();
-        let (parted, passes) = stepped(parted);
+        let (parted, passes) = stepped(parted, STEPS);
         assert!(results(&parted) == reference, "not the whole grid's bits");
         assert!(
             passes.iter().any(|&p| p > 1),
             "the flows cross the cuts: {passes:?}"
         );
+    });
+}
+
+#[test]
+fn a_partitioned_sweep_on_one_thread_ends_and_equals_the_whole() {
+    bounded(10, || {
+        on_threads(1, || {
+            let (plan, partition) = box_with_an_empty_part();
+            let reference = whole(&plan, STEPS);
+            let parted = Transport::on_parts(plan, &partition, 1).unwrap();
+            let (parted, _) = stepped(parted, STEPS);
+            assert!(results(&parted) == reference, "not the whole grid's bits");
+        });
     });
 }
 
@@ -184,10 +241,10 @@ fn a_field_without_advection_takes_one_pass_and_equals_the_whole() {
         } = Perfused::new(&case);
         field.advection = false;
         let plan = plan_at(&problem, &flow, &field, &case.options(), DT);
-        let reference = whole(&plan);
+        let reference = whole(&plan, FEW_STEPS);
         let partition = cut(&problem, Axis::X, 4, 1);
         let parted = Transport::on_parts(plan, &partition, THREADS).unwrap();
-        let (parted, passes) = stepped(parted);
+        let (parted, passes) = stepped(parted, FEW_STEPS);
         assert!(passes.iter().all(|&p| p == 1), "{passes:?}");
         assert!(results(&parted) == reference, "not the whole grid's bits");
     });
@@ -213,9 +270,9 @@ fn a_ball_across_a_cut_feeds_its_node_from_both_sides() {
             fed_across,
             "a ball across a cut feeds its node from both sides"
         );
-        let reference = whole(&plan);
+        let reference = whole(&plan, FEW_STEPS);
         let parted = Transport::on_parts(plan, &partition, THREADS).unwrap();
-        let (parted, _) = stepped(parted);
+        let (parted, _) = stepped(parted, FEW_STEPS);
         assert!(results(&parted) == reference, "not the whole grid's bits");
     });
 }
