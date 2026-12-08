@@ -94,9 +94,12 @@ struct Plan {
     double volume;     // the volume of a voxel in um^3
     const u64* source_voxels;  // the voxels with the source, a bit each (all set where every
                                // voxel has it); 0 without a source
+    const float2* p2;       // in single precision where `p` is 0: per voxel its pressure as a
+                            // pair of floats (`split_pressure`), as the sweep's walk holds it
+    const float2* well_p2;  // ... per well its node's pressure, where `well_p` is 0
     Wells wells;
 };
-static_assert(sizeof(Plan) == 45 * 8 + sizeof(Wells), "the Rust PlanArg");
+static_assert(sizeof(Plan) == 47 * 8 + sizeof(Wells), "the Rust PlanArg");
 static_assert(THREADS == 256, "a thread per digit of a radix pass");
 
 // The global thread of a 1D launch.
@@ -146,6 +149,51 @@ __device__ __forceinline__ double flux(const Plan& a, int axis, u64 v, u64 strid
     return g != 0.0 ? g * (a.p[v] - a.p[v + stride]) : 0.0;
 }
 
+// Whether the plan is of single precision: its well links' flows are then the single precision
+// sweep's (`wells.cuh`'s `link_flow_single`), which walks them in float.
+constexpr bool PLAN_SINGLE = sizeof(REAL) == 4;
+
+// The flow of the link of the well `w` (its ball `b`) into the voxel `v` of the tissue fraction
+// `t` (above 0) with `inside` samples inside the ball, from the node: in double `g (p_n - p_v)`
+// in double, `g` the ball's `G w / W` of the voxel's weight `w` (the host's plan's); in single the
+// single precision sweep's flow in float (`link_flow_single`), the ball's `G / W` and the
+// pressures split into pairs of floats here as the sweep's walk holds them.
+__device__ __forceinline__ double link_q(const Plan& a, u32 w, const Ball& b, u32 inside, float t,
+                                         u64 v) {
+    if (PLAN_SINGLE) {
+        const float gw = (float)(b.conductance / b.weight);
+        const float2 pn = a.well_p != nullptr ? split_pressure(a.well_p[w]) : a.well_p2[w];
+        const float2 pv = a.p != nullptr ? split_pressure(a.p[v]) : a.p2[v];
+        return (double)link_flow_single(gw, inside, t, pn, pv);
+    }
+    const double g = b.conductance * well_weight(inside, t) / b.weight;
+    return g * (a.well_p[w] - a.p[v]);
+}
+
+// Calls `f(w, q)` with the well and the flow from its node into the voxel `v`, (ijk), of each
+// link of the voxel ([`link_q`]), in the order of the wells.
+template <typename F>
+__device__ __forceinline__ void for_each_covering_link(const Plan& a, u64 v, const u64 ijk[3],
+                                                       F f) {
+    const float t = tissue_of(a, v);
+    const auto every = [](u32) { return true; };
+    for_each_covering_inside(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], t, every,
+                             [&](u32 w, const Ball& b, u32 inside) {
+                                 f(w, link_q(a, w, b, inside, t, v));
+                             });
+}
+
+// Calls `f(v, q)` with the voxel and the flow from the node into it of each link of the row `at`
+// of the box of the well `w`'s ball `b` ([`link_q`]), in the order of the voxels.
+template <typename F>
+__device__ __forceinline__ void for_each_row_link(const Plan& a, u32 w, const Ball& b, u64 at,
+                                                  F f) {
+    for_each_inside_of_row(a.wells, b, at, tissue(a), [](u64) { return true; },
+                           [&](u64 v, u32 inside, float t) {
+                               if (t > 0.0f) f(v, link_q(a, w, b, inside, t, v));
+                           });
+}
+
 // The pressure of the cell `id`.
 __device__ __forceinline__ double pressure_of(const Plan& a, u64 id) {
     return id < a.voxels ? a.p[id] : a.node_p[id - a.voxels];
@@ -189,16 +237,12 @@ __device__ __forceinline__ void for_each_own_upwind(const Plan& a, u64 id, F f) 
             const double q = flux(a, axis, below ? w : v, stride);
             if (below ? q > 0.0 : q < 0.0) f(w, a.p[w]);
         }
-        const double pv = a.p[v];
-        const auto every = [](u32) { return true; };
-        for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], tissue_of(a, v),
-                          every, [&](u32 w, double g) {
-                              const double q = g * (a.well_p[w] - pv);
-                              if (q > 0.0) {
-                                  const u64 n = a.wells.balls[w].node;
-                                  f(a.voxels + n, a.node_p[n]);
-                              }
-                          });
+        for_each_covering_link(a, v, ijk, [&](u32 w, double q) {
+            if (q > 0.0) {
+                const u64 n = a.wells.balls[w].node;
+                f(a.voxels + n, a.node_p[n]);
+            }
+        });
         return;
     }
     const u64 n = id - a.voxels;
@@ -215,11 +259,9 @@ __device__ __forceinline__ void for_each_own_upwind(const Plan& a, u64 id, F f) 
 template <typename F>
 __device__ __forceinline__ void for_each_upwind_link(const Plan& a, u32 w, const Ball& b, u64 at,
                                                      F f) {
-    const double pn = a.well_p[w];
-    for_each_link_of_row(a.wells, b, at, tissue(a), [](u64) { return true; },
-                         [&](u64 v, double g) {
-                             if (g * (pn - a.p[v]) < 0.0) f(v, a.p[v]);
-                         });
+    for_each_row_link(a, w, b, at, [&](u64 v, double q) {
+        if (q < 0.0) f(v, a.p[v]);
+    });
 }
 
 // The box rows of the ball `b`.
@@ -642,12 +684,8 @@ extern "C" __global__ void __launch_bounds__(THREADS) tissue_rows(const Plan a) 
         inflow += k < 3 ? (double)a.flow[(u64)axis * C + a.index[w]]
                         : -(double)a.flow[(u64)axis * C + s];
     }
-    const double pv = a.p[v];
-    const auto every = [](u32) { return true; };
-    for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], tissue_of(a, v), every,
-                      [&](u32 w, double g) {
-                          inflow += (double)(REAL)link_flow_of(g * (a.well_p[w] - pv));
-                      });
+    for_each_covering_link(a, v, ijk,
+                           [&](u32, double q) { inflow += (double)(REAL)link_flow_of(q); });
     u32 beads = 0;
     if (a.bead_links != nullptr) {
         u32 first;
@@ -675,13 +713,10 @@ extern "C" __global__ void __launch_bounds__(THREADS) link_counts(const Plan a) 
     if (v >= a.voxels || !is_free(a, v)) return;
     u64 ijk[3];
     ijk_of(a, v, ijk);
-    const double pv = a.p[v];
     u32 count = 0;
-    const auto every = [](u32) { return true; };
-    for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], tissue_of(a, v), every,
-                      [&](u32 w, double g) {
-                          if (g * (a.well_p[w] - pv) > 0.0) ++count;
-                      });
+    for_each_covering_link(a, v, ijk, [&](u32, double q) {
+        if (q > 0.0) ++count;
+    });
     a.link_start[a.index[v]] = count;
 }
 
@@ -692,18 +727,14 @@ extern "C" __global__ void __launch_bounds__(THREADS) link_fill(const Plan a) {
     if (v >= a.voxels || !is_free(a, v)) return;
     u64 ijk[3];
     ijk_of(a, v, ijk);
-    const double pv = a.p[v];
     u32 at = a.link_start[a.index[v]];
-    const auto every = [](u32) { return true; };
-    for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], tissue_of(a, v), every,
-                      [&](u32 w, double g) {
-                          const double q = g * (a.well_p[w] - pv);
-                          if (q > 0.0) {
-                              a.link_index[at] = a.node_slot[a.wells.balls[w].node];
-                              a.link_flow[at] = (REAL)q;
-                              ++at;
-                          }
-                      });
+    for_each_covering_link(a, v, ijk, [&](u32 w, double q) {
+        if (q > 0.0) {
+            a.link_index[at] = a.node_slot[a.wells.balls[w].node];
+            a.link_flow[at] = (REAL)q;
+            ++at;
+        }
+    });
 }
 
 // The segment of the voxel `v` of a row of the box of the ball `b` among its row's
@@ -719,20 +750,18 @@ __device__ __forceinline__ u32 segment_in_row(const Plan& a, const Ball& b, u64 
 extern "C" __global__ void __launch_bounds__(THREADS) row_counts(const Plan a, u32* counts) {
     const u32 w = blockIdx.x;
     const Ball b = a.wells.balls[w];
-    const double pn = a.well_p[w];
     const u64 rows = (u64)b.size[1] * b.size[2];
     const u32 segments = row_segments(b);
     bool any = false;
     for (u64 at = threadIdx.x; at < rows; at += THREADS) {
         u32* count = counts + a.segment_first[w] + at * segments;
         for (u32 s = 0; s < segments; ++s) count[s] = 0;
-        for_each_link_of_row(a.wells, b, at, tissue(a), [](u64) { return true; },
-                             [&](u64 v, double g) {
-                                 if (g * (pn - a.p[v]) < 0.0) {
-                                     ++count[segment_in_row(a, b, v)];
-                                     any = true;
-                                 }
-                             });
+        for_each_row_link(a, w, b, at, [&](u64 v, double q) {
+            if (q < 0.0) {
+                ++count[segment_in_row(a, b, v)];
+                any = true;
+            }
+        });
     }
     any = __syncthreads_or(any);
     // Before the slots (the depths' lists) there are no flags yet.
@@ -746,15 +775,13 @@ extern "C" __global__ void __launch_bounds__(THREADS)
     row_voxels(const Plan a, const u32* start, u32* voxels) {
     const u32 w = blockIdx.x;
     const Ball b = a.wells.balls[w];
-    const double pn = a.well_p[w];
     const u64 rows = (u64)b.size[1] * b.size[2];
     const u32 segments = row_segments(b);
     for (u64 at = threadIdx.x; at < rows; at += THREADS) {
         u32 e = start[a.segment_first[w] + at * segments];
-        for_each_link_of_row(a.wells, b, at, tissue(a), [](u64) { return true; },
-                             [&](u64 v, double g) {
-                                 if (g * (pn - a.p[v]) < 0.0) voxels[e++] = (u32)v;
-                             });
+        for_each_row_link(a, w, b, at, [&](u64 v, double q) {
+            if (q < 0.0) voxels[e++] = (u32)v;
+        });
     }
 }
 
@@ -764,20 +791,17 @@ extern "C" __global__ void __launch_bounds__(THREADS)
 extern "C" __global__ void __launch_bounds__(THREADS) row_fill(const Plan a) {
     const u32 w = blockIdx.x;
     const Ball b = a.wells.balls[w];
-    const double pn = a.well_p[w];
     const u64 rows = (u64)b.size[1] * b.size[2];
     const u32 segments = row_segments(b);
     for (u64 at = threadIdx.x; at < rows; at += THREADS) {
         u32 e = a.segment_start[a.segment_first[w] + at * segments];
-        for_each_link_of_row(a.wells, b, at, tissue(a), [](u64) { return true; },
-                             [&](u64 v, double g) {
-                                 const double q = g * (pn - a.p[v]);
-                                 if (q < 0.0) {
-                                     a.link_index[e] = a.index[v];
-                                     a.link_flow[e] = (REAL)(-q);
-                                     ++e;
-                                 }
-                             });
+        for_each_row_link(a, w, b, at, [&](u64 v, double q) {
+            if (q < 0.0) {
+                a.link_index[e] = a.index[v];
+                a.link_flow[e] = (REAL)(-q);
+                ++e;
+            }
+        });
     }
 }
 
@@ -800,10 +824,13 @@ extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a) {
         for (u32 i = a.node_well_start[n]; i < a.node_well_start[n + 1]; ++i) {
             const u32 w = a.node_wells[i];
             ball |= a.into_node[w] != 0;
-            const double pn = a.well_p[w];
+            const Ball b = a.wells.balls[w];
             inflow += ball_warp_sum(
-                a.wells, a.wells.balls[w], tissue(a),
-                [&](u64 v, double g) { return -(double)(REAL)link_flow_of(g * (pn - a.p[v])); },
+                a.wells, b, tissue(a),
+                [&](u64 v, double, u32 inside) {
+                    const double q = link_q(a, w, b, inside, tissue_of(a, v), v);
+                    return -(double)(REAL)link_flow_of(q);
+                },
                 [](u64, u32, double) {});
         }
     }
@@ -843,4 +870,11 @@ extern "C" __global__ void __launch_bounds__(THREADS)
     }
     const u64 n = (w - bricks) * LANES + lane;
     if (n < nodes) out[brick_first[bricks] + n] = residual[node_slot[n]];
+}
+
+// The pressures `p[0..n]` split into pairs of floats in place (`split_pressure`), each 8 bytes as
+// the double it was: the single precision walk's voxels' and wells' nodes' pressures.
+extern "C" __global__ void __launch_bounds__(THREADS) split_pressures(double* p, u64 n) {
+    const u64 i = thread_index();
+    if (i < n) ((float2*)p)[i] = split_pressure(p[i]);
 }

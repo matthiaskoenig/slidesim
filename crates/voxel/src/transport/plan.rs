@@ -20,7 +20,8 @@
 //! ([`check_step`]).
 
 use contracts::{
-    Condition, ContractError, FieldSpec, VoxelField, VoxelOptions, VoxelTerminals, voxel_field,
+    Condition, ContractError, FieldSpec, Precision, VoxelField, VoxelOptions, VoxelTerminals,
+    voxel_field,
 };
 use rayon::prelude::*;
 
@@ -88,6 +89,12 @@ impl InflowTable {
         InflowTable {
             points: vec![[0.0, c]],
         }
+    }
+
+    /// The largest concentration of the table in mM, the largest of its points' (a piecewise
+    /// linear table takes no other).
+    pub fn max(&self) -> f64 {
+        self.points.iter().fold(0.0, |c, &[_, x]| c.max(x))
     }
 
     /// The concentration in mM at time `t` s.
@@ -276,6 +283,9 @@ pub struct TransportPlan {
     /// its out-flows carry beyond its in-flows; empty where the perfusion has no source or the
     /// field is not advected.
     pub(crate) source: Vec<f64>,
+    /// The rate of the volume source per s, of which [`TransportPlan::source`] follows; 0 where
+    /// the plan has none.
+    pub(crate) source_rate: f64,
     /// The continuity residual of each cell in um^3/s: the flows out of it less the flows into
     /// it over its faces (the boundary faces among them), each a sum in the order of its faces,
     /// less its volume source. The scheme adds `u_c * continuity_c` to the cell's rate, so a
@@ -727,6 +737,11 @@ impl TransportPlan {
             porosity: tissue.porosity,
             grid: problem.grid,
             storage,
+            source_rate: if source.is_empty() {
+                0.0
+            } else {
+                flow.volume_source.as_ref().map_or(0.0, |q| q.rate_per_s)
+            },
             source,
             faces,
             tissue_faces: tissue_face_count,
@@ -890,7 +905,16 @@ impl TransportPlan {
     /// -x, +x, +y, +z, its well links, its bead links; a node's edges, its wells' links, its
     /// roots.
     pub fn upwind_flows(&self) -> Vec<Vec<(Upwind, f64)>> {
+        self.upwind_flows_in(Precision::Double)
+    }
+
+    /// [`TransportPlan::upwind_flows`] as a device's flows in `precision` have them: in single
+    /// each flow rounded to float, the well links' flows those of single precision
+    /// (`wells.cuh`'s `link_flow_single`, in float from the pressures as pairs of floats).
+    pub fn upwind_flows_in(&self, precision: Precision) -> Vec<Vec<(Upwind, f64)>> {
         let n_faces = self.faces.len();
+        let single = precision == Precision::Single;
+        let held = |q: f64| if single { f64::from(q as f32) } else { q };
         (0..self.cells())
             .into_par_iter()
             .map(|c| {
@@ -899,23 +923,40 @@ impl TransportPlan {
                 for &f in faces {
                     let face = &self.faces[f as usize];
                     if face.down as usize == c && face.flow > 0.0 {
-                        into.push((Upwind::Cell(face.up), face.flow));
+                        into.push((Upwind::Cell(face.up), held(face.flow)));
                     }
                 }
-                self.well_links_of(c, |link, node| {
+                let mut link = |link: WellLink, node: bool| {
                     if (node && link.q < 0.0) || (!node && link.q > 0.0) {
-                        into.push((Upwind::Cell(self.other_cell(&link, node)), link.flow()));
+                        let flow = held(link.flow());
+                        into.push((Upwind::Cell(self.other_cell(&link, node)), flow));
                     }
-                });
+                };
+                match (&self.wells, single) {
+                    (Some(wells), true) => wells.of_cell_single(c, &self.fractions, &mut link),
+                    _ => self.well_links_of(c, &mut link),
+                }
                 for &f in bounds {
                     let face = &self.boundary_faces[f as usize - n_faces];
                     if face.flow > 0.0 {
-                        into.push((Upwind::Boundary(face.boundary), face.flow));
+                        into.push((Upwind::Boundary(face.boundary), held(face.flow)));
                     }
                 }
                 into
             })
             .collect()
+    }
+
+    /// The continuity residual of each cell as a device's flows in `precision` hold it: in double
+    /// [`TransportPlan::continuity`]; in single summed from the flows as single precision holds
+    /// them and rounded to float, as a device's build in single precision sums them.
+    pub fn continuity_in(&self, precision: Precision) -> Vec<f64> {
+        match precision {
+            Precision::Double => self.continuity.clone(),
+            Precision::Single => (self.net_outflows_single().into_iter())
+                .map(f64::from)
+                .collect(),
+        }
     }
 
     /// The number of the links into each node whose balls flow into it (a link of its wells
@@ -924,6 +965,12 @@ impl TransportPlan {
     /// ([`crate::transport::FlowsView::segment_links`]): its wells in their order, each box's
     /// segments row after row, each row's left to right; none for another cell.
     pub fn ball_segment_links(&self) -> Vec<Vec<u32>> {
+        self.ball_segment_links_in(Precision::Double)
+    }
+
+    /// [`TransportPlan::ball_segment_links`] as a device's flows in `precision` have them: in
+    /// single of the well links' flows of single precision.
+    pub fn ball_segment_links_in(&self, precision: Precision) -> Vec<Vec<u32>> {
         let Some(wells) = &self.wells else {
             return vec![Vec::new(); self.cells()];
         };
@@ -941,11 +988,16 @@ impl TransportPlan {
                     let per_row = (well.box_segments() as usize) / wells.box_rows(w);
                     let leftmost = well.origin[0] as usize / crate::partition::ALIGN;
                     counts.resize(first + well.box_segments() as usize, 0);
-                    wells.of_well_in_segments(w, &self.fractions, |row, segment, link| {
+                    let mut count = |row: usize, segment: usize, link: WellLink| {
                         if link.q < 0.0 {
                             counts[first + row * per_row + segment - leftmost] += 1;
                         }
-                    });
+                    };
+                    if precision == Precision::Single {
+                        wells.of_well_in_segments_single(w, &self.fractions, &mut count);
+                    } else {
+                        wells.of_well_in_segments(w, &self.fractions, &mut count);
+                    }
                 }
                 if counts.iter().all(|&n| n == 0) {
                     counts.clear();

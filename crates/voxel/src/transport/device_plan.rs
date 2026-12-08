@@ -228,11 +228,13 @@ struct PlanArg {
     rate: f64,
     volume: f64,
     source_voxels: u64,
+    p2: u64,
+    well_p2: u64,
     wells: WellsArg,
 }
 
-// The kernels' `Plan`: 45 fields of 8 bytes and the wells.
-const _: () = assert!(std::mem::size_of::<PlanArg>() == 45 * 8 + 72);
+// The kernels' `Plan`: 47 fields of 8 bytes and the wells.
+const _: () = assert!(std::mem::size_of::<PlanArg>() == 47 * 8 + 72);
 
 // SAFETY: plain old data of the kernels' `Plan`, field for field.
 unsafe impl DeviceRepr for PlanArg {}
@@ -308,6 +310,7 @@ struct Kernels {
     node_rows: CudaFunction,
     row_voxels: CudaFunction,
     brick_residual: CudaFunction,
+    split_pressures: CudaFunction,
 }
 
 /// The scans and sorts of the build on its device.
@@ -425,10 +428,10 @@ pub(crate) struct Flows<R: Real> {
     /// other), from the cell to its neighbour, in um^3/s; 0 where there is no face.
     pub(crate) flow: Buffer<R>,
     /// The continuity residual of each cell in `REAL`, held in `REAL`, net of a tissue cell's
-    /// volume source ([`Flows::source`]), in the order of the bricks of the grid
-    /// ([`crate::reduce`]): each brick's tissue cells in ascending in-brick position from
-    /// [`Flows::brick_first`] on, then the nodes in their order. The sweeps' compensation reads
-    /// it side by side.
+    /// volume source ([`Flows::source`]): in double in the order of the bricks of the grid
+    /// ([`crate::reduce`]), each brick's tissue cells in ascending in-brick position from
+    /// [`Flows::brick_first`] on, then the nodes in their order, which the sweeps' compensation
+    /// reads side by side; in single per slot, which each cell reads in the sweep.
     pub(crate) residual: Buffer<R>,
     /// The first of each brick's tissue cells in [`Flows::residual`], and after the last the
     /// tissue cells: the first node's.
@@ -442,6 +445,9 @@ pub(crate) struct Flows<R: Real> {
     pub(crate) sinks_carried: Mutex<Vec<([u64; 2], f64)>>,
     /// The storage of each node in um^3.
     pub(crate) node_storage: Buffer<f64>,
+    /// In single precision the storage of each node in um^3 as a float, the sweep's; `None` in
+    /// double.
+    pub(crate) node_storage_single: Option<Buffer<f32>>,
     /// The wells in the trees mode.
     pub(crate) wells: Option<FlowWells<R>>,
     /// Where each node's in-flows start, and the end of the last.
@@ -523,6 +529,8 @@ pub(crate) struct WalkArg {
     well_p: u64,
     /// The slot of each node ([`Flows::node_slots`]).
     node_slots: u64,
+    /// In single precision each ball's `G / W` as a float ([`WalkedLinks::gw`]), else 0.
+    gw: u64,
     /// The wells' balls, rows, sample counts and bins.
     wells: WellsArg,
 }
@@ -535,19 +543,23 @@ unsafe impl DeviceRepr for WalkArg {}
 unsafe impl cudarc::driver::ValidAsZeroBits for WalkArg {}
 
 /// What the sweep walks the wells' balls with ([`FlowLinks::Walked`]): a link's flow `g (p_n -
-/// p_v)` in double from its node's and its voxel's pressures and its conductance, which follows
-/// from the ball and the voxel's tissue fraction, rounded to `REAL` once, as the build rounds a
-/// stored link's: the same bits.
+/// p_v)` from its node's and its voxel's pressures and its conductance, which follows from the
+/// ball and the voxel's tissue fraction, as the build computes a stored link's: the same bits. In
+/// double in double, rounded to `REAL` once; in single in float (`wells.cuh`'s
+/// `link_flow_single`), the pressures held as pairs of floats and each ball's `G / W` as a float.
 pub(crate) struct WalkedLinks {
     /// The wells' balls, rows, sample counts and bins.
     pub(crate) wells: DeviceWells,
     /// The samples in the lumen of each voxel, of which its tissue fraction follows.
     pub(crate) lumen: Buffer<u8>,
-    /// The pressure of each well's node.
+    /// The pressure of each well's node: a double, in single precision its pair of floats in the
+    /// same 8 bytes (`plan.cu`'s `split_pressures`).
     pub(crate) well_p: Buffer<f64>,
+    /// In single precision each ball's `G / W` rounded to float once; a single value in double.
+    pub(crate) gw: Buffer<f32>,
     /// The first segment of each well's box ([`crate::Well`]'s `segments`).
     pub(crate) segment_first: Buffer<u64>,
-    /// The perfusion's pressure of each voxel.
+    /// The perfusion's pressure of each voxel: a double, in single precision its pair of floats.
     pub(crate) pressure: Buffer<f64>,
     /// The walk's argument, the addresses of the others.
     pub(crate) walk: Buffer<WalkArg>,
@@ -972,6 +984,7 @@ impl<'a> Builder<'a> {
             row_fill: function("row_fill")?,
             node_rows: function("node_rows")?,
             brick_residual: function("brick_residual")?,
+            split_pressures: function("split_pressures")?,
             row_voxels: function("row_voxels")?,
         };
         Ok(Builder { device, k })
@@ -1812,15 +1825,34 @@ impl<R: Real> Flows<R> {
             root_flow_d,
         ));
         drop((node_well_start, node_wells));
+        let single = R::PRECISION == Precision::Single;
         let walked = match (device_wells, segment_first) {
-            (Some(wells), Some(segment_first)) if !stored => Some(WalkedLinks {
-                wells,
-                lumen,
-                well_p,
-                segment_first,
-                pressure,
-                walk: Buffer::zeros(device, 1)?,
-            }),
+            (Some(wells), Some(segment_first)) if !stored => {
+                let gw = if single {
+                    let gw: Vec<f32> = (problem.wells.wells().iter())
+                        .map(|w| (w.conductance / w.weight) as f32)
+                        .collect();
+                    Buffer::from_host(device, &gw)?
+                } else {
+                    Buffer::zeros(device, 1)?
+                };
+                if single {
+                    // The pressures as the single precision walk holds them, in place.
+                    for (buffer, n) in [(&pressure, voxels), (&well_p, well_count)] {
+                        let (at, n) = (address(buffer, s), n as u64);
+                        launch!(s, b.k.split_pressures, linear(n as usize, THREADS), &at, &n)?;
+                    }
+                }
+                Some(WalkedLinks {
+                    wells,
+                    lumen,
+                    well_p,
+                    gw,
+                    segment_first,
+                    pressure,
+                    walk: Buffer::zeros(device, 1)?,
+                })
+            }
             _ => {
                 drop((lumen, well_p, pressure));
                 None
@@ -1837,13 +1869,19 @@ impl<R: Real> Flows<R> {
             )));
         }
         let brick_first = Buffer::from_host(device, &brick_first)?;
-        let residual = b.brick_residual(
-            grid.dims,
-            nodes,
-            [&order.index, &order.node_slot_d, &brick_first],
-            &rows.residual,
-        )?;
-        drop(rows.residual);
+        // In single precision each cell books its own compensation in the sweep: by slot.
+        let residual = if single {
+            rows.residual
+        } else {
+            let bricked = b.brick_residual(
+                grid.dims,
+                nodes,
+                [&order.index, &order.node_slot_d, &brick_first],
+                &rows.residual,
+            )?;
+            drop(rows.residual);
+            bricked
+        };
 
         // The wavefronts and the balls' tasks, the nodes' in-flows, on the host.
         let (wavefronts, tasks) = wavefronts(problem, &order.offsets, &balls, &order.node_slot);
@@ -1856,6 +1894,7 @@ impl<R: Real> Flows<R> {
                     lumen: address(&walked.lumen, s),
                     well_p: address(&walked.well_p, s),
                     node_slots: address(&order.node_slot_d, s),
+                    gw: if single { address(&walked.gw, s) } else { 0 },
                     wells: walked.wells.arg(s),
                 };
                 (s.memcpy_htod(&[walk], &mut walked.walk.slice))
@@ -1898,6 +1937,12 @@ impl<R: Real> Flows<R> {
             stored_links: stored && wells.is_some(),
         };
         let storage: Vec<f64> = problem.graph.nodes.iter().map(|n| n.volume_um3).collect();
+        let node_storage_single = if single {
+            let storage: Vec<f32> = storage.iter().map(|&x| x as f32).collect();
+            Some(Buffer::from_host(device, &storage)?)
+        } else {
+            None
+        };
         let what = "the boundary faces";
         let bound_of_host = download(device, &faces.bound_of, 0..faces.count, what)?;
         // The run's one pyramid, once the build's scratch is given back.
@@ -1923,6 +1968,7 @@ impl<R: Real> Flows<R> {
             source,
             sinks_carried: Mutex::new(Vec::new()),
             node_storage: Buffer::from_host(device, &storage)?,
+            node_storage_single,
             wells,
             node_start: Buffer::from_host(device, &node_start)?,
             node_split: Buffer::from_host(device, &node_split)?,
@@ -1972,18 +2018,37 @@ impl<R: Real> Flows<R> {
             nx,
             ny,
             nz,
-            p: address(&walked.pressure, s),
             lumen: address(&walked.lumen, s),
-            well_p: address(&walked.well_p, s),
             index: address(&self.voxel_slots, s),
             node_slot: address(&self.node_slots, s),
             segment_first: address(&walked.segment_first, s),
             wells: walked.wells.arg(s),
             ..PlanArg::default()
         };
+        // The pressures as the walk holds them: doubles, or in single precision pairs of floats.
+        let (p, well_p) = (address(&walked.pressure, s), address(&walked.well_p, s));
+        if R::PRECISION == Precision::Single {
+            (a.p2, a.well_p2) = (p, well_p);
+        } else {
+            (a.p, a.well_p) = (p, well_p);
+        }
         let segments = self.sizes.wells.segments as usize;
         let (stored, ..) = b.wells::<R>(&mut a, wells, segments)?;
         Ok(stored)
+    }
+
+    /// The flow into its cell of each boundary face in um^3/s as the device holds it.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    pub(crate) fn boundary_flows(&self) -> Result<Vec<f64>, VoxelError> {
+        let faces = self.bound_of_host.len();
+        let flows = download(
+            &self.device,
+            &self.bound_flow,
+            0..faces,
+            "the boundary's flows",
+        )?;
+        Ok(flows.iter().map(|q| q.to_f64()).collect())
     }
 
     /// The slot of each cell: the tissue cells in the order of their voxels, then the nodes;

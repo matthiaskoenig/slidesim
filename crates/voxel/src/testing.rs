@@ -388,6 +388,23 @@ pub fn sweep_parts(transport: &Transport) -> Result<SumParts, VoxelError> {
     transport.sum_parts()
 }
 
+/// In single precision on a CUDA device the exponent `e` of the fixed point of `transport` and
+/// each cell's amount in it, a unit `2^-e` mM um^3, in the order of [`Transport::state`]; `None`
+/// in double and on the CPU.
+///
+/// Errors: [`VoxelError::Cuda`] where the copy fails.
+pub fn fixed_amounts(transport: &Transport) -> Result<Option<(i32, Vec<i64>)>, VoxelError> {
+    transport.fixed_amounts()
+}
+
+/// The PTX of the sweep's kernels (`kernels/sweep.cu`) on `device` in `precision`, as a sweep
+/// compiles them.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC fails.
+pub fn sweep_ptx(device: &CudaDevice, precision: Precision) -> Result<String, VoxelError> {
+    crate::transport::gpu::sweep_ptx(device, precision)
+}
+
 /// The rate `q_in / S` of each cell of `transport` in 1/s (0 where its field is not advected), the
 /// parts of the greatest rate its Courant number is taken from, on the CPU or the device it runs
 /// on.

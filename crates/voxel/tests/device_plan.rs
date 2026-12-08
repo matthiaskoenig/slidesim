@@ -125,8 +125,9 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
     // (as the sweep holds it, with the cell or the boundary it comes from) and each cell's
     // continuity residual are the host plan's bits, and a transport's diffusion bound and
     // Courant number at the default step are the plan's bits. In single: the same order, every
-    // flow the host's rounded to `float` once, each residual (summed from the rounded flows)
-    // within their rounding of the host's.
+    // flow the host's rounded to `float` once, the well links' those of single precision
+    // (`link_flow_single`, in float from the pressures split into pairs of floats), and each
+    // residual summed from them the host's bits.
     let Some(dev) = cuda_or_skip() else { return };
     for mode in ["trees", "beads"] {
         for voxel_um in [1000.0, 400.0] {
@@ -136,10 +137,10 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                 TransportPlan::new(&problem, &flow, &field, &options).unwrap()
             });
             let order = plan.order();
-            let host = on_threads(THREADS, || plan.upwind_flows());
-            let segment_links = on_threads(THREADS, || plan.ball_segment_links());
             for precision in [Precision::Double, Precision::Single] {
                 let name = format!("{name} in {precision:?}");
+                let host = on_threads(THREADS, || plan.upwind_flows_in(precision));
+                let segment_links = on_threads(THREADS, || plan.ball_segment_links_in(precision));
                 let flows = flows_in(&problem, &flow, &dev, precision).unwrap();
                 let view = flows.view().unwrap();
                 // The boundary faces in the order of their totals: the bead links by the keys
@@ -169,14 +170,10 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                         assert_eq!(order.depth_of(c as usize) as usize, d, "{name}: cell {c}");
                     }
                 }
-                let round = |q: f64| match precision {
-                    Precision::Double => q,
-                    Precision::Single => q as f32 as f64,
-                };
                 for (c, (device, host)) in view.in_flows.iter().zip(&host).enumerate() {
                     assert_eq!(
                         rounded(device, |q| q),
-                        rounded(host, round),
+                        rounded(host, |q| q),
                         "{name}: the flows into cell {c}"
                     );
                 }
@@ -194,27 +191,12 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                 if mode == "trees" && voxel_um == 400.0 {
                     assert!(split > 0, "{name}: no ball flows in from several segments");
                 }
-                let continuity = plan.continuity();
-                match precision {
-                    Precision::Double => assert_eq!(
-                        bits(&view.continuity),
-                        bits(continuity),
-                        "{name}: the continuity residuals"
-                    ),
-                    Precision::Single => {
-                        for (c, (&d, &h)) in view.continuity.iter().zip(continuity).enumerate() {
-                            // Each flow in and out rounded once, the outflows about the inflows,
-                            // and the sum rounded.
-                            let inflow: f64 = host[c].iter().map(|&(_, q)| q.abs()).sum();
-                            let bound = f64::from(f32::EPSILON) * (2.0 * inflow + h.abs());
-                            assert!(
-                                (d - h).abs() <= bound,
-                                "{name}: the continuity residual of cell {c}: {d} on the \
-                                 device, {h} on the host, {bound} apart at most"
-                            );
-                        }
-                    }
-                }
+                let continuity = on_threads(THREADS, || plan.continuity_in(precision));
+                assert_eq!(
+                    bits(&view.continuity),
+                    bits(&continuity),
+                    "{name}: the continuity residuals"
+                );
                 if precision == Precision::Double {
                     let transport = Transport::on_device(
                         &flows, &problem, &field, &options, DEFAULT_DT, precision,
@@ -699,9 +681,24 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
         }
         let [stored, walked] = <[_; 2]>::try_from(runs).ok().unwrap();
         assert!(
-            stored == walked,
-            "{precision:?}: the walked links' flows and steps"
+            stored.0 == walked.0,
+            "{precision:?}: the cells by wavefront"
         );
+        assert!(stored.1 == walked.1, "{precision:?}: the wavefronts");
+        assert!(
+            stored.2 == walked.2,
+            "{precision:?}: the flows into the cells"
+        );
+        assert!(stored.3 == walked.3, "{precision:?}: the residuals");
+        assert!(stored.4 == walked.4, "{precision:?}: the links per segment");
+        for (k, (s, w)) in stored.5.iter().zip(&walked.5).enumerate() {
+            let differing = s.iter().zip(w).filter(|(a, b)| a != b).count();
+            assert_eq!(
+                differing, 0,
+                "{precision:?}: the run's values {k} (bound and Courant, rates, then states and \
+                 sums at 5, 20 and 60 s)"
+            );
+        }
     }
 }
 

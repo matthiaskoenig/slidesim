@@ -45,7 +45,7 @@
 //! cell in single; and the slot of each voxel, 4 bytes per voxel, the run's one map, through which
 //! a cell finds its neighbours' slots. Each field's transport ([`transport_buffers`]) holds the
 //! values at a step's start and at its end and the diffusive conductances of the three faces in
-//! `REAL` and in single precision the register in double (a tissue cell's storage comes from its
+//! `REAL` and in single precision the amount in fixed point (a tissue cell's storage comes from its
 //! word, the tissue fraction): 28 bytes per cell in single, 52 with the flows ([`sweep_bytes`]).
 //! With beads the records of the bead links come on top, 32 bytes per [`BEAD_GROUP`] voxels. In
 //! the trees mode the wells' boxes and tasks come on top, and the well links: stored, their rows
@@ -436,18 +436,24 @@ fn bead_records_bytes(sizes: &PlanSizes) -> u64 {
 
 /// The bytes of the argument of the sweep's walk of the wells' balls on the device: four
 /// addresses and the wells' (`sweep.cu`'s `Walk`).
-pub(crate) const WALK_BYTES: u64 = 4 * 8 + 72;
+pub(crate) const WALK_BYTES: u64 = 5 * 8 + 72;
 
-/// The bytes of the buffers of the wells of the flows of a plan of `sizes` where the sweep walks
-/// the balls ([`FlowCounts::stored_links`] false): the wells' balls, rows, sample counts and
-/// bins ([`wells_buffers`]), per voxel its samples in the lumen (a byte) and its pressure in
-/// double, per well its node's pressure and its box's first segment, the walk's argument.
-fn walked_buffers(sizes: &PlanSizes) -> Vec<u64> {
+/// The bytes of the buffers of the wells of the flows of a plan of `sizes` in `precision` where
+/// the sweep walks the balls ([`FlowCounts::stored_links`] false): the wells' balls, rows, sample
+/// counts and bins ([`wells_buffers`]), per voxel its samples in the lumen (a byte) and its
+/// pressure (8 bytes: a double, or in single a pair of floats), per well its node's pressure, in
+/// single its ball's `G / W` as a float, and its box's first segment, the walk's argument.
+fn walked_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
     let mut buffers = wells_buffers(&sizes.wells);
     let wells = sizes.wells.wells.max(1);
+    let gw = match precision {
+        Precision::Single => wells.saturating_mul(4),
+        Precision::Double => 4,
+    };
     buffers.extend([
         sizes.voxels.max(1),
         wells.saturating_mul(8),
+        gw,
         wells.saturating_mul(8),
         sizes.voxels.max(1).saturating_mul(8),
         WALK_BYTES,
@@ -485,7 +491,7 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
         if counts.stored_links {
             buffers.extend(well_link_buffers(s, counts.well_links, real));
         } else {
-            buffers.extend(walked_buffers(s));
+            buffers.extend(walked_buffers(s, precision));
         }
     }
     buffers.extend([
@@ -494,6 +500,10 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
         bytes(s.nodes, 8),
         bytes(s.cells.saturating_mul(3), real),
     ]);
+    if precision == Precision::Single {
+        // The nodes' storages in float, the single precision sweep's.
+        buffers.push(bytes(s.nodes, 4));
+    }
     if s.wells.wells > 0 {
         buffers.extend([
             bytes(s.wells.wells, 16),
@@ -538,27 +548,30 @@ fn voxel_slots_bytes(sizes: &PlanSizes) -> u64 {
 /// `precision` ([`crate::transport::Transport::on_device`]), in the order it allocates them (each
 /// at least one value), saturating at `u64::MAX`.
 ///
-/// Per cell the values at a step's start and at its end in `REAL`, the register in double
-/// (single precision alone) and the diffusive conductances of its three faces towards `+x`, `+y`,
-/// `+z` in `REAL`: 28 bytes per cell in single, 40 in double. In the trees mode per task of the
-/// nodes' balls its two sums and per well a node's counter. Per boundary face its diffusive
-/// conductance and its inflow and outflow as compensated sums; per brick of the grid and per chunk
-/// of the nodes ([`crate::reduce`]) the compensation's sum and the amounts' partial sum, each
-/// compensated; per node its value gathered; the step's buffer; the staged neighbours of two
-/// wavefronts of at most [`STAGE_CELLS`] cells, 32 bytes a cell ([`stage_words`]).
+/// Per cell the values at a step's start and at its end in `REAL`, its amount in fixed point, an
+/// i64 (single precision alone), and the diffusive conductances of its three faces towards `+x`,
+/// `+y`, `+z` in `REAL`: 28 bytes per cell in single, 40 in double. In the trees mode per task of
+/// the nodes' balls its two sums and per well a node's counter. Per boundary face its diffusive
+/// conductance and its inflow and outflow, 16 bytes each (compensated sums, in single i128 of
+/// fixed point); in double per brick of the grid and per chunk of the nodes ([`crate::reduce`])
+/// the compensation's sum, in single the continuity's slots and the cells' exchange's
+/// (`CONTINUITY_SLOTS` i64 each); the amounts' partial sum per brick and chunk; per node its value
+/// gathered; the step's buffer; the staged neighbours of two wavefronts of at most
+/// [`STAGE_CELLS`] cells, 32 bytes a cell ([`stage_words`]).
 pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     let s = sizes;
     let parts = grid_bricks(s.dims).saturating_add(reduce::chunks(s.nodes as usize) as u64);
-    let register = match precision {
-        Precision::Single => s.cells,
-        Precision::Double => 1,
+    let slots = crate::transport::gpu::CONTINUITY_SLOTS as u64;
+    let (amount, continuity, exchanged) = match precision {
+        Precision::Single => (s.cells, slots, slots),
+        Precision::Double => (1, parts.saturating_mul(2), 1),
     };
     let mut buffers = vec![
         bytes(s.cells, real),
         bytes(s.cells, real),
-        bytes(register, 8),
+        bytes(amount, 8),
         bytes(s.cells.saturating_mul(3), real),
     ];
     if s.wells.wells > 0 {
@@ -571,10 +584,15 @@ pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Prec
         bytes(s.boundary_faces, real),
         bytes(s.boundary_faces.saturating_mul(2), 8),
         bytes(s.boundary_faces.saturating_mul(2), 8),
-        bytes(parts.saturating_mul(2), 8),
+        bytes(continuity, 8),
+        bytes(exchanged, 8),
         bytes(parts.saturating_mul(2), 8),
         bytes(s.nodes, real),
-        bytes(s.boundaries.saturating_mul(2).saturating_add(3), 8),
+        bytes(
+            (s.boundaries.saturating_mul(2))
+                .saturating_add(crate::transport::gpu::step_head(precision) as u64),
+            8,
+        ),
         bytes(stage_words(s), 4),
     ]);
     buffers
@@ -1111,10 +1129,11 @@ pub struct LumenSizes {
 /// A lumen map, the blood's and then the bile's: per voxel with lumen its index, its share and
 /// its group, 12 bytes; the lumen map's groups (their voxels and where their pieces start), its
 /// pieces in and outside the box; after them, with beads, a bit per voxel. Per field the
-/// addresses of its values and registers. The sums: per field the amount and volume of each
-/// group of its phase's map in double and the compensated sums of the pieces outside the box;
-/// per fixed brick of the grid ([`crate::reduce::BRICK`]) a compensated sum of each quantity of
-/// each region. Some 0.6 bytes per voxel on set 10 trees at 400 um with four regions, MRI and CT.
+/// addresses of its values and fixed-point amounts and the fixed point's scale. The sums: per
+/// field the amount and volume of each group of its phase's map in double and the compensated
+/// sums of the pieces outside the box; per fixed brick of the grid ([`crate::reduce::BRICK`]) a
+/// compensated sum of each quantity of each region. Some 0.6 bytes per voxel on set 10 trees at
+/// 400 um with four regions, MRI and CT.
 pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
     let o = observe;
     let total = |parts: &[u64]| (parts.iter()).fold(0u64, |n, &p| n.saturating_add(p.max(1)));
@@ -1152,7 +1171,7 @@ pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
     ]));
     vec![
         map.saturating_mul(4),
-        fields.saturating_mul(2).max(1).saturating_mul(8),
+        fields.saturating_mul(3).max(1).saturating_mul(8),
         sums.saturating_mul(8),
     ]
 }
@@ -1460,12 +1479,5 @@ impl<T: DeviceRepr + ValidAsZeroBits> Buffer<T> {
                 .map_err(|e| cuda_error("values to the device", e))?;
         }
         Ok(buffer)
-    }
-
-    /// Sets every value to 0.
-    ///
-    /// Errors: [`VoxelError::Cuda`] where the driver fails.
-    pub(crate) fn zero(&mut self) -> Result<(), VoxelError> {
-        (self.device.stream().memset_zeros(&mut self.slice)).map_err(|e| cuda_error("memset", e))
     }
 }

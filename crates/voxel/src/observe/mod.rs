@@ -861,7 +861,7 @@ impl Snapshot<'_> {
     /// each mean the amount over the compartment's volume (NaN where it is 0); the MRI's and the
     /// CT's the mean over the region's voxels of their finite values. On the threads of the
     /// rayon pool it is called in; the same bits on any number of them. On a CUDA device summed
-    /// there per brick (a blood or lumen amount in single precision with its cell's register)
+    /// there per brick (a blood or lumen amount in single precision its cell's fixed-point amount)
     /// and the bricks combined on the host in the CPU's tree.
     ///
     /// Errors: none on the CPU; [`VoxelError::Cuda`] where a launch or a copy fails.

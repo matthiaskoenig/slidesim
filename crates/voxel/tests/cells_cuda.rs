@@ -343,6 +343,43 @@ fn two_gpu_runs_of_the_cells_give_the_same_bits() {
     }
 }
 
+#[test]
+fn a_single_precision_run_with_cells_balances_exactly() {
+    // Set 10 in both modes at 1000 and 400 um with the bolus and the gadoxetate cells in single
+    // precision, split steps of 1 s over the minute: the cells write each voxel's blood back
+    // into its fixed-point amount and book what they took in the same units, so the transport's
+    // fixed-point balance is 0 after every split step, and the cells took up agent.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (model, _) = gadoxetate();
+    let model = Arc::new(model);
+    for case in cases() {
+        let name = case.name();
+        let perfused = Perfused::on(&dev, &case);
+        let mut transport = perfused.gpu(&dev, Precision::Single);
+        let mut cells = Cells::new(
+            Arc::clone(&model),
+            &mut transport,
+            None,
+            0.0,
+            THREADS,
+            Precision::Single,
+        )
+        .unwrap();
+        for s in 0..(END_S / SPLIT) as usize {
+            split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
+            let fixed = transport.fixed_balance().unwrap();
+            assert_eq!(fixed, Some(0), "{name} after split step {s}");
+        }
+        let coupled = cells.amounts().unwrap().coupled;
+        eprintln!(
+            "{name}: {} split steps in single, the fixed-point balance 0 after each; the cells \
+             hold {coupled:.6e} mM um^3",
+            END_S / SPLIT
+        );
+        assert!(coupled > 0.0, "{name}: the cells take up agent");
+    }
+}
+
 /// The tissue box ([`tissue_box`]) closed: a field which neither flows nor diffuses at `initial`
 /// mM on `dev` in `precision`, in steps of [`BOX_SPLIT`] s, the box's tissue fractions changed by
 /// `change` after its perfusion.
@@ -492,9 +529,10 @@ fn no_concentration_goes_negative_on_the_gpu() {
 const DRIFT_UM: f64 = 400.0;
 
 /// The conserved pool of the coupled law of each inner voxel of `problem` in mM um^3: its blood
-/// `S u + R` (the storage `S = porosity t volume`, the concentration `u`, the register `R` of
-/// single precision) and the law's states but the linked ones in the units of the blood, `volume
-/// / w_link sum_{k in law, k not linked} w_k y_k` (with a bile link the bile's part apart).
+/// `S u + R` (the storage `S = porosity t volume`, the concentration `u`, the remainder `R` of its
+/// fixed-point amount in single precision) and the law's states but the linked ones in the units
+/// of the blood, `volume / w_link sum_{k in law, k not linked} w_k y_k` (with a bile link the
+/// bile's part apart).
 fn pools(
     problem: &PerfusionProblem,
     model: &CellModel,
@@ -502,7 +540,7 @@ fn pools(
     cells: &Cells,
 ) -> Vec<f64> {
     let volume = problem.grid.voxel_um.powi(3);
-    let (u, registers) = (transport.state().unwrap(), transport.registers().unwrap());
+    let (u, remainders) = (transport.state().unwrap(), transport.remainders().unwrap());
     let stored = cells.stored().unwrap();
     let w_link = (model.law.iter())
         .find(|&&(k, _)| k == model.blood_link().state)
@@ -520,7 +558,7 @@ fn pools(
                     w * stored[j][v]
                 })
                 .sum();
-            storage * u[c] + registers[c] + volume / w_link * rest
+            storage * u[c] + remainders[c] + volume / w_link * rest
         })
         .collect()
 }
@@ -532,7 +570,7 @@ fn conserved_pools_drift_less_than_1e_6_per_hour_in_single() {
     // at rtol 1e-4, in split steps of 5 s over an hour: the conserved pool of the coupled law of
     // each voxel ([`pools`]) ends within 1e-6 of its start, relative to it, the design's gate;
     // and within 1e-12, the rounding of double: the blood's share is the rest of the pool and
-    // the register keeps what the rounding of the blood to `float` leaves out, so a register
+    // the fixed-point amount keeps what the rounding of the blood to `float` leaves out, so one
     // lost (1.4e-7 measured) or the blood taken from the integrator's own coupled species
     // (1.5e-6) shows above it.
     let Some(dev) = cuda_or_skip() else { return };
@@ -939,8 +977,11 @@ fn two_links_in_float_drift_less_than_1e_6_per_hour() {
     // its cell alone) at tissue fractions 0.05 to 1, 0.5 mM of ged in the blood and 0.1 mM in
     // the bile, the variant of the bile phase linked to both, in single precision at rtol 1e-4,
     // in split steps of 5 s over an hour: the conserved pool of the law of the links of each
-    // voxel, its blood and its bile with their registers and the law's other states, ends within
-    // 1e-6 of its start, the design's gate, and within 1e-12, the rounding of double.
+    // voxel, its blood and its bile with the remainders of their fixed-point amounts and the
+    // law's other states, ends within 1e-6 of its start, the design's gate, and within 1e-12, the
+    // rounding of double. The cells write each field's amount back into its own transport's fixed
+    // point and book what they took there, so both transports' fixed-point balances are 0 after
+    // every split step.
     let Some(dev) = cuda_or_skip() else { return };
     let fractions = tissue_fractions();
     let single = Precision::Single;
@@ -969,12 +1010,12 @@ fn two_links_in_float_drift_less_than_1e_6_per_hour() {
     let pools = |blood: &Transport, bile: &Transport, cells: &Cells| -> Vec<f64> {
         let in_blood = pools(&problem, &model, blood, cells);
         let volume = problem.grid.voxel_um.powi(3);
-        let (u, registers) = (bile.state().unwrap(), bile.registers().unwrap());
+        let (u, remainders) = (bile.state().unwrap(), bile.remainders().unwrap());
         (inner(&problem).into_iter().enumerate())
             .map(|(c, v)| {
                 let t = f64::from(problem.fractions.tissue(v));
                 let storage = BILE * t * volume;
-                in_blood[c] + model.bile_weight() * (storage * u[c] + registers[c])
+                in_blood[c] + model.bile_weight() * (storage * u[c] + remainders[c])
             })
             .collect()
     };
@@ -983,6 +1024,8 @@ fn two_links_in_float_drift_less_than_1e_6_per_hour() {
     for s in 0..(3600.0 / BOX_SPLIT) as usize {
         let t = BOX_SPLIT * s as f64;
         two_link_step(&mut blood, &mut bile, &mut cells, t, BOX_SPLIT).unwrap();
+        assert_eq!(blood.fixed_balance().unwrap(), Some(0), "the blood after {s}");
+        assert_eq!(bile.fixed_balance().unwrap(), Some(0), "the bile after {s}");
     }
     let end = pools(&blood, &bile, &cells);
     let drift = (start.iter().zip(&end))

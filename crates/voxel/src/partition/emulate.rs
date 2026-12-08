@@ -13,10 +13,21 @@
 //! values then are those of the one-card sweep bit for bit, by induction along the order.
 //!
 //! In double the values and sums are the CPU sweep's ([`crate::transport`]). In single the
-//! emulation holds what a device's sweep holds (`kernels/sweep.cu`): the values and every flow
-//! and diffusive conductance rounded to `float`, the sums and the update in double, and the
-//! rounding of each new value to `float` carried in the cell's register into its next step (R26);
-//! a test on a CUDA device checks the bits against the device's sweep.
+//! emulation computes what a device's sweep computes (`kernels/sweep.cu`) in `f32` and `i64`
+//! (`emulate/fixed.rs`): the values, every flow and diffusive conductance and every sum in float,
+//! each cell's amount in fixed point, the passes over the values alone (a cell's amount at the
+//! step's start is fixed through the step) and the amounts booked once from the values the passes
+//! settle on; a test on a CUDA device checks the bits against the device's sweep.
+//!
+//! The emulation and the partitioned CPU sweep ([`crate::transport::Transport::on_parts`]) both
+//! cut the sweep by a partition; both stay. The partitioned sweep is the reference of the cards'
+//! structure in double (ranks, the exchange, the segments' sums received, the booking per part),
+//! the emulation the measure of the passes at scale (in shared memory, computing only where a
+//! pass's values differ) and the one CPU copy of the single precision sweep. In double both take
+//! their sums and updates from the CPU sweep's own functions, so they cannot drift apart; in
+//! single only the emulation computes.
+
+mod fixed;
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -26,30 +37,33 @@ use rayon::prelude::*;
 use super::Partition;
 use crate::VoxelError;
 use crate::transport::TransportPlan;
-use crate::transport::sweep::{CELLS_PER_TASK, Rows, Sums, new_value, sums};
+use crate::transport::gpu::{FixedBounds, fixed_scale};
+use crate::transport::sweep::{CELLS_PER_TASK, Rows, new_value, sums};
+
+use fixed::Fixed;
 
 /// The most passes a step may take before it is an error: the structural count of a partition
 /// of set 1000 at 100 um stays below 256.
 pub const MAX_EMULATED_PASSES: u32 = 4096;
 
 /// The state of an emulated sweep: the value of each cell (tissue cells, then nodes) and, in
-/// single precision, its register.
+/// single precision, its amount in fixed point.
 #[derive(Debug, Clone)]
 pub struct EmulatedState {
     /// The value of each cell in mM: a `float`'s in single precision.
     pub u: Vec<f64>,
-    /// The rounding of each cell's last new value carried into its next step, `(S + h q_out)
-    /// (value - float(value))`; 0 in double.
-    pub reg: Vec<f64>,
+    /// The amount of each cell in fixed point in single precision, a unit `2^-e` mM um^3
+    /// ([`PartedSweep::scale`]); empty in double.
+    pub amount: Vec<i64>,
 }
 
 impl EmulatedState {
-    /// Whether the values and registers of `self` and `other` have the same bits.
+    /// Whether the values and amounts of `self` and `other` have the same bits.
     pub fn same_bits(&self, other: &EmulatedState) -> bool {
         let bits = |a: &[f64], b: &[f64]| {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
         };
-        bits(&self.u, &other.u) && bits(&self.reg, &other.reg)
+        bits(&self.u, &other.u) && self.amount == other.amount
     }
 }
 
@@ -119,6 +133,8 @@ pub struct PartedSweep<'a> {
     cut: Vec<u32>,
     /// Whether each tissue cell is in `cut`.
     is_cut: Vec<bool>,
+    /// The fixed point of single precision, `None` in double.
+    fixed: Option<Fixed>,
 }
 
 /// The working arrays of [`PartedSweep::passes`], kept from step to step and from partition to
@@ -214,23 +230,41 @@ impl<'a> PartedSweep<'a> {
         for &u in &cut {
             is_cut[u as usize] = true;
         }
+        let single = precision == Precision::Single;
+        let fixed = single.then(|| Fixed::new(plan, fixed_scale(&bounds_of(plan))));
         Ok(PartedSweep {
             plan,
-            single: precision == Precision::Single,
+            single,
             parts,
             part,
             cut,
             is_cut,
+            fixed,
         })
     }
 
-    /// The state at the plan's initial value, rounded to `float` in single precision.
+    /// The exponent `e` of the fixed point of single precision, a unit `2^-e` mM um^3: a
+    /// device's for the plan's flows (`transport::gpu::fixed_scale`); `None` in double.
+    pub fn scale(&self) -> Option<i32> {
+        self.fixed.as_ref().map(|f| f.e)
+    }
+
+    /// The state at the plan's initial value, rounded to `float` in single precision, with its
+    /// amounts in fixed point.
     pub fn initial(&self) -> EmulatedState {
         let cells = self.plan.cells();
-        EmulatedState {
-            u: vec![self.round(self.plan.initial); cells],
-            reg: vec![0.0; cells],
-        }
+        self.with_values(vec![self.round(self.plan.initial); cells])
+    }
+
+    /// The state of the values `u` (rounded as they are held), its amounts in fixed point in
+    /// single precision (`rint(2^e S u)`, a device's state set).
+    pub fn with_values(&self, u: Vec<f64>) -> EmulatedState {
+        let u: Vec<f64> = u.into_iter().map(|x| self.round(x)).collect();
+        let amount = match &self.fixed {
+            Some(fixed) => fixed.amounts_of(self.plan, &u),
+            None => Vec::new(),
+        };
+        EmulatedState { u, amount }
     }
 
     /// The tissue cells another part reads.
@@ -266,11 +300,10 @@ impl<'a> PartedSweep<'a> {
         let p = self.parts;
         let slots = tissue_cells + nodes * p;
         let cur: Vec<AtomicU64> = (0..slots).map(|_| AtomicU64::new(0)).collect();
-        let reg: Vec<AtomicU64> = (0..slots).map(|_| AtomicU64::new(0)).collect();
         let mut prev: Vec<f64> = state.u[..tissue_cells].to_vec();
         let mut changes = Vec::new();
         loop {
-            self.pass(state, &prev, &cur, &reg, h, &start, &end);
+            self.pass(state, &prev, &cur, h, &start, &end);
             let load = |c: usize| f64::from_bits(cur[c].load(Ordering::Relaxed));
             let (changed, change) = (self.cut.par_iter())
                 .map(|&u| {
@@ -310,10 +343,15 @@ impl<'a> PartedSweep<'a> {
                 .map(|c| f64::from_bits(a[slot(c)].load(Ordering::Relaxed)))
                 .collect()
         };
-        let next = EmulatedState {
-            u: take(&cur),
-            reg: take(&reg),
+        let u = take(&cur);
+        let amount = match &self.fixed {
+            Some(fixed) => {
+                let [start, end] = [&start, &end].map(|x| floats(x));
+                fixed.book(plan, &state.u, &u, &state.amount, &start, &end, h as f32)
+            }
+            None => Vec::new(),
         };
+        let next = EmulatedState { u, amount };
         let passes = StepPasses {
             passes: changes.len() as u32,
             changes,
@@ -322,14 +360,12 @@ impl<'a> PartedSweep<'a> {
     }
 
     /// One pass of every part's sweep from `state` with the cut values `prev`, writing each
-    /// tissue cell's and each node copy's new value to `cur` and register to `reg`.
-    #[allow(clippy::too_many_arguments)]
+    /// tissue cell's and each node copy's new value to `cur`.
     fn pass(
         &self,
         state: &EmulatedState,
         prev: &[f64],
         cur: &[AtomicU64],
-        reg: &[AtomicU64],
         h: f64,
         start: &[f64],
         end: &[f64],
@@ -348,21 +384,18 @@ impl<'a> PartedSweep<'a> {
                 prev[u]
             }
         };
-        let coefficient = |x: f64| self.round(x);
+        let (start_f, end_f) = (floats(start), floats(end));
         let cell = |c: usize, q: usize, slot: usize, rows: &mut Rows| {
-            let s: Sums = sums(
-                plan,
+            let value = self.new_value(
+                state,
                 c,
-                |o| state.u[o],
                 |u| ahead(q, u),
-                coefficient,
-                start,
-                end,
+                (start, end),
+                (&start_f, &end_f),
+                h,
                 rows,
             );
-            let (value, r) = self.finish(state.u[c], state.reg[c], plan.storage[c], s, h);
             cur[slot].store(value.to_bits(), Ordering::Relaxed);
-            reg[slot].store(r.to_bits(), Ordering::Relaxed);
         };
         let run = |rows: &mut Rows, cells: &[u32]| {
             for &c in cells {
@@ -417,6 +450,7 @@ impl<'a> PartedSweep<'a> {
         let p = self.parts;
         let whole = &next.u;
         // A pass of its own for the cut values at `t`, which no earlier step stamped.
+        let (start_f, end_f) = (floats(&start), floats(&end));
         let first = scratch.pass + 1;
         // The cut values at `t` that differ from their new ones: the values the first pass reads
         // across the cuts, as the pass `first`'s.
@@ -479,17 +513,8 @@ impl<'a> PartedSweep<'a> {
                             value_in(prev, pass - 1, u, u)
                         }
                     };
-                    let s = sums(
-                        plan,
-                        c,
-                        |o| state.u[o],
-                        ahead,
-                        |x| self.round(x),
-                        &start,
-                        &end,
-                        rows,
-                    );
-                    let (value, _) = self.finish(state.u[c], state.reg[c], plan.storage[c], s, h);
+                    let ends = (start.as_slice(), end.as_slice());
+                    let value = self.new_value(state, c, ahead, ends, (&start_f, &end_f), h, rows);
                     if value.to_bits() == whole[c].to_bits() {
                         return;
                     }
@@ -593,20 +618,67 @@ impl<'a> PartedSweep<'a> {
         });
     }
 
-    /// The new value and register of a cell of the value `uc` and register `r` at the step's
-    /// start, of storage `storage`, after the step `h` with the sums `s`: the CPU's in double, a
-    /// device's `finish` in single.
-    fn finish(&self, uc: f64, r: f64, storage: f64, s: Sums, h: f64) -> (f64, f64) {
-        if !self.single {
-            return (new_value(uc, storage, s, h), 0.0);
+    /// The new value of the cell `c` after the step `h` from `state`, `ahead` the new value of a
+    /// cell upwind of it, the boundaries' inflow at the step's start and end `ends` (in single
+    /// precision as floats, `floats`): the CPU's in double, a device's in single
+    /// ([`Fixed::value`]).
+    #[allow(clippy::too_many_arguments)]
+    fn new_value(
+        &self,
+        state: &EmulatedState,
+        c: usize,
+        ahead: impl Fn(usize) -> f64,
+        ends: (&[f64], &[f64]),
+        floats: (&[f32], &[f32]),
+        h: f64,
+        rows: &mut Rows,
+    ) -> f64 {
+        let plan = self.plan;
+        match &self.fixed {
+            Some(fixed) => {
+                let old = |o: usize| state.u[o] as f32;
+                let ahead = |u: usize| ahead(u) as f32;
+                let (start, end) = floats;
+                let value =
+                    fixed.value(plan, c, state.amount[c], &old, &ahead, start, end, h as f32);
+                f64::from(value)
+            }
+            None => {
+                let (start, end) = ends;
+                let s = sums(plan, c, |o| state.u[o], ahead, |x| x, start, end, rows);
+                new_value(state.u[c], plan.storage[c], s, h)
+            }
         }
-        let increment = h * (s.adv + s.dif - s.q_out * uc) + r;
-        let den = storage + h * s.q_out;
-        let mut value = uc + increment / den;
-        if value < 0.0 {
-            value = 0.0;
-        }
-        let out = value as f32 as f64;
-        (out, den * (value - out))
     }
+}
+
+/// `values` rounded to float, as a device in single precision holds the boundaries' inflows.
+fn floats(values: &[f64]) -> Vec<f32> {
+    values.iter().map(|&x| x as f32).collect()
+}
+
+/// What the fixed point of a device's sweep in single precision of `plan` follows from
+/// ([`FixedBounds::of`] as `transport::Transport::on_device` takes it): its tissue, its nodes'
+/// lumen, its boundary faces' flows into their cells rounded to float, its volume source, its step
+/// and the largest of its initial and inflow concentrations.
+fn bounds_of(plan: &TransportPlan) -> FixedBounds {
+    let samples = crate::fractions::SAMPLES as u64;
+    let tissue_samples: u64 = (plan.fractions.lumen_samples().par_iter())
+        .map(|&m| samples - u64::from(m))
+        .sum();
+    let lumen: f64 = plan.storage[plan.tissue_cells..].iter().sum();
+    let inflows: Vec<f64> = (plan.boundary_faces.iter())
+        .map(|f| f64::from(f.flow as f32))
+        .collect();
+    let c_max = (plan.boundaries.iter()).fold(plan.initial, |c, b| c.max(b.inflow.max()));
+    FixedBounds::of(
+        tissue_samples,
+        plan.grid.voxel_volume_um3(),
+        plan.porosity,
+        lumen,
+        inflows,
+        plan.source_rate,
+        plan.dt,
+        c_max,
+    )
 }

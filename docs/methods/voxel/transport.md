@@ -317,7 +317,9 @@ which grows with the step, which is why it is booked at \(u_c'\). The continuity
 \(t \max_c |d_c| / S_c\) of the amount and is small; it is reported in the totals so that the
 balance \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
 \text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\) closes to rounding: 1e-12
-in double and 1e-6 in single in the tests, 1e-16 as measured.
+in double in the tests, 1e-16 as measured. In single precision on the GPU every term is an integer
+sum of fixed-point amounts and the balance is exactly 0 ([Precision, balance and
+determinism](#precision-balance-and-determinism)).
 
 ## Accuracy and the default step
 
@@ -401,7 +403,7 @@ A face is kept once, at its lower cell (its flow signed from the lower to the up
 diffusive conductance), and a cell reads those of its faces towards \(-x\), \(-y\) and \(-z\) at its
 neighbours'. A slot holds a word (its tissue fraction, or the node's index), its voxel, the flow
 and conductance of its three faces towards \(+x\), \(+y\), \(+z\) and its value, its new value
-and, in single, a register. A cell's neighbours are the slots of its voxel's neighbours in the
+and, in single, its amount in fixed point (an `i64`). A cell's neighbours are the slots of its voxel's neighbours in the
 run's map of the voxels' slots, 8 bytes per cell in place of the 24 of six slots stored. Gathered
 through the map, they cost a round of dependent loads per cell (a step 11 % longer with beads and
 5 % with trees, set 10 at 200 um), which the launch of each wavefront takes back: beside its own
@@ -425,13 +427,16 @@ Recomputing the conductances from the tissue fractions instead of storing them t
 **The kernel.** One thread takes a cell, in blocks of one warp, one launch per wavefront; a tissue
 cell issues the loads of all its faces first, whether they exist or not, which took 24.6 ms of a
 step at 200 um where loading behind the branches took 39 ms. The sums, the products and the update
-are in double, in the order of the cell's row (the tissue faces towards \(-z, -y, -x, +x, +y, +z\),
-the edges, the well links, the boundary faces), and the kernels are compiled without fused
-multiply-adds, so every operation rounds as on the CPU. The edges and the boundary faces keep their
+run in the order of the cell's row (the tissue faces towards \(-z, -y, -x, +x, +y, +z\), the edges,
+the well links, the boundary faces), and the kernels are compiled without fused multiply-adds: in
+double every operation rounds as on the CPU; in single they are in `float` and each cell's amount in
+fixed point ([Precision, balance and determinism](#precision-balance-and-determinism)), and the
+wavefront kernel has no instruction in double (a test reads its PTX). The edges and the boundary faces keep their
 lists, as the nodes with their rows. A step is one CUDA graph: the launches of the wavefronts, then
-the booking of the boundary faces (one thread per face) and of the continuity (one warp per brick of
-the grid and per chunk of the nodes, through the slot of each voxel, in the CPU's shape). The flows
-hold the continuity residuals in the order of the bricks (each brick's tissue cells by their
+the booking of the boundary faces (one thread per face) and, in double, of the continuity (one warp
+per brick of the grid and per chunk of the nodes, through the slot of each voxel, in the CPU's
+shape; in single each cell books its own in the wavefront). The flows hold the continuity residuals
+in double in the order of the bricks (each brick's tissue cells by their
 position in it, then the nodes), so that a warp reads them side by side and gathers only the values
 at the step's end through the slots (on set 10 with beads at 200 um this, with each lane reading 16
 values at once, took the step's extra time over the booking per block of slots it replaced from
@@ -443,9 +448,22 @@ buffer, so one graph serves every step.
 bytes per voxel in `float` and a tenth of the card free (set 10 at 200 um), or takes no more than
 walking them would, else walked from the wells' balls at each use, the voxels' pressures and
 fractions kept (9 bytes per voxel, set 1000 at 100 um, whose 6.7e8 links would take 22 more): each
-flow \(g\,(p_n - p_v)\) in double rounded once, as the build rounds a stored one, so either way
-gives the same bits. Walking costs a step 41 % more (set 10 trees at 200 um: 37.6 ms against 26.7 ms
-stored, some 1.5 us more per wavefront, the dependent loads through the bins and the balls). Stored,
+flow \(g\,(p_n - p_v)\) computed as the build computes a stored one, so either way gives the same
+bits. In double the flow is in double, rounded once. In single it is in `float`: the ball's \(G /
+W\) rounded to `float` once (4 bytes a well), the voxel's weight, and the difference of the two
+pressures each held as a pair of floats (`hi` the pressure rounded to `float`, `lo` the rest
+rounded, 8 bytes a voxel, the double's), \((\text{hi}_n - \text{hi}_v) + (\text{lo}_n -
+\text{lo}_v)\), which has the sign of the exact difference or is 0 and its rounding, a few `float`
+ulps of the flow. Walking costs a step 41 % more (set 10 trees at 200 um: 37.6 ms against 26.7 ms
+stored, some 1.5 us more per wavefront, the dependent loads through the bins and the balls). On set
+1000 at 100 um, whose balls are 80 voxels wide (a voxel passes some 9 boxes of its bin to find its
+3.4 links, a ball's row some 80 voxels), walking takes most of the step. In single with the amounts
+in fixed point it took 501 ms, of which the sweep without any walk 95 ms, the tissue cells' walks
+some 260 and the balls' rows some 145; the single precision walk now takes the wells of a bin and
+the voxels of a row four at a time, their loads issued side by side, and the step is 409 ms (451 ms
+walked with the sums in double before), against 141 ms with the links stored (medians of
+alternating runs of 120 steps on one RTX 4090, with the uncalibrated perfusion of the stored
+build's time on both, so the same flows): still some three times the step of the links stored. Stored,
 it is a table of 8 bytes per link (an index and the flow) in the order the wells give: each voxel's
 links whose flow runs from the node into it, in the wells' order, and each ball row's links whose
 flow runs from a voxel into its node, per segment of the row (its voxels between two of the grid's
@@ -482,14 +500,13 @@ whose flows carry a secretion or a sink, a channel with the source on half its v
 with trees at 1000 um with a sink its flows do not carry), and in single the balance closes to
 1.8e-16.
 
-**Precision.** In single precision the concentrations are `float`, with the cell's sums and its
-update in double and the new value rounded once. The part the rounding leaves out stays in the
-cell's **remainder register** of the next step, \(R_c = (S_c + \Delta t\, q_{\text{out}})\,
-(u_c'' - u_c')\) for the value \(u_c''\) in double and its rounding \(u_c'\), so that the cell does
-not lose the same increment in every step (the balance drifted to some 6e-6 in a minute without
-it). The continuity residual of a cell is held in `float`, which moves the balance by about 1e-14
-of the amount (4 bytes a cell less), and so is its volume source. In double the GPU equals the CPU
-to the bit, and two runs give the same bits in either precision.
+**Precision.** In single precision the step computes in `float` alone and keeps each cell's amount
+in **fixed point**, an `i64` of the unit \(2^{-e}\) mM um^3 ([Precision, balance and
+determinism](#precision-balance-and-determinism)), in the 8 bytes a cell the remainder register of
+the sums in double took before. The continuity residual of a cell is held in `float` (4 bytes a
+cell less), and so is its volume source (in the sweep `float` of the rate and volume times the
+tissue fraction). In double the GPU equals the CPU to the bit, and two runs give the same bits in
+either precision.
 
 **Measured.** Runs of the release build of the command line tool on 2026-12-06 on one RTX 4090
 (single, 32 host threads, 300 s in 1200 steps of 0.25 s with seven output times; the steps' time
@@ -582,9 +599,50 @@ the wavefront's cells write each their own.
 
 On the GPU the concentrations are `float` by default (`double` on request). In double the
 concentrations, the amounts, the boundaries' inflows and outflows and the continuity amount equal
-the CPU's to the bit (tests on set 10 with trees and with beads at 1000 and 400 um). In single the
-concentrations agree with double to 3.4e-7 of the highest and the balance closes to 1.4e-16 of the
-amount ([On the GPU](#on-the-gpu)), with the remainder register carrying the rounding.
+the CPU's to the bit (tests on set 10 with trees and with beads at 1000 and 400 um).
+
+**Single precision in fixed point.** In single the step computes in `float` alone, and each cell
+keeps its amount \(A_c\) as an `i64` of the unit \(2^{-e}\) mM um^3. The exponent \(e\) is fixed per
+field: the largest with \(\sum_c S_c\, c_{\max}\, 2^e \le 2^{61}\) and \(2\, \Delta t\,
+Q\, c_{\max}\, 2^e \le 2^{61}\), with \(c_{\max}\) the largest of the initial and the inflow
+concentrations and \(Q\) the flows into the cells across the boundaries and from the volume
+sources, of which every face's flow is a part (the upwind graph has no cycle); every amount and every
+sum of them keeps two bits of room below \(2^{63}\) (a state set from outside above \(c_{\max}\)
+lowers \(e\), the totals so far shifted with it). Every amount a step moves is the integer
+\(\text{rint}(k\, x)\) of its float term \(x\) and \(k = \Delta t\, 2^e\), and the two cells it
+moves between compute it from the same float operands:
+
+- an in-flow \(Q_f v_f\): the cell downwind adds it, the float product its \(\text{adv}\) sums;
+  the cell upwind gives the same integer, a tissue cell for its tissue faces (and walking the
+  balls, its links into their nodes) itself at its new value, the others (a node's edges and links,
+  a link into a node where the links are stored) by the cell downwind's integer atomic on its
+  amount, once the cell upwind has written its own in an earlier launch (the integers' sum has no
+  order);
+- a diffusive face \(D_f (w_f - u_c)\): each cell adds its own, the other's is its negative to the
+  bit (a float difference and product are odd in their sign, and the rounding to the nearest
+  integer, ties to even, too);
+- a boundary face: its cell adds the blood entering and the diffusion, the booking of the face adds
+  the same integers to the face's totals (an `i128` each) and takes the blood leaving from the cell;
+- the continuity \(d_c u_c'\): the cell adds it, and the warp's sum joins one of 1024 slots of the
+  continuity amount (an integer atomic).
+
+The cell's new value is the CPU's increment form in `float`, the remainder of its amount over its
+storage times its value, \(r_c = (A_c - \text{rint}(2^e S_c u_c))\, 2^{-e}\), added to the
+increment: a value follows its amount, so no rounding of a value is lost, and a field at a constant
+of the binary fractions keeps every bit (at 0.5 the increment is 0 and \(r_c\) some units, far below
+a `float`'s rounding). The amounts of a step are exact, so the balance in fixed point, the amount
+less its start, the inflow and the continuity plus the outflow and what the cells took
+([Cells](cells.md)), is **exactly 0** after every step (tests on set 10 in both modes at 1000 and
+400 um over a minute, on channels with volume sources and with the cells). The cells write a
+voxel's new blood amount back as \(\text{rint}(2^e A')\) and book the difference in the same
+units. In mM um^3 the balance closes to the rounding of its conversion, 3e-16 as measured. The
+concentrations agree with double to 8.3e-7 of the highest (3.4e-7 with the sums in double before).
+A cell whose value floors at 0 may keep an amount of a few units below 0 (the rounding of its
+diffusion); the cells read such an amount as 0.
+
+The emulation of the partitioned sweep on the CPU (`partition::emulate`) computes the single
+precision sweep in `f32` and `i64` operation for operation, its values and amounts the device's bits
+(a test on a CUDA device), the amounts booked once from the values the passes settle on.
 
 ## In a run
 
@@ -778,7 +836,21 @@ relative change of a cut value in each pass, and the pass at which the largest r
 first drops below \(2^{-24}\) (a stop at a tolerance, counted alike). The example `sweep_passes`
 measures a study. The count is an upper bound of a device's: a device exchanges each part's sum of
 its segment of a ball rather than the ball's values, and so a node's copy settles no later than in
-the emulation.
+the emulation. In single precision a pass computes the values alone: a cell's new value reads its
+amount at the step's start, which no pass changes, so the passes settle as before, and the amounts
+are booked once from the settled values. A sweep on several cards in single precision books so too:
+the integer atomics that take an amount from the cell upwind are not to be repeated by a pass, so
+the cards book after the last pass (or in a pass known to be the last), not in every pass.
+
+**Two partitioned sweeps on the CPU.** The emulation and the pass loop below (`Transport::on_parts`)
+both cut the sweep by a partition, and both stay, for different ends. The pass loop is the
+reference of the cards' structure in double: ranks on host threads, the exchange, the ball
+segments' sums received, the booking per part; the emulation measures the passes at scale (in
+shared memory, computing in a repeated pass only where the values differ, which takes set 1000 at
+100 um) and is the one CPU copy of the single precision sweep in fixed point. In double both take
+the cell's sums and update from the CPU sweep's own functions, so they cannot drift apart, and each
+is pinned to the whole sweep's bits by its tests; in single only the emulation computes, pinned to
+the device's bits.
 
 **Measured** on hu-gpu (2026-12-07, the CPU; the perfusion on one RTX 4090 in the run's
 precision): the most passes of a step over the steps

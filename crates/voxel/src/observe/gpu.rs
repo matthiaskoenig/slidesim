@@ -9,12 +9,12 @@
 //!
 //! Its arrays ([`DeviceObservation`], [`crate::cuda::memory::observe_buffers`]), made by
 //! [`Observation::on_device`] (a run's before its perfusion): the host's lumen map of each phase
-//! as it is, with beads a bit per voxel, per field the addresses of its values and registers
-//! (written at each snapshot), per field the amount and volume of each group of its phase's map,
-//! the sums of the pieces outside the box and per fixed brick the sums of each region's
-//! quantities. A snapshot ([`DeviceView`]) takes the transports of each phase on the flows of
-//! their phase (the blood's and the bile's) and computes the groups' amounts and volumes; its
-//! curves sum the quantities per brick on the device, a launch
+//! as it is, with beads a bit per voxel, per field the addresses of its values and fixed-point
+//! amounts and its fixed point's scale (written at each snapshot), per field the amount and volume
+//! of each group of its phase's map, the sums of the pieces outside the box and per fixed brick
+//! the sums of each region's quantities. A snapshot ([`DeviceView`]) takes the transports of each
+//! phase on the flows of their phase (the blood's and the bile's) and computes the groups' amounts
+//! and volumes; its curves sum the quantities per brick on the device, a launch
 //! per region and part of the quantities (each field's, the MRI's, the CT's: no kernel takes
 //! local memory however many regions and fields), and combine the bricks on the host by
 //! [`tree_combine`], the CPU's shape ([`crate::reduce`]), a quantity's column per task of the
@@ -202,8 +202,8 @@ pub(super) struct DeviceObservation {
     map: Buffer<u32>,
     /// Where each part of `map` starts.
     map_starts: [usize; MAP_PARTS],
-    /// Per field the addresses of its values and its registers, written at each snapshot: held
-    /// by a snapshot while it lives, one at a time.
+    /// Per field the addresses of its values and its amounts and its scale, written at each
+    /// snapshot: held by a snapshot while it lives, one at a time.
     fields: Mutex<Buffer<u64>>,
     /// The sums, one after the other from [`SUM_PARTS`]' starts: per phase, per field of the
     /// phase and group of its map the amount and the volume of its pieces; per field the
@@ -312,7 +312,7 @@ impl DeviceObservation {
                 fields,
             ]
         });
-        let fields_buffer = Buffer::zeros(&device, 2 * fields)?;
+        let fields_buffer = Buffer::zeros(&device, 3 * fields)?;
         let (sum_starts, total) = starts([
             2 * counts[0][1] * counts[0][3],
             2 * counts[1][1] * counts[1][3],
@@ -460,7 +460,7 @@ impl<'a> DeviceView<'a> {
         };
         let stream = on.device.stream();
         let addresses: Vec<u64> = (bloods.iter())
-            .flat_map(|(blood, _)| [blood.u, blood.register])
+            .flat_map(|(blood, _)| [blood.u, blood.amount, blood.scale.to_bits()])
             .collect();
         (stream.memcpy_htod(&addresses, &mut fields.slice))
             .map_err(|e| cuda_error("the fields' addresses to the device", e))?;
@@ -520,7 +520,8 @@ impl<'a> DeviceView<'a> {
             // SAFETY: the argument is the kernels' `Observe`: the flows' arrays of the transports
             // of each phase borrowed for the snapshot, the observation's own of their sizes (a
             // pair of amount and volume per field of the phase and group of its map), the fields'
-            // addresses of a value and a register buffer per slot each; `p` a phase with fields.
+            // addresses of a value and a fixed-point amount buffer per slot each and the bits of
+            // the fixed point's scale; `p` a phase with fields.
             unsafe { builder.launch(linear(threads, OBSERVE_THREADS)) }
                 .map_err(|e| cuda_error("the kernel groups", e))?;
         }

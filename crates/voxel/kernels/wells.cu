@@ -211,7 +211,7 @@ __device__ __forceinline__ void ball_sums_t(const Wells& wells, LumenSamples tis
     const Ball b = wells.balls[w];
     const double n = mode == FLOW ? 0.0 : node[w];
     const double sum = ball_warp_sum(
-        wells, b, tissue, [&](u64 v, double g) { return ball_term(mode, x, n, v, g); },
+        wells, b, tissue, [&](u64 v, double g, u32) { return ball_term(mode, x, n, v, g); },
         [](u64, u32, double) {});
     if (lane == 0) out[w] = sum;
 }
@@ -239,7 +239,7 @@ extern "C" __global__ void ball_parts(Wells wells, LumenSamples tissue, const do
     const double n = mode == FLOW ? 0.0 : node[w];
     const u32 per_row = row_segments(b), leftmost = b.origin[0] / PARTITION_ALIGN;
     const double sum = ball_warp_sum(
-        wells, b, tissue, [&](u64 v, double g) { return ball_term(mode, x, n, v, g); },
+        wells, b, tissue, [&](u64 v, double g, u32) { return ball_term(mode, x, n, v, g); },
         [&](u64 at, u32 s, double part) {
             if (lane % PARTITION_ALIGN == 0) {
                 segments[segment_first[w] + at * per_row + (s - leftmost)] = part;

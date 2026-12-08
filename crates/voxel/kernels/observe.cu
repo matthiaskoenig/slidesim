@@ -37,7 +37,7 @@
 
 constexpr u32 OBS_NONE = 0xffffffffu;
 
-// Whether the values are in single precision, with a register per slot.
+// Whether the values are in single precision, with a fixed-point amount per slot.
 constexpr bool OBS_SINGLE = sizeof(REAL) == 4;
 
 // The threads of a block of every kernel, whole warps (`sums` is a warp per brick).
@@ -73,7 +73,9 @@ struct Observe {
     u64 nx, ny, nz;              // the voxels along x, y and z
     const REAL* y;               // per stored state and slot of the blood: the cells' states
     const u32* beads;            // a bit per voxel, set for a bead's; null in the trees mode
-    const u64* fields;           // per field: the addresses of its values and its registers
+    const u64* fields;           // per field: the addresses of its values and its amounts in fixed
+                                 // point (single precision), and the bits of the double scale
+                                 // of the fixed point, 2^e
     double* outside_sums;        // per field: the compensated sums of the pieces outside the box
     double* partials;            // per brick, region and quantity: a compensated sum
     ObservePhase phase[2];       // the blood's and the bile's
@@ -91,15 +93,17 @@ __device__ __forceinline__ u64 obs_thread() { return (u64)blockIdx.x * blockDim.
 
 // The values of field f.
 __device__ __forceinline__ const REAL* field_u(const Observe& a, int f) {
-    return (const REAL*)a.fields[2 * f];
+    return (const REAL*)a.fields[3 * f];
 }
 
-// The amount `S u` of a cell of the storage `s` at slot `slot` of field f, with its register in
-// single precision (the transport's amounts, kernels/sweep.cu).
+// The amount `S u` of a cell of the storage `s` at slot `slot` of field f; in single precision
+// its fixed-point amount over its scale (the transport's amounts, kernels/sweep.cu).
 __device__ __forceinline__ double amount_of(const Observe& a, int f, double s, u32 slot) {
-    double value = s * (double)field_u(a, f)[slot];
-    if (OBS_SINGLE) value = value + ((const double*)a.fields[2 * f + 1])[slot];
-    return value;
+    if (OBS_SINGLE) {
+        const double scale = __longlong_as_double((long long)a.fields[3 * f + 2]);
+        return (double)((const long long*)a.fields[3 * f + 1])[slot] / scale;
+    }
+    return s * (double)field_u(a, f)[slot];
 }
 
 // The place of `key` among the ascending `values[0..n]`, or n where it is none.

@@ -164,15 +164,21 @@ impl<R: Real> Flows<R> {
             None => None,
         };
         let slot_cell = self.slot_cells();
-        // The residuals are in the order of the bricks ([`Flows::residual`]): each brick's
-        // tissue cells by their position in it, then the nodes.
+        // The residuals ([`Flows::residual`]): in double in the order of the bricks, each brick's
+        // tissue cells by their position in it, then the nodes; in single by slot.
         let mut continuity = vec![0.0; c];
         let dims = self.sizes.dims;
-        let bricks = reduce::brick_count(dims) as u64;
-        let tissue = (0..bricks).flat_map(|b| reduce::brick_voxels(dims, b));
-        let slots = (tissue.map(|v| self.voxel_slot[v as usize])).filter(|&s| s != NONE);
-        for (at, s) in slots.chain(self.node_slot.iter().copied()).enumerate() {
-            continuity[slot_cell[s as usize] as usize] = residual[at].to_f64();
+        if R::PRECISION == contracts::Precision::Single {
+            for (s, r) in residual.iter().enumerate() {
+                continuity[slot_cell[s] as usize] = r.to_f64();
+            }
+        } else {
+            let bricks = reduce::brick_count(dims) as u64;
+            let tissue = (0..bricks).flat_map(|b| reduce::brick_voxels(dims, b));
+            let slots = (tissue.map(|v| self.voxel_slot[v as usize])).filter(|&s| s != NONE);
+            for (at, s) in slots.chain(self.node_slot.iter().copied()).enumerate() {
+                continuity[slot_cell[s as usize] as usize] = residual[at].to_f64();
+            }
         }
         let tissue_cells = c - self.nodes;
         let mut source = vec![

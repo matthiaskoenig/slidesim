@@ -68,18 +68,22 @@ struct CellsArg {
     span: f64,
     atol: f64,
     u: u64,
-    reg: u64,
+    amount: u64,
+    scale: f64,
+    exchanged: u64,
     word: u64,
     y: u64,
     h: u64,
     counts: u64,
     bile_u: u64,
-    bile_reg: u64,
+    bile_amount: u64,
+    bile_scale: f64,
+    bile_exchanged: u64,
     bile_slot: u64,
 }
 
-// The kernels' `Cells` holds 15 fields of 8 bytes.
-const _: () = assert!(std::mem::size_of::<CellsArg>() == 15 * 8);
+// The kernels' `Cells` holds 19 fields of 8 bytes.
+const _: () = assert!(std::mem::size_of::<CellsArg>() == 19 * 8);
 
 // SAFETY: plain old data of the kernels' `Cells`, field for field.
 unsafe impl DeviceRepr for CellsArg {}
@@ -205,7 +209,7 @@ impl DeviceCells {
     /// with a bile link, the bile `bile` on its flows ([`super::Cells::step`]).
     ///
     /// Errors: [`VoxelError::Contract`] for the blood of another transport than the cells'
-    /// (other flows, or another field's registers), the bile of another than theirs (or a bile
+    /// (other flows, or another field's fixed-point amounts), the bile of another than theirs (or a bile
     /// without a bile link, none with one); [`VoxelError::CellStep`] naming the voxel of
     /// the least failing slot (the sweep's order, not the voxels'); [`VoxelError::Solver`] for a
     /// status the integrator does not define; [`VoxelError::Cuda`] where a launch or a copy
@@ -368,8 +372,9 @@ impl DeviceTime {
 struct BileOnDevice<R: CellsReal> {
     /// The flows of the bile's transport, whose voxels' slots the slots' map was made from.
     flows: Arc<Flows<R>>,
-    /// The registers of the bile's transport: with the flows, which transport it is.
-    register: u64,
+    /// The fixed-point amounts of the bile's transport (single precision): with the flows, which
+    /// transport it is.
+    amount: u64,
     /// The bile's slot of each slot of the blood's flows ([`NONE`] for a node).
     slot: Buffer<u32>,
 }
@@ -383,8 +388,9 @@ struct GpuCells<R: CellsReal> {
     /// The flows of the transport the cells exchange with, whose words and voxels' slots they
     /// read.
     flows: Arc<Flows<R>>,
-    /// The registers of the transport's blood: with the flows, which transport it is.
-    register: u64,
+    /// The fixed-point amounts of the transport's blood (single precision): with the flows, which
+    /// transport it is.
+    amount: u64,
     /// The bile's field, where the cells have a bile link.
     bile: Option<BileOnDevice<R>>,
     /// The shares of the tissue's phases, the blood's the field's porosity.
@@ -442,7 +448,7 @@ impl<R: CellsReal> GpuCells<R> {
                 Some(f) if f.device.ordinal() != device.ordinal() => {
                     return Err(super::other_device());
                 }
-                Some(f) if on_flows(bile_blood, f) => Some((Arc::clone(f), bile_blood.register)),
+                Some(f) if on_flows(bile_blood, f) => Some((Arc::clone(f), bile_blood.amount)),
                 Some(_) => {
                     return Err(super::invalid(
                         "the cells link the bile of a transport on its own flows, got the bile \
@@ -480,12 +486,12 @@ impl<R: CellsReal> GpuCells<R> {
         let partials = Buffer::zeros(&device, 2 * brick_count * model.amount_count())?;
         let bile = match bile_flows {
             None => None,
-            Some((bile_flows, register)) => {
+            Some((bile_flows, amount)) => {
                 let map = bile_slots(&flows, &bile_flows)?;
                 Some(BileOnDevice {
                     slot: Buffer::from_host(&device, &map)?,
                     flows: bile_flows,
-                    register,
+                    amount,
                 })
             }
         };
@@ -493,7 +499,7 @@ impl<R: CellsReal> GpuCells<R> {
             device: device.clone(),
             model,
             flows,
-            register: blood.register,
+            amount: blood.amount,
             bile,
             shares,
             volume: blood.volume,
@@ -508,7 +514,7 @@ impl<R: CellsReal> GpuCells<R> {
             _released: Released(device),
         };
         let stream = cells.device.stream();
-        let arg = cells.arg([0, 0], [0, 0], 0.0);
+        let arg = cells.arg(None, None, 0.0);
         let mut builder = stream.launch_builder(&cells.k.start);
         builder.arg(&arg);
         // SAFETY: the argument is the kernel's `Cells`; the stored states hold a value per stored
@@ -519,11 +525,14 @@ impl<R: CellsReal> GpuCells<R> {
         Ok(cells)
     }
 
-    /// The kernels' arguments for the blood's values at the device address `u` and its registers
-    /// at `reg` (0 for a kernel which reads no blood), the bile's at `bile` (0 for none) and the
-    /// split step `span` in the model's time.
-    fn arg(&self, [u, reg]: [u64; 2], [bile_u, bile_reg]: [u64; 2], span: f64) -> CellsArg {
+    /// The kernels' arguments for the blood `blood` and the bile `bile` (none for a kernel which
+    /// reads no blood, or no bile: 0 for its addresses) and the split step `span` in the model's
+    /// time.
+    fn arg(&self, blood: Option<&DeviceBlood>, bile: Option<&DeviceBlood>, span: f64) -> CellsArg {
         let stream = self.device.stream();
+        let at = |b: Option<&DeviceBlood>| b.map_or((0, 0, 1.0, 0), |b| (b.u, b.amount, b.scale, b.exchanged));
+        let (u, amount, scale, exchanged) = at(blood);
+        let (bile_u, bile_amount, bile_scale, bile_exchanged) = at(bile);
         CellsArg {
             slots: self.flows.cells as u64,
             blood: self.shares.blood,
@@ -532,13 +541,17 @@ impl<R: CellsReal> GpuCells<R> {
             span,
             atol: self.model.integration_atol(self.shares),
             u,
-            reg,
+            amount,
+            scale,
+            exchanged,
             word: address(&self.flows.word, stream),
             y: address(&self.y, stream),
             h: address(&self.h, stream),
             counts: address(&self.counts, stream),
             bile_u,
-            bile_reg,
+            bile_amount,
+            bile_scale,
+            bile_exchanged,
             bile_slot: (self.bile.as_ref()).map_or(0, |b| address(&b.slot, stream)),
         }
     }
@@ -587,17 +600,17 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         t1: f64,
     ) -> Result<(), VoxelError> {
         let ours = R::flows_of(flows).is_some_and(|f| Arc::ptr_eq(f, &self.flows));
-        if !(ours && blood.register == self.register && on_flows(blood, &self.flows)) {
+        if !(ours && blood.amount == self.amount && on_flows(blood, &self.flows)) {
             return Err(other_blood());
         }
-        let bile_at = match (&bile, &self.bile) {
-            (None, None) => [0, 0],
+        let bile = match (&bile, &self.bile) {
+            (None, None) => None,
             (Some((b, f)), Some(theirs))
                 if R::flows_of(f).is_some_and(|f| Arc::ptr_eq(f, &theirs.flows))
-                    && b.register == theirs.register
+                    && b.amount == theirs.amount
                     && on_flows(b, &theirs.flows) =>
             {
-                [b.u, b.register]
+                Some(b)
             }
             _ => return Err(super::other_bile()),
         };
@@ -606,15 +619,15 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         (stream.memcpy_htod(&start, &mut self.counts.slice))
             .map_err(|e| cuda_error("the cells' counts to the device", e))?;
         let span = (t1 - t0) / self.model.time_unit_s;
-        let arg = self.arg([blood.u, blood.register], bile_at, span);
+        let arg = self.arg(Some(blood), bile, span);
         let mut time = (self.time.lock()).unwrap_or_else(|e| e.into_inner());
         time.around(&stream, || {
             let mut builder = stream.launch_builder(&self.k.couple);
             builder.arg(&arg);
-            // SAFETY: the argument is the kernel's `Cells`: the blood's values and registers and
-            // the words are the transport's of the flows the cells keep alive, a value per slot
-            // (the registers in single precision, which alone reads them); the stored states,
-            // steps and counts the cells' own, of their sizes.
+            // SAFETY: the argument is the kernel's `Cells`: the blood's values and amounts, its
+            // exchange's slots and the words are the transport's of the flows the cells keep
+            // alive, a value per slot (the amounts and slots in single precision, which alone
+            // reads them); the stored states, steps and counts the cells' own, of their sizes.
             unsafe { builder.launch(linear(self.flows.cells, CELL_THREADS)) }
                 .map(|_| ())
                 .map_err(|e| cuda_error("the kernel couple", e))
@@ -649,7 +662,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         let brick_count = reduce::brick_count(dims);
         let count = self.model.amount_count();
         let stream = self.device.stream();
-        let arg = self.arg([0, 0], [0, 0], 0.0);
+        let arg = self.arg(None, None, 0.0);
         let slot = address(&self.flows.voxel_slots, stream);
         let [nx, ny, nz] = dims.map(|n| n as u64);
         let out = address(&partials, stream);
@@ -738,7 +751,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
     ) -> Result<PendingLevels, VoxelError> {
         assert!(j < self.model.stored.len(), "a stored state");
         let stream = self.device.stream();
-        let arg = self.arg([0, 0], [0, 0], 0.0);
+        let arg = self.arg(None, None, 0.0);
         let slot = address(&self.flows.voxel_slots, stream);
         let voxels = self.flows.sizes.voxels;
         let j = j as u64;

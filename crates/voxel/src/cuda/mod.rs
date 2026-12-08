@@ -427,7 +427,7 @@ impl CudaDevice {
 
     /// The PTX of `source` for `precision` with the [`FIXED_OPTIONS`] and the options `flags`,
     /// from the cache or compiled (and then cached).
-    fn ptx(
+    pub(crate) fn ptx(
         &self,
         name: &str,
         source: &str,

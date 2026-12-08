@@ -285,6 +285,32 @@ pub(crate) fn weight(inside: u32, tissue: f32) -> f64 {
     f64::from(inside) / SAMPLES as f64 * f64::from(tissue)
 }
 
+/// A pressure in single precision as a pair of floats `(hi, lo)`: `hi` the pressure `p` rounded
+/// to float, `lo` the rest `p - hi` (exact in double) rounded to float (`wells.cuh`'s
+/// `split_pressure`).
+pub(crate) fn split_pressure(p: f64) -> (f32, f32) {
+    let hi = p as f32;
+    (hi, (p - f64::from(hi)) as f32)
+}
+
+/// The flow from its node into its voxel of a well's link in single precision, `g (p_n - p_v)` in
+/// float from the ball's `G / W` rounded to float once (`gw`), the voxel's weight `inside /
+/// SAMPLES * t` and the pressures' difference from their pairs ([`split_pressure`]), each in this
+/// order: what the single precision sweep walks and stores (`wells.cuh`'s `link_flow_single`, the
+/// same bits). Positive into the voxel, negative into the node, 0 for none.
+pub(crate) fn link_flow_single(
+    gw: f32,
+    inside: u32,
+    t: f32,
+    pn: (f32, f32),
+    pv: (f32, f32),
+) -> f32 {
+    let weight = inside as f32 * (1.0 / SAMPLES as f32) * t;
+    let g = gw * weight;
+    let dp = (pn.0 - pv.0) + (pn.1 - pv.1);
+    g * dp
+}
+
 impl Wells {
     /// The wells of the terminals of `graph` on `grid` with the tissue fractions of `fractions`,
     /// the tissue's conductivity `sigma` in um^2/(s Pa), the balls' radius `ball_um` and the
@@ -450,6 +476,25 @@ impl Wells {
         mut f: impl FnMut(usize, usize, usize, f64),
     ) {
         let well = &self.wells[w];
+        self.for_each_inside_in_segments(w, fractions, |at, segment, v, inside, t| {
+            let w_v = weight(inside, t);
+            if w_v > 0.0 {
+                f(at, segment, v, well.conductance * w_v / well.weight);
+            }
+        });
+    }
+
+    /// Calls `f` with the row, the segment, the voxel, its samples inside the ball and its tissue
+    /// fraction of each voxel of the box of the well `w` with a sample inside its ball, in the
+    /// order of the voxels ([`Wells::for_each_link_in_segments`], which takes those of a weight
+    /// above 0 of them).
+    pub(crate) fn for_each_inside_in_segments(
+        &self,
+        w: usize,
+        fractions: &Fractions,
+        mut f: impl FnMut(usize, usize, usize, u32, f32),
+    ) {
+        let well = &self.wells[w];
         let [_, sy, sz] = well.size.map(|n| n as usize);
         let [ox, oy, oz] = well.origin.map(|n| n as usize);
         let [nx, ny, _] = self.dims;
@@ -461,11 +506,8 @@ impl Wells {
                 let base = ox + nx * (oy + y + ny * (oz + z));
                 for x in usize::from(row.first)..usize::from(row.end) {
                     let v = base + x;
-                    let w_v = weight(row.inside(x, samples), fractions.tissue(v));
-                    if w_v > 0.0 {
-                        let segment = (ox + x) / partition::ALIGN;
-                        f(at, segment, v, well.conductance * w_v / well.weight);
-                    }
+                    let segment = (ox + x) / partition::ALIGN;
+                    f(at, segment, v, row.inside(x, samples), fractions.tissue(v));
                 }
             }
         }
@@ -503,6 +545,23 @@ impl Wells {
     /// index) of the tissue fraction `tissue`, in the order of the wells: those whose balls hold
     /// a sample of it, where its tissue fraction is above 0.
     pub fn for_each_covering(&self, v: usize, tissue: f32, mut f: impl FnMut(usize, f64)) {
+        self.for_each_covering_inside(v, tissue, |w, inside| {
+            let w_v = weight(inside, tissue);
+            if w_v > 0.0 {
+                f(w, self.conductance(w, w_v));
+            }
+        });
+    }
+
+    /// Calls `f` with the well and the voxel's samples inside its ball of each well whose ball
+    /// holds a sample of the voxel `v` (its linear index), in the order of the wells, where its
+    /// tissue fraction `tissue` is above 0 ([`Wells::for_each_covering`]).
+    pub(crate) fn for_each_covering_inside(
+        &self,
+        v: usize,
+        tissue: f32,
+        mut f: impl FnMut(usize, u32),
+    ) {
         if self.wells.is_empty() || tissue.is_nan() || tissue <= 0.0 {
             return;
         }
@@ -515,14 +574,17 @@ impl Wells {
         for &w in &bins.wells[range] {
             let w = w as usize;
             let inside = self.inside(w, ijk);
-            if inside == 0 {
-                continue;
-            }
-            let w_v = weight(inside, tissue);
-            if w_v > 0.0 {
-                f(w, self.conductance(w, w_v));
+            if inside != 0 {
+                f(w, inside);
             }
         }
+    }
+
+    /// The ball's `G / W` of the well `w` rounded to float once, as the single precision sweep
+    /// walks its links with it ([`link_flow_single`]).
+    pub(crate) fn gw_single(&self, w: usize) -> f32 {
+        let well = &self.wells[w];
+        (well.conductance / well.weight) as f32
     }
 
     /// The wells of each of `nodes` nodes in compressed rows: node `n`'s are
