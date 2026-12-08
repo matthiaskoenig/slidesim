@@ -54,7 +54,9 @@ pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String>
 
 /// Checks, from the assembled problems before they are solved, the blood's `problem` and with
 /// the bile phase the bile's `bile`, that the run's parts on the device fit its free memory
-/// `free` in `precision` ([`ensure_run_fits`]): each phase's perfusion solve
+/// `free` of its `total` in `precision`, and returns whether their flows store the well links,
+/// which they do wherever that leaves a tenth of the card free ([`ensure_run_fits`]): each
+/// phase's perfusion solve
 /// ([`solve_bytes`]), the build of its flows and the transports of its fields of `fields`, the
 /// bile's solve and build beside the blood's flows, the cells of the cell model `cells` where the
 /// run has them and the observation of the counts `observe` where it takes curves, which the run
@@ -72,7 +74,8 @@ pub(super) fn ensure_fields_fit(
     observe: Option<ObserveSizes>,
     precision: Precision,
     free: u64,
-) -> Result<(), VoxelError> {
+    total: u64,
+) -> Result<bool, VoxelError> {
     let of_phase = |phase: Phase| -> Vec<&str> {
         (fields.iter().filter(|f| f.phase == phase))
             .map(|f| f.id.as_str())
@@ -95,6 +98,7 @@ pub(super) fn ensure_fields_fit(
         observe.as_ref(),
         precision,
         free,
+        total,
     )
 }
 
@@ -552,9 +556,9 @@ mod tests {
     use crate::bile::Phases;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, LumenSizes, ObserveSizes, POOL_CHUNK, PhaseNeed, cells_bytes, early_depth,
-        ensure_run_fits, flows_bytes, observe_bytes, output_bytes, plan_build_bytes, solve_bytes,
-        sweep_bytes, transport_bytes,
+        FlowCounts, LumenSizes, ObserveSizes, POOL_CHUNK, PhaseNeed, can_store_well_links,
+        cells_bytes, early_depth, ensure_run_fits, flows_bytes, observe_bytes, output_bytes,
+        plan_build_bytes, solve_bytes, sweep_bytes, transport_bytes,
     };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
@@ -603,7 +607,7 @@ mod tests {
                 ..sizes
             };
             assert_eq!(early_depth(&many), 8 * span);
-            let room = FlowCounts::room(&sizes, precision);
+            let room = FlowCounts::room(&sizes);
             let flows = flows_bytes(&sizes, &room, precision);
             let output = output_bytes(&sizes);
             let one = sweep_bytes(&sizes, depth, precision);
@@ -682,6 +686,7 @@ mod tests {
                         observe.as_ref(),
                         precision,
                         free,
+                        free,
                     )
                 };
                 assert!(fit(cells, observe, bound).is_ok());
@@ -705,7 +710,7 @@ mod tests {
                 solve: 5 * POOL_CHUNK + 1,
                 ..blood(&sizes, &[])
             };
-            let fit = |free| ensure_run_fits(&solve, None, None, None, precision, free);
+            let fit = |free| ensure_run_fits(&solve, None, None, None, precision, free, free);
             assert!(fit(6 * POOL_CHUNK).is_ok());
             let refused = fit(6 * POOL_CHUNK - 1);
             let Err(VoxelError::Memory { part, needed, .. }) = refused else {
@@ -803,12 +808,19 @@ mod tests {
             beads: false,
         };
         for precision in [Precision::Single, Precision::Double] {
-            let held = |sizes: &PlanSizes| {
-                flows_bytes(sizes, &FlowCounts::room(sizes, precision), precision) + output_bytes(sizes)
+            // The flows of a phase with its well links stored where `stored` and it can store
+            // them, else walked.
+            let room = |sizes: &PlanSizes, stored: bool| {
+                FlowCounts::room_with(sizes, stored && can_store_well_links(sizes))
             };
-            let transport = |sizes: &PlanSizes| {
-                let room = FlowCounts::room(sizes, precision);
-                transport_bytes(sizes, &room, early_depth(sizes), precision)
+            let held = |sizes: &PlanSizes, stored: bool| {
+                flows_bytes(sizes, &room(sizes, stored), precision) + output_bytes(sizes)
+            };
+            let transport = |sizes: &PlanSizes, stored: bool| {
+                transport_bytes(sizes, &room(sizes, stored), early_depth(sizes), precision)
+            };
+            let build = |sizes: &PlanSizes, stored: bool| {
+                plan_build_bytes(sizes, &room(sizes, stored), precision)
             };
             let (blood_solve, bile_solve) = (
                 solve_bytes(blood_problem, false, precision).unwrap(),
@@ -817,19 +829,34 @@ mod tests {
             for observe in [None, Some(observed)] {
                 let o = observe.map_or(0, |o| observe_bytes(&o));
                 let pool = |bytes: u64| (bytes + o).next_multiple_of(POOL_CHUNK);
+                // The layout of the well links the run takes where its free memory is the
+                // card's: stored where that takes no more than walking (`ensure_run_fits`).
+                let layout = |need: &dyn Fn(bool) -> u64| need(true).min(need(false));
                 // The blood's field alone: its flows are held through the bile's solve.
-                let solves = [blood_solve, held(&blood) + bile_solve];
-                let steps = held(&blood) + transport(&blood);
-                let build = plan_build_bytes(&blood, &FlowCounts::room(&blood, precision), precision);
-                let need = pool(*solves.iter().max().unwrap());
+                let solves = |stored| [blood_solve, held(&blood, stored) + bile_solve];
+                let steps = |stored| held(&blood, stored) + transport(&blood, stored);
+                let transport_need = |stored| pool(build(&blood, stored).max(steps(stored)));
+                let need = layout(&|stored| {
+                    pool(*solves(stored).iter().max().unwrap()).max(transport_need(stored))
+                });
                 assert!(
-                    need > pool(build.max(steps)) && need > pool(blood_solve),
+                    need > layout(&transport_need) && need > pool(blood_solve),
                     "{precision:?}: the bile's solve {need}, the transport's {}",
-                    pool(build.max(steps))
+                    layout(&transport_need)
                 );
                 let fields = [ged.clone()];
                 let fit = |bile, free| {
-                    ensure_fields_fit(blood_problem, bile, &fields, None, observe, precision, free)
+                    let observe = observe;
+                    ensure_fields_fit(
+                        blood_problem,
+                        bile,
+                        &fields,
+                        None,
+                        observe,
+                        precision,
+                        free,
+                        free,
+                    )
                 };
                 assert!(fit(Some(bile_problem), need).is_ok());
                 let refused = fit(Some(bile_problem), need - 1);
@@ -855,16 +882,29 @@ mod tests {
                 // beside them. At 1000 um the builds and the steps are the largest part, named
                 // as the transport of both phases' fields.
                 let fields = [ged.clone(), ged_bile.clone()];
-                let steps = steps + held(&bile) + transport(&bile);
-                let builds = build.max(held(&blood) + plan_build_bytes(&bile, &FlowCounts::room(&bile, precision), precision));
-                let need = pool(builds.max(steps));
+                let both = |stored| {
+                    let steps = steps(stored) + held(&bile, stored) + transport(&bile, stored);
+                    let beside = held(&blood, stored) + build(&bile, stored);
+                    pool(build(&blood, stored).max(beside).max(steps))
+                };
+                let need = layout(&both);
+                let solves = layout(&|stored| pool(*solves(stored).iter().max().unwrap()));
                 assert!(
-                    need > pool(*solves.iter().max().unwrap()),
-                    "{precision:?}: the transport's {need}, the solves' {solves:?}"
+                    need > solves,
+                    "{precision:?}: the transport's {need}, the solves' {solves}"
                 );
                 let fit = |free| {
                     let bile = Some(bile_problem);
-                    ensure_fields_fit(blood_problem, bile, &fields, None, observe, precision, free)
+                    ensure_fields_fit(
+                        blood_problem,
+                        bile,
+                        &fields,
+                        None,
+                        observe,
+                        precision,
+                        free,
+                        free,
+                    )
                 };
                 assert!(fit(need).is_ok());
                 let refused = fit(need - 1);
@@ -916,7 +956,7 @@ mod tests {
             beads: false,
         };
         for precision in [Precision::Single, Precision::Double] {
-            let build = plan_build_bytes(&sizes, &FlowCounts::room(&sizes, precision), precision);
+            let build = plan_build_bytes(&sizes, &FlowCounts::room(&sizes), precision);
             // At least the pool's step, which the driver takes for the observation at the least.
             let observe = observe_bytes(&observed);
             assert!(observe >= POOL_CHUNK, "{observe}");
@@ -927,6 +967,7 @@ mod tests {
                     None,
                     observed,
                     precision,
+                    free,
                     free,
                 )
             };

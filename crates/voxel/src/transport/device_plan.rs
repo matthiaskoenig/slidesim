@@ -38,8 +38,8 @@ use rayon::prelude::*;
 use super::plan::{NONE, PlanSizes, boundary_order};
 use super::pyramid::Pyramid;
 use crate::cuda::memory::{
-    BEAD_GROUP, Buffer, FlowCounts, OUTPUT_PART, Released, WALK_BYTES, output_bytes,
-    plan_build_bytes, stores_well_links,
+    BEAD_GROUP, Buffer, FlowCounts, OUTPUT_PART, Released, WALK_BYTES, build_stores_well_links,
+    can_store_well_links, output_bytes, plan_build_bytes,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, WellLinks, WellsArg, wells_source};
@@ -448,6 +448,9 @@ pub(crate) struct Flows<R: Real> {
     /// In single precision the storage of each node in um^3 as a float, the sweep's; `None` in
     /// double.
     pub(crate) node_storage_single: Option<Buffer<f32>>,
+    /// In single precision the sum of each node's in-flows in um^3/s as a float (`plan.cu`'s
+    /// `node_rows`): the sweep's `q_in` of the node, which the flows fix; `None` in double.
+    pub(crate) node_in_flow: Option<Buffer<f32>>,
     /// The wells in the trees mode.
     pub(crate) wells: Option<FlowWells<R>>,
     /// Where each node's in-flows start, and the end of the last.
@@ -566,7 +569,7 @@ pub(crate) struct WalkedLinks {
 }
 
 /// How the flows hold the well links: stored, or walked from the balls at each use, with the
-/// same bits ([`crate::cuda::memory::keeps_well_links`]).
+/// same bits ([`crate::cuda::memory::stores_well_links`]).
 pub(crate) enum FlowLinks<R: Real> {
     /// In compressed rows.
     Stored(Box<StoredLinks<R>>),
@@ -639,6 +642,20 @@ pub(crate) struct FlowArrays {
 }
 
 impl FlowsIn {
+    /// How the flows hold the well links; `None` without wells.
+    pub(crate) fn well_links(&self) -> Option<contracts::VoxelWellLinks> {
+        fn of<R: Real>(f: &Flows<R>) -> Option<contracts::VoxelWellLinks> {
+            f.wells.as_ref().map(|w| match w.links {
+                FlowLinks::Stored(_) => contracts::VoxelWellLinks::Stored,
+                FlowLinks::Walked(_) => contracts::VoxelWellLinks::Walked,
+            })
+        }
+        match self {
+            FlowsIn::Single(f) => of(f),
+            FlowsIn::Double(f) => of(f),
+        }
+    }
+
     /// The run's one pyramid ([`Flows::pyramid`]).
     pub(crate) fn pyramid(&self) -> &Pyramid {
         match self {
@@ -700,8 +717,8 @@ impl DeviceFlows {
     /// has one ([`DevicePerfusion::upload`]); per node its in-flows. The conductances are freed
     /// once the flows are built, the pressures once the rows are: of the perfusion the flows keep
     /// nothing, but where the sweep walks the wells' balls (in place of the well links stored,
-    /// where a run does not keep them, [`crate::cuda::memory::keeps_well_links`]), the voxels'
-    /// pressures.
+    /// where the card has no room for them, [`crate::cuda::memory::stores_well_links`]), the
+    /// voxels' pressures.
     ///
     /// Errors: [`VoxelError::Contract`] for a perfusion that is not that of `problem` (its
     /// arrays' lengths, its volume source's bits), wells beside beads and a node without a finite
@@ -1588,16 +1605,17 @@ fn brick_firsts(dims: [usize; 3], voxel_slot: &[u32]) -> Vec<u32> {
 
 /// The wavefronts of the slots by wavefront `offsets`, and the tasks of the nodes `balls` whose
 /// balls flow into them (at their slots `node_slot`): per ball and well a task per 32 of its
-/// box's rows, in the order of the balls' slots.
+/// box's rows, in the order of the balls' slots; none where not `tasked`.
 fn wavefronts(
     problem: &PerfusionProblem,
     offsets: &[u32],
     balls: &[bool],
     node_slot: &[u32],
+    tasked: bool,
 ) -> (Vec<Wavefront>, Vec<BallTaskArg>) {
     let (node_well_start, node_wells) = problem.wells.by_node(balls.len());
     let mut ball_nodes: Vec<(u32, u32)> = (0..balls.len())
-        .filter(|&n| balls[n])
+        .filter(|&n| tasked && balls[n])
         .map(|n| (node_slot[n], n as u32))
         .collect();
     ball_nodes.sort_unstable();
@@ -1686,12 +1704,12 @@ impl<R: Real> Flows<R> {
         let held = perfusion.bytes();
         let stored = match links {
             WellLinks::FromBalls => false,
-            WellLinks::Stored => sizes.wells.wells > 0,
+            WellLinks::Stored => can_store_well_links(&sizes),
             WellLinks::WhereKept => {
                 // The flows are made once the perfusion's arrays are given back.
                 device.release_memory()?;
                 let free = device.free_memory()?.saturating_add(held);
-                stores_well_links(&sizes, R::PRECISION, free, device.total_memory())
+                build_stores_well_links(&sizes, R::PRECISION, free, device.total_memory())
             }
         };
         let room = FlowCounts::room_with(&sizes, stored);
@@ -1783,8 +1801,15 @@ impl<R: Real> Flows<R> {
         device.synchronize()?;
         let link_time = linking.elapsed().as_secs_f64();
         let noding = Instant::now();
+        let single = R::PRECISION == Precision::Single;
+        let node_in_flow = if single {
+            Some(Buffer::<f32>::zeros(device, nodes)?)
+        } else {
+            None
+        };
+        let in_flow = node_in_flow.as_ref().map_or(0, |b| address(b, s));
         // A warp per node, with the flags of the wells into their nodes.
-        launch!(s, b.k.node_rows, linear(nodes * 32, THREADS), &a)?;
+        launch!(s, b.k.node_rows, linear(nodes * 32, THREADS), &a, &in_flow)?;
         device.synchronize()?;
         device.note_free_memory()?;
         drop(into_node);
@@ -1825,7 +1850,6 @@ impl<R: Real> Flows<R> {
             root_flow_d,
         ));
         drop((node_well_start, node_wells));
-        let single = R::PRECISION == Precision::Single;
         let walked = match (device_wells, segment_first) {
             (Some(wells), Some(segment_first)) if !stored => {
                 let gw = if single {
@@ -1883,8 +1907,12 @@ impl<R: Real> Flows<R> {
             bricked
         };
 
-        // The wavefronts and the balls' tasks, the nodes' in-flows, on the host.
-        let (wavefronts, tasks) = wavefronts(problem, &order.offsets, &balls, &order.node_slot);
+        // The wavefronts and the balls' tasks, the nodes' in-flows, on the host. Walking the
+        // balls in single precision, the tissue cells book their links into the nodes, which
+        // have no tasks.
+        let tasked = stored || !single;
+        let (wavefronts, tasks) =
+            wavefronts(problem, &order.offsets, &balls, &order.node_slot, tasked);
         let task_count = tasks.len() as u64;
         let link_of = match (stored_links, walked) {
             (Some(stored), _) => Some(FlowLinks::Stored(Box::new(stored))),
@@ -1969,6 +1997,7 @@ impl<R: Real> Flows<R> {
             sinks_carried: Mutex::new(Vec::new()),
             node_storage: Buffer::from_host(device, &storage)?,
             node_storage_single,
+            node_in_flow,
             wells,
             node_start: Buffer::from_host(device, &node_start)?,
             node_split: Buffer::from_host(device, &node_split)?,

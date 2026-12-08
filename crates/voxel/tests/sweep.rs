@@ -2,7 +2,6 @@
 //! sweep over the wavefronts of the upwind graph, the diffusion explicit, at steps up to 100
 //! times the explicit scheme's stable step within the diffusion bound.
 
-
 use contracts::{Coefficient, Condition, FieldSpec, Inflow, Phase, Precision, VoxelOptions};
 use vessels::TreeId;
 use voxel::perfusion::{self, PerfusionSolution, VolumeSource};

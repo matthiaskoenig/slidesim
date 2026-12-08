@@ -56,7 +56,11 @@ fn the_bile_root_drains_what_the_tissue_secretes() {
     let phases = set_10_phases(1000.0, s);
     let problem = &phases.bile;
     assert_eq!(problem.phase, Phase::Bile);
-    assert!(problem.fractions.shares_samples_with(&phases.blood.fractions));
+    assert!(
+        problem
+            .fractions
+            .shares_samples_with(&phases.blood.fractions)
+    );
     assert!(problem.graph.nodes.iter().all(|n| n.tree == TreeId::B));
     assert_eq!(problem.root_pa, vec![bile.root_pressure_pa]);
     let source = VolumeSource {
@@ -197,7 +201,9 @@ fn plane_without_balls(problem: &PerfusionProblem) -> (usize, usize, bool) {
             } else {
                 layer > 0
             };
-            beyond && (0..grid.len()).any(|v| tissue.tissue(v) > 0.0 && (grid.ijk(v)[d] >= layer) == above)
+            beyond
+                && (0..grid.len())
+                    .any(|v| tissue.tissue(v) > 0.0 && (grid.ijk(v)[d] >= layer) == above)
         })
         .expect("a side of a plane without a voxel of a ball")
 }

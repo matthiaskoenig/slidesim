@@ -5,8 +5,8 @@
 use contracts::Phase;
 use rayon::prelude::*;
 
-use crate::transport::plan::NONE;
 use crate::fractions::lumen_of;
+use crate::transport::plan::NONE;
 use crate::{Grid, PerfusionProblem, VesselGraph};
 
 /// The lumen of the voxels of a grid of one phase ([`LumenMap::of`]): the blood's, of the trees

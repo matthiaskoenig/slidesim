@@ -816,6 +816,41 @@ fn the_cells_on_the_gpu_take_the_blood_of_their_transport_in_its_precision() {
 }
 
 #[test]
+fn the_cells_launch_once_per_step_of_their_transport() {
+    // The gadoxetate model on the closed box in single precision: the transport folds what the
+    // cells exchange into its totals at each step, its slots holding one launch's, so a second
+    // split step of the cells before a step of the transport is refused, and after a step the
+    // cells step again; the fixed-point balance stays 0 throughout.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (gadoxetate, _) = gadoxetate();
+    let model = Arc::new(CellModel {
+        rtol: 1e-4,
+        ..gadoxetate
+    });
+    let precision = Precision::Single;
+    let (mut transport, _) = closed_box_on(&dev, precision, |_| 1.0, |_| {});
+    let mut cells =
+        Cells::new(Arc::clone(&model), &mut transport, None, 0.0, 1, precision).unwrap();
+    transport.advance(BOX_SPLIT / 2.0).unwrap();
+    cells.step(&mut transport, None, 0.0, BOX_SPLIT).unwrap();
+    let error = cells
+        .step(&mut transport, None, 0.0, BOX_SPLIT)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the cells launch once per step of their transport at most: a second launch before the \
+         transport's next step is refused"
+    );
+    assert_eq!(transport.fixed_balance().unwrap(), Some(0));
+    transport.advance(BOX_SPLIT).unwrap();
+    cells
+        .step(&mut transport, None, BOX_SPLIT, 2.0 * BOX_SPLIT)
+        .unwrap();
+    transport.advance(2.0 * BOX_SPLIT).unwrap();
+    assert_eq!(transport.fixed_balance().unwrap(), Some(0));
+}
+
+#[test]
 fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
     // The cells of the gadoxetate model on the closed box: the bytes their buffers hold are those
     // counted ([`cells_buffers`]), all given back when they are dropped; in single precision
@@ -1024,7 +1059,11 @@ fn two_links_in_float_drift_less_than_1e_6_per_hour() {
     for s in 0..(3600.0 / BOX_SPLIT) as usize {
         let t = BOX_SPLIT * s as f64;
         two_link_step(&mut blood, &mut bile, &mut cells, t, BOX_SPLIT).unwrap();
-        assert_eq!(blood.fixed_balance().unwrap(), Some(0), "the blood after {s}");
+        assert_eq!(
+            blood.fixed_balance().unwrap(),
+            Some(0),
+            "the blood after {s}"
+        );
         assert_eq!(bile.fixed_balance().unwrap(), Some(0), "the bile after {s}");
     }
     let end = pools(&blood, &bile, &cells);

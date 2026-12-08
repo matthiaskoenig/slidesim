@@ -197,7 +197,9 @@ impl Fractions {
     /// The share of each voxel the lumen of the biliary tree B fills where it fills some: the
     /// voxels ascending ([`Grid::index`]) with their shares ([`lumen_of`] of their samples).
     pub fn bile_lumen(&self) -> Vec<(u64, f32)> {
-        (self.bile_lumen.iter()).map(|&(v, m)| (v, lumen_of(m))).collect()
+        (self.bile_lumen.iter())
+            .map(|&(v, m)| (v, lumen_of(m)))
+            .collect()
     }
 
     /// The share of the voxel `voxel` (its index, [`Grid::index`]) the lumen of the biliary tree

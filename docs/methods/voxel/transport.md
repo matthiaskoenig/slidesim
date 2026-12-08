@@ -444,12 +444,16 @@ values at once, took the step's extra time over the booking per block of slots i
 length, the parity of the value buffers and the inflows at its start and end are read from a device
 buffer, so one graph serves every step.
 
-**The wells.** A well link of the trees mode is stored once where the sweep with it keeps within 64
-bytes per voxel in `float` and a tenth of the card free (set 10 at 200 um), or takes no more than
-walking them would, else walked from the wells' balls at each use, the voxels' pressures and
-fractions kept (9 bytes per voxel, set 1000 at 100 um, whose 6.7e8 links would take 22 more): each
-flow \(g\,(p_n - p_v)\) computed as the build computes a stored one, so either way gives the same
-bits. In double the flow is in double, rounded once. In single it is in `float`: the ball's \(G /
+**The wells.** A well link of the trees mode is stored once wherever the run with it leaves a
+tenth of the card free, or walking them would take no less (set 10 at 200 um on any card, set 1000
+at 100 um on one RTX 4090: 84.2 bytes per voxel), else walked from the wells' balls at each use,
+the voxels' pressures and fractions kept (9 bytes per voxel; set 1000 at 100 um 62.0 bytes per
+voxel, whose 6.7e8 links stored take 22 more): each flow \(g\,(p_n - p_v)\) computed as the build
+computes a stored one, so either way gives the same bits. A run chooses in its early check, before
+the perfusion, which counts the need of both (the build of the flows and the arrays held after it,
+with every field, the cells and the observation) and the card's size; the build takes its choice,
+and the run's summary names it (`well_links`, [Usage](../../usage.md)). The limit of 64 bytes per
+voxel bounds the walked layout, which a run of the goal's size takes; stored, a step is faster. In double the flow is in double, rounded once. In single it is in `float`: the ball's \(G /
 W\) rounded to `float` once (4 bytes a well), the voxel's weight, and the difference of the two
 pressures each held as a pair of floats (`hi` the pressure rounded to `float`, `lo` the rest
 rounded, 8 bytes a voxel, the double's), \((\text{hi}_n - \text{hi}_v) + (\text{lo}_n -
@@ -469,11 +473,17 @@ stored, some 1.5 us more per wavefront, the dependent loads through the bins and
 1000 at 100 um, whose balls are 80 voxels wide (a voxel passes some 9 boxes of its bin to find its
 3.4 links, a ball's row some 80 voxels), walking takes most of the step. In single with the amounts
 in fixed point it took 501 ms, of which the sweep without any walk 95 ms, the tissue cells' walks
-some 260 and the balls' rows some 145; the single precision walk now takes the wells of a bin and
-the voxels of a row four at a time, their loads issued side by side, and the step is 409 ms (451 ms
-walked with the sums in double before), against 141 ms with the links stored (medians of
-alternating runs of 120 steps on one RTX 4090, with the uncalibrated perfusion of the stored
-build's time on both, so the same flows): still some three times the step of the links stored. Stored,
+some 260 and the balls' rows some 145; the single precision walk takes the wells of a bin and the
+voxels of a row four at a time, their loads issued side by side (409 ms, 451 ms walked with the
+sums in double before). In single no node walks its balls' rows: each tissue cell books its links
+into their nodes as it walks its balls (see [Precision, balance and
+determinism](#precision-balance-and-determinism)), and the step is 389 ms against 426 ms walking
+the rows too, and 230 ms with the links stored (medians of three alternating runs of 20 steps on
+one RTX 4090, the calibrated perfusion; 247 ms before). The walk of a tissue cell's balls is the
+most of what is left (the cells' integer atomics on the nodes some 25 ms). Walking has a kernel of
+its own in single, so the walk's code and registers do not slow the step of the links stored (set
+10 trees at 200 um 22.2 ms, 24.0 before, 26.1 with one kernel for both; set 10 beads at 100 um 76.5
+ms, 80.4 before). Stored,
 it is a table of 8 bytes per link (an index and the flow) in the order the wells give: each voxel's
 links whose flow runs from the node into it, in the wells' order, and each ball row's links whose
 flow runs from a voxel into its node, per segment of the row (its voxels between two of the grid's
@@ -490,7 +500,11 @@ sum their segments and the node's sum does not depend on where the ball is cut. 
 ball's links flow into takes the sum over them in **tasks**: a task is a warp over 32 rows of the
 ball's box, a lane per row, which sums its rows in the fixed tree, and the last task of the node to
 finish (an integer counter, no float atomics) combines the tasks' sums in the same tree and finishes
-the node, as the CPU's sum does, so that these sums have the same bits too.
+the node, as the CPU's sum does, so that these sums have the same bits too. In single the node sums
+no link in `float`: the sum of its in-flows is the build's (summed in double in the shape of every
+ball sum, rounded once, 4 bytes a node), its links' amounts integers, which the tasks of the stored
+links add to the node's amount (the last finishing the node) and, walking the balls, the tissue
+cells (no tasks).
 
 **Volume sources.** Where the perfusion has a volume source ([The implicit
 step](#the-implicit-step)), the build of the flows computes each tissue cell's source in the phase
@@ -631,10 +645,11 @@ moves between compute it from the same float operands:
 
 - an in-flow \(Q_f v_f\): the cell downwind adds it, the float product its \(\text{adv}\) sums;
   the cell upwind gives the same integer, a tissue cell for its tissue faces (and walking the
-  balls, its links into their nodes) itself at its new value, the others (a node's edges and links,
-  a link into a node where the links are stored) by the cell downwind's integer atomic on its
-  amount, once the cell upwind has written its own in an earlier launch (the integers' sum has no
-  order);
+  balls, its links into their nodes, whose amounts it adds to the nodes' by an integer atomic)
+  itself at its new value, the others (a node's edges and links, a link into a node where the
+  links are stored, which the node's tasks add to its amount) by the cell downwind's integer atomic
+  on its amount, once the cell upwind has written its own in an earlier launch (the integers' sum
+  has no order);
 - a diffusive face \(D_f (w_f - u_c)\): each cell adds its own, the other's is its negative to the
   bit (a float difference and product are odd in their sign, and the rounding to the nearest
   integer, ties to even, too);
@@ -647,7 +662,15 @@ The cell's new value is the CPU's increment form in `float`, the remainder of it
 storage times its value, \(r_c = (A_c - \text{rint}(2^e S_c u_c))\, 2^{-e}\), added to the
 increment: a value follows its amount, so no rounding of a value is lost, and a field at a constant
 of the binary fractions keeps every bit (at 0.5 the increment is 0 and \(r_c\) some units, far below
-a `float`'s rounding). The amounts of a step are exact, so the balance in fixed point, the amount
+a `float`'s rounding). A node's increment is wholly in integers: its amount \(N\) with every
+in-flow's, less \(\text{rint}(2^e S_n u_n)\) and the units \(E = \sum_f \text{rint}(k\, Q_f\, u_n)\)
+each in-flow would carry at the node's own value, \(u_n' = u_n + (N - \text{rint}(2^e S_n u_n) -
+E)\, 2^{-e} / (S_n + \Delta t\, q_n)\) with the build's sum \(q_n\) of its in-flows: each in-flow
+adds its share of \(\Delta t\, Q_f (v_f - u_n)\) to the unit, so a node whose in-flows bring its
+own value keeps every bit at any value, and no node sums its links in `float`, which only a walk
+of its balls would give. The tissue cells (or the tasks) add a link's \(\text{rint}(k\, Q_f\,
+u_n)\) to the node's \(E\) (8 bytes a node, 0 between steps) with its amount. The amounts of a
+step are exact, so the balance in fixed point, the amount
 less its start, the inflow and the continuity plus the outflow and what the cells took
 ([Cells](cells.md)), is **exactly 0** after every step (tests on set 10 in both modes at 1000 and
 400 um over a minute, on channels with volume sources and with the cells). The cells write a
@@ -712,9 +735,9 @@ levels.
 
 The sweep holds 59.7 bytes per voxel in `float` for set 10 at 200 um in the trees mode (measured
 from the build of the flows through ten steps, [On the GPU](#on-the-gpu)); estimated from the sizes
-of its buffers, 57.2 at 100 um for set 10 with beads and 62.6 for set 1000 with trees, its well
-links walked, within the 64 of the run's limit; with the output's levels set 1000 leaves about 48 %
-of the card free. The build of the flows peaks at 48.9 bytes per voxel for set 10 at 200 um in the
+of its buffers, 57.2 at 100 um for set 10 with beads and 62.0 for set 1000 with trees, its well
+links walked, within the 64 of the run's limit (with the output's 4.0 above it), 84.2 stored, which a
+run takes on one RTX 4090 (the card's tenth stays free). The build of the flows peaks at 48.9 bytes per voxel for set 10 at 200 um in the
 trees mode (measured), 61.6 estimated for set 1000 at 100 um. In double
 the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers, not a
 measurement). The output's levels take some 5 bytes per voxel more ([Result

@@ -22,9 +22,9 @@ use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, POOL_CHUNK, PhaseNeed,
-    cells_bytes, ensure_run_fits, flows_buffers, observe_buffers, observe_bytes, output_buffers,
-    solve_bytes, transport_buffers,
+    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, POOL_CHUNK, PhaseNeed, cells_bytes,
+    ensure_run_fits, flows_buffers, observe_buffers, observe_bytes, output_buffers, solve_bytes,
+    transport_buffers,
 };
 use voxel::observe::Observation;
 use voxel::run::{
@@ -105,6 +105,9 @@ fn a_single_precision_run_is_the_same_on_every_run() {
             let summary = run(&study, out, DeviceChoice::Cuda, Some(1)).unwrap();
             assert_eq!(summary.device.precision, contracts::Precision::Single);
             for transport in &summary.transport {
+                // The trees' well links stored: walking them would take more.
+                let stored = (mode == "trees").then_some(contracts::VoxelWellLinks::Stored);
+                assert_eq!(transport.well_links, stored, "{mode}: the well links");
                 assert!(
                     transport.residual <= 1e-6,
                     "{mode}: balance residual {:e}",
@@ -172,6 +175,9 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
         (g.dt, g.steps, g.bound_dt, g.depth),
         (c.dt, c.steps, c.bound_dt, c.depth)
     );
+    // The well links named on the device alone.
+    let stored = Some(contracts::VoxelWellLinks::Stored);
+    assert_eq!((g.well_links, c.well_links), (stored, None));
     // The device's Courant number is of its flows in single precision, rounded once from the
     // host's.
     assert!(
@@ -1165,6 +1171,7 @@ fn the_bile_phase_counts_what_it_adds() {
             None,
             precision,
             0,
+            0,
         ) {
             Err(VoxelError::Memory { needed, .. }) => needed,
             other => panic!("{precision:?}: nothing fits in no byte: {other:?}"),
@@ -1183,7 +1190,7 @@ fn the_bile_phase_counts_what_it_adds() {
             100.0 * (counted as f64 / added as f64 - 1.0),
             build as f64 / voxels,
             early as f64 / voxels,
-            FlowCounts::room(&bile, precision),
+            FlowCounts::room(&bile),
         );
         assert!(
             counted >= added && counted as f64 <= 1.02 * added as f64,

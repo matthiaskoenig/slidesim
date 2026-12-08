@@ -3,7 +3,6 @@
 
 #![allow(dead_code)]
 
-
 use contracts::Phase;
 use voxel::perfusion::PerfusionSolution;
 use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph};

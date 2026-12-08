@@ -398,7 +398,13 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
                 assert_eq!(part, "the perfusion solve of the blood");
                 assert_eq!(
                     needed,
-                    perfusion_bytes(problem.grid.dims, &Default::default(), None, false, precision)
+                    perfusion_bytes(
+                        problem.grid.dims,
+                        &Default::default(),
+                        None,
+                        false,
+                        precision
+                    )
                 );
                 assert!(needed > free);
             }

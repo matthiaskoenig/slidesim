@@ -172,7 +172,8 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
 
     /// The sums of the in-flows into the balls' nodes and of their terms of each task of the
     /// last step (32 rows of a well's box), by the task's well and chunk
-    /// ([`super::Transport::ball_chunk_sums`]); none without wells.
+    /// ([`super::Transport::ball_chunk_sums`]), in double; none without wells or in single, whose
+    /// tasks add up no sums.
     ///
     /// Errors: [`VoxelError::Cuda`] where a copy fails.
     fn ball_chunk_sums(&self) -> Result<BallChunkSums, VoxelError>;
@@ -187,6 +188,15 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// buffer of the current values, in single precision the amounts in fixed point and where
     /// the cells book what they exchange, and the flows' words and voxels' slots.
     fn blood(&self) -> DeviceBlood;
+
+    /// Opens the exchange of the blood for a launch of the cells (`kernels/cells.cu`), whose
+    /// amounts the next step folds into their totals (`fold_slots`): the exchange's slots hold
+    /// those of one launch, within the scale's bound, so a launch of the cells runs once per
+    /// step of the transport at most.
+    ///
+    /// Errors: [`VoxelError::Contract`] where the exchange is open already: the cells launched
+    /// since the last step.
+    fn open_exchange(&mut self) -> Result<(), VoxelError>;
 
     /// The first tissue cell, by the index of its voxel, whose sink its in-flow cannot carry at
     /// the step `dt` s (`S_c + dt (q_in + Q_c) <= 0`, the host's `TransportPlan::with_step`): its
@@ -225,6 +235,8 @@ struct ArraysArg {
     source_voxels: u64,
     source_rate: f64,
     node_storage: u64,
+    node_in_flow: u64,
+    node_even: u64,
     link_start: u64,
     link_index: u64,
     link_flow: u64,
@@ -249,8 +261,8 @@ struct ArraysArg {
     continuity: u64,
 }
 
-// The kernels' `Arrays` holds 44 fields of 8 bytes, the grid's dims two.
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 44 * 8);
+// The kernels' `Arrays` holds 46 fields of 8 bytes, the grid's dims two.
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 46 * 8);
 
 // SAFETY: plain old data of the kernels' `Arrays`, field for field.
 unsafe impl DeviceRepr for ArraysArg {}
@@ -533,8 +545,8 @@ unsafe impl Sync for Graph {}
 /// The buffers of a sweep's balls in the trees mode, its own: per task its sums, per well its
 /// node's counter.
 struct BallBuffers {
-    /// The sums of each task's rows: of the in-flows and of the terms (in single precision two
-    /// floats and the amount, `sweep.cu`'s `TaskSums`).
+    /// The sums of each task's rows in double precision: of the in-flows and of the terms; a
+    /// single value in single, whose tasks add their links' amounts to their nodes' own.
     task_sums: Buffer<f64>,
     /// The tasks finished of each node whose balls flow into it, 0 between steps.
     ball_done: Buffer<u32>,
@@ -562,6 +574,9 @@ pub(crate) struct Sweep<R: Real> {
     /// The amount of each slot in single precision, in fixed point ([`FixedPoint`]); a single
     /// value in double.
     amount: Buffer<i64>,
+    /// The even amount of each node in single precision (`sweep.cu`'s `node_even`), 0 between
+    /// steps; a single value in double.
+    even: Buffer<i64>,
     /// The diffusive conductance of each slot's tissue face towards `+x`, `+y`, `+z` (an axis
     /// after the other) in um^3/s; 0 where there is no face.
     diffusive: Buffer<R>,
@@ -578,6 +593,8 @@ pub(crate) struct Sweep<R: Real> {
     /// single precision [`CONTINUITY_SLOTS`] i64 of fixed point and their totals ([`SLOT_WORDS`]),
     /// the bits of each word.
     continuity: Buffer<f64>,
+    /// Whether the cells launched since the last step ([`DeviceTransport::open_exchange`]).
+    exchange_open: bool,
     /// In single precision the amounts the cells took from the blood (`kernels/cells.cu`),
     /// [`CONTINUITY_SLOTS`] i64 of fixed point and their totals ([`SLOT_WORDS`]); a single value
     /// in double.
@@ -655,8 +672,17 @@ impl<R: Real> Sweep<R> {
         let (source, options) = sweep_source();
         let options: Vec<&str> = options.iter().map(String::as_str).collect();
         let module = device.module("sweep", &source, R::PRECISION, &options)?;
+        // In single precision walking the wells' balls has its own kernel.
+        let walks = flows
+            .wells
+            .as_ref()
+            .is_some_and(|w| matches!(w.links, FlowLinks::Walked(_)));
+        let wavefront = match R::PRECISION == contracts::Precision::Single && walks {
+            true => "wavefront_walked",
+            false => "wavefront",
+        };
         let k = Kernels {
-            wavefront: module.function("wavefront")?,
+            wavefront: module.function(wavefront)?,
             still: module.function("still")?,
             book_faces: module.function("book_faces")?,
             book_continuity: module.function("book_continuity")?,
@@ -683,10 +709,11 @@ impl<R: Real> Sweep<R> {
             Buffer::zeros(&device, cells)?,
         ];
         let amount = Buffer::zeros(&device, if single { cells } else { 1 })?;
+        let even = Buffer::zeros(&device, if single { nodes } else { 1 })?;
         let diffusive = Buffer::zeros(&device, 3 * cells)?;
         let balls = match &flows.wells {
             Some(w) => Some(BallBuffers {
-                task_sums: Buffer::zeros(&device, 2 * w.task_count)?,
+                task_sums: Buffer::zeros(&device, if single { 0 } else { 2 * w.task_count })?,
                 ball_done: Buffer::zeros(&device, w.count.max(1))?,
             }),
             None => None,
@@ -711,6 +738,7 @@ impl<R: Real> Sweep<R> {
             u,
             current: 0,
             amount,
+            even,
             diffusive,
             bound_diffusive: Buffer::zeros(&device, bound_n)?,
             balls,
@@ -718,6 +746,7 @@ impl<R: Real> Sweep<R> {
             outflow: Buffer::zeros(&device, 2 * bound_n)?,
             continuity: Buffer::zeros(&device, continuity_words)?,
             exchanged: Buffer::zeros(&device, if single { SLOT_WORDS } else { 1 })?,
+            exchange_open: false,
             fixed,
             sums: Mutex::new(Buffer::zeros(&device, 2 * parts)?),
             node_values: Mutex::new(Buffer::zeros(&device, nodes)?),
@@ -779,6 +808,12 @@ impl<R: Real> Sweep<R> {
                 Some(storage) => address(storage, stream),
                 None => address(&f.node_storage, stream),
             },
+            node_in_flow: f.node_in_flow.as_ref().map_or(0, |q| address(q, stream)),
+            node_even: if single {
+                address(&sweep.even, stream)
+            } else {
+                0
+            },
             link_start: stored.map_or(0, |w| address(&w.csr.start, stream)),
             link_index: stored.map_or(0, |w| address(&w.csr.index, stream)),
             link_flow: stored.map_or(0, |w| address(&w.flow, stream)),
@@ -787,7 +822,10 @@ impl<R: Real> Sweep<R> {
             node_well_start: w.map_or(0, |w| address(&w.node_start, stream)),
             node_wells: w.map_or(0, |w| address(&w.node_wells, stream)),
             tasks: w.map_or(0, |w| address(&w.tasks, stream)),
-            task_sums: b.map_or(0, |b| address(&b.task_sums, stream)),
+            task_sums: match b {
+                Some(b) if !single => address(&b.task_sums, stream),
+                _ => 0,
+            },
             ball_done: b.map_or(0, |b| address(&b.ball_done, stream)),
             node_start: address(&f.node_start, stream),
             node_split: address(&f.node_split, stream),
@@ -1271,6 +1309,8 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         }
         .map_err(|e| cuda_error("the graph of a step", e))?;
         self.current = 1 - self.current;
+        // The step folds the cells' exchange.
+        self.exchange_open = false;
         Ok(())
     }
 
@@ -1445,6 +1485,9 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         let (Some(w), Some(b)) = (&self.flows.wells, &self.balls) else {
             return Ok(Vec::new());
         };
+        if R::PRECISION == contracts::Precision::Single {
+            return Ok(Vec::new());
+        }
         let what = "the sums of the balls' tasks from the device";
         let tasks = download(&self.device, &w.tasks, 0..w.task_count, what)?;
         let sums = download(&self.device, &b.task_sums, 0..2 * w.task_count, what)?;
@@ -1518,6 +1561,18 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         )?;
         let values = download(&self.device, &out, 0..2, "the sink")?;
         Ok(Some((voxel as usize, values[0], values[1])))
+    }
+
+    fn open_exchange(&mut self) -> Result<(), VoxelError> {
+        if self.exchange_open {
+            return Err(VoxelError::Contract(contracts::ContractError::Invalid(
+                "the cells launch once per step of their transport at most: a second launch \
+                 before the transport's next step is refused"
+                    .into(),
+            )));
+        }
+        self.exchange_open = true;
+        Ok(())
     }
 
     fn blood(&self) -> DeviceBlood {

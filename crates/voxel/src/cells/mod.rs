@@ -231,14 +231,16 @@ impl Cells {
     /// voxel); on a CUDA device after the steps of the transports queued, its counts read back.
     ///
     /// Errors: [`VoxelError::Contract`] for a transport other than the cells', a bile transport
-    /// other than theirs (or one without a bile link, none with one), and an interval which is
-    /// not finite or ends before it starts; [`VoxelError::CellStep`] where the cell model of a
-    /// voxel fails, naming the voxel, the interval and the reason (on the CPU the lowest failing
-    /// voxel, on a CUDA device the voxel of the lowest failing slot, in the order of the sweep:
-    /// the two may name different voxels where several fail); [`VoxelError::Solver`] where the
-    /// integrator ends with a status it does not define; [`VoxelError::Cuda`] where a launch or
-    /// a copy fails. After a `CellStep` or `Solver` error the cells and the transports' fields
-    /// are left partly stepped: the run cannot continue from them.
+    /// other than theirs (or one without a bile link, none with one), an interval which is not
+    /// finite or ends before it starts, and on a CUDA device a second split step before a step of
+    /// a transport, which folds what the cells exchanged into its totals (its slots hold one
+    /// launch's); [`VoxelError::CellStep`] where the cell model of a voxel fails, naming the
+    /// voxel, the interval and the reason (on the CPU the lowest failing voxel, on a CUDA device
+    /// the voxel of the lowest failing slot, in the order of the sweep: the two may name different
+    /// voxels where several fail); [`VoxelError::Solver`] where the integrator ends with a status
+    /// it does not define; [`VoxelError::Cuda`] where a launch or a copy fails. After a
+    /// `CellStep` or `Solver` error the cells and the transports' fields are left partly stepped:
+    /// the run cannot continue from them.
     pub fn step(
         &mut self,
         transport: &mut Transport,
@@ -252,6 +254,13 @@ impl Cells {
             )));
         }
         let mut bile = bile;
+        if matches!(self, Cells::Cuda(_)) {
+            // Once per step of each transport, which folds what the cells exchange.
+            transport.open_exchange()?;
+            if let Some(bile) = bile.as_mut() {
+                bile.open_exchange()?;
+            }
+        }
         let bile_blood = bile.as_mut().map(|b| b.blood());
         match (self, transport.blood(), bile_blood) {
             (Cells::Cpu(cells), Blood::Cpu { u, plan }, bile) => {

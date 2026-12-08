@@ -38,8 +38,9 @@ pub(crate) fn wells_source() -> String {
 pub enum WellLinks {
     /// Found from the balls at each use.
     FromBalls,
-    /// Stored where the solve keeps them and the card has room for them, else found from the
-    /// balls: a run's way.
+    /// Stored where the card has room for them (the transport's wherever it has, with a tenth
+    /// of it free, [`crate::cuda::memory::stores_well_links`]; the perfusion's within its bytes
+    /// per voxel too), else found from the balls: a run's way.
     WhereKept,
     /// Stored wherever they fit 32 bits and the solve with them fits the card, whether or not
     /// the solve keeps them: for the tests of the paths no run takes.

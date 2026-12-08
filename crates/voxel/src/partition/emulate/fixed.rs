@@ -24,21 +24,6 @@ pub(crate) fn units(x: f32, k: f32) -> i64 {
     (x * k).round_ties_even() as i64
 }
 
-/// The sums of a f32 tree in the shape of [`crate::reduce::tree_combine`]: aligned pairs level by
-/// level, an odd last one carried up unchanged (`sweep.cu`'s lane trees and `TreeStack` in
-/// float).
-fn tree_f32(values: &mut [f32]) -> f32 {
-    let n = values.len();
-    let mut stride = 1;
-    while stride < n {
-        for i in (0..n - stride).step_by(2 * stride) {
-            values[i] += values[i + stride];
-        }
-        stride *= 2;
-    }
-    values.first().copied().unwrap_or(0.0)
-}
-
 /// The constants and the residuals of a plan's sweep in single precision.
 #[derive(Debug)]
 pub(crate) struct Fixed {
@@ -57,17 +42,23 @@ pub(crate) struct Fixed {
     /// The continuity residual of each cell as a device's build in single precision holds it
     /// ([`TransportPlan::net_outflows_single`]).
     residual: Vec<f32>,
+    /// The sum of each node's in-flows as a device's build in single precision holds it
+    /// ([`TransportPlan::node_in_flows_single`]).
+    node_in_flow: Vec<f32>,
 }
 
 /// The sums of a cell's step in single precision.
 #[derive(Debug, Clone, Copy)]
 struct Sums {
-    /// The out-flows: the in-flows and the volume source.
+    /// The out-flows of a tissue cell: the in-flows and the volume source.
     q_out: f32,
-    /// The in-flows times their upwind values.
+    /// The in-flows of a tissue cell times their upwind values.
     adv: f32,
-    /// The diffusion.
+    /// The diffusion of a tissue cell.
     dif: f32,
+    /// The units a node's in-flows would carry at its value at the step's start, `rint(k q
+    /// uc)` each (`sweep.cu`'s `node_even`).
+    even: i64,
 }
 
 impl Fixed {
@@ -88,6 +79,7 @@ impl Fixed {
             src: (plan.source_rate * volume) as f32,
             voxel_of,
             residual: plan.net_outflows_single(),
+            node_in_flow: plan.node_in_flows_single(),
         }
     }
 
@@ -118,7 +110,8 @@ impl Fixed {
     /// step's start, `ahead` the new value of a cell upwind of it, `start` and `end` the
     /// boundaries' inflow at the step's start and end; `moved(from, units)` with each amount the
     /// cell takes in, from the cell upwind (`None` for a boundary or the diffusion), at the scale
-    /// `k`.
+    /// `k`. A tissue cell's sums in float; a node's even amount alone (its in-flows' sum is the
+    /// build's, [`Fixed::node_in_flow`]).
     #[allow(clippy::too_many_arguments)]
     fn sums(
         &self,
@@ -132,8 +125,9 @@ impl Fixed {
         moved: &mut impl FnMut(Option<usize>, i64),
     ) -> Sums {
         let uc = old(c);
+        let node = c >= plan.tissue_cells;
         let (faces, bounds) = plan.row(c);
-        let (mut q_in, mut adv, mut dif) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut q_in, mut adv, mut dif, mut even) = (0.0f32, 0.0f32, 0.0f32, 0i64);
         // The tissue faces and the edges, in the order of the row.
         for &f in faces {
             let face = &plan.faces[f as usize];
@@ -144,6 +138,9 @@ impl Fixed {
                 let x = flow * ahead(up);
                 adv += x;
                 moved(Some(up), units(x, k));
+                if node {
+                    even += units(flow * uc, k);
+                }
             }
             let d = face.diffusive as f32;
             if d > 0.0 {
@@ -154,9 +151,9 @@ impl Fixed {
             }
         }
         // The well links: a tissue cell's in the order of the wells, a node's per well in the
-        // shape of every ball sum in float.
+        // order of its box's voxels (amounts in integers, in any order).
         if let Some(wells) = &plan.wells {
-            if c < plan.tissue_cells {
+            if !node {
                 let v = self.voxel_of[c] as usize;
                 wells.of_voxel_single(v, self.tissue(plan, c), |link| {
                     let q = link.q as f32;
@@ -170,37 +167,16 @@ impl Fixed {
                 });
             } else {
                 for &w in wells.wells_of_node(c - plan.tissue_cells) {
-                    let w = w as usize;
-                    let rows = wells.box_rows(w);
-                    let (mut row_q, mut row_adv) = (vec![-0.0f32; rows], vec![-0.0f32; rows]);
-                    let mut open: Option<(usize, usize)> = None;
-                    let (mut sq, mut sadv) = (-0.0f32, -0.0f32);
-                    wells.of_well_in_segments_single(w, &plan.fractions, |row, segment, link| {
+                    wells.of_well_in_segments_single(w as usize, &plan.fractions, |_, _, link| {
                         let q = link.q as f32;
                         if q >= 0.0 || q.is_nan() {
                             return;
                         }
-                        if open != Some((row, segment)) {
-                            if let Some((r, _)) = open {
-                                row_q[r] += sq;
-                                row_adv[r] += sadv;
-                            }
-                            (sq, sadv) = (-0.0, -0.0);
-                            open = Some((row, segment));
-                        }
                         let flow = -q;
                         let voxel = plan.other_cell(&link, true) as usize;
-                        sq += flow;
-                        let x = flow * ahead(voxel);
-                        sadv += x;
-                        moved(Some(voxel), units(x, k));
+                        moved(Some(voxel), units(flow * ahead(voxel), k));
+                        even += units(flow * uc, k);
                     });
-                    if let Some((r, _)) = open {
-                        row_q[r] += sq;
-                        row_adv[r] += sadv;
-                    }
-                    q_in += tree_f32(&mut row_q);
-                    adv += tree_f32(&mut row_adv);
                 }
             }
         }
@@ -215,6 +191,9 @@ impl Fixed {
                 let x = flow * end[b];
                 adv += x;
                 moved(None, units(x, k));
+                if node {
+                    even += units(flow * uc, k);
+                }
             }
             let d = face.diffusive as f32;
             if d > 0.0 {
@@ -228,7 +207,12 @@ impl Fixed {
             Some(_) => q_in + 0.0,
             None => q_in,
         };
-        Sums { q_out, adv, dif }
+        Sums {
+            q_out,
+            adv,
+            dif,
+            even,
+        }
     }
 
     /// The least denominator `S + h q_out` in float of the tissue cells after the step `h`, as
@@ -250,7 +234,8 @@ impl Fixed {
     }
 
     /// The new value of the cell `c` of the value `uc` and the amount `amount` at the step's start
-    /// after the step `h` ([`Fixed::sums`]'s arguments): `sweep.cu`'s `new_value_fixed`.
+    /// after the step `h` ([`Fixed::sums`]'s arguments): `sweep.cu`'s `new_value_fixed` of a
+    /// tissue cell, `node_fixed` of a node.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn value(
         &self,
@@ -264,10 +249,18 @@ impl Fixed {
         h: f32,
     ) -> f32 {
         let k = h * self.two_e;
-        let s = self.sums(plan, c, old, ahead, start, end, k, &mut |_, _| {});
+        let mut num = amount;
+        let s = self.sums(plan, c, old, ahead, start, end, k, &mut |_, x| num += x);
         let uc = old(c);
         let storage = self.storage(plan, c);
         let held = units(storage * uc, self.two_e);
+        if c >= plan.tissue_cells {
+            // The increment form in integers, of the in-flows' sum the build holds.
+            let increment = (num - held - s.even) as f32 * self.inv_two_e;
+            let den = storage + h * self.node_in_flow[c - plan.tissue_cells];
+            let value = uc + increment / den;
+            return if value < 0.0 { 0.0 } else { value };
+        }
         let r = (amount - held) as f32 * self.inv_two_e;
         let mut increment = h * ((s.adv + s.dif) - s.q_out * uc);
         increment += r;
@@ -390,6 +383,58 @@ impl TransportPlan {
                     None => -inflow,
                 };
                 residual as f32
+            })
+            .collect()
+    }
+
+    /// The sum of each node's in-flows as a device's build in single precision holds it
+    /// (`kernels/plan.cu`'s `node_rows` with REAL float), the single precision sweep's `q_in` of
+    /// the node: its in-flows over its faces (each face's flow rounded to float) and its roots
+    /// and the flows into it of its well links (those of single precision,
+    /// `crate::wells::link_flow_single`, each of a link out of it 0, in the shape of every ball
+    /// sum), summed in double in the order of its row (`TransportPlan::net_outflows_single`'s,
+    /// of the in-flows alone) and rounded to float, in the order of the nodes.
+    pub fn node_in_flows_single(&self) -> Vec<f32> {
+        let n_faces = self.faces.len();
+        let held = |q: f64| f64::from(q as f32);
+        let into = |q: f64| if q > 0.0 { q } else { 0.0 };
+        (self.tissue_cells..self.cells())
+            .into_par_iter()
+            .map_init(BallSum::default, |scratch, c| {
+                let mut inflow = 0.0;
+                let (faces, bounds) = self.row(c);
+                for &f in faces {
+                    let face = &self.faces[f as usize];
+                    let q = if face.down as usize == c {
+                        held(face.flow)
+                    } else {
+                        -held(face.flow)
+                    };
+                    if q > 0.0 {
+                        inflow += q;
+                    }
+                }
+                if let Some(wells) = &self.wells {
+                    for &w in wells.wells_of_node(c - self.tissue_cells) {
+                        let w = w as usize;
+                        scratch.start(wells.box_rows(w));
+                        wells.of_well_in_segments_single(
+                            w,
+                            &self.fractions,
+                            |row, segment, link| {
+                                scratch.add(row, segment, into(-held(link.q)));
+                            },
+                        );
+                        inflow += scratch.finish();
+                    }
+                }
+                for &f in bounds {
+                    let q = held(self.boundary_faces[f as usize - n_faces].flow);
+                    if q > 0.0 {
+                        inflow += q;
+                    }
+                }
+                inflow as f32
             })
             .collect()
     }

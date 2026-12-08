@@ -808,39 +808,54 @@ extern "C" __global__ void __launch_bounds__(THREADS) row_fill(const Plan a) {
 // Per node, a warp per node: its word (with BALL where a link of one of its wells flows into
 // it), no voxel, and its continuity residual from the flows as the slots hold them (in
 // REAL), summed in the order of its row: its edges, each of its wells' links in the shape of
-// every ball sum (`ball_warp_sum`), its roots.
-extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a) {
+// every ball sum (`ball_warp_sum`), its roots. Where `in_flow` is given (single precision) also
+// the sum of its in-flows alone, alike, rounded to float once: the single precision sweep's
+// `q_in` of the node, which then sums no flow of its own (sweep.cu's `node_fixed`).
+extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a, float* in_flow) {
     const u64 n = thread_index() / 32;
     const u32 lane = threadIdx.x % 32;
     // The warp's lanes are all of one node, or all past the last.
     if (n >= a.nodes) return;
     const u64 s = a.node_slot[n];
     bool ball = false;
-    double inflow = 0.0;
+    double inflow = 0.0, into = 0.0;
     for (u32 e = a.edge_start[n]; e < a.edge_start[n + 1]; ++e) {
-        inflow += (double)(REAL)a.edge_into[e];
+        const double q = (double)(REAL)a.edge_into[e];
+        inflow += q;
+        if (q > 0.0) into += q;
     }
     if (a.node_well_start != nullptr) {
         for (u32 i = a.node_well_start[n]; i < a.node_well_start[n + 1]; ++i) {
             const u32 w = a.node_wells[i];
             ball |= a.into_node[w] != 0;
             const Ball b = a.wells.balls[w];
-            inflow += ball_warp_sum(
-                a.wells, b, tissue(a),
-                [&](u64 v, double, u32 inside) {
-                    const double q = link_q(a, w, b, inside, tissue_of(a, v), v);
-                    return -(double)(REAL)link_flow_of(q);
-                },
-                [](u64, u32, double) {});
+            // A link's term in the node's row: the flow into the node.
+            const auto term = [&](u64 v, double, u32 inside) {
+                const double q = link_q(a, w, b, inside, tissue_of(a, v), v);
+                return -(double)(REAL)link_flow_of(q);
+            };
+            inflow += ball_warp_sum(a.wells, b, tissue(a), term, [](u64, u32, double) {});
+            if (in_flow != nullptr) {
+                into += ball_warp_sum(
+                    a.wells, b, tissue(a),
+                    [&](u64 v, double g, u32 inside) {
+                        const double q = term(v, g, inside);
+                        return q > 0.0 ? q : 0.0;
+                    },
+                    [](u64, u32, double) {});
+            }
         }
     }
     for (u32 r = a.root_start[n]; r < a.root_start[n + 1]; ++r) {
-        inflow += (double)(REAL)a.root_flow[r];
+        const double q = (double)(REAL)a.root_flow[r];
+        inflow += q;
+        if (q > 0.0) into += q;
     }
     if (lane != 0) return;
     a.word[s] = NODE | (u32)n | (ball ? BALL : 0u);
     a.voxel[s] = NONE;
     a.residual[s] = (REAL)(-inflow);
+    if (in_flow != nullptr) in_flow[n] = (float)into;
 }
 
 // The continuity residuals of the slots `residual` in the order of the bricks into `out`, for the

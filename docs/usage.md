@@ -302,8 +302,11 @@ output time, the vessel pieces with their flow and the fields' lumen concentrati
 at every output time and every `voxel.curve_dt`: the amounts, the inflow and outflow per tag and the
 balance) and the summary [`voxel-summary/1`](contracts.md#voxel-summary1). It prints the solve's
 iterations, residual and imbalance, the device and the threads in one line, and a line per field
-with its steps, the step and its diffusion bound, the depth of its sweep (its wavefronts), the
-Courant number of the step (which the sweep allows at any value) and the balance residual:
+with its steps, the step and its diffusion bound, the depth of its sweep (its wavefronts; on a GPU
+in the trees mode with how the sweep holds the well links, `(well links stored)` wherever the card
+has room for them with a tenth of it free, else `(well links walked)` from the wells' balls at each
+use, fewer bytes and a slower step), the Courant number of the step (which the sweep allows at any
+value) and the balance residual:
 
 ```text
 transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep depth 1807, Courant number 1.884e2, balance residual 2.245e-16

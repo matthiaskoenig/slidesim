@@ -13,9 +13,9 @@ use std::time::Instant;
 
 use contracts::{FieldSpec, Precision, VoxelOptions, voxel_field};
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, FlowCounts, early_depth, flows_bytes, keeps_well_links, output_buffers,
-    output_bytes, plan_build_bytes, sweep_bytes, sweep_graph_bytes, transport_buffers,
-    transport_bytes,
+    BYTES_PER_VOXEL_MAX, FlowCounts, PhaseNeed, can_store_well_links, early_depth, early_need,
+    ensure_run_fits, flows_bytes, output_buffers, output_bytes, plan_build_bytes,
+    stores_well_links, sweep_bytes, sweep_graph_bytes, transport_buffers, transport_bytes,
 };
 use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
@@ -23,7 +23,7 @@ use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution, VolumeSource};
 use voxel::reduce::{Neumaier, brick_count, brick_sum, chunk_sum, chunks};
 use voxel::testing::{self, WellLinks, cuda_or_skip, sweep_parts};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan};
-use voxel::{CudaDevice, Device, PerfusionProblem};
+use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 mod common;
 
@@ -577,21 +577,25 @@ fn double_lines(ptx: &str, entry: &str) -> Vec<String> {
 
 #[test]
 fn the_single_step_kernels_have_no_double_instruction() {
-    // The PTX of sweep.cu with REAL float: the kernels of every step, the wavefronts', the booking
-    // of the boundary faces' and that of a field not advected (`still`), and the device functions
-    // they call have no operand of type .f64. In double they have, which shows the search finds
-    // their bodies.
+    // The PTX of sweep.cu with REAL float: the kernels of every step, the wavefronts' (with the
+    // well links stored and walked), the booking of the boundary faces' and that of a field not
+    // advected (`still`), and the device functions they call have no operand of type .f64. In
+    // double they have (but the walked wavefronts', which double does not launch), which shows the
+    // search finds their bodies.
     let Some(dev) = cuda_or_skip() else { return };
     let single = testing::sweep_ptx(&dev, Precision::Single).unwrap();
     let double = testing::sweep_ptx(&dev, Precision::Double).unwrap();
-    for kernel in ["wavefront", "book_faces", "still"] {
+    for kernel in ["wavefront", "wavefront_walked", "book_faces", "still"] {
         let (single, double) = (double_lines(&single, kernel), double_lines(&double, kernel));
         eprintln!(
             "the kernel {kernel}'s lines with .f64: {} in single, {} in double",
             single.len(),
             double.len()
         );
-        assert!(!double.is_empty(), "double's {kernel} computes in double");
+        assert!(
+            !double.is_empty() || kernel == "wavefront_walked",
+            "double's {kernel} computes in double"
+        );
         assert!(
             single.is_empty(),
             "{kernel}: {} lines in single, the first {:?}",
@@ -740,6 +744,70 @@ fn a_cell_that_walks_its_balls_again_books_as_the_stored_links() {
 }
 
 #[test]
+fn walked_nodes_take_their_amounts_from_the_cells() {
+    // Set 10 trees at 400 um, the well links stored and walked, in single and in double. In
+    // single, walking the balls, no node walks them: each tissue cell books its links into their
+    // nodes and each node finishes alone, so the flows have no ball tasks; stored, a task per 32
+    // rows of each ball's box books its links. In double the tasks stay either way. Each way the
+    // same values (in single and the same fixed-point amounts) bit for bit after each of 20
+    // steps, and in single the balance 0 after each.
+    let Some(dev) = cuda_or_skip() else { return };
+    let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
+    let p = &perfused;
+    for precision in [Precision::Single, Precision::Double] {
+        let single = precision == Precision::Single;
+        let run = |links: WellLinks| {
+            let perfusion = DevicePerfusion::upload(&p.problem, &p.flow, &dev)
+                .unwrap()
+                .with_precision(precision);
+            let flows = on_threads(THREADS, || {
+                testing::device_flows(&p.problem, perfusion, &dev, links)
+            })
+            .unwrap();
+            assert_eq!(flows.stores_well_links(), links == WellLinks::Stored);
+            let tasks = flows.counts().tasks;
+            assert_eq!(
+                tasks > 0,
+                links == WellLinks::Stored || !single,
+                "{precision:?}, {links:?}: {tasks} ball tasks"
+            );
+            let mut transport = Transport::on_device(
+                &flows, &p.problem, &p.field, &p.options, DEFAULT_DT, precision,
+            )
+            .unwrap();
+            let named = match links {
+                WellLinks::Stored => contracts::VoxelWellLinks::Stored,
+                _ => contracts::VoxelWellLinks::Walked,
+            };
+            assert_eq!(
+                transport.well_links(),
+                Some(named),
+                "{precision:?}, {links:?}"
+            );
+            let mut steps = Vec::new();
+            for k in 1..=20 {
+                transport.advance(f64::from(k) * DEFAULT_DT).unwrap();
+                let balance = transport.fixed_balance().unwrap();
+                assert_eq!(
+                    balance,
+                    single.then_some(0),
+                    "{precision:?}, {links:?}, step {k}"
+                );
+                let amounts = testing::fixed_amounts(&transport).unwrap().map(|(_, a)| a);
+                steps.push((bits(&transport.state().unwrap()), amounts));
+            }
+            steps
+        };
+        let stored = run(WellLinks::Stored);
+        let walked = run(WellLinks::FromBalls);
+        for (k, (s, w)) in stored.iter().zip(&walked).enumerate() {
+            assert!(s.0 == w.0, "{precision:?}, step {}: the values", k + 1);
+            assert!(s.1 == w.1, "{precision:?}, step {}: the amounts", k + 1);
+        }
+    }
+}
+
+#[test]
 fn two_gpu_runs_give_the_same_bits() {
     let Some(dev) = cuda_or_skip() else { return };
     for case in cases() {
@@ -776,8 +844,10 @@ fn two_gpu_runs_give_the_same_bits() {
 /// carved from the tissue (`0x83e8_6c6c_7d86_6ccd` before, `0x5c83_e8bd_461a_6b16` after), and
 /// with the fixed-point amounts of single precision, whose sweep computes in float alone and
 /// equals its emulation on the CPU bit for bit (`gpu_single_sweep_equals_its_emulation_bit_for_
-/// bit`).
-const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x8b9b_e191_4bed_5957;
+/// bit`). Re-pinned with the nodes' new values in integers of single precision
+/// (`0x8b9b_e191_4bed_5957` before), whose links' amounts the cells or the tasks book and whose
+/// in-flows' sum the build holds, the emulation alike.
+const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x6a43_1cec_4b87_cbb8;
 
 #[test]
 fn without_sources_the_float_sweep_keeps_its_bits() {
@@ -1141,7 +1211,7 @@ fn the_counted_sweep_bytes_include_the_source() {
         ..without
     };
     for precision in [Precision::Single, Precision::Double] {
-        let room = FlowCounts::room(&without, precision);
+        let room = FlowCounts::room(&without);
         let flows = flows_bytes(&with, &room, precision) - flows_bytes(&without, &room, precision);
         let sweep = sweep_bytes(&with, 100, precision) - sweep_bytes(&without, 100, precision);
         eprintln!(
@@ -1153,20 +1223,22 @@ fn the_counted_sweep_bytes_include_the_source() {
 }
 
 #[test]
-fn well_links_are_stored_where_walking_them_would_take_more() {
-    // A plan of 2^24 voxels, every one a cell, with a boundary face each (beyond the limit
-    // either way) and one well of one link: in single precision its sweep takes more than
-    // BYTES_PER_VOXEL_MAX bytes per voxel with the links stored and walked alike, and walking
-    // (9 bytes per voxel) takes more than storing (4 per cell and 8 per link), so the run keeps
-    // the links stored. With many links per voxel walking takes less, and the run walks.
+fn links_are_stored_where_they_fit_and_walked_where_not() {
+    // A plan of 2^24 voxels, every one a cell, with four well links per voxel, in single
+    // precision: walking the links takes fewer bytes than storing them. A run's early check counts
+    // both and chooses: on a card of 24 GiB it stores them where its free memory holds the stored
+    // need and a tenth of the card, and one byte less it walks them, down to the walked need, one
+    // byte below which it refuses the run, naming the walked need. With one link (walking takes
+    // more, 9 bytes per voxel against 4 per cell and 8 per link) it stores them in any free
+    // memory that fits them, without the tenth.
     let (problem, _) = source_channel(3, 1e4, 0.0);
     let voxels = 1u64 << 24;
-    let few = PlanSizes {
+    let many = PlanSizes {
         voxels,
         dims: [256, 256, 256],
         cells: voxels,
         boundary_faces: voxels,
-        well_links: 1,
+        well_links: 4 * voxels,
         wells: voxel::wells::WellSizes {
             wells: 1,
             rows: 1,
@@ -1174,33 +1246,63 @@ fn well_links_are_stored_where_walking_them_would_take_more() {
             samples: 1,
             bins: 1,
             binned: 1,
-            links: 1,
+            links: 4 * voxels,
         },
         source: false,
         ..PlanSizes::of(&problem)
     };
     let single = Precision::Single;
-    let sweep = |sizes: &PlanSizes, stored: bool| {
-        let counts = FlowCounts::room_with(sizes, stored);
-        let depth = early_depth(sizes);
-        flows_bytes(sizes, &counts, single) + transport_bytes(sizes, &counts, depth, single)
+    let card = 24u64 << 30;
+    let headroom = card / 10;
+    let fit = |sizes: &PlanSizes, free: u64| {
+        let blood = PhaseNeed {
+            sizes: *sizes,
+            solve: 0,
+            fields: &["ged"],
+        };
+        ensure_run_fits(&blood, None, None, None, single, free, card)
     };
-    let limit = BYTES_PER_VOXEL_MAX * voxels;
-    let (stored, walked) = (sweep(&few, true), sweep(&few, false));
+    let need = |sizes: &PlanSizes, stored: bool| early_need(sizes, 1, None, None, single, stored);
+    let (stored, walked) = (need(&many, true), need(&many, false));
+    let per_voxel = |bytes: u64| bytes as f64 / voxels as f64;
+    eprintln!(
+        "four links per voxel: stored {:.2}, walked {:.2} bytes per voxel",
+        per_voxel(stored),
+        per_voxel(walked)
+    );
+    assert!(walked < stored && stored + headroom > walked + 1);
+    assert!(
+        fit(&many, stored + headroom).unwrap(),
+        "stored with a tenth free"
+    );
+    assert!(
+        !fit(&many, stored + headroom - 1).unwrap(),
+        "walked a byte short of it"
+    );
+    assert!(!fit(&many, walked).unwrap(), "walked in its need");
+    let refused = fit(&many, walked - 1);
+    let Err(VoxelError::Memory { needed, .. }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(needed, walked, "the walked need refused");
+
+    let one = PlanSizes {
+        well_links: 1,
+        wells: voxel::wells::WellSizes {
+            links: 1,
+            ..many.wells
+        },
+        ..many
+    };
+    let (stored, walked) = (need(&one, true), need(&one, false));
     eprintln!(
         "one link: stored {:.2}, walked {:.2} bytes per voxel",
-        stored as f64 / voxels as f64,
-        walked as f64 / voxels as f64
+        per_voxel(stored),
+        per_voxel(walked)
     );
-    assert!(stored > limit && walked > limit && stored <= walked);
-    assert!(keeps_well_links(&few, single), "the fewer bytes stored");
-    let many = PlanSizes {
-        well_links: 4 * voxels,
-        ..few
-    };
-    let (stored, walked) = (sweep(&many, true), sweep(&many, false));
-    assert!(stored > limit && walked < stored);
-    assert!(!keeps_well_links(&many, single), "the fewer bytes walked");
+    assert!(stored <= walked);
+    assert!(fit(&one, stored).unwrap(), "stored, walking taking more");
+    assert!(fit(&one, stored - 1).is_err());
 }
 
 #[test]
@@ -1369,9 +1471,9 @@ fn gpu_sweep_timings_on_set_10() {
     // Set 10 trees at 200 um with the bolus in single precision on CUDA: the time of a step (a
     // launch of the graph, waited for) and the host time of the launch alone, over
     // SLIDESIM_TIMINGS_STEPS steps (20) after one that warms. SLIDESIM_TIMINGS_CASES (`beads:100`
-    // or a study's `path.study.json:100`, say) runs other cases (the perfusion on the CPU's 32
-    // threads below 200 um, on CUDA from 200 um). SLIDESIM_TIMINGS_LINKS `stored` or `walked`
-    // takes the well links so, else where a run keeps them.
+    // or a study's `path.study.json:100`, say) runs other cases (set 10's perfusion on the CPU's
+    // 32 threads below 200 um, on CUDA from 200 um; a study's on CUDA). SLIDESIM_TIMINGS_LINKS
+    // `stored` or `walked` takes the well links so, else where the card has room for them.
     let Some(dev) = cuda_or_skip() else { return };
     let steps: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
     let links = match std::env::var("SLIDESIM_TIMINGS_LINKS").as_deref() {
@@ -1384,7 +1486,7 @@ fn gpu_sweep_timings_on_set_10() {
         let (spec, perfusion_spec, field, raw, options) = timing_case(&mode, voxel_um);
         let (problem, perfusion) = on_threads(32, || {
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
-            let perfusion = if voxel_um < 200.0 {
+            let perfusion = if voxel_um < 200.0 && !mode.ends_with(".json") {
                 let device = Device::Cpu { threads: 32 };
                 let flow = perfusion::solve(&problem, &device, Precision::Single, 1e-10).unwrap();
                 DevicePerfusion::upload(&problem, &flow, &dev)
@@ -1756,11 +1858,11 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     // The estimate of the sweep of the study SLIDESIM_SWEEP_STUDY (its scene's voxels at
     // SLIDESIM_SWEEP_UM um where given) in single precision, from its problem's sizes alone (no
     // perfusion, no order: the graph at the depth SLIDESIM_SWEEP_DEPTH, 0 by default), with the
-    // well links stored and walked from the balls (the run's choice, `keeps_well_links`, the
-    // one within BYTES_PER_VOXEL_MAX), and of the build of its flows on the device at its peak:
-    // the bytes per voxel and what is left of 24 GB with the output (the design: at most
-    // BYTES_PER_VOXEL_MAX per voxel for the sweep and the build, and 10 % of the card free for
-    // set 1000 trees at 100 um).
+    // well links stored and walked from the balls (the run's choice on the card,
+    // `stores_well_links`, and the leaner, which BYTES_PER_VOXEL_MAX bounds), and of the build of
+    // its flows on the device at its peak: the bytes per voxel and what is left of 24 GB with the
+    // output (the design: at most BYTES_PER_VOXEL_MAX per voxel for the leaner sweep and its
+    // build, and 10 % of the card free for set 1000 trees at 100 um).
     let Ok(path) = std::env::var("SLIDESIM_SWEEP_STUDY") else {
         eprintln!("SKIP: SLIDESIM_SWEEP_STUDY is not set");
         return;
@@ -1790,22 +1892,27 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     };
     let per_voxel = |bytes: u64| bytes as f64 / sizes.voxels as f64;
     let ((with, build_with), (without, build_without)) = (need(true), need(false));
-    let kept = keeps_well_links(&sizes, single);
-    let (bytes, build) = if kept {
+    let storable = can_store_well_links(&sizes);
+    assert_eq!(
+        sweep_bytes(&sizes, depth, single),
+        if storable { with } else { without }
+    );
+    let output = output_bytes(&sizes);
+    // The run's choice on the whole card free, and the leaner layout, which the limit bounds.
+    let kept = stores_well_links(&sizes, with + output, without + output, card, card);
+    let (bytes, build) = if storable && with <= without {
         (with, build_with)
     } else {
         (without, build_without)
     };
-    assert_eq!(bytes, sweep_bytes(&sizes, depth, single));
-    let output = output_bytes(&sizes);
     let free = 1.0 - (bytes + output) as f64 / card as f64;
     let build_free = 1.0 - build as f64 / card as f64;
     eprintln!(
         "{path} at {} um: {} voxels, {} cells, {} wells, {} well links ({:.2} per voxel): the \
          sweep with the links stored {with} bytes ({:.2} per voxel, the build {:.2}), walked \
-         {without} ({:.2} per voxel, the build {:.2}): {} kept; the sweep {bytes} with its \
-         output {output} ({:.2} per voxel), {:.1} % of 24564 MiB free; the build {build} at its \
-         peak, {:.1} % free",
+         {without} ({:.2} per voxel, the build {:.2}): {} on the card; the leaner sweep {bytes} \
+         with its output {output} ({:.2} per voxel), {:.1} % of 24564 MiB free; its build \
+         {build} at its peak, {:.1} % free",
         spec.voxel_um,
         sizes.voxels,
         sizes.cells,

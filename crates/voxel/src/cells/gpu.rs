@@ -530,7 +530,9 @@ impl<R: CellsReal> GpuCells<R> {
     /// time.
     fn arg(&self, blood: Option<&DeviceBlood>, bile: Option<&DeviceBlood>, span: f64) -> CellsArg {
         let stream = self.device.stream();
-        let at = |b: Option<&DeviceBlood>| b.map_or((0, 0, 1.0, 0), |b| (b.u, b.amount, b.scale, b.exchanged));
+        let at = |b: Option<&DeviceBlood>| {
+            b.map_or((0, 0, 1.0, 0), |b| (b.u, b.amount, b.scale, b.exchanged))
+        };
         let (u, amount, scale, exchanged) = at(blood);
         let (bile_u, bile_amount, bile_scale, bile_exchanged) = at(bile);
         CellsArg {

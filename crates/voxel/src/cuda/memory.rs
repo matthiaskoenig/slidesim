@@ -49,10 +49,11 @@
 //! word, the tissue fraction): 28 bytes per cell in single, 52 with the flows ([`sweep_bytes`]).
 //! With beads the records of the bead links come on top, 32 bytes per [`BEAD_GROUP`] voxels. In
 //! the trees mode the wells' boxes and tasks come on top, and the well links: stored, their rows
-//! (4 bytes per slot, per link its index and flow, 8 bytes in single), where the sweep with them
-//! stays within [`BYTES_PER_VOXEL_MAX`] per voxel and a tenth of the card free
-//! ([`keeps_well_links`]), else walked from the balls at each use, the voxels' pressures and
-//! samples in the lumen and the wells' arrays kept (9 bytes per voxel). Besides: the nodes'
+//! (4 bytes per slot, per link its index and flow, 8 bytes in single), wherever the run with them
+//! leaves a tenth of the card free or walking them would take no less ([`stores_well_links`]),
+//! else walked from the balls at each use, the voxels' pressures and samples in the lumen and the
+//! wells' arrays kept (9 bytes per voxel), the layout [`BYTES_PER_VOXEL_MAX`] bounds. Besides: the
+//! nodes'
 //! storages, in-flows and slots, the boundary faces, the blocks' sums and the CUDA graph of a
 //! step, a kernel per wavefront ([`sweep_graph_bytes`]). Estimated so from the sizes of the
 //! buffers (the graph at the depth of a run's early check), set 10 trees at 200 um takes 58.5
@@ -109,11 +110,12 @@
 //! transport with the graph of a step at a depth from the grid's span, [`early_depth`], the
 //! cells'). With the bile phase the bile's solve comes beside the blood's flows, built before it,
 //! and the build of the bile's flows beside them too; the steps hold both phases' flows, each
-//! with its own output's images. The solves, the builds and each field's transport check their own
-//! need again before they allocate.
+//! with its own output's images. The check also chooses how the flows hold the well links. The
+//! solves, the builds and each field's transport check their own need again before they allocate.
 //!
-//! The bile phase adds to the steps' peak the bile's flows (with its secretion, a `REAL` per cell)
-//! and their output, its field's transport and the blood's sink, a `REAL` per blood cell: measured
+//! The bile phase adds to the steps' peak the bile's flows (with its secretion) and their output,
+//! its field's transport and the blood's sink: measured before the fixed-point sweep, when a
+//! source took a `REAL` per cell,
 //! on an RTX 4090 for set 10 trees at 400 um (3.1e6 voxels) over 5 s with a field in each phase,
 //! 88.5 bytes per voxel in single and 122.8 in double (169.8 and 230.8 in all, 81.2 and 108.0
 //! without the bile), the bytes of these buffers with the counts of the bile's flows to the byte.
@@ -401,11 +403,12 @@ pub struct FlowCounts {
 }
 
 impl FlowCounts {
-    /// Room for every one of a plan of `sizes` in `precision`, the well links stored where a run
-    /// stores them ([`keeps_well_links`]): every well link, a 32nd of the boxes' rows and one per
-    /// well of tasks, every edge and boundary as a node's in-flow.
-    pub fn room(sizes: &PlanSizes, precision: Precision) -> FlowCounts {
-        FlowCounts::room_with(sizes, keeps_well_links(sizes, precision))
+    /// Room for every one of a plan of `sizes`, the well links stored wherever a run may store
+    /// them ([`can_store_well_links`]), the most a run holds: every well link, a 32nd of the
+    /// boxes' rows and one per well of tasks, every edge and boundary as a node's in-flow. A run
+    /// that walks the links holds less ([`stores_well_links`]).
+    pub fn room(sizes: &PlanSizes) -> FlowCounts {
+        FlowCounts::room_with(sizes, can_store_well_links(sizes))
     }
 
     /// [`FlowCounts::room`] with the well links stored where `stored` (and the plan has some),
@@ -475,7 +478,8 @@ fn walked_buffers(sizes: &PlanSizes, precision: Precision) -> Vec<u64> {
 /// balls with (a byte and a pressure in double per voxel, 9 bytes, and the wells' arrays); then per
 /// well its box's rows and segments, the wells of each node, and per task of the nodes' balls its
 /// description. With beads per group of [`BEAD_GROUP`] voxels a record of the directions of their
-/// bead links. Per node its storage, its in-flows and its slot; per boundary face its cell,
+/// bead links. Per node its storage (in single also as a float, with the sum of its in-flows),
+/// its in-flows and its slot; per boundary face its cell,
 /// boundary, flow and the harmonic mean of its voxels' tissue fractions; per brick of the grid its
 /// first cell in the residuals (4 bytes); per voxel its slot (4 bytes), the run's one map, which
 /// the fields' images and the cells read (the last buffer).
@@ -501,8 +505,8 @@ pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precisio
         bytes(s.cells.saturating_mul(3), real),
     ]);
     if precision == Precision::Single {
-        // The nodes' storages in float, the single precision sweep's.
-        buffers.push(bytes(s.nodes, 4));
+        // The nodes' storages and in-flows in float, the single precision sweep's.
+        buffers.extend([bytes(s.nodes, 4), bytes(s.nodes, 4)]);
     }
     if s.wells.wells > 0 {
         buffers.extend([
@@ -550,8 +554,9 @@ fn voxel_slots_bytes(sizes: &PlanSizes) -> u64 {
 ///
 /// Per cell the values at a step's start and at its end in `REAL`, its amount in fixed point, an
 /// i64 (single precision alone), and the diffusive conductances of its three faces towards `+x`,
-/// `+y`, `+z` in `REAL`: 28 bytes per cell in single, 40 in double. In the trees mode per task of
-/// the nodes' balls its two sums and per well a node's counter. Per boundary face its diffusive
+/// `+y`, `+z` in `REAL`: 28 bytes per cell in single, 40 in double. In single per node its even
+/// amount, an i64 (`sweep.cu`'s `node_even`). In the trees mode in double per task of the nodes'
+/// balls its two sums, and per well a node's counter. Per boundary face its diffusive
 /// conductance and its inflow and outflow, 16 bytes each (compensated sums, in single i128 of
 /// fixed point); in double per brick of the grid and per chunk of the nodes ([`crate::reduce`])
 /// the compensation's sum, in single the continuity's slots and the cells' exchange's
@@ -564,22 +569,26 @@ pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Prec
     let s = sizes;
     let parts = grid_bricks(s.dims).saturating_add(reduce::chunks(s.nodes as usize) as u64);
     let slots = crate::transport::gpu::CONTINUITY_SLOTS as u64;
-    let (amount, continuity, exchanged) = match precision {
-        // The slots, an i64 each, and their totals, an i128 each.
-        Precision::Single => (s.cells, 3 * slots, 3 * slots),
-        Precision::Double => (1, parts.saturating_mul(2), 1),
+    let (amount, even, task_sums, continuity, exchanged) = match precision {
+        // The slots, an i64 each, and their totals, an i128 each; no task sums.
+        Precision::Single => (s.cells, s.nodes, 0, 3 * slots, 3 * slots),
+        Precision::Double => (
+            1,
+            1,
+            counts.tasks.saturating_mul(2),
+            parts.saturating_mul(2),
+            1,
+        ),
     };
     let mut buffers = vec![
         bytes(s.cells, real),
         bytes(s.cells, real),
         bytes(amount, 8),
+        bytes(even, 8),
         bytes(s.cells.saturating_mul(3), real),
     ];
     if s.wells.wells > 0 {
-        buffers.extend([
-            bytes(counts.tasks.saturating_mul(2), 8),
-            bytes(s.wells.wells, 4),
-        ]);
+        buffers.extend([bytes(task_sums, 8), bytes(s.wells.wells, 4)]);
     }
     buffers.extend([
         bytes(s.boundary_faces, real),
@@ -674,60 +683,53 @@ pub fn well_link_buffers(sizes: &PlanSizes, links: u64, real: u64) -> [u64; 4] {
     ]
 }
 
-/// Whether the flows of a plan of `sizes` in `precision` store the well links in compressed rows
-/// ([`well_link_buffers`]) on a card with room for them: where it has links and they fit their
-/// 32-bit entries and starts, in single precision only where its sweep with them (its flows and
-/// the transport of a field, with the graph of a step at the [`early_depth`]) takes at most
-/// [`BYTES_PER_VOXEL_MAX`] bytes per voxel, or no more than walking them would. Else the sweep
-/// walks the wells' balls at each use, with the same bits: a byte and a pressure per voxel in
-/// place of 4 bytes per cell and 8 per link. The build stores the links it keeps only where the
-/// card has room for them (`stores_well_links`). Set 10 trees at 200 um (8.2e5 links on 2.5e7
-/// voxels) keeps them, set 1000 trees at 100 um (6.7e8 on 2e8) walks.
-pub fn keeps_well_links(sizes: &PlanSizes, precision: Precision) -> bool {
+/// Whether the flows of a plan of `sizes` can store the well links in compressed rows
+/// ([`well_link_buffers`]): where it has links and they and its cells fit the 32-bit entries and
+/// starts. Else the sweep walks the wells' balls at each use, with the same bits.
+pub fn can_store_well_links(sizes: &PlanSizes) -> bool {
     let indexed = sizes.well_links < u64::from(u32::MAX)
         && sizes.wells.segments < u64::from(u32::MAX)
         && sizes.cells < u64::from(u32::MAX);
-    if sizes.wells.wells == 0 || sizes.well_links == 0 || !indexed {
-        return false;
-    }
-    match precision {
-        Precision::Single => {
-            let sweep = |stored: bool| {
-                let room = FlowCounts::room_with(sizes, stored);
-                (flows_bytes(sizes, &room, precision)).saturating_add(transport_bytes(
-                    sizes,
-                    &room,
-                    early_depth(sizes),
-                    precision,
-                ))
-            };
-            let stored = sweep(true);
-            stored <= BYTES_PER_VOXEL_MAX.saturating_mul(sizes.voxels) || stored <= sweep(false)
-        }
-        Precision::Double => true,
-    }
+    sizes.wells.wells > 0 && sizes.well_links > 0 && indexed
 }
 
-/// The share of a card's memory that stays free beside the flows and a transport that store the
-/// well links ([`stores_well_links`]): a tenth.
+/// The share of a card's memory that stays free beside a run that stores the well links
+/// ([`stores_well_links`]): a tenth.
 const LINKS_HEADROOM: u64 = 10;
 
-/// Whether the build of the flows of a plan of `sizes` in `precision` on a card of `total`
-/// bytes, of which `free` are free once the perfusion's arrays are given back, stores the well
-/// links: where a run keeps them ([`keeps_well_links`]) and the flows with them, a field's
-/// transport (its graph at the [`early_depth`]) and the output leave a tenth of the card free
-/// ([`LINKS_HEADROOM`]), or where walking the balls would take no less. The headroom keeps the
-/// room the estimates do not count (the modules, the driver's reservations, other processes) for
-/// the walk, which needs less.
-pub(crate) fn stores_well_links(
+/// Whether the flows of a plan of `sizes` store the well links on a card of `total` bytes, of
+/// which `free` are free, where a run needs `stored` bytes with the links stored and `walked`
+/// with them walked from the balls: wherever it can store them ([`can_store_well_links`]) and
+/// the stored need leaves a tenth of the card free (`LINKS_HEADROOM`), or walking would take no
+/// less. Stored, a step is faster (set 1000 trees at 100 um in single on an RTX 4090: 230 ms
+/// against 389); walked, the flows take a byte and a pressure per voxel in place of 4 bytes per
+/// cell and 8 per link, the layout [`BYTES_PER_VOXEL_MAX`] bounds, which must always fit. Set 10
+/// trees at 200 um stores them on any card (8.2e5 links on 2.5e7 voxels, walking takes more), set
+/// 1000 trees at 100 um (6.7e8 links on 2e8 voxels) on a card of 24 GB, and at 50 um on five such
+/// cards walks them. The headroom keeps the room the estimates do not count (the modules, the
+/// driver's reservations, other processes) for the stored links, which need more.
+pub fn stores_well_links(
+    sizes: &PlanSizes,
+    stored: u64,
+    walked: u64,
+    free: u64,
+    total: u64,
+) -> bool {
+    can_store_well_links(sizes)
+        && (stored.saturating_add(total / LINKS_HEADROOM) <= free || stored <= walked)
+}
+
+/// Whether the build of the flows of a plan of `sizes` in `precision` on a card of `total` bytes,
+/// of which `free` are free once the perfusion's arrays are given back, stores the well links
+/// where it is not told ([`stores_well_links`] of the flows, a field's transport with its graph at
+/// the [`early_depth`] and the output): a run tells it what its early check chose
+/// ([`ensure_run_fits`]).
+pub fn build_stores_well_links(
     sizes: &PlanSizes,
     precision: Precision,
     free: u64,
     total: u64,
 ) -> bool {
-    if !keeps_well_links(sizes, precision) {
-        return false;
-    }
     let need = |stored: bool| {
         let counts = FlowCounts::room_with(sizes, stored);
         (flows_bytes(sizes, &counts, precision))
@@ -739,8 +741,7 @@ pub(crate) fn stores_well_links(
             ))
             .saturating_add(output_bytes(sizes))
     };
-    let stored = need(true);
-    stored.saturating_add(total / LINKS_HEADROOM) <= free || stored <= need(false)
+    stores_well_links(sizes, need(true), need(false), free, total)
 }
 
 /// The device memory in bytes of the perfusion on the device of a grid of `voxels` voxels
@@ -897,6 +898,11 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
     } else {
         Vec::new()
     };
+    // In single precision the nodes' in-flows, which the nodes' rows sum.
+    let in_flows = match precision {
+        Precision::Single => vec![bytes(s.nodes, 4)],
+        Precision::Double => Vec::new(),
+    };
     let rows = phase(&[
         &inputs,
         &[pressure, index, node_slot, flow],
@@ -905,6 +911,7 @@ pub fn plan_build_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Preci
         &[bytes(c, 4), bytes(c, 4), bytes(c, real)],
         &source,
         &links,
+        &in_flows,
     ]);
 
     // The residuals put in the order of the bricks: the flows' buffers and the slots' residuals
@@ -1071,16 +1078,17 @@ pub fn flows_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision)
 }
 
 /// The device memory in bytes the implicit sweep of a plan of `sizes` with `wavefronts`
-/// wavefronts needs in `precision`, with room for every count and the well links stored where a
-/// run keeps them ([`FlowCounts::room`]), as the run allocates it: its flows ([`flows_bytes`]) and
-/// the transport of a field ([`transport_buffers`]) each in the pool's granules, and its graph
+/// wavefronts needs in `precision`, with room for every count and the well links stored wherever
+/// a run may store them ([`FlowCounts::room`]), as the run allocates it: its flows
+/// ([`flows_bytes`]) and the transport of a field ([`transport_buffers`]) each in the pool's
+/// granules, and its graph
 /// ([`sweep_graph_bytes`]), saturating at `u64::MAX`. From the sizes alone, which the problem
 /// fixes before its perfusion is solved: a run checks it with its [`early_depth`] before the
 /// solve, the transport with the order's depth before it allocates. Per cell 52 bytes in single,
 /// 76 in double, and 4 per voxel, the run's map of the voxels' slots; with a volume source
 /// ([`PlanSizes::source`]) its voxels' bits, a byte per 8 voxels.
 pub fn sweep_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precision) -> u64 {
-    let room = FlowCounts::room(sizes, precision);
+    let room = FlowCounts::room(sizes);
     (flows_bytes(sizes, &room, precision))
         .saturating_add(transport_bytes(sizes, &room, wavefronts, precision))
 }
@@ -1251,36 +1259,53 @@ pub struct PhaseNeed<'a> {
 }
 
 impl PhaseNeed<'_> {
-    /// What the phase holds once its flows are built, to the end of the steps: its flows and the
-    /// images of their output ([`flows_bytes`] with room for every count, the well links stored
-    /// where a run keeps them, [`FlowCounts::room`]; [`output_bytes`]); none where it has no
-    /// field.
-    fn flows(&self, precision: Precision) -> u64 {
-        if self.fields.is_empty() {
-            return 0;
+    /// What the phase holds once its flows are built, to the end of the steps, its well links
+    /// stored where `stored` ([`phase_room`]); none where it has no field ([`phase_flows`]).
+    fn flows(&self, precision: Precision, stored: bool) -> u64 {
+        match self.fields.is_empty() {
+            true => 0,
+            false => phase_flows(&self.sizes, &phase_room(&self.sizes, stored), precision),
         }
-        let room = FlowCounts::room(&self.sizes, precision);
-        (flows_bytes(&self.sizes, &room, precision)).saturating_add(output_bytes(&self.sizes))
     }
 
-    /// The build of the phase's flows at its peak ([`plan_build_bytes`] with room for every
-    /// count, [`FlowCounts::room`]); none where it has no field.
-    fn build(&self, precision: Precision) -> u64 {
-        if self.fields.is_empty() {
-            return 0;
+    /// The build of the phase's flows at its peak ([`plan_build_bytes`]), its well links stored
+    /// where `stored` ([`phase_room`]); none where it has no field.
+    fn build(&self, precision: Precision, stored: bool) -> u64 {
+        match self.fields.is_empty() {
+            true => 0,
+            false => plan_build_bytes(&self.sizes, &phase_room(&self.sizes, stored), precision),
         }
-        let room = FlowCounts::room(&self.sizes, precision);
-        plan_build_bytes(&self.sizes, &room, precision)
     }
 
-    /// The transports of the phase's fields: per field its buffers and the graph of a step at
-    /// [`early_depth`] wavefronts ([`transport_bytes`]).
-    fn transports(&self, precision: Precision) -> u64 {
-        let room = FlowCounts::room(&self.sizes, precision);
-        let depth = early_depth(&self.sizes);
-        (transport_bytes(&self.sizes, &room, depth, precision))
-            .saturating_mul(self.fields.len() as u64)
+    /// The transports of the phase's fields, its well links stored where `stored`
+    /// ([`phase_transports`]).
+    fn transports(&self, precision: Precision, stored: bool) -> u64 {
+        let room = phase_room(&self.sizes, stored);
+        phase_transports(&self.sizes, &room, self.fields.len(), precision)
     }
+}
+
+/// The room of a phase's flows of a plan of `sizes` ([`FlowCounts::room_with`]): the well links
+/// stored where `stored` and the plan can store them ([`can_store_well_links`]), else walked.
+fn phase_room(sizes: &PlanSizes, stored: bool) -> FlowCounts {
+    FlowCounts::room_with(sizes, stored && can_store_well_links(sizes))
+}
+
+/// What a phase of a plan of `sizes` holds once its flows of the counts `room` are built: its
+/// flows and the images of their output ([`flows_bytes`], [`output_bytes`]).
+fn phase_flows(sizes: &PlanSizes, room: &FlowCounts, precision: Precision) -> u64 {
+    (flows_bytes(sizes, room, precision)).saturating_add(output_bytes(sizes))
+}
+
+/// The transports of `fields` fields on the flows of a plan of `sizes` of the counts `room`: per
+/// field its buffers and the graph of a step at [`early_depth`] wavefronts ([`transport_bytes`]).
+fn phase_transports(
+    sizes: &PlanSizes,
+    room: &FlowCounts,
+    fields: usize,
+    precision: Precision,
+) -> u64 {
+    (transport_bytes(sizes, room, early_depth(sizes), precision)).saturating_mul(fields as u64)
 }
 
 /// The fields `fields` as a part of a run names them: `field 'a'`, `the fields 'a', 'b'`, with
@@ -1327,6 +1352,12 @@ fn named_fields(fields: &[&str], of: &str) -> String {
 /// solves, the builds, each transport, the cells and the observation check their need again
 /// before they allocate.
 ///
+/// The need is counted with the well links stored and walked ([`run_need`]), and the flows of
+/// each phase that can store them ([`can_store_well_links`]) store them wherever the need with
+/// them leaves a tenth of the card of `total` bytes free, or walking would take no less (the rule
+/// of [`stores_well_links`], over the whole run): returns whether they do, which the run's builds
+/// take; the need of that layout must fit `free`.
+///
 /// Errors: [`VoxelError::Memory`] naming the part of the largest need, the cells where the run
 /// has them and the observation where it observes, where that need exceeds `free`.
 pub fn ensure_run_fits(
@@ -1336,16 +1367,41 @@ pub fn ensure_run_fits(
     observe: Option<&ObserveSizes>,
     precision: Precision,
     free: u64,
-) -> Result<(), VoxelError> {
+    total: u64,
+) -> Result<bool, VoxelError> {
+    let can = |phase: &PhaseNeed| !phase.fields.is_empty() && can_store_well_links(&phase.sizes);
+    let need = |stored| run_need(blood, bile, cells, observe, precision, stored);
+    let (with, without) = (need(true), need(false));
+    let stored = (can(blood) || bile.is_some_and(can))
+        && (with.1.saturating_add(total / LINKS_HEADROOM) <= free || with.1 <= without.1);
+    let (part, needed) = if stored { with } else { without };
+    fits(&part, needed, free)?;
+    Ok(stored)
+}
+
+/// The part of the largest need of a run ([`ensure_run_fits`]) of the blood's phase `blood` and
+/// with the bile phase the bile's `bile`, the cells of the cell model `cells` where it has them
+/// and its observation of the counts `observe` where it observes regions, MRI or CT, in
+/// `precision`, each phase's well links stored where `stored` and it can store them
+/// ([`can_store_well_links`]), else walked: its name, and its need with the observation's arrays
+/// in the pool's steps ([`POOL_CHUNK`]), saturating at `u64::MAX`. The first of equal ones.
+pub fn run_need(
+    blood: &PhaseNeed,
+    bile: Option<&PhaseNeed>,
+    cells: Option<&CellModel>,
+    observe: Option<&ObserveSizes>,
+    precision: Precision,
+    stored: bool,
+) -> (String, u64) {
     let observed = observe.map_or(String::new(), |_| format!(" and {OBSERVE_PART}"));
     let held = observe.map_or(0, observe_bytes);
-    let blood_flows = blood.flows(precision);
+    let blood_flows = blood.flows(precision, stored);
     let mut parts = vec![(
         format!("{}{observed}", solve_part(Phase::Blood)),
         blood.solve,
     )];
-    let mut builds = blood.build(precision);
-    let mut steps = (blood_flows).saturating_add(blood.transports(precision));
+    let mut builds = blood.build(precision, stored);
+    let mut steps = (blood_flows).saturating_add(blood.transports(precision, stored));
     if let Some(bile) = bile {
         let beside = if blood.fields.is_empty() {
             ""
@@ -1357,11 +1413,11 @@ pub fn ensure_run_fits(
             blood_flows.saturating_add(bile.solve),
         ));
         if !bile.fields.is_empty() {
-            builds = builds.max(blood_flows.saturating_add(bile.build(precision)));
+            builds = builds.max(blood_flows.saturating_add(bile.build(precision, stored)));
         }
         steps = (steps)
-            .saturating_add(bile.flows(precision))
-            .saturating_add(bile.transports(precision));
+            .saturating_add(bile.flows(precision, stored))
+            .saturating_add(bile.transports(precision, stored));
     }
     let cells_need = cells.map_or(0, |model| cells_bytes(&blood.sizes, model, precision));
     steps = steps.saturating_add(cells_need);
@@ -1401,7 +1457,36 @@ pub fn ensure_run_fits(
     let (part, bytes) = (parts.into_iter())
         .reduce(|most, next| if next.1 > most.1 { next } else { most })
         .expect("the blood's solve is a part");
-    fits(&part, in_chunks(bytes.saturating_add(held)), free)
+    (part, in_chunks(bytes.saturating_add(held)))
+}
+
+/// The device memory in bytes a run's early check ([`ensure_run_fits`]) counts for the transport
+/// of `fields` fields of the blood's phase alone on a plan of `sizes` in `precision`, the well
+/// links stored where `stored` (and the plan can store them) else walked, with the cells of the
+/// cell model `cells` and the observation of the counts `observe` where the run has them: the
+/// greater of the build of the flows and of the arrays the run holds after it, with the
+/// observation's arrays, in the pool's steps ([`POOL_CHUNK`]), saturating at `u64::MAX`; the
+/// transport's part of [`run_need`], its solve aside.
+pub fn early_need(
+    sizes: &PlanSizes,
+    fields: usize,
+    cells: Option<&CellModel>,
+    observe: Option<&ObserveSizes>,
+    precision: Precision,
+    stored: bool,
+) -> u64 {
+    let room = phase_room(sizes, stored);
+    let arrays = (phase_flows(sizes, &room, precision))
+        .saturating_add(phase_transports(sizes, &room, fields, precision))
+        .saturating_add(cells.map_or(0, |model| cells_bytes(sizes, model, precision)));
+    let build = plan_build_bytes(sizes, &room, precision);
+    // The observation holds its arrays from before the perfusion; the pool rounds the sum of its
+    // buffers up to its step, once.
+    in_chunks(
+        build
+            .max(arrays)
+            .saturating_add(observe.map_or(0, observe_bytes)),
+    )
 }
 
 /// The last field of a holder of buffers (a transport): dropped after them, it gives their

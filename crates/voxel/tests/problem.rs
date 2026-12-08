@@ -963,7 +963,9 @@ fn capsules_of(raw: &VesselTrees, trees: &[TreeId]) -> Vec<Capsule> {
 /// The lumen volume in um^3 of `fractions` on `grid`: the voxels' lumen fractions summed (each a
 /// multiple of 1/64, so the sum in double is exact) times the voxel volume.
 fn lumen_um3(grid: &Grid, fractions: &Fractions) -> f64 {
-    let sum: f64 = (0..fractions.len()).map(|v| f64::from(fractions.lumen(v))).sum();
+    let sum: f64 = (0..fractions.len())
+        .map(|v| f64::from(fractions.lumen(v)))
+        .sum();
     sum * grid.voxel_um.powi(3)
 }
 

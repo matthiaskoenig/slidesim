@@ -55,7 +55,7 @@ pub use voxel_summary::{
     VoxelBileSummary, VoxelCellsSummary, VoxelCellsTimings, VoxelDevice, VoxelFluidBalance,
     VoxelLumenCounts, VoxelLumenPhases, VoxelObservationSummary, VoxelObservationTimings,
     VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTransportSummary, VoxelTransportTimings,
-    schema_voxel_summary,
+    VoxelWellLinks, schema_voxel_summary,
 };
 
 use std::path::{Path, PathBuf};

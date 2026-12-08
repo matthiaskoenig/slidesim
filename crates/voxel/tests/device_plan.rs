@@ -12,7 +12,7 @@
 
 use contracts::{FieldSpec, Precision, VoxelOptions};
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, FlowCounts, flows_buffers, keeps_well_links, output_buffers,
+    BYTES_PER_VOXEL_MAX, FlowCounts, build_stores_well_links, flows_buffers, output_buffers,
     plan_build_bytes,
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
@@ -196,6 +196,17 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
                     bits(&view.continuity),
                     bits(&continuity),
                     "{name}: the continuity residuals"
+                );
+                // In single the sum of each node's in-flows, the sweep's `q_in` of the node.
+                let node_in_flows = match precision {
+                    Precision::Single => on_threads(THREADS, || plan.node_in_flows_single()),
+                    Precision::Double => Vec::new(),
+                };
+                let f32_bits = |q: &[f32]| q.iter().map(|q| q.to_bits()).collect::<Vec<_>>();
+                assert_eq!(
+                    f32_bits(&view.node_in_flows),
+                    f32_bits(&node_in_flows),
+                    "{name}: the nodes' in-flows"
                 );
                 if precision == Precision::Double {
                     let transport = Transport::on_device(
@@ -544,8 +555,8 @@ fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
     // pressures and conductances on the device, freed by the build) the engine's buffers take at
     // most BYTES_PER_VOXEL_MAX bytes per voxel at the build's peak, the estimate the build checks
     // against the free memory counts them, at most 2 % above, and the flows hold the bytes of
-    // the buffers counted with the build's counts. The well links are stored here, as within the
-    // limit with them (`keeps_well_links`), whatever the card's free memory.
+    // the buffers counted with the build's counts. The well links are stored here, as walking
+    // them would take more (`stores_well_links`), whatever the card's free memory.
     let Some(dev) = cuda_or_skip() else { return };
     let (spec, perfusion_spec, _, raw) = set_10("trees", 200.0);
     let problem = on_threads(THREADS, || {
@@ -558,7 +569,12 @@ fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
             ..PlanSizes::of(&problem)
         };
         let voxels = sizes.voxels as f64;
-        assert!(keeps_well_links(&sizes, Precision::Single));
+        assert!(build_stores_well_links(
+            &sizes,
+            Precision::Single,
+            0,
+            24 << 30
+        ));
         // The solve's own peak is the perfusion's: the build's starts here, with the perfusion's
         // buffers held, four of 8 bytes per voxel, which the build takes and frees.
         let before = dev.live_bytes() - 32 * sizes.voxels;
@@ -578,7 +594,7 @@ fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
             held, exact,
             "source {sourced}: the bytes held and those of the buffers counted"
         );
-        let room = FlowCounts::room(&sizes, Precision::Single);
+        let room = FlowCounts::room(&sizes);
         let estimate = plan_build_bytes(&sizes, &room, Precision::Single);
         eprintln!(
             "set 10 trees at 200 um, source {sourced}: {} voxels, {} cells, {} well links \
@@ -729,7 +745,7 @@ fn the_flows_of_beads_hold_the_bytes_counted() {
             exact,
             "{precision:?}: the bytes held and those of the buffers counted"
         );
-        let estimate = plan_build_bytes(&sizes, &FlowCounts::room(&sizes, precision), precision);
+        let estimate = plan_build_bytes(&sizes, &FlowCounts::room(&sizes), precision);
         eprintln!(
             "{precision:?}: {} bead links; the build's peak {peak} bytes, the estimate {estimate} \
              ({:.4} of it)",

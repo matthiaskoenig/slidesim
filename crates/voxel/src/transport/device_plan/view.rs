@@ -43,6 +43,10 @@ pub struct FlowsView {
     /// as the build and the sweep find it, in the order of the tissue cells; empty where the
     /// flows have none ([`crate::transport::TransportPlan::source`]).
     pub source: Vec<f64>,
+    /// In single precision the sum of each node's in-flows as the device holds it, the sweep's
+    /// `q_in` of the node, in the order of the nodes; empty in double
+    /// ([`crate::transport::TransportPlan::node_in_flows_single`]).
+    pub node_in_flows: Vec<f32>,
 }
 
 impl DeviceFlows {
@@ -271,6 +275,10 @@ impl<R: Real> Flows<R> {
         }
         let mut offsets: Vec<usize> = self.wavefronts.iter().map(|w| w.start as usize).collect();
         offsets.push(c);
+        let node_in_flows = match &self.node_in_flow {
+            Some(q) => download(&self.device, q, 0..self.nodes, "the nodes' in-flows")?,
+            None => Vec::new(),
+        };
         Ok(FlowsView {
             cells: slot_cell,
             offsets,
@@ -278,6 +286,7 @@ impl<R: Real> Flows<R> {
             continuity,
             segment_links,
             source,
+            node_in_flows,
         })
     }
 }

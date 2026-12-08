@@ -259,14 +259,7 @@ impl PerfusionProblem {
         let face_g = faces(&grid, &fractions, sigma);
         let ball_um = (bile.terminal_ball_um.or(spec.terminal_ball_um))
             .expect("a trees scene has a terminal ball, VoxelSpec::validate checks");
-        let wells = Wells::new(
-            &grid,
-            &graph,
-            &fractions,
-            sigma,
-            ball_um,
-            &terminal_g,
-        )?;
+        let wells = Wells::new(&grid, &graph, &fractions, sigma, ball_um, &terminal_g)?;
         let root_pa = vec![bile.root_pressure_pa; graph.roots.len()];
         Ok(PerfusionProblem {
             grid,

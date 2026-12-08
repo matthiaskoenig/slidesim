@@ -450,6 +450,7 @@ pub(super) fn steps(
             bound_dt: bound_dt.is_finite().then_some(bound_dt),
             steps: transport.steps(),
             depth: transport.depth() as u64,
+            well_links: transport.well_links(),
             courant: transport.courant(),
             residual,
             timings: VoxelTransportTimings {

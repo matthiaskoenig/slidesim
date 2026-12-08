@@ -793,6 +793,26 @@ impl Transport {
         self.depth
     }
 
+    /// Opens the exchange of the blood on a CUDA device for a launch of the cells
+    /// ([`gpu::DeviceTransport::open_exchange`]); nothing on the CPU.
+    ///
+    /// Errors: [`VoxelError::Contract`] where the cells launched since the transport's last step.
+    pub(crate) fn open_exchange(&mut self) -> Result<(), VoxelError> {
+        match &mut self.backend {
+            Backend::Cpu { .. } => Ok(()),
+            Backend::Cuda { state, .. } => state.open_exchange(),
+        }
+    }
+
+    /// How the sweep on a CUDA device holds the well links ([`DeviceFlows::stores_well_links`]);
+    /// `None` on the CPU and without wells.
+    pub fn well_links(&self) -> Option<contracts::VoxelWellLinks> {
+        match &self.backend {
+            Backend::Cpu { .. } => None,
+            Backend::Cuda { flows, .. } => flows.well_links(),
+        }
+    }
+
     /// The Courant number of the step ([`TransportPlan::courant`]): on a CUDA device of the flows
     /// it holds, in its precision.
     pub fn courant(&self) -> f64 {
