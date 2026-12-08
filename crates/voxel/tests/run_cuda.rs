@@ -210,6 +210,10 @@ fn keep_lines() {
     log::set_max_level(log::LevelFilter::Info);
 }
 
+/// The device memory the refusals' tests leave free, below what a transport of set 10 trees
+/// needs at 400 um and at 1000 um.
+const LEFT: u64 = 64 << 20;
+
 #[test]
 fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     // Set 10 trees at 400 um, whose transport's flows and arrays need 239 MB of device memory at
@@ -226,7 +230,8 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     let study = study(&dir, "trees", 400.0);
     let out = dir.join("out");
     let stream = CudaContext::new(dev.ordinal()).unwrap().default_stream();
-    const LEFT: u64 = 64 << 20;
+    // The memory the device's pool holds for the process, which the run counts as free.
+    voxel::testing::trim_pool(&dev).unwrap();
     let free = dev.free_memory().unwrap();
     let taken = stream.alloc_zeros::<u8>((free - LEFT) as usize).unwrap();
     stream.synchronize().unwrap();
@@ -251,6 +256,31 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
         !out.exists() || files(&out).is_empty(),
         "the run left outputs"
     );
+}
+
+#[test]
+fn a_run_counts_the_device_memory_freed_before_it_as_free() {
+    // All the device's memory but LEFT taken by a buffer of the test on the context's default
+    // stream and freed, the stream not synchronized: the device's memory pool, which the
+    // process's code shares, keeps it, and the driver counts it as taken, as after another
+    // part of the process freed its buffers. A run of set 10 trees at 1000 um, whose transport
+    // needs more than LEFT, gives the pool's memory back before it reads the free memory, as its
+    // parts do before they allocate, and is not refused. The test takes the device alone
+    // (.config/nextest.toml, and `device_alone` among the tests of a process).
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let dir = scratch("freed");
+    let study = study(&dir, "trees", 1000.0);
+    let stream = CudaContext::new(dev.ordinal()).unwrap().default_stream();
+    voxel::testing::trim_pool(&dev).unwrap();
+    let free = dev.free_memory().unwrap();
+    drop(stream.alloc_zeros::<u8>((free - LEFT) as usize).unwrap());
+    let kept = dev.free_memory().unwrap();
+    assert!(
+        kept < free / 2,
+        "the pool keeps the freed buffer: {kept} bytes free of {free}"
+    );
+    run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(1)).unwrap();
 }
 
 /// The bits of each value of each level of `levels`.
