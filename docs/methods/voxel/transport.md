@@ -634,8 +634,24 @@ sweep's peak its flows (with the secretion, a value per cell) and their output's
 transport and the blood's sink, a value per blood cell: 88.5 bytes per voxel in `float` and 122.8 in
 double for set 10 with trees at 400 um, measured on an RTX 4090 with a field in each phase (169.8
 and 230.8 in all, 81.2 and 108.0 without the bile), so set 10 with the bile phase at 200 um (2.5e7
-voxels, some 4.3 GB in `float`) fits an RTX 4090 and at 100 um (some 34 GB) an A100 of 80 GB. An RTX
-4090, 25.3 GB, so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees
+voxels, some 4.3 GB in `float`) fits an RTX 4090 and at 100 um (some 34 GB) an A100 of 80 GB. The
+hepatobiliary runs measured, with the cells, the regions and the MRI as well
+([The hepatobiliary runs](gadoxetate.md#the-hepatobiliary-runs)):
+
+| Run (single precision) | Voxels | Steps' peak | Bytes per voxel |
+| --- | --- | --- | --- |
+| set 10 at 200 um, RTX 4090 | 2.5e7 | 4.63 GB | 185.3 |
+| the same without the bile phase | 2.5e7 | 2.52 GB | 100.8 |
+| set 10 at 100 um, A100 80 GB | 2.0e8 | 36.96 GB | 184.8 |
+| set 100 at 100 um, A100 80 GB | 2.0e8 | 37.10 GB | 185.5 |
+| set 1000 at 100 um, A100 80 GB | 2.0e8 | 43.63 GB | 218.1 |
+
+Sets 10 and 100 take some 185 bytes per voxel, the 170 of the bile phase with a field in each phase
+and some 15 of the cells. Set 1000 takes 33 more: its well links, the blood's 6.7e8 (a table of 27
+bytes per voxel, [Usage](../../usage.md#the-voxel-engine)) and the bile's 2.3e8, whose build of
+the bile's flows peaked at 160 bytes per voxel against 126 on set 10. The early check refused no
+run, and the A100 kept 36 GB free beside set 1000. Without the bile phase an RTX 4090, 25.3 GB,
+takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees
 mode at 100 um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 198 bytes per voxel on
 the CPU and 47 with a GPU ([Usage](../../usage.md#the-voxel-engine)). On a GPU the build of the
 flows takes 1.9 s at 100 um for set 10 with beads and 3.9 s for set 1000 in the trees mode ([The

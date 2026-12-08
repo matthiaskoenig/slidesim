@@ -334,8 +334,16 @@ a field of each phase, and the observation counts the agent in both
 ([The gadoxetate model](methods/voxel/gadoxetate.md#the-bile-phase)). The shipped study of the
 hepatobiliary phase, `testdata/studies/voxels/vessels_10_ged_trees_bile.study.json`, runs the
 cell study of the trees with the bile phase over 1800 s, with an output every 10 s ([Example
-studies](examples.md#gadoxetate-on-the-voxel-grid)); its observation's line counts the voxels of
-each phase's lumen map (at 400 um):
+studies](examples.md#gadoxetate-on-the-voxel-grid)). Its runs on sets 10, 100 and 1000 at 100 um and
+on set 10 at 200 um ([The hepatobiliary runs](methods/voxel/gadoxetate.md#the-hepatobiliary-runs))
+excrete 4.4 to 4.5 % of the net uptake into the bile's outflow by 1800 s (0.72 to 0.75 % of the
+inflow), while the hepatocytes hold 85 to 86 % and the bile 5 %; set 10 at 100 um takes 34 min on
+an A100 80 GB, set 1000 45 min. The study's images, `ged`, `ged_bile`, `cells.ged` and `mri` from
+level 1 at every output time and every image from level 0 at four times, write 9 GB at 200 um; at
+100 um they would write some 65 GB, so the runs there write the four images from level 2 every 10
+s, from level 1 every 60 s and every image from level 0 at 0 and 1800 s
+(`scripts/slurm/bile_100um.study.json`, 20 GB, [Store](methods/voxel/store.md#the-pyramids)). Its
+observation's line counts the voxels of each phase's lumen map (at 400 um):
 
 ```text
 observation: 3 regions (all, periportal, pericentral), MRI at level 2, blood's lumen 228042 voxels, 0 unreached, bile's lumen 1604 voxels, 0 unreached
@@ -430,7 +438,11 @@ build and the transport check again before they allocate. With `bile` the bile's
 build of its flows come beside the blood's flows, and the steps hold both phases' flows: the bile
 phase with a field adds 88.5 bytes per voxel in single precision and 122.8 in double to the steps'
 peak (set 10 at 400 um, 169.8 and 230.8 in all), so set 10 with the bile phase takes some 4.3 GB
-at 200 um and some 34 GB at 100 um, which needs a card of more than the RTX 4090's 25.3 GB. The host
+at 200 um and some 34 GB at 100 um, which needs a card of more than the RTX 4090's 25.3 GB. The
+shipped bile study with its cells, regions and MRI measured 185 bytes per voxel in single
+precision on sets 10 and 100 (4.63 GB at 200 um, 37.0 and 37.1 GB at 100 um) and 218 on set 1000
+at 100 um (43.6 GB), whose well links take the rest ([The hepatobiliary
+runs](methods/voxel/gadoxetate.md#the-hepatobiliary-runs)). The host
 needs at least 198 bytes per voxel on the CPU and 47 with a GPU (about 10 % below the peak of the
 run's phases measured: on the CPU the plan of the first field, the perfusion's problem and solution
 dropped before the last field's transport; on a GPU the perfusion, whose pressures stay on the

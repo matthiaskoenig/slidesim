@@ -245,6 +245,19 @@ image from level 1 at each of the 181 output times would write some 65 GB
 and the MRI from level 2 every 10 s, from level 1 every 60 s and every image from level 0 at 0
 and 1800 s.
 
+Measured on 2026-12-08 (array 1699232, 16 CPUs per task; the host peak is `Maximum resident set
+size` of `run.log`, in GB of 1e9 bytes):
+
+| Set | Job | Run's total | Device peak | `nvidia-smi` at most | Host peak | Store |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10 | 34 min | 2033 s | 36.96 GB | 36043 MiB | 18.3 GB | 19.73 GB |
+| 100 | 38 min | 2267 s | 37.10 GB | 36099 MiB | 18.9 GB | 20.00 GB |
+| 1000 | 45 min | 2699 s | 43.63 GB | 42331 MiB | 19.5 GB | 20.04 GB |
+
+The transport takes three quarters of each run (1518 to 2077 s for 7200 steps of two fields), the
+output most of the rest (405 to 528 s); the phases and the results are in [The hepatobiliary
+runs](methods/voxel/gadoxetate.md#the-hepatobiliary-runs).
+
 ## Fetching and viewing a run
 
 On the workstation, with an ssh alias `cluster` for the login node and the run directory's path

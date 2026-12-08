@@ -192,6 +192,13 @@ aim for. Level 2 at every output time costs some 11 MB per image (four images ov
 level 2 every 10 s with level 1 every 60 s (31 times) and level 0 at the end: about 6.5 + 10.5 +
 2.9 + 0.7 = 21 GB.
 
+The hepatobiliary runs at 100 um take that selection, `scripts/slurm/bile_100um.study.json`: the
+shipped bile study with `ged`, `ged_bile`, `cells.ged` and `mri` from level 2 every 10 s and from
+level 1 every 60 s, and every image from level 0 at 0 and 1800 s. Their stores, on sets 10, 100
+and 1000, are 19.73, 20.00 and 20.04 GB ([The hepatobiliary
+runs](gadoxetate.md#the-hepatobiliary-runs)). The shipped study, a scene of 400 um, keeps its dense
+selection, level 1 at every output time and level 0 at 0, 600, 1200 and 1800 s: 8.98 GB at 200 um.
+
 ## Reading the pyramids
 
 !!! info "Planned"
