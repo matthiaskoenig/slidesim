@@ -61,7 +61,7 @@ use rayon::prelude::*;
 
 use crate::cuda::download::Download;
 use crate::partition::Partition;
-use crate::store::{FieldLevels, multiscale};
+use crate::store::multiscale;
 use crate::{PerfusionProblem, VoxelError};
 
 pub use device_plan::{DeviceFlows, FlowsView, Upwind};
@@ -745,8 +745,8 @@ impl Transport {
         }
     }
 
-    /// The levels of the field's multiscale image now, `levels` of them (from
-    /// [`FieldLevels::first`] on), as the store writes them
+    /// The levels of the field's multiscale image now, from level `first` to the coarsest
+    /// ([`crate::store::OutputPlan::first`]), as the store writes them
     /// ([`crate::store::Store::write_field_levels`]): level 0 the concentration of each voxel's
     /// blood ([`Transport::tissue`]), each coarser level the mean of its blocks weighted by their
     /// blood volume fractions `porosity * tissue`, the bits of [`multiscale::coarse_levels`]. On
@@ -758,9 +758,17 @@ impl Transport {
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch, the copy or a host buffer's allocation fails
     /// on a CUDA device.
-    pub fn field_levels(&mut self, levels: FieldLevels) -> Result<PendingLevels, VoxelError> {
+    ///
+    /// # Panics
+    ///
+    /// Where `first` is past the coarsest level.
+    pub fn field_levels(&mut self, first: usize) -> Result<PendingLevels, VoxelError> {
         let dims = contracts::level_dims(self.dims);
-        let first = levels.first(dims.len());
+        assert!(
+            first < dims.len(),
+            "first level {first} of an image of {} levels",
+            dims.len()
+        );
         match &mut self.backend {
             Backend::Cpu { pool, state, plan } => Ok(PendingLevels::ready(
                 first,

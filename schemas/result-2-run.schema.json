@@ -522,6 +522,41 @@
       ],
       "type": "object"
     },
+    "ImageOutput": {
+      "additionalProperties": false,
+      "description": "An entry of `voxel.images`: the images it writes, at which output times and from which level\nof the result pyramid on ([`VoxelOptions::images`]).",
+      "properties": {
+        "images": {
+          "description": "The images, each a field id of the study, `mri` (with `voxel.mri`), `ct` (with\n`voxel.ct`) or `cells.<state>` (with `cells`, a species state the cells store). Absent:\nevery image.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "level": {
+          "default": 0,
+          "description": "The finest level written, 0 (default, the voxel grid) up to the coarsest level of the\ngrid ([`level_dims`]).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "times": {
+          "description": "The output times, each one of `time.outputs`, strictly increasing. Absent: every output\ntime.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ImbalanceSummary": {
       "additionalProperties": false,
       "description": "The most over the fewest of a process, over the processes: 1 where all have as many, `None`\n(`null`) where a process has none and another some.",
@@ -1835,16 +1870,12 @@
             "null"
           ]
         },
-        "full_resolution_times": {
-          "description": "The output times at which the two finest levels of the result pyramid are written; each\none of `time.outputs`. Absent: all of them.",
+        "images": {
+          "description": "The images of the store written at each output time and the finest level each is\nwritten from ([`ImageOutput`]): image `i` at output time `t` from the least `level` of\nthe entries that hold both, to the coarsest level; no entry holds them, not written at\n`t` (NaN, its ranges `null`). Empty (default): every image at every output time from\nlevel 0. `mri` and `ct` from at most `mri.level`, so the MRI volume is there wherever\n`mri` is written.",
           "items": {
-            "format": "double",
-            "type": "number"
+            "$ref": "#/$defs/ImageOutput"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
         "inflow": {
           "description": "Inflow concentrations over time, at most one per tag and field.",

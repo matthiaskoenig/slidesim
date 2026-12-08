@@ -24,7 +24,7 @@ use voxel::cuda::memory::{
 };
 use voxel::observe::Observation;
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
-use voxel::store::{FieldLevels, RESULT_STORE, multiscale};
+use voxel::store::{RESULT_STORE, multiscale};
 use voxel::testing::{cuda_or_skip, device_pyramid};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport};
 use voxel::{PerfusionProblem, VoxelError, perfusion};
@@ -344,15 +344,15 @@ fn the_device_pyramid_equals_the_host_pyramid_bit_for_bit() {
                 values.iter().any(|&v| v > 0.0),
                 "{mode} {precision:?}: the field moved"
             );
-            for (levels, first) in [(FieldLevels::All, 0), (FieldLevels::Coarse, 2)] {
-                let device = transport.field_levels(levels).unwrap();
+            for first in [0, 1, 2] {
+                let device = transport.field_levels(first).unwrap();
                 assert_eq!(device.first(), first);
                 let device = device.wait().unwrap();
                 let host = host_levels(&dims, &values, &weights, first);
                 assert_eq!(
                     level_bits(&device),
                     level_bits(&host),
-                    "{mode} {precision:?} {levels:?}"
+                    "{mode} {precision:?} from level {first}"
                 );
             }
         }

@@ -80,7 +80,7 @@ voxels is \(2^m\) voxels of the grid on a side and holds the mean of their signa
 concentration, is averaged: \(\mathcal{S}\) is not linear in the concentrations, so a voxel that
 mixes enhancing hepatocytes and dark vessels gives another signal than its mean concentration
 would, as a scanner sees it. The levels from \(m\) on are written at every output time, so the
-MRI volume has every output time even where `voxel.full_resolution_times` drops levels 0 and 1.
+MRI volume is there whenever `mri` is, whatever finer level `voxel.images` leaves out.
 The level is at most the grid's coarsest: set 10 at 1000 um has levels 0 and 1, at 400 um levels
 0 to 2. An MRI voxel is a power of two of the grid's voxels on a side, so it never cuts a voxel of
 the grid.

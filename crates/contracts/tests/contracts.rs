@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use contracts::{
     AxialSpec, Coefficient, Condition, ContractError, Inflow, MeshSource, MriProtocol, Polygons,
     Precision, ResultMeta, Scene, Study, Table, TerminalKind, VesselSize, VesselSpec, VoxelOptions,
-    VoxelSpec, VoxelTerminals, check_fem, check_maps, check_voxels, grid_dims, names_voxel_scene,
+    VoxelSpec, VoxelTerminals, check_fem, check_maps, check_voxels, grid_dims, level_dims,
+    names_voxel_scene,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -2455,7 +2456,7 @@ fn voxel_options_take_their_defaults() {
     assert_eq!(options.precision, Precision::Single);
     assert_eq!(options.curve_dt, None);
     assert!(options.inflow.is_empty());
-    assert_eq!(options.full_resolution_times, None);
+    assert!(options.images.is_empty());
     assert_eq!(options, VoxelOptions::default());
     let options: VoxelOptions = serde_json::from_str(r#"{"precision": "double"}"#).unwrap();
     assert_eq!(options.precision, Precision::Double);
@@ -2467,8 +2468,8 @@ fn voxel_options_are_checked_at_load() {
     for (options, named) in [
         (serde_json::json!({"curve_dt": 0}), "voxel.curve_dt"),
         (
-            serde_json::json!({"full_resolution_times": [0, 7]}),
-            "voxel.full_resolution_times",
+            serde_json::json!({"images": [{"times": [0, 7]}]}),
+            "voxel.images[0]",
         ),
     ] {
         let mut value = serde_json::to_value(&study).unwrap();
@@ -2651,16 +2652,67 @@ fn a_negative_inflow_concentration_is_refused() {
     );
 }
 
+/// `voxel.images` names output times of the study, strictly increasing, levels of the grid and
+/// images the run makes: each refused naming its entry.
 #[test]
-fn full_resolution_times_must_increase_strictly() {
-    let (mut value, scene) = trees_study_json();
-    value["voxel"] = serde_json::json!({"full_resolution_times": [0, 30, 15]});
-    let error = check_voxels_json(value, &scene).unwrap_err().to_string();
-    assert!(error.contains("voxel.full_resolution_times"), "{error}");
-    assert!(
-        error.contains("increasing") && error.contains("15 after 30"),
-        "{error}"
-    );
+fn voxel_images_name_output_times_and_levels_of_the_grid() {
+    // The trees scene at 20 um: 5000 x 5000 x 1000 voxels, 8 levels (0 to 7).
+    let (value, mut scene) = trees_study_json();
+    let MeshSource::Voxels(spec) = &mut scene.mesh else {
+        panic!("a voxels scene");
+    };
+    spec.voxel_um = 20.0;
+    assert_eq!(level_dims(spec.dims().unwrap()).len(), 8);
+    let with = |images: serde_json::Value| {
+        let mut value = value.clone();
+        value["voxel"] = serde_json::json!({ "images": images });
+        check_voxels_json(value, &scene)
+    };
+    with(serde_json::json!([
+        {"images": ["ged"], "times": [0, 15, 300], "level": 7},
+        {"times": [0]},
+    ]))
+    .unwrap();
+    for (entry, says) in [
+        (
+            serde_json::json!({"times": [0, 7]}),
+            "7 is not one of time.outputs",
+        ),
+        (serde_json::json!({"times": [30, 15]}), "15 after 30"),
+        (serde_json::json!({"level": 9}), "coarsest level 7"),
+        (serde_json::json!({"images": ["mir"]}), "'mir' is no image"),
+    ] {
+        let error = with(serde_json::json!([entry])).unwrap_err().to_string();
+        assert!(
+            error.contains("voxel.images[0]") && error.contains(says),
+            "{entry}: {error}"
+        );
+    }
+    // An entry takes no other key.
+    let error = with(serde_json::json!([{"levels": 1}]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("levels"), "{error}");
+}
+
+/// The images `mri`, `ct` and `cells.<state>` are the run's only with their protocol or cells.
+#[test]
+fn an_mri_image_without_the_protocol_is_refused() {
+    for name in ["mri", "ct", "cells.ged"] {
+        let error = observation_err(serde_json::json!({"images": [{"images": [name]}]}));
+        assert!(
+            error.contains("voxel.images[0]") && error.contains(&format!("'{name}' is no image")),
+            "{name}: {error}"
+        );
+    }
+    let (value, scene) = observation_study_json(serde_json::json!({
+        "mri": {}, "images": [{"images": ["mri", "ged"], "level": 1}]
+    }));
+    check_voxels_json(value, &scene).unwrap();
+    let mut value = serde_json::to_value(voxel_cells_study()).unwrap();
+    value["voxel"] = serde_json::json!({"images": [{"images": ["cells.ged"]}]});
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels_json(value, &scene).unwrap();
 }
 
 #[test]

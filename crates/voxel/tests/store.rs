@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta};
+use contracts::{GridMeta, RESULT_3_CONTRACT, Result3Meta, VoxelOptions};
 use rayon::ThreadPoolBuilder;
 use serde_json::{Value, json};
 use vessels::TreeId;
 use voxel::run::output::{OutputJob, Writer};
 use voxel::run::{DeviceChoice, run, run_with};
-use voxel::store::{FieldLevels, RESULT_STORE, Store, Total, multiscale};
+use voxel::store::{OutputPlan, RESULT_STORE, Store, Total, multiscale};
 use voxel::transport::PendingLevels;
 use voxel::{Edge, Grid, Node, VesselGraph, VoxelError};
 use zarrs::array::Array;
@@ -148,7 +148,7 @@ fn coarse_level_is_the_weighted_mean_and_nan_without_weight() {
             Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["plain"])).unwrap();
         store.write_property("plain", &values, None).unwrap();
         store
-            .write_field("c", 0, &values, Some(&weights), FieldLevels::All)
+            .write_field("c", 0, &values, Some(&weights), 0)
             .unwrap();
         store.finish().unwrap();
     });
@@ -229,9 +229,7 @@ fn ome_metadata_has_scale_and_translation_per_level() {
         let mut store =
             Store::create(&out, &grid, &meta(&grid, &[0.0, 2.5], &["c"], &["p"])).unwrap();
         store.write_property("p", &values, None).unwrap();
-        store
-            .write_field("c", 1, &values, None, FieldLevels::All)
-            .unwrap();
+        store.write_field("c", 1, &values, None, 0).unwrap();
         store.finish().unwrap();
     });
 
@@ -376,9 +374,7 @@ fn shards_hold_up_to_four_chunks_per_axis_clamped_to_the_level() {
     on_threads(1, || {
         let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"])).unwrap();
         store.write_property("p", &values, None).unwrap();
-        store
-            .write_field("c", 0, &values, None, FieldLevels::All)
-            .unwrap();
+        store.write_field("c", 0, &values, None, 0).unwrap();
         store.finish().unwrap();
     });
     assert_eq!(contracts::level_dims(grid.dims).len(), 4);
@@ -433,7 +429,7 @@ fn a_store_is_the_same_bit_for_bit_on_one_and_eight_threads() {
                 Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"])).unwrap();
             store.write_property("p", &values, None).unwrap();
             store
-                .write_field("c", 0, &values, Some(&weights), FieldLevels::All)
+                .write_field("c", 0, &values, Some(&weights), 0)
                 .unwrap();
             store.finish().unwrap();
         });
@@ -468,9 +464,7 @@ fn a_level_written_shard_by_shard_is_the_bytes_of_a_write_of_the_whole_level() {
     on_threads(8, || {
         let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"])).unwrap();
         store.write_property("p", &values, None).unwrap();
-        store
-            .write_field("c", 0, &values, None, FieldLevels::All)
-            .unwrap();
+        store.write_field("c", 0, &values, None, 0).unwrap();
         store.finish().unwrap();
     });
     // Each shard where its voxels are: level 0 reads back as written, NaN where written NaN.
@@ -597,64 +591,146 @@ fn vessels_hold_each_piece_with_its_tree_and_flow() {
     );
 }
 
+/// The plan of `images` (each `{"images", "times", "level"}`) over the output times `times`, the
+/// images `names` of `levels` levels and the MRI's level `mri_level`.
+fn plan(
+    images: Value,
+    times: &[f64],
+    names: &[&str],
+    levels: usize,
+    mri_level: Option<u32>,
+) -> Result<OutputPlan, VoxelError> {
+    let options: VoxelOptions = serde_json::from_value(json!({ "images": images })).unwrap();
+    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    OutputPlan::new(&options, times, &names, levels, mri_level)
+}
+
 #[test]
-fn coarse_output_times_leave_out_the_two_finest_levels() {
-    // 131 x 3 x 2 voxels: three levels. At time 1 levels 0 and 1 are left out: no chunk, NaN
-    // where read, range null; level 2 holds both times, made from the values all the same.
-    let out = scratch("coarse-times");
+fn an_image_no_entry_selects_stays_nan_with_null_ranges() {
+    // 131 x 3 x 2 voxels: three levels. `a` is written from level 1 at every time and from
+    // level 0 at time 0, `b` from level 0 at time 0 alone: at time 10 `a` has no chunk of
+    // level 0 (NaN where read, range null) and `b` none of any level, all its ranges null.
+    let out = scratch("image-selection");
     let grid = grid([131, 3, 2]);
+    let times = [0.0, 10.0];
+    let plan = plan(
+        json!([{"images": ["a"], "level": 1}, {"times": [0], "level": 0}]),
+        &times,
+        &["a", "b"],
+        3,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        [0, 1].map(|t| [plan.first("a", t), plan.first("b", t)]),
+        [[Some(0), Some(0)], [Some(1), None]]
+    );
     let values = per_voxel(&grid, |[i, j, k]| (1 + i + j + k) as f32);
     on_threads(1, || {
-        let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0, 1.0], &["c"], &[])).unwrap();
-        store
-            .write_field("c", 0, &values, None, FieldLevels::All)
-            .unwrap();
-        store
-            .write_field("c", 1, &values, None, FieldLevels::Coarse)
-            .unwrap();
+        let mut store = Store::create(&out, &grid, &meta(&grid, &times, &["a", "b"], &[])).unwrap();
+        for name in ["a", "b"] {
+            for t in 0..times.len() {
+                if let Some(first) = plan.first(name, t) {
+                    store.write_field(name, t, &values, None, first).unwrap();
+                }
+            }
+        }
         store.finish().unwrap();
     });
-    for level in 0..3 {
-        let (shape, read) = read::<f32>(&out, &format!("/fields/c/{level}"));
-        let per_time = (shape[1..].iter().product::<u64>()) as usize;
-        let (first, second) = read.split_at(per_time);
-        assert!(first.iter().all(|v| v.is_finite()), "level {level}, time 0");
-        let range = &zarr_json(&out, &format!("fields/c/{level}"))["attributes"]["range"];
-        assert!(range[0].is_array(), "level {level}: {range}");
-        if level < 2 {
-            assert!(second.iter().all(|v| v.is_nan()), "level {level}, time 1");
-            assert!(range[1].is_null(), "level {level}: {range}");
-            let chunks = out.join(RESULT_STORE).join(format!("fields/c/{level}/c/1"));
-            assert!(!chunks.exists(), "{chunks:?}");
-        } else {
-            assert_eq!(first, second, "level {level}");
-            assert_eq!(range[0], range[1], "level {level}");
+    for name in ["a", "b"] {
+        for level in 0..3 {
+            let (shape, read) = read::<f32>(&out, &format!("/fields/{name}/{level}"));
+            let per_time = (shape[1..].iter().product::<u64>()) as usize;
+            let (first, second) = read.split_at(per_time);
+            assert!(
+                first.iter().all(|v| v.is_finite()),
+                "{name} {level}, time 0"
+            );
+            let range = &zarr_json(&out, &format!("fields/{name}/{level}"))["attributes"]["range"];
+            assert!(range[0].is_array(), "{name} {level}: {range}");
+            if name == "a" && level > 0 {
+                assert_eq!(first, second, "{name} {level}");
+                assert_eq!(range[0], range[1], "{name} {level}");
+            } else {
+                assert!(second.iter().all(|v| v.is_nan()), "{name} {level}, time 10");
+                assert!(range[1].is_null(), "{name} {level}: {range}");
+                let chunks = (out.join(RESULT_STORE)).join(format!("fields/{name}/{level}/c/1"));
+                assert!(!chunks.exists(), "{chunks:?}");
+            }
         }
     }
+}
 
-    // An image of two levels: the coarsest, level 1, holds every time.
-    let out = scratch("coarse-times-two");
-    let grid = self::grid([65, 1, 3]);
+#[test]
+fn the_least_level_of_the_entries_holding_an_image_wins() {
+    // Every image from level 2, `a` from level 1, every image at time 10 from level 0: the least
+    // level holding each image at each time, in any order of the entries.
+    let entries = [
+        json!({"level": 2}),
+        json!({"images": ["a"], "level": 1}),
+        json!({"times": [10], "level": 0}),
+    ];
+    for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+        let images = json!(order.map(|k| entries[k].clone()));
+        let plan = plan(images, &[0.0, 10.0, 20.0], &["a", "b"], 3, None).unwrap();
+        let firsts = |name| [0, 1, 2].map(|t| plan.first(name, t));
+        assert_eq!(firsts("a"), [Some(1), Some(0), Some(1)], "{order:?}");
+        assert_eq!(firsts("b"), [Some(2), Some(0), Some(2)], "{order:?}");
+    }
+    // No entries: every image at every time from level 0; no image or time of the plan: none.
+    let plan = plan(json!([]), &[0.0, 10.0], &["a"], 3, None).unwrap();
+    assert_eq!([plan.first("a", 0), plan.first("a", 1)], [Some(0); 2]);
+    assert_eq!([plan.first("z", 0), plan.first("a", 2)], [None; 2]);
+}
+
+#[test]
+fn mri_is_written_from_at_most_its_level() {
+    // The MRI at level 1: `mri` and `ct` from at most level 1 wherever an entry writes them, a
+    // field from its entry's level; an image no entry holds at a time stays unwritten.
+    let names = ["ged", "mri", "ct"];
+    let plan = |images, mri_level| plan(images, &[0.0, 10.0], &names, 4, mri_level).unwrap();
+    let selected = plan(
+        json!([{"level": 3}, {"images": ["mri"], "times": [0], "level": 0}]),
+        Some(1),
+    );
+    let firsts = |plan: &OutputPlan, name| [0, 1].map(|t| plan.first(name, t));
+    assert_eq!(firsts(&selected, "ged"), [Some(3), Some(3)]);
+    assert_eq!(firsts(&selected, "mri"), [Some(0), Some(1)]);
+    assert_eq!(firsts(&selected, "ct"), [Some(1), Some(1)]);
+    let some = plan(json!([{"images": ["ged"], "level": 2}]), Some(1));
+    assert_eq!(firsts(&some, "mri"), [None, None]);
+    assert_eq!(firsts(&some, "ged"), [Some(2), Some(2)]);
+    // Without the MRI's level `ct` is a field's.
+    let without = plan(json!([{"level": 3}]), None);
+    assert_eq!(firsts(&without, "ct"), [Some(3), Some(3)]);
+}
+
+#[test]
+fn an_output_plan_refuses_what_the_run_does_not_make() {
+    // An image the run does not make (a state the cells do not store), a time not among the
+    // output times, a level past the coarsest: each refused, naming its entry.
+    for (images, says) in [
+        (
+            json!([{}, {"images": ["cells.nope"]}]),
+            "voxel.images[1].images: 'cells.nope'",
+        ),
+        (json!([{"times": [5]}]), "voxel.images[0].times: 5"),
+        (json!([{"level": 3}]), "voxel.images[0].level 3"),
+    ] {
+        let e = plan(images.clone(), &[0.0, 10.0], &["a", "cells.S"], 3, None).unwrap_err();
+        assert!(matches!(e, VoxelError::Contract(_)), "{images}: {e:?}");
+        assert!(e.to_string().contains(says), "{images}: {e}");
+    }
+}
+
+#[test]
+fn a_first_level_past_the_coarsest_is_refused() {
+    let out = scratch("first-past-coarsest");
+    let grid = grid([65, 1, 3]);
     let values = per_voxel(&grid, |[i, _, _]| i as f32);
-    on_threads(1, || {
-        let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &[])).unwrap();
-        store
-            .write_field("c", 0, &values, None, FieldLevels::Coarse)
-            .unwrap();
-        store.finish().unwrap();
-    });
-    assert!(
-        read::<f32>(&out, "/fields/c/0")
-            .1
-            .iter()
-            .all(|v| v.is_nan())
-    );
-    assert!(
-        read::<f32>(&out, "/fields/c/1")
-            .1
-            .iter()
-            .all(|v| v.is_finite())
-    );
+    let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &[])).unwrap();
+    let e = store.write_field("c", 0, &values, None, 2).unwrap_err();
+    assert!(e.to_string().contains("first level 2"), "{e}");
 }
 
 #[test]
@@ -778,13 +854,9 @@ fn a_store_refuses_what_its_attributes_do_not_name() {
             assert!(e.contains(&format!("weight {bad}")), "{bad}: {e}");
             assert!(e.contains("[2, 1, 0]"), "{bad}: {e}");
         }
-        let e = store
-            .write_field("c", 1, &values, None, FieldLevels::All)
-            .unwrap_err();
+        let e = store.write_field("c", 1, &values, None, 0).unwrap_err();
         assert!(e.to_string().contains("time index 1"), "{e}");
-        let e = store
-            .write_field("d", 0, &values, None, FieldLevels::All)
-            .unwrap_err();
+        let e = store.write_field("d", 0, &values, None, 0).unwrap_err();
         assert!(e.to_string().contains("'d'"), "{e}");
         // Levels other than those from `first` to the coarsest, or not of a value per voxel.
         let e =

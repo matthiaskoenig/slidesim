@@ -27,7 +27,7 @@ use crate::host::HostRun;
 use crate::observe::{self, Observation};
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
-use crate::store::{RESULT_STORE, Store, Total};
+use crate::store::{OutputPlan, RESULT_STORE, Store, Total};
 use crate::transport::{DeviceFlows, Transport};
 use crate::{CudaDevice, Device, PerfusionProblem, VesselGraph, VoxelError, host};
 
@@ -75,17 +75,17 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
 ///   voxel lies in: 0 none, 1 arterial, 2 portal, 3 venous), every coarse level the plain mean;
-/// - each field's concentration in the blood at every output time (mM, NaN in a voxel outside
+/// - each field's concentration in the blood at the output times (mM, NaN in a voxel outside
 ///   the blood: a bead, no tissue), every coarse level the mean weighted by the blood volume
-///   `porosity * tissue_fraction`; at an output time not in `voxel.full_resolution_times` (where
-///   the study lists them) without levels 0 and 1 ([`crate::store::FieldLevels::Coarse`]);
-/// - with cells, the images `cells.<state>` of each species state the cells store at every
-///   output time (its concentration in its compartment, NaN in a voxel without a cell, every
-///   coarse level weighted by its compartment's volume, plain for one of a fixed size), and with
+///   `porosity * tissue_fraction`;
+/// - with cells, the images `cells.<state>` of each species state the cells store at the output
+///   times (its concentration in its compartment, NaN in a voxel without a cell, every coarse
+///   level weighted by its compartment's volume, plain for one of a fixed size), and with
 ///   `voxel.mri` and `voxel.ct` the images `mri` and `ct` of the MRI signal and the CT
 ///   attenuation ([`Observation`]), every coarse level the plain mean, so that level
-///   `voxel.mri.level` is the MRI volume, written at every output time; their levels as a
-///   field's otherwise;
+///   `voxel.mri.level` is the MRI volume, written wherever `mri` is;
+/// - each image at the output times and from the levels `voxel.images` chooses
+///   ([`OutputPlan`]), by default every image at every output time from level 0;
 /// - the vessel pieces of the trees with the flow into each from the side of its tree's root (in
 ///   um^3/s, negative where the blood flows towards the root, as in the venous tree) and each
 ///   field's concentration in their lumen at every output time; with beads, which do not
@@ -120,7 +120,8 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// known for a `cells.rtol` the precision used on it cannot hold ([`check_cells_precision`]);
 /// [`VoxelError::Cells`] for a cell model the voxel engine refuses, before the device
 /// ([`VoxelError::Contract`] for an agent's `cell_species` that is no species state of the model
-/// in its cells, [`observe::check_cell_species`], as early), and for its host build which
+/// in its cells, [`observe::check_cell_species`], and for an image of `voxel.images` that is no
+/// state the cells store, [`OutputPlan::new`], as early), and for its host build which
 /// fails on the CPU, before the vessel set is read ([`VoxelError::Cuda`] for its build by NVRTC
 /// which fails on a CUDA device, as early);
 /// [`VoxelError::HostMemory`] for a grid the host has too little memory for
@@ -189,6 +190,19 @@ pub fn run_with(
     if let Some(model) = &cell_model {
         observe::check_cell_species(&options, model)?;
     }
+    // The images of the store, the study's fields and the observation's, and the output times
+    // and levels each is written at: an image the run does not make (a state the cells do not
+    // store) stops the run before the device.
+    let images: Vec<String> = (study.fields.iter().map(|f| f.id.clone()))
+        .chain(observe::image_names(&options, cell_model.as_deref()))
+        .collect();
+    let plan = OutputPlan::new(
+        &options,
+        &study.time.outputs,
+        &images,
+        contracts::level_dims(spec.dims()?).len(),
+        options.mri.as_ref().map(|m| m.level),
+    )?;
     let mut generated = generating.elapsed().as_secs_f64();
     let on = match device {
         DeviceChoice::Cuda => Device::Cuda(CudaDevice::open(0)?),
@@ -309,9 +323,7 @@ pub fn run_with(
                 dims: grid.dims,
             },
             times: study.time.outputs.clone(),
-            fields: (study.fields.iter().map(|f| f.id.clone()))
-                .chain(observation.iter().flat_map(Observation::images))
-                .collect(),
+            fields: images,
             properties,
             mri_level: options.mri.as_ref().map(|m| m.level),
         };
@@ -468,7 +480,7 @@ pub fn run_with(
         };
 
         let run = Steps {
-            options: &options,
+            plan: &plan,
             end: study.time.end,
             stops: &stops,
             terminals: spec.terminals,

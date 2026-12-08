@@ -16,9 +16,8 @@
 //!   ([`multiscale::shard_dims`]), the chunks of a shard in C order, zstd level 3 within; a
 //!   chunk of NaN alone is not stored. The arrays' dimension names are their axes. Each level's
 //!   attribute `range` is `[min, max]` of its finite values (`null` without one); a field's is
-//!   a list of those per output time, `null` for a time not written. A field's levels 0 and 1
-//!   may be left out at an output time ([`FieldLevels::Coarse`]); its coarsest level holds every
-//!   time written.
+//!   a list of those per output time, `null` for a time not written. An image is written at an
+//!   output time from a level on to the coarsest, or not at all ([`OutputPlan`]).
 //! - `vessels/{start, end, radius, tree, flow}`: per vessel piece of the trees' graph its end
 //!   points (um, `[n, 3]`), its radius (um), its tree (u8, an index into the attribute `trees`
 //!   of the group `vessels`, the letters of the trees in the order of their first piece) and
@@ -39,7 +38,7 @@ pub mod multiscale;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use contracts::{GridMeta, Result3Meta};
+use contracts::{ContractError, GridMeta, Result3Meta, VoxelOptions};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use vessels::TreeId;
@@ -63,28 +62,105 @@ const ZSTD_LEVEL: i32 = 3;
 /// The rows of a chunk of the arrays of `vessels`.
 const VESSEL_ROWS: u64 = 1 << 20;
 
-/// The finest levels of a field an output time may leave out ([`FieldLevels::Coarse`]): levels
-/// 0 and 1.
-pub const FULL_RESOLUTION_LEVELS: usize = 2;
-
-/// The levels of a field written at an output time ([`Store::write_field`],
-/// [`crate::transport::Transport::field_levels`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FieldLevels {
-    /// Every level.
-    All,
-    /// The levels from [`FULL_RESOLUTION_LEVELS`] on, and the coarsest level always: levels 0
-    /// and 1 below the coarsest stay NaN at the time (no chunk stored), their range `null`.
-    Coarse,
+/// The images of a run's store written at each output time and the first (finest) level each
+/// is written from, `voxel.images` over the run's images ([`OutputPlan::new`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputPlan {
+    /// The images, as the store's attributes name them.
+    images: Vec<String>,
+    /// Per image, per output time, the first level written; `None`: not written.
+    first: Vec<Vec<Option<usize>>>,
 }
 
-impl FieldLevels {
-    /// The first level written of an image of `levels` levels (at least 1).
-    pub fn first(self, levels: usize) -> usize {
-        match self {
-            FieldLevels::All => 0,
-            FieldLevels::Coarse => FULL_RESOLUTION_LEVELS.min(levels - 1),
+impl OutputPlan {
+    /// The plan of `options.images` for the output times `times`, the images `images` (the
+    /// store's: the fields, then the cells' `cells.<state>`, `mri` and `ct`) and an image of
+    /// `levels` levels ([`contracts::level_dims`]): image `i` at output time `t` from the least
+    /// `level` of the entries that hold both (an entry without `images` holds every image,
+    /// without `times` every output time); no entry holds them, not written at `t`. Without
+    /// entries every image at every output time from level 0. `mri` and `ct` from at most
+    /// `mri_level` (`voxel.mri.level`) wherever they are written, so the MRI volume is there
+    /// with every `mri` written.
+    ///
+    /// Errors: [`VoxelError::Contract`] naming `voxel.images[k]` for an image not among
+    /// `images` (a `cells.<state>` of a state the cells do not store), a time not among
+    /// `times` and a level of `levels` or above.
+    pub fn new(
+        options: &VoxelOptions,
+        times: &[f64],
+        images: &[String],
+        levels: usize,
+        mri_level: Option<u32>,
+    ) -> Result<OutputPlan, VoxelError> {
+        let invalid = |message: String| VoxelError::Contract(ContractError::Invalid(message));
+        let every = if options.images.is_empty() {
+            Some(0)
+        } else {
+            None
+        };
+        let mut first = vec![vec![every; times.len()]; images.len()];
+        for (k, entry) in options.images.iter().enumerate() {
+            let at = format!("voxel.images[{k}]");
+            let level = entry.level as usize;
+            if level >= levels {
+                return Err(invalid(format!(
+                    "{at}.level {level} is above the coarsest level {} of the grid",
+                    levels - 1
+                )));
+            }
+            let which: Vec<usize> = match &entry.images {
+                None => (0..images.len()).collect(),
+                Some(names) => (names.iter())
+                    .map(|name| {
+                        images.iter().position(|i| i == name).ok_or_else(|| {
+                            invalid(format!(
+                                "{at}.images: '{name}' is no image of the run, whose images \
+                                 are [{}]",
+                                images.join(", ")
+                            ))
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+            };
+            let when: Vec<usize> = match &entry.times {
+                None => (0..times.len()).collect(),
+                Some(chosen) => (chosen.iter())
+                    .map(|t| {
+                        times.iter().position(|o| o == t).ok_or_else(|| {
+                            invalid(format!(
+                                "{at}.times: {t} is not one of the output times {times:?}"
+                            ))
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+            };
+            for &i in &which {
+                for &t in &when {
+                    let now = &mut first[i][t];
+                    *now = Some(now.map_or(level, |l| l.min(level)));
+                }
+            }
         }
+        if let Some(m) = mri_level {
+            for (name, of) in images.iter().zip(&mut first) {
+                if name == "mri" || name == "ct" {
+                    for at in of.iter_mut() {
+                        *at = at.map(|l| l.min(m as usize));
+                    }
+                }
+            }
+        }
+        Ok(OutputPlan {
+            images: images.to_vec(),
+            first,
+        })
+    }
+
+    /// The first level of the image `image` written at the output time of index `time`;
+    /// `None` where it is not written then (or the plan has no such image or time).
+    pub fn first(&self, image: &str, time: usize) -> Option<usize> {
+        let i = self.images.iter().position(|name| name == image)?;
+        self.first[i].get(time).copied().flatten()
     }
 }
 
@@ -265,23 +341,32 @@ impl Store {
 
     /// Writes the field `name` at the output time `time_index` from its value per voxel
     /// `values`, as [`Store::write_property`] writes a property, and its range at that time:
-    /// every level, or with [`FieldLevels::Coarse`] the levels from [`FULL_RESOLUTION_LEVELS`]
-    /// on and the coarsest (the coarse levels made from `values` all the same), through
-    /// [`Store::write_field_levels`].
+    /// the levels from `first` to the coarsest (the coarse levels made from `values` all the
+    /// same), through [`Store::write_field_levels`].
     ///
     /// Errors: those of [`Store::write_property`] (for a field) and of
-    /// [`Store::write_field_levels`].
+    /// [`Store::write_field_levels`]; [`VoxelError::Store`] for a `first` past the coarsest
+    /// level.
     pub fn write_field(
         &mut self,
         name: &str,
         time_index: usize,
         values: &[f32],
         weight: Option<&[f32]>,
-        levels: FieldLevels,
+        first: usize,
     ) -> Result<(), VoxelError> {
-        self.check_values(&format!("/fields/{name}"), values, weight)?;
+        let path = format!("/fields/{name}");
+        self.check_values(&path, values, weight)?;
         let dims = contracts::level_dims(self.grid.dims);
-        let first = levels.first(dims.len());
+        if first >= dims.len() {
+            return Err(error(
+                &path,
+                format!(
+                    "first level {first}, and the image has {} levels",
+                    dims.len()
+                ),
+            ));
+        }
         let written = multiscale::levels_from(&dims, values.to_vec(), weight, first);
         self.write_field_levels(name, time_index, &written, first)
     }

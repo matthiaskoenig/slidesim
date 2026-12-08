@@ -341,10 +341,14 @@ pub struct VoxelOptions {
     /// Inflow concentrations over time, at most one per tag and field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inflow: Vec<Inflow>,
-    /// The output times at which the two finest levels of the result pyramid are written; each
-    /// one of `time.outputs`. Absent: all of them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub full_resolution_times: Option<Vec<f64>>,
+    /// The images of the store written at each output time and the finest level each is
+    /// written from ([`ImageOutput`]): image `i` at output time `t` from the least `level` of
+    /// the entries that hold both, to the coarsest level; no entry holds them, not written at
+    /// `t` (NaN, its ranges `null`). Empty (default): every image at every output time from
+    /// level 0. `mri` and `ct` from at most `mri.level`, so the MRI volume is there wherever
+    /// `mri` is written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageOutput>,
     /// The step in s of the time courses of the totals (amounts, inflow, outflow), must be > 0
     /// and give at most a million curve times over `time.end` ([`CURVE_TIMES_LIMIT`]); with
     /// cells a whole multiple of `cells.split_step`, so that no curve time cuts a split step.
@@ -365,6 +369,26 @@ pub struct VoxelOptions {
     /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ct: Option<CtProtocol>,
+}
+
+/// An entry of `voxel.images`: the images it writes, at which output times and from which level
+/// of the result pyramid on ([`VoxelOptions::images`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageOutput {
+    /// The images, each a field id of the study, `mri` (with `voxel.mri`), `ct` (with
+    /// `voxel.ct`) or `cells.<state>` (with `cells`, a species state the cells store). Absent:
+    /// every image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<String>>,
+    /// The output times, each one of `time.outputs`, strictly increasing. Absent: every output
+    /// time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<Vec<f64>>,
+    /// The finest level written, 0 (default, the voxel grid) up to the coarsest level of the
+    /// grid ([`level_dims`]).
+    #[serde(default)]
+    pub level: u32,
 }
 
 /// A box of the voxel grid, a region of the totals' and the signals' time courses. A voxel
@@ -596,21 +620,64 @@ impl VoxelOptions {
                 )));
             }
         }
-        if let Some(times) = &self.full_resolution_times {
-            if let Some(&t) = times.iter().find(|t| !time.outputs.contains(t)) {
-                return Err(invalid(format!(
-                    "voxel.full_resolution_times: {t} is not one of time.outputs {:?}",
-                    time.outputs
-                )));
+        self.validate_images(fields, time, cells)?;
+        self.validate_observation(fields, cells)
+    }
+
+    /// The checks of `images` that need the study alone: each time one of `time.outputs`,
+    /// strictly increasing, and each image one the run makes: a field id, `mri` with
+    /// `voxel.mri`, `ct` with `voxel.ct`, `cells.<state>` with `cells` (the state against the
+    /// cell model as it loads). The levels against the grid: [`check_voxels`].
+    fn validate_images(
+        &self,
+        fields: &[FieldSpec],
+        time: &TimeSpec,
+        cells: Option<&CellsSpec>,
+    ) -> Result<(), ContractError> {
+        for (k, entry) in self.images.iter().enumerate() {
+            let at = format!("voxel.images[{k}]");
+            if let Some(times) = &entry.times {
+                if let Some(&t) = times.iter().find(|t| !time.outputs.contains(t)) {
+                    return Err(invalid(format!(
+                        "{at}.times: {t} is not one of time.outputs {:?}",
+                        time.outputs
+                    )));
+                }
+                if let Some(w) = times.windows(2).find(|w| w[0] >= w[1]) {
+                    return Err(invalid(format!(
+                        "{at}.times must be strictly increasing, got {} after {}",
+                        w[1], w[0]
+                    )));
+                }
             }
-            if let Some(w) = times.windows(2).find(|w| w[0] >= w[1]) {
-                return Err(invalid(format!(
-                    "voxel.full_resolution_times must be strictly increasing, got {} after {}",
-                    w[1], w[0]
-                )));
+            for name in entry.images.iter().flatten() {
+                let made = if name == "mri" {
+                    self.mri.is_some()
+                } else if name == "ct" {
+                    self.ct.is_some()
+                } else if let Some(state) = name.strip_prefix("cells.") {
+                    cells.is_some() && !state.is_empty()
+                } else {
+                    fields.iter().any(|f| f.id == *name)
+                };
+                if !made {
+                    let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
+                    return Err(invalid(format!(
+                        "{at}.images: '{name}' is no image of the run, whose images are the \
+                         fields [{}]{}{}{}",
+                        ids.join(", "),
+                        if cells.is_some() {
+                            ", cells.<state> per species state the cells store"
+                        } else {
+                            ""
+                        },
+                        if self.mri.is_some() { ", mri" } else { "" },
+                        if self.ct.is_some() { ", ct" } else { "" },
+                    )));
+                }
             }
         }
-        self.validate_observation(fields, cells)
+        Ok(())
     }
 
     /// The checks of `regions`, `mri` and `ct` that need the study alone.
@@ -866,9 +933,9 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     Ok(())
 }
 
-/// The checks of `voxel.regions` and `voxel.mri.level` against the grid: each region's box holds
-/// a voxel centre (on every axis one of `min + (i + 1/2) voxel_um`, in `[min_um, max_um)`), and the
-/// level is one of the grid's ([`level_dims`]).
+/// The checks of `voxel.regions`, `voxel.images` and `voxel.mri.level` against the grid: each
+/// region's box holds a voxel centre (on every axis one of `min + (i + 1/2) voxel_um`, in
+/// `[min_um, max_um)`), and each level is one of the grid's ([`level_dims`]).
 fn check_observation_grid(options: &VoxelOptions, spec: &VoxelSpec) -> Result<(), ContractError> {
     let dims = spec.dims()?;
     for (n, r) in options.regions.iter().enumerate() {
@@ -883,19 +950,32 @@ fn check_observation_grid(options: &VoxelOptions, spec: &VoxelSpec) -> Result<()
             }
         }
     }
-    if let Some(mri) = &options.mri {
-        let levels = level_dims(dims).len();
-        if mri.level as usize >= levels {
+    let levels = level_dims(dims).len();
+    for (k, entry) in options.images.iter().enumerate() {
+        if entry.level as usize >= levels {
             return Err(invalid(format!(
-                "voxel.mri.level {} is above the coarsest level {} of the grid ({} x {} x {} \
-                 voxels, {levels} levels)",
-                mri.level,
+                "voxel.images[{k}].level {} is above the coarsest level {} of the grid ({} x {} \
+                 x {} voxels, {levels} levels)",
+                entry.level,
                 levels - 1,
                 dims[0],
                 dims[1],
                 dims[2]
             )));
         }
+    }
+    if let Some(mri) = &options.mri
+        && mri.level as usize >= levels
+    {
+        return Err(invalid(format!(
+            "voxel.mri.level {} is above the coarsest level {} of the grid ({} x {} x {} voxels, \
+             {levels} levels)",
+            mri.level,
+            levels - 1,
+            dims[0],
+            dims[1],
+            dims[2]
+        )));
     }
     Ok(())
 }

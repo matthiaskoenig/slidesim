@@ -429,7 +429,7 @@ The options of the engine, `voxel`, all optional:
 | --- | --- |
 | `precision` | the precision of the states and kernels on a GPU, `single` (default) or `double`; the CPU, the reference, always computes in double, and the sums of amounts and balances are double on both |
 | `inflow` | the inflow concentration of a field at an inflow tag over time, `[{"tag", "field", "points"}]`: at most one table per tag and field, the field one of the study's, `points` `[time s, concentration mM]` pairs, at least one, the times finite, >= 0 and strictly increasing, the concentrations finite and >= 0; piecewise linear between the points, constant before the first and after the last. Without a table the field's constant `dirichlet` boundary on the tag gives it |
-| `full_resolution_times` | the output times at which the two finest levels of the result pyramid are written, each one of `time.outputs`, strictly increasing; absent, all of them |
+| `images` | the images of the result written at each output time and the level each is written from, `[{"images", "times", "level"}]`: `images` a list of the run's images (a field id, `mri` where `mri` is given, `ct` where `ct` is, `cells.<state>` with `cells`, the state one the cells store; absent, every image), `times` output times, each one of `time.outputs`, strictly increasing (absent, every output time), `level` the finest level written (default 0, at most the coarsest level of the grid). Image `i` at output time `t` is written from the least `level` of the entries that hold both to the coarsest level; no entry holds them, it is not written at `t` (NaN, its ranges `null`). `mri` and `ct` from at most `mri.level`. Empty (default): every image at every output time from level 0 |
 | `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1 and with `cells` their `split_step`, giving at most a million curve times over `time.end` (the end among them; the error names the least step); with `cells` a whole multiple of `cells.split_step` (to 1e-9 relative), else curve times would cut the split steps and the cells run more often; the transport stops at each, the step before it shortened to it |
 | `regions` | boxes of the grid whose time courses a run reports besides the whole grid's (`all`, implicit): `[{"id", "min_um", "max_um"}]`; a voxel belongs to a region where its centre lies in `[min_um, max_um)` on every axis. The `id` is non-empty, not `all`, holds neither `/` nor `.` and is given once; `min_um < max_um` on every axis, finite, and the box holds a voxel centre of the grid. At most 1000 regions (`REGIONS_LIMIT`): on a CUDA device the box of each region and of `all` is a constant of the observation's program, 24 bytes each, within the 64 KiB of constant memory a program has beside the fields' and the agents' constants (about 100 bytes per field) |
 | `mri` | the MRI protocol of a spoiled gradient echo signal: `level` (the level of the result pyramid, default 0, at most the coarsest level of the grid; set 10 at 1000 um has levels 0 and 1 only), `field_t` (the field strength in T, one of 1.41, 1.5, 3, 4.7 and 7; required where an agent leaves `r1.blood` out), `tr_s` (0.1), `te_s` (0.005), `t1_s` (0.55) and `t2s_s` (0.045) of the tissue without agent and `m0` (1), each finite and > 0, `flip_deg` in (0, 180) (80), and `agents`, `[{"field", "cell_species", "r1", "r2s"}]`. An agent's `field` is one of the study's, given to one agent of the protocol at most (two would add their terms); `cell_species` is the species of the cell model whose amount in the cells is the concentration there, required for the field `cells.species` couples, refused for every other field and without `cells`; `r1` and `r2s` give each of `blood`, `lumen` and `cells` in 1/(mM s). Defaults: `r1.cells` 14.6 (the model's `r1_ged`), `r1.blood` gadoxetate's r1 in rat blood at 37 C at `field_t` from Ziemian et al. 2021 (NMR Biomed 34:e4401, doi:10.1002/nbm.4401, Table 2, blood: 7.5 at 1.41 T, 8.1 at 1.5 T, 6.4 at 3 T, 6.4 at 4.7 T, 6.2 at 7 T), `r1.lumen` the blood's, and every `r2s` 0 (the model fixes T2*) |
@@ -876,7 +876,7 @@ time s, pressure Pa, flow um^3/s.
 | Node | dtype | shape | chunks | Meaning |
 | --- | --- | --- | --- | --- |
 | `fields/<name>` (a group) | | | | a multiscale image over time, axes `t, z, y, x` |
-| `fields/<name>/<k>` | f32 | `[T, nz_k, ny_k, nx_k]` | `[1, 64, 64, 64]` in shards of `[1, s_z, s_y, s_x]` | level `k` of the field at each output time; NaN until written, and at the output times `voxel.full_resolution_times` leaves out for levels 0 and 1 |
+| `fields/<name>/<k>` | f32 | `[T, nz_k, ny_k, nx_k]` | `[1, 64, 64, 64]` in shards of `[1, s_z, s_y, s_x]` | level `k` of the field at each output time; NaN until written, and at the output times `voxel.images` writes the image from a coarser level or not at all |
 | `properties/<name>` (a group) | | | | a multiscale image fixed over the run, axes `z, y, x` |
 | `properties/<name>/<k>` | f32 | `[nz_k, ny_k, nx_k]` | `[64, 64, 64]` in shards of `[s_z, s_y, s_x]` | level `k` of the property |
 | `vessels/start` | f64 | `[n, 3]` | `2^20` rows | the end of each vessel piece towards its tree's root in um |
@@ -923,9 +923,11 @@ The fields of a run are the study's, by their `id` (none may be named `start`, `
 of each in the blood of the tissue at every output time, in mM, NaN in a voxel outside the blood
 (a bead, a voxel without tissue). A coarse level is the mean weighted by the blood volume of the
 voxels, `porosity * tissue_fraction`, so a coarse voxel holds the concentration of the blood of
-its block. Where the study lists `voxel.full_resolution_times`, levels 0 and 1 hold only those
-output times (at the others no chunk is stored, the values read NaN and the range is `null`);
-the levels from 2 on, and the coarsest level always, hold every output time.
+its block. Each image (a field's and the ones below) is written at an output time from the level
+`voxel.images` gives it to the coarsest; at a level finer than that, and at every level where
+`voxel.images` does not write the image at the time, no chunk is stored, the values read NaN
+and the range is `null`. Without `voxel.images` every image has every level at every output
+time.
 
 After the study's fields, with cells, an image `cells.<state>` per species state the cells store,
 in the order of the model's states: the state's concentration in its compartment at every output
@@ -936,9 +938,9 @@ the bile and the intestinal lumen of the gadoxetate model). Then with `voxel.mri
 the MRI signal of each voxel, and with `voxel.ct` the image `ct`, its attenuation in HU, both NaN
 in a bead voxel, each coarse level the plain mean of the finite values: level `mri_level` is the
 MRI volume, a voxel of `2^m` voxels on a side holding the mean signal of its voxels, as a scanner
-averages the signal and not the concentrations. Both are written at every output time from level
-`mri_level` on (from level 2 or the coarsest at an output time `voxel.full_resolution_times` leaves
-out, where that is lower), so the MRI volume and the CT at its resolution have every output time.
+averages the signal and not the concentrations. Both are written from at most level `mri_level`
+wherever `voxel.images` writes them, so the MRI volume and the CT at its resolution are there
+whenever the image is.
 A voxel's compartments are its blood (`porosity * tissue_fraction` of a field), its cells (`(1 -
 porosity) * tissue_fraction`) and the lumen of the vessels (`1 - tissue_fraction` with trees, 0
 with beads, which do not transport the trees); the cells' concentration is that of the agent's
