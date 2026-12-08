@@ -32,7 +32,7 @@ use common::reference::{
     CURVE_DT_S, Case, Cells, DEFAULT_DT, END_S, Extract, Regions, compare, outputs_to,
     region_amounts,
 };
-use common::sweep::{channel_field, on_cuda, random_state, source_channel};
+use common::sweep::{channel_field, on_cuda, perfused_on_device, random_state, source_channel};
 use common::transport::{balance, set_10};
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
@@ -1168,7 +1168,8 @@ fn the_default_step_at_100_um() {
 #[test]
 fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
     // Set 10 trees at 200 um in single precision (2.5e7 voxels, 33 wells, 8.2e5 links), the
-    // perfusion solved on the device: from the flows built through ten steps of a transport, the
+    // perfusion solved on the device, without and with a volume source (a secretion on every
+    // other voxel, a `REAL` per cell): from the flows built through ten steps of a transport, the
     // flows and the transport (its buffers and its graph) take at most BYTES_PER_VOXEL_MAX bytes
     // per voxel at their peak, beside the run's output (its images, which the flows hold). Their
     // estimate (`flows_bytes` and `transport_bytes` at the flows' depth) counts their buffers at
@@ -1177,91 +1178,100 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
     let Some(dev) = cuda_or_skip() else { return };
     let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
     let options = Case::named("set10_trees_400um_bolus").options();
-    let (problem, perfusion) = on_threads(THREADS, || {
-        let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
-        let (_, perfusion) =
-            perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10).unwrap();
-        (problem, perfusion)
+    let problem = on_threads(THREADS, || {
+        PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap()
     });
-    let sizes = PlanSizes::of(&problem);
-    let voxels = sizes.voxels as f64;
-    let before = dev.live_bytes() - 32 * sizes.voxels;
-    let flows = on_threads(THREADS, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
-    let counts = flows.counts();
-    let output: u64 = output_buffers(&sizes).iter().sum();
-    dev.reset_peak_bytes();
-    let held = dev.live_bytes();
-    let mut transport = Transport::on_device(
-        &flows,
-        &problem,
-        &field,
-        &options,
-        DEFAULT_DT,
-        Precision::Single,
-    )
-    .unwrap();
-    let buffers: u64 = transport_buffers(&sizes, &counts, Precision::Single)
-        .iter()
-        .sum();
-    assert_eq!(
-        dev.live_bytes() - held,
-        buffers,
-        "the bytes the transport holds and those of its buffers counted"
-    );
-    for k in 1..=10 {
-        transport.advance(k as f64 * DEFAULT_DT).unwrap();
+    // A second capture in the process takes the driver's memory the first graph gave back,
+    // which the free memory does not show: the graphs are of the same launches, and the first's
+    // memory counts for both.
+    let mut first_graph = 0;
+    for sourced in [false, true] {
+        let perfusion = on_threads(THREADS, || perfused_on_device(&problem, &dev, sourced));
+        let sizes = PlanSizes {
+            source: sourced,
+            ..PlanSizes::of(&problem)
+        };
+        let voxels = sizes.voxels as f64;
+        let before = dev.live_bytes() - 32 * sizes.voxels;
+        let flows = on_threads(THREADS, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
+        let counts = flows.counts();
+        let output: u64 = output_buffers(&sizes).iter().sum();
+        dev.reset_peak_bytes();
+        let held = dev.live_bytes();
+        let mut transport = Transport::on_device(
+            &flows,
+            &problem,
+            &field,
+            &options,
+            DEFAULT_DT,
+            Precision::Single,
+        )
+        .unwrap();
+        let buffers: u64 = transport_buffers(&sizes, &counts, Precision::Single)
+            .iter()
+            .sum();
+        assert_eq!(
+            dev.live_bytes() - held,
+            buffers,
+            "the bytes the transport holds and those of its buffers counted"
+        );
+        for k in 1..=10 {
+            transport.advance(k as f64 * DEFAULT_DT).unwrap();
+        }
+        let graph = transport.graph_memory().unwrap().max(first_graph);
+        assert!(graph > 0, "the graph's memory measured");
+        first_graph = graph;
+        let buffers = dev.peak_bytes() - before - output;
+        let peak = buffers + graph;
+        let depth = flows.depth() as u64;
+        let estimate = flows_bytes(&sizes, &counts, Precision::Single)
+            + transport_bytes(&sizes, &counts, depth, Precision::Single);
+        let graph_estimate = sweep_graph_bytes(depth);
+        let buffers_estimate = estimate - graph_estimate;
+        eprintln!(
+            "set 10 trees at 200 um, source {sourced}: {} voxels, {} cells, {} well links (stored {}), D {depth}: the \
+             flows and the transport {peak} bytes at the peak with the graph's {graph} ({:.2} per \
+             voxel), the output's {output} beside; the estimate {estimate} ({:.2} per voxel), of the \
+             buffers {buffers_estimate} ({:.4} of theirs, {buffers}), of the graph {graph_estimate}",
+            sizes.voxels,
+            sizes.cells,
+            counts.well_links,
+            flows.stores_well_links(),
+            peak as f64 / voxels,
+            estimate as f64 / voxels,
+            buffers_estimate as f64 / buffers as f64,
+        );
+        assert!(
+            peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+            "{:.2} bytes per voxel at the peak",
+            peak as f64 / voxels
+        );
+        assert!(
+            buffers_estimate >= buffers && buffers_estimate as f64 <= 1.02 * buffers as f64,
+            "the buffers' estimate {buffers_estimate} against their peak {buffers}"
+        );
+        assert!(
+            graph_estimate >= graph,
+            "the graph's estimate {graph_estimate} below its {graph}"
+        );
+        // The run's early check, before the depth is known, holds what the transport's own check
+        // asks with the build's counts and depth.
+        assert!(
+            depth <= early_depth(&sizes),
+            "the depth {depth} above the early one"
+        );
+        let early = sweep_bytes(&sizes, early_depth(&sizes), Precision::Single);
+        assert!(
+            early >= estimate,
+            "the early check's {early} below the transport's {estimate}"
+        );
+        drop((transport, flows));
+        assert_eq!(
+            dev.live_bytes(),
+            before,
+            "the flows and the transport freed all"
+        );
     }
-    let graph = transport.graph_memory().unwrap();
-    let buffers = dev.peak_bytes() - before - output;
-    let peak = buffers + graph;
-    let depth = flows.depth() as u64;
-    let estimate = flows_bytes(&sizes, &counts, Precision::Single)
-        + transport_bytes(&sizes, &counts, depth, Precision::Single);
-    let graph_estimate = sweep_graph_bytes(depth);
-    let buffers_estimate = estimate - graph_estimate;
-    eprintln!(
-        "set 10 trees at 200 um: {} voxels, {} cells, {} well links (stored {}), D {depth}: the \
-         flows and the transport {peak} bytes at the peak with the graph's {graph} ({:.2} per \
-         voxel), the output's {output} beside; the estimate {estimate} ({:.2} per voxel), of the \
-         buffers {buffers_estimate} ({:.4} of theirs, {buffers}), of the graph {graph_estimate}",
-        sizes.voxels,
-        sizes.cells,
-        counts.well_links,
-        flows.stores_well_links(),
-        peak as f64 / voxels,
-        estimate as f64 / voxels,
-        buffers_estimate as f64 / buffers as f64,
-    );
-    assert!(
-        peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
-        "{:.2} bytes per voxel at the peak",
-        peak as f64 / voxels
-    );
-    assert!(
-        buffers_estimate >= buffers && buffers_estimate as f64 <= 1.02 * buffers as f64,
-        "the buffers' estimate {buffers_estimate} against their peak {buffers}"
-    );
-    assert!(
-        graph_estimate >= graph,
-        "the graph's estimate {graph_estimate} below its {graph}"
-    );
-    // The run's early check, before the depth is known, holds what the transport's own check
-    // asks with the build's counts and depth.
-    assert!(
-        depth <= early_depth(&sizes),
-        "the depth {depth} above the early one"
-    );
-    let early = sweep_bytes(&sizes, early_depth(&sizes), Precision::Single);
-    assert!(
-        early >= estimate,
-        "the early check's {early} below the transport's {estimate}"
-    );
-    drop((transport, flows));
-    assert_eq!(
-        dev.live_bytes(),
-        before,
-        "the flows and the transport freed all"
-    );
 }
 
 #[test]

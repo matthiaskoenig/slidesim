@@ -27,7 +27,7 @@ use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 mod common;
 
 use common::reference::{Case, DEFAULT_DT};
-use common::sweep::on_cuda;
+use common::sweep::{on_cuda, perfused_on_device};
 use common::transport::set_10;
 
 /// The threads of the host's work: the problems, the perfusions, the plans.
@@ -557,65 +557,73 @@ fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
 #[test]
 fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
     // Set 10 trees at 200 um in single precision (2.5e7 voxels, 33 wells, 8.2e5 links), the
-    // perfusion solved on the device: over the build of the flows (the perfusion's pressures and
-    // conductances on the device, freed by the build) the engine's buffers take at most
-    // BYTES_PER_VOXEL_MAX bytes per voxel at the build's peak, the estimate the build checks
+    // perfusion solved on the device, without and with a volume source (a secretion on every
+    // other voxel, its bits and a `REAL` per cell): over the build of the flows (the perfusion's
+    // pressures and conductances on the device, freed by the build) the engine's buffers take at
+    // most BYTES_PER_VOXEL_MAX bytes per voxel at the build's peak, the estimate the build checks
     // against the free memory counts them, at most 2 % above, and the flows hold the bytes of
-    // the buffers counted with the build's counts. The well links are stored here: within the
-    // limit with them (`keeps_well_links`).
+    // the buffers counted with the build's counts. The well links are stored here, as within the
+    // limit with them (`keeps_well_links`), whatever the card's free memory.
     let Some(dev) = cuda_or_skip() else { return };
     let (spec, perfusion_spec, _, raw) = set_10("trees", 200.0);
-    let (problem, perfusion) = on_threads(THREADS, || {
-        let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
-        let (_, perfusion) =
-            perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10).unwrap();
-        (problem, perfusion)
+    let problem = on_threads(THREADS, || {
+        PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap()
     });
-    let sizes = PlanSizes::of(&problem);
-    let voxels = sizes.voxels as f64;
-    assert!(keeps_well_links(&sizes, Precision::Single));
-    // The solve's own peak is the perfusion's: the build's starts here, with the perfusion's
-    // buffers held, four of 8 bytes per voxel, which the build takes and frees.
-    let before = dev.live_bytes() - 32 * sizes.voxels;
-    dev.reset_peak_bytes();
-    let flows = on_threads(THREADS, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
-    let peak = dev.peak_bytes() - before;
-    assert!(flows.stores_well_links(), "the links stored");
-    let counts = flows.counts();
-    let held = dev.live_bytes() - before;
-    let exact: u64 = (flows_buffers(&sizes, &counts, Precision::Single).iter())
-        .chain(&output_buffers(&sizes))
-        .sum();
-    assert_eq!(
-        held, exact,
-        "the bytes held and those of the buffers counted"
-    );
-    let room = FlowCounts::room(&sizes, Precision::Single);
-    let estimate = plan_build_bytes(&sizes, &room, Precision::Single);
-    eprintln!(
-        "set 10 trees at 200 um: {} voxels, {} cells, {} well links stored: the build's buffers \
-         {peak} bytes at the peak ({:.2} per voxel), the estimate {estimate} ({:.2} per voxel, \
-         {:.4} of the peak); the flows hold {held} ({:.2} per voxel), built in {:.3} s",
-        sizes.voxels,
-        sizes.cells,
-        counts.well_links,
-        peak as f64 / voxels,
-        estimate as f64 / voxels,
-        estimate as f64 / peak as f64,
-        held as f64 / voxels,
-        flows.build_time(),
-    );
-    assert!(
-        peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
-        "{:.2} bytes per voxel at the build's peak",
-        peak as f64 / voxels
-    );
-    assert!(
-        estimate >= peak && estimate as f64 <= 1.02 * peak as f64,
-        "the estimate {estimate} against the peak {peak}"
-    );
-    drop(flows);
-    assert_eq!(dev.live_bytes(), before, "the flows freed all");
+    for sourced in [false, true] {
+        let perfusion = on_threads(THREADS, || perfused_on_device(&problem, &dev, sourced));
+        let sizes = PlanSizes {
+            source: sourced,
+            ..PlanSizes::of(&problem)
+        };
+        let voxels = sizes.voxels as f64;
+        assert!(keeps_well_links(&sizes, Precision::Single));
+        // The solve's own peak is the perfusion's: the build's starts here, with the perfusion's
+        // buffers held, four of 8 bytes per voxel, which the build takes and frees.
+        let before = dev.live_bytes() - 32 * sizes.voxels;
+        dev.reset_peak_bytes();
+        let flows = on_threads(THREADS, || {
+            testing::device_flows(&problem, perfusion, &dev, WellLinks::Stored)
+        })
+        .unwrap();
+        let peak = dev.peak_bytes() - before;
+        assert!(flows.stores_well_links(), "the links stored");
+        let counts = flows.counts();
+        let held = dev.live_bytes() - before;
+        let exact: u64 = (flows_buffers(&sizes, &counts, Precision::Single).iter())
+            .chain(&output_buffers(&sizes))
+            .sum();
+        assert_eq!(
+            held, exact,
+            "source {sourced}: the bytes held and those of the buffers counted"
+        );
+        let room = FlowCounts::room(&sizes, Precision::Single);
+        let estimate = plan_build_bytes(&sizes, &room, Precision::Single);
+        eprintln!(
+            "set 10 trees at 200 um, source {sourced}: {} voxels, {} cells, {} well links \
+             stored: the build's buffers {peak} bytes at the peak ({:.2} per voxel), the estimate \
+             {estimate} ({:.2} per voxel, {:.4} of the peak); the flows hold {held} ({:.2} per \
+             voxel), built in {:.3} s",
+            sizes.voxels,
+            sizes.cells,
+            counts.well_links,
+            peak as f64 / voxels,
+            estimate as f64 / voxels,
+            estimate as f64 / peak as f64,
+            held as f64 / voxels,
+            flows.build_time(),
+        );
+        assert!(
+            peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+            "source {sourced}: {:.2} bytes per voxel at the build's peak",
+            peak as f64 / voxels
+        );
+        assert!(
+            estimate >= peak && estimate as f64 <= 1.02 * peak as f64,
+            "source {sourced}: the estimate {estimate} against the peak {peak}"
+        );
+        drop(flows);
+        assert_eq!(dev.live_bytes(), before, "the flows freed all");
+    }
 }
 
 #[test]
@@ -635,14 +643,28 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
             let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
                 .unwrap()
                 .with_precision(precision);
+            dev.reset_peak_bytes();
             let flows = on_threads(THREADS, || {
                 testing::device_flows(&problem, perfusion, &dev, links)
             })
             .unwrap();
+            let peak = dev.peak_bytes() - before;
             assert_eq!(
                 flows.stores_well_links(),
                 links == WellLinks::Stored,
                 "{precision:?}, {links:?}"
+            );
+            // The build's estimate of either way counts its peak.
+            let room = FlowCounts::room_with(&sizes, links == WellLinks::Stored);
+            let estimate = plan_build_bytes(&sizes, &room, precision);
+            eprintln!(
+                "{precision:?}, {links:?}: the build's peak {peak} bytes, the estimate {estimate} \
+                 ({:.4} of it)",
+                estimate as f64 / peak as f64
+            );
+            assert!(
+                estimate >= peak,
+                "{precision:?}, {links:?}: the estimate {estimate} below the peak {peak}"
             );
             let exact: u64 = (flows_buffers(&sizes, &flows.counts(), precision).iter())
                 .chain(&output_buffers(&sizes))
@@ -679,6 +701,53 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
         assert!(
             stored == walked,
             "{precision:?}: the walked links' flows and steps"
+        );
+    }
+}
+
+#[test]
+fn the_flows_of_beads_hold_the_bytes_counted() {
+    // Set 10 beads at 400 um, in double and in single: the flows hold the bytes of the buffers
+    // counted (the bead links' records among them), and the build's estimate counts its peak.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (problem, flow, _, _) = perfused("beads", 400.0);
+    let sizes = PlanSizes::of(&problem);
+    assert!(
+        sizes.beads && sizes.boundary_faces > 0,
+        "the case has bead links"
+    );
+    for precision in [Precision::Double, Precision::Single] {
+        let before = dev.live_bytes();
+        let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
+            .unwrap()
+            .with_precision(precision);
+        dev.reset_peak_bytes();
+        let flows = on_threads(THREADS, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
+        let peak = dev.peak_bytes() - before;
+        let exact: u64 = (flows_buffers(&sizes, &flows.counts(), precision).iter())
+            .chain(&output_buffers(&sizes))
+            .sum();
+        assert_eq!(
+            dev.live_bytes() - before,
+            exact,
+            "{precision:?}: the bytes held and those of the buffers counted"
+        );
+        let estimate = plan_build_bytes(&sizes, &FlowCounts::room(&sizes, precision), precision);
+        eprintln!(
+            "{precision:?}: {} bead links; the build's peak {peak} bytes, the estimate {estimate} \
+             ({:.4} of it)",
+            sizes.boundary_faces,
+            estimate as f64 / peak as f64
+        );
+        assert!(
+            estimate >= peak,
+            "{precision:?}: the estimate {estimate} below the peak {peak}"
+        );
+        drop(flows);
+        assert_eq!(
+            dev.live_bytes(),
+            before,
+            "{precision:?}: the flows freed all"
         );
     }
 }

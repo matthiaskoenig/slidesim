@@ -4,8 +4,10 @@
 //! own arrays, of which a test computes what the sweep must give.
 
 use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions};
+use std::sync::Arc;
 use voxel::partition::{Axis, Partition, layer_weights};
-use voxel::perfusion::{DevicePerfusion, PerfusionSolution, VolumeSource};
+
+use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution, VolumeSource};
 use voxel::transport::{DeviceFlows, Transport, TransportPlan};
 use voxel::{CudaDevice, PerfusionProblem};
 
@@ -90,6 +92,32 @@ pub fn source_channel(n: usize, q0: f64, rate_per_s: f64) -> (PerfusionProblem, 
         }),
     };
     (problem, flow)
+}
+
+/// The rate per s of the secretion of the sourced perfusions ([`perfused_on_device`]).
+pub const SECRETION_PER_S: f64 = 1e-4;
+
+/// The perfusion of `problem` solved on `dev` in single precision (tolerance 1e-10), held on the
+/// device for the build of its flows (four buffers of 8 bytes per voxel); where `sourced` with a
+/// secretion of [`SECRETION_PER_S`] on every other voxel, a word of bits per 64 voxels as a bile
+/// run's source, uploaded again with it (the same four buffers).
+pub fn perfused_on_device(
+    problem: &PerfusionProblem,
+    dev: &CudaDevice,
+    sourced: bool,
+) -> DevicePerfusion {
+    let (mut solution, perfusion) =
+        perfusion::solve_on_device(problem, dev, Precision::Single, 1e-10).unwrap();
+    if !sourced {
+        return perfusion;
+    }
+    drop(perfusion);
+    let words = problem.grid.len().div_ceil(64);
+    solution.volume_source = Some(VolumeSource {
+        rate_per_s: SECRETION_PER_S,
+        voxels: Some(Arc::from(vec![0x5555_5555_5555_5555u64; words])),
+    });
+    (DevicePerfusion::upload(problem, &solution, dev).unwrap()).with_precision(Precision::Single)
 }
 
 /// The field of the channels ([`source_channel`]): the gadoxetate field (porosity 0.15) at 0 mM,
