@@ -1,13 +1,16 @@
-//! Helpers of the engine's tests that need a CUDA device.
+//! Helpers of the engine's tests that need a CUDA device, or the crate's inner orders.
 
 use contracts::Precision;
 
 use crate::cuda::memory::Buffer;
+use crate::partition::Partition;
 use crate::perfusion::{PerfusionSolution, Tolerances, cpu, cuda};
 use crate::transport::device_plan::address;
 use crate::transport::plan::NONE;
 use crate::transport::pyramid::Pyramid;
-use crate::transport::{BallChunkSums, DeviceFlows, SumParts, Transport, TransportPlan};
+use crate::transport::{
+    BallChunkSums, DeviceFlows, SumParts, SweepOrder, Transport, TransportPlan,
+};
 use crate::{CudaDevice, PerfusionProblem, VoxelError};
 
 /// Gives the driver back the device memory `device`'s pool holds beyond its buffers, as a run's
@@ -222,6 +225,14 @@ pub fn sweep_rates(transport: &Transport) -> Result<Vec<f64>, VoxelError> {
 /// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails.
 pub fn sweep_ball_chunks(transport: &Transport) -> Result<BallChunkSums, VoxelError> {
     transport.ball_chunk_sums()
+}
+
+/// The order the CPU's sweep cut by `partition` ([`Transport::on_parts`]) sweeps the part `part`
+/// in, built from `plan`'s own order without the pressures: the wavefronts of
+/// [`SweepOrder::of_part`].
+pub fn part_order_in_plan(plan: &TransportPlan, partition: &Partition, part: usize) -> SweepOrder {
+    let tissue_part = crate::transport::order::tissue_parts(plan, partition);
+    SweepOrder::of_part_in_plan(plan, &tissue_part, part)
 }
 
 /// A boundary face as the totals order it: a bead link by the global voxel of its cell and the

@@ -719,6 +719,61 @@ single precision keeps subnormals (the flush above was removed). The passes and 
 of a step of set 1000 at 50 um are measured on the GPUs, and the gate of 10 min for a run is set
 from them.
 
+**The pass loop.** `Transport::on_parts` cuts the CPU's sweep into the parts of a partition, the
+reference of the sweeps on several cards: one rank per card on a host thread of its own, the ranks
+exchanging what crosses a cut over the host's exchange (`partition::exchange`), a rank's blocks on
+it, a block's sweep on the threads of the transport's pool. A step on a rank is the rule every
+device repeats (`transport/passes.rs`); a value crossing a block's cut goes by a copy, one crossing
+a card's cut by the exchange:
+
+```text
+begin: each part sends the values at t of its layer next to each cut (the halo), which the
+       neighbour's diffusion reads and which are the first guess of its inflows across the cut;
+       the ball segment sums received start at the previous step's final ones (0 at the first)
+loop pass = 1, 2, ..:
+    sweep every part whose received values changed (all in pass 1)
+    exchange the cut values (swap) and the in-flow balls' segment sums (all_gather)
+    changed = some value received differs in its bits from the one used; all_gather(changed)
+    stop when no rank changed; an error after 64 passes
+finish: all_gather the segment sums of the balls of the nodes upwind of no tissue, sweep those
+        nodes, book the boundary faces, the bricks and the chunks, commit the new values
+```
+
+A part's order holds its own tissue cells and every node, a cell's depth from the upwind cells of
+the part alone (`SweepOrder::of_part`). What it reads of another part arrives across a cut:
+
+- **The cut values**, in each pass: the new values of the cells next to a cut whose tissue face's
+  flow runs across it into the neighbour. A part keeps them where it keeps its own cells' new
+  values, so its sweep reads an upwind cell the same way whichever part holds it, with the one
+  formula of the whole grid's sweep. A field without advection sends none and takes one pass.
+- **The ball segments**, in each pass: a node has a copy on every part, which sweeps it alike. Its
+  in-flow from its ball is summed per segment of the ball's rows (between the grid's multiples of
+  16 along x), and a segment lies in one part of any partition. That part sums the segment's
+  links, the sums \([q, q u']\) of every segment flowing into a node that feeds the tissue travel to
+  every part (a ball inside one part too, since every part holds its node), and each part adds a
+  row's segments left to right and the rows in the fixed tree, the shape of every ball sum. A
+  segment's sum added as one term gives the bits of its terms added one by one (\(-0 + s = s\)), so
+  every copy of a node has the bits of the one-card sweep's.
+- **The venous tree**: a node from which no flow reaches a tissue cell is read by no tissue cell
+  and by no node that feeds the tissue. The parts sweep these nodes once after the last pass, from
+  their balls' segment sums gathered then.
+
+A repeated pass computes only the cells one of whose inputs changed in its bits: a value or a
+segment sum received, or the new value of an upwind cell of the part. A cell whose inputs are the
+same gives its bits again, so the pass ends where the whole sweep would, at a cost that follows the
+values still moving rather than the part's size.
+
+The parts book as they hold the cells: a boundary face by the part of its cell (a root by part 0),
+a brick of \(16^3\) voxels by the part of its layers (the cuts sit at multiples of 16, so a brick
+lies in one part), the chunks of the nodes by part 0. Gathered into the arrays of the whole grid and
+combined in the fixed tree, the amounts, the boundaries' totals and the compensation have the
+one-card bits. The tests (`crates/voxel/tests/parts.rs`, 20 steps of 0.25 s of the bolus in double)
+check the state, the amounts, the totals and the compensation bit for bit on set 10 with beads and
+with trees at 400 um, cut into 2 to 5 cards along x, 2 cards of 3 blocks along x, 3 cards of 2
+blocks along y and 2 and 3 cards along z, every step's passes within the structural count; a part
+without tissue, which takes part in every exchange with empty buffers; a field without advection
+in one pass; and a ball across a cut that feeds its node from both sides.
+
 **One-card baseline** (main at `a6ee70f`, release CLI, one RTX 4090, single, 300 s; 2026-12-07,
 the shared machine at a load of 60 to 80): the phases from `summary.json`, the device's peak from
 `nvidia-smi` sampled every 0.2 s (the whole card, the CUDA context included). The scale-up's

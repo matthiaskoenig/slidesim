@@ -213,6 +213,15 @@ pub enum VoxelError {
         /// The magnitudes `S` in um^3/s.
         magnitude: f64,
     },
+    /// The sweep cut into the parts of a partition still changed a value across a cut after the
+    /// most passes a step may take.
+    #[error("the sweep of field '{field}' did not settle after {passes} passes across the cuts")]
+    Passes {
+        /// The id of the field.
+        field: String,
+        /// The passes taken.
+        passes: u32,
+    },
     /// The exchange between cards failed or was aborted by a rank that failed
     /// ([`crate::partition::Exchange`]).
     #[error("the exchange between cards: {0}")]

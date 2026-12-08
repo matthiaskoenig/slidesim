@@ -1,8 +1,10 @@
 //! Helpers of the tests of the implicit sweep: the explicit scheme's stable step, the steps of the
-//! properties, a transport on one CPU thread, random states, and the couplings of each cell found
-//! from the perfusion's own arrays, of which a test computes what the sweep must give.
+//! properties, a transport on one CPU thread, the partitions of a grid and the results compared
+//! between transports, random states, and the couplings of each cell found from the perfusion's
+//! own arrays, of which a test computes what the sweep must give.
 
 use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions};
+use voxel::partition::{Axis, Partition, layer_weights};
 use voxel::perfusion::{DevicePerfusion, PerfusionSolution};
 use voxel::transport::{DeviceFlows, Transport, TransportPlan};
 use voxel::{CudaDevice, PerfusionProblem};
@@ -49,6 +51,26 @@ pub fn at_multiple(plan: TransportPlan, k: f64) -> TransportPlan {
 /// The transport of `plan` on one CPU thread, in double precision.
 pub fn cpu(plan: TransportPlan) -> Transport {
     Transport::new(plan, 1).unwrap()
+}
+
+/// The partition of `problem`'s grid along `axis` into `cards` slabs of `blocks` blocks each,
+/// balancing the tissue of its layers ([`layer_weights`]).
+pub fn cut(problem: &PerfusionProblem, axis: Axis, cards: usize, blocks: usize) -> Partition {
+    let weights = layer_weights(problem, axis);
+    Partition::new(problem.grid.dims, axis, cards, blocks, &weights).unwrap()
+}
+
+/// What a test compares of two transports bit for bit: the state, the amounts, the boundary's
+/// totals and the compensation, each value's bits.
+pub fn results(transport: &Transport) -> Vec<u64> {
+    let amounts = transport.amounts().unwrap();
+    let totals = transport.boundary().unwrap();
+    (transport.state().unwrap().into_iter())
+        .chain([amounts.blood, amounts.lumen, totals.continuity])
+        .chain(totals.inflow)
+        .chain(totals.outflow)
+        .map(f64::to_bits)
+        .collect()
 }
 
 /// The implicit sweep of `field` through `problem` with its perfusion `flow` and `options` at the

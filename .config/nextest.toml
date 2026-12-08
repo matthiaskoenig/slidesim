@@ -100,18 +100,25 @@ filter = "binary_id(voxel::fractions) & test(=lumen_fraction_is_bitwise_alike_on
 threads-required = 7
 priority = 90
 
-# 5 threads: the ranks of the exchange.
+# 5 threads: the ranks of the exchange, and the partitioned sweeps (up to 5 ranks over a pool of
+# 4 threads).
 [[profile.default.overrides]]
 filter = """
-binary_id(voxel::exchange) & (test(=a_swap_delivers_each_neighbours_bytes) \
-                              | test(=all_gather_gives_every_rank_the_same_bytes_in_rank_order) \
-                              | test(=a_failing_rank_ends_the_others_with_an_error_not_a_hang) \
-                              | test(=a_send_its_receiver_does_not_list_is_an_error) \
-                              | test(=a_receive_the_sender_does_not_send_is_an_error_not_the_last_rounds_bytes) \
-                              | test(=two_sends_to_one_rank_are_an_error) \
-                              | test(=two_receives_from_one_rank_are_an_error) \
-                              | test(=a_swap_against_an_all_gather_is_an_error) \
-                              | test(=a_swap_allocates_nothing_after_its_first_call_of_a_size))
+(binary_id(voxel::exchange) & (test(=a_swap_delivers_each_neighbours_bytes) \
+                               | test(=all_gather_gives_every_rank_the_same_bytes_in_rank_order) \
+                               | test(=a_failing_rank_ends_the_others_with_an_error_not_a_hang) \
+                               | test(=a_send_its_receiver_does_not_list_is_an_error) \
+                               | test(=a_receive_the_sender_does_not_send_is_an_error_not_the_last_rounds_bytes) \
+                               | test(=two_sends_to_one_rank_are_an_error) \
+                               | test(=two_receives_from_one_rank_are_an_error) \
+                               | test(=a_swap_against_an_all_gather_is_an_error) \
+                               | test(=a_swap_allocates_nothing_after_its_first_call_of_a_size))) \
+| (binary_id(voxel::parts) & (test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit) \
+                             | test(=the_passes_never_exceed_the_count) \
+                             | test(=a_part_without_tissue_takes_part_in_every_exchange) \
+                             | test(=a_field_without_advection_takes_one_pass_and_equals_the_whole) \
+                             | test(=a_ball_across_a_cut_feeds_its_node_from_both_sides) \
+                             | test(=a_parts_order_from_the_pressures_is_that_of_the_plans_order)))
 """
 threads-required = 5
 priority = 90
@@ -424,15 +431,21 @@ filter = """
                                        | test(=a_second_live_snapshot_on_the_device_is_refused) \
                                        | test(=a_failed_observation_on_the_device_leaves_no_store)))) \
 | (binary_id(voxel::fractions) & test(=lumen_fraction_is_bitwise_alike_on_two_and_seven_threads)) \
-| (binary_id(voxel::exchange) & (test(=a_swap_delivers_each_neighbours_bytes) \
-                                 | test(=all_gather_gives_every_rank_the_same_bytes_in_rank_order) \
-                                 | test(=a_failing_rank_ends_the_others_with_an_error_not_a_hang) \
-                                 | test(=a_send_its_receiver_does_not_list_is_an_error) \
-                                 | test(=a_receive_the_sender_does_not_send_is_an_error_not_the_last_rounds_bytes) \
-                                 | test(=two_sends_to_one_rank_are_an_error) \
-                                 | test(=two_receives_from_one_rank_are_an_error) \
-                                 | test(=a_swap_against_an_all_gather_is_an_error) \
-                                 | test(=a_swap_allocates_nothing_after_its_first_call_of_a_size))) \
+| ((binary_id(voxel::exchange) & (test(=a_swap_delivers_each_neighbours_bytes) \
+                                  | test(=all_gather_gives_every_rank_the_same_bytes_in_rank_order) \
+                                  | test(=a_failing_rank_ends_the_others_with_an_error_not_a_hang) \
+                                  | test(=a_send_its_receiver_does_not_list_is_an_error) \
+                                  | test(=a_receive_the_sender_does_not_send_is_an_error_not_the_last_rounds_bytes) \
+                                  | test(=two_sends_to_one_rank_are_an_error) \
+                                  | test(=two_receives_from_one_rank_are_an_error) \
+                                  | test(=a_swap_against_an_all_gather_is_an_error) \
+                                  | test(=a_swap_allocates_nothing_after_its_first_call_of_a_size))) \
+   | (binary_id(voxel::parts) & (test(=the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit) \
+                                | test(=the_passes_never_exceed_the_count) \
+                                | test(=a_part_without_tissue_takes_part_in_every_exchange) \
+                                | test(=a_field_without_advection_takes_one_pass_and_equals_the_whole) \
+                                | test(=a_ball_across_a_cut_feeds_its_node_from_both_sides) \
+                                | test(=a_parts_order_from_the_pressures_is_that_of_the_plans_order)))) \
 | ((binary_id(slidesim::driven) & (test(=runs_on_four_processes_are_reproducible) \
                                    | test(=transport_bitwise_across_threads))) \
    | (binary_id(cells::batched) & (test(=failing_cell_block_agrees_on_2_processes) \
