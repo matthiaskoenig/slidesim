@@ -228,9 +228,9 @@ pub fn well_conductance(sigma: f64, r_w: f64, ball_r: f64) -> Result<f64, VoxelE
     Ok(4.0 * PI * sigma / (1.0 / r_w - 6.0 / (5.0 * ball_r)))
 }
 
-/// The conductance of each terminal of the trees that have one in um^3/(s Pa): the tree's total
-/// (`perfusion.terminal_conductance_total_um3_per_s_pa`) over the count of its terminals in
-/// `graph`.
+/// The conductance of each terminal of the blood's trees that have one in um^3/(s Pa): each
+/// tree's total (`perfusion.terminal_conductance_total_um3_per_s_pa`) shared by its terminals in
+/// `graph` ([`terminal_share`]).
 ///
 /// Errors: [`VoxelError::Contract`] for a tree with a total but no terminal in `graph`, naming
 /// the tree.
@@ -238,23 +238,48 @@ pub(crate) fn terminal_conductances(
     graph: &VesselGraph,
     perfusion: &Perfusion,
 ) -> Result<BTreeMap<TerminalTree, f64>, VoxelError> {
-    let totals = &perfusion.terminal_conductance_total_um3_per_s_pa;
-    totals
-        .iter()
-        .map(|(&tree, &total)| {
-            let count = (graph.terminals.iter())
-                .filter(|terminal| terminal_tree(terminal.tree) == Some(tree))
-                .count();
-            if count == 0 {
-                return Err(invalid(format!(
-                    "perfusion.terminal_conductance_total_um3_per_s_pa: tree '{}' has a total but \
-                     the vessel set has no terminal of it",
-                    tree.letter()
-                )));
-            }
-            Ok((tree, total / count as f64))
-        })
+    (perfusion.terminal_conductance_total_um3_per_s_pa.iter())
+        .map(|(&tree, &total)| Ok((tree, terminal_share(graph, tree_id(tree), total)?)))
         .collect()
+}
+
+/// The conductance in um^3/(s Pa) of each terminal of `tree` in `graph` given the tree's
+/// `total`: `total / T` over the tree's `T` terminals, so that one total holds for vessel sets
+/// of any density. The one rule for every tree's total, A, P and V of the blood
+/// ([`terminal_conductances`]) and B of the bile (`bile.terminal_conductance_total_um3_per_s_pa`).
+///
+/// Errors: [`VoxelError::Contract`] if `graph` has no terminal of `tree`, naming the study's key
+/// and the tree.
+pub(crate) fn terminal_share(
+    graph: &VesselGraph,
+    tree: TreeId,
+    total: f64,
+) -> Result<f64, VoxelError> {
+    let count = (graph.terminals.iter())
+        .filter(|terminal| terminal.tree == tree)
+        .count();
+    if count == 0 {
+        let key = match tree {
+            TreeId::B => "bile.terminal_conductance_total_um3_per_s_pa",
+            TreeId::A | TreeId::P | TreeId::V => {
+                "perfusion.terminal_conductance_total_um3_per_s_pa"
+            }
+        };
+        return Err(invalid(format!(
+            "{key}: tree '{}' has a total but the vessel set has no terminal of it",
+            tree.letter()
+        )));
+    }
+    Ok(total / count as f64)
+}
+
+/// The vessel set's tree of a blood tree of the study.
+fn tree_id(tree: TerminalTree) -> TreeId {
+    match tree {
+        TerminalTree::A => TreeId::A,
+        TerminalTree::P => TreeId::P,
+        TerminalTree::V => TreeId::V,
+    }
 }
 
 /// A [`VoxelError::Contract`] error with `message`.
@@ -411,4 +436,62 @@ fn root_pressures(graph: &VesselGraph, perfusion: &Perfusion) -> Result<Vec<f64>
                 })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use vessels::TreeId;
+
+    use super::terminal_share;
+    use crate::VesselGraph;
+    use crate::graph::GraphTerminal;
+
+    /// A graph of nothing but terminals of `trees`.
+    fn terminals_of(trees: &[TreeId]) -> VesselGraph {
+        VesselGraph {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            roots: Vec::new(),
+            terminals: (trees.iter().enumerate())
+                .map(|(row, &tree)| GraphTerminal {
+                    tree,
+                    row,
+                    node: 0,
+                    at_um: [0.0; 3],
+                    radius_um: 10.0,
+                    pressure_pa: None,
+                    flow_um3_per_s: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn every_trees_total_is_shared_by_its_own_terminals() {
+        use TreeId::{A, B, P, V};
+        let graph = terminals_of(&[A, B, P, B, A, B, V, A, B]);
+        for (tree, count) in [(A, 3.0), (P, 1.0), (V, 1.0), (B, 4.0)] {
+            assert_eq!(terminal_share(&graph, tree, 6.0e7).unwrap(), 6.0e7 / count);
+        }
+    }
+
+    #[test]
+    fn a_total_of_a_tree_without_terminals_is_refused_naming_its_key_and_tree() {
+        let blood = terminals_of(&[TreeId::A, TreeId::P, TreeId::V]);
+        assert_eq!(
+            terminal_share(&blood, TreeId::B, 1.0)
+                .unwrap_err()
+                .to_string(),
+            "bile.terminal_conductance_total_um3_per_s_pa: tree 'B' has a total but the vessel \
+             set has no terminal of it"
+        );
+        let bile = terminals_of(&[TreeId::B]);
+        assert_eq!(
+            terminal_share(&bile, TreeId::V, 1.0)
+                .unwrap_err()
+                .to_string(),
+            "perfusion.terminal_conductance_total_um3_per_s_pa: tree 'V' has a total but the \
+             vessel set has no terminal of it"
+        );
+    }
 }
