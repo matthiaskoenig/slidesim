@@ -35,7 +35,6 @@
 constexpr u32 THREADS = 256;
 constexpr u32 NODE = 0x80000000u;
 constexpr u32 BALL = 0x40000000u;
-constexpr u32 BEAD = 0x80000000u;
 constexpr u32 NONE = 0xffffffffu;
 constexpr unsigned FULL = 0xffffffffu;
 // The venous beads' tag (`problem::VENOUS_BEAD`): an outflow, no diffusion.
