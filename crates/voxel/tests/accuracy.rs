@@ -54,37 +54,55 @@ fn front_error(run: &Extract, reference: &Extract) -> f64 {
         .fold(0.0, f64::max)
 }
 
-#[test]
-fn the_front_error_halves_with_the_step() {
-    // Set 10 trees at 1000 um with the bolus to 60 s, at the steps 1, 0.5 and 0.25 s against one
-    // fine reference at 1 / 64 s: first-order upwind backward Euler halves its error with the
-    // step (the design: order 1.0 +- 0.15).
-    let case = Case::named("set10_trees_1000um_bolus");
-    let end = 60.0;
-    let steps = [1.0, 0.5, 0.25];
-    let (errors, fine_dt) = on_threads(CI_THREADS, || {
-        let perfused = Perfused::new(&case);
-        let fine_dt = 0.015625;
+/// The front errors ([`front_error`]) of `perfused`'s bolus to `end` s at `steps` against one
+/// fine reference at `fine_dt`, and the orders between successive steps, asserted to be
+/// 1.0 +- 0.15: first-order upwind backward Euler halves its error with the step.
+fn assert_first_order(what: &str, perfused: &Perfused, end: f64, steps: &[f64], fine_dt: f64) {
+    let errors: Vec<f64> = on_threads(CI_THREADS, || {
         let reference = perfused.run(fine_dt, end);
-        let errors: Vec<f64> = (steps.iter())
+        (steps.iter())
             .map(|&dt| front_error(&perfused.run(dt, end), &reference))
-            .collect();
-        (errors, fine_dt)
+            .collect()
     });
     let orders: Vec<f64> = errors.windows(2).map(|e| (e[0] / e[1]).log2()).collect();
     let shown: Vec<String> = errors.iter().map(|e| format!("{e:.4e}")).collect();
-    eprintln!(
-        "{}: e(dt) against {fine_dt} s at {steps:?} s: {shown:?}, orders {orders:.3?}",
-        case.name()
-    );
+    eprintln!("{what}: e(dt) against {fine_dt} s at {steps:?} s: {shown:?}, orders {orders:.3?}");
     for (k, order) in orders.iter().enumerate() {
         assert!(
             (0.85..=1.15).contains(order),
-            "the order from {} s to {} s is {order:.3}, not 1.0 +- 0.15 (errors {shown:?})",
+            "{what}: the order from {} s to {} s is {order:.3}, not 1.0 +- 0.15 (errors {shown:?})",
             steps[k],
             steps[k + 1]
         );
     }
+}
+
+#[test]
+fn the_front_error_halves_with_the_step() {
+    // Set 10 trees at 1000 um with the bolus to 60 s. On the perfusion the design measured the
+    // order on, before the calibration: the steps 1, 0.5 and 0.25 s against 1 / 64 s (the design:
+    // order 1.0 +- 0.15).
+    let case = Case::named("set10_trees_1000um_bolus");
+    let end = 60.0;
+    let recorded = on_threads(CI_THREADS, || Perfused::recorded(&case));
+    assert_first_order(
+        "set 10 trees, recorded perfusion",
+        &recorded,
+        end,
+        &[1.0, 0.5, 0.25],
+        1.0 / 64.0,
+    );
+    // On the shipped, calibrated study, whose slower flow is not yet asymptotic at 1 s (orders
+    // 0.84 and 0.93 from 1 s): the steps 0.5, 0.25 and 0.125 s against 1 / 128 s, the same
+    // ratios (orders 0.90 and 0.97).
+    let shipped = on_threads(CI_THREADS, || Perfused::new(&case));
+    assert_first_order(
+        "set 10 trees, shipped study",
+        &shipped,
+        end,
+        &[0.5, 0.25, 0.125],
+        1.0 / 128.0,
+    );
 }
 
 /// Asserts that the amounts of `run` equal those of `pin` to 1e-12 relative, at the same times
@@ -108,24 +126,27 @@ fn assert_pinned(run: &Extract, pin: &Extract) {
 
 #[test]
 fn the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um() {
-    // The four cases at 1000 um at the default step to 300 s, their amounts pinned to 1e-12
-    // relative against the sweep's extracts (testdata/voxels/sweep, written by
-    // write_the_sweep_extracts_at_the_default_step). The time error against the run at a 16th of
-    // the step to TIME_END_1000_S within its gate on the bolus of each mode, the largest of its
-    // mode at 1000 um (trees 2.14 %, beads 1.81 %; the infusions 1.88 % and 0.68 %): the runs at
-    // a 16th of all four would take the test past 2 min. The agreement with the frozen explicit
-    // extracts is printed for the record; its gates are the design's at 400 um.
+    // The four cases at 1000 um with the shipped studies at the default step to 300 s, their
+    // amounts pinned to 1e-12 relative against the sweep's extracts (testdata/voxels/sweep,
+    // written by write_the_sweep_extracts_at_the_default_step). The time error against the run
+    // at a 16th of the step to TIME_END_1000_S within its gate on the bolus of each mode, the
+    // largest of its mode at 1000 um (trees 1.67 %, beads 1.81 %; the infusions, measured before
+    // the calibration of the trees study, 1.88 % and 0.68 %): the runs at a 16th of all four
+    // would take the test past 2 min. The agreement with the frozen explicit extracts is printed
+    // for the record, from runs on the perfusion they were recorded with (Perfused::recorded);
+    // its gates are the design's at 400 um.
     let cases = Case::ALL.into_iter().filter(|c| c.voxel_um == 1000.0);
     for case in cases {
         let name = case.name();
         let start = Instant::now();
-        let (run, fine) = on_threads(CI_THREADS, || {
+        let (run, fine, recorded) = on_threads(CI_THREADS, || {
             let perfused = Perfused::new(&case);
             let run = perfused.run(DEFAULT_DT, END_S);
             let fine = (case.bolus).then(|| perfused.run(DEFAULT_DT / 16.0, TIME_END_1000_S));
-            (run, fine)
+            let recorded = Perfused::recorded(&case).run(DEFAULT_DT, END_S);
+            (run, fine, recorded)
         });
-        let agreement = compare(&run, &Extract::load(Extract::path(&case)), &OUTPUTS);
+        let agreement = compare(&recorded, &Extract::load(Extract::path(&case)), &OUTPUTS);
         let time = fine.map(|fine| {
             compare(
                 &run.until(TIME_END_1000_S),
@@ -186,7 +207,7 @@ fn the_default_step_meets_the_accuracy_gates_at_400_um() {
         .collect();
     let perfused: Vec<Perfused> = std::thread::scope(|scope| {
         let jobs: Vec<_> = (cases.iter())
-            .map(|case| scope.spawn(|| on_threads(1, || Perfused::new(case))))
+            .map(|case| scope.spawn(|| on_threads(1, || Perfused::recorded(case))))
             .collect();
         jobs.into_iter().map(|job| job.join().unwrap()).collect()
     });

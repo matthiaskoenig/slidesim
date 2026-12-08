@@ -14,7 +14,7 @@ use voxel::perfusion::PerfusionSolution;
 use voxel::transport::{Transport, TransportPlan};
 use voxel::{Grid, PerfusionProblem};
 
-use super::transport::{balance, set_10_flow_at};
+use super::transport::{balance, set_10_flow_at, set_10_recorded_flow_at};
 
 /// The columns of the box along x and along y.
 pub const COLUMNS: usize = 4;
@@ -483,9 +483,24 @@ pub struct Perfused {
 }
 
 impl Perfused {
-    /// The perfusion of `case` ([`set_10_flow_at`]) and its regions.
+    /// The perfusion of `case` with the shipped study ([`set_10_flow_at`]), the one the sweep's
+    /// extracts (`testdata/voxels/sweep`) were recorded with, and its regions.
     pub fn new(case: &Case) -> Perfused {
-        let (problem, flow, field) = set_10_flow_at(case.mode, case.voxel_um);
+        Perfused::of(case, set_10_flow_at(case.mode, case.voxel_um))
+    }
+
+    /// The perfusion of `case` that the frozen explicit extracts (`testdata/voxels/explicit`)
+    /// were recorded with, before the calibration of the trees study
+    /// ([`set_10_recorded_flow_at`]), and its regions: the comparisons with them run on it.
+    pub fn recorded(case: &Case) -> Perfused {
+        Perfused::of(case, set_10_recorded_flow_at(case.mode, case.voxel_um))
+    }
+
+    /// `case` with its problem, perfusion and field, and its regions.
+    fn of(
+        case: &Case,
+        (problem, flow, field): (PerfusionProblem, PerfusionSolution, FieldSpec),
+    ) -> Perfused {
         assert_eq!(
             field.initial,
             0.0,

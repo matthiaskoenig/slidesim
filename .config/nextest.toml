@@ -231,7 +231,8 @@ test(=parallel_on_2_processes) \
                                   | test(=driven_non_negative_3d_on_2_processes))) \
 | (binary_id(voxel::exit_cuda) & test(=a_process_exiting_as_a_pool_thread_that_loaded_kernels_ends_keeps_its_heap_intact)) \
 | (binary_id(voxel) & (test(=run::output::tests::a_panic_on_the_writers_thread_fails_the_run_without_a_hang) \
-                      | test(=run::output::tests::a_writer_dropped_unfinished_writes_none_of_the_jobs_waiting)))\
+                      | test(=run::output::tests::a_writer_dropped_unfinished_writes_none_of_the_jobs_waiting))) \
+| (binary_id(voxel::example/perfusion_flows) & test(=tests::the_shipped_trees_study_gives_every_number_the_calibration_reads))\
 """
 threads-required = 2
 
@@ -567,6 +568,7 @@ filter = """
                                      | test(=driven_non_negative_3d_on_2_processes))) \
    | (binary_id(voxel::exit_cuda) & test(=a_process_exiting_as_a_pool_thread_that_loaded_kernels_ends_keeps_its_heap_intact)) \
    | (binary_id(voxel) & (test(=run::output::tests::a_panic_on_the_writers_thread_fails_the_run_without_a_hang) \
-                         | test(=run::output::tests::a_writer_dropped_unfinished_writes_none_of_the_jobs_waiting))))\
+                         | test(=run::output::tests::a_writer_dropped_unfinished_writes_none_of_the_jobs_waiting))) \
+   | (binary_id(voxel::example/perfusion_flows) & test(=tests::the_shipped_trees_study_gives_every_number_the_calibration_reads)))\
 """
 threads-required = "num-test-threads"

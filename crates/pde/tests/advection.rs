@@ -73,7 +73,7 @@ fn perfusion([k_along, k_across]: [f64; 2], boundaries: &[(&str, f64)]) -> Perfu
             map: "direction".to_string(),
             g0: 1e-6,
         }),
-        terminal_conductance_um3_per_s_pa: Default::default(),
+        terminal_conductance_total_um3_per_s_pa: Default::default(),
         boundaries: boundaries
             .iter()
             .map(|&(tag, pressure)| PressureBoundary {

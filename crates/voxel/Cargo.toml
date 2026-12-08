@@ -42,3 +42,8 @@ zarrs = { version = "0.23.14", default-features = false, features = ["filesystem
 vessels = { path = "../vessels", default-features = false, features = ["fixture"] }
 # The engine of sbmlsim-core on the C target, the reference the tests hold the cell model to.
 sbmlsim-engine.workspace = true
+
+# Built as a test too: its test holds the JSON it prints to the keys the calibration script reads.
+[[example]]
+name = "perfusion_flows"
+test = true

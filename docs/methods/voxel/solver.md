@@ -37,8 +37,8 @@ and the imbalance is the residual's constant mode, spread over every unknown; th
 tolerance can therefore hold while the imbalance is still far above its own. On the vessel set of
 10,000 terminals per tree (30,003 wells) the residual's 1e-10 holds at an imbalance of 1e-7 to
 6e-6, which then falls by a factor of about 2.5 per iteration, as the residual does (on the GPU,
-the arterial terminal conductance 5.45e7 um^3/(s Pa) of the study or that value scaled by 11 /
-10,001, 5.99e4):
+the arterial terminal conductance 5.45e7 um^3/(s Pa) of the study before the calibration or that
+value scaled by 11 / 10,001, 5.99e4):
 
 | Set 10000 | Residual within 1e-10 | Imbalance there | Its tolerance | Imbalance at 10 more | Met at |
 | --- | --- | --- | --- | --- | --- |

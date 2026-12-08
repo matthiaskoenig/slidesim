@@ -176,7 +176,8 @@ pressure \(p_b\) solves
 \]
 
 in the tissue voxels, with B's nodes and Poiseuille edges at the bile's viscosity, wells at B's
-terminals (the perfusion's well conductance with \(\sigma_b\)) and the root at `B_root`: the
+terminals (the perfusion's well conductance with \(\sigma_b\), in series with B's share of
+`bile.terminal_conductance_total_um3_per_s_pa` if the study gives it) and the root at `B_root`: the
 perfusion's problem ([Perfusion](perfusion.md#the-model)) with a volume source in its right-hand
 side, solved by the same conjugate gradient and preconditioner ([Linear solver](solver.md)). The
 secreted water leaves the blood where it is secreted, so the blood's problem takes the matching
@@ -195,6 +196,7 @@ problem would have no outlet; the summary reports the tissue volume left without
 | `bile.secretion_per_s`, \(s\) | 4.8e-6 1/s | the bile flow of 0.43 ± 0.12 mL/min (0.27 ± 0.16 of it canalicular, by the clearance of mannitol) in fasting patients with a T-tube after cholecystectomy ([Boyer and Bloomer 1974](#references)) over a liver of about 1.5 kg (1561 g on average in adult men, [Molina and DiMaio 2012](#references)), a gram taken as a mL: 0.43 / 1500 per min, 4.8e-6 per s, about 0.3 uL/min per mL of tissue |
 | `bile.viscosity`, \(\mu_b\) | 0.001 Pa s | hepatic bile from T-tubes, 0.92 ± 0.06 mPa s ([Jüngst et al. 2001](#references)) |
 | `bile.root_pressure_pa` | 1000 Pa | about 10 cmH2O, held fixed at the outlet of the tree; see below |
+| `bile.terminal_conductance_total_um3_per_s_pa` | none, the wells alone | the total conductance of the ductules below B's terminals that the tree does not resolve, by the rule of the blood's trees ([Trees mode](perfusion.md#trees-mode-terminals-as-wells)): each of B's \(T_B\) terminals takes the total over \(T_B\), in series with its well, so one total holds for vessel sets of any density; a total on a vessel set without a terminal of B is refused |
 | `bile.k`, \(k\) | required; its calibrated default to follow | the highest bile pressure in set 10 near the maximal secretory pressure of bile, 21.8 ± 1.1 cmH2O (2.1 kPa) in rats ([Cotting and Reichen 1989](#references)), so about 2 kPa (20 cmH2O), at the default secretion; one value for every set |
 
 The secretion takes the whole bile flow, the ductules' share included, as the tissue's: the tree
@@ -211,8 +213,8 @@ The bile's mean residence time in the tissue is \(\beta / s\), about 1040 s, whi
 studies of the hepatobiliary phase run 1800 s. The secretion is small against the blood: 0.29
 uL/min per mL of tissue against a perfusion of about 1 mL/min per mL, about \(3 \times 10^{-4}\)
 of it (the finite element study puts 0.20 L/min through set 10's block of 200 cm^3, [Example
-studies](../../examples.md#gadoxetate-through-the-tissue); the voxel engine's perfusion of the
-trees is not yet calibrated to the liver's flow).
+studies](../../examples.md#gadoxetate-through-the-tissue); the voxel engine's trees perfusion is
+calibrated to about 1 mL/min per mL, [Calibration](perfusion.md#calibration)).
 
 **The bile field.** A field of the bile phase (`phase` `bile`, such as `ged_bile`) is a transport
 field on the bile: its storage \(\beta\, \theta\, V\), the bile solve's face flows and B's edge and

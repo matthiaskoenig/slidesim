@@ -203,13 +203,17 @@ where the voxel size enters. The distributed sources of [Koch et al. (2020)](#re
 the same kind of coupling for 1D-3D models.
 
 **The terminal conductance.** The node of a terminal is the end of the resolved tree, and the
-opening above is where its blood enters the tissue. In the liver the vessels in between, the
-arterioles and the inlet venules below the resolution of the synthetic trees, carry a large part
-of the pressure drop: arterial blood enters the tree at about 80 mmHg and reaches the sinusoids
-at a few mmHg. A study can give each tree a terminal conductance \(G_{\text{term}}\)
-(`perfusion.terminal_conductance_um3_per_s_pa`, per tree `A`, `P` or `V`, in um^3/(s Pa)), the
-conductance of these unresolved vessels below each of its terminals. It lies in series with the
-well, so the node and the ball's mean are joined by
+opening above is where its blood enters the tissue. In the liver the vessels in between, below
+the resolution of the synthetic trees, carry most of the pressure drop: the arterioles and the
+portal venules before the sinusoids (arterial blood enters the tree at about 80 mmHg and the
+portal blood at 10 mmHg, and both reach the sinusoids at about 6 mmHg), and the central and
+sublobular veins after them, down to the hepatic veins' 4 mmHg. A study can give each tree the
+total conductance of these unresolved vessels below its terminals
+(`perfusion.terminal_conductance_total_um3_per_s_pa`, per tree `A`, `P` or `V`, in
+um^3/(s Pa)); each of the tree's \(T\) terminals takes \(G_{\text{term}} = G_{\text{total}} / T\),
+so the same totals hold for vessel sets of any density, and a total of a tree the vessel set has
+no terminal of is refused, naming the tree. \(G_{\text{term}}\) lies in series with the well,
+so the node and the ball's mean are joined by
 
 \[
 G_{\text{eff}} = \frac{1}{1/G + 1/G_{\text{term}}},
@@ -217,7 +221,8 @@ G_{\text{eff}} = \frac{1}{1/G + 1/G_{\text{term}}},
 
 and the node's pressure is \(p_n = p_w + Q / G_{\text{term}}\). A tree without a terminal
 conductance has \(G_{\text{eff}} = G\) and \(p_n = p_w\). The beads mode has no wells and refuses
-the input.
+the input. The bile's tree B takes its total by the same rule
+(`bile.terminal_conductance_total_um3_per_s_pa`, [Gadoxetate](gadoxetate.md#the-bile-phase)).
 
 **On the grid.** The ball's mean is approximated by a weighted mean of the pressures of the
 voxels the ball meets, and the conductance is split over them:
@@ -286,54 +291,181 @@ and it must reach some tissue. The terminals of set 10 are thick (vessel radii f
 
 ## A worked example: set 10
 
-The numbers of set 10 (\(\kappa = 107.4\) um^2, \(\mu = 0.0024\) Pa s, so \(\sigma = 44{,}750\)
-um^2/(Pa s)) give a sense of the sizes involved:
+The numbers of set 10 in the calibrated trees study (\(\kappa = 2000\) um^2, \(\mu = 0.0024\) Pa s,
+so \(\sigma = 833{,}333\) um^2/(Pa s); [Calibration](#calibration)) give a sense of the sizes
+involved:
 
-- a face between two tissue voxels at \(h = 400\) um: \(G_{ij} = \sigma h = 1.79 \times 10^7\)
-  um^3/(s Pa), at 1000 um \(4.48 \times 10^7\);
+- a face between two tissue voxels at \(h = 400\) um: \(G_{ij} = \sigma h = 3.33 \times 10^8\)
+  um^3/(s Pa), at 1000 um \(8.33 \times 10^8\);
 - a vessel piece of radius 1470 um and length 781 um near a terminal: \(\pi r^4 / (8 \mu L) = 9.8
-  \times 10^{11}\) um^3/(s Pa), about 22,000 faces at 1000 um, so a flow of
+  \times 10^{11}\) um^3/(s Pa), about 1,200 faces at 1000 um, so a flow of
   \(10^{12}\) um^3/s drops the pressure along it by only about 1 Pa;
 - the well of a terminal with \(r_w = 1500\) um and \(R = 4000\) um: \(G = 4\pi\sigma / (1/1500 -
-  6/20000) = 1.53 \times 10^9\) um^3/(s Pa), 86 times a face at 400 um. Coupled to a single voxel,
-  it would pin that voxel's pressure to the node's; spread over the about 4,200 voxels of the ball
-  at 400 um, a link is on average about 1/50 of a face, and the terminal's flow enters a territory
-  instead of a point.
+  6/20000) = 2.86 \times 10^{10}\) um^3/(s Pa), 86 times a face at 400 um. Coupled to a single
+  voxel, it would pin that voxel's pressure to the node's; spread over the about 4,200 voxels of
+  the ball at 400 um, a link is on average about 1/50 of a face, and the terminal's flow enters a
+  territory instead of a point;
+- the terminal conductances of the study, its totals over set 10's 11 terminals per tree:
+  \(7.06 \times 10^6\) (A), \(4.06 \times 10^8\) (P) and \(1.16 \times 10^9\) (V) um^3/(s Pa)
+  per terminal, about 4,000, 70 and 25 times below that well.
 
-The trees conduct far better than the tissue, so the pressure drops mostly in the tissue, at the
-wells and, where a tree has one, across its terminal conductance: the arterial one of the shipped
-study is 18 times below the well's ([below](#calibrating-the-terminal-conductance-on-set-10)), so
-the arterial drop lies mostly across it.
+The trees conduct far better than the tissue, and the terminal conductances far worse than the
+wells, so the pressure drops along the trees by little, across the terminal conductances by most
+of the way from the roots to the sinusoids, and in the tissue and the wells by a few tenths of a
+mmHg.
 
-### Calibrating the terminal conductance on set 10
+### Calibration
 
-Without a terminal conductance, set 10 in the trees mode drains its portal tree: the arterial
-tree takes its root pressure of 80 mmHg (10,666 Pa) from the vessel set and conducts so well
-that its terminals sit within a few mmHg of it; their wells push the tissue to about 25 mmHg,
-above the portal root's 10 mmHg (1,333 Pa), and portal blood leaves the tissue through the
-portal tree. The shipped trees study therefore gives the arterial terminals
-\(G_{\text{term}} = 5.45 \times 10^7\) um^3/(s Pa). The design flow of the arterial tree,
-0.35 L/min over its 11 terminals, is \(5.30 \times 10^{11}\) um^3/s per terminal; carried over
-the drop from 80 mmHg to 7.05 mmHg (939.7 Pa, the arterial terminal pressure of the finite
-element study), 9,726 Pa, it gives \(5.30 \times 10^{11} / 9726 = 5.45 \times 10^7\), about 18
-times below an arterial well's conductance. The portal and venous trees take none: the portal
-value derived the same way changes the flows by less than 10 %, and the venous root's 540.4 Pa
-is already the sinusoidal level of the venous side.
+The shipped trees studies of set 10 (`vessels_10_ged_trees.study.json` and its cell study
+`vessels_10_ged_trees_cells.study.json`) are calibrated to the blood flow of the liver, with
+values that hold for every vessel set of the Rectangle_quad family alike.
+`scripts/calibration/perfusion.py` derives them again when the trees change: it writes the
+studies of each set, solves their perfusion alone with the example `perfusion_flows` of the voxel
+crate (`cargo build --release -p voxel --example perfusion_flows`), fits and writes the shipped
+studies. The vessel sets of 10, 100, 1000 and 10000 terminals per tree are VascularTrees builds of
+2026-12-07 (the lab's Julia generator of vessel trees, commit `ee8d9e6`), not in the repository
+(34 MB for set 10000): the script's `--help` says where to copy them from, and it checks their
+files against `scripts/calibration/trees.sha256` before it solves. Its set 10 is a newer build
+than the repository's `testdata/studies/vessels/Rectangle_quad_10` (other radii and pressures),
+which gives the same flows to the digits shown below. Every solve is cached by the SHA-256 of the
+binary, of the trees' files and of its study and scene, so a new engine or new trees solve anew.
 
-| Root flow, L/min | A | P | V |
-| --- | --- | --- | --- |
-| without a terminal conductance | +2.71 | -0.92 | -1.79 |
-| with \(G_{\text{term}}\) of A (1000 um) | +0.31 | +0.08 | -0.39 |
-| design of the vessel set | +0.35 | +1.0 | -1.35 |
+**Targets.**
 
-Set 10 measurements (CPU, double precision). With the arterial term the arterial flow comes
-close to its design value and every root carries blood in the right direction, but the portal
-and venous flows stay well short: the tissue's permeability of 107.4 um^2, that of the finite
-element study, is too low to carry the design flows at these pressures. One portal terminal of
-11 still drains the tissue, 0.0025 L/min or 3.2 % of the portal inflow, because the arterial
-balls near it hold the tissue above its node's pressure. The calibration of the tissue
-conductivity against the design flows is open; it belongs to the validation against the finite
-elements.
+| Quantity | Target | Reference |
+| --- | --- | --- |
+| total perfusion | about 1 mL/min per mL of tissue | 100 to 130 mL/min per 100 g of liver ([Lautt 2009](#references)); the round lower end, see below |
+| arterial share | about 25 %, the portal vein 75 % | [Lautt 2007](#references), [Lautt 2009](#references) |
+| sinusoidal (tissue) pressure | between the portal root (10 mmHg) and the venous root (4.05 mmHg), a mean of about 6 mmHg | the hepatic venous pressure gradient, the sinusoidal over the free hepatic venous pressure, is 1 to 5 mmHg in the healthy liver ([Bosch et al. 2009](#references)) |
+| direction | every root and every terminal with its tree | |
+| independence from the set | sets 10, 100 and 1000 within about 10 % | |
+
+The target of the perfusion is the round lower end of the cited range: the block is a coarse
+model whose perfusion matters for where and when the blood arrives, not to a few tens of
+percent, and the totals map onto it linearly: with the tissue at one pressure (Identifiability,
+below) all three flows are proportional to their totals, so a target of 1.15 mL/min/mL, the
+range's middle, takes all three totals 15 % higher and leaves the share and the tissue pressure
+as they are. The perfusion is over the block's tissue volume, the sum of \(\theta h^3\) (187.8, 183.9 and
+179.6 mL for sets 10, 100 and 1000: the denser trees take more lumen). The root pressures are
+the trees': A 80 mmHg (10,665.8 Pa) and P 10 mmHg (1,333.2 Pa) from the vessel set, V 540.4 Pa
+from the study.
+
+**Knobs.** The tissue's permeability \(\kappa\) (`k_across`), one value for every set, and on
+each tree X of A, P and V a total terminal conductance \(G_{X,\text{total}}\), the same for every
+set (`terminal_conductance_total_um3_per_s_pa`), of which the engine gives each of the set's
+\(T_X\) terminals of the tree \(G_{X,\text{total}} / T_X\) (\(T_X\) = 11, 101, 1001 and 10,001
+in sets 10, 100, 1000 and 10000). The
+totals are the vessels below the trees' terminals: the arterioles, the portal venules, and the
+central and sublobular veins. A finer tree resolves more of them in more, thinner branches, and
+the total, what blood meets between the roots and the sinusoids of the whole block, stays.
+
+**Identifiability.** Where the tissue and the wells conduct far better than the terminal
+conductances, the tissue is nearly at one pressure \(p_t\) and each tree is its total
+conductance between its root and \(p_t\):
+
+\[
+Q_A = G_{A,\text{total}} (p_A - p_t), \quad Q_P = G_{P,\text{total}} (p_P - p_t), \quad
+-Q_V = G_{V,\text{total}} (p_t - p_V), \quad Q_A + Q_P = -Q_V.
+\]
+
+Each total then sets one target: \(G_{A,\text{total}}\) the arterial flow, \(G_{P,\text{total}}\)
+the portal flow (with it the total and the share), \(G_{V,\text{total}}\) the tissue pressure at
+that total. With the targets \(Q = 1\) mL/min/mL over 184 mL (3.07e12 um^3/s), a share of 0.25
+and \(p_t = 6\) mmHg (800 Pa), they are \(7.8 \times 10^7\), \(4.3 \times 10^9\) and
+\(1.18 \times 10^{10}\) um^3/(s Pa), within 10 % of the fit. The permeability is not
+identified by these targets: it sets how far the tissue is from one pressure, which is what makes
+the sets differ, since the conductance of the tissue and the wells grows with the number of
+terminals and the terminal conductances' totals do not. So the permeability has a lower bound,
+the smallest value at which the sparse set 10 flows like the dense sets; above it the sets
+still draw closer, but by little (set 10's flow from 2.3 % below set 1000's at 2000 um^2 to 0.2 %
+at 5000 um^2, the totals within 2 %). The fit (Gauss-Newton in the logarithms of the totals, the three targets on the three
+sets in the least-squares sense, at 400 um) at several permeabilities:
+
+| \(\kappa\) (um^2) | \(G_{A,P,V,\text{total}}\) (um^3/(s Pa)) | Set 10 / set 1000: flow (mL/min) | Arterial share | Tissue pressure p5-p95, set 10 (mmHg) |
+| --- | --- | --- | --- | --- |
+| 107.4 | 6.94e7, 4.92e9, 2.05e10 | 125.1 / 206.4 | 0.322 / 0.200 | 5.59-7.28 |
+| 1000 | 7.76e7, 4.52e9, 1.32e10 | 176.8 / 187.3 | 0.259 / 0.245 | 5.85-6.26 |
+| 2000 | 7.77e7, 4.47e9, 1.27e10 | 180.8 / 185.0 | 0.254 / 0.248 | 5.91-6.14 |
+| 5000 | 7.77e7, 4.44e9, 1.25e10 | 183.3 / 183.6 | 0.251 / 0.250 | 5.96-6.05 |
+
+The study takes \(\kappa = 2000\) um^2: set 10's flow within 2.3 % of set 1000's, where 1000
+um^2 leaves 5.6 %. The totals hardly move with it. The permeability of 107.4 um^2 of the finite
+element study, where the tissue between the beads carries the whole drop from the terminal
+pressures to the drain, leaves set 10 with 61 % of set 1000's flow and a third more of it
+arterial, however the totals are chosen.
+
+**Fitted values** (`scripts/calibration/perfusion.json`; the fit at 200 um repeats the one at
+400 um):
+
+| Knob | Value | Set 10 per terminal (the engine's share) |
+| --- | --- | --- |
+| `k_across` | 2000 um^2 | |
+| \(G_{A,\text{total}}\) | 7.771e7 um^3/(s Pa) | 7.065e6 |
+| \(G_{P,\text{total}}\) | 4.467e9 um^3/(s Pa) | 4.061e8 |
+| \(G_{V,\text{total}}\) | 1.275e10 um^3/(s Pa) | 1.159e9 |
+
+**Achieved** (CPU, double precision):
+
+| Set | Voxel | A | P | V (mL/min) | Perfusion (mL/min/mL) | Arterial share | Tissue pressure mean, p5-p95 (mmHg) | Terminals against their tree | Local perfusion p10, p50, p90, p99 (mL/min/mL) | Tissue reached |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 400 um | 45.9 | 134.9 | -180.8 | 0.963 | 0.254 | 6.04, 5.91-6.14 | none | 0, 0, 0, 33.5 | 3 % |
+| 100 | 400 um | 45.9 | 139.3 | -185.2 | 1.007 | 0.248 | 5.98, 5.95-6.00 | none | 0, 0, 4.90, 10.7 | 23 % |
+| 1000 | 400 um | 45.9 | 139.1 | -185.1 | 1.031 | 0.248 | 5.98, 5.96-5.99 | none | 0.09, 0.89, 2.09, 3.42 | 92 % |
+| 10000 | 400 um | 45.9 | 138.2 | -184.1 | 1.046 | 0.249 | 5.99, 5.98-5.99 | none | 0.67, 1.02, 1.43, 1.96 | 100 % |
+| 10 | 100 um | 45.9 | 134.9 | -180.8 | 0.963 | 0.254 | 6.04, 5.91-6.14 | none | 0, 0, 0, 33.6 | 2 % |
+| 100 | 100 um | 45.9 | 139.3 | -185.2 | 1.007 | 0.248 | 5.98, 5.95-6.00 | none | 0, 0, 5.33, 10.9 | 20 % |
+| 1000 | 100 um | 45.9 | 139.1 | -185.1 | 1.031 | 0.248 | 5.98, 5.96-5.99 | none | 0.00, 0.89, 2.11, 3.46 | 90 % |
+| 10000 | 100 um | 45.9 | 138.2 | -184.1 | 1.046 | 0.249 | 5.99, 5.98-5.99 | none | 0.67, 1.02, 1.43, 1.97 | 100 % |
+
+The flows, the shares and the tissue pressures are the same at 400, 200 and 100 um to the digits
+shown (the repository's set 10 of the shipped study too); only the local perfusion's edges move,
+as the balls' surfaces are resolved more finely. The runs of the cell study on an A100 in single
+precision at 100 um give the same root flows to 0.1 mL/min. Set 10's 2.3 % less flow than set
+1000 and its 6.6 % lower perfusion per mL (its tissue is 4.6 % larger, its lumens smaller) are
+the spread between the sets; all three are within 4 % of the target. Set 10000 (10 001 terminals
+per tree), not part of the fit, checks it: with the same totals it takes 1.046 mL/min/mL, 25 %
+arterial, at 400, 200 and 100 um alike (a solve of 4 min on 16 CPU threads and 38 GB at 100 um).
+
+The local perfusion is the blood the arterial and the portal wells put into each voxel per its
+tissue volume, the blood the trees deliver there; what then flows on through the tissue is not
+counted again, so it sums to the total perfusion over the block. Its percentiles are over the
+tissue volume. It is the most set-dependent quantity: the balls of 4000 um around the 22 inflow
+terminals of set 10 reach 3 % of the tissue, those of set 100 23 % and those of set 1000 92 %,
+whose median of about 0.9 mL/min/mL is close to homogeneous; those of set 10000 reach all of it,
+from 0.67 to 1.43 mL/min/mL between the 10th and the 90th percentile. The rest of the tissue of the sparse
+sets is perfused by blood that has crossed millimetres to centimetres of tissue from a ball,
+which the liver's lobules, each fed by its own portal tract, do not do.
+
+Before the calibration (the trees study of set 10 with the arterial terminal conductance
+\(5.45 \times 10^7\) alone, the sets with \(5.45 \times 10^7 \cdot 11 / T_A\), \(\kappa\) 107.4
+um^2, 400 um):
+
+| Set | A | P | V (mL/min) | Perfusion (mL/min/mL) | Arterial share | Tissue pressure mean, p5-p95 (mmHg) | Terminals against their tree |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 310.1 | 76.6 | -386.7 | 2.06 | 0.80 | 8.98, 6.51-11.47 | one portal (2.5 mL/min drained) |
+| 100 | 337.6 | 750.3 | -1087.9 | 5.92 | 0.31 | 7.29, 6.25-8.37 | none |
+| 1000 | 343.8 | 2187.1 | -2531.0 | 14.10 | 0.14 | 6.84, 5.82-7.81 | none |
+
+**Limits.**
+
+- The portal split is sensitive: the portal tree carries three quarters of the flow over 4 mmHg,
+  so a change of the tissue pressure by 0.5 mmHg changes the portal flow by about 12 %, and the
+  portal root's pressure of the vessel set, 10 mmHg, enters as directly.
+- The totals are those of the Rectangle_quad block, 100 x 100 x 20 mm with about 184 mL of
+  tissue: a block of another size takes them in proportion to its tissue volume, at the same
+  root pressures, to keep the perfusion per mL.
+- The permeability is an effective one of the coarse model, five orders of magnitude above the
+  sinusoids' of the lobule studies (`k_across` 0.0175 um^2 in [Examples](../../examples.md)): at
+  this scale the tissue stands for every vessel below the terminals in parallel, and the
+  calibration asks only that it not limit the flow.
+- The beads mode keeps \(\kappa = 107.4\) um^2: its terminals are held at the pressures of the
+  finite element study (A 7.05, P 8.36, V 4.05 mmHg) with no conductance, and with that
+  permeability it already carries 0.20 L/min, 26 % arterial, like the finite elements
+  ([Examples](../../examples.md)).
+- The local perfusion of the sparse sets is not homogeneous (above). The calibration holds the
+  totals, not their spread.
+- Set 10000 is not fitted but checked (above): its 10 001 terminals per tree make each solve of
+  the fit at 100 um cost minutes, and the fit of the three sparser sets already holds for it.
 
 ## Roots and boundary conditions
 
@@ -382,7 +514,7 @@ the trees' nodes stay on the host, where the nodes' pressures are, so a check st
 pair of sums alone.
 
 Set 10 measurements (the release build of the command line tool, CPU on 8 threads of an Intel
-Core i7-12700, double precision, the trees with the arterial terminal conductance; the solve is the
+Core i7-12700, double precision, the trees with the calibrated study; the solve is the
 perfusion phase of the run's summary, the median of three runs; the GPU on the page
 [Linear solver](solver.md#on-the-gpu)):
 
@@ -390,7 +522,7 @@ perfusion phase of the run's summary, the median of three runs; the GPU on the p
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | beads, 1000 um | 200,000 | 0 | 12 | 7.0e-11 | 4.3e-12 | 1e-10 | 0.08 s |
 | beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 1e-10 | 1.6 s |
-| trees, 1000 um | 200,000 | 1,119 | 8 | 1.1e-13 | 1.8e-9 | 1.9e-9 | 0.04 s |
+| trees, 1000 um | 200,000 | 1,119 | 8 | 5.9e-14 | 6.5e-10 | 4.1e-9 | 0.05 s |
 
 ## Verification
 
@@ -405,13 +537,16 @@ The tests of the crate pin each part against an exact solution:
   terminal flows equal the generator's to 1e-12, with the same sign at every terminal;
 - a terminal conductance in series with its tree's wells: a quarter of the well's conductance
   gives a fifth in sum, split by the same weights, and leaves the other trees' wells unchanged;
-- set 10 in the trees mode with the shipped study: blood enters through the arterial and portal
-  roots and leaves through the venous root, and the portal terminals that drain carry at most
-  5 % of the portal inflow;
+- set 10 in the trees mode with the shipped study at 1000 um: the calibration's targets, a
+  perfusion within 10 % of 1 mL/min/mL, an arterial share within 0.22 to 0.28, a mean tissue
+  pressure within 5 to 7 mmHg, and every terminal flowing with its tree;
 - the same bits on 1 and on 4 threads, in both modes.
 
 ## References
 
+- Bosch J, Abraldes JG, Berzigotti A, García-Pagan JC (2009). The clinical use of HVPG
+  measurements in chronic liver disease. *Nat. Rev. Gastroenterol. Hepatol.* 6(10):573-582.
+  [doi:10.1038/nrgastro.2009.149](https://doi.org/10.1038/nrgastro.2009.149)
 - Debbaut C, Vierendeels J, Siggers JH, Repetto R, Monbaliu D, Segers P (2014). A 3D porous
   media liver lobule model: the importance of vascular septa and anisotropic permeability for
   homogeneous perfusion. *Comput. Methods Biomech. Biomed. Eng.* 17(12):1295-1310.
@@ -422,6 +557,12 @@ The tests of the crate pin each part against an exact solution:
 - Koch T, Schneider M, Helmig R, Jenny P (2020). Modeling tissue perfusion in terms of 1d-3d
   embedded mixed-dimension coupled problems with distributed sources. *J. Comput. Phys.*
   410:109370. [doi:10.1016/j.jcp.2020.109370](https://doi.org/10.1016/j.jcp.2020.109370)
+- Lautt WW (2007). Regulatory processes interacting to maintain hepatic blood flow constancy:
+  vascular compliance, hepatic arterial buffer response, hepatorenal reflex, liver regeneration,
+  escape from vasoconstriction. *Hepatol. Res.* 37(11):891-903.
+  [doi:10.1111/j.1872-034X.2007.00148.x](https://doi.org/10.1111/j.1872-034X.2007.00148.x)
+- Lautt WW (2009). *Hepatic Circulation: Physiology and Pathophysiology.* Morgan & Claypool Life
+  Sciences, San Rafael (CA). [NCBI Bookshelf NBK53069](https://www.ncbi.nlm.nih.gov/books/NBK53069/)
 - Lee SH, Lough MF, Jensen CL (2001). Hierarchical modeling of flow in naturally fractured
   formations with multiple length scales. *Water Resour. Res.* 37(3):443-455.
   [doi:10.1029/2000WR900340](https://doi.org/10.1029/2000WR900340)

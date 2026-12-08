@@ -450,9 +450,9 @@ target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads_cells.s
   --out ged-voxels --device cpu
 ```
 
-The run takes about 170 s with beads and 180 s with trees on 8 CPU threads of an Intel Core
-i7-12700 (measured 2026-12-07; without `--device cpu` the run takes a GPU where one opens). The
-store `ged-voxels/result.zarr` ([result/3](contracts.md#result3)) holds the blood's concentration,
+The run takes about 170 s with beads (measured 2026-12-07) and 220 s with trees (2026-12-08, the
+calibrated perfusion) on 8 CPU threads of an Intel Core i7-12700; without `--device cpu` the run
+takes a GPU where one opens. The store `ged-voxels/result.zarr` ([result/3](contracts.md#result3)) holds the blood's concentration,
 each stored species of the cells, and the MRI signal per voxel at the seven output times, the MRI
 volume at level 2 (1.6 mm voxels), and the curves of the regions every 5 s. The two regions are
 boxes, `periportal` of 8 x 8 x 8 mm around the arterial terminal of row 0 of the set's `T.arrow` at
@@ -465,18 +465,19 @@ arterial or portal one
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | beads, periportal | 0.171 | 0.221 | 0.252 | 0.292 | 0.362 | 0.469 | 0.648 |
 | beads, pericentral | 0.171 | 0.171 | 0.179 | 0.197 | 0.233 | 0.298 | 0.441 |
-| trees, periportal | 0.171 | 0.286 | 0.304 | 0.330 | 0.374 | 0.442 | 0.556 |
-| trees, pericentral | 0.171 | 0.185 | 0.254 | 0.282 | 0.324 | 0.389 | 0.507 |
+| trees, periportal | 0.171 | 0.283 | 0.303 | 0.329 | 0.373 | 0.441 | 0.556 |
+| trees, pericentral | 0.171 | 0.174 | 0.216 | 0.241 | 0.273 | 0.325 | 0.434 |
 
 The concentrations below are the regions' mean concentrations in the blood and in the
 hepatocytes of the same runs (`region.<r>.ged.mean.blood` and `.mean.cells` of the totals). The
 periportal box stands for zone 1: it brightens at once, its blood at the inflow's 0.5 mM within
-seconds (0.47 mM with beads at 5 s; with trees 0.5 mM from 5 s, the box
+seconds (0.47 mM with beads at 5 s; with trees 0.48 mM at 5 s and 0.49 mM from 15 s, the box
 circumscribing the terminal's well, a ball of 4 mm radius, and the arterial vessel that feeds the
 terminal running through it), and its hepatocytes take up from there. The pericentral box waits
-for the blood to cross the tissue, longest with beads, where its blood holds 0.001 mM at 5 s and
-0.12 mM at 30 s, and stays darker throughout, its hepatocytes at less than half the periportal
-ones' gadoxetate at 300 s with beads (0.35 against 0.78 mM). The
+for the blood to cross the tissue, where its blood holds 0.001 mM at 5 s and 0.12 mM at 30 s with
+beads (0.0001 and 0.16 mM with trees), and stays darker throughout, its hepatocytes at about half
+the periportal ones' gadoxetate at 300 s (0.35 against 0.78 mM with beads, 0.42 against 0.78 mM
+with trees). The
 MRI follows the hepatocytes, whose relaxivity (14.6 1/(mM s)) is more than twice the blood's
 (6.4 at 3 T) and whose share of the voxel is 85 % of its tissue. The test
 `the_shipped_cell_studies_run_on_the_cpu_at_1000_um` runs both studies at 1000 um over their

@@ -2827,10 +2827,11 @@ fn check_voxels_refuses_a_perfusion_the_voxel_engine_does_not_run() {
     let trees = "vessels_10_ged_trees.study.json";
     let beads = "vessels_10_ged_beads.study.json";
     let error = voxel_perfusion_error(beads, |p| {
-        p["terminal_conductance_um3_per_s_pa"] = serde_json::json!({"A": 5.45e7});
+        p["terminal_conductance_total_um3_per_s_pa"] = serde_json::json!({"A": 5.45e7});
     });
     assert!(
-        error.contains("perfusion.terminal_conductance_um3_per_s_pa") && error.contains("beads"),
+        error.contains("perfusion.terminal_conductance_total_um3_per_s_pa")
+            && error.contains("beads"),
         "{error}"
     );
     let error = voxel_perfusion_error(trees, |p| {
@@ -3524,7 +3525,7 @@ fn the_bile_defaults_are_the_specs() {
     assert_eq!(bile.k, 1.0);
     assert_eq!(bile.root_pressure_pa, 1000.0);
     assert_eq!(bile.terminal_ball_um, None);
-    assert_eq!(bile.terminal_conductance_um3_per_s_pa, None);
+    assert_eq!(bile.terminal_conductance_total_um3_per_s_pa, None);
     // `k` has no default yet: it is calibrated on set 10 later.
     let (mut value, _) = bile_study_json();
     value["bile"] = serde_json::json!({});
@@ -3566,8 +3567,8 @@ fn the_bile_numbers_are_checked_by_name() {
         ("secretion_per_s", |b, v| b.secretion_per_s = v),
         ("viscosity", |b, v| b.viscosity = v),
         ("k", |b, v| b.k = v),
-        ("terminal_conductance_um3_per_s_pa", |b, v| {
-            b.terminal_conductance_um3_per_s_pa = Some(v)
+        ("terminal_conductance_total_um3_per_s_pa", |b, v| {
+            b.terminal_conductance_total_um3_per_s_pa = Some(v)
         }),
     ];
     for (key, set) in positive {

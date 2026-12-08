@@ -52,7 +52,7 @@ fn perfusion(
             map: "direction".to_string(),
             g0,
         }),
-        terminal_conductance_um3_per_s_pa: Default::default(),
+        terminal_conductance_total_um3_per_s_pa: Default::default(),
         boundaries: boundaries
             .iter()
             .map(|&(tag, pressure)| PressureBoundary {
@@ -1117,13 +1117,13 @@ fn a_terminal_conductance_is_refused_on_a_mesh() {
     let p = Petsc::init(&[]).unwrap();
     let mesh = unit_square(&p, 0);
     let mut perfusion = perfusion(1.0, [2.0, 2.0], 1e-6, &[("left", 1.0), ("right", 0.0)]);
-    (perfusion.terminal_conductance_um3_per_s_pa).insert(TerminalTree::A, 5.45e7);
+    (perfusion.terminal_conductance_total_um3_per_s_pa).insert(TerminalTree::A, 5.45e7);
     let test = "a_terminal_conductance_is_refused_on_a_mesh";
     let e = solve(test, &mesh, &perfusion, |[x, y]| x + 0.5 * y).unwrap_err();
     let message = e.to_string();
     assert!(matches!(e, PdeError::Unsupported(_)), "{message}");
     assert!(
-        message.contains("perfusion.terminal_conductance_um3_per_s_pa"),
+        message.contains("perfusion.terminal_conductance_total_um3_per_s_pa"),
         "{message}"
     );
     assert!(message.contains("no vessel terminals"), "{message}");

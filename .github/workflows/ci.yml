@@ -133,9 +133,10 @@ jobs:
           uvx --from actionlint-py==1.7.12.25 --with shellcheck-py==0.11.0.1
           actionlint .github/workflows/*.yml
       - name: Tests of the Python scripts
-        # scripts/render_vtu.py: the slices of tetrahedral meshes, the reader of PETSc's VTU
+        # scripts/render_vtu.py: the slices of tetrahedral meshes, the reader of PETSc's VTU;
+        # scripts/calibration/perfusion.py: the fit of the perfusion's totals
         if: matrix.os == 'ubuntu-24.04'
-        run: uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py
+        run: uvx --with numpy --with matplotlib pytest -q scripts/tests
       - name: Generated cell model
         # testdata/models/gdeobdtpa_liver_bile.xml is scripts/models/bile_variant.py's output
         # from the plain model, byte for byte (scripts/tests/bile_variant_current.sh).

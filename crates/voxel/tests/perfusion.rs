@@ -597,8 +597,8 @@ fn a_terminal_on_a_piece_without_a_voxel_couples_through_its_well() {
     assert_close(q, sum, 1e-12, "the terminal's flow, its well's");
 }
 
-/// um^3/s in L/min.
-const L_PER_MIN: f64 = 60.0 / 1e15;
+/// um^3/s in mL/min.
+const ML_PER_MIN: f64 = 60.0 / 1e12;
 
 /// The shipped trees study of set 10 at 1000 um, solved on one thread, and the flow from each
 /// tree's roots into it.
@@ -613,42 +613,68 @@ fn set_10_trees_flows() -> (PerfusionProblem, PerfusionSolution, [f64; 3]) {
     };
     let flows = [TreeId::A, TreeId::P, TreeId::V].map(per_tree);
     eprintln!(
-        "set 10 trees at 1000 um, root flows: A {:+.4} L/min, P {:+.4} L/min, V {:+.4} L/min \
-         (design +0.35, +1.0, -1.35)",
-        flows[0] * L_PER_MIN,
-        flows[1] * L_PER_MIN,
-        flows[2] * L_PER_MIN
+        "set 10 trees at 1000 um, root flows: A {:+.1} mL/min, P {:+.1} mL/min, V {:+.1} mL/min",
+        flows[0] * ML_PER_MIN,
+        flows[1] * ML_PER_MIN,
+        flows[2] * ML_PER_MIN
     );
     (problem, solution, flows)
 }
 
 #[test]
-fn set_10_trees_feeds_through_the_arterial_and_portal_roots_and_drains_through_the_venous() {
-    // Blood enters through the A and P roots and leaves through the V root. Without the
-    // arterial terminals' conductance in series with their wells (the arterioles the tree does
-    // not resolve), the arterial wells pushed the tissue to about 25 mmHg, above the 10 mmHg
-    // portal root, and the portal tree drained the tissue (P -0.92 L/min, every portal terminal
-    // backwards).
+fn set_10_trees_meets_the_calibration_targets() {
+    // The shipped trees study is calibrated (docs/methods/voxel/perfusion.md, "Calibration";
+    // scripts/calibration/perfusion.py) to the liver's flows: about 1 mL/min per mL of tissue,
+    // a quarter of it arterial, the sinusoids at about 6 mmHg between the portal root's 10 and the
+    // venous root's 4 mmHg, every terminal flowing with its tree. Before it the arterial terminals
+    // alone had a conductance: 2.1 mL/min/mL, 80 % arterial, one portal terminal draining.
     let (problem, solution, [a, p, v]) = set_10_trees_flows();
     assert!(a > 0.0 && p > 0.0 && v < 0.0, "A {a:e}, P {p:e}, V {v:e}");
-    // One portal terminal of 11, at (90, 80, 10) mm, still drains a little (3.2 % of the portal
-    // inflow at 1000 um): the tissue around the arterial terminals sits at 8 to 14 mmHg, not at
-    // the 7 mmHg sinusoidal level, because the tissue's conductivity (k_across 107.4 um^2) is
-    // too low for the design flows. That calibration is tracked for the FEM validation project;
-    // the bound catches a return of the drain.
-    let backflow: f64 = (problem.graph.terminals.iter().zip(&solution.terminal_flow))
-        .filter(|(terminal, q)| terminal.tree == TreeId::P && **q < 0.0)
-        .map(|(_, q)| -q)
+    let h = problem.grid.voxel_um;
+    let tissue: f64 = (problem.fractions.tissue.iter())
+        .map(|&t| f64::from(t) * h * h * h)
         .sum();
+    let perfusion = (a + p) / tissue * 60.0;
+    let share = a / (a + p);
+    let (mut weighted, mut weight) = (0.0, 0.0);
+    for (&theta, &pa) in problem
+        .fractions
+        .tissue
+        .iter()
+        .zip(solution.tissue_pa.iter())
+    {
+        if theta > 0.0 && pa.is_finite() {
+            weighted += f64::from(theta) * pa;
+            weight += f64::from(theta);
+        }
+    }
+    let mmhg = weighted / weight / 133.322;
     eprintln!(
-        "set 10 trees at 1000 um: portal backflow {:.4} L/min, {:.2} % of the portal inflow",
-        backflow * L_PER_MIN,
-        100.0 * backflow / p
+        "set 10 trees at 1000 um: {perfusion:.3} mL/min/mL over {:.1} mL, arterial share \
+         {share:.3}, mean tissue pressure {mmhg:.2} mmHg",
+        tissue * 1e-12
     );
     assert!(
-        backflow <= 0.05 * p,
-        "portal backflow {backflow:e} against the portal inflow {p:e}"
+        (0.9..1.1).contains(&perfusion),
+        "perfusion {perfusion} mL/min/mL"
     );
+    assert!((0.22..0.28).contains(&share), "arterial share {share}");
+    assert!(
+        (5.0..7.0).contains(&mmhg),
+        "mean tissue pressure {mmhg} mmHg"
+    );
+    for (terminal, q) in problem.graph.terminals.iter().zip(&solution.terminal_flow) {
+        let with_its_tree = if terminal.tree == TreeId::V {
+            *q < 0.0
+        } else {
+            *q > 0.0
+        };
+        assert!(
+            with_its_tree,
+            "terminal {} of tree {:?} at {:?} carries {q:e} against its tree",
+            terminal.row, terminal.tree, terminal.at_um
+        );
+    }
 }
 
 #[test]

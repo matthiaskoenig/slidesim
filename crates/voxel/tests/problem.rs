@@ -114,7 +114,7 @@ fn perfusion(pressures: &[(&str, f64)]) -> Perfusion {
         k_along: None,
         k_across: Coefficient::Constant(K),
         direction: None,
-        terminal_conductance_um3_per_s_pa: Default::default(),
+        terminal_conductance_total_um3_per_s_pa: Default::default(),
         boundaries: (pressures.iter())
             .map(|&(tag, pressure)| PressureBoundary {
                 tag: tag.into(),
@@ -633,7 +633,7 @@ fn a_terminal_conductance_lies_in_series_with_its_trees_wells() {
     let g_well = well_conductance(SIGMA, 250.0, ball_um).unwrap();
     let g_terminal = 0.25 * g_well;
     perfusion
-        .terminal_conductance_um3_per_s_pa
+        .terminal_conductance_total_um3_per_s_pa
         .insert(TerminalTree::A, g_terminal);
     let series = assemble(&spec, &perfusion, &raw).unwrap();
     let (alone, series) = (&wells_of(&alone)[0], &wells_of(&series)[0]);
@@ -647,13 +647,79 @@ fn a_terminal_conductance_lies_in_series_with_its_trees_wells() {
     for (a, s) in alone.g.iter().zip(&series.g) {
         assert_close(*s, 0.2 * a, 1e-12, "a voxel's share");
     }
-    // Another tree's conductance leaves the arterial well alone.
-    perfusion.terminal_conductance_um3_per_s_pa.clear();
+    // A total of a tree the vessel set has no terminal of is refused, naming the tree.
     perfusion
-        .terminal_conductance_um3_per_s_pa
+        .terminal_conductance_total_um3_per_s_pa
         .insert(TerminalTree::P, g_terminal);
-    let other = assemble(&spec, &perfusion, &raw).unwrap();
-    assert_eq!(wells_of(&other)[0], *alone);
+    let error = assemble(&spec, &perfusion, &raw).unwrap_err();
+    assert!(matches!(error, VoxelError::Contract(_)), "{error}");
+    assert!(
+        error.to_string().contains(
+            "perfusion.terminal_conductance_total_um3_per_s_pa: tree 'P' has a total but the \
+             vessel set has no terminal of it"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_trees_total_is_shared_by_its_terminals() {
+    // Two arterial terminals and a portal one, each at the end of its own vessel: the arterial
+    // total gives each arterial terminal half of it, in series with its well, and leaves the
+    // portal well alone.
+    let ball_um = 400.0;
+    let (a1, a2, p) = (
+        [1000.0, 1000.0, 1000.0],
+        [3000.0, 1000.0, 1000.0],
+        [2000.0, 1000.0, 1000.0],
+    );
+    let raw = vessel_set(
+        vec![
+            tree(
+                TreeId::A,
+                [2000.0, 1000.0, 100.0],
+                vec![
+                    segment([2000.0, 1000.0, 100.0], [2000.0, 1000.0, 400.0], 60.0),
+                    segment([2000.0, 1000.0, 400.0], a1, 50.0),
+                    segment([2000.0, 1000.0, 400.0], a2, 50.0),
+                ],
+            ),
+            tree(
+                TreeId::P,
+                [2000.0, 1000.0, 1900.0],
+                vec![segment([2000.0, 1000.0, 1900.0], p, 50.0)],
+            ),
+        ],
+        &[(TreeId::A, a1), (TreeId::A, a2), (TreeId::P, p)],
+    );
+    let spec = spec(
+        [0.0; 3],
+        [4000.0, 2000.0, 2000.0],
+        VoxelTerminals::Trees,
+        ball_um,
+    );
+    let mut perfusion = perfusion(&[("A_root", 1000.0), ("P_root", 800.0), ("V_root", 500.0)]);
+    let alone = assemble(&spec, &perfusion, &raw).unwrap();
+    let g_terminal = 1e5;
+    perfusion
+        .terminal_conductance_total_um3_per_s_pa
+        .insert(TerminalTree::A, 2.0 * g_terminal);
+    let shared = assemble(&spec, &perfusion, &raw).unwrap();
+    let terminals = &shared.graph.terminals;
+    let (alone, shared) = (wells_of(&alone), wells_of(&shared));
+    assert_eq!(alone.len(), 3);
+    for (a, s) in alone.iter().zip(&shared) {
+        let tree = terminals[a.terminal as usize].tree;
+        let g_well: f64 = a.g.iter().sum();
+        let expected = match tree {
+            TreeId::A => 1.0 / (1.0 / g_well + 1.0 / g_terminal),
+            _ => g_well,
+        };
+        assert_close(s.g.iter().sum(), expected, 1e-12, &format!("{tree:?}"));
+        if tree != TreeId::A {
+            assert_eq!(s, a, "the portal well");
+        }
+    }
 }
 
 #[test]
@@ -670,14 +736,14 @@ fn terminal_conductances_are_refused_in_the_beads_mode() {
     let spec = spec([0.0; 3], [2000.0; 3], VoxelTerminals::Beads, 300.0);
     let mut perfusion = bead_pressures();
     perfusion
-        .terminal_conductance_um3_per_s_pa
+        .terminal_conductance_total_um3_per_s_pa
         .insert(TerminalTree::A, 1e8);
     let error = assemble(&spec, &perfusion, &raw).unwrap_err();
     assert!(matches!(error, VoxelError::Contract(_)), "{error}");
     assert!(
         error
             .to_string()
-            .contains("perfusion.terminal_conductance_um3_per_s_pa"),
+            .contains("perfusion.terminal_conductance_total_um3_per_s_pa"),
         "{error}"
     );
 }
@@ -775,12 +841,29 @@ fn set_10_assembles_in_both_modes() {
             _ => assert_eq!(Some(pa), root.pressure_pa, "{:?}", root.tree),
         }
     }
-    // The study gives the arterial terminals a conductance in series with their wells.
-    let series = &perfusion.terminal_conductance_um3_per_s_pa;
-    assert_eq!(series.keys().collect::<Vec<_>>(), [&TerminalTree::A]);
+    // The calibrated study gives every tree a total terminal conductance, which each of its
+    // terminals takes a share of in series with its well, and the tissue its own permeability.
+    let totals = &perfusion.terminal_conductance_total_um3_per_s_pa;
+    assert_eq!(
+        totals.keys().collect::<Vec<_>>(),
+        [&TerminalTree::A, &TerminalTree::P, &TerminalTree::V]
+    );
+    let series: HashMap<TerminalTree, f64> = (totals.iter())
+        .map(|(&tree, &total)| {
+            let count = (trees.graph.terminals.iter())
+                .filter(|t| terminal_tree(t.tree) == Some(tree))
+                .count();
+            assert_eq!(count, 11, "set 10's terminals of {tree:?}");
+            (tree, total / count as f64)
+        })
+        .collect();
+    let Coefficient::Constant(k) = perfusion.k_across else {
+        panic!("the trees study has a uniform permeability");
+    };
+    let sigma = k / perfusion.viscosity;
     for well in &wells_of(&trees) {
         let terminal = &trees.graph.terminals[well.terminal as usize];
-        let mut g = well_conductance(SIGMA, terminal.radius_um, ball_um).unwrap();
+        let mut g = well_conductance(sigma, terminal.radius_um, ball_um).unwrap();
         if let Some(g_terminal) = terminal_tree(terminal.tree).and_then(|t| series.get(&t)) {
             g = 1.0 / (1.0 / g + 1.0 / g_terminal);
         }

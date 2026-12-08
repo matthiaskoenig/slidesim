@@ -342,12 +342,13 @@ fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
 /// then the nodes'; [`fnv1a`]) on an RTX 4090 with the NVRTC of CUDA 12, every kernel compiled
 /// with `--fmad=false`: recorded with the wells' links found from the balls, before the voxels'
 /// links were stored, which must keep the bits; re-pinned when the dot products became sums per
-/// fixed brick of the grid (`0x77eb_36fe_d70e_cc69` before) and when the sums over a ball became
-/// sums of its rows' segments in a tree (`0x24ab_bab1_845e_0b1d` before). Another device or NVRTC
-/// may round the V-cycle's `float` or `double` operations otherwise: re-pin it there from the hash
-/// the test prints, with the links from the balls, after a change that is meant to change the
-/// bits.
-const TREES_400_PRESSURES: u64 = 0xf0c4_ad35_58c1_4605;
+/// fixed brick of the grid (`0x77eb_36fe_d70e_cc69` before), when the sums over a ball became
+/// sums of its rows' segments in a tree (`0x24ab_bab1_845e_0b1d` before) and for the calibrated
+/// trees study, its permeability and the totals of every tree's terminal conductances
+/// (`0xf0c4_ad35_58c1_4605` before). Another device or NVRTC may round the V-cycle's `float` or
+/// `double` operations otherwise: re-pin it there from the hash the test prints, with the links
+/// from the balls, after a change that is meant to change the bits.
+const TREES_400_PRESSURES: u64 = 0x629f_d88e_bc18_2d5d;
 
 #[test]
 fn the_well_csr_matvec_keeps_the_bits() {

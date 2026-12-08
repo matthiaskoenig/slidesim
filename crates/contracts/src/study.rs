@@ -199,12 +199,14 @@ pub struct Bile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub terminal_ball_um: Option<f64>,
-    /// The conductance in um^3/(s Pa) in series with each terminal's well of B, finite and > 0,
-    /// as the blood's `perfusion.terminal_conductance_um3_per_s_pa`. Absent: none, the well
-    /// alone.
+    /// The total conductance in um^3/(s Pa) of the bile ducts below B's terminals that the tree
+    /// does not resolve, finite and > 0, by the rule of the blood's
+    /// `perfusion.terminal_conductance_total_um3_per_s_pa`: the engine gives each of B's `T`
+    /// terminals `total / T`, in series with the terminal's well, and refuses a total on a vessel
+    /// set with no terminal of B. Absent: none, the wells alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("exclusiveMinimum" = 0))]
-    pub terminal_conductance_um3_per_s_pa: Option<f64>,
+    pub terminal_conductance_total_um3_per_s_pa: Option<f64>,
 }
 
 fn zero() -> Coefficient {
@@ -393,18 +395,21 @@ pub struct Perfusion {
     /// Pressure boundary conditions by mesh tag, at least one, with unique tags.
     #[schemars(length(min = 1))]
     pub boundaries: Vec<PressureBoundary>,
-    /// The voxel engine's trees mode: the conductance in um^3/(s Pa) of the vessels below a
-    /// terminal of each tree that the tree does not resolve (the arterioles and inlet venules,
-    /// a pre-sinusoidal resistance), in series with each of its terminals' wells, by tree `A`,
-    /// `P` or `V`, each > 0. A tree left out has none: its terminals meet the tissue through
-    /// their wells alone. Empty by default; refused by a mesh and by the beads mode, which have
-    /// no wells.
+    /// The voxel engine's trees mode: per tree `A`, `P` or `V`, the total conductance in
+    /// um^3/(s Pa), > 0, of the vessels below its terminals that the tree does not resolve (the
+    /// arterioles and portal venules before the sinusoids, the central and sublobular veins after
+    /// them). The engine gives each of the tree's `T` terminals `total / T`, in series with the
+    /// terminal's well, so the same totals hold for vessel sets of any density; a tree with a
+    /// total but no terminal is refused. A tree left out has none: its terminals meet the tissue
+    /// through their wells alone. Empty by default; refused by a mesh and by the beads mode,
+    /// which have no wells.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(schema_with = "terminal_conductance_schema")]
-    pub terminal_conductance_um3_per_s_pa: BTreeMap<TerminalTree, f64>,
+    pub terminal_conductance_total_um3_per_s_pa: BTreeMap<TerminalTree, f64>,
 }
 
-/// A map from each [`TerminalTree`], its keys the enum's derived schema, to a conductance > 0.
+/// A map from each [`TerminalTree`], its keys the enum's derived schema, to a total conductance
+/// > 0.
 fn terminal_conductance_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     let trees = generator.subschema_for::<TerminalTree>();
     schemars::json_schema!({
@@ -1011,9 +1016,9 @@ impl Perfusion {
                 "perfusion.boundaries must have at least one boundary".into(),
             ));
         }
-        for (tree, &g) in &self.terminal_conductance_um3_per_s_pa {
+        for (tree, &g) in &self.terminal_conductance_total_um3_per_s_pa {
             let what = format!(
-                "perfusion.terminal_conductance_um3_per_s_pa: tree '{}'",
+                "perfusion.terminal_conductance_total_um3_per_s_pa: tree '{}'",
                 tree.letter()
             );
             finite(&what, g)?;
@@ -1098,7 +1103,7 @@ mod tests {
                 "viscosity": 0.0024,
                 "k_across": 107.4,
                 "boundaries": [{"tag": "V_root", "pressure": 540.4}],
-                "terminal_conductance_um3_per_s_pa": conductances,
+                "terminal_conductance_total_um3_per_s_pa": conductances,
             }))
             .unwrap();
             perfusion.validate()
@@ -1111,7 +1116,7 @@ mod tests {
                 "viscosity": 0.0024,
                 "k_across": 107.4,
                 "boundaries": [{"tag": "V_root", "pressure": 540.4}],
-                "terminal_conductance_um3_per_s_pa": {tree: 1e8},
+                "terminal_conductance_total_um3_per_s_pa": {tree: 1e8},
             }));
             let e = parsed.unwrap_err().to_string();
             assert!(e.contains("unknown variant"), "{tree}: {e}");

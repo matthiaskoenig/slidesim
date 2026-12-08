@@ -96,17 +96,35 @@ fn box_with_an_empty_part_and(source: Option<VolumeSource>) -> (TransportPlan, P
 /// Set 10 in `mode` at 400 um with the bolus of [`Case::options`]: the problem, its perfusion and
 /// the plan at [`DT`].
 fn set_10_bolus(mode: &'static str) -> (PerfusionProblem, PerfusionSolution, TransportPlan) {
-    let case = Case {
+    bolus_of(Perfused::new(&bolus_case(mode)))
+}
+
+/// [`set_10_bolus`] on the perfusion before the calibration of the trees study
+/// ([`Perfused::recorded`]), whose inflow terminals include some that drain the tissue.
+fn set_10_bolus_recorded(
+    mode: &'static str,
+) -> (PerfusionProblem, PerfusionSolution, TransportPlan) {
+    bolus_of(Perfused::recorded(&bolus_case(mode)))
+}
+
+/// Set 10 in `mode` at 400 um with the bolus.
+fn bolus_case(mode: &'static str) -> Case {
+    Case {
         mode,
         voxel_um: 400.0,
         bolus: true,
-    };
+    }
+}
+
+/// The problem, perfusion and plan at the step [`DT`] of `perfused`.
+fn bolus_of(perfused: Perfused) -> (PerfusionProblem, PerfusionSolution, TransportPlan) {
     let Perfused {
+        case,
         problem,
         flow,
         field,
         ..
-    } = Perfused::new(&case);
+    } = perfused;
     let plan = plan_at(&problem, &flow, &field, &case.options(), DT);
     (problem, flow, plan)
 }
@@ -408,7 +426,9 @@ fn a_field_without_advection_takes_one_pass_and_equals_the_whole() {
 fn a_ball_across_a_cut_feeds_its_node_from_both_sides() {
     on_pool(|| {
         // On set 10 with trees at 400 um no cut along x has such a well: 2 cards along z have two.
-        let (problem, flow, plan) = set_10_bolus("trees");
+        // Wells whose node feeds the tissue and also drains it: the perfusion before the
+        // calibration has them, the calibrated study none (every terminal flows with its tree).
+        let (problem, flow, plan) = set_10_bolus_recorded("trees");
         let partition = cut(&problem, Axis::Z, 2, 1);
         // A well whose links flowing into its node (q < 0) lie in two parts, and whose node feeds
         // the tissue: its segment sums cross the cut in every pass, not once after the last.

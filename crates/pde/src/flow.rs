@@ -225,9 +225,9 @@ impl Flow {
                 "perfusion without pressure boundaries: the pressure is not determined".into(),
             ));
         }
-        if !perfusion.terminal_conductance_um3_per_s_pa.is_empty() {
+        if !perfusion.terminal_conductance_total_um3_per_s_pa.is_empty() {
             return Err(PdeError::Unsupported(
-                "perfusion.terminal_conductance_um3_per_s_pa: a mesh has no vessel terminals; \
+                "perfusion.terminal_conductance_total_um3_per_s_pa: a mesh has no vessel terminals; \
                  the voxel engine's trees mode alone reads it"
                     .into(),
             ));
