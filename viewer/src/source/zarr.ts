@@ -263,6 +263,15 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
     throw storeError(href, 'the root is not a Zarr v3 group')
   }
   const meta = root.attributes ?? {}
+  // the voxel engine's store keeps its attributes under `slidesim` (docs/methods/voxel/store.md)
+  const voxel = (root.attributes as { slidesim?: { contract?: unknown } } | undefined)?.slidesim
+  if (voxel?.contract === 'result/3') {
+    throw storeError(
+      href,
+      'a result/3 store of the voxel engine, which this viewer does not read yet (its viewer is ' +
+        'planned)',
+    )
+  }
   if ((meta.version as string | undefined) === 'result/1') {
     throw storeError(href, 'result/1 is no longer read: rerun with this slidesim')
   }

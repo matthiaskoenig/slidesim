@@ -86,8 +86,10 @@ which level, `voxel.images`: a list of entries `{"images", "times", "level"}`, a
 \(i\) at output time \(t\) is written from the least `level` of the entries holding both, down
 to the coarsest level, the coarse levels made from the same level 0 all the same; no entry
 holds them, it is not written at \(t\): no chunk, NaN where read, its range `null` at every
-level. Without entries every image is written at every output time from level 0. A viewer falls
-back to the finest level a time has. A long run with outputs every 10 s writes, for example,
+level. Without entries every image is written at every output time from level 0. The planned
+viewer (below) draws an image at a time from the finest level that time holds, and at a time
+that holds no level of the image it draws nothing of it and says that the image is not written
+then, rather than show another time's values. A long run with outputs every 10 s writes, for example,
 the fields, the hepatocytes' agent and the MRI from level 1 every 10 s (a video at twice the
 voxel) and every image from level 0 at a few chosen times. The images `mri` and `ct` are written
 from at most level `mri_level` wherever they are, so the MRI volume is there whenever `mri` is.
@@ -197,8 +199,12 @@ level 2 every 10 s with level 1 every 60 s (31 times) and level 0 at the end: ab
 A viewer opens a store as it opens an OME-Zarr slide and reads chunks as bricks. Per frame it
 picks for each visible region the level whose voxel projects to about one screen pixel, requests
 the missing bricks nearest first and draws with the best bricks already loaded (the coarsest
-level is always loaded, so a frame never waits): zooming into a region of the liver loads finer
-bricks of that region, as zooming into a slide loads finer tiles.
+level the time holds is loaded first, so a frame never waits): zooming into a region of the
+liver loads finer bricks of that region, as zooming into a slide loads finer tiles. A level the
+time does not hold (`voxel.images` writes the image there from a coarser level) is never
+requested, and at a time that holds no level of an image the image is not drawn: the viewer
+says it is not written at that time. Today's viewer reads `result/2` alone: it refuses a
+`result/3` store, saying it does not read the voxel engine's stores yet.
 
 ## References
 
