@@ -32,8 +32,8 @@
     .vx-fig .t-a { fill: color-mix(in srgb, var(--vx-a, #c62828) 22%, transparent); }
     .vx-fig .t-v { fill: color-mix(in srgb, var(--vx-v, #1565c0) 18%, transparent); }
     .vx-fig .t-w { fill: color-mix(in srgb, var(--vx-warm, #e65100) 20%, transparent); }
-    .vx-fig .t-tis { fill: color-mix(in srgb, var(--vx-tissue, #2e7d32) 16%, transparent); }
     .vx-fig .tis { stroke: var(--vx-tissue, #2e7d32); fill: none; }
+    .vx-fig .t-tis { fill: color-mix(in srgb, var(--vx-tissue, #2e7d32) 16%, transparent); }
     .vx-fig text.c-a { fill: var(--vx-a, #c62828); }
     .vx-fig text.c-v { fill: var(--vx-v, #1565c0); }
     .vx-fig text.c-w { fill: var(--vx-warm, #e65100); }
@@ -84,12 +84,13 @@
   <path class="acc" style="stroke-width:1.5" d="M395 200V150"/>
   <path class="f-acc" d="M395 142L391 150L399 150Z"/>
   <text class="s r c-acc" x="387" y="174">MRP3</text>
-  <path class="acc" style="stroke-width:1.5" d="M455 260V310"/>
-  <path class="f-acc" d="M455 318L451 310L459 310Z"/>
-  <text class="s l c-acc" x="463" y="294">MRP2</text>
-  <rect class="vw t-w dash" style="stroke-width:1.5" x="340" y="320" width="170" height="60" rx="4"/>
-  <text class="k" x="425" y="346">bile</text>
-  <text class="m" x="425" y="368">β θ V</text>
+  <path class="acc" style="stroke-width:1.5" d="M455 260V300"/>
+  <path class="f-acc" d="M455 308L451 300L459 300Z"/>
+  <text class="s l c-acc" x="463" y="289">MRP2</text>
+  <rect class="vw t-w dash" style="stroke-width:1.5" x="340" y="310" width="170" height="80" rx="4"/>
+  <text class="k" x="425" y="338">bile</text>
+  <text class="m" x="425" y="360">β θ V</text>
+  <text class="s" x="425" y="379">Darcy</text>
   <rect class="vw t-w dash" style="stroke-width:1.5" x="570" y="320" width="110" height="60" rx="4"/>
   <text class="k" x="625" y="346">B tree</text>
   <text class="s" x="625" y="366">Poiseuille</text>
@@ -107,6 +108,7 @@
   <text class="s r" x="304" y="232">secreted</text>
   <text class="s r" x="304" y="248">water</text>
   <text class="m r" x="304" y="268">s θ V</text>
+  <text class="s r" x="304" y="286">to come</text>
   <path class="ink" style="stroke-width:1.5" d="M20 300H50"/>
   <path class="f-ink" d="M58 300L50 296L50 304Z"/>
   <text class="s l" x="68" y="304">blood or bile with the agent</text>

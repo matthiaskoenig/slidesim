@@ -13,8 +13,8 @@
     so: the biliary tree B in the graph with its lumen carved, the bile's pressure solve with the
     blood's matching sink, the fields of the bile phase with the excreted amount and the fluid
     balance, the cells coupled to the blood and the bile, the MRI and CT of the agent in bile, and
-    the bile's permeability `k`, calibrated in Task 14 of the biliary phase's plan, which fills in
-    its value.
+    the default of the bile's permeability `k`, calibrated so that the highest bile pressure in set
+    10 stays near 2 kPa; its value follows with that calibration.
 
 Gadoxetate (Gd-EOB-DTPA) is a contrast agent of the liver's MRI that the hepatocytes take up from
 the blood and excrete into the bile. Its signal over the first minutes shows the blood and the
@@ -71,7 +71,8 @@ default of the hepatocytes'.
 
 **The variant of the bile phase.** In the plain model the bile is a fixed 1 L in every voxel
 and `GEDBIEX` passes its gadoxetate on at the rate of MRP2, so the bile never holds more than it
-did at the start and the excreted agent ends in the intestinal lumen, a compartment of no place.
+did at the start and the excreted agent ends in the intestinal lumen, a compartment with no place
+in the voxel.
 With the bile as a phase of the tissue, the engine carries the excreted agent away itself, through
 the bile's flow and the biliary tree. The variant `testdata/models/gdeobdtpa_liver_bile.xml`,
 generated from the plain model by `scripts/models/bile_variant.py` (do not edit it by hand), drops
@@ -124,8 +125,8 @@ absolute tolerance, one number for every state of every voxel, is `cells.atol` t
 \(\min(\phi, 1 - \phi - \beta)\), the same in every voxel, so the error control does not depend
 on the voxel's size. The bile's share is left out of the minimum: \(\beta\) is 30 times below
 \(\phi\) at the defaults and would tighten every state by that much, while the bile's
-concentrations are already controlled to about \(3 \times 10^{-8}\) mM ([Cell
-models](cells.md#the-ode-per-voxel)).
+concentrations are already controlled to about \(3 \times 10^{-8}\) mM at the shipped studies'
+`cells.atol` of \(10^{-9}\) mM in a voxel all tissue ([Cell models](cells.md#the-ode-per-voxel)).
 
 ## The trees and the flows of fluid and agent
 
@@ -136,7 +137,7 @@ roots and reaches the tissue's blood through the wells of the terminals; it leav
 wells and the V root. The hepatocytes take the agent up (OATP1B1, OATP1B3), return some to the
 blood (MRP3) and excrete it into the bile (MRP2). They secrete agent-free water from the blood into
 the bile, which carries the agent through the B wells and the B tree to the B root, where it
-leaves as the excreted amount. Dashed: to come.</figcaption>
+leaves as the excreted amount. Dashed, and the secretion: to come.</figcaption>
 </figure>
 
 The vessel sets hold four trees: the arterial A and the portal P bring the blood, the venous V takes
@@ -187,20 +188,30 @@ problem would have no outlet; the summary reports the tissue volume left without
 
 **Parameters.** The defaults and where they come from:
 
-| Parameter | Key | Default | Derivation |
-| --- | --- | --- | --- |
-| bile fraction \(\beta\) | `bile.fraction` | 0.005 | the canalicular volume, about 0.4 % of the parenchyma in rat liver stereology ([Blouin et al. 1977](#references)), rounded up for the smallest ductules the tree does not resolve |
-| secretion \(s\) | `bile.secretion_per_s` | 4.8e-6 1/s | 0.43 mL/min of bile (of which 0.27 canalicular) in fasting patients over a liver of about 1.5 kg: 0.43 / 1500 per min, about 0.3 uL/min per mL of tissue |
-| viscosity \(\mu_b\) | `bile.viscosity` | 0.001 Pa s | about that of water |
-| root pressure | `bile.root_pressure_pa` | 1000 Pa | about 10 cmH2O, held fixed at the outlet of the tree |
-| permeability \(k\) | `bile.k` | calibrated in Task 14 | the highest bile pressure in set 10 near the canalicular secretory pressure, about 2 kPa (20 cmH2O), at the default secretion; one value for every set |
+| Key | Default | Derivation |
+| --- | --- | --- |
+| `bile.fraction`, \(\beta\) | 0.005 | the canalicular volume, about 0.4 % of the parenchyma in rat liver stereology ([Blouin et al. 1977](#references)), rounded up for the smallest ductules the tree does not resolve |
+| `bile.secretion_per_s`, \(s\) | 4.8e-6 1/s | the bile flow of 0.43 ± 0.12 mL/min (0.27 ± 0.16 of it canalicular, by the clearance of mannitol) in fasting patients with a T-tube after cholecystectomy ([Boyer and Bloomer 1974](#references)) over a liver of about 1.5 kg (1561 g on average in adult men, [Molina and DiMaio 2012](#references)), a gram taken as a mL: 0.43 / 1500 per min, 4.8e-6 per s, about 0.3 uL/min per mL of tissue |
+| `bile.viscosity`, \(\mu_b\) | 0.001 Pa s | hepatic bile from T-tubes, 0.92 ± 0.06 mPa s ([Jüngst et al. 2001](#references)) |
+| `bile.root_pressure_pa` | 1000 Pa | about 10 cmH2O, held fixed at the outlet of the tree; see below |
+| `bile.k`, \(k\) | required; its calibrated default to follow | the highest bile pressure in set 10 near the maximal secretory pressure of bile, 21.8 ± 1.1 cmH2O (2.1 kPa) in rats ([Cotting and Reichen 1989](#references)), so about 2 kPa (20 cmH2O), at the default secretion; one value for every set |
 
-Until Task 14 makes the calibrated value the default, a study gives `k`. It is a property of the
-tissue, calibrated once on set 10: a denser B tree then gives lower bile pressures, as it should.
+The secretion takes the whole bile flow, the ductules' share included, as the tissue's: the tree
+resolves no ductules of its own. The root's 1000 Pa lies above the 3.0 ± 2.5 mmHg (about 400 Pa)
+that endoscopic manometry measured in the common bile duct of healthy volunteers, relative to the
+duodenum ([Carr-Locke and Gregg 1981](#references)). The bile's problem has no other pressure
+boundary, so the root's pressure shifts every bile pressure by the same amount and changes no flow.
+It does set what `k` is calibrated for: with the root at 1000 Pa, the target of about 2 kPa leaves
+a drop of about 1 kPa from the highest bile pressure to the root.
+
+Until the calibration gives `k` a default, a study gives it. It is a property of the tissue,
+calibrated once on set 10: a denser B tree then gives lower bile pressures, as it should.
 The bile's mean residence time in the tissue is \(\beta / s\), about 1040 s, which is why the
-studies of the hepatobiliary phase run 1800 s. The secretion is small against the blood: set 10's
-block of about 200 cm^3 secretes at most 0.06 mL/min against its 0.20 L/min of blood, about
-\(3 \times 10^{-4}\) of it.
+studies of the hepatobiliary phase run 1800 s. The secretion is small against the blood: 0.29
+uL/min per mL of tissue against a perfusion of about 1 mL/min per mL, about \(3 \times 10^{-4}\)
+of it (the finite element study puts 0.20 L/min through set 10's block of 200 cm^3, [Example
+studies](../../examples.md#gadoxetate-through-the-tissue); the voxel engine's perfusion of the
+trees is not yet calibrated to the liver's flow).
 
 **The bile field.** A field of the bile phase (`phase` `bile`, such as `ged_bile`) is a transport
 field on the bile: its storage \(\beta\, \theta\, V\), the bile solve's face flows and B's edge and
@@ -287,3 +298,18 @@ amount, its water carrying no agent. No concentration in any phase is negative.
 - Blouin A, Bolender RP, Weibel ER (1977). Distribution of organelles and membranes between
   hepatocytes and nonhepatocytes in the rat liver parenchyma: a stereological study. *J. Cell
   Biol.* 72(2):441-455. [doi:10.1083/jcb.72.2.441](https://doi.org/10.1083/jcb.72.2.441)
+
+- Boyer JL, Bloomer JR (1974). Canalicular bile secretion in man: studies utilizing the biliary
+  clearance of [14C]mannitol. *J. Clin. Invest.* 54(4):773-781.
+  [doi:10.1172/JCI107817](https://doi.org/10.1172/JCI107817)
+- Carr-Locke DL, Gregg JA (1981). Endoscopic manometry of pancreatic and biliary sphincter zones in
+  man: basal results in healthy volunteers. *Dig. Dis. Sci.* 26(1):7-15.
+  [doi:10.1007/BF01307970](https://doi.org/10.1007/BF01307970)
+- Cotting J, Reichen J (1989). Bile salts and hydrodynamics of bile formation. *J. Hepatol.*
+  8(1):13-21. [doi:10.1016/0168-8278(89)90156-6](https://doi.org/10.1016/0168-8278(89)90156-6)
+- Jüngst D, Niemeyer A, Müller I, Zündt B, Meyer G, Wilhelmi M, del Pozo R (2001). Mucin and
+  phospholipids determine viscosity of gallbladder bile in patients with gallstones. *World J.
+  Gastroenterol.* 7(2):203-207. [doi:10.3748/wjg.v7.i2.203](https://doi.org/10.3748/wjg.v7.i2.203)
+- Molina DK, DiMaio VJM (2012). Normal organ weights in men: part II, the brain, lungs, liver,
+  spleen, and kidneys. *Am. J. Forensic Med. Pathol.* 33(4):368-372.
+  [doi:10.1097/PAF.0b013e31823d29ad](https://doi.org/10.1097/PAF.0b013e31823d29ad)

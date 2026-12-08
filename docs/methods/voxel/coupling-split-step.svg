@@ -32,8 +32,8 @@
     .vx-fig .t-a { fill: color-mix(in srgb, var(--vx-a, #c62828) 22%, transparent); }
     .vx-fig .t-v { fill: color-mix(in srgb, var(--vx-v, #1565c0) 18%, transparent); }
     .vx-fig .t-w { fill: color-mix(in srgb, var(--vx-warm, #e65100) 20%, transparent); }
-    .vx-fig .t-tis { fill: color-mix(in srgb, var(--vx-tissue, #2e7d32) 16%, transparent); }
     .vx-fig .tis { stroke: var(--vx-tissue, #2e7d32); fill: none; }
+    .vx-fig .t-tis { fill: color-mix(in srgb, var(--vx-tissue, #2e7d32) 16%, transparent); }
     .vx-fig text.c-a { fill: var(--vx-a, #c62828); }
     .vx-fig text.c-v { fill: var(--vx-v, #1565c0); }
     .vx-fig text.c-w { fill: var(--vx-warm, #e65100); }
@@ -57,7 +57,9 @@
   <rect class="acc t-acc" style="stroke-width:1.5" x="526" y="44" width="274" height="44" rx="4"/>
   <text class="k" x="663" y="71">4. blood over τ/2</text>
   <rect class="tis t-tis" style="stroke-width:1.5" x="240" y="154" width="560" height="44" rx="4"/>
-  <text class="k" x="520" y="181">3. cell models over τ, ged_ext and ged_bi linked</text>
+  <text class="k" x="440" y="181">3. cell models over τ, ged_ext linked</text>
+  <rect class="vw t-w dash" style="stroke-width:1.2" x="640" y="162" width="148" height="28" rx="3"/>
+  <text class="s" x="714" y="181">ged_bi linked</text>
   <rect class="vw t-w dash" style="stroke-width:1.5" x="240" y="264" width="274" height="44" rx="4"/>
   <text class="k" x="377" y="291">2. bile over τ/2</text>
   <rect class="vw t-w dash" style="stroke-width:1.5" x="526" y="264" width="274" height="44" rx="4"/>
@@ -71,9 +73,9 @@
   <path class="soft dash" style="stroke-width:1.4" d="M500 264V240H254V208"/>
   <path class="f-soft" d="M254 200L250 208L258 208Z"/>
   <text class="s" x="377" y="234">bile u</text>
-  <path class="soft dash" style="stroke-width:1.4" d="M786 198V226H540V254"/>
+  <path class="soft dash" style="stroke-width:1.4" d="M786 198V228H540V254"/>
   <path class="f-soft" d="M540 262L536 254L544 254Z"/>
-  <text class="s" x="663" y="220">the model's ged_bi, exactly</text>
+  <text class="s" x="663" y="218">the model's ged_bi, exactly</text>
   <path class="soft" style="stroke-width:1.2" d="M240 338H812"/>
   <path class="f-soft" d="M820 338L812 334L812 342Z"/>
   <path class="soft" style="stroke-width:1.2" d="M240 332V344"/>

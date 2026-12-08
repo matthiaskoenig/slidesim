@@ -721,8 +721,8 @@ fn perfusion_summary(
 fn refuse_bile(study: &Study) -> Result<(), VoxelError> {
     if study.bile.is_some() || study.fields.iter().any(|f| f.phase == Phase::Bile) {
         return Err(VoxelError::Contract(ContractError::Invalid(
-            "bile: the voxel engine does not run the bile phase yet \
-             (docs/superpowers/plans/2026-12-07-voxel-biliary.md, Task 10)"
+            "bile: the voxel engine does not run the bile phase yet: the bile's pressure \
+             solve, the fields of the bile phase and the cells' link to them are missing"
                 .into(),
         )));
     }
@@ -797,8 +797,9 @@ mod tests {
 
     #[test]
     fn a_bile_study_is_refused_until_the_bile_solve() {
-        let message = "bile: the voxel engine does not run the bile phase yet \
-                       (docs/superpowers/plans/2026-12-07-voxel-biliary.md, Task 10)";
+        let message = "bile: the voxel engine does not run the bile phase yet: the bile's \
+                       pressure solve, the fields of the bile phase and the cells' link to them \
+                       are missing";
         let mut study = study();
         refuse_bile(&study).unwrap();
         let mut with_bile = study.clone();

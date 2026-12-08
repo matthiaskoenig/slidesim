@@ -26,10 +26,15 @@ figures.
    `(1 - phi - beta) theta V`.
 2. **Bile secretion and flow.** The hepatocytes secrete bile fluid at a constant rate `s` per
    volume of tissue (default 4.8e-6 per s, about 0.3 uL/min per mL: 0.43 mL/min of bile, of
-   which 0.27 canalicular, in fasting patients, over a liver of about 1.5 kg). The fluid flows by
-   Darcy's law through the bile phase to the biliary tree B, which drains it at its root's fixed
-   pressure (default 1000 Pa, about 10 cmH2O). The bile's pressure field is a second solve of the
-   perfusion's kind: wells at B's terminals, Poiseuille edges in B, one Dirichlet root.
+   which 0.27 canalicular, in fasting patients with a T-tube, Boyer and Bloomer 1974, over a
+   liver of about 1.5 kg, 1561 g on average in adult men, Molina and DiMaio 2012; a gram taken
+   as a mL). The fluid flows by Darcy's law (bile viscosity 0.001 Pa s; hepatic bile 0.92 mPa s,
+   Jüngst et al. 2001) through the bile phase to the biliary tree B, which drains it at its
+   root's fixed pressure (default 1000 Pa, about 10 cmH2O; the common bile duct of healthy
+   volunteers measures 3.0 mmHg, about 400 Pa, above the duodenum, Carr-Locke and Gregg 1981,
+   and the root's value shifts every bile pressure without changing a flow). The bile's
+   pressure field is a second solve of the perfusion's kind: wells at B's terminals, Poiseuille
+   edges in B, one Dirichlet root.
 3. **Fluid balance.** The secreted water leaves the blood where it is secreted (a sink of equal
    volume in the blood phase's solve), so arterial plus portal inflow equals venous plus biliary
    outflow. The summary reports the four flows and the balance's residual.
@@ -133,7 +138,8 @@ blood solve gets the matching sink `-s theta` per voxel. The two solves are inde
 `s` and run one after the other; each frees its solver's buffers before the next.
 
 The permeability `k` is calibrated so the highest bile pressure in set 10 stays near the
-canalicular secretory pressure (about 2 kPa, 20 cmH2O) with the default secretion: a calibration
+canalicular secretory pressure (about 2 kPa, 20 cmH2O; the maximal secretory pressure of bile
+in rats is 21.8 cmH2O, 2.1 kPa, Cotting and Reichen 1989) with the default secretion: a calibration
 run per set is part of the work, and the default is the set 10 value with its derivation in the
 contract docs, as `terminal_conductance` has today.
 
@@ -235,3 +241,24 @@ estimates; the build measures them and records them in the transport and usage p
 - How the perfusion code is parametrised by phase (a `Phase` value, a trait, or two problem
   instances); how the bile field's sweep order is built; the calibration runs' exact protocol;
   the figures' drawing tool (hand SVG as `run-pipeline.svg`, or generated).
+
+## References
+
+- Blouin A, Bolender RP, Weibel ER (1977). Distribution of organelles and membranes between
+  hepatocytes and nonhepatocytes in the rat liver parenchyma: a stereological study. J. Cell
+  Biol. 72(2):441-455. doi:10.1083/jcb.72.2.441 (bile canaliculi 0.4 % of the parenchyma)
+- Boyer JL, Bloomer JR (1974). Canalicular bile secretion in man: studies utilizing the biliary
+  clearance of [14C]mannitol. J. Clin. Invest. 54(4):773-781. doi:10.1172/JCI107817 (bile flow
+  0.43 +/- 0.12 mL/min, canalicular 0.27 +/- 0.16 mL/min, fasting)
+- Carr-Locke DL, Gregg JA (1981). Endoscopic manometry of pancreatic and biliary sphincter zones
+  in man: basal results in healthy volunteers. Dig. Dis. Sci. 26(1):7-15. doi:10.1007/BF01307970
+  (common bile duct pressure 3.0 +/- 2.5 mmHg above the duodenum)
+- Cotting J, Reichen J (1989). Bile salts and hydrodynamics of bile formation. J. Hepatol.
+  8(1):13-21. doi:10.1016/0168-8278(89)90156-6 (maximal bile secretory pressure 21.8 +/- 1.1
+  cmH2O in rats)
+- Jüngst D, Niemeyer A, Müller I, Zündt B, Meyer G, Wilhelmi M, del Pozo R (2001). Mucin and
+  phospholipids determine viscosity of gallbladder bile in patients with gallstones. World J.
+  Gastroenterol. 7(2):203-207. doi:10.3748/wjg.v7.i2.203 (hepatic bile 0.92 +/- 0.06 mPa s)
+- Molina DK, DiMaio VJM (2012). Normal organ weights in men: part II, the brain, lungs, liver,
+  spleen, and kidneys. Am. J. Forensic Med. Pathol. 33(4):368-372.
+  doi:10.1097/PAF.0b013e31823d29ad (liver 1561 g on average)

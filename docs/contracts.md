@@ -482,8 +482,8 @@ it once it knows its device, so a study at the default `rtol` of 1e-6 runs on th
 computes in double, and is refused on a CUDA device in single. The cell model's coupled species sits in the blood
 compartment (`cells.volumes.blood`), which the run checks as it loads the model. The engine does
 not run the bile phase yet: a run refuses a study with `bile` or a field of the bile phase after
-these checks, naming the plan's task that brings it
-(`docs/superpowers/plans/2026-12-07-voxel-biliary.md`, Task 10). The voxel engine
+these checks, naming what is missing (the bile's pressure solve, the fields of the bile phase and
+the cells' link to them). The voxel engine
 integrates the cells by Rodas3 and writes their totals (their amounts per species and the field's
 amount in them, the `totals` of [result/3](#result3)) and its species states per voxel at every
 output time (the images `cells.<state>`); the model's other outputs do not come. So

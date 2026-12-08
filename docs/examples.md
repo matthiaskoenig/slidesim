@@ -485,6 +485,6 @@ first 30 s and holds the balance and this contrast.
 **The variant of the bile phase.** `testdata/models/gdeobdtpa_liver_bile.xml` is the liver model
 without the pass-through of the bile into the intestinal lumen (`GEDBIEX`, `ged_lumen` and
 `Vlumen` dropped), generated from `gdeobdtpa_liver.xml` by `scripts/models/bile_variant.py`. Its
-excreted gadoxetate stays in the bile, which the voxel engine's bile phase carries through the
-biliary tree out of the liver: the model of the studies of the hepatobiliary phase to come ([The
-gadoxetate model](methods/voxel/gadoxetate.md)).
+excreted gadoxetate stays in the bile, which the voxel engine's bile phase is to carry through
+the biliary tree out of the liver: the model of the studies of the hepatobiliary phase to come
+([The gadoxetate model](methods/voxel/gadoxetate.md)).

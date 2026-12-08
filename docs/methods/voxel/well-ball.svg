@@ -32,8 +32,8 @@
     .vx-fig .t-a { fill: color-mix(in srgb, var(--vx-a, #c62828) 22%, transparent); }
     .vx-fig .t-v { fill: color-mix(in srgb, var(--vx-v, #1565c0) 18%, transparent); }
     .vx-fig .t-w { fill: color-mix(in srgb, var(--vx-warm, #e65100) 20%, transparent); }
-    .vx-fig .t-tis { fill: color-mix(in srgb, var(--vx-tissue, #2e7d32) 16%, transparent); }
     .vx-fig .tis { stroke: var(--vx-tissue, #2e7d32); fill: none; }
+    .vx-fig .t-tis { fill: color-mix(in srgb, var(--vx-tissue, #2e7d32) 16%, transparent); }
     .vx-fig text.c-a { fill: var(--vx-a, #c62828); }
     .vx-fig text.c-v { fill: var(--vx-v, #1565c0); }
     .vx-fig text.c-w { fill: var(--vx-warm, #e65100); }
