@@ -243,6 +243,25 @@ impl CudaDevice {
         self.inner.total
     }
 
+    /// The device's UUID as NVML and `nvidia-smi` name it, `GPU-` and its 16 bytes in hex,
+    /// grouped 4-2-2-2-6.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver cannot tell it.
+    pub(crate) fn uuid(&self) -> Result<String, VoxelError> {
+        let uuid = (self.inner.ctx.uuid()).map_err(|e| cuda_error("the device's UUID", e))?;
+        let hex: Vec<String> = (uuid.bytes.iter())
+            .map(|&b| format!("{:02x}", b as u8))
+            .collect();
+        Ok(format!(
+            "GPU-{}-{}-{}-{}-{}",
+            hex[0..4].concat(),
+            hex[4..6].concat(),
+            hex[6..8].concat(),
+            hex[8..10].concat(),
+            hex[10..16].concat()
+        ))
+    }
+
     /// The bytes free on the device now, for every process using it.
     ///
     /// Errors: [`VoxelError::Cuda`] where the driver cannot tell.

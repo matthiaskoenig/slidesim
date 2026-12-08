@@ -1074,26 +1074,28 @@ fn the_observation_kernels_of_both_phases_take_no_local_memory() {
 
 #[test]
 fn the_observation_takes_of_the_driver_what_it_counts() {
-    // Set 10 trees at 400 um, four regions, MRI and CT, in double. The device's free memory
-    // falls by no more than `observe_bytes` when the observation makes its arrays (as a run
-    // does, before the perfusion, the pool trimmed), and by nothing when a snapshot then takes
-    // the curves and the images (no local memory, no buffer): every cost the observation causes
-    // the driver is counted.
+    // Set 10 trees at 400 um, four regions, MRI and CT, in double. This process's memory on the
+    // device (`process_memory`, which other processes on the GPU do not move) grows by no more
+    // than `observe_bytes` when the observation makes its arrays (as a run does, before the
+    // perfusion, the pool trimmed), and by nothing when a snapshot then takes the curves and the
+    // images (no local memory, no buffer): every cost the observation causes the driver is
+    // counted.
     let Some(dev) = cuda_or_skip() else { return };
-    // It measures the device's free memory: no other test of the process allocates.
+    // No other test of the process allocates meanwhile.
     let _alone = voxel::testing::device_alone();
+    let own = || voxel::testing::process_memory(&dev).unwrap();
     let perfused = Perfused::on(&dev, &trees_400(), false);
     let observation = perfused.host_observation(None);
     let sizes = observation.device_sizes();
     let (counted, buffers) = (observe_bytes(&sizes), observe_buffers(&sizes));
     voxel::testing::trim_pool(&dev).unwrap();
-    let before = dev.free_memory().unwrap();
+    let before = own();
     observation.on_device(&dev, Precision::Double).unwrap();
-    let made = before.saturating_sub(dev.free_memory().unwrap());
+    let made = own().saturating_sub(before);
     let mut gpu = perfused.gpu(&dev, Precision::Double);
     randomize(&mut [&mut gpu], 14);
     voxel::testing::trim_pool(&dev).unwrap();
-    let before = dev.free_memory().unwrap();
+    let before = own();
     let plan = perfused.every_image(&observation);
     on_threads(THREADS, || {
         let now = observation.at(&[&gpu], None).unwrap();
@@ -1104,10 +1106,10 @@ fn the_observation_takes_of_the_driver_what_it_counts() {
         })
         .unwrap();
     });
-    let snapshot = before.saturating_sub(dev.free_memory().unwrap());
+    let snapshot = own().saturating_sub(before);
     eprintln!(
-        "the observation's buffers {} bytes ({buffers:?}), counted {counted}; the device's free \
-         memory fell by {made} as it made them, by {snapshot} at its first snapshot",
+        "the observation's buffers {} bytes ({buffers:?}), counted {counted}; this process's \
+         memory on the device grew by {made} as it made them, by {snapshot} at its first snapshot",
         buffers.iter().sum::<u64>()
     );
     assert!(made <= counted, "made {made}, counted {counted}");
@@ -1127,11 +1129,12 @@ fn at_100_um_the_observation_takes_of_the_driver_no_more_than_it_counts() {
     // trimmed (the pool grows in steps of 32 MiB, and the program takes a granule of its own).
     // With trees the fall equals the count (130 MiB) and with beads it is one granule below:
     // the driver takes whole granules and steps, so the count has no margin and needs none. The
-    // free memory is the device's: the test runs alone (.config/nextest.toml) and needs an idle
-    // GPU, which no other process allocates on meanwhile (`CUDA_VISIBLE_DEVICES`).
+    // memory is this process's on the device (`process_memory`, the driver's account per
+    // process), which another process on the same GPU does not move; the test runs alone in its
+    // process (.config/nextest.toml), which no other test allocates in meanwhile.
     let Some(dev) = cuda_or_skip() else { return };
-    // It measures the device's free memory: no other test of the process allocates.
     let _alone = voxel::testing::device_alone();
+    let own = || voxel::testing::process_memory(&dev).unwrap();
     let model = gadoxetate().0;
     let shipped = |mode: &str| -> Vec<VoxelRegion> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
@@ -1159,19 +1162,19 @@ fn at_100_um_the_observation_takes_of_the_driver_no_more_than_it_counts() {
         let (counted, buffers) = (observe_bytes(&sizes), observe_buffers(&sizes));
         let held: u64 = buffers.iter().sum();
         voxel::testing::trim_pool(&dev).unwrap();
-        let before = dev.free_memory().unwrap();
+        let before = own();
         // The program first, so the print tells its load from the arrays.
         observation
             .kernels_local_bytes(&dev, Precision::Single)
             .unwrap();
         voxel::testing::trim_pool(&dev).unwrap();
-        let loaded = before.saturating_sub(dev.free_memory().unwrap());
+        let loaded = own().saturating_sub(before);
         observation.on_device(&dev, Precision::Single).unwrap();
-        let made = before.saturating_sub(dev.free_memory().unwrap());
+        let made = own().saturating_sub(before);
         eprintln!(
             "set 10 {mode} at 100 um: the observation's buffers {held} bytes ({buffers:?}), \
-             counted {counted}; the device's free memory fell by {made} as it made them, \
-             {loaded} of it at the program's load"
+             counted {counted}; this process's memory on the device grew by {made} as it made \
+             them, {loaded} of it at the program's load"
         );
         assert!(
             held > voxel::cuda::memory::POOL_CHUNK,

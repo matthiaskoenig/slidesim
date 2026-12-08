@@ -354,7 +354,8 @@ The amounts' difference of the beads' bolus at 0.1 s, 2.31 % at 400 um and 3.86 
 spatial: the first-order upwind smearing against the second-order scheme's, which a smaller step
 does not reduce. At 1000 um the amounts' agreement at 0.25 s is 3.08 % and 3.07 % (trees), 4.88 %
 (beads' bolus, its peak 5.38 %) and 2.16 % (beads' infusion), above the gates of 400 um, as
-first-order upwind is on the coarser grid; they are measured, not gated.
+first-order upwind is on the coarser grid; they are measured, not gated (the ignored test
+`the_agreement_with_the_frozen_extracts_at_1000_um` prints them).
 
 **At the production resolution.** Set 10 with beads at 100 um, a bolus, on a GPU in single
 precision: at 0.25 s the time error against a run at 0.015625 s over 60 s is 1.34 %, and the amounts

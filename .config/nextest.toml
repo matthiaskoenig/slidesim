@@ -183,6 +183,7 @@ filter = """
                                | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes))) \
 | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                 | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
+                                | test(=the_agreement_with_the_frozen_extracts_at_1000_um) \
                                 | test(=write_the_sweep_extracts_at_the_default_step))) \
 """
 threads-required = 4
@@ -292,16 +293,18 @@ priority = 50
 filter = "binary_id(mesher::volume) & test(/^edge_specs_mesh_or_refuse_at_height_/)"
 priority = 40
 
-# Tests which take more than a minute: reported as slow after two minutes, ended after ten as
-# every other test. The time error and the pinned amounts of the default step at 1000 um take 79
-# s locally on 4 threads. The profile ci inherits this entry (the overrides of a profile's
-# ancestors, above).
+# Tests which take more than a minute: reported as slow after two minutes. The time error and the
+# pinned amounts of the default step at 1000 um take 79 s locally on 4 idle threads and 150 s at a
+# load of 20, but 302 s alone on 4 threads of hu-gpu at a load of 60, which its users share, and
+# more than 600 s there beside the other tests of the suite: ended after twenty minutes, a cap
+# that catches a hang and not a busy machine. The profile ci inherits this entry (the overrides
+# of a profile's ancestors, above).
 [[profile.default.overrides]]
 filter = """
 binary_id(voxel::accuracy) \
 & test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um)\
 """
-slow-timeout = { period = "120s", terminate-after = 5 }
+slow-timeout = { period = "120s", terminate-after = 10 }
 
 # The partitioned CPU sweep of set 10 at 400 um with beads and trees, cut 8 ways, 20 steps each,
 # against the whole sweep: about 165 s alone locally on 4 threads, more within the full suite.
@@ -551,6 +554,7 @@ filter = """
                                   | test(=the_passes_counted_where_values_differ_are_those_of_the_full_passes))) \
    | (binary_id(voxel::accuracy) & (test(=the_front_error_halves_with_the_step) \
                                    | test(=the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um) \
+                                   | test(=the_agreement_with_the_frozen_extracts_at_1000_um) \
                                    | test(=write_the_sweep_extracts_at_the_default_step)))) \
 | (test(=parallel_on_3_processes) | test(=balanced_cells_match_unbalanced) \
    | (binary_id(cells::batched) & (test(=balance_evens_the_work) \

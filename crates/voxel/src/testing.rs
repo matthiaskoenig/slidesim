@@ -23,6 +23,48 @@ pub fn trim_pool(device: &CudaDevice) -> Result<(), VoxelError> {
     device.release_memory()
 }
 
+/// The bytes of `device`'s memory this process holds, by the driver's account of each process on
+/// the device (NVML's, through `nvidia-smi --query-compute-apps=pid,used_memory`, in whole MiB):
+/// unlike the device's free memory ([`CudaDevice::free_memory`]) it does not move with what other
+/// processes on the same device allocate meanwhile. A test that measures what the engine takes
+/// of the driver on a shared device measures the change of it.
+///
+/// Errors: [`VoxelError::Cuda`] where `nvidia-smi` does not run or fails, or does not list this
+/// process on the device (it holds no context there).
+pub fn process_memory(device: &CudaDevice) -> Result<u64, VoxelError> {
+    let uuid = device.uuid()?;
+    let output = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-compute-apps=pid,used_memory",
+            "--format=csv,noheader,nounits",
+            "-i",
+            &uuid,
+        ])
+        .output()
+        .map_err(|e| VoxelError::Cuda(format!("nvidia-smi, this process's memory: {e}")))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        return Err(VoxelError::Cuda(format!(
+            "nvidia-smi, this process's memory on {uuid}: {} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let pid = std::process::id().to_string();
+    let mib = (text.lines())
+        .filter_map(|line| line.split_once(','))
+        .find(|(p, _)| p.trim() == pid)
+        .map(|(_, used)| used.trim().parse::<u64>())
+        .ok_or_else(|| {
+            VoxelError::Cuda(format!(
+                "nvidia-smi lists no memory of this process ({pid}) on {uuid}: {}",
+                text.trim()
+            ))
+        })?
+        .map_err(|e| VoxelError::Cuda(format!("nvidia-smi, this process's memory: {e}")))?;
+    Ok(mib << 20)
+}
+
 /// The CUDA devices of a test process, which its tests share or take alone ([`device_shared`],
 /// [`device_alone`]).
 static DEVICES: RwLock<()> = RwLock::new(());
