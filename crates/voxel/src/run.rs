@@ -370,7 +370,8 @@ pub fn run_with(
             // The pieces of the trees, which the beads do not simulate, for a viewer's tubes:
             // where the trees are no graph the run can rasterize, the store has none, and the
             // run goes on (the beads need only the terminals).
-            match VesselGraph::rasterize(trees, &grid, perfusion.viscosity) {
+            let blood = VesselGraph::BLOOD_TREES;
+            match VesselGraph::rasterize(trees, &grid, perfusion.viscosity, blood) {
                 Ok(graph) => {
                     let flows = vec![f64::NAN; graph.nodes.len()];
                     vessels(graph, flows)?;
@@ -665,6 +666,17 @@ fn node_flows(graph: &VesselGraph, solution: &PerfusionSolution) -> Vec<f64> {
     flows
 }
 
+/// The tag of the root of `tree` in the trees mode, where a graph has roots: `A_root`, `P_root`,
+/// `V_root` and the biliary tree's `B_root`.
+fn tree_tag(tree: TreeId) -> &'static str {
+    match tree {
+        TreeId::A => "A_root",
+        TreeId::P => "P_root",
+        TreeId::V => "V_root",
+        TreeId::B => "B_root",
+    }
+}
+
 /// The perfusion of the summary: the roots and their flows (trees), the beads of each tag and
 /// theirs (beads), the terminals' flows, and the solve.
 fn perfusion_summary(
@@ -673,12 +685,6 @@ fn perfusion_summary(
     solution: &PerfusionSolution,
 ) -> VoxelPerfusionSummary {
     let tags = terminals.tags();
-    let tree_tag = |tree: TreeId| match tree {
-        TreeId::A => tags[0],
-        TreeId::P => tags[1],
-        TreeId::V => tags[2],
-        TreeId::B => unreachable!("the biliary tree carries no flow and has no root in the graph"),
-    };
     let roots = (problem.graph.roots.iter())
         .zip(&problem.root_pa)
         .zip(&solution.root_flow)
@@ -704,7 +710,7 @@ fn perfusion_summary(
             .zip(&solution.terminal_flow)
             .map(|(terminal, &flow_um3_per_s)| TerminalFlow {
                 tree: terminal_tree(terminal.tree)
-                    .expect("the biliary tree has no terminals in the graph"),
+                    .expect("the blood's graph has no terminals of the biliary tree"),
                 row: terminal.row as u64,
                 at_um: terminal.at_um,
                 flow_um3_per_s,
@@ -758,12 +764,22 @@ mod tests {
 
     use contracts::Study;
 
-    use super::{parts_not_run, refuse_bile};
+    use contracts::VoxelTerminals;
+    use vessels::TreeId;
+
+    use super::{parts_not_run, refuse_bile, tree_tag};
 
     /// The trees study of set 10, as loaded.
     fn study() -> Study {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
         Study::load(dir.join("vessels_10_ged_trees.study.json")).unwrap()
+    }
+
+    #[test]
+    fn each_tree_root_has_its_tag_the_biliary_tree_b_root() {
+        let blood = [TreeId::A, TreeId::P, TreeId::V].map(tree_tag);
+        assert_eq!(blood, VoxelTerminals::Trees.tags());
+        assert_eq!(tree_tag(TreeId::B), "B_root");
     }
 
     #[test]

@@ -8,9 +8,11 @@
     `phase` of a field, a cell link per phase, `cells.volumes.bile`; [The bile
     phase](../../contracts.md#the-bile-phase)) with its checks, and the transport in the
     conservative form with volume sources on the CPU and the GPU ([The implicit
-    step](transport.md#the-implicit-step)). A run refuses a study with `bile` or a field of the
-    bile phase, naming the missing step. To come, as designed on this page in the sections marked
-    so: the biliary tree B in the graph with its lumen carved, the bile's pressure solve with the
+    step](transport.md#the-implicit-step)), and the biliary tree B as a graph of its own with its
+    lumen carved from the tissue in every scene of the trees mode ([Grid and
+    geometry](geometry.md#the-vessel-trees-as-graphs-of-pieces)). A run refuses a study with
+    `bile` or a field of the bile phase, naming the missing step. To come, as designed on this
+    page in the sections marked so: the bile's pressure solve with the
     blood's matching sink, the fields of the bile phase with the excreted amount and the fluid
     balance, the cells coupled to the blood and the bile, the MRI and CT of the agent in bile, and
     the default of the bile's permeability `k`, calibrated so that the highest bile pressure in set
@@ -87,15 +89,16 @@ model.
 <figure class="vx-figure">
 --8<-- "methods/voxel/voxel-compartments.svg"
 <figcaption>The compartments of one voxel. The voxel's volume V = h³ holds the lumen of the
-trees, (1 − θ) V, and the tissue, θ V; the tissue splits into the blood φ θ V, the hepatocytes
-(1 − φ − β) θ V and the bile β θ V, which the model's Vext, Vli and Vbi are. The transporters
+four trees, (1 − θ) V, and the tissue, θ V; the tissue splits into the blood φ θ V, the
+hepatocytes (1 − φ − β) θ V and the bile β θ V, which the model's Vext, Vli and Vbi are. The transporters
 (indigo) move the agent between them. The litres are those of a voxel of h = 100 µm with
 θ = 0.8 at φ = 0.15 and β = 0.005; the bile is drawn far wider than its share. Its field
 ged_bile is to come.</figcaption>
 </figure>
 
 A voxel of edge \(h\) has the volume \(V = h^3\). Its tissue fraction \(\theta\) is the share
-outside the lumen of the trees ([Volume fractions](geometry.md#volume-fractions)); the tissue holds
+outside the lumen of the trees, B's bile ducts with the blood's vessels ([Volume
+fractions](geometry.md#volume-fractions)); the tissue holds
 three phases, the blood of the sinusoids (the field's `porosity` \(\phi\), 0.15 in the gadoxetate
 studies), the bile of the canaliculi (`bile.fraction` \(\beta\), 0.005 by default, 0 without bile)
 and the hepatocytes, the rest:
@@ -138,21 +141,27 @@ roots and reaches the tissue's blood through the wells of the terminals; it leav
 wells and the V root. The hepatocytes take the agent up (OATP1B1, OATP1B3), return some to the
 blood (MRP3) and excrete it into the bile (MRP2). They secrete agent-free water from the blood into
 the bile, which carries the agent through the B wells and the B tree to the B root, where it
-leaves as the excreted amount. Dashed, and the secretion: to come.</figcaption>
+leaves as the excreted amount. The B tree is a graph of its own with its lumen carved; dashed,
+and the secretion: to come.</figcaption>
 </figure>
 
 The vessel sets hold four trees: the arterial A and the portal P bring the blood, the venous V takes
 it away, and the biliary B takes the bile away. The blood's perfusion ([Perfusion](perfusion.md))
-runs through A, P and V; the bile's runs through B alone. Each tree meets the tissue at its
-terminals, through a well per terminal in the trees mode, and the outside at its root, a
-Dirichlet point at the root's pressure: `A_root` and `P_root` (from the vessel set unless the
-study gives them), `V_root` and, to come, `B_root` (`bile.root_pressure_pa`).
+runs through A, P and V; the bile's runs through B alone. In the trees mode each phase has a
+graph of the vessel pieces of its trees, drawn by the same rules: the blood's of A, P and V, the
+bile's of B with the bile's viscosity for its conductances ([Grid and
+geometry](geometry.md#the-vessel-trees-as-graphs-of-pieces)); the lumen of all four trees is
+carved from the tissue (in set 10 at 400 um, B adds 9.7 mm^3 to the blood's 12.2 cm^3: [Volume
+fractions](geometry.md#volume-fractions)). Each tree meets the tissue at its terminals,
+through a well per terminal in the trees mode, and the outside at its root, a Dirichlet point at
+the root's pressure: `A_root` and `P_root` (from the vessel set unless the study gives them),
+`V_root` and, to come, `B_root` (`bile.root_pressure_pa`).
 
 | Tree | Phase | Fluid | Agent |
 | --- | --- | --- | --- |
 | A, P | blood | enters at the root, leaves at the terminals' wells | the inflow concentration at the root |
 | V | blood | enters at the wells, leaves at the root | the venous outflow |
-| B (to come) | bile | enters at the wells, leaves at the root | the excreted amount |
+| B | bile (to come) | enters at the wells, leaves at the root | the excreted amount |
 
 The agent passes from one phase to the other only through the hepatocytes: in from the blood by
 OATP1B1 and OATP1B3, back by MRP3, on into the bile by MRP2. Water passes from the blood into the

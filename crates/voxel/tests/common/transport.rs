@@ -88,7 +88,7 @@ pub fn tube_in(r_um: f64, dp: f64, across: usize) -> PerfusionProblem {
         }],
         node_pressures_pa: HashMap::new(),
     };
-    let mut graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let mut graph = VesselGraph::rasterize(&raw, &grid, MU, VesselGraph::BLOOD_TREES).unwrap();
     assert_eq!(graph.nodes.len(), 40, "pieces of the tube");
     let end = graph.terminals[0].node;
     let g_max = graph

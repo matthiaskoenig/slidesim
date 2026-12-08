@@ -118,7 +118,7 @@ impl PerfusionProblem {
                 (empty, terminal_points(raw, &grid)?)
             }
             VoxelTerminals::Trees => (
-                VesselGraph::rasterize(raw, &grid, perfusion.viscosity)?,
+                VesselGraph::rasterize(raw, &grid, perfusion.viscosity, VesselGraph::BLOOD_TREES)?,
                 Vec::new(),
             ),
         };
@@ -352,7 +352,7 @@ fn bead_code(tree: TreeId) -> u8 {
         TreeId::A => ARTERIAL_BEAD,
         TreeId::P => PORTAL_BEAD,
         TreeId::V => VENOUS_BEAD,
-        TreeId::B => unreachable!("the biliary tree has no terminals in the graph"),
+        TreeId::B => unreachable!("the beads are of the blood's terminals alone"),
     }
 }
 
@@ -408,8 +408,8 @@ fn beads(
     Ok(bead_tag)
 }
 
-/// The study's name of `tree`, a tree with terminals; `None` for the biliary tree, which has
-/// none.
+/// The study's name of `tree`, a tree of the blood with terminals; `None` for the biliary tree,
+/// whose terminals are the bile's, which the study's blood terminals do not name.
 pub fn terminal_tree(tree: TreeId) -> Option<TerminalTree> {
     match tree {
         TreeId::A => Some(TerminalTree::A),

@@ -1,4 +1,4 @@
-<svg class="vx-fig" viewBox="0 10 840 264" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The compartments of one voxel of volume V = h cubed. The lumen of the trees takes (1 - theta) V, the tissue theta V. The tissue splits into the blood phi theta V, the model's Vext with ged_ext, coupled to the field ged; the hepatocytes (1 - phi - beta) theta V, the model's Vli with ged; and the bile beta theta V, the model's Vbi with ged_bi, whose field ged_bile is to come. OATP1B1 and OATP1B3 take the agent from the blood into the hepatocytes, MRP3 returns it, MRP2 excretes it into the bile. At h = 100 um and theta = 0.8: 1.2e-10 L of blood, 6.76e-10 L of hepatocytes, 4e-12 L of bile.">
+<svg class="vx-fig" viewBox="0 10 840 264" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The compartments of one voxel of volume V = h cubed. The lumen of the four trees, the blood's A, P and V and the bile's B, takes (1 - theta) V, the tissue theta V. The tissue splits into the blood phi theta V, the model's Vext with ged_ext, coupled to the field ged; the hepatocytes (1 - phi - beta) theta V, the model's Vli with ged; and the bile beta theta V, the model's Vbi with ged_bi, whose field ged_bile is to come. OATP1B1 and OATP1B3 take the agent from the blood into the hepatocytes, MRP3 returns it, MRP2 excretes it into the bile. At h = 100 um and theta = 0.8: 1.2e-10 L of blood, 6.76e-10 L of hepatocytes, 4e-12 L of bile.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
     .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
@@ -46,7 +46,7 @@
   <path class="soft thin" style="stroke-width:1" d="M20 40V32H820V40"/>
   <text class="s h" x="420" y="26">one voxel of volume V = h³</text>
   <rect class="soft t-lum" style="stroke-width:1.5" x="20" y="44" width="160" height="50" rx="4"/>
-  <text class="k" x="100" y="65">lumen of the trees</text>
+  <text class="k" x="100" y="65">lumen of A, P, V, B</text>
   <text class="m" x="100" y="86">(1 − θ) V</text>
   <rect class="tis t-tis" style="stroke-width:1.5" x="180" y="44" width="640" height="50" rx="4"/>
   <text class="k" x="500" y="65">tissue</text>

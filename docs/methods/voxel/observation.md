@@ -42,7 +42,12 @@ voxel along the vessel's axis that the search reaches in as many steps. A voxel 
 search does not reach (its lumen touches no voxel holding pieces) counts with concentration 0; the
 summary counts the voxels with lumen and those not reached
 ([voxel-summary/1](../../contracts.md#voxel-summary1)). The map is built once per run on the host,
-in parallel, the same on any number of threads.
+in parallel, the same on any number of threads. The lumen fraction is that of all four trees,
+B's bile ducts with the blood's vessels ([Volume fractions](geometry.md#volume-fractions)), while
+the map holds the blood's pieces of A, P and V: a voxel of B's lumen takes the group of the
+blood's pieces nearest it the same way, or none where its lumen touches no voxel holding them.
+The bile's own lumen in the signal is to come with the fields of the bile phase ([The gadoxetate
+model](gadoxetate.md#the-bile-phase)).
 
 ## MRI: spoiled gradient echo
 

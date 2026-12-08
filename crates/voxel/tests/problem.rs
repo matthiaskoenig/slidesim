@@ -10,10 +10,10 @@ use contracts::{
     TerminalTree, VoxelSpec, VoxelTerminals,
 };
 use rayon::ThreadPoolBuilder;
-use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
+use vessels::{Capsule, RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::fractions::SAMPLES_PER_AXIS;
 use voxel::problem::{terminal_tree, well_conductance};
-use voxel::{Grid, PerfusionProblem, VoxelError};
+use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph, VoxelError};
 
 mod common;
 
@@ -938,4 +938,94 @@ fn assemble_is_bitwise_alike_on_one_and_three_threads() {
         assert_eq!(one.fractions, three.fractions, "{mode}");
         assert_eq!(one.graph, three.graph, "{mode}");
     }
+}
+
+/// The lumen of the segments of the trees `trees` of `raw` as capsules in um, of the radius the
+/// file states or, where it states none, that of a cylinder of the segment's volume and length.
+fn capsules_of(raw: &VesselTrees, trees: &[TreeId]) -> Vec<Capsule> {
+    let um = |p: [f64; 3]| p.map(|x| 1000.0 * x);
+    (raw.trees.iter())
+        .filter(|tree| trees.contains(&tree.id))
+        .flat_map(|tree| &tree.segments)
+        .map(|s| {
+            let (a, b) = (um(s.a), um(s.b));
+            let length_mm = (0..3)
+                .map(|i| (s.b[i] - s.a[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let r = (s.radius_mm.map(|r| 1000.0 * r))
+                .unwrap_or_else(|| vessels::radius_um(s.volume_l, length_mm));
+            Capsule { a, b, r }
+        })
+        .collect()
+}
+
+/// The lumen volume in um^3 of `fractions` on `grid`: the voxels' lumen fractions summed (each a
+/// multiple of 1/64, so the sum in double is exact) times the voxel volume.
+fn lumen_um3(grid: &Grid, fractions: &Fractions) -> f64 {
+    let sum: f64 = fractions.lumen.iter().map(|&f| f64::from(f)).sum();
+    sum * grid.voxel_um.powi(3)
+}
+
+#[test]
+fn the_biliary_lumen_is_carved_from_the_tissue() {
+    let (spec, perfusion, raw) = set_10("trees", 400.0);
+    let problem = assemble(&spec, &perfusion, &raw).unwrap();
+    let grid = problem.grid;
+    let carved = &problem.fractions;
+
+    let blood = capsules_of(&raw, VesselGraph::BLOOD_TREES);
+    let bile = capsules_of(&raw, &[TreeId::B]);
+    assert!(!bile.is_empty());
+    let (blood, bile) = on_threads(1, || {
+        (
+            Fractions::new(&grid, &blood, true),
+            Fractions::new(&grid, &bile, true),
+        )
+    });
+    let (total, blood_um3, bile_um3) = (
+        lumen_um3(&grid, carved),
+        lumen_um3(&grid, &blood),
+        lumen_um3(&grid, &bile),
+    );
+    assert!(bile_um3 > 0.0);
+    assert!(
+        total > blood_um3,
+        "{total} um^3 against the blood's {blood_um3} um^3"
+    );
+
+    // The lumen is the samples inside any capsule: the blood's and B's joined. Where a voxel
+    // holds only one of them, the carved lumen is that one's; where it holds both, at least the
+    // larger and at most their sum, the samples inside both counted once (B crosses the portal
+    // and venous vessels of set 10, so some of its lumen lies inside theirs).
+    let (mut apart, mut b_apart, mut shared) = (0.0, 0.0, 0usize);
+    for v in 0..grid.len() {
+        let (c, p, b) = (carved.lumen[v], blood.lumen[v], bile.lumen[v]);
+        if p == 0.0 || b == 0.0 {
+            assert_eq!(c, p + b, "voxel {v}");
+            if p == 0.0 {
+                apart += f64::from(c);
+                b_apart += f64::from(b);
+            }
+        } else {
+            assert!(
+                c >= p.max(b) && c <= (p + b).min(1.0),
+                "voxel {v}: {c} {p} {b}"
+            );
+            shared += 1;
+        }
+        assert_eq!(carved.tissue[v], 1.0 - c, "voxel {v}");
+    }
+    assert!(b_apart > 0.0);
+    // The voxels without blood lumen gain B's sampled volume there, the sums exact (each value
+    // a multiple of 1/64).
+    assert_close(
+        apart,
+        b_apart,
+        1e-12,
+        "B's lumen carved away from the blood's",
+    );
+    // The carved lumen exceeds the blood's by B's sampled volume less the samples inside both.
+    assert!(shared > 0);
+    assert!(total - blood_um3 <= bile_um3);
 }

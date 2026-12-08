@@ -19,6 +19,11 @@ use crate::{Grid, VesselGraph};
 /// voxel with lumen the search does not reach (its lumen touches no voxel holding pieces) takes
 /// no group, its lumen concentration 0.
 ///
+/// The tissue's lumen is that of every tree of the vessel set, the biliary tree B's with the
+/// blood's ([`crate::Fractions`]), while the blood's graph holds the pieces of A, P and V alone:
+/// a voxel of B's lumen holds none of its pieces, so it takes the group of the blood's pieces
+/// nearest it through voxels with lumen, or none where its lumen touches no voxel holding them.
+///
 /// The default map is empty: no pieces, no voxel with lumen. The arrays, which a device takes as
 /// they are but for the voxels, by their positions inside its slab: the voxels holding pieces
 /// ascending (their positions in the whole grid, `u64`), each a group, and their pieces in

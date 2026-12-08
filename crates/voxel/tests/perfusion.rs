@@ -229,7 +229,7 @@ fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem 
         }],
         node_pressures_pa: HashMap::new(),
     };
-    let mut graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let mut graph = VesselGraph::rasterize(&raw, &grid, MU, VesselGraph::BLOOD_TREES).unwrap();
     assert!(graph.nodes.len() > 5, "{} pieces", graph.nodes.len());
     let end = graph.terminals[0].node;
     graph.roots.push(Root {
@@ -340,7 +340,7 @@ fn tree_flow_shares_match_the_generator() {
     // stored pressures do not drive: no Poiseuille network held at those pressures has them.
     let (spec, _, raw) = set_10("trees", 1000.0);
     let grid = Grid::new(spec.bounds_um, spec.voxel_um).unwrap();
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, VesselGraph::BLOOD_TREES).unwrap();
     let root_pa: Vec<f64> = (graph.roots.iter())
         .map(|root| root.pressure_pa.expect("set 10 states its root pressures"))
         .collect();

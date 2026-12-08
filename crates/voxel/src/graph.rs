@@ -25,8 +25,10 @@ const UM_PER_MM: f64 = 1000.0;
 /// The most vessel pieces the graph's `u32` indices hold, 2^32.
 pub(crate) const INDEX_LIMIT: u64 = 1 << 32;
 
-/// The vessel trees of a set as one graph of pieces: the nodes of the arterial tree first, then
-/// those of the portal and of the venous tree. The biliary tree carries no flow and has no nodes.
+/// Some vessel trees of a set as one graph of pieces, tree by tree in the order of the set
+/// ([`VesselGraph::rasterize`]): the blood's graph holds the arterial, portal and venous trees,
+/// the arterial tree's nodes first, then those of the portal and of the venous tree; the bile's
+/// holds the biliary tree alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VesselGraph {
     /// The vessel pieces, tree by tree, each tree's from its root to its leaves.
@@ -38,7 +40,7 @@ pub struct VesselGraph {
     /// the graph leaving its tree's root point (one per tree in the real sets, whose roots are
     /// leaves), in the order of the trees.
     pub roots: Vec<Root>,
-    /// The terminals of the three trees, where they exchange with the tissue, in the order of
+    /// The terminals of the graph's trees, where they exchange with the tissue, in the order of
     /// `T.arrow`.
     pub terminals: Vec<GraphTerminal>,
 }
@@ -140,9 +142,15 @@ pub struct GraphTerminal {
 }
 
 impl VesselGraph {
-    /// The graph of pieces of the arterial, portal and venous trees of `raw` over the voxels of
-    /// `grid`, with the blood viscosity `viscosity_pa_s` for the conductances. The biliary tree is
-    /// left out.
+    /// The trees of the blood's graph: the arterial, the portal and the venous tree.
+    pub const BLOOD_TREES: &'static [TreeId] = &[TreeId::A, TreeId::P, TreeId::V];
+
+    /// The graph of pieces of the trees `trees` of `raw` over the voxels of `grid`, with the
+    /// viscosity `viscosity_pa_s` of what they carry for the conductances: its pieces, roots and
+    /// terminals are those of `trees` alone, tree by tree in the order of the set. The blood's
+    /// graph is that of the arterial, portal and venous trees with the blood's viscosity, the
+    /// bile's that of the biliary tree with the bile's. A tree of `trees` the set does not have
+    /// adds nothing.
     ///
     /// Each tree's topology comes from the segment ends, which meet where their positions in mm are
     /// equal to the bit, and is oriented from [`RawTree::root`]. A segment's radius is its
@@ -191,6 +199,7 @@ impl VesselGraph {
         raw: &VesselTrees,
         grid: &Grid,
         viscosity_pa_s: f64,
+        trees: &[TreeId],
     ) -> Result<VesselGraph, VoxelError> {
         let mut builder = Builder {
             raw,
@@ -205,17 +214,17 @@ impl VesselGraph {
             before: Vec::new(),
             after: Vec::new(),
         };
-        let mut trees = HashMap::new();
-        for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
+        let mut built = HashMap::new();
+        for tree in raw.trees.iter().filter(|tree| trees.contains(&tree.id)) {
             let topology = Topology::of(tree)?;
             let last_pieces = builder.add_tree(tree, &topology)?;
-            trees.insert(tree.id, (topology, last_pieces));
+            built.insert(tree.id, (topology, last_pieces));
         }
-        for terminal in raw.terminals.iter().filter(|t| t.tree != TreeId::B) {
-            let topology = trees.get(&terminal.tree).map(|(topology, _)| topology);
+        for terminal in raw.terminals.iter().filter(|t| trees.contains(&t.tree)) {
+            let topology = built.get(&terminal.tree).map(|(topology, _)| topology);
             let (at_um, segment) = place_terminal(terminal, grid, topology)?;
             // A terminal in the closed box ends its segment's pieces ([`Builder::add_tree`]).
-            let node = trees[&terminal.tree].1[segment]
+            let node = built[&terminal.tree].1[segment]
                 .expect("the graph goes on to every terminal in the closed box");
             builder.graph.terminals.push(GraphTerminal {
                 tree: terminal.tree,
@@ -244,9 +253,9 @@ pub(crate) struct TerminalPoint {
 }
 
 /// The terminals of the arterial, portal and venous trees of `raw`, in the order of `T.arrow`,
-/// each with the radius of the segment it ends: the terminals [`VesselGraph::rasterize`] places,
-/// with the same checks of the trees' topology and of the terminals and the same radius, but no
-/// vessel pieces.
+/// each with the radius of the segment it ends: the terminals [`VesselGraph::rasterize`] places
+/// in the blood's graph, with the same checks of the trees' topology and of the terminals and the
+/// same radius, but no vessel pieces.
 ///
 /// Errors: those of [`VesselGraph::rasterize`] for the topology of a tree and for a terminal;
 /// [`VoxelError::Vessels`] for the radius of a segment ending at a terminal that is not finite
@@ -256,11 +265,12 @@ pub(crate) fn terminal_points(
     grid: &Grid,
 ) -> Result<Vec<TerminalPoint>, VoxelError> {
     let mut trees = HashMap::new();
-    for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
+    let blood = VesselGraph::BLOOD_TREES;
+    for tree in raw.trees.iter().filter(|tree| blood.contains(&tree.id)) {
         trees.insert(tree.id, (tree, Topology::of(tree)?));
     }
     (raw.terminals.iter())
-        .filter(|t| t.tree != TreeId::B)
+        .filter(|t| blood.contains(&t.tree))
         .map(|terminal| {
             let found = trees.get(&terminal.tree);
             let (at_um, s) = place_terminal(terminal, grid, found.map(|(_, t)| t))?;
@@ -588,15 +598,16 @@ impl Builder<'_> {
     }
 }
 
-/// The lumen of the arterial, portal and venous trees of `raw` as capsules in um, a capsule per
-/// segment of the radius the graph gives it ([`VesselGraph::rasterize`]), in the order of the
-/// trees and of their segments. The biliary tree is left out, as the graph leaves it out.
+/// The lumen of every tree of `raw`, the biliary tree's with the blood's, as capsules in um, a
+/// capsule per segment of the radius the graph gives it ([`VesselGraph::rasterize`]), in the
+/// order of the trees and of their segments: the space the vessels and the bile ducts take from
+/// the tissue.
 ///
 /// Errors: [`VoxelError::Vessels`] naming the tree and the segment for a radius that is not
 /// finite and positive.
 pub(crate) fn lumen_capsules(raw: &VesselTrees) -> Result<Vec<Capsule>, VoxelError> {
     let mut capsules = Vec::new();
-    for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
+    for tree in &raw.trees {
         for (s, segment) in tree.segments.iter().enumerate() {
             let (a, b) = (um(segment.a), um(segment.b));
             let r = segment_radius_um(tree.id, s, segment, a, b)?;
@@ -773,7 +784,8 @@ mod tests {
         let terminals = terminal_points(&raw, &grid).unwrap();
         assert_eq!(terminals.len(), 1);
         assert_eq!(terminals[0].radius_um, 10.0);
-        let error = VesselGraph::rasterize(&raw, &grid, 0.0024).unwrap_err();
+        let error =
+            VesselGraph::rasterize(&raw, &grid, 0.0024, VesselGraph::BLOOD_TREES).unwrap_err();
         assert!(matches!(error, VoxelError::Vessels(_)), "{error:?}");
         assert!(error.to_string().contains("segment 0"), "{error}");
     }

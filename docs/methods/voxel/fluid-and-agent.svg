@@ -1,4 +1,4 @@
-<svg class="vx-fig" viewBox="0 20 840 412" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Where fluid and agent enter and leave. Blood with the agent enters at the A root (arterial) and the P root (portal), flows through the A and P trees and their wells into the tissue blood, and leaves through the wells of the V tree at the V root (venous). The hepatocytes take the agent up from the blood by OATP1B1 and OATP1B3, return it by MRP3 and excrete it into the bile by MRP2. Agent-free water, s theta V, is secreted from the blood into the bile. To come: the bile flows by Darcy's law through the wells of the B tree to the B root (biliary), where the agent leaves as the excreted amount. Fluid: arterial plus portal equals venous plus biliary.">
+<svg class="vx-fig" viewBox="0 20 840 412" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Where fluid and agent enter and leave. Blood with the agent enters at the A root (arterial) and the P root (portal), flows through the A and P trees and their wells into the tissue blood, and leaves through the wells of the V tree at the V root (venous). The hepatocytes take the agent up from the blood by OATP1B1 and OATP1B3, return it by MRP3 and excrete it into the bile by MRP2. Agent-free water, s theta V, is secreted from the blood into the bile. The B tree is drawn as a graph of its own and its lumen is carved from the tissue. To come: the bile flows by Darcy's law through the wells of the B tree and by Poiseuille's law along it to the B root (biliary), where the agent leaves as the excreted amount. Fluid: arterial plus portal equals venous plus biliary.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
     .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
@@ -91,7 +91,7 @@
   <text class="k" x="425" y="338">bile</text>
   <text class="m" x="425" y="360">β θ V</text>
   <text class="s" x="425" y="379">Darcy</text>
-  <rect class="vw t-w dash" style="stroke-width:1.5" x="570" y="320" width="110" height="60" rx="4"/>
+  <rect class="vw t-w" style="stroke-width:1.5" x="570" y="320" width="110" height="60" rx="4"/>
   <text class="k" x="625" y="346">B tree</text>
   <text class="s" x="625" y="366">Poiseuille</text>
   <path class="ink dash" style="stroke-width:1.5" d="M510 350H562"/>
