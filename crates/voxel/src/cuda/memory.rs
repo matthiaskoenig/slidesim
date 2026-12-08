@@ -666,18 +666,23 @@ pub(crate) const CELL_COUNTS: usize = 4;
 /// the nodes' unused) the stored states ([`CellModel::stored`]) and the step in `REAL`, 20 bytes
 /// per cell in single for four stored states; the counts of a split step; per fixed brick of the
 /// grid ([`crate::reduce::BRICK`]) a compensated sum of each amount the cells sum
-/// ([`CellModel::amount_count`]).
+/// ([`CellModel::amount_count`]); with a bile link the bile's slot of each slot (`u32`), 4 bytes
+/// per cell more.
 pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     let bricks = grid_bricks(sizes.dims);
     let (stored, amounts) = (model.stored.len(), model.amount_count() as u64);
-    vec![
+    let mut buffers = vec![
         bytes(sizes.cells.saturating_mul(stored as u64), real),
         bytes(sizes.cells, real),
         bytes(CELL_COUNTS as u64, 8),
         bytes(bricks.saturating_mul(amounts).saturating_mul(2), 8),
-    ]
+    ];
+    if model.bile_link().is_some() {
+        buffers.push(bytes(sizes.cells, 4));
+    }
+    buffers
 }
 
 /// The device memory in bytes the cells of the cell model `model` on the flows of a plan of
@@ -838,7 +843,7 @@ pub fn ensure_transport_fits(
     free: u64,
 ) -> Result<(), VoxelError> {
     let coupled = cells.map_or(String::new(), |model| {
-        format!(" and {}", cells_part(&model.field))
+        format!(" and {}", cells_part(&model.blood_link().field))
     });
     let observed = observe.map_or(String::new(), |_| format!(" and {OBSERVE_PART}"));
     let part = match fields {

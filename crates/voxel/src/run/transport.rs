@@ -216,6 +216,49 @@ impl CellCurves {
     }
 }
 
+/// Which balance a field's totals close: its own, its own with the bile's field the cells link
+/// to it, or none of its own where it is that bile's field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Balance {
+    /// The field's own: its amounts, those of the cells coupled to it, its boundaries.
+    Own,
+    /// The field's own with the bile's field of this id, which the cells link to it: the law of
+    /// the links over both fields and the cells ([`Curves::take`]).
+    WithBile(String),
+    /// None of its own: the field is the bile's field of the cells, whose balance the blood's
+    /// field of this id closes.
+    InBlood(String),
+}
+
+/// What a field holds at a curve time, as its balance counts it: its amount (in the tissue's
+/// share of its phase, the lumen and the cells coupled to it) and the amounts that entered and
+/// left through its boundaries and that the compensation of the continuity residual added since
+/// time 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Held {
+    /// The amount.
+    pub(super) amount: f64,
+    /// The amount that entered since time 0.
+    pub(super) entered: f64,
+    /// The amount that left since time 0.
+    pub(super) left: f64,
+    /// The amount the compensation of the continuity residual added since time 0.
+    pub(super) continuity: f64,
+}
+
+impl Held {
+    /// Each amount times `w`: in the units of another field of a conservation law, `w` the
+    /// ratio of their coefficients ([`CellModel::bile_weight`]).
+    pub(super) fn times(self, w: f64) -> Held {
+        Held {
+            amount: w * self.amount,
+            entered: w * self.entered,
+            left: w * self.left,
+            continuity: w * self.continuity,
+        }
+    }
+}
+
 /// The time courses of a field's totals, a value per curve time ([`field_totals`]), with those of
 /// the cells coupled to it.
 pub(super) struct Curves {
@@ -233,7 +276,9 @@ pub(super) struct Curves {
     outflow: Vec<Vec<f64>>,
     /// The amount the compensation of the continuity residual added since time 0.
     continuity: Vec<f64>,
-    /// The balance residual.
+    /// The balance the field's totals close.
+    balance: Balance,
+    /// The balance residual; empty where the field has no balance of its own.
     residual: Vec<f64>,
     /// The amount at time 0, the first taken: in the tissue, the lumen and the cells.
     start: Option<f64>,
@@ -243,15 +288,17 @@ pub(super) struct Curves {
 
 impl Curves {
     /// No values yet, of a field of `phase` in the terminal mode `terminals` ([`phase_tags`]),
-    /// with the cells `cells` where they are coupled to the field.
+    /// with the cells `cells` where they are coupled to the field, closing `balance`.
     pub(super) fn new(
         terminals: VoxelTerminals,
         phase: Phase,
         cells: Option<CellCurves>,
+        balance: Balance,
     ) -> Curves {
         let tags = phase_tags(terminals, phase);
         Curves {
             phase,
+            balance,
             tissue: Vec::new(),
             lumen: Vec::new(),
             inflow: vec![Vec::new(); tags.len()],
@@ -266,18 +313,23 @@ impl Curves {
 
     /// Takes the totals of `transport` now, its boundaries summed per tag in their order, 0 for a
     /// tag without a boundary, and of the cells coupled to it, whose amounts are `cells`: the
-    /// field's amount is that in the tissue's share of its phase, the lumen and the cells.
+    /// field's amount is that in the tissue's share of its phase, the lumen and the cells. With
+    /// [`Balance::WithBile`] the residual counts `bile` too, what the bile's field holds in the
+    /// units of this one ([`Held::times`]): `amount - amount(0) - inflow + outflow - continuity`
+    /// of the two fields and the cells together. Returns what the field holds.
     ///
     /// Errors: those of [`Transport::amounts`] and [`Transport::boundary`].
     ///
     /// # Panics
     ///
-    /// Where `cells` is given for curves without cells, or not given for curves with them.
+    /// Where `cells` is given for curves without cells, or not given for curves with them, and
+    /// where `bile` is given for other than [`Balance::WithBile`], or not given for it.
     pub(super) fn take(
         &mut self,
         transport: &Transport,
         cells: Option<&CellAmounts>,
-    ) -> Result<(), VoxelError> {
+        bile: Option<Held>,
+    ) -> Result<Held, VoxelError> {
         let amounts = transport.amounts()?;
         let boundary = transport.boundary()?;
         let mut inflow = vec![0.0; self.tags.len()];
@@ -301,17 +353,39 @@ impl Curves {
             }
             _ => panic!("the cells' amounts are taken with the curves of their field alone"),
         };
-        let amount = amounts.tissue + amounts.lumen + in_cells;
-        let start = *self.start.get_or_insert(amount);
-        let entered: f64 = boundary.inflow.iter().sum();
-        let left: f64 = boundary.outflow.iter().sum();
-        let balance = amount - start - entered + left - boundary.continuity;
-        let scale = start + entered;
-        self.residual.push(if scale > 0.0 {
-            balance / scale
-        } else {
-            balance
-        });
+        let held = Held {
+            amount: amounts.tissue + amounts.lumen + in_cells,
+            entered: boundary.inflow.iter().sum(),
+            left: boundary.outflow.iter().sum(),
+            continuity: boundary.continuity,
+        };
+        let balanced = match (&self.balance, bile) {
+            (Balance::Own, None) => Some(held),
+            (Balance::WithBile(_), Some(bile)) => Some(Held {
+                amount: held.amount + bile.amount,
+                entered: held.entered + bile.entered,
+                left: held.left + bile.left,
+                continuity: held.continuity + bile.continuity,
+            }),
+            (Balance::InBlood(_), None) => None,
+            _ => panic!("the bile's field's amounts are taken with the blood's field's alone"),
+        };
+        if let Some(Held {
+            amount,
+            entered,
+            left,
+            continuity,
+        }) = balanced
+        {
+            let start = *self.start.get_or_insert(amount);
+            let balance = amount - start - entered + left - continuity;
+            let scale = start + entered;
+            self.residual.push(if scale > 0.0 {
+                balance / scale
+            } else {
+                balance
+            });
+        }
         self.tissue.push(amounts.tissue);
         self.lumen.push(amounts.lumen);
         for (tag, (i, o)) in inflow.into_iter().zip(outflow).enumerate() {
@@ -319,10 +393,11 @@ impl Curves {
             self.outflow[tag].push(o);
         }
         self.continuity.push(boundary.continuity);
-        Ok(())
+        Ok(held)
     }
 
-    /// The largest balance residual so far in magnitude, 0 before the first.
+    /// The largest balance residual so far in magnitude, 0 before the first and for a field
+    /// without a balance of its own.
     pub(super) fn residual(&self) -> f64 {
         self.residual.iter().fold(0.0, |m: f64, r| m.max(r.abs()))
     }
@@ -341,7 +416,10 @@ impl Curves {
 ///   since time 0 (negative where it removed);
 /// - `<id>.residual`: the balance `amount(t) - amount(0) - inflow + outflow - continuity`
 ///   relative to `amount(0) + inflow` (absolute where that is 0), rounding alone; the amount is
-///   that in the tissue's share of the phase, the lumen and the cells coupled to the field;
+///   that in the tissue's share of the phase, the lumen and the cells coupled to the field, with
+///   the bile's field the cells link to it the bile's field's too ([`Balance::WithBile`]: both
+///   fields' amounts, boundaries and continuity in the units of this one); none for the bile's
+///   field of the cells ([`Balance::InBlood`]), whose balance the blood's field closes;
 ///
 /// and for the field the cells are coupled to:
 ///
@@ -399,20 +477,27 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
         ),
         curves.continuity,
     ));
-    let held = if curves.cells.is_some() {
-        format!("the {phase}, the lumen and the cells")
-    } else {
-        format!("the {phase} and the lumen")
+    let held = match (&curves.balance, curves.cells.is_some()) {
+        (Balance::WithBile(bile), _) => Some(format!(
+            "the {phase}, the lumen and the cells and of the field {bile} in the bile and B's \
+             lumen, in the units of {id} by the cell model's law of the two, and the inflow, \
+             the outflow and the continuity are those of both fields"
+        )),
+        (Balance::Own, true) => Some(format!("the {phase}, the lumen and the cells")),
+        (Balance::Own, false) => Some(format!("the {phase} and the lumen")),
+        (Balance::InBlood(_), _) => None,
     };
-    totals.push(total(
-        format!("{id}.residual"),
-        "1",
-        format!(
-            "the balance of {id}, amount - amount(0) - inflow + outflow - continuity, relative \
-             to amount(0) + inflow; the amount is that in {held}"
-        ),
-        curves.residual,
-    ));
+    if let Some(held) = held {
+        totals.push(total(
+            format!("{id}.residual"),
+            "1",
+            format!(
+                "the balance of {id}, amount - amount(0) - inflow + outflow - continuity, \
+                 relative to amount(0) + inflow; the amount is that in {held}"
+            ),
+            curves.residual,
+        ));
+    }
     if let Some(cells) = curves.cells {
         totals.push(total(
             format!("{id}.amount.cells"),
@@ -482,8 +567,9 @@ mod tests {
         let (problem, _) = block();
         let study = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/studies/vessels/vessels_10_ged.study.json");
-        let spec = contracts::Study::load(&study).unwrap().cells.unwrap();
-        let model = CellModel::load(&spec, study.parent().unwrap()).unwrap();
+        let loaded = contracts::Study::load(&study).unwrap();
+        let spec = loaded.cells.as_ref().unwrap();
+        let model = CellModel::load(spec, &loaded.fields, study.parent().unwrap()).unwrap();
         let field = |id: &str| -> FieldSpec {
             serde_json::from_str(&format!(r#"{{"id": "{id}", "diffusion": 300.0}}"#)).unwrap()
         };

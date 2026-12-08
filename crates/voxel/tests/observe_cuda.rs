@@ -551,11 +551,19 @@ fn with_cells(
     end: f64,
 ) -> (Transport, Cells) {
     let mut transport = perfused.gpu(dev, precision);
-    let mut cells = Cells::new(Arc::clone(model), &mut transport, 0.0, THREADS, precision).unwrap();
+    let mut cells = Cells::new(
+        Arc::clone(model),
+        &mut transport,
+        None,
+        0.0,
+        THREADS,
+        precision,
+    )
+    .unwrap();
     let mut t = 0.0;
     while t < end {
         transport.advance(t + SPLIT / 2.0).unwrap();
-        cells.step(&mut transport, t, t + SPLIT).unwrap();
+        cells.step(&mut transport, None, t, t + SPLIT).unwrap();
         transport.advance(t + SPLIT).unwrap();
         t += SPLIT;
     }
@@ -1109,6 +1117,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     let on_cpu = Cells::new(
         Arc::clone(&model),
         &mut cpu,
+        None,
         0.0,
         THREADS,
         Precision::Double,
@@ -1117,6 +1126,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     let on_gpu = Cells::new(
         Arc::clone(&model),
         &mut gpu,
+        None,
         0.0,
         THREADS,
         Precision::Double,

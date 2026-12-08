@@ -49,7 +49,19 @@ amount or a volume (a `piecewise` on `V S > 1e-6`, a `max` with a number), which
 branch at the voxel's scale and the other in litres, is refused too. So the model's amounts are per
 voxel volume: times \(H \cdot 10^{-15}\) they are mmol, and an amount of the engine in mM um^3 times
 \(10^{-15}\) is one in mmol. The species `ged_ext` of the model is the blood concentration of the
-field `ged`.
+field `ged`; with the bile phase the species `ged_bi` of the variant below is the bile
+concentration of the bile's field `ged_bile` (`cells.species` links one species to a field of the
+blood phase and at most one to a field of the bile phase, whose species sits in
+`cells.volumes.blood` and `cells.volumes.bile`).
+
+**The start.** The engine starts every voxel from the model's start at its default sizes, a
+species at that concentration in its compartment of the voxel and any other state at that value.
+A start which read a compartment's size or an amount, directly or through other starts and
+assignment rules, would start the voxel elsewhere than the model at the voxel's sizes (an amount
+of the hepatocytes set to twice the plasma's volume, a parameter or a compartment set from a
+volume), so the load refuses it, naming the start and what it reads. Allowed are a species'
+initial concentration, or an initial assignment of one from numbers and parameters, times its own
+compartment, and the start of a parameter of `cells.parameters`, which takes the study's value.
 
 A species of any other compartment sits in a compartment of a fixed size, the model's default in
 litres in every voxel, which the engine gives the model as that many litres over the voxel's,
@@ -59,7 +71,9 @@ lumen `ged_lumen` in `Vlumen` = 0.1 L. Their images `cells.ged_bi` and `cells.ge
 bile phase, `testdata/models/gdeobdtpa_liver_bile.xml` (generated from the plain model by
 `scripts/models/bile_variant.py`), drops the pass-through of the bile into the intestinal lumen
 (`GEDBIEX`, `ged_lumen`, `Vlumen`): its excreted gadoxetate stays in the bile, the voxel's
-\(\beta\, \theta\), and `ged_ext`, `ged` and `ged_bi` are one conservation law.
+\(\beta\, \theta\), and `ged_ext`, `ged` and `ged_bi` are one conservation law, which lets the
+cells link `ged_bi` to the bile's field ([The gadoxetate
+model](gadoxetate.md#the-coupling-over-a-split-step)).
 
 **Tolerances.** `cells.atol` is a concentration in mM. The integrator's absolute tolerance, one
 number for every state of every voxel, is `cells.atol` times the lesser share of the blood and
@@ -142,8 +156,9 @@ result.</figcaption>
 </figure>
 
 During the cell step each voxel is closed: `ged_ext` is a dynamic state of the model holding the
-voxel's blood, and the exchange with the cells is the change of the blood amount over the step,
-so the mass balance closes by construction. With the voxel's volume \(H = h^3\), its blood volume
+voxel's blood (and with a bile link `ged_bi` its bile), and the exchange with the cells is the
+change of the blood's (and the bile's) amount over the step, so the mass balance closes by
+construction. With the voxel's volume \(H = h^3\), its blood volume
 \(S = \phi\, \theta\, H\) and the transport's concentration \(u\), the blood holds the amount \(A =
 S\, u\) (in single precision plus the voxel's register, which keeps what the rounding of \(u\)
 leaves out). The coupled species \(\ell\) of the model starts the step at \(y_\ell = A / H\), the
@@ -159,7 +174,25 @@ u' = \frac{A'}{S} \quad (0 \text{ where } A' \le 0),
 
 with \(T\) and \(w_k\) the total and the coefficients of that law. The voxel's exchange with its
 cells over the split step is \(A - A'\), and its total of the law is exact by construction to the
-rounding of double. Bead voxels and voxels without tissue hold no cell. On the CPU the step is
+rounding of double.
+
+**A second link, to the bile.** With a link of the bile species \(b\) to a field of the bile
+phase, the bile of the voxel's storage \(S_b = \beta\, \theta\, H\) and concentration \(u_b\)
+holds \(B = S_b\, u_b\) (with its register in single precision), and \(b\) starts at \(y_b = B /
+H\), its term of \(T\) from \(B\) in double. After the integration and the projection, which
+leaves both linked species alone, the bile takes the model's bile species exactly,
+
+\[
+B' = H\, y_b, \qquad u_b' = \frac{B'}{S_b} \quad (0 \text{ where } B' \le 0),
+\]
+
+and the blood the rest of the law, \(A'\) above with \(b\) among the law's other states. Both
+species must be in one law, which the load checks (it refuses a bile species in another law than
+the blood's, naming both): the voxel closes through that law. The two fields' transports hold
+their own orders of the tissue voxels; on a CUDA device the cells keep, per voxel of the blood's
+field, the slot of the bile's field of the same voxel, 4 bytes per voxel.
+
+Bead voxels and voxels without tissue hold no cell. On the CPU the step is
 `voxel::cells::coupling::couple`, which the CUDA kernel repeats operation for operation. The stiff
 uptake lives inside the implicit Rosenbrock step, which is why the driven coupling of the finite
 elements (an implicit sink of the cells inside the transport solve, [Cell
@@ -176,7 +209,7 @@ voxel back onto the model's linear conservation laws, the totals the closed voxe
 1999](#references) discusses such projections and when they help): the species states below 0 are
 set to 0; for each law (the laws are disjoint, their coefficients \(\ge 0\), which the model's load
 checks), with \(T\) its total before the split step and \(s\) its sum after, the law's states other
-than the coupled species are scaled by \(T / s\) where \(s > 0\); and the rest of the coupled law's
+than the linked species are scaled by \(T / s\) where \(s > 0\); and the rest of the linked law's
 total goes to the blood, \(A'\) above. In double the projection stays at the rounding; the double
 runs at rtol 1e-6 serve for validation. On the GPU in `float` at rtol 1e-4 (a closed box of 400 um
 voxels, split steps of 5 s, an hour) each voxel's pool of the coupled law, its blood with the

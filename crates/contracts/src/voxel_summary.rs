@@ -275,7 +275,9 @@ pub struct VoxelTransportSummary {
     pub courant: f64,
     /// The largest balance residual over the curve times, in magnitude: `|amount(t) -
     /// amount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'
-    /// `<field>.residual`.
+    /// `<field>.residual`. With the cells linked to a field of the blood phase and one of the
+    /// bile phase, the balance of the two fields and the cells, which the blood's field's
+    /// `<field>.residual` holds; the bile's field reports it too, having none of its own.
     pub residual: f64,
     /// The wall time of the transport of the field.
     pub timings: VoxelTransportTimings,
@@ -299,23 +301,24 @@ pub struct VoxelTransportTimings {
 }
 
 /// The cells of a voxel run: in every tissue voxel one instance of the study's cell model,
-/// coupled to the blood of one field by Strang splitting (half a split step of the transport,
-/// the cells over the whole split step, the other half of the transport), each integrated by
-/// Rodas3.
+/// coupled to the blood of one field and, with a link to a field of the bile phase, to the bile of
+/// that field by Strang splitting (half a split step of the transport, the cells over the whole
+/// split step, the other half of the transport), each integrated by Rodas3.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelCellsSummary {
     /// The SBML model, `cells.model` as the study names it.
     pub model: String,
-    /// The field the cells exchange with, the blood of each voxel.
+    /// The field of the blood the cells exchange with, the blood of each voxel.
     pub field: String,
     /// The species of the model that is the field in the voxel's blood.
     pub species: String,
-    /// The ids of the states each tissue voxel stores, every state of the model but `species`
-    /// (which the field holds), in the order of the model's states.
+    /// The ids of the states each tissue voxel stores, every state of the model but the linked
+    /// species (`species`, and the bile's species with a link to a field of the bile phase, which
+    /// the fields hold), in the order of the model's states.
     pub states: Vec<String>,
-    /// The ids of the states of the conservation law that holds `species`, the field's amount
-    /// the cells conserve with the blood's.
+    /// The ids of the states of the conservation law that holds `species` (and the bile's linked
+    /// species), the field's amount the cells conserve with the blood's (and the bile's).
     pub law: Vec<String>,
     /// The split step in s, `cells.split_step`: the split steps keep to its multiples from time
     /// 0, and an output time inside one ends it there.

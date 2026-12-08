@@ -18,7 +18,8 @@ use voxel::store::RESULT_STORE;
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
-use common::cells::{bolus, cells_section, cubic, gadoxetate, study_cells};
+use common::bile::bile_study;
+use common::cells::{bolus, cells_section, cubic, gadoxetate, study_cells, two_links};
 use common::studies::{scratch, shipped_named_study, shipped_study};
 
 /// The threads of the runs.
@@ -497,4 +498,101 @@ fn a_cells_study_with_default_settings_runs_on_the_cpu() {
     let cells = summary.cells.expect("the summary has the cells");
     assert_eq!((cells.rtol, cells.atol), (1e-6, 1e-9));
     assert!(worst_residual(&out) <= 1e-12);
+}
+
+/// The values of every image of the store in `out` at every output time and level 0, by name.
+fn images(out: &Path) -> Vec<(String, Vec<f32>)> {
+    let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
+    let fields = out.join(RESULT_STORE).join("fields");
+    let mut names: Vec<String> = (std::fs::read_dir(&fields).unwrap())
+        .map(|e| e.unwrap().file_name().to_str().unwrap().to_string())
+        .filter(|name| fields.join(name).is_dir())
+        .collect();
+    names.sort();
+    (names.into_iter())
+        .map(|name| {
+            let array = Array::open(storage.clone(), &format!("/fields/{name}/0")).unwrap();
+            let values: Vec<f32> = array.retrieve_array_subset(&array.subset_all()).unwrap();
+            (name, values)
+        })
+        .collect()
+}
+
+#[test]
+fn a_bile_study_with_cells_balances_to_1e_12() {
+    // Set 10 trees at 1000 um with the bile phase, the variant of the bile phase linked to the
+    // blood's field ged and the bile's field ged_bile, the bolus, 300 s in double on the CPU:
+    // the balance of the law over both fields and the cells (blood, lumen, cells, bile, B's
+    // lumen; inflow at A and P, outflow at V and B, both continuities) closes at every curve
+    // time, the bile's field reporting none of its own; the cells excrete into the bile, which
+    // leaves at B's root; and no concentration of any field or state is negative.
+    let dir = dir("bile");
+    let (spec, study_dir) = two_links();
+    let model = study_dir.join(&spec.model).canonicalize().unwrap();
+    let study = bile_study(&dir, VOXEL_UM, 0.0, &[0.0, 60.0, 300.0], |study| {
+        let mut cells = cells_section();
+        cells["model"] = Value::from(model.display().to_string());
+        cells["species"] = serde_json::to_value(&spec.species).unwrap();
+        cells["volumes"]["bile"] = Value::from("Vbi");
+        cells["split_step"] = Value::from(5.0);
+        study["cells"] = cells;
+        study["voxel"] = json!({
+            "precision": "double",
+            "inflow": bolus("trees"),
+            "curve_dt": 10.0,
+        });
+    });
+    let out = dir.join("run");
+    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let worst = worst_residual(&out);
+    eprintln!("the worst residual of the law over both fields and the cells {worst:.3e}");
+    let fields: Vec<&str> = summary.transport.iter().map(|t| t.field.as_str()).collect();
+    assert_eq!(fields, ["ged", "ged_bile"]);
+    assert_eq!(summary.transport[0].residual, worst);
+    assert_eq!(
+        summary.transport[1].residual, worst,
+        "the bile's is the blood's"
+    );
+    let store = out.join(RESULT_STORE).join("totals");
+    assert!(
+        !store.join("ged_bile.residual").exists(),
+        "no residual of its own"
+    );
+    let excreted = total(&out, "ged_bile.outflow.B_root");
+    let in_bile = total(&out, "ged_bile.amount.bile");
+    eprintln!(
+        "in the bile at the end {:.6e}, excreted {:.6e} mM um^3",
+        in_bile.last().unwrap(),
+        excreted.last().unwrap()
+    );
+    assert!(*in_bile.last().unwrap() > 0.0, "the cells excreted nothing");
+    assert!(*excreted.last().unwrap() > 0.0, "nothing left at B's root");
+    let cells = summary.cells.as_ref().expect("the summary has the cells");
+    assert_eq!(
+        (cells.field.as_str(), cells.species.as_str()),
+        ("ged", "ged_ext")
+    );
+    assert_eq!(cells.states, ["tsim", "ged"]);
+    for name in [
+        "ged.amount.cells",
+        "cells.ged.amount",
+        "ged_bile.amount.lumen",
+    ] {
+        let values = total(&out, name);
+        assert!(
+            values.iter().all(|a| a.is_finite() && *a >= 0.0),
+            "{name}: {values:?}"
+        );
+    }
+    let images = images(&out);
+    let names: Vec<&str> = images.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["cells.ged", "ged", "ged_bile"]);
+    for (name, values) in &images {
+        let least = (values.iter())
+            .filter(|v| !v.is_nan())
+            .fold(f32::INFINITY, |m, &v| m.min(v));
+        eprintln!("{name}: the least value {least:e}");
+        assert!(least >= 0.0, "{name}: {least}");
+    }
+    assert!(worst <= 1e-12, "{worst:e}");
 }

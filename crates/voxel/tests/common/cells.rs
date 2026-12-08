@@ -75,6 +75,34 @@ pub fn still_field(initial: f64) -> FieldSpec {
     still
 }
 
+/// The bile's share of the tissue of the tests with a bile link, the default `bile.fraction`.
+pub const BILE: f64 = 0.005;
+
+/// The shares of the tissue's phases with a bile link: the blood of the study of set 10 and the
+/// bile [`BILE`].
+pub const BILE_SHARES: PhaseShares = PhaseShares {
+    blood: POROSITY,
+    bile: BILE,
+};
+
+/// `problem` as the problem of the bile phase, its bile `fraction` [`BILE`] (the other keys their
+/// defaults), on the same tissue: a closed box's bile, whose field neither flows nor diffuses.
+pub fn bile_of(problem: &PerfusionProblem) -> PerfusionProblem {
+    let mut bile = problem.clone();
+    bile.phase = contracts::Phase::Bile;
+    bile.bile = Some(serde_json::from_value(json!({ "fraction": BILE, "k": 1.0 })).unwrap());
+    bile
+}
+
+/// The bile's field `ged_bile` ([`super::bile::bile_field`]) at `initial` mM which neither flows
+/// nor diffuses.
+pub fn still_bile(initial: f64) -> FieldSpec {
+    let mut still = super::bile::bile_field(initial);
+    still.advection = false;
+    still.diffusion = Coefficient::Constant(0.0);
+    still
+}
+
 /// The size of the compartment of the state `k` of `model` in a voxel of [`VOXEL_UM`] of the
 /// tissue fraction `t` and the phases [`SHARES`], in units of the voxel's volume
 /// ([`voxel::cells::size`]): the value of a state over it is its concentration (1 for a state
@@ -118,7 +146,7 @@ pub fn inline_model(binary: &str, name: &str, sbml: &str) -> CellModel {
         outputs: Vec::new(),
         ..study
     };
-    CellModel::load(&spec, &dir).unwrap()
+    CellModel::load(&spec, &fields(), &dir).unwrap()
 }
 
 /// The cell model [`cubic`] at `c = 1e-6` of the test binary `binary`: its state `y` grows
@@ -130,6 +158,30 @@ pub fn cubic_model(binary: &str) -> CellModel {
 
 /// The blood's concentration in mM of a voxel in which [`cubic_model`] fails within a split step.
 pub const CUBIC_FAILING: f64 = 1000.0;
+
+/// The fields the cells of the tests link to: the blood's field `ged` of the study of set 10 and
+/// the bile's field `ged_bile` ([`super::bile::bile_field`]).
+pub fn fields() -> Vec<FieldSpec> {
+    vec![field(0.0, false, &[], 0.0), super::bile::bile_field(0.0)]
+}
+
+/// The cells section of the study of set 10 with the gadoxetate model of the bile phase linked
+/// to the blood's field `ged` and the bile's field `ged_bile` ([`fields`]): `ged_ext` and
+/// `ged_bi`, and the study's directory.
+pub fn two_links() -> (CellsSpec, PathBuf) {
+    let (spec, dir) = bile_cells();
+    let species = vec![
+        SpeciesLink {
+            species: "ged_ext".into(),
+            field: "ged".into(),
+        },
+        SpeciesLink {
+            species: "ged_bi".into(),
+            field: "ged_bile".into(),
+        },
+    ];
+    (CellsSpec { species, ..spec }, dir)
+}
 
 /// The cells section of the gadoxetate study of set 10 and the study's directory.
 pub fn study_cells() -> (CellsSpec, PathBuf) {
@@ -182,7 +234,7 @@ pub fn bolus(mode: &str) -> Value {
 /// The gadoxetate cell model of the study of set 10 and its SBML.
 pub fn gadoxetate() -> (CellModel, String) {
     let (spec, dir) = study_cells();
-    let model = CellModel::load(&spec, &dir).unwrap();
+    let model = CellModel::load(&spec, &fields(), &dir).unwrap();
     let sbml = std::fs::read_to_string(dir.join(&spec.model)).unwrap();
     (model, sbml)
 }
@@ -215,7 +267,7 @@ pub fn engine_states(
         .iter()
         .map(|id| description.states.iter().position(|s| &s.id == id).unwrap())
         .collect();
-    let linked = &model.source.state_ids[model.link];
+    let linked = &model.source.state_ids[model.blood_link().state];
     let end = end_s / model.time_unit_s;
     let (mut starts, mut ends) = (Vec::new(), Vec::new());
     for &t in tissue {

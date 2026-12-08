@@ -5,11 +5,12 @@
 //!
 //! The tissue cells of a transport (no bead and a tissue fraction above 0) hold a cell each;
 //! bead voxels and voxels all lumen hold none, keep no state and exchange nothing. A cell keeps
-//! its stored states ([`CellModel::stored`]) and its step between split steps; its coupled
-//! species is the voxel's blood, which the transport holds. A split step of the cells
-//! ([`Cells::step`]) is [`coupling::couple`] in every tissue voxel: on the CPU in blocks of
-//! cells on a pool of threads, in double ([`CpuCells`]); on a CUDA device one thread per cell,
-//! in the precision of the transport ([`DeviceCells`]), in double within 1e-10 of the CPU.
+//! its stored states ([`CellModel::stored`]) and its step between split steps; its linked
+//! species are the voxel's blood and, with a bile link, its bile, which the transports of the two
+//! fields hold. A split step of the cells ([`Cells::step`]) is [`coupling::couple`] in every
+//! tissue voxel: on the CPU in blocks of cells on a pool of threads, in double ([`CpuCells`]); on
+//! a CUDA device one thread per cell, in the precision of the transport ([`DeviceCells`]), in
+//! double within 1e-10 of the CPU.
 //!
 //! The model's compartments are the voxel's phases in units of the voxel's volume `h^3`: the
 //! blood `phi t`, the hepatocytes `(1 - phi - beta) t` and the bile `beta t` of the tissue
@@ -35,7 +36,7 @@ use crate::transport::{Blood, Transport};
 pub use cpu::CpuCells;
 pub(crate) use cpu::{coupled, coupled_terms};
 pub use gpu::DeviceCells;
-pub use model::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel};
+pub use model::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellLink, CellModel};
 
 /// The amounts in the cells, in mM um^3 (times [`LITRES_PER_UM3`] in mmol, [`physical`]), each a
 /// sum over the voxels per fixed brick of the grid ([`crate::reduce::grid_sum`] of
@@ -47,9 +48,10 @@ pub struct CellAmounts {
     /// their order, `H sum_v y_k`: the species' amount in the cells. A stored state which is no
     /// species (a time the model counts) has none.
     pub states: Vec<f64>,
-    /// The coupled field's amount in the cells, `H sum_v sum_{k in law, k != link} (w_k /
-    /// w_link) y_k` over the conservation law of the coupled species ([`CellModel::law`]): with
-    /// the blood's, the field's amount the cells conserve.
+    /// The blood's field's amount in the cells, `H sum_v sum_{k in law, k not linked} (w_k /
+    /// w_blood) y_k` over the conservation law of the linked species ([`CellModel::law`]): with
+    /// the blood's and the bile's ([`CellModel::bile_weight`] times the bile field's amount), the
+    /// amount the cells conserve.
     pub coupled: f64,
 }
 
@@ -86,43 +88,96 @@ fn invalid(message: String) -> VoxelError {
 }
 
 impl Cells {
-    /// The cells of the tissue cells of `transport` with the cell model `model` in `precision`,
-    /// where the transport runs (on the CPU on `threads` threads, on a CUDA device in the
-    /// precision of its flows), the bile `bile` of the tissue (`bile.fraction` of the study, 0
-    /// without its `bile`) and the blood the porosity of the transport's field
-    /// ([`PhaseShares`]): each cell's stored states from [`CellModel::initial`] in its voxel (a
-    /// species' concentration times its compartment's size, [`size`]), its step 0.
+    /// The cells of the tissue cells of `transport`, the field of the model's blood link, with the
+    /// cell model `model` in `precision`, where the transport runs (on the CPU on `threads`
+    /// threads, on a CUDA device in the precision of its flows), linked to the transport `bile` of
+    /// the field of the model's bile link where it has one, the bile `bile_share` of the tissue
+    /// (`bile.fraction` of the study, 0 without its `bile`) and the blood the porosity of the
+    /// transport's field ([`PhaseShares`]): each cell's stored states from
+    /// [`CellModel::initial`] in its voxel (a species' concentration times its compartment's
+    /// size, [`size`]), its step 0.
     ///
-    /// Errors: [`VoxelError::Contract`] for a transport of another field than the model's, a
-    /// bile share which is not finite or not in `[0, 1)`, a bile share above 0 which leaves the
-    /// hepatocytes nothing (`phi + beta >= 1`), a model with a bile compartment
-    /// (`cells.volumes.bile`) and a bile share of 0, 0 threads on the CPU, single precision on
-    /// the CPU (which runs the transport and the cells in double) and on a CUDA device another
-    /// precision than the flows'; [`VoxelError::Cells`] where the host build of the model fails
-    /// or a constant of the model is not finite (on a device); [`VoxelError::Solver`] where the
-    /// pool cannot be built; [`VoxelError::Memory`] where the cells do not fit the device's free
-    /// memory ([`crate::cuda::memory::cells_bytes`]), checked before they allocate;
-    /// [`VoxelError::Cuda`] where NVRTC or the driver fail.
+    /// Errors: [`VoxelError::Contract`] for a transport of another field than the model's blood
+    /// link, a bile transport without a bile link, none with one, of another field than the bile
+    /// link's, of another porosity than `bile_share`, on another device or precision than the
+    /// blood's or of other tissue cells, a bile share which is not finite or not in `[0, 1)`, a
+    /// bile share above 0 which leaves the hepatocytes nothing (`phi + beta >= 1`), a model with a
+    /// bile compartment (`cells.volumes.bile`) and a bile share of 0, 0 threads on the CPU,
+    /// single precision on the CPU (which runs the transport and the cells in double) and on a
+    /// CUDA device another precision than the flows'; [`VoxelError::Cells`] where the host build
+    /// of the model fails or a constant of the model is not finite (on a device);
+    /// [`VoxelError::Solver`] where the pool cannot be built; [`VoxelError::Memory`] where the
+    /// cells do not fit the device's free memory ([`crate::cuda::memory::cells_bytes`]), checked
+    /// before they allocate; [`VoxelError::Cuda`] where NVRTC or the driver fail.
     pub fn new(
         model: Arc<CellModel>,
         transport: &mut Transport,
-        bile: f64,
+        bile: Option<&mut Transport>,
+        bile_share: f64,
         threads: usize,
         precision: Precision,
     ) -> Result<Cells, VoxelError> {
-        if transport.field() != model.field {
+        let blood_field = &model.blood_link().field;
+        if transport.field() != blood_field {
             return Err(invalid(format!(
-                "the cell model couples the field '{}', the transport is of the field '{}'",
-                model.field,
+                "the cell model couples the field '{blood_field}', the transport is of the field \
+                 '{}'",
                 transport.field()
             )));
         }
+        match (model.bile_link(), &bile) {
+            (None, None) => {}
+            (Some(link), Some(b)) if b.field() == link.field => {}
+            (Some(link), Some(b)) => {
+                return Err(invalid(format!(
+                    "the cell model links the bile's field '{}', the bile's transport is of the \
+                     field '{}'",
+                    link.field,
+                    b.field()
+                )));
+            }
+            (Some(link), None) => {
+                return Err(invalid(format!(
+                    "the cell model links the bile's field '{}': the cells need its transport",
+                    link.field
+                )));
+            }
+            (None, Some(b)) => {
+                return Err(invalid(format!(
+                    "the cell model links no bile's field, got the transport of the field '{}'",
+                    b.field()
+                )));
+            }
+        }
         let shares = |blood: f64| {
-            let shares = PhaseShares { blood, bile };
+            let shares = PhaseShares {
+                blood,
+                bile: bile_share,
+            };
             check_shares(&model, shares).map(|()| shares)
         };
-        match transport.blood() {
-            Blood::Cpu { plan, .. } => {
+        let bile_porosity = |porosity: f64| {
+            if porosity == bile_share {
+                Ok(())
+            } else {
+                Err(invalid(format!(
+                    "the bile's field's porosity {porosity} is not the bile's share of the tissue \
+                     {bile_share}"
+                )))
+            }
+        };
+        let mut bile = bile;
+        let bile_blood = bile.as_mut().map(|b| b.blood());
+        match (transport.blood(), bile_blood) {
+            (Blood::Cpu { plan, .. }, bile) => {
+                let bile = match bile {
+                    None => None,
+                    Some(Blood::Cpu { plan, .. }) => {
+                        bile_porosity(plan.porosity)?;
+                        Some(Arc::clone(plan))
+                    }
+                    Some(Blood::Cuda { .. }) => return Err(other_device()),
+                };
                 let shares = shares(plan.porosity)?;
                 if threads == 0 {
                     return Err(invalid(
@@ -138,11 +193,20 @@ impl Cells {
                 Ok(Cells::Cpu(CpuCells::new(
                     model,
                     Arc::clone(plan),
+                    bile,
                     shares,
                     threads,
                 )?))
             }
-            Blood::Cuda { blood, flows } => {
+            (Blood::Cuda { blood, flows }, bile) => {
+                let bile = match bile {
+                    None => None,
+                    Some(Blood::Cuda { blood, flows }) => {
+                        bile_porosity(blood.porosity)?;
+                        Some((blood, flows))
+                    }
+                    Some(Blood::Cpu { .. }) => return Err(other_device()),
+                };
                 let shares = shares(blood.porosity)?;
                 let theirs = if blood.single {
                     Precision::Single
@@ -155,38 +219,62 @@ impl Cells {
                          {theirs:?}, got {precision:?}"
                     )));
                 }
-                Ok(Cells::Cuda(DeviceCells::new(model, &blood, flows, shares)?))
+                Ok(Cells::Cuda(DeviceCells::new(
+                    model, &blood, flows, bile, shares,
+                )?))
             }
         }
     }
 
     /// The split step of every cell from `t0` s to `t1` s, exchanging with the blood of
-    /// `transport` ([`coupling::couple`] per tissue voxel); on a CUDA device after the steps of
-    /// the transport queued, its counts read back.
+    /// `transport` and, with a bile link, the bile of `bile` ([`coupling::couple`] per tissue
+    /// voxel); on a CUDA device after the steps of the transports queued, its counts read back.
     ///
-    /// Errors: [`VoxelError::Contract`] for a transport other than the cells', and an interval
-    /// which is not finite or ends before it starts; [`VoxelError::CellStep`] where the cell
-    /// model of a voxel fails, naming the voxel, the interval and the reason (on the CPU the
-    /// lowest failing voxel, on a CUDA device the voxel of the lowest failing slot, in the order
-    /// of the sweep: the two may name different voxels where several fail);
-    /// [`VoxelError::Solver`] where the integrator ends with a status it does not define;
-    /// [`VoxelError::Cuda`] where a launch or a copy fails. After a `CellStep` or `Solver` error
-    /// the cells and the transport's blood are left partly stepped: the run cannot continue
-    /// from them.
-    pub fn step(&mut self, transport: &mut Transport, t0: f64, t1: f64) -> Result<(), VoxelError> {
+    /// Errors: [`VoxelError::Contract`] for a transport other than the cells', a bile transport
+    /// other than theirs (or one without a bile link, none with one), and an interval which is
+    /// not finite or ends before it starts; [`VoxelError::CellStep`] where the cell model of a
+    /// voxel fails, naming the voxel, the interval and the reason (on the CPU the lowest failing
+    /// voxel, on a CUDA device the voxel of the lowest failing slot, in the order of the sweep:
+    /// the two may name different voxels where several fail); [`VoxelError::Solver`] where the
+    /// integrator ends with a status it does not define; [`VoxelError::Cuda`] where a launch or
+    /// a copy fails. After a `CellStep` or `Solver` error the cells and the transports' fields
+    /// are left partly stepped: the run cannot continue from them.
+    pub fn step(
+        &mut self,
+        transport: &mut Transport,
+        bile: Option<&mut Transport>,
+        t0: f64,
+        t1: f64,
+    ) -> Result<(), VoxelError> {
         if !(t0.is_finite() && t1.is_finite() && t1 >= t0) {
             return Err(invalid(format!(
                 "a split step of the cells runs from a time to a later one, got {t0} s to {t1} s"
             )));
         }
-        match (self, transport.blood()) {
-            (Cells::Cpu(cells), Blood::Cpu { u, plan }) => {
+        let mut bile = bile;
+        let bile_blood = bile.as_mut().map(|b| b.blood());
+        match (self, transport.blood(), bile_blood) {
+            (Cells::Cpu(cells), Blood::Cpu { u, plan }, bile) => {
                 if !Arc::ptr_eq(plan, cells.plan()) {
                     return Err(other_transport());
                 }
-                cells.step(u, t0, t1)
+                let bile_u = match (bile, cells.bile_plan()) {
+                    (None, None) => None,
+                    (Some(Blood::Cpu { u, plan }), Some(ours)) if Arc::ptr_eq(plan, ours) => {
+                        Some(u)
+                    }
+                    _ => return Err(other_bile()),
+                };
+                cells.step(u, bile_u, t0, t1)
             }
-            (Cells::Cuda(cells), Blood::Cuda { blood, flows }) => cells.step(&blood, flows, t0, t1),
+            (Cells::Cuda(cells), Blood::Cuda { blood, flows }, bile) => {
+                let bile = match bile {
+                    None => None,
+                    Some(Blood::Cuda { blood, flows }) => Some((blood, flows)),
+                    Some(Blood::Cpu { .. }) => return Err(other_bile()),
+                };
+                cells.step(&blood, flows, bile, t0, t1)
+            }
             _ => Err(other_transport()),
         }
     }
@@ -364,6 +452,17 @@ fn check_shares(model: &CellModel, shares: PhaseShares) -> Result<(), VoxelError
 /// The error of a step with the blood of a transport other than the cells'.
 fn other_transport() -> VoxelError {
     invalid("the cells step with the blood of the transport they were made for".into())
+}
+
+/// The error of a step with the bile of a transport other than the cells', or with a bile
+/// without a bile link or without one with it.
+pub(crate) fn other_bile() -> VoxelError {
+    invalid("the cells step with the bile of the transport they were made for".into())
+}
+
+/// The error of a bile's transport on another device than the blood's.
+fn other_device() -> VoxelError {
+    invalid("the cells link the blood and the bile of transports on one device".into())
 }
 
 /// The error of the cell model of the voxel `voxel` of `model` which ended its integration from

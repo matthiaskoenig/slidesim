@@ -9,15 +9,20 @@ mod common;
 use std::sync::Arc;
 
 use common::cells::{
-    CUBIC_FAILING, POROSITY, SHARES, VOXEL_UM, bile_cells, cubic_model, engine_states, gadoxetate,
-    inline_model, inner, size, still_field, tissue_box, tissue_fractions,
+    BILE, BILE_SHARES, CUBIC_FAILING, POROSITY, SHARES, VOXEL_UM, bile_cells, bile_of, cubic_model,
+    engine_states, fields, gadoxetate, inline_model, inner, size, still_bile, still_field,
+    tissue_box, tissue_fractions, two_links,
 };
 use common::reference::Case;
 use common::sweep::random_state;
 use common::transport::{field, plan_at, set_10_flow};
 use contracts::{Precision, VoxelOptions};
-use voxel::cells::coupling::{CellReal, CellScratch, CellState, HostIntegrator, Voxel, couple};
-use voxel::cells::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel, Cells, PhaseShares};
+use voxel::cells::coupling::{
+    CellReal, CellScratch, CellState, HostIntegrator, LinkState, Voxel, couple,
+};
+use voxel::cells::{
+    CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel, Cells, PhaseShares, physical,
+};
 use voxel::perfusion::PerfusionSolution;
 use voxel::transport::Transport;
 use voxel::{PerfusionProblem, VoxelError};
@@ -68,7 +73,7 @@ fn split_step(
     tau: f64,
 ) -> Result<(), VoxelError> {
     transport.advance(t + tau / 2.0)?;
-    cells.step(transport, t, t + tau)?;
+    cells.step(transport, None, t, t + tau)?;
     transport.advance(t + tau)
 }
 
@@ -77,7 +82,7 @@ fn split_step(
 fn in_cell(model: &CellModel, stored: &[f64]) -> f64 {
     let mut sum = 0.0;
     for &(k, w) in &model.law {
-        if k != model.link {
+        if k != model.blood_link().state {
             sum += w * stored[model.stored.iter().position(|&s| s == k).unwrap()];
         }
     }
@@ -94,6 +99,7 @@ fn a_closed_voxel_follows_the_cell_model() {
     let mut cells = Cells::new(
         Arc::clone(&model),
         &mut transport,
+        None,
         0.0,
         1,
         Precision::Double,
@@ -108,7 +114,7 @@ fn a_closed_voxel_follows_the_cell_model() {
     let voxels = inner(&problem);
     // The blood's concentration, then that of each stored state, per voxel against the engine:
     // the largest difference over the voxels relative to the largest value there.
-    let quantities = std::iter::once((model.link, &blood))
+    let quantities = std::iter::once((model.blood_link().state, &blood))
         .chain(model.stored.iter().copied().zip(states.iter()));
     let mut worst = (0.0f64, String::new());
     for (k, ours) in quantities {
@@ -161,10 +167,12 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
             shares: SHARES,
             volume,
             storage: POROSITY * f64::from(t as f32) * volume,
+            bile_storage: 0.0,
         };
         let cell = CellState {
             u: &mut u,
             register: &mut register,
+            bile: None,
             stored: &mut stored,
             h: &mut h,
         };
@@ -181,7 +189,15 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
     transport
         .set_state(&random_state(transport.cells(), 13))
         .unwrap();
-    let mut cells = Cells::new(Arc::new(model), &mut transport, 0.0, 1, Precision::Double).unwrap();
+    let mut cells = Cells::new(
+        Arc::new(model),
+        &mut transport,
+        None,
+        0.0,
+        1,
+        Precision::Double,
+    )
+    .unwrap();
     let total = |transport: &Transport, cells: &Cells| {
         transport.amounts().unwrap().tissue + cells.amounts().unwrap().coupled
     };
@@ -223,6 +239,7 @@ fn a_single_cell_step_closes_each_voxel_with_its_register() {
             shares: SHARES,
             volume,
             storage: POROSITY * f64::from(t as f32) * volume,
+            bile_storage: 0.0,
         };
         let in_cell = |stored: &[f32]| {
             let stored: Vec<f64> = stored.iter().map(|&y| f64::from(y)).collect();
@@ -233,6 +250,7 @@ fn a_single_cell_step_closes_each_voxel_with_its_register() {
             let cell = CellState {
                 u: &mut u,
                 register: &mut register,
+                bile: None,
                 stored: &mut stored,
                 h: &mut h,
             };
@@ -267,6 +285,7 @@ fn no_state_goes_negative() {
     let mut cells = Cells::new(
         Arc::clone(&model),
         &mut transport,
+        None,
         0.0,
         1,
         Precision::Double,
@@ -310,6 +329,7 @@ fn a_voxel_without_agent_stays_without_agent() {
     let mut cells = Cells::new(
         Arc::clone(&model),
         &mut transport,
+        None,
         0.0,
         1,
         Precision::Double,
@@ -367,7 +387,15 @@ fn voxels_without_tissue_hold_no_cell() {
     let beads = problem.bead_tag.iter().filter(|&&b| b != 0).count();
     assert!(beads > 0);
     let (model, _) = gadoxetate();
-    let mut cells = Cells::new(Arc::new(model), &mut transport, 0.0, 1, Precision::Double).unwrap();
+    let mut cells = Cells::new(
+        Arc::new(model),
+        &mut transport,
+        None,
+        0.0,
+        1,
+        Precision::Double,
+    )
+    .unwrap();
     let mut largest = 0.0f32;
     for s in 0..12 {
         split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
@@ -407,6 +435,7 @@ fn first_split_step(model: &Arc<CellModel>, failing: &[[usize; 3]], threads: usi
     let mut cells = Cells::new(
         Arc::clone(model),
         &mut transport,
+        None,
         0.0,
         threads,
         Precision::Double,
@@ -460,6 +489,7 @@ fn the_cell_step_is_bitwise_alike_on_one_and_four_threads() {
         let mut cells = Cells::new(
             Arc::new(model),
             &mut transport,
+            None,
             0.0,
             threads,
             Precision::Double,
@@ -541,6 +571,7 @@ fn a_state_overshooting_below_0_is_clamped_and_the_voxel_still_closes() {
         shares: SHARES,
         volume,
         storage: POROSITY * volume,
+        bile_storage: 0.0,
     };
     let (mut u, mut register, mut h) = (0.0, 0.0, 0.0);
     let mut stored = vec![0.0; model.stored.len()];
@@ -550,6 +581,7 @@ fn a_state_overshooting_below_0_is_clamped_and_the_voxel_still_closes() {
         let cell = CellState {
             u: &mut u,
             register: &mut register,
+            bile: None,
             stored: &mut stored,
             h: &mut h,
         };
@@ -592,12 +624,14 @@ fn split_step_from<R: CellReal>(model: &CellModel, h: f64) -> (i32, u64) {
         shares: SHARES,
         volume,
         storage: POROSITY * volume,
+        bile_storage: 0.0,
     };
     let (mut u, mut register, mut h) = (R::of(0.5), 0.0, R::of(h));
     let mut stored = vec![R::default(); model.stored.len()];
     let cell = CellState {
         u: &mut u,
         register: &mut register,
+        bile: None,
         stored: &mut stored,
         h: &mut h,
     };
@@ -628,7 +662,7 @@ fn a_kept_step_below_the_smallest_step_of_the_split_step_still_steps() {
 /// bile) and the variant of the bile phase (blood 0.15, bile 0.005).
 fn gadoxetate_models() -> [(&'static str, CellModel, PhaseShares); 2] {
     let (bile_spec, dir) = bile_cells();
-    let variant = CellModel::load(&bile_spec, &dir).unwrap();
+    let variant = CellModel::load(&bile_spec, &common::cells::fields(), &dir).unwrap();
     let with_bile = PhaseShares {
         blood: POROSITY,
         bile: 0.005,
@@ -663,6 +697,7 @@ fn one_voxel<R: CellReal>(model: &CellModel, shares: PhaseShares, h: f64) -> One
         shares,
         volume,
         storage: shares.blood * t * volume,
+        bile_storage: 0.0,
     };
     let size = |k: usize| voxel::cells::size(model, shares, k, t, volume);
     let mut stored: Vec<R> = (model.stored.iter())
@@ -677,6 +712,7 @@ fn one_voxel<R: CellReal>(model: &CellModel, shares: PhaseShares, h: f64) -> One
         let cell = CellState {
             u: &mut u,
             register: &mut register,
+            bile: None,
             stored: &mut stored,
             h: &mut h,
         };
@@ -782,7 +818,7 @@ fn a_bile_compartment_needs_a_bile_share_of_the_tissue() {
     // refused, and so are shares which leave the hepatocytes nothing.
     let (problem, flow) = tissue_box(|_| 1.0);
     let (spec, dir) = bile_cells();
-    let model = Arc::new(CellModel::load(&spec, &dir).unwrap());
+    let model = Arc::new(CellModel::load(&spec, &common::cells::fields(), &dir).unwrap());
     for (bile, expected) in [
         (
             0.0,
@@ -796,6 +832,7 @@ fn a_bile_compartment_needs_a_bile_share_of_the_tissue() {
         let error = Cells::new(
             Arc::clone(&model),
             &mut transport,
+            None,
             bile,
             1,
             Precision::Double,
@@ -812,10 +849,179 @@ fn a_bile_compartment_needs_a_bile_share_of_the_tissue() {
     let mut cells = Cells::new(
         Arc::clone(&model),
         &mut transport,
+        None,
         0.005,
         1,
         Precision::Double,
     )
     .unwrap();
     split_step(&mut transport, &mut cells, 0.0, SPLIT).unwrap();
+}
+
+#[test]
+fn two_links_keep_every_voxel_closed() {
+    // The variant of the bile phase linked to the blood and the bile, each voxel alone through
+    // `couple` in double: random blood, bile and amounts in the cell, one split step. The law of
+    // the links' total in mmol, the blood's and the bile's amounts and the cell's states, is the
+    // same after the step to 1e-15 of itself; and the bile's amount after is the model's bile
+    // species as the integrator left it, `volume y[bile]` (its concentration that over its
+    // storage), bit for bit: the point integrated here as `couple` integrates it.
+    let (spec, dir) = two_links();
+    let model = CellModel::load(&spec, &fields(), &dir).unwrap();
+    let (blood_link, bile_link) = (model.blood_link().state, model.bile_link().unwrap().state);
+    let volume = VOXEL_UM.powi(3);
+    let fractions = tissue_fractions();
+    let integrator = HostIntegrator::<f64>::new(&model).unwrap();
+    let mut scratch = CellScratch::new(&model);
+    let m = model.stored.len();
+    let n = fractions.len();
+    let random = random_state(n * (m + 2), 23);
+    let atol = model.integration_atol(BILE_SHARES);
+    // The law's total in mmol: its states in units of the voxel's volume, the links' from their
+    // fields' amounts.
+    let total = |amount: f64, bile: f64, stored: &[f64]| {
+        let mut sum = model.law_weight(blood_link) * amount / volume
+            + model.law_weight(bile_link) * bile / volume;
+        for (j, &k) in model.stored.iter().enumerate() {
+            sum += model.law_weight(k) * stored[j];
+        }
+        physical(sum, volume)
+    };
+    let (mut worst, mut uptake) = (0.0f64, 0.0f64);
+    for (i, &t) in fractions.iter().enumerate() {
+        let t32 = t as f32;
+        let (storage, bile_storage) = (
+            POROSITY * f64::from(t32) * volume,
+            BILE * f64::from(t32) * volume,
+        );
+        let (mut u, mut ub) = (random[i], random[n + i]);
+        let mut stored: Vec<f64> = (model.stored.iter().enumerate())
+            .map(|(j, &k)| match model.species[k] {
+                true => 0.1 * t * random[2 * n + i * m + j],
+                false => 0.0,
+            })
+            .collect();
+        let before = total(storage * u, bile_storage * ub, &stored);
+        // The point as `couple` integrates it.
+        let mut y = vec![0.0; model.source.state_ids.len()];
+        for (j, &k) in model.stored.iter().enumerate() {
+            y[k] = stored[j];
+        }
+        y[blood_link] = storage * u / volume;
+        y[bile_link] = bile_storage * ub / volume;
+        let p: Vec<f64> = model.point(BILE_SHARES, f64::from(t32), volume).collect();
+        let mut h_of = 0.0;
+        let span = SPLIT / model.time_unit_s;
+        let run = integrator.integrate(
+            [0.0, span],
+            &mut y,
+            &p,
+            &mut h_of,
+            model.rtol,
+            atol,
+            model.max_steps,
+        );
+        assert_eq!(run.status, 0, "voxel {i}");
+        let after_bile = volume * y[bile_link].max(0.0);
+        let expected_ub = if after_bile <= 0.0 {
+            0.0
+        } else {
+            after_bile / bile_storage
+        };
+
+        let (mut register, mut bile_register, mut h) = (0.0, 0.0, 0.0);
+        let voxel = Voxel {
+            tissue: t32,
+            shares: BILE_SHARES,
+            volume,
+            storage,
+            bile_storage,
+        };
+        let cell = CellState {
+            u: &mut u,
+            register: &mut register,
+            bile: Some(LinkState {
+                u: &mut ub,
+                register: &mut bile_register,
+            }),
+            stored: &mut stored,
+            h: &mut h,
+        };
+        let coupled = couple(&model, &integrator, 0.0, SPLIT, voxel, cell, &mut scratch);
+        assert_eq!(coupled.status, 0, "voxel {i}");
+        assert_eq!(
+            ub.to_bits(),
+            expected_ub.to_bits(),
+            "voxel {i}: the bile {ub:e}, the model's {expected_ub:e}"
+        );
+        assert!(
+            u >= 0.0 && ub >= 0.0 && stored.iter().all(|&y| y >= 0.0),
+            "voxel {i}"
+        );
+        let after = total(storage * u, bile_storage * ub, &stored);
+        worst = worst.max(((after - before) / before).abs());
+        uptake = uptake.max((bile_storage * ub - bile_storage * random[n + i]).abs());
+    }
+    eprintln!("per voxel: worst relative change of the law's total {worst:.3e}");
+    assert!(uptake > 0.0, "the bile took nothing from the cells");
+    assert!(worst <= 1e-15, "{worst:e}");
+
+    // All voxels of the box through the cells, the blood's and the bile's fields closed but for
+    // the cells: the law's amount, the blood's, the bile's and the cells', closes.
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let mut blood = closed(&problem, &flow, 0.0, 1);
+    blood.set_state(&random_state(blood.cells(), 13)).unwrap();
+    let bile_problem = bile_of(&problem);
+    let bile_plan = plan_at(
+        &bile_problem,
+        &flow,
+        &still_bile(0.3),
+        &VoxelOptions::default(),
+        SPLIT,
+    );
+    let mut bile = Transport::new(bile_plan, 1).unwrap();
+    let model = Arc::new(model);
+    let mut cells = Cells::new(
+        Arc::clone(&model),
+        &mut blood,
+        Some(&mut bile),
+        BILE,
+        1,
+        Precision::Double,
+    )
+    .unwrap();
+    let all = |blood: &Transport, bile: &Transport, cells: &Cells| {
+        blood.amounts().unwrap().tissue
+            + model.bile_weight() * bile.amounts().unwrap().tissue
+            + cells.amounts().unwrap().coupled
+    };
+    let before = all(&blood, &bile, &cells);
+    let bile_before = bile.amounts().unwrap().tissue;
+    for s in 0..3 {
+        let t = SPLIT * s as f64;
+        blood.advance(t + SPLIT / 2.0).unwrap();
+        bile.advance(t + SPLIT / 2.0).unwrap();
+        cells
+            .step(&mut blood, Some(&mut bile), t, t + SPLIT)
+            .unwrap();
+        blood.advance(t + SPLIT).unwrap();
+        bile.advance(t + SPLIT).unwrap();
+    }
+    let after = all(&blood, &bile, &cells);
+    let relative = ((after - before) / before).abs();
+    let bile_after = bile.amounts().unwrap().tissue;
+    eprintln!(
+        "the box: relative change of the law's total {relative:.3e}; the bile's amount \
+         {bile_before:.6e} -> {bile_after:.6e} mM um^3"
+    );
+    assert!(bile_after > bile_before, "the cells excreted nothing");
+    assert!(relative <= 1e-12, "{relative:e}");
+    // The cells step with the bile of their transport alone, and with a bile with a bile link.
+    let error = cells.step(&mut blood, None, 15.0, 20.0).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the cells step with the bile of the transport they were made for"),
+        "{error}"
+    );
 }

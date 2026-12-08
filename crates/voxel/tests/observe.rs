@@ -77,7 +77,15 @@ impl Observed {
         let mut transport = Transport::new(plan, 1).unwrap();
         let model = cells.then(|| Arc::new(gadoxetate().0));
         let cells = (model.as_ref()).map(|model| {
-            Cells::new(Arc::clone(model), &mut transport, 0.0, 1, Precision::Double).unwrap()
+            Cells::new(
+                Arc::clone(model),
+                &mut transport,
+                None,
+                0.0,
+                1,
+                Precision::Double,
+            )
+            .unwrap()
         });
         let observation = Observation::new(
             &problem,

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use rayon::ThreadPool;
 use rayon::prelude::*;
 
-use super::coupling::{CellScratch, CellState, HostIntegrator, Voxel, couple};
+use super::coupling::{CellScratch, CellState, HostIntegrator, LinkState, Voxel, couple};
 use super::{
     CellAmounts, CellInitial, CellModel, CellStats, EachState, PhaseShares, failure, size,
 };
@@ -27,6 +27,9 @@ pub struct CpuCells {
     integrator: HostIntegrator<f64>,
     /// The plan of the transport the cells exchange with.
     plan: Arc<TransportPlan>,
+    /// The plan of the transport of the bile's field, where the cells have a bile link: its
+    /// tissue cells are the blood's, in the same order.
+    bile: Option<Arc<TransportPlan>>,
     /// The shares of the tissue's phases, the blood's the plan's porosity.
     shares: PhaseShares,
     /// The pool the blocks run on.
@@ -54,17 +57,31 @@ struct Block {
 
 impl CpuCells {
     /// The cells of the tissue cells of the plan `plan` with the cell model `model` and the
-    /// tissue's phases `shares` (the blood's the plan's porosity) on a pool of `threads` threads,
-    /// each cell's stored states from [`CellModel::initial`] in its voxel, its step 0.
+    /// tissue's phases `shares` (the blood's the plan's porosity), linked to the bile's field of
+    /// the plan `bile` where the model has a bile link, on a pool of `threads` threads, each
+    /// cell's stored states from [`CellModel::initial`] in its voxel, its step 0.
     ///
-    /// Errors: [`VoxelError::Cells`] where the host build of the model fails;
-    /// [`VoxelError::Solver`] where the pool cannot be built.
+    /// Errors: [`VoxelError::Contract`] for a bile plan whose tissue cells are not the blood's;
+    /// [`VoxelError::Cells`] where the host build of the model fails; [`VoxelError::Solver`]
+    /// where the pool cannot be built.
     pub(crate) fn new(
         model: Arc<CellModel>,
         plan: Arc<TransportPlan>,
+        bile: Option<Arc<TransportPlan>>,
         shares: PhaseShares,
         threads: usize,
     ) -> Result<CpuCells, VoxelError> {
+        if let Some(bile) = &bile
+            && !(Arc::ptr_eq(&bile.tissue, &plan.tissue)
+                && bile.dims == plan.dims
+                && bile.tissue_cells == plan.tissue_cells)
+        {
+            return Err(super::invalid(
+                "the cells link the blood and the bile of one tissue: the two fields' plans \
+                 have other tissue cells"
+                    .into(),
+            ));
+        }
         let integrator = HostIntegrator::new(&model)?;
         let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
             .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
@@ -91,6 +108,7 @@ impl CpuCells {
             model,
             integrator,
             plan,
+            bile,
             shares,
             pool,
             voxels,
@@ -104,14 +122,39 @@ impl CpuCells {
         &self.plan
     }
 
-    /// The step of every cell from `t0` s to `t1` s with the blood `u` of the tissue cells
-    /// ([`couple`]), the cells in blocks on the pool, each block with its working arrays.
+    /// The plan of the transport of the bile's field, where the cells have a bile link.
+    pub(crate) fn bile_plan(&self) -> Option<&Arc<TransportPlan>> {
+        self.bile.as_ref()
+    }
+
+    /// The step of every cell from `t0` s to `t1` s with the blood `u` and, with a bile link,
+    /// the bile `bile` of the tissue cells ([`couple`]), the cells in blocks on the pool, each
+    /// block with its working arrays.
     ///
     /// Errors: [`VoxelError::CellStep`] naming the lowest failing voxel;
     /// [`VoxelError::Solver`] for a status the integrator does not define. After an error the
     /// cells and the blood are partly stepped (the blocks before and beside the failing one have
     /// stepped, a failing block up to its failing cell), so the run cannot continue from them.
-    pub(crate) fn step(&mut self, u: &mut [f64], t0: f64, t1: f64) -> Result<(), VoxelError> {
+    ///
+    /// # Panics
+    ///
+    /// Where `bile` is given without a bile link or not given with one.
+    pub(crate) fn step(
+        &mut self,
+        u: &mut [f64],
+        bile: Option<&mut [f64]>,
+        t0: f64,
+        t1: f64,
+    ) -> Result<(), VoxelError> {
+        assert_eq!(
+            bile.is_some(),
+            self.bile.is_some(),
+            "the bile of a bile link"
+        );
+        // Without a bile link an empty bile, whose blocks are empty.
+        let mut none: [f64; 0] = [];
+        let bile_u: &mut [f64] = bile.unwrap_or(&mut none);
+        let linked = self.bile.is_some();
         let width = self.model.stored.len() + 1;
         let (model, integrator, plan, voxels, shares) = (
             &self.model,
@@ -120,13 +163,21 @@ impl CpuCells {
             &self.voxels,
             self.shares,
         );
+        let bile_plan = self.bile.as_deref();
         let volume = plan.grid.voxel_volume_um3();
         let cells = &mut self.cells;
         let blocks: Vec<Block> = self.pool.install(|| {
+            let bile_blocks: Vec<&mut [f64]> = match linked {
+                true => bile_u.chunks_mut(BLOCK).collect(),
+                false => (0..voxels.len().div_ceil(BLOCK))
+                    .map(|_| Default::default())
+                    .collect(),
+            };
             (cells.par_chunks_mut(BLOCK * width))
                 .zip(u.par_chunks_mut(BLOCK))
+                .zip(bile_blocks)
                 .enumerate()
-                .map(|(b, (cells, u))| {
+                .map(|(b, ((cells, u), bile_u))| {
                     let mut block = Block::default();
                     let mut scratch = CellScratch::new(model);
                     for (i, (cell, u)) in cells.chunks_mut(width).zip(u).enumerate() {
@@ -136,13 +187,19 @@ impl CpuCells {
                             shares,
                             volume,
                             storage: plan.storage[c],
+                            bile_storage: bile_plan.map_or(0.0, |p| p.storage[c]),
                         };
                         let (h, stored) = cell.split_first_mut().expect("a cell's step");
-                        // The blood in double: no rounding for the register to keep.
-                        let mut register = 0.0;
+                        // The fields in double: no rounding for the registers to keep.
+                        let (mut register, mut bile_register) = (0.0, 0.0);
+                        let bile = (bile_u.get_mut(i)).map(|u| LinkState {
+                            u,
+                            register: &mut bile_register,
+                        });
                         let state = CellState {
                             u,
                             register: &mut register,
+                            bile,
                             stored,
                             h,
                         };
@@ -279,15 +336,12 @@ impl CpuCells {
     }
 }
 
-/// The states of the conservation law of the coupled species of `model` but that species, by
-/// their place among the stored states, each with its coefficient over the coupled species'.
+/// The states of the conservation law of the linked species of `model` but the linked ones, by
+/// their place among the stored states, each with its coefficient over the blood species'.
 pub(crate) fn coupled_terms(model: &CellModel) -> Vec<(usize, f64)> {
-    let w_link = (model.law.iter())
-        .find(|&&(k, _)| k == model.link)
-        .map(|&(_, w)| w)
-        .expect("the coupled species is in its law (CellModel::load)");
+    let w_link = model.law_weight(model.blood_link().state);
     (model.law.iter())
-        .filter(|&&(k, _)| k != model.link)
+        .filter(|&&(k, _)| !model.is_linked(k))
         .map(|&(k, w)| (stored_index(model, k), w / w_link))
         .collect()
 }

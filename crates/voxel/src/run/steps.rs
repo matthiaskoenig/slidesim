@@ -1,7 +1,7 @@
 //! The steps of a run ([`steps`]): every field of the study driven together from stop to stop
-//! ([`super::transport::stops`]), the cells coupled to the blood of their field by Strang
-//! splitting, the totals taken at every stop and the fields handed to the store's writer at every
-//! output time.
+//! ([`super::transport::stops`]), the cells coupled to the blood of their field and the bile of
+//! theirs by Strang splitting, the totals taken at every stop and the fields handed to the
+//! store's writer at every output time.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use contracts::{
 
 use super::output::{OutputJob, Writer};
 use super::transport::{
-    CellCurves, Curves, PROGRESS_EVERY, Stop, cells_progress, field_totals, progress,
+    Balance, CellCurves, Curves, PROGRESS_EVERY, Stop, cells_progress, field_totals, progress,
 };
 use crate::VoxelError;
 use crate::cells::{CellModel, Cells};
@@ -86,7 +86,8 @@ impl Field<'_> {
     }
 }
 
-/// The cells of a run, coupled to the blood of one of its fields.
+/// The cells of a run, coupled to the blood of one of its fields and, with a bile link, the bile
+/// of another.
 pub(super) struct CellRun {
     /// The cells.
     cells: Cells,
@@ -94,8 +95,11 @@ pub(super) struct CellRun {
     model: Arc<CellModel>,
     /// The study's `cells` section.
     spec: CellsSpec,
-    /// The field they are coupled to, by its place among the study's fields.
+    /// The field of the blood they are coupled to, by its place among the study's fields.
     field: usize,
+    /// The field of the bile they are coupled to, by its place among the study's fields, where
+    /// the cells have a bile link.
+    bile: Option<usize>,
     /// The wall time of their setup in s: the model's code generated and compiled, the cells'
     /// states made.
     setup: f64,
@@ -105,12 +109,14 @@ pub(super) struct CellRun {
 
 impl CellRun {
     /// The cells `cells` of the model `model` of the study's `cells` section `spec`, coupled to
-    /// the field at the place `field` among the study's fields, whose setup took `setup` s.
+    /// the field at the place `field` among the study's fields and, with a bile link, to the
+    /// field at the place `bile`, whose setup took `setup` s.
     pub(super) fn new(
         cells: Cells,
         model: Arc<CellModel>,
         spec: CellsSpec,
         field: usize,
+        bile: Option<usize>,
         setup: f64,
     ) -> CellRun {
         CellRun {
@@ -118,6 +124,7 @@ impl CellRun {
             model,
             spec,
             field,
+            bile,
             setup,
             steps: Duration::ZERO,
         }
@@ -210,14 +217,16 @@ pub(super) struct Stepped {
 /// `cells` the interval of their field to a stop is cut into split steps at the multiples of
 /// `cells.split_step` from time 0 ([`split_end`]), the stop ending the last however short (an
 /// output time inside a split step ends it there; curve times, at multiples of the split step,
-/// end none early): each split step from `t` to `t + tau` advances the cells' field to `t + tau
-/// / 2`, steps the cells from `t` to `t + tau` with its blood ([`Cells::step`]), and advances it
-/// to `t + tau` (Strang splitting), each half in whole steps of the transport's step and its
-/// rest as [`Transport::advance`] does; every other field advances from stop to stop, as
-/// without cells, so the cells change no other field's numbers. At every stop it
-/// takes each field's totals, with the amounts of the cells in their field's
-/// ([`Curves::take`], the tags of its phase), and the observation's curves where it takes them
-/// (of the fields of the blood phase, [`Observation::at`], [`crate::observe::Snapshot::curves`]);
+/// end none early): each split step from `t` to `t + tau` advances the cells' field (and with a
+/// bile link the bile's field) to `t + tau / 2`, steps the cells from `t` to `t + tau` with its
+/// blood (and the bile's, [`Cells::step`]), and advances both to `t + tau` (Strang splitting),
+/// each half in whole steps of the transport's step and its rest as [`Transport::advance`]
+/// does; every other field advances from stop to stop, as without cells, so the cells change no
+/// other field's numbers. At every stop it takes each field's totals, with the amounts of the
+/// cells in their field's and with a bile link the bile's field's in the blood's field's balance
+/// ([`Curves::take`], [`Balance`], the tags of its phase), and the observation's curves where it
+/// takes them (of the fields of the blood phase, [`Observation::at`],
+/// [`crate::observe::Snapshot::curves`]);
 /// at each output time it submits the observation's images to `writer` one at a time
 /// ([`crate::observe::Snapshot::images`]) and each field's levels ([`Transport::field_levels`],
 /// each coarse level weighted by the volume of the field's phase in its voxels), each image from
@@ -243,13 +252,23 @@ pub(super) fn steps(
     writer: &Writer,
 ) -> Result<Stepped, VoxelError> {
     let coupled = cells.as_ref().map(|cells| cells.field);
+    let linked = cells.as_ref().and_then(|cells| cells.bile);
+    let bile_weight = cells
+        .as_ref()
+        .map_or(0.0, |cells| cells.model.bile_weight());
+    let ids: Vec<String> = fields.iter().map(|f| f.spec.id.clone()).collect();
     let mut fields: Vec<Field<'_>> = (fields.into_iter().enumerate())
         .map(|(i, run_of)| {
             let of_cells = (cells.as_ref())
                 .filter(|cells| cells.field == i)
                 .map(|cells| CellCurves::new(&cells.model));
+            let balance = match (coupled, linked) {
+                (Some(blood), Some(bile)) if blood == i => Balance::WithBile(ids[bile].clone()),
+                (Some(blood), Some(bile)) if bile == i => Balance::InBlood(ids[blood].clone()),
+                _ => Balance::Own,
+            };
             Field {
-                curves: Curves::new(run.terminals, run_of.spec.phase, of_cells),
+                curves: Curves::new(run.terminals, run_of.spec.phase, of_cells, balance),
                 run: run_of,
                 steps: Duration::ZERO,
                 output: 0.0,
@@ -265,31 +284,43 @@ pub(super) fn steps(
     let (mut curves_time, mut volumes_time, mut images_output) = (0.0, 0.0, 0.0);
     for stop in run.stops {
         if let Some(cells) = &mut cells {
-            // The field of the cells in split steps from the last stop to this one, ending at
+            // The fields of the cells in split steps from the last stop to this one, ending at
             // the multiples of the split step between them; none at a stop at the time already
-            // reached (time 0). Each split step: the field to its half, the cells over the
-            // whole of it, the field to its end.
-            let field = &mut fields[cells.field];
+            // reached (time 0). Each split step: the fields to its half, the cells over the
+            // whole of it, the fields to its end.
+            let (field, mut bile) = blood_and_bile(&mut fields, cells.field, cells.bile);
             let mut t = now;
             while t < stop.t {
                 let t1 = split_end(t, stop.t, cells.spec.split_step);
-                field.advance(t + 0.5 * (t1 - t), run.end)?;
+                let half = t + 0.5 * (t1 - t);
+                field.advance(half, run.end)?;
+                if let Some(bile) = &mut bile {
+                    bile.advance(half, run.end)?;
+                    bile.settle()?;
+                }
                 field.settle()?;
                 let stepping = Instant::now();
-                (cells.cells).step(&mut field.run.transport, t, t1)?;
+                let bile_transport = bile.as_mut().map(|b| &mut b.run.transport);
+                (cells.cells).step(&mut field.run.transport, bile_transport, t, t1)?;
                 cells.steps += stepping.elapsed();
                 field.advance(t1, run.end)?;
+                if let Some(bile) = &mut bile {
+                    bile.advance(t1, run.end)?;
+                }
                 t = t1;
             }
-            // The last half step's work waited for here, so it counts in the field's time, not
+            // The last half step's work waited for here, so it counts in the fields' time, not
             // in the wait of the cells' totals which follow at the stop (their time is their
             // kernels' alone).
             field.settle()?;
+            if let Some(bile) = &mut bile {
+                bile.settle()?;
+            }
         }
         // Every other field (each one without cells) straight to the stop, as without cells:
         // the cells change none of its numbers.
         for (i, field) in fields.iter_mut().enumerate() {
-            if coupled != Some(i) {
+            if coupled != Some(i) && linked != Some(i) {
                 field.advance(stop.t, run.end)?;
                 if coupled.is_some() {
                     // Its work waited for here, in its own time, not in the wait of the cells'
@@ -308,10 +339,25 @@ pub(super) fn steps(
             }
             None => None,
         };
+        // The bile's field of the cells first: the blood's field's balance holds what it holds.
+        let in_bile = match linked {
+            Some(i) => {
+                let field = &mut fields[i];
+                let taking = Instant::now();
+                let held = field.curves.take(&field.run.transport, None, None)?;
+                field.steps += taking.elapsed();
+                Some(held.times(bile_weight))
+            }
+            None => None,
+        };
         for (i, field) in fields.iter_mut().enumerate() {
+            if linked == Some(i) {
+                continue;
+            }
             let taking = Instant::now();
             let of_cells = in_cells.as_ref().filter(|_| coupled == Some(i));
-            field.curves.take(&field.run.transport, of_cells)?;
+            let bile = in_bile.filter(|_| coupled == Some(i));
+            field.curves.take(&field.run.transport, of_cells, bile)?;
             field.steps += taking.elapsed();
         }
         // The observation's fields are those of the blood phase.
@@ -390,9 +436,15 @@ pub(super) fn steps(
         curves_time,
         volumes_time,
     };
-    for field in fields {
+    // The bile's field of the cells reports the balance it is part of, the blood's field's.
+    let shared = coupled.map(|i| fields[i].curves.residual());
+    for (i, field) in fields.into_iter().enumerate() {
         let transport = &field.run.transport;
         let bound_dt = transport.bound_dt();
+        let residual = match shared {
+            Some(shared) if linked == Some(i) => shared,
+            _ => field.curves.residual(),
+        };
         let summary = VoxelTransportSummary {
             field: field.run.spec.id.clone(),
             phase: field.run.spec.phase,
@@ -402,7 +454,7 @@ pub(super) fn steps(
             steps: transport.steps(),
             depth: transport.depth() as u64,
             courant: transport.courant(),
-            residual: field.curves.residual(),
+            residual,
             timings: VoxelTransportTimings {
                 plan: field.run.plan,
                 steps: field.steps.as_secs_f64(),
@@ -419,6 +471,28 @@ pub(super) fn steps(
         stepped.totals.extend(observation.totals(&curves));
     }
     Ok(stepped)
+}
+
+/// The items at the places `blood` and `bile` (where given, another place) of `items`, each
+/// mutably: the fields of the cells' blood and bile.
+///
+/// # Panics
+///
+/// Where `bile` is `blood` or a place is not among `items`.
+pub(super) fn blood_and_bile<T>(
+    items: &mut [T],
+    blood: usize,
+    bile: Option<usize>,
+) -> (&mut T, Option<&mut T>) {
+    match bile {
+        None => (&mut items[blood], None),
+        Some(bile) => {
+            assert_ne!(blood, bile, "the blood's and the bile's fields are two");
+            let [a, b] =
+                (items.get_disjoint_mut([blood, bile])).expect("two places among the fields");
+            (a, Some(b))
+        }
+    }
 }
 
 /// The end of the split step of `split` s from `t` s towards the stop at `stop` s (`t <
@@ -443,7 +517,7 @@ fn cells_summary(cells: &CellRun, coupled: &FieldRun<'_>) -> VoxelCellsSummary {
     VoxelCellsSummary {
         model: cells.spec.model.display().to_string(),
         field: coupled.spec.id.clone(),
-        species: ids[model.link].clone(),
+        species: ids[model.blood_link().state].clone(),
         states: model.stored.iter().map(|&k| ids[k].clone()).collect(),
         law: model.law.iter().map(|&(k, _)| ids[k].clone()).collect(),
         split_step: cells.spec.split_step,

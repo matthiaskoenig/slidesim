@@ -953,8 +953,12 @@ fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
         });
         let per_voxel = added as f64 / voxels as f64;
         let loaded = Study::load(&study).unwrap();
-        let model =
-            CellModel::load(loaded.cells.as_ref().unwrap(), study.parent().unwrap()).unwrap();
+        let model = CellModel::load(
+            loaded.cells.as_ref().unwrap(),
+            &loaded.fields,
+            study.parent().unwrap(),
+        )
+        .unwrap();
         let (spec, perfusion_spec, _, raw) = set_10(case.mode, case.voxel_um);
         let (sizes, observe) = rayon::ThreadPoolBuilder::new()
             .num_threads(THREADS)

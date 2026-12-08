@@ -257,7 +257,7 @@ impl Observation {
         fields: &[FieldSpec],
         model: Option<&CellModel>,
     ) -> Result<Observation, VoxelError> {
-        let coupled = model.map(|m| m.field.as_str());
+        let coupled = model.map(|m| m.blood_link().field.as_str());
         let fields = (fields.iter())
             .map(|f| {
                 Ok(ObservedField {
@@ -274,7 +274,7 @@ impl Observation {
         let cells = match model {
             Some(model) => {
                 check_cell_species(options, model)?;
-                let field = field_of("cells.species[0]", &model.field)?;
+                let field = field_of("cells.species[0]", &model.blood_link().field)?;
                 Some(CellsOf {
                     porosity: fields[field].porosity,
                     images: cell_images(model),

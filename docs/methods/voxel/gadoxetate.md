@@ -12,12 +12,12 @@
     lumen carved from the tissue in every scene of the trees mode ([Grid and
     geometry](geometry.md#the-vessel-trees-as-graphs-of-pieces)), the bile's pressure solve with
     the secretion and the blood's matching sink, the fields of the bile phase with the excreted
-    amount at `B_root`, and the summary of the bile and of the fluid balance. A run refuses a link
-    of the cells to a field of the bile phase and the regions, the MRI and the CT beside a field of
-    the bile phase, naming what is missing. To come, as designed on this page in the sections
-    marked so: the cells coupled to the blood and the bile, the MRI and CT of the agent in bile,
-    and the default of the bile's permeability `k`, calibrated so that the highest bile pressure
-    in set 10 stays near 2 kPa; its value follows with that calibration.
+    amount at `B_root`, the summary of the bile and of the fluid balance, and the cells coupled to
+    the blood and the bile with the balance of the agent over both phases. A run refuses the
+    regions, the MRI and the CT beside a field of the bile phase, naming what is missing. To
+    come, as designed on this page in the sections marked so: the MRI and CT of the agent in
+    bile, and the default of the bile's permeability `k`, calibrated so that the highest bile
+    pressure in set 10 stays near 2 kPa; its value follows with that calibration.
 
 Gadoxetate (Gd-EOB-DTPA) is a contrast agent of the liver's MRI that the hepatocytes take up from
 the blood and excrete into the bile. Its signal over the first minutes shows the blood and the
@@ -128,8 +128,9 @@ the voxel's \(\beta\, \theta\, V\).
 absolute tolerance, one number for every state of every voxel, is `cells.atol` times
 \(\min(\phi, 1 - \phi - \beta)\), the same in every voxel, so the error control of the blood's,
 the hepatocytes' and the bile's states does not depend on the voxel's size (that of a
-compartment of a fixed size does: [Cell models](cells.md#the-ode-per-voxel)). The bile's share is left out of the minimum: \(\beta\) is 30 times below
-\(\phi\) at the defaults and would tighten every state by that much, while the bile's
+compartment of a fixed size does: [Cell models](cells.md#the-ode-per-voxel)). The bile's share
+is left out of the minimum: \(\beta\) is 30 times below \(\phi\) at the defaults and would
+tighten every state by that much, while the bile's
 concentrations are already controlled to about \(3 \times 10^{-8}\) mM at the shipped studies'
 `cells.atol` of \(10^{-9}\) mM in a voxel all tissue ([Cell models](cells.md#the-ode-per-voxel)).
 
@@ -143,8 +144,8 @@ wells and the V root. The hepatocytes take the agent up (OATP1B1, OATP1B3), retu
 blood (MRP3) and excrete it into the bile (MRP2). They secrete agent-free water from the blood into
 the bile, which carries the agent through the B wells and the B tree to the B root, where it
 leaves as the excreted amount. The B tree is a graph of its own with its lumen carved; the bile's
-flow, the secretion and the agent in the bile are solved, the hepatocytes' share of the agent
-with the cells' link to the bile to come.</figcaption>
+flow, the secretion, the hepatocytes' hand-over of the agent and the agent in the bile are
+solved.</figcaption>
 </figure>
 
 The vessel sets hold four trees: the arterial A and the portal P bring the blood, the venous V takes
@@ -173,11 +174,11 @@ bile by secretion, without the agent.
 
 !!! info "To come"
 
-    The bile's pressure solve with the secretion and the blood's sink, the bile field and the
-    summary of the bile are implemented, on the contract of `study.bile` and the transport with
-    volume sources; the cells' link to the bile field and the observation of the agent in bile
-    follow this design. Until they come, a run refuses a link of the cells to a field of the bile
-    phase and the regions, the MRI and the CT beside a field of the bile phase.
+    The bile's pressure solve with the secretion and the blood's sink, the bile field, the cells'
+    link to it and the summary of the bile are implemented, on the contract of `study.bile` and
+    the transport with volume sources; the observation of the agent in bile follows this design.
+    Until it comes, a run refuses the regions, the MRI and the CT beside a field of the bile
+    phase.
 
 The hepatocytes secrete bile fluid into the canaliculi at a constant rate \(s\) per volume of
 tissue (`bile.secretion_per_s`). The bile flows through the bile phase by Darcy's law, with the
@@ -254,17 +255,19 @@ step](transport.md#the-implicit-step)).
 field ged_bile (2) are transported over the first half step; the cell models then run over the
 whole step in every voxel, closed, from the blood and the bile the transport left (3); the blood
 field takes the rest of the conservation law's total and the bile field the model's ged_bi
-exactly, and both finish the step (4, 5). Implemented today: the blood alone (1, 3, 4). Dashed:
-to come.</figcaption>
+exactly, and both finish the step (4, 5). Without a bile link the blood takes part alone (1, 3
+and 4).</figcaption>
 </figure>
 
 The cells and the transport are coupled by Strang splitting over a split step \(\tau\)
 (`cells.split_step`, 5 s in the shipped studies; [Cell
 models](cells.md#coupling-strang-splitting)): half a step of transport, the whole step of the
-cell models, half a step of transport. Today one link couples the model's `ged_ext` to the
-blood field `ged`. With the bile phase two links do: `ged_ext` to the blood field `ged` and
-`ged_bi` to the bile field `ged_bile`; the two fields exchange nothing during transport, so the
-split step transports each over its half step in turn.
+cell models, half a step of transport. With the blood alone one link couples the model's
+`ged_ext` to the blood field `ged`. With the bile phase two links do: `ged_ext` to the blood field
+`ged` and `ged_bi` to the bile field `ged_bile` (`cells.species`, the field's phase deciding the
+compartment of its species, `cells.volumes.blood` or `cells.volumes.bile`); the two fields
+exchange nothing during transport, so the split step transports each over its half step in
+turn.
 
 During the cell step each voxel is closed: the model's linked species start from the fields'
 amounts in the voxel, the other states where the voxel's last step left them, and the total of the
@@ -273,24 +276,24 @@ onto the law ([Conservation](cells.md#coupling-strang-splitting)) the two links 
 differently:
 
 - **The bile species exactly.** The bile field's amount in the voxel becomes the model's `ged_bi`
-  amount as it is: what MRP2 excreted over the step is what the bile field receives.
+  amount as it is, \(A_{\mathrm{bile}}' = H\, y_{\mathrm{ged\_bi}}\) (not below 0, the species set
+  to 0 there before the projection, which leaves the linked species alone): what MRP2 excreted
+  over the step is what the bile field receives.
 - **The blood species by the residual.** The blood takes the rest of the law's total, the total
   less the hepatocytes' and the bile's amounts, as with one link today: the projection's
   residual lands in the blood, and the voxel's sum of blood, hepatocytes and bile is the total
   before the step to the rounding of double.
 
 So a voxel changes its amount of agent only by transport. The two links must lie in one
-conservation law, which the variant's do (`ged_ext`, `ged`, `ged_bi`); the load of the cells will
-refuse links in different laws.
+conservation law, which the variant's do (`ged_ext`, `ged`, `ged_bi`); the load of the cells
+refuses links in different laws, naming both species. On a CUDA device the kernel holds, per
+voxel of the blood's field, the slot of the bile's field of the same voxel (4 bytes per voxel
+more); in double it follows the CPU within 1e-10 (the test
+`gpu_double_two_links_equal_the_cpu_to_1e_10`), and in `float` each voxel's pool of the law, its
+blood and its bile with their registers and the hepatocytes' agent, moves by at most the rounding
+of double over an hour (`two_links_in_float_drift_less_than_1e_6_per_hour`).
 
 ## Balances
-
-!!! info "To come"
-
-    The summary's fluid balance and the balance of each field in its own phase, of the blood and
-    of the bile ([Conservation](transport.md#conservation)), are implemented; the agent balance
-    over both phases comes with the cells' link to the bile field, which hands the agent from one
-    phase to the other.
 
 **Fluid.** The blood enters at A and P and leaves at V and, as secretion, into the bile, which
 leaves at B:
@@ -319,8 +322,14 @@ root and \(C\) the continuity amounts of the two fields
 M(t) - M(0) = \int_0^t (J_A + J_P)\, dt' - \int_0^t (J_V + J_B)\, dt' + C,
 \]
 
-to \(10^{-12}\) relative in double, as today's balance of a blood field. The secretion books no
-amount, its water carrying no agent. No concentration in any phase is negative.
+to \(10^{-12}\) relative in double, as the balance of a blood field alone. The blood field's
+`<id>.residual` is this balance with the cells linked to both fields (the bile field's amounts
+counted in the units of the blood's by the law's coefficients, 1 for the variant's); the bile field
+has no residual of its own, the cells moving agent into it, and its summary reports the blood
+field's. The secretion books no amount, its water carrying no agent. No concentration in any phase
+is negative. In set 10 with trees at 1000 um, `bile.k` 1e-3, the bolus and the variant over 300 s
+in double the residual stays at 3.7e-16; the bile then holds 4.8e11 mM um^3 of the agent and
+6.8e10 have left at B (the test `a_bile_study_with_cells_balances_to_1e_12`).
 
 ## References
 

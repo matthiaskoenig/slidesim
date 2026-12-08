@@ -1,19 +1,21 @@
 //! The coupled step of one voxel's cell model over a split step ([`couple`]), the reference the
 //! CUDA kernel repeats operation for operation.
 //!
-//! The cell model of a voxel holds the voxel's blood amount of the coupled field as its coupled
-//! species, `y[link] = A / volume`: the model's amounts are in units of the voxel's volume, its
-//! compartments the voxel's phases in those units ([`CellModel::point`]). Before the step the
-//! total `T_j` of every conservation law of the model is taken in double, the coupled species'
-//! term from the blood's amount in double; after the integration each species below 0 goes to 0,
-//! each law is projected back onto its total by scaling its states but the coupled one, and the
-//! blood gets what the coupled law leaves for it:
-//! `A' = volume (T - sum_{k in law, k != link} w_k y_k) / w_link`. So the voxel's total of the
+//! The cell model of a voxel holds the voxel's amount of each linked field in the field's phase as
+//! the linked species ([`CellModel::links`]), `y[link] = A / volume`: the model's amounts are in
+//! units of the voxel's volume, its compartments the voxel's phases in those units
+//! ([`CellModel::point`]). Before the step the total `T_j` of every conservation law of the model
+//! is taken in double, each linked species' term from its field's amount in double; after the
+//! integration each species below 0 goes to 0, each law is projected back onto its total by
+//! scaling its states but the linked ones, the bile takes the model's bile species as it is,
+//! `A_bile' = volume y[bile]`, and the blood gets what the law of the links leaves for it:
+//! `A' = volume (T - sum_{k in law, k != blood} w_k y_k) / w_blood`. So the voxel's total of the
 //! law is exact by construction to the rounding of double, and the exchange with the blood is
-//! `A - A'`. In single precision the cell model's states and the blood's concentration
-//! are `float`s: the register of the voxel keeps what the rounding of the concentration leaves
-//! out of `A'`, and the totals do not see the rounding of `A / volume` to the integrator's
-//! input, so a voxel's total closes in single as in double.
+//! `A - A'`, with the bile `A_bile - A_bile'`. In single precision the cell model's states and
+//! the fields' concentrations are `float`s: the register of each field's voxel keeps what the
+//! rounding of the concentration leaves out of its amount, and the totals do not see the
+//! rounding of `A / volume` to the integrator's input, so a voxel's total closes in single as in
+//! double.
 
 use std::fmt;
 use std::sync::Arc;
@@ -118,13 +120,13 @@ impl<R: CellReal> fmt::Debug for HostIntegrator<R> {
 /// The end of one point's integration: its status (0 at `t1`, 1 where its step fell below
 /// `1e-10` of the interval, 2 where it made the most step attempts) and its step attempts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Integrated {
+pub struct Integrated {
     /// The status.
-    status: i32,
+    pub status: i32,
     /// The accepted step attempts.
-    accepted: u64,
+    pub accepted: u64,
     /// The rejected step attempts.
-    rejected: u64,
+    pub rejected: u64,
 }
 
 impl<R: CellReal> HostIntegrator<R> {
@@ -154,7 +156,7 @@ impl<R: CellReal> HostIntegrator<R> {
     ///
     /// Where `y` or `p` is not of the sizes of the model's point.
     #[allow(clippy::too_many_arguments)]
-    fn integrate(
+    pub fn integrate(
         &self,
         [t0, t1]: [R; 2],
         y: &mut [R],
@@ -203,9 +205,23 @@ pub struct Voxel {
     /// The voxel's blood volume in um^3, `shares.blood * tissue * volume`: the storage of its cell
     /// in the transport ([`crate::transport::TransportPlan::storage`]), its one source.
     pub storage: f64,
+    /// The voxel's bile volume in um^3, `shares.bile * tissue * volume`: the storage of its cell
+    /// in the transport of the bile's field; 0 where the cells have no bile link.
+    pub bile_storage: f64,
 }
 
-/// What the coupling of a voxel changes: its blood and its cell.
+/// What the coupling of a voxel changes of the bile's field: its concentration and register.
+#[derive(Debug)]
+pub struct LinkState<'a, R> {
+    /// The concentration of the voxel's bile in mM.
+    pub u: &'a mut R,
+    /// The register: in single precision the amount in mM um^3 the rounding of `u` to `REAL`
+    /// left out; 0 in double.
+    pub register: &'a mut f64,
+}
+
+/// What the coupling of a voxel changes: its blood, its bile where the cells have a bile link,
+/// and its cell.
 #[derive(Debug)]
 pub struct CellState<'a, R> {
     /// The concentration of the voxel's blood in mM.
@@ -213,6 +229,8 @@ pub struct CellState<'a, R> {
     /// The register: in single precision the amount in mM um^3 the rounding of `u` to `REAL`
     /// left out; 0 in double.
     pub register: &'a mut f64,
+    /// The voxel's bile, where the cells have a bile link ([`CellModel::bile_link`]).
+    pub bile: Option<LinkState<'a, R>>,
     /// The stored states of the cell ([`CellModel::stored`]), in the model's units.
     pub stored: &'a mut [R],
     /// The step of the cell in the model's time, 0 for an estimate.
@@ -227,7 +245,7 @@ pub struct CellScratch<R> {
     p: Vec<R>,
     /// The states of the point.
     y: Vec<R>,
-    /// The total of each law, the coupled law first.
+    /// The total of each law, the law of the links first.
     totals: Vec<f64>,
 }
 
@@ -268,28 +286,33 @@ pub struct Coupled {
 /// p     = CellModel::point(shares, t, volume)                      each to REAL
 /// atol  = CellModel::integration_atol(shares)                      double
 /// A     = S * u + register                                         double
-/// y     = [stored states], y[link] = REAL(A / volume)              the integrator's input
-/// T_j   = sum_{k in law j} w_k * x_k, x_link = A / volume, else y_k  double, k ascending
+/// B     = S_bile * u_bile + register_bile (with a bile link)       double
+/// y     = [stored states], y[blood] = REAL(A / volume), y[bile] = REAL(B / volume)
+/// T_j   = sum_{k in law j} w_k * x_k, x_blood = A / volume, x_bile = B / volume, else y_k
+///         (double, k ascending)
 /// integrate y from 0 to REAL((t1 - t0) / time_unit_s), the cell's step h, at REAL(atol)
 /// species states below 0 -> 0
 /// each law j: s_j = sum_{k in j} w_k * y_k (double); if s_j > 0: y_k = REAL(y_k * (T_j / s_j))
-///       for k in j but link; the projection the largest |T_j - s_j| / max(T_j, atol sum |w_k|)
-/// A'    = volume * (T - sum_{k in law, k != link} w_k * y_k) / w_link   (double)
+///       for k in j but the links; the projection the largest |T_j - s_j| / max(T_j, atol sum
+///       |w_k|)
+/// B'    = volume * y[bile]                                         double
+/// u_bile = B' <= 0 ? 0 : REAL(B' / S_bile); register_bile = B' - S_bile * u_bile (single only)
+/// A'    = volume * (T - sum_{k in law, k != blood} w_k * y_k) / w_blood   (double, k ascending)
 /// u     = A' <= 0 ? 0 : REAL(A' / S);  register = A' - S * u (single only)
-/// store y_k for k != link
+/// store y_k for k not linked
 /// ```
 ///
 /// The model is autonomous ([`CellModel::load`] refuses one which reads the time), so each
 /// split step runs from the model's time 0 over its length, computed in double: in single the
 /// length does not take the rounding of the absolute times, which grows with them.
 ///
-/// A failing integration ([`Coupled::status`] not 0) leaves the blood, the register, the
+/// A failing integration ([`Coupled::status`] not 0) leaves the fields, the registers, the
 /// stored states and the step as they were.
 ///
 /// # Panics
 ///
-/// Where `integrator` or `scratch` is not of `model`'s sizes or `cell.stored` is not of its
-/// stored states.
+/// Where `integrator` or `scratch` is not of `model`'s sizes, `cell.stored` is not of its stored
+/// states, or `cell.bile` is given without a bile link of `model` or not given with one.
 pub fn couple<R: CellReal>(
     model: &CellModel,
     integrator: &HostIntegrator<R>,
@@ -301,6 +324,13 @@ pub fn couple<R: CellReal>(
 ) -> Coupled {
     assert_eq!(cell.stored.len(), model.stored.len(), "the stored states");
     assert_eq!(scratch.totals.len(), 1 + model.other_laws.len(), "the laws");
+    let blood_link = model.blood_link().state;
+    let bile_link = model.bile_link().map(|l| l.state);
+    assert_eq!(
+        bile_link.is_some(),
+        cell.bile.is_some(),
+        "the voxel's bile with a bile link alone"
+    );
     let CellScratch { p, y, totals } = scratch;
     let t = f64::from(voxel.tissue);
     let storage = voxel.storage;
@@ -309,20 +339,32 @@ pub fn couple<R: CellReal>(
     }
     let atol = model.integration_atol(voxel.shares);
     let amount = storage * (*cell.u).into() + *cell.register;
+    let bile_amount =
+        (cell.bile.as_ref()).map_or(0.0, |b| voxel.bile_storage * (*b.u).into() + *b.register);
     y.fill(R::default());
     for (&k, &value) in model.stored.iter().zip(cell.stored.iter()) {
         y[k] = value;
     }
-    // The coupled term of T is the blood's amount in double, not y[link]: in single, y[link] is
+    // Each linked term of T is its field's amount in double, not y[link]: in single, y[link] is
     // A / volume rounded to `float`, which would move each voxel's total by that rounding every
-    // split step (about 6e-8 of the blood's amount). In double the two are the same.
+    // split step (about 6e-8 of the field's amount). In double the two are the same.
     let linked = amount / voxel.volume;
-    y[model.link] = R::of(linked);
+    let bile_linked = bile_amount / voxel.volume;
+    y[blood_link] = R::of(linked);
+    if let Some(k) = bile_link {
+        y[k] = R::of(bile_linked);
+    }
     let laws = || std::iter::once(&model.law).chain(&model.other_laws);
     for (law, slot) in laws().zip(totals.iter_mut()) {
         let mut total = 0.0;
         for &(k, w) in law {
-            total += w * if k == model.link { linked } else { y[k].into() };
+            total += w * if k == blood_link {
+                linked
+            } else if Some(k) == bile_link {
+                bile_linked
+            } else {
+                y[k].into()
+            };
         }
         *slot = total;
     }
@@ -356,7 +398,7 @@ pub fn couple<R: CellReal>(
         if sum > 0.0 {
             let ratio = total / sum;
             for &(k, _) in law {
-                if k != model.link {
+                if k != blood_link && Some(k) != bile_link {
                     y[k] = R::of(y[k].into() * ratio);
                 }
             }
@@ -368,10 +410,22 @@ pub fn couple<R: CellReal>(
             coupled.projection = coupled.projection.max(moved);
         }
     }
+    if let (Some(k), Some(bile)) = (bile_link, cell.bile) {
+        // The bile takes the model's bile species as it is: not negative, its amount exact.
+        let after = voxel.volume * y[k].into();
+        *bile.u = if after <= 0.0 {
+            R::default()
+        } else {
+            R::of(after / voxel.bile_storage)
+        };
+        if R::PRECISION == Precision::Single {
+            *bile.register = after - voxel.bile_storage * (*bile.u).into();
+        }
+    }
     let mut rest = 0.0;
     let mut w_link = 0.0;
     for &(k, w) in &model.law {
-        if k == model.link {
+        if k == blood_link {
             w_link = w;
         } else {
             rest += w * y[k].into();

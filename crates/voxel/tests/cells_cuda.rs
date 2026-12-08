@@ -13,9 +13,11 @@ mod common;
 
 use std::sync::Arc;
 
+use common::bile::{BILE_RTOL, bile_field, set_10_bile, set_10_phases};
 use common::cells::{
-    CUBIC_FAILING, POROSITY, bile_cells, cubic_model, engine_states, gadoxetate, inner, size,
-    still_field, tissue_box, tissue_box_at, tissue_fractions,
+    BILE, CUBIC_FAILING, POROSITY, bile_cells, bile_of, cubic_model, engine_states, fields,
+    gadoxetate, inner, size, still_bile, still_field, tissue_box, tissue_box_at, tissue_fractions,
+    two_links,
 };
 use common::reference::{Case, DEFAULT_DT};
 use common::sweep::on_cuda;
@@ -116,7 +118,7 @@ fn split_step(
     tau: f64,
 ) -> Result<(), VoxelError> {
     transport.advance(t + tau / 2.0)?;
-    cells.step(transport, t, t + tau)?;
+    cells.step(transport, None, t, t + tau)?;
     transport.advance(t + tau)
 }
 
@@ -216,15 +218,11 @@ fn gpu_double_bile_cells_equal_the_cpu_to_1e_10() {
     // third phase and its point without a fixed compartment, on the trees of 1000 um.
     let Some(dev) = cuda_or_skip() else { return };
     let (spec, dir) = bile_cells();
-    let model = Arc::new(CellModel::load(&spec, &dir).unwrap());
+    let model = Arc::new(CellModel::load(&spec, &common::cells::fields(), &dir).unwrap());
     assert!(model.bile && model.fixed.is_empty());
     let case = cases().next().unwrap();
     double_against_the_cpu(&dev, &model, BILE, &case);
 }
-
-/// The bile's share of the tissue of [`gpu_double_bile_cells_equal_the_cpu_to_1e_10`], the
-/// default `bile.fraction`.
-const BILE: f64 = 0.005;
 
 /// The cells of `model` with the bile's share `bile` on the device in double against the CPU
 /// over the run of `case` ([`END_S`]): the same split steps and step attempts, the blood, the
@@ -235,8 +233,10 @@ fn double_against_the_cpu(dev: &CudaDevice, model: &Arc<CellModel>, bile: f64, c
     let perfused = Perfused::on(dev, case);
     let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(dev, Precision::Double));
     let double = Precision::Double;
-    let mut cpu_cells = Cells::new(Arc::clone(model), &mut cpu, bile, THREADS, double).unwrap();
-    let mut gpu_cells = Cells::new(Arc::clone(model), &mut gpu, bile, THREADS, double).unwrap();
+    let mut cpu_cells =
+        Cells::new(Arc::clone(model), &mut cpu, None, bile, THREADS, double).unwrap();
+    let mut gpu_cells =
+        Cells::new(Arc::clone(model), &mut gpu, None, bile, THREADS, double).unwrap();
     assert!(matches!(gpu_cells, Cells::Cuda(_)));
     let mut worst = Worst::default();
     for s in 0..(END_S / SPLIT) as usize {
@@ -298,7 +298,15 @@ fn bits_of_a_run(
     precision: Precision,
 ) -> Vec<u64> {
     let mut transport = perfused.gpu(dev, precision);
-    let mut cells = Cells::new(Arc::clone(model), &mut transport, 0.0, THREADS, precision).unwrap();
+    let mut cells = Cells::new(
+        Arc::clone(model),
+        &mut transport,
+        None,
+        0.0,
+        THREADS,
+        precision,
+    )
+    .unwrap();
     let mut bits = Vec::new();
     for s in 0..(END_S / SPLIT) as usize {
         split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
@@ -378,7 +386,8 @@ fn gpu_cells_follow_the_engine() {
             rtol,
             ..gadoxetate.clone()
         });
-        let mut cells = Cells::new(Arc::clone(&model), &mut transport, 0.0, 1, precision).unwrap();
+        let mut cells =
+            Cells::new(Arc::clone(&model), &mut transport, None, 0.0, 1, precision).unwrap();
         for s in 0..360 {
             let t = BOX_SPLIT * s as f64;
             split_step(&mut transport, &mut cells, t, BOX_SPLIT).unwrap();
@@ -386,7 +395,7 @@ fn gpu_cells_follow_the_engine() {
         let blood = transport.tissue().unwrap();
         let states = cells.states().unwrap();
         let voxels = inner(&problem);
-        let quantities = std::iter::once((model.link, &blood))
+        let quantities = std::iter::once((model.blood_link().state, &blood))
             .chain(model.stored.iter().copied().zip(states.iter()));
         let mut worst = (0.0f64, String::new());
         for (k, ours) in quantities {
@@ -428,8 +437,15 @@ fn no_concentration_goes_negative_on_the_gpu() {
         let name = case.name();
         let perfused = Perfused::on(&dev, &case);
         let mut transport = perfused.gpu(&dev, single);
-        let mut cells =
-            Cells::new(Arc::clone(&model), &mut transport, 0.0, THREADS, single).unwrap();
+        let mut cells = Cells::new(
+            Arc::clone(&model),
+            &mut transport,
+            None,
+            0.0,
+            THREADS,
+            single,
+        )
+        .unwrap();
         let (mut blood_low, mut states_low) = (f64::INFINITY, f64::INFINITY);
         for s in 0..(END_S / SPLIT) as usize {
             let t = SPLIT * s as f64;
@@ -477,8 +493,8 @@ const DRIFT_UM: f64 = 400.0;
 
 /// The conserved pool of the coupled law of each inner voxel of `problem` in mM um^3: its blood
 /// `S u + R` (the storage `S = porosity t volume`, the concentration `u`, the register `R` of
-/// single precision) and the law's other states in the units of the blood, `volume / w_link
-/// sum_{k in law, k != link} w_k y_k`.
+/// single precision) and the law's states but the linked ones in the units of the blood, `volume
+/// / w_link sum_{k in law, k not linked} w_k y_k` (with a bile link the bile's part apart).
 fn pools(
     problem: &PerfusionProblem,
     model: &CellModel,
@@ -489,7 +505,7 @@ fn pools(
     let (u, registers) = (transport.state().unwrap(), transport.registers().unwrap());
     let stored = cells.stored().unwrap();
     let w_link = (model.law.iter())
-        .find(|&&(k, _)| k == model.link)
+        .find(|&&(k, _)| k == model.blood_link().state)
         .map(|&(_, w)| w)
         .unwrap();
     // The tissue cells in the order of their voxels: every inner voxel of the box.
@@ -498,7 +514,7 @@ fn pools(
             let t = f64::from(problem.fractions.tissue[v]);
             let storage = POROSITY * t * volume;
             let rest: f64 = (model.law.iter())
-                .filter(|&&(k, _)| k != model.link)
+                .filter(|&&(k, _)| !model.is_linked(k))
                 .map(|&(k, w)| {
                     let j = model.stored.iter().position(|&s| s == k).unwrap();
                     w * stored[j][v]
@@ -537,7 +553,7 @@ fn conserved_pools_drift_less_than_1e_6_per_hour_in_single() {
         &dev,
         single,
     );
-    let mut cells = Cells::new(Arc::clone(&model), &mut transport, 0.0, 1, single).unwrap();
+    let mut cells = Cells::new(Arc::clone(&model), &mut transport, None, 0.0, 1, single).unwrap();
     let start = pools(&problem, &model, &transport, &cells);
     for s in 0..(3600.0 / BOX_SPLIT) as usize {
         split_step(&mut transport, &mut cells, BOX_SPLIT * s as f64, BOX_SPLIT).unwrap();
@@ -546,7 +562,7 @@ fn conserved_pools_drift_less_than_1e_6_per_hour_in_single() {
     let drift = (start.iter().zip(&end))
         .map(|(&a, &b)| (b - a).abs() / a)
         .fold(0.0f64, f64::max);
-    let link = &model.source.state_ids[model.link];
+    let link = &model.source.state_ids[model.blood_link().state];
     eprintln!(
         "the largest drift of a voxel's pool over an hour in single: {drift:.3e}; the cells' \
          {link} at the end {:.6e} mM um^3",
@@ -639,6 +655,7 @@ fn a_failing_cell_model_on_the_gpu_names_its_voxel_and_status_as_the_cpu() {
         let mut cells = Cells::new(
             Arc::clone(&model),
             &mut transport,
+            None,
             0.0,
             1,
             Precision::Double,
@@ -664,7 +681,7 @@ fn a_failing_cell_model_on_the_gpu_names_its_voxel_and_status_as_the_cpu() {
         );
         let mut transport = Transport::new(plan, 1).unwrap();
         failing(&mut transport, &problem);
-        let mut cells = Cells::new(model, &mut transport, 0.0, 1, Precision::Double).unwrap();
+        let mut cells = Cells::new(model, &mut transport, None, 0.0, 1, Precision::Double).unwrap();
         let cpu = split_step(&mut transport, &mut cells, 0.0, BOX_SPLIT).unwrap_err();
         assert_eq!(error.to_string(), cpu.to_string(), "the CPU's error");
     }
@@ -686,7 +703,15 @@ fn the_cells_program_is_cached_per_model() {
     let Some(dev) = cuda_or_skip() else { return };
     let (mut transport, _) = closed_box_on(&dev, Precision::Double, |_| 1.0, |_| {});
     let mut cells_of = |model: CellModel| {
-        Cells::new(Arc::new(model), &mut transport, 0.0, 1, Precision::Double).unwrap()
+        Cells::new(
+            Arc::new(model),
+            &mut transport,
+            None,
+            0.0,
+            1,
+            Precision::Double,
+        )
+        .unwrap()
     };
     let first = module_of(&cells_of(gadoxetate().0));
     let again = module_of(&cells_of(gadoxetate().0));
@@ -715,6 +740,7 @@ fn the_cells_on_the_gpu_take_the_blood_of_their_transport_in_its_precision() {
     let error = Cells::new(
         Arc::clone(&model),
         &mut transport,
+        None,
         0.0,
         1,
         Precision::Single,
@@ -728,6 +754,7 @@ fn the_cells_on_the_gpu_take_the_blood_of_their_transport_in_its_precision() {
     let mut cells = Cells::new(
         Arc::clone(&model),
         &mut transport,
+        None,
         0.0,
         1,
         Precision::Double,
@@ -741,13 +768,13 @@ fn the_cells_on_the_gpu_take_the_blood_of_their_transport_in_its_precision() {
         .unwrap();
     let mut on_the_cpu = Transport::new(plan, 1).unwrap();
     for transport in [&mut other, &mut on_the_cpu] {
-        let error = cells.step(transport, 0.0, BOX_SPLIT).unwrap_err();
+        let error = cells.step(transport, None, 0.0, BOX_SPLIT).unwrap_err();
         assert_eq!(
             error.to_string(),
             "the cells step with the blood of the transport they were made for"
         );
     }
-    cells.step(&mut transport, 0.0, BOX_SPLIT).unwrap();
+    cells.step(&mut transport, None, 0.0, BOX_SPLIT).unwrap();
 }
 
 #[test]
@@ -768,7 +795,8 @@ fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
         let (mut transport, problem) = closed_box_on(&dev, precision, |_| 1.0, |_| {});
         let sizes = PlanSizes::of(&problem);
         let before = dev.live_bytes();
-        let cells = Cells::new(Arc::clone(&model), &mut transport, 0.0, 1, precision).unwrap();
+        let cells =
+            Cells::new(Arc::clone(&model), &mut transport, None, 0.0, 1, precision).unwrap();
         let counted: u64 = cells_buffers(&sizes, &model, precision).iter().sum();
         assert_eq!(dev.live_bytes() - before, counted, "{precision:?}");
         drop(cells);
@@ -789,4 +817,186 @@ fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
     eprintln!("the cells of four stored states in single: {per_cell:.3} bytes per cell");
     assert!(per_cell <= CELLS_BYTES_PER_VOXEL_MAX as f64, "{per_cell}");
     assert!((per_cell - 20.0).abs() < 0.1, "{per_cell}");
+}
+
+/// Set 10 trees at 1000 um with the bile phase perfused on `dev` in double: the blood's and the
+/// bile's problems with their flows, and the transports of the blood's field `ged` (0.5 mM at
+/// A's and P's roots) and the bile's field `ged_bile` at the default step, on the CPU's
+/// [`THREADS`] threads and on `dev` in `precision` on the same flows: `[cpu, gpu]` of the blood
+/// and of the bile.
+fn bile_transports(dev: &CudaDevice, precision: Precision) -> ([Transport; 2], [Transport; 2]) {
+    on_threads(THREADS, || {
+        let (_, _, bile, _) = set_10_bile(1000.0);
+        let phases = set_10_phases(1000.0, bile.secretion_per_s);
+        let device = Device::Cuda(dev.clone());
+        let solve =
+            |problem| perfusion::solve(problem, &device, Precision::Double, BILE_RTOL).unwrap();
+        let (blood_flow, bile_flow) = (solve(&phases.blood), solve(&phases.bile));
+        let options = VoxelOptions::default();
+        let blood = common::transport::field(0.0, true, &["A_root", "P_root"], 0.5);
+        let bile = bile_field(0.0);
+        let both = |problem: &PerfusionProblem, flow: &PerfusionSolution, field: &FieldSpec| {
+            let plan = TransportPlan::new(problem, flow, field, &options)
+                .unwrap()
+                .with_step(DEFAULT_DT)
+                .unwrap();
+            let gpu = on_cuda(problem, flow, field, &options, DEFAULT_DT, dev, precision);
+            [Transport::new(plan, THREADS).unwrap(), gpu]
+        };
+        (
+            both(&phases.blood, &blood_flow, &blood),
+            both(&phases.bile, &bile_flow, &bile),
+        )
+    })
+}
+
+/// One split step of `tau` s from `t` s with a bile link: both transports to the half, the cells
+/// over the whole step, both to its end.
+fn two_link_step(
+    blood: &mut Transport,
+    bile: &mut Transport,
+    cells: &mut Cells,
+    t: f64,
+    tau: f64,
+) -> Result<(), VoxelError> {
+    blood.advance(t + tau / 2.0)?;
+    bile.advance(t + tau / 2.0)?;
+    cells.step(blood, Some(bile), t, t + tau)?;
+    blood.advance(t + tau)?;
+    bile.advance(t + tau)
+}
+
+#[test]
+fn gpu_double_two_links_equal_the_cpu_to_1e_10() {
+    // The variant of the bile phase linked to the blood and the bile of set 10 trees at 1000 um,
+    // the cells on the device in double against the CPU over 60 split steps of 1 s: the same
+    // split steps and step attempts, the blood, the bile, the stored states and the amounts
+    // within 1e-10 of the CPU's after every split step (the cell model's `exp` and `pow` on the
+    // device differ from the host's in the last bits, as with one link), the states as written
+    // the CPU's `float`s or the next.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (spec, dir) = two_links();
+    let model = Arc::new(CellModel::load(&spec, &fields(), &dir).unwrap());
+    let double = Precision::Double;
+    let ([mut cpu, mut gpu], [mut cpu_bile, mut gpu_bile]) = bile_transports(&dev, double);
+    let new = |blood: &mut Transport, bile: &mut Transport| {
+        Cells::new(Arc::clone(&model), blood, Some(bile), BILE, THREADS, double).unwrap()
+    };
+    let mut cpu_cells = new(&mut cpu, &mut cpu_bile);
+    let mut gpu_cells = new(&mut gpu, &mut gpu_bile);
+    assert!(matches!(gpu_cells, Cells::Cuda(_)));
+    let mut worst = Worst::default();
+    let mut bile_worst = 0.0f64;
+    for s in 0..(END_S / SPLIT) as usize {
+        let t = SPLIT * s as f64;
+        two_link_step(&mut cpu, &mut cpu_bile, &mut cpu_cells, t, SPLIT).unwrap();
+        two_link_step(&mut gpu, &mut gpu_bile, &mut gpu_cells, t, SPLIT).unwrap();
+        worst.update((&gpu, &gpu_cells), (&cpu, &cpu_cells));
+        let bile = max_relative_difference(&gpu_bile.state().unwrap(), &cpu_bile.state().unwrap());
+        bile_worst = bile_worst.max(bile);
+    }
+    let (c, g) = (cpu_cells.stats(), gpu_cells.stats());
+    let in_bile = cpu_bile.amounts().unwrap().tissue;
+    eprintln!(
+        "worst relative differences: blood {:.3e}, bile {bile_worst:.3e}, stored {:.3e}, \
+         amounts {:.3e}; the states as written: {} values a float from the CPU's; step \
+         attempts accepted {} / {}, rejected {} / {} (GPU / CPU), projection {:.3e} / {:.3e}; \
+         the bile's amount {in_bile:.6e}",
+        worst.blood,
+        worst.stored,
+        worst.amounts,
+        worst.states_differing,
+        g.accepted,
+        c.accepted,
+        g.rejected,
+        c.rejected,
+        g.projection,
+        c.projection,
+    );
+    assert!(in_bile > 0.0, "the cells excreted nothing");
+    assert_eq!(
+        (g.split_steps, g.accepted, g.rejected),
+        (c.split_steps, c.accepted, c.rejected),
+        "the GPU's counts and the CPU's"
+    );
+    assert!(
+        g.projection <= 1e-13 && c.projection <= 1e-13,
+        "the GPU's projection {:e} and the CPU's {:e}",
+        g.projection,
+        c.projection
+    );
+    let all = [worst.blood, bile_worst, worst.stored, worst.amounts];
+    assert!(
+        all.iter().all(|&w| w <= 1e-10),
+        "{worst:?}, bile {bile_worst:e}"
+    );
+    assert!(worst.states_spacings <= 1.0, "{worst:?}");
+}
+
+#[test]
+fn two_links_in_float_drift_less_than_1e_6_per_hour() {
+    // The closed box at 400 um (no flow, no diffusion: each voxel's blood and bile exchange with
+    // its cell alone) at tissue fractions 0.05 to 1, 0.5 mM of ged in the blood and 0.1 mM in
+    // the bile, the variant of the bile phase linked to both, in single precision at rtol 1e-4,
+    // in split steps of 5 s over an hour: the conserved pool of the law of the links of each
+    // voxel, its blood and its bile with their registers and the law's other states, ends within
+    // 1e-6 of its start, the design's gate, and within 1e-12, the rounding of double.
+    let Some(dev) = cuda_or_skip() else { return };
+    let fractions = tissue_fractions();
+    let single = Precision::Single;
+    let (spec, dir) = two_links();
+    let model = Arc::new(CellModel {
+        rtol: 1e-4,
+        ..CellModel::load(&spec, &fields(), &dir).unwrap()
+    });
+    let (problem, flow) = tissue_box_at(DRIFT_UM, |i| fractions[i]);
+    let bile_problem = bile_of(&problem);
+    let options = VoxelOptions::default();
+    let on = |problem: &PerfusionProblem, field: &FieldSpec| {
+        on_cuda(problem, &flow, field, &options, BOX_SPLIT, &dev, single)
+    };
+    let mut blood = on(&problem, &still_field(0.5));
+    let mut bile = on(&bile_problem, &still_bile(0.1));
+    let mut cells = Cells::new(
+        Arc::clone(&model),
+        &mut blood,
+        Some(&mut bile),
+        BILE,
+        1,
+        single,
+    )
+    .unwrap();
+    let pools = |blood: &Transport, bile: &Transport, cells: &Cells| -> Vec<f64> {
+        let in_blood = pools(&problem, &model, blood, cells);
+        let volume = problem.grid.voxel_um.powi(3);
+        let (u, registers) = (bile.state().unwrap(), bile.registers().unwrap());
+        (inner(&problem).into_iter().enumerate())
+            .map(|(c, v)| {
+                let t = f64::from(problem.fractions.tissue[v]);
+                let storage = BILE * t * volume;
+                in_blood[c] + model.bile_weight() * (storage * u[c] + registers[c])
+            })
+            .collect()
+    };
+    let start = pools(&blood, &bile, &cells);
+    let bile_start = bile.amounts().unwrap().tissue;
+    for s in 0..(3600.0 / BOX_SPLIT) as usize {
+        let t = BOX_SPLIT * s as f64;
+        two_link_step(&mut blood, &mut bile, &mut cells, t, BOX_SPLIT).unwrap();
+    }
+    let end = pools(&blood, &bile, &cells);
+    let drift = (start.iter().zip(&end))
+        .map(|(&a, &b)| (b - a).abs() / a)
+        .fold(0.0f64, f64::max);
+    let bile_end = bile.amounts().unwrap().tissue;
+    eprintln!(
+        "the largest drift of a voxel's pool over an hour in single: {drift:.3e}; the bile's \
+         amount {bile_start:.6e} -> {bile_end:.6e} mM um^3"
+    );
+    assert!(bile_end > bile_start, "the cells excreted nothing");
+    assert!(drift <= 1e-6, "{drift:e} per hour, above the design's gate");
+    assert!(
+        drift <= 1e-12,
+        "{drift:e} per hour, above the rounding of double"
+    );
 }

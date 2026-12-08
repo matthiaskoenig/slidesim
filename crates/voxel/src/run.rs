@@ -20,7 +20,7 @@ use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
 use self::output::{OutputJob, Writer};
-use self::steps::{CellRun, FieldRun, Steps, VesselRows, steps};
+use self::steps::{CellRun, FieldRun, Steps, VesselRows, blood_and_bile, steps};
 use self::transport::{check_steps, ensure_fields_fit, plan_field, stops};
 use crate::bile::Secreting;
 use crate::cells::{CellModel, Cells};
@@ -125,10 +125,10 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 ///
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
-/// for a study or scene that cannot be read or is not a voxel study, for a link of the cells to a
-/// field of the bile phase and for regions, MRI or CT beside a field of the bile phase, which the
-/// engine does not run yet, after the study's checks, and once the device is known for a
-/// `cells.rtol` the precision used on it cannot hold ([`check_cells_precision`]);
+/// for a study or scene that cannot be read or is not a voxel study, for regions, MRI or CT
+/// beside a field of the bile phase, which the engine does not run yet, after the study's
+/// checks, and once the device is known for a `cells.rtol` the precision used on it cannot hold
+/// ([`check_cells_precision`]);
 /// [`VoxelError::Cells`] for a cell model the voxel engine refuses, before the device
 /// ([`VoxelError::Contract`] for an agent's `cell_species` that is no species state of the model
 /// in its cells, [`observe::check_cell_species`], and for an image of `voxel.images` that is no
@@ -269,7 +269,7 @@ fn run_solving_to(
     let generating = Instant::now();
     let study_dir = study_path.parent().unwrap_or(Path::new(""));
     let cell_model = match &study.cells {
-        Some(spec) => Some(Arc::new(CellModel::load(spec, study_dir)?)),
+        Some(spec) => Some(Arc::new(CellModel::load(spec, &study.fields, study_dir)?)),
         None => None,
     };
     if let Some(model) = &cell_model {
@@ -649,17 +649,24 @@ fn run_solving_to(
             });
         }
 
-        // The cells of the coupled field's tissue voxels, their model built on the host.
+        // The cells of the linked fields' tissue voxels, their model built on the host.
         let cells = match (&cell_model, &study.cells) {
             (Some(model), Some(spec)) => {
-                log::info!("voxel run: cells of {}: setup", model.field);
+                let blood_field = &model.blood_link().field;
+                log::info!("voxel run: cells of {blood_field}: setup");
                 let building = Instant::now();
-                let field = (study.fields.iter())
-                    .position(|f| f.id == model.field)
-                    .expect("check_voxels refuses cells of a field the study does not have");
+                let place = |id: &str| {
+                    (study.fields.iter())
+                        .position(|f| f.id == id)
+                        .expect("check_voxels refuses cells of a field the study does not have")
+                };
+                let field = place(blood_field);
+                let bile_field = model.bile_link().map(|l| place(&l.field));
+                let (blood, bile) = blood_and_bile(&mut fields, field, bile_field);
                 let cells = Cells::new(
                     Arc::clone(model),
-                    &mut fields[field].transport,
+                    &mut blood.transport,
+                    bile.map(|b| &mut b.transport),
                     study.bile.as_ref().map_or(0.0, |b| b.fraction),
                     threads.count,
                     on.precision_used(precision),
@@ -670,6 +677,7 @@ fn run_solving_to(
                     Arc::clone(model),
                     spec.clone(),
                     field,
+                    bile_field,
                     setup,
                 ))
             }
@@ -1053,26 +1061,13 @@ fn fluid_balance(
     }
 }
 
-/// Refuses the parts of a study with the bile phase the engine does not run yet: a link of the
-/// cells to a field of the bile phase (the cells couple to the blood alone; the second link of
-/// the cells comes with Task 11 of docs/superpowers/plans/2026-12-07-voxel-biliary.md), and with
-/// a field of the bile phase the observation of `voxel.regions`, `voxel.mri` or `voxel.ct` (the
-/// observation of the bile field comes with Task 12; observing the blood alone would leave the
-/// bile's agent out of the curves and the images). The cells' images and every other part of a
-/// study with the bile phase run: its fields of both phases, its summary of the bile and its fluid
-/// balance.
+/// Refuses the part of a study with the bile phase the engine does not run yet: with a field of
+/// the bile phase the observation of `voxel.regions`, `voxel.mri` or `voxel.ct` (observing the
+/// blood alone would leave the bile's agent out of the curves and the images). The cells' images
+/// and every other part of a study with the bile phase run: its fields of both phases, the cells
+/// linked to the blood and the bile, its summary of the bile and its fluid balance.
 fn refuse_unrun_bile(study: &Study) -> Result<(), VoxelError> {
     let refused = |message: String| Err(VoxelError::Contract(ContractError::Invalid(message)));
-    let of_bile = |id: &str| (study.fields.iter()).any(|f| f.id == id && f.phase == Phase::Bile);
-    if let Some(cells) = &study.cells
-        && let Some((i, link)) = (cells.species.iter().enumerate()).find(|(_, l)| of_bile(&l.field))
-    {
-        return refused(format!(
-            "cells.species[{i}] '{}': the voxel engine does not couple the cells to the field \
-             '{}' of the bile phase yet: link the cells to the blood alone",
-            link.species, link.field
-        ));
-    }
     let options = study.voxel.clone().unwrap_or_default();
     if let Some(field) = (study.fields.iter()).find(|f| f.phase == Phase::Bile)
         && observe::observes(&options)
@@ -1171,9 +1166,9 @@ mod tests {
     }
 
     #[test]
-    fn a_bile_study_runs_but_the_cells_link_and_the_observation_of_its_bile() {
-        // The bile phase runs with its fields of both phases; a link of the cells to a field of
-        // the bile phase is refused, and so is the observation of regions, MRI or CT with one.
+    fn a_bile_study_runs_but_the_observation_of_its_bile() {
+        // The bile phase runs with its fields of both phases and the cells linked to both; the
+        // observation of regions, MRI or CT with a field of the bile phase is refused.
         let mut study = study();
         study.bile = Some(serde_json::from_value(serde_json::json!({"k": 1.0})).unwrap());
         refuse_unrun_bile(&study).unwrap();
@@ -1192,12 +1187,6 @@ mod tests {
             "parameters": [], "split_step": 0.5
         });
         linked.cells = Some(serde_json::from_value(cells).unwrap());
-        assert_eq!(
-            refuse_unrun_bile(&linked).unwrap_err().to_string(),
-            "cells.species[1] 'B': the voxel engine does not couple the cells to the field \
-             'ged_bile' of the bile phase yet: link the cells to the blood alone"
-        );
-        linked.cells.as_mut().unwrap().species.pop();
         refuse_unrun_bile(&linked).unwrap();
 
         let mut observed = study.clone();

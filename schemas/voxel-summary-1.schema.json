@@ -320,7 +320,7 @@
     },
     "VoxelCellsSummary": {
       "additionalProperties": false,
-      "description": "The cells of a voxel run: in every tissue voxel one instance of the study's cell model,\ncoupled to the blood of one field by Strang splitting (half a split step of the transport,\nthe cells over the whole split step, the other half of the transport), each integrated by\nRodas3.",
+      "description": "The cells of a voxel run: in every tissue voxel one instance of the study's cell model,\ncoupled to the blood of one field and, with a link to a field of the bile phase, to the bile of\nthat field by Strang splitting (half a split step of the transport, the cells over the whole\nsplit step, the other half of the transport), each integrated by Rodas3.",
       "properties": {
         "atol": {
           "description": "The absolute tolerance of the integration, `cells.atol`.",
@@ -328,11 +328,11 @@
           "type": "number"
         },
         "field": {
-          "description": "The field the cells exchange with, the blood of each voxel.",
+          "description": "The field of the blood the cells exchange with, the blood of each voxel.",
           "type": "string"
         },
         "law": {
-          "description": "The ids of the states of the conservation law that holds `species`, the field's amount\nthe cells conserve with the blood's.",
+          "description": "The ids of the states of the conservation law that holds `species` (and the bile's linked\nspecies), the field's amount the cells conserve with the blood's (and the bile's).",
           "items": {
             "type": "string"
           },
@@ -368,7 +368,7 @@
           "type": "integer"
         },
         "states": {
-          "description": "The ids of the states each tissue voxel stores, every state of the model but `species`\n(which the field holds), in the order of the model's states.",
+          "description": "The ids of the states each tissue voxel stores, every state of the model but the linked\nspecies (`species`, and the bile's species with a link to a field of the bile phase, which\nthe fields hold), in the order of the model's states.",
           "items": {
             "type": "string"
           },
@@ -756,7 +756,7 @@
           "description": "The phase of the tissue the field lives in, the field's `phase`."
         },
         "residual": {
-          "description": "The largest balance residual over the curve times, in magnitude: `|amount(t) -\namount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'\n`<field>.residual`.",
+          "description": "The largest balance residual over the curve times, in magnitude: `|amount(t) -\namount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'\n`<field>.residual`. With the cells linked to a field of the blood phase and one of the\nbile phase, the balance of the two fields and the cells, which the blood's field's\n`<field>.residual` holds; the bile's field reports it too, having none of its own.",
           "format": "double",
           "type": "number"
         },
