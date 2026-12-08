@@ -141,7 +141,7 @@ The permeability `k` is calibrated so the highest bile pressure in set 10 stays 
 canalicular secretory pressure (about 2 kPa, 20 cmH2O; the maximal secretory pressure of bile
 in rats is 21.8 cmH2O, 2.1 kPa, Cotting and Reichen 1989) with the default secretion: a calibration
 run per set is part of the work, and the default is the set 10 value with its derivation in the
-contract docs, as `terminal_conductance` has today.
+contract docs, as the perfusion's `k_across` and terminal conductance totals have theirs.
 
 ### The bile field
 
@@ -192,7 +192,11 @@ estimates; the build measures them and records them in the transport and usage p
 - Bile runs of 1800 s with outputs every 10 s, 2026-12-07. Dense outputs stored efficiently
   (goal 10), asked for the same day for the comparison videos of the trees.
 - Scale the arterial terminal conductance with the number of terminals (`5.45e7 * 11 / T_A`),
-  2026-12-07: the bile studies of sets 100 to 10000 use it.
+  2026-12-07. Superseded by the perfusion calibration (#57): a study gives each tree A, P, V
+  and B one total conductance (`perfusion.terminal_conductance_total_um3_per_s_pa`,
+  `bile.terminal_conductance_total_um3_per_s_pa`), which the engine divides by the tree's
+  terminal count, so the same totals serve sets 10 to 10000; the bile studies take the
+  calibrated totals.
 
 ## Calls made in this design (the user may correct)
 
@@ -228,7 +232,8 @@ estimates; the build measures them and records them in the transport and usage p
   outlet); the summary reports the tissue volume left without secretion.
 - **One permeability for all sets.** `k` is a tissue property: calibrated once on set 10, used
   for every set; denser B trees then give lower bile pressures, which is the expected outcome.
-  The arterial terminal conductance scales with `T_A` as the user decided; set 10000 is in scope
+  The terminal conductances are per-tree totals, divided by each set's terminal count (#57); set
+  10000 is in scope
   as far as the perfusion solver allows it (its single-precision stall is being fixed
   separately).
 - **Order against scale-up A.** The contract, the model variant, the physical volumes, the
