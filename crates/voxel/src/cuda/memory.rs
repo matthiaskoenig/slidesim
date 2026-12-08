@@ -624,29 +624,34 @@ pub fn well_link_buffers(sizes: &PlanSizes, links: u64, real: u64) -> [u64; 4] {
 /// ([`well_link_buffers`]) on a card with room for them: where it has links and they fit their
 /// 32-bit entries and starts, in single precision only where its sweep with them (its flows and
 /// the transport of a field, with the graph of a step at the [`early_depth`]) takes at most
-/// [`BYTES_PER_VOXEL_MAX`] bytes per voxel. Else the sweep walks the wells' balls at each use, with
-/// the same bits: a byte and a pressure per voxel in place of 4 bytes per cell and 8 per link. The
-/// build stores the links it keeps only where the card has room for them
-/// (`stores_well_links`). Set 10 trees at 200 um (8.2e5 links on 2.5e7 voxels) keeps them, set
-/// 1000 trees at 100 um (6.7e8 on 2e8) walks.
+/// [`BYTES_PER_VOXEL_MAX`] bytes per voxel, or no more than walking them would. Else the sweep
+/// walks the wells' balls at each use, with the same bits: a byte and a pressure per voxel in
+/// place of 4 bytes per cell and 8 per link. The build stores the links it keeps only where the
+/// card has room for them (`stores_well_links`). Set 10 trees at 200 um (8.2e5 links on 2.5e7
+/// voxels) keeps them, set 1000 trees at 100 um (6.7e8 on 2e8) walks.
 pub fn keeps_well_links(sizes: &PlanSizes, precision: Precision) -> bool {
-    let room = FlowCounts::room_with(sizes, true);
     let indexed = sizes.well_links < u64::from(u32::MAX)
         && sizes.wells.segments < u64::from(u32::MAX)
         && sizes.cells < u64::from(u32::MAX);
-    let within = match precision {
+    if sizes.wells.wells == 0 || sizes.well_links == 0 || !indexed {
+        return false;
+    }
+    match precision {
         Precision::Single => {
-            let sweep = (flows_bytes(sizes, &room, precision)).saturating_add(transport_bytes(
-                sizes,
-                &room,
-                early_depth(sizes),
-                precision,
-            ));
-            sweep <= BYTES_PER_VOXEL_MAX.saturating_mul(sizes.voxels)
+            let sweep = |stored: bool| {
+                let room = FlowCounts::room_with(sizes, stored);
+                (flows_bytes(sizes, &room, precision)).saturating_add(transport_bytes(
+                    sizes,
+                    &room,
+                    early_depth(sizes),
+                    precision,
+                ))
+            };
+            let stored = sweep(true);
+            stored <= BYTES_PER_VOXEL_MAX.saturating_mul(sizes.voxels) || stored <= sweep(false)
         }
         Precision::Double => true,
-    };
-    room.stored_links && sizes.well_links > 0 && indexed && within
+    }
 }
 
 /// The share of a card's memory that stays free beside the flows and a transport that store the

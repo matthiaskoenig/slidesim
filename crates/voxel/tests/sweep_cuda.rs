@@ -840,6 +840,57 @@ fn the_counted_sweep_bytes_include_the_source() {
 }
 
 #[test]
+fn well_links_are_stored_where_walking_them_would_take_more() {
+    // A plan of 2^24 voxels, every one a cell, with a boundary face each (beyond the limit
+    // either way) and one well of one link: in single precision its sweep takes more than
+    // BYTES_PER_VOXEL_MAX bytes per voxel with the links stored and walked alike, and walking
+    // (9 bytes per voxel) takes more than storing (4 per cell and 8 per link), so the run keeps
+    // the links stored. With many links per voxel walking takes less, and the run walks.
+    let (problem, _) = source_channel(3, 1e4, 0.0);
+    let voxels = 1u64 << 24;
+    let few = PlanSizes {
+        voxels,
+        dims: [256, 256, 256],
+        cells: voxels,
+        boundary_faces: voxels,
+        well_links: 1,
+        wells: voxel::wells::WellSizes {
+            wells: 1,
+            rows: 1,
+            segments: 1,
+            samples: 1,
+            bins: 1,
+            binned: 1,
+            links: 1,
+        },
+        source: false,
+        ..PlanSizes::of(&problem)
+    };
+    let single = Precision::Single;
+    let sweep = |sizes: &PlanSizes, stored: bool| {
+        let counts = FlowCounts::room_with(sizes, stored);
+        let depth = early_depth(sizes);
+        flows_bytes(sizes, &counts, single) + transport_bytes(sizes, &counts, depth, single)
+    };
+    let limit = BYTES_PER_VOXEL_MAX * voxels;
+    let (stored, walked) = (sweep(&few, true), sweep(&few, false));
+    eprintln!(
+        "one link: stored {:.2}, walked {:.2} bytes per voxel",
+        stored as f64 / voxels as f64,
+        walked as f64 / voxels as f64
+    );
+    assert!(stored > limit && walked > limit && stored <= walked);
+    assert!(keeps_well_links(&few, single), "the fewer bytes stored");
+    let many = PlanSizes {
+        well_links: 4 * voxels,
+        ..few
+    };
+    let (stored, walked) = (sweep(&many, true), sweep(&many, false));
+    assert!(stored > limit && walked < stored);
+    assert!(!keeps_well_links(&many, single), "the fewer bytes walked");
+}
+
+#[test]
 fn the_sweep_reads_back_the_state_in_voxel_order() {
     // The device holds the cells in the order of the wavefronts: set 10 trees at 1000 um in
     // double precision, a random state written and read back is the same bits, cell for cell,
