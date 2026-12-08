@@ -1,8 +1,9 @@
 //! The implicit sweep on a CUDA device against the CPU's, on set 10 in its trees and its beads
 //! mode at 1000 and 400 um with the bolus, 60 s at the default step, each on flows built on the
 //! device ([`DeviceFlows`]): the CPU's bits in double, a single precision run within 1e-5 of the
-//! double one and its balance closed to 1e-6, the same bits on every run, and all of the device
-//! memory given back when the transport and its flows are dropped.
+//! double one and its balance closed to 1e-6, the same bits on every run (and with every freed
+//! buffer poisoned), and all of the device memory given back when the transport and its flows
+//! are dropped.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -420,6 +421,60 @@ fn without_sources_the_float_sweep_keeps_its_bits() {
          a change meant to change the bits, re-pin SWEEP_TREES_400_FLOAT_BITS",
         dev.name()
     );
+}
+
+#[test]
+fn the_float_sweep_keeps_its_bits_with_its_freed_buffers_poisoned() {
+    // The sweep of `without_sources_the_float_sweep_keeps_its_bits` with every buffer of the
+    // engine set to all ones when it is dropped (`poison_freed_buffers`), the perfusion's and the
+    // build's included: the pin's bits, so no kernel of them reads a buffer after its free.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let _poisoned = voxel::testing::poison_freed_buffers();
+    let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
+    let mut transport = perfused.gpu(&dev, Precision::Single, DEFAULT_DT);
+    transport.advance(40.0 * DEFAULT_DT).unwrap();
+    let hash = fnv1a(0xcbf2_9ce4_8422_2325, &transport.state().unwrap());
+    assert_eq!(
+        hash, SWEEP_TREES_400_FLOAT_BITS,
+        "state hash {hash:#018x} with the freed buffers poisoned"
+    );
+}
+
+#[test]
+fn every_sweep_keeps_its_bits_with_its_freed_buffers_poisoned() {
+    // Each bolus case of set 10, its perfusion solved, and its sweep in single and in double
+    // built and stepped 40 times, with every buffer of the engine set to all ones when it is
+    // dropped (`poison_freed_buffers`) and without: the same bits, so no kernel of the perfusion,
+    // the build of the flows or the sweep reads a buffer after its free, in the trees mode or the
+    // beads mode.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let hashes = |case: &Case| {
+        let perfused = Perfused::on(&dev, case);
+        [Precision::Single, Precision::Double].map(|precision| {
+            let mut transport = perfused.gpu(&dev, precision, DEFAULT_DT);
+            transport.advance(40.0 * DEFAULT_DT).unwrap();
+            fnv1a(0xcbf2_9ce4_8422_2325, &transport.state().unwrap())
+        })
+    };
+    for case in cases() {
+        let plain = hashes(&case);
+        let poisoned = {
+            let _poisoned = voxel::testing::poison_freed_buffers();
+            hashes(&case)
+        };
+        eprintln!(
+            "{}: state hashes {plain:#018x?} in single and double",
+            case.name()
+        );
+        assert_eq!(
+            poisoned,
+            plain,
+            "{}: the state hashes with the freed buffers poisoned",
+            case.name()
+        );
+    }
 }
 
 /// A transport with volume sources: its problem, its perfusion with the source, its field and

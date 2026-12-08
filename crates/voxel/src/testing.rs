@@ -43,6 +43,29 @@ pub fn device_alone() -> RwLockWriteGuard<'static, ()> {
     DEVICES.write().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Makes every buffer of the engine on a CUDA device set each of its bytes to `0xff` when it is
+/// dropped, before its memory is freed, in this process while the guard it returns lives: a
+/// kernel which reads a buffer after its free, before another allocation has taken its memory,
+/// then reads NaNs and all-ones words and indices instead of the values it held, as it would
+/// once another thread of the process had taken the memory. The engine's results are the same
+/// where no kernel does, so tests sharing the devices ([`device_shared`]) may run beside it.
+#[must_use = "the buffers are poisoned only while the guard lives"]
+pub fn poison_freed_buffers() -> PoisonedFrees {
+    (crate::cuda::memory::POISONED_FREES).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    PoisonedFrees(())
+}
+
+/// The guard of [`poison_freed_buffers`]: while it, or another, lives, every buffer dropped is
+/// poisoned before its free.
+#[derive(Debug)]
+pub struct PoisonedFrees(());
+
+impl Drop for PoisonedFrees {
+    fn drop(&mut self) {
+        (crate::cuda::memory::POISONED_FREES).fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Makes every snapshot of an observation taking the curves on a CUDA device fail with a
 /// [`VoxelError::Cuda`] in this process while the guard it returns lives: a run fails in its
 /// observation at its first stop, after it has created its store. The guard holds the devices

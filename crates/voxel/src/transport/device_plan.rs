@@ -465,6 +465,19 @@ struct Links<R: Real> {
     segment_start: Buffer<u32>,
 }
 
+/// What the build's phase of the well links gives ([`Builder::wells`]).
+struct WellLinks<R: Real> {
+    /// The links.
+    links: Links<R>,
+    /// Their count.
+    count: u64,
+    /// Per node whether some link of its wells flows into it.
+    balls: Vec<bool>,
+    /// Per well whether some link of it flows into its node, on the device: the build's
+    /// `PlanArg::into_node`, which the nodes' rows read, so it is freed after them.
+    into_node: Buffer<u32>,
+}
+
 /// The well links of the flows in the trees mode, and the wells' rows and tasks.
 pub(crate) struct FlowWells<R: Real> {
     /// The links: per slot those into its tissue cell, then per segment of the rows of the
@@ -1103,6 +1116,9 @@ impl Builder<'_> {
                 down_pa: pa(down)?,
             });
         }
+        // No kernel after the depths reads the first flow against the pressures.
+        drop(cycle);
+        a.cycle = 0;
         let partial = Buffer::<u32>::zeros(device, EXTREMUM_BLOCKS as usize)?;
         let cfg = LaunchConfig {
             grid_dim: (EXTREMUM_BLOCKS, 1, 1),
@@ -1330,15 +1346,17 @@ impl Builder<'_> {
     }
 
     /// The well links of `a` with the wells of `problem` (phase 3): per slot those into its
-    /// tissue cell, then per segment of the boxes' rows those into the node; their count; and
-    /// whether some link of each node's wells flows into it.
+    /// tissue cell, then per segment of the boxes' rows those into the node; their count;
+    /// whether some link of each node's wells flows into it; and per well whether some link of
+    /// it flows into its node on the device, `a`'s `into_node`, which the nodes' rows read: the
+    /// caller frees it after them.
     ///
     /// Errors: [`VoxelError::Cuda`] where an allocation, a launch or a copy fails.
     fn wells<R: Real>(
         &self,
         a: &mut PlanArg,
         problem: &PerfusionProblem,
-    ) -> Result<(Links<R>, u64, Vec<bool>), VoxelError> {
+    ) -> Result<WellLinks<R>, VoxelError> {
         let (device, s) = (self.device, &self.stream().clone());
         let (voxels, cells) = (a.voxels as usize, a.cells as usize);
         let well_count = problem.wells.len();
@@ -1377,12 +1395,16 @@ impl Builder<'_> {
         for (well, &into) in problem.wells.wells().iter().zip(&into) {
             balls[well.node as usize] |= into != 0;
         }
-        let links_of = Links {
-            csr: WellCsr { start, index },
-            flow,
-            segment_start,
-        };
-        Ok((links_of, links as u64, balls))
+        Ok(WellLinks {
+            links: Links {
+                csr: WellCsr { start, index },
+                flow,
+                segment_start,
+            },
+            count: links as u64,
+            balls,
+            into_node,
+        })
     }
 }
 
@@ -1559,17 +1581,21 @@ impl<R: Real> Flows<R> {
         device.synchronize()?;
         let tissue_time = rowing.elapsed().as_secs_f64();
         let linking = Instant::now();
-        let (well_links, links, balls) = if inputs.wells.is_some() {
-            let (well_links, links, balls) = b.wells::<R>(&mut a, problem)?;
-            (Some(well_links), links, balls)
+        let (well_links, links, balls, into_node) = if inputs.wells.is_some() {
+            let w = b.wells::<R>(&mut a, problem)?;
+            (Some(w.links), w.count, w.balls, Some(w.into_node))
         } else {
-            (None, 0, vec![false; nodes])
+            (None, 0, vec![false; nodes], None)
         };
         device.synchronize()?;
         let link_time = linking.elapsed().as_secs_f64();
         let noding = Instant::now();
         // A warp per node.
         launch!(s, b.k.node_rows, linear(nodes * 32, THREADS), &a)?;
+        // The wells into their nodes, which the nodes' rows read, are freed in the stream's order
+        // after them.
+        drop(into_node);
+        a.into_node = 0;
         device.synchronize()?;
         device.note_free_memory()?;
         let node_time = noding.elapsed().as_secs_f64();
