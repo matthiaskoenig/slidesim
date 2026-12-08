@@ -480,9 +480,10 @@ run in single precision, on a CUDA device with `voxel.precision` single, `rtol` 
 which they can hold: the run checks it once it knows its device, so a study at the default `rtol` of
 1e-6 runs on the CPU, which computes in double, and is refused on a CUDA device in single. The cell
 model's coupled species sits in the blood compartment (`cells.volumes.blood`), which the run checks
-as it loads the model. The engine does not run the bile phase whole yet: a run refuses a study with
-`bile` or a field of the bile phase after these checks, naming what is missing (the fields of the
-bile phase, the summary of the bile and the cells' link to them). The voxel engine integrates the
+as it loads the model. The engine does not run the bile phase whole yet: after these checks a run
+refuses a link of the cells to a field of the bile phase and `voxel.regions`, `voxel.mri` or
+`voxel.ct` beside a field of the bile phase, naming what is missing; the bile's solve, the fields
+of the bile phase and the summary of the bile run. The voxel engine integrates the
 cells by Rodas3 and writes their totals (their amounts per species and the field's amount in them,
 the `totals` of [result/3](#result3)) and its species states per voxel at every output time (the
 images `cells.<state>`); the model's other outputs do not come. So `cells.solver` where it is
@@ -963,10 +964,11 @@ lies in (0 none, 1 arterial, 2 portal, 3 venous). Each coarse level of these is 
 
 The fields of a run are the study's, by their `id` (none may be named `start`, `end`, `radius`,
 `tree` or `flow`, the arrays of `vessels` beside which `vessels/<field>` lies): the concentration
-of each in the blood of the tissue at every output time, in mM, NaN in a voxel outside the blood
-(a bead, a voxel without tissue). A coarse level is the mean weighted by the blood volume of the
-voxels, `porosity * tissue_fraction`, so a coarse voxel holds the concentration of the blood of
-its block. Each image (a field's and the ones below) is written at an output time from the level
+of each in its phase of the tissue at every output time, in mM, NaN in a voxel outside it (a
+bead, a voxel without tissue): the blood, or for a field of the bile phase the bile. A coarse
+level is the mean weighted by the phase's volume of the voxels, `porosity * tissue_fraction` (the
+bile's `bile.fraction * tissue_fraction`), so a coarse voxel holds the concentration of the phase
+of its block. Each image (a field's and the ones below) is written at an output time from the level
 `voxel.images` gives it to the coarsest; at a level finer than that, and at every level where
 `voxel.images` does not write the image at the time, no chunk is stored, the values read NaN
 and the range is `null`. Without `voxel.images` every image has every level at every output
@@ -1003,15 +1005,17 @@ voxel, which holds what the voxel's hepatocytes put there.
 the part outside the box on the way from a root to the box (slivers merged), tree by tree, each
 tree from its root to its leaves; a piece outside the box has its `start` and `end` outside it,
 and its flow and concentrations as any piece. The attribute `trees` of
-the group lists the letters of the trees (`A`, `P`, `V`) in the order of their first piece. Each
-array but `tree` has the attribute `units`. The flow of a piece is negative where the blood flows
-towards its root (the venous tree); in the beads mode, which does not simulate the trees, the
+the group lists the letters of the trees (`A`, `P`, `V`, then with `bile` `B`, the bile's graph
+after the blood's) in the order of their first piece. Each
+array but `tree` has the attribute `units`. The flow of a piece is negative where the fluid flows
+towards its root (the venous and the biliary tree); in the beads mode, which does not simulate the trees, the
 pieces are those of the same graph and every flow is NaN, and where the trees do not rasterize as
 that graph (a segment away from the terminals without a positive radius)
 the store has no `vessels` and the run says why on stderr: the
 beads need only the terminals. `vessels/<field>` holds the concentration of each field in the
-lumen of each piece at every output time; NaN in the beads mode, which does not transport the
-trees.
+lumen of each piece at every output time; NaN in the pieces of the other phase's trees (B's for a
+field of the blood phase, A's, P's and V's for one of the bile phase) and in the beads mode, which
+does not transport the trees.
 
 `totals` holds the time courses of the run at the output times and the curve times (every
 `voxel.curve_dt` from 0, and `time.end`), merged in ascending order, each time once,
@@ -1020,11 +1024,11 @@ field `<id>`, in this order (amounts in mM um^3):
 
 | Name | Meaning |
 | --- | --- |
-| `<id>.amount.blood` | the amount of the field in the blood of the tissue |
-| `<id>.amount.lumen` | the amount in the lumen of the trees (0 with beads) |
-| `<id>.inflow.<tag>`, `<id>.outflow.<tag>` | per tag of the terminal mode (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees, the roots of a tree summed), the amount that entered and left through it since time 0; every tag has its columns, 0 throughout where it has no bead or root (a tree that does not enter the box) |
+| `<id>.amount.blood` | the amount of the field in the blood of the tissue; `<id>.amount.bile`, in the bile, for a field of the bile phase |
+| `<id>.amount.lumen` | the amount in the lumen of the trees of the field's phase, A, P and V or B (0 with beads) |
+| `<id>.inflow.<tag>`, `<id>.outflow.<tag>` | per tag of the field's phase, the amount that entered and left through it since time 0: of the blood the tags of the terminal mode (`A_terminal`, `P_terminal`, `V_terminal` with beads; `A_root`, `P_root`, `V_root` with trees, the roots of a tree summed), of the bile `B_root`, whose inflow is 0 and whose outflow is the excreted amount; every tag has its columns, 0 throughout where it has no bead or root (a tree that does not enter the box) |
 | `<id>.continuity` | the amount the compensation of the flows' continuity residual added since time 0 (negative where it removed; [Transport](methods/voxel/transport.md#precision-balance-and-determinism)) |
-| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), the amount being that in the blood, the lumen and, for the field of the cells, the cells (`<id>.amount.cells`, at time 0 too), units `1`: rounding alone, below 1e-13 in double in the runs measured (4.2e-14 on set 10 trees at 200 um over 10 s; with the cells 1.9e-16 on set 10 at 1000 um over 60 s), growing with the voxels and the steps |
+| `<id>.residual` | the balance `amount - amount(0) - inflow + outflow - continuity` over all tags, relative to `amount(0) + inflow` (absolute where that is 0), the amount being that in the field's phase, the lumen and, for the field of the cells, the cells (`<id>.amount.cells`, at time 0 too), units `1`: rounding alone, below 1e-13 in double in the runs measured (4.2e-14 on set 10 trees at 200 um over 10 s; with the cells 1.9e-16 on set 10 at 1000 um over 60 s), growing with the voxels and the steps |
 
 With cells, after the totals of their field `<id>`:
 
@@ -1074,7 +1078,9 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
 - `perfusion`: the terminal mode (`terminals`), the vessel pieces of the graph (`nodes`, 0 with
   beads), per root (trees) its tag, root point pressure and flow into the tree (`roots`), per
   bead tag (beads) its pressure and the flow out of its beads into the tissue (`beads`, negative
-  for the draining `V_terminal`), per terminal of the A, P and V trees (`terminal_flows`, trees;
+  for the draining `V_terminal`; with `bile` `B_root` after the blood's roots, its pressure
+  `bile.root_pressure_pa` and its flow negative, the bile leaving), per terminal of the A, P and
+  V trees (`terminal_flows`, trees;
   in the order of `T.arrow`, row by row) its `tree`, its `row` of `T.arrow` (its terminal unit,
   from 0; with the tree it names the terminal), its point `at_um` and the flow from its vessel
   into the tissue (`flow_um3_per_s`, negative where it drains the tissue), and the solve: the conjugate gradient's `iterations`, the
@@ -1082,8 +1088,18 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   `imbalance_tolerance` it was held to, `max(rtol, eps * S / inflow)` with `S` the sum over the
   unknowns of `|A| |x| + |b|`: the rounding of the residual, which grows with the grid, puts a
   floor under the imbalance (about 0.15 of `eps * S / inflow`), and the tolerance stays above
-  it. Flows in um^3/s, pressures in Pa.
-- `transport`: per field, in the order of the study's fields, its `field` (the `id`), its step
+  it. With `bile` (`null` without) the bile's solve in `bile`: its `iterations`, `residual`,
+  `imbalance` and `imbalance_tolerance` as the blood's, the secretion into the bile
+  (`secretion_um3_per_s`, `bile.secretion_per_s` times the tissue volume of the secreting voxels),
+  the tissue volume that does not secrete (`dry_tissue_um3`, voxels no terminal of B or none of
+  A, P and V reaches), the `highest_pressure_pa` of the bile in a tissue voxel and per terminal of
+  B its `row`, `at_um` and `flow_um3_per_s` (negative, the bile draining into B); and the fluid
+  balance `A + P = V + B` in `fluid`: `inflow_um3_per_s` (A and P), `venous_um3_per_s` and
+  `biliary_um3_per_s` (out at the V and the B roots), the `secretion_um3_per_s`, the `residual`
+  `(A + P - V - B) / (A + P)` and its bound `tolerance`, the sum of the two solves'
+  `imbalance_tolerance`s. Flows in um^3/s, pressures in Pa.
+- `transport`: per field, in the order of the study's fields, its `field` (the `id`), its `phase`
+  (`blood` or `bile`), its step
   `dt` (s, the study's `time.dt`; a step that ends past an output or curve time is shortened to
   it), its diffusion bound `bound_dt` (s, `0.45 min S / sum D` over the cells, at least `dt`;
   `null` where nothing diffuses, no cell having a diffusive face, so no bound holds), the
@@ -1121,7 +1137,8 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   curves at the output and curve times) and `volumes` (the images at the output times, their
   levels made; handing them to the store's writer counts as output).
 - `phases`: the time in s of `setup` (the study, the scene, the vessel set and the perfusion
-  problem; the cell model aside), `perfusion` (the solve), `transport` (the fields' plans and
+  problem; the cell model aside), `perfusion` (the solve), `bile` (the bile's solve, 0 without
+  `bile`), `transport` (the fields' plans and
   steps), `cells` (the cells' `setup` and `steps`, 0 without cells; on a CUDA device `steps` is the
   device's time of their kernels, and the copies of their counts and amounts between the host and
   the device after each split step count in no phase), `observation` (its setup, the lumen map and

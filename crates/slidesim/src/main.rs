@@ -149,9 +149,11 @@ PETSc (no PETSc options, --no-vtu or --no-zarr), on the device of --device (auto
 where one opens, else the CPU). It writes in DIR:
   summary.json            voxel-summary/1: the device asked for and used, the threads, the grid,
                           the perfusion (flows per root, bead tag and terminal in um^3/s, the
-                          solver's iterations, residual and imbalance) and the time (s) of each
-                          phase: setup, perfusion, transport, cells, observation, output and
-                          total (the wall time; on a GPU the cells' split steps the time of their
+                          solver's iterations, residual and imbalance; with bile B_root, the
+                          bile's solve, its secretion and the fluid balance A + P = V + B), each
+                          field's transport and phase, and the time (s) of each phase: setup,
+                          perfusion, bile, transport, cells, observation, output and total (the
+                          wall time; on a GPU the cells' split steps the time of their
                           kernels); with cells their split steps, Rodas3 steps and largest
                           projection; with voxel.regions, mri or ct the observation: its regions
                           (all first), the MRI's level, the lumen voxels and those no vessel
@@ -164,8 +166,10 @@ where one opens, else the CPU). It writes in DIR:
                           images fields/<field> (mM), with cells fields/cells.<state> (each
                           species state of the cells, mM in its compartment), with mri
                           fields/mri (the signal, its level mri_level of the root attributes
-                          the MRI volume) and with ct fields/ct (HU); the vessel pieces with
-                          their flow and per field their lumen's concentration; the totals,
+                          the MRI volume) and with ct fields/ct (HU); the vessel pieces (the
+                          blood's trees, then with bile B's) with their flow and per field their
+                          lumen's concentration (NaN in the other phase's trees); the totals per
+                          field in its phase (a bile field's outflow.B_root the excreted amount),
                           with regions per region
 
 The cell model of a study with cells is compiled at the start of the run: by the finite elements
@@ -314,6 +318,31 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                 p.imbalance_tolerance,
                 if threads == 1 { "" } else { "s" }
             );
+            if let Some(b) = &p.bile {
+                println!(
+                    "bile: {} iterations, residual {:.3e}, imbalance {:.3e} (tolerance {:.3e}); \
+                     secretion {:.6e} um^3/s, highest pressure {:.1} Pa, {:.3e} um^3 of tissue \
+                     without secretion",
+                    b.iterations,
+                    b.residual,
+                    b.imbalance,
+                    b.imbalance_tolerance,
+                    b.secretion_um3_per_s,
+                    b.highest_pressure_pa,
+                    b.dry_tissue_um3
+                );
+            }
+            if let Some(f) = &p.fluid {
+                println!(
+                    "fluid: A + P {:.6e}, V {:.6e}, B {:.6e} um^3/s, residual {:.3e} (tolerance \
+                     {:.3e})",
+                    f.inflow_um3_per_s,
+                    f.venous_um3_per_s,
+                    f.biliary_um3_per_s,
+                    f.residual,
+                    f.tolerance
+                );
+            }
             for t in &summary.transport {
                 let bound = match t.bound_dt {
                     Some(bound) => format!("diffusion bound {bound:.3e} s"),

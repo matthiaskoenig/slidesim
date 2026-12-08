@@ -50,10 +50,10 @@ pub use voxel::{
     names_voxel_scene, voxel_field,
 };
 pub use voxel_summary::{
-    DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION, VoxelCellsSummary,
-    VoxelCellsTimings, VoxelDevice, VoxelObservationSummary, VoxelObservationTimings,
-    VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTransportSummary, VoxelTransportTimings,
-    schema_voxel_summary,
+    BileTerminalFlow, DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION,
+    VoxelBileSummary, VoxelCellsSummary, VoxelCellsTimings, VoxelDevice, VoxelFluidBalance,
+    VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
+    VoxelSummary, VoxelTransportSummary, VoxelTransportTimings, schema_voxel_summary,
 };
 
 use std::path::{Path, PathBuf};

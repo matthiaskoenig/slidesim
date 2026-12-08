@@ -19,6 +19,13 @@ flux-corrected scheme on the page [Transport](../transport.md); the voxel engine
 (below), built for speed and for the scale of whole vessel sets: its results are measured against
 its own references, and the finite elements are not part of its validation.
 
+A field of the bile phase (`phase` `bile`, [The gadoxetate model](gadoxetate.md#the-bile-phase))
+is carried by the bile in the same way: its storage the bile's share of the tissue, \(\beta\,
+\theta\, V\) of a voxel, in place of the blood's \(\phi\, \theta\, V\), its flows the bile's
+solve's, its vessel nodes the pieces of the biliary tree B and its one boundary `B_root`, through
+which it leaves as the excreted amount. Each field is planned on the problem and the flows of its
+own phase; a field planned on the other phase's is refused, naming both phases.
+
 ## The equation
 
 The field \(u\) (mM) is advected by the blood and diffuses in the tissue's blood:
@@ -558,7 +565,10 @@ amount ([On the GPU](#on-the-gpu)), with the remainder register carrying the rou
 
 `slidesim run` transports every field of a voxel study after the steady perfusion, on the same
 device and in the same precision, all of them together from stop to stop: every field's plan and
-state exist for the whole run (on a GPU the fields share the flows). Every step is `time.dt`: the
+state exist for the whole run (on a GPU the fields of a phase share its flows). With the bile
+phase the bile's solve follows the blood's, on a GPU once the blood's flows are built from the
+blood's solve, and the fields of each phase are planned on its problem and its flows; each phase's
+problem, solution and flows are freed once its last field is planned. Every step is `time.dt`: the
 summary records it with the diffusion bound, the steps taken, the depth of the sweep, the Courant
 number and the balance residual, and the run prints them in a line per field. Before the perfusion
 is solved the run checks every field's bound ([Time step and the diffusion
@@ -569,12 +579,15 @@ The transport stops at every output time and every curve time (every `voxel.curv
 `time.end`; a curve time within \(10^{-9}\) curve steps of an output time is that time) and takes
 the totals at each. It advances from stop to stop in whole steps of `time.dt`, the rest before a
 stop in one step where it is at most a step and in two equal steps where it is longer, so no stop
-takes a sliver of a step. At an output time the run hands the concentration in the blood of each
-voxel, with its coarse levels, and in the trees mode the concentration in the lumen of each vessel
-piece to the store's writer, which writes them on threads of its own while the transport steps on
-([Result store](store.md#writing-while-the-transport-steps)); the totals are the amounts in the
-blood, in the lumen and, for the field of the cells, in the cells, the amount that entered and left
-through each tag since time 0 (the roots of a tree summed), the continuity amount and the balance
+takes a sliver of a step. At an output time the run hands the concentration in the field's phase
+of each voxel, with its coarse levels, and in the trees mode the concentration in the lumen of
+each vessel piece (NaN in the pieces of the other phase's trees) to the store's writer, which
+writes them on threads of its own while the transport steps on ([Result
+store](store.md#writing-while-the-transport-steps)); the totals are the amounts in the field's
+phase (`<id>.amount.blood` or `<id>.amount.bile`), in the lumen of its phase's trees and, for the
+field of the cells, in the cells, the amount that entered and left through each tag of its phase
+since time 0 (the roots of a tree summed; of the bile `B_root`, whose outflow is the excreted
+amount), the continuity amount and the balance
 residual \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
 \text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\), with the amount summed
 over these compartments. The summary records per field also the wall times of its plan phase
@@ -591,8 +604,9 @@ advances the field to its end ([Strang splitting](cells.md#coupling-strang-split
 whole steps and the rest as above; \(\tau\) is an even number of steps, so the halves of a whole
 split step take whole steps alone. On a GPU the cell step waits for the transport's steps queued
 before it. Every other field advances straight from stop to stop, as without cells, so the cells
-change none of its numbers. At each stop the run takes, where the study observes regions, MRI or CT,
-the region curves ([Observation](observation.md#region-curves)), and at an output time it makes the
+change none of its numbers. At each stop the run takes, where the study observes regions, MRI or CT
+(of the fields of the blood phase; a run refuses them beside a field of the bile phase), the
+region curves ([Observation](observation.md#region-curves)), and at an output time it makes the
 images of the cells' species, the MRI and the CT and hands them to the writer before the fields'
 levels.
 

@@ -28,7 +28,6 @@ use rayon::prelude::*;
 
 use contracts::Precision;
 
-use crate::reduce::{Accumulator, Neumaier, grid_sum};
 use crate::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 /// The steady pressures and flows of a perfusion problem. Pressures in Pa, flows in um^3/s.
@@ -317,8 +316,9 @@ pub(crate) struct Tissue {
     /// voxel's conductance times the bead's pressure, and the volume source of a voxel that is
     /// an unknown ([`VolumeSource::at`]).
     pub rhs: Vec<f64>,
-    /// The volume source's flow into the domain in um^3/s: its sum over the voxels that are
-    /// unknowns, per brick ([`crate::reduce::grid_sum`]); 0 without a source.
+    /// The volume source's flow into the domain in um^3/s: its sum over the voxels outside the
+    /// beads, per brick ([`PerfusionProblem::volume_source_total`]), every one of which is an
+    /// unknown (checked as the block is built); 0 without a source.
     pub source: f64,
 }
 
@@ -373,14 +373,7 @@ impl Tissue {
                     rhs[n] = driven + q;
                 }
             });
-        let source = match problem.volume_source {
-            Some(_) => grid_sum::<Neumaier>(grid.dims, |v| {
-                let v = v as usize;
-                (bead(v) == 0).then(|| source(v))
-            })
-            .value(),
-            None => 0.0,
-        };
+        let source = problem.volume_source_total();
         Tissue {
             diag,
             held,

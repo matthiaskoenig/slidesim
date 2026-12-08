@@ -10,18 +10,19 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
-    CellSolverKind, ContractError, GridMeta, MeshOptions, MeshSource, Phase, RESULT_3_CONTRACT,
-    Result3Meta, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource, ThreadsSummary,
-    VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelObservationSummary, VoxelObservationTimings,
-    VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTerminals, check_cells_precision,
-    check_voxels,
+    BileTerminalFlow, CellSolverKind, ContractError, FieldSpec, GridMeta, MeshOptions, MeshSource,
+    Phase, RESULT_3_CONTRACT, Result3Meta, Scene, SolverOptions, Study, TagFlow, TerminalFlow,
+    ThreadsSource, ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice,
+    VoxelFluidBalance, VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary,
+    VoxelPhases, VoxelSummary, VoxelTerminals, check_cells_precision, check_voxels,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
 
 use self::output::{OutputJob, Writer};
-use self::steps::{CellRun, FieldRun, Steps, steps};
+use self::steps::{CellRun, FieldRun, Steps, VesselRows, steps};
 use self::transport::{check_steps, ensure_fields_fit, plan_field, stops};
+use crate::bile::Secreting;
 use crate::cells::{CellModel, Cells};
 use crate::host::HostRun;
 use crate::observe::{self, Observation};
@@ -60,8 +61,12 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// it on `device` ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where
 /// it opens and else the CPU, with a line on stderr saying why) with `threads` host threads (else
 /// [`THREADS_ENV`], else the CPUs the process may use), in the study's `voxel.precision` on CUDA
-/// and in double on the CPU. Then it builds the transport of every field of the study on the
-/// same device and in the same precision, and with cells the cells of every tissue voxel of
+/// and in double on the CPU. With the bile phase (`bile`) it assembles the bile's problem beside
+/// the blood's, both with the secretion ([`crate::bile::beside`]), and solves it after the
+/// blood's, on a CUDA device once the blood's transport flows are built there (their build frees
+/// the blood's solve's arrays), the bile's flows built from it. Then it builds the transport of
+/// every field of the study on the problem and the flows of its phase ([`Phase`]), on the same
+/// device and in the same precision, and with cells the cells of every tissue voxel of
 /// their field on that device and in that precision ([`Cells::new`]), and steps them together
 /// from time 0 to `time.end`: the implicit sweep in steps of `time.dt` (each field's step
 /// checked against its diffusion bound once the problem is assembled, before the perfusion is
@@ -75,9 +80,9 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
 ///   voxel lies in: 0 none, 1 arterial, 2 portal, 3 venous), every coarse level the plain mean;
-/// - each field's concentration in the blood at the output times (mM, NaN in a voxel outside
-///   the blood: a bead, no tissue), every coarse level the mean weighted by the blood volume
-///   `porosity * tissue_fraction`;
+/// - each field's concentration in its phase at the output times (mM, NaN in a voxel outside it:
+///   a bead, no tissue), every coarse level the mean weighted by the phase's volume, `porosity *
+///   tissue_fraction` (a field of the bile phase's porosity the bile's fraction);
 /// - with cells, the images `cells.<state>` of each species state the cells store at the output
 ///   times (its concentration in its compartment, NaN in a voxel without a cell, every coarse
 ///   level weighted by its compartment's volume, plain for one of a fixed size), and with
@@ -87,19 +92,22 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// - each image at the output times and from the levels `voxel.images` chooses
 ///   ([`OutputPlan`]), by default every image at every output time from level 0;
 /// - the vessel pieces of the trees with the flow into each from the side of its tree's root (in
-///   um^3/s, negative where the blood flows towards the root, as in the venous tree) and each
-///   field's concentration in their lumen at every output time; with beads, which do not
+///   um^3/s, negative where the fluid flows towards the root, as in the venous and the biliary
+///   tree) and each field's concentration in their lumen at every output time: the blood's
+///   pieces and then, with the bile phase, B's, a field's concentration NaN in the trees of the
+///   other phase; with beads, which do not
 ///   simulate the trees, the pieces of the same graph with the flow and the concentrations NaN,
 ///   rasterized as the store is written, and none where the trees do not rasterize as that
 ///   graph (a line on stderr says why; the beads need only the terminals);
 /// - the totals at every output time and every curve time (`voxel.curve_dt` from 0, and
-///   `time.end`), merged in one ascending time course: per field the
-///   amounts in the blood and in the lumen, the amounts that entered and left through each tag
-///   of the terminal mode (the beads of a tag, the roots of a tree; 0 for a tree that does not
-///   enter the box), the amount the compensation of the flows'
-///   continuity residual added, and the balance residual `amount - amount(0) - inflow +
-///   outflow - continuity` relative to `amount(0) + inflow`, the amount being that in the
-///   blood, the lumen and the cells; with cells, after their field's, the field's amount in the
+///   `time.end`), merged in one ascending time course: per field the amounts in its phase (the
+///   blood or the bile) and in the lumen, the amounts that entered and left through each tag of
+///   its phase (of the blood the tags of the terminal mode, the beads of a tag or the roots of a
+///   tree, 0 for a tree that does not enter the box; of the bile `B_root`, whose outflow is the
+///   excreted amount), the amount the compensation of the flows' continuity residual added, and
+///   the balance residual `amount - amount(0) - inflow + outflow - continuity` relative to
+///   `amount(0) + inflow`, the amount being that in the phase, the lumen and the cells; with
+///   cells, after their field's, the field's amount in the
 ///   cells and the amount of each species state the cells store; and with `voxel.regions`,
 ///   `voxel.mri` or `voxel.ct` the curves of the regions ([`Observation::names`]).
 ///
@@ -111,15 +119,16 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// store and the numbers of the summary (but its timings) are the same on any number of threads,
 /// and on a CUDA device the same on every run of the same build.
 ///
-/// The observation (the regions' curves, the MRI and the CT, the cells' images) runs where the
-/// transport does: on a CUDA device its sums and images are made there ([`Observation::at`]).
+/// The observation (the regions' curves, the MRI and the CT, the cells' images) of the fields of
+/// the blood phase runs where the transport does: on a CUDA device its sums and images are made
+/// there ([`Observation::at`]).
 ///
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
-/// for a study or scene that cannot be read or is not a voxel study, and once the device is
-/// known for a `cells.rtol` the precision used on it cannot hold ([`check_cells_precision`]),
-/// and for a study with the bile phase (`bile` or a field of the bile phase), which the engine
-/// does not run yet, after the study's checks;
+/// for a study or scene that cannot be read or is not a voxel study, for a link of the cells to a
+/// field of the bile phase and for regions, MRI or CT beside a field of the bile phase, which the
+/// engine does not run yet, after the study's checks, and once the device is known for a
+/// `cells.rtol` the precision used on it cannot hold ([`check_cells_precision`]);
 /// [`VoxelError::Cells`] for a cell model the voxel engine refuses, before the device
 /// ([`VoxelError::Contract`] for an agent's `cell_species` that is no species state of the model
 /// in its cells, [`observe::check_cell_species`], and for an image of `voxel.images` that is no
@@ -136,7 +145,7 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// perfusion is solved, else from each one's whole need before it allocates;
 /// [`VoxelError::CellStep`] where the cell model of a voxel fails in a split step, naming the
 /// voxel, the split step and the reason; and every error of [`PerfusionProblem::assemble`],
-/// [`perfusion::solve`], [`Cells`],
+/// [`crate::bile::beside`], [`perfusion::solve`], [`Cells`],
 /// [`crate::transport::TransportPlan::new`], [`crate::transport::TransportPlan::with_step`],
 /// [`crate::transport::Transport`], [`Store`] and its writer ([`output::Writer`]).
 pub fn run(
@@ -196,7 +205,7 @@ fn run_solving_to(
     let study = Study::load(study_path)?;
     let scene = Scene::load(&study.scene)?;
     check_voxels(&study, &scene)?;
-    refuse_bile(&study)?;
+    refuse_unrun_bile(&study)?;
     let MeshSource::Voxels(spec) = &scene.mesh else {
         unreachable!("check_voxels refuses a scene of another format");
     };
@@ -285,28 +294,47 @@ fn run_solving_to(
         .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
     let ran = pool.install(|| {
         let trees = raw.as_ref().expect("the trees are read");
-        // The blood's problem and, in a study with the bile phase, the bile's beside it, both
-        // with the secretion: the bile's source, the blood's sink.
-        let (mut problem, mut bile) = match &study.bile {
+        let mut problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
+        // The lumen fractions are the store's property alone: taken now, while the blood's
+        // problem holds its fractions alone, so that the bile's problem shares them without a
+        // copy.
+        let lumen = std::mem::take(
+            &mut Arc::get_mut(&mut problem.fractions)
+                .expect("the blood's problem holds its fractions alone")
+                .lumen,
+        );
+        // In a study with the bile phase the bile's problem beside the blood's, both with the
+        // secretion: the bile's source, the blood's sink.
+        let (mut problem, bile) = match &study.bile {
             Some(bile) => {
-                let phases = crate::bile::assemble(spec, perfusion, bile, trees)?;
+                let phases = crate::bile::beside(spec, bile, trees, problem)?;
                 (phases.blood, Some((phases.bile, phases.secreting)))
             }
-            None => (PerfusionProblem::assemble(spec, perfusion, trees)?, None),
+            None => (problem, None),
         };
+        let (mut bile_problem, secreting) = bile.unzip();
         // Every field's step against its diffusion bound, which the tissue fractions and the
-        // beads decide: a step too long for any field is refused now, before the solve and the
+        // beads decide: a step too long for any field is refused now, before the solves and the
         // first field's steps.
-        check_steps(&problem, &study.fields, study.time.dt)?;
+        check_steps(
+            &problem,
+            bile_problem.as_ref(),
+            &study.fields,
+            study.time.dt,
+        )?;
         let grid = problem.grid;
         let beads = spec.terminals == VoxelTerminals::Beads;
-        // The observation of the regions, the MRI and the CT, and the images of the cells, from
-        // the problem's grid, tissue and vessel pieces.
+        // The observation of the regions, the MRI and the CT, and the images of the cells, of the
+        // fields of the blood phase, from the blood's problem's grid, tissue and vessel pieces.
         let observing = Instant::now();
         let observation = if cell_model.is_some() || observe::observes(&options) {
             log::info!("voxel run: observation: setup");
             let model = cell_model.as_deref();
-            Some(Observation::new(&problem, &options, &study.fields, model)?)
+            let observed: Vec<FieldSpec> = (study.fields.iter())
+                .filter(|f| f.phase == Phase::Blood)
+                .cloned()
+                .collect();
+            Some(Observation::new(&problem, &options, &observed, model)?)
         } else {
             None
         };
@@ -340,7 +368,7 @@ fn run_solving_to(
         let solving = Instant::now();
         // On a CUDA device the pressures and the conductances stay there after the solve for the
         // transport's flows, which are built there.
-        let (solution, mut on_device) = match &on {
+        let (solution, on_device) = match &on {
             Device::Cuda(gpu) => {
                 let (solution, on_device) =
                     perfusion::solve_on_device(&problem, gpu, precision, perfusion_rtol)?;
@@ -354,31 +382,53 @@ fn run_solving_to(
         let solve = solving.elapsed().as_secs_f64();
         // The conductances are the solve's alone.
         problem.face_g = Default::default();
-        // The bile's solve after the blood's: on a CUDA device once the blood's flows are built
-        // there, which frees the blood's solve's arrays for the bile's.
-        let mut flows: Option<DeviceFlows> = None;
-        if let Some((bile, secreting)) = &mut bile {
-            let solving = Instant::now();
-            let solved = match &on {
-                Device::Cuda(gpu) => {
-                    if let Some(perfusion) = on_device.take() {
-                        flows = Some(device_flows(&problem, perfusion, gpu)?);
+        let of_phase = |phase: Phase| study.fields.iter().any(|f| f.phase == phase);
+        // On a CUDA device the blood's transport flows are built there once from its solve,
+        // shared by every field of the blood phase; their build frees the solve's arrays, so
+        // before the bile's solve.
+        let blood_flows = match (&on, on_device) {
+            (Device::Cuda(gpu), Some(perfusion)) if of_phase(Phase::Blood) => {
+                Some(device_flows(&problem, perfusion, gpu, Phase::Blood)?)
+            }
+            _ => None,
+        };
+        // The bile's solve after the blood's, and on a CUDA device the bile's flows from it.
+        let mut bile_solve = 0.0;
+        let mut bile_flows = None;
+        let bile_solution = match &mut bile_problem {
+            Some(bile) => {
+                log::info!("voxel run: bile");
+                let solving = Instant::now();
+                let (solved, on_device) = match &on {
+                    Device::Cuda(gpu) => {
+                        let (solved, on_device) =
+                            perfusion::solve_on_device(bile, gpu, precision, perfusion_rtol)?;
+                        (solved, Some(on_device))
                     }
-                    perfusion::solve_on_device(bile, gpu, precision, perfusion_rtol)?.0
+                    Device::Cpu { .. } => (
+                        perfusion::solve(bile, &on, precision, perfusion_rtol)?,
+                        None,
+                    ),
+                };
+                bile_solve = solving.elapsed().as_secs_f64();
+                bile.face_g = Default::default();
+                let dry = secreting.as_ref().map_or(0.0, |s| s.dry_tissue_um3);
+                log::info!(
+                    "voxel run: the bile's solve in {bile_solve:.3} s: {} iterations, residual \
+                     {:e}, imbalance {:e}; {dry:e} um^3 of tissue without secretion",
+                    solved.iterations,
+                    solved.residual,
+                    solved.imbalance,
+                );
+                if let (Device::Cuda(gpu), Some(on_device)) = (&on, on_device)
+                    && of_phase(Phase::Bile)
+                {
+                    bile_flows = Some(device_flows(bile, on_device, gpu, Phase::Bile)?);
                 }
-                Device::Cpu { .. } => perfusion::solve(bile, &on, precision, perfusion_rtol)?,
-            };
-            bile.face_g = Default::default();
-            log::info!(
-                "voxel run: the bile's solve in {:.3} s: {} iterations, residual {:e}, imbalance \
-                 {:e}; {:e} um^3 of tissue without secretion",
-                solving.elapsed().as_secs_f64(),
-                solved.iterations,
-                solved.residual,
-                solved.imbalance,
-                secreting.dry_tissue_um3
-            );
-        }
+                Some(solved)
+            }
+            None => None,
+        };
 
         log::info!("voxel run: properties");
         let writing = Instant::now();
@@ -413,14 +463,6 @@ fn run_solving_to(
             "pressure",
             solution.tissue_pa.iter().map(|&p| p as f32).collect(),
         )?;
-        // The plans keep the voxels' pressures until the last is built: each builds its sweep
-        // order from them, and in the trees mode its well links' flows. They need of the
-        // fractions the tissue's alone.
-        // The bile's problem shares the fractions: their lumen is copied while it is held.
-        let lumen = match Arc::get_mut(&mut problem.fractions) {
-            Some(fractions) => std::mem::take(&mut fractions.lumen),
-            None => problem.fractions.lumen.clone(),
-        };
         property("lumen_fraction", lumen)?;
         property("tissue_fraction", problem.fractions.tissue.to_vec())?;
         if beads {
@@ -432,6 +474,7 @@ fn run_solving_to(
         let vessels = |graph: VesselGraph, flows: Vec<f64>| {
             writer.submit(OutputJob::Vessels { graph, flows })
         };
+        let mut vessel_rows = None;
         if beads {
             // The pieces of the trees, which the beads do not simulate, for a viewer's tubes:
             // where the trees are no graph the run can rasterize, the store has none, and the
@@ -447,11 +490,34 @@ fn run_solving_to(
                 ),
             }
         } else {
-            vessels(problem.graph.clone(), node_flows(&problem.graph, &solution))?;
+            // The blood's pieces and then, with the bile phase, B's, each with its phase's
+            // flows.
+            let mut flows = node_flows(&problem.graph, &solution);
+            let graph = match (&bile_problem, &bile_solution) {
+                (Some(bile), Some(solved)) => {
+                    flows.extend(node_flows(&bile.graph, solved));
+                    problem.graph.joined(&bile.graph)
+                }
+                _ => problem.graph.clone(),
+            };
+            vessel_rows = Some(VesselRows {
+                blood: problem.graph.nodes.len(),
+                bile: bile_problem.as_ref().map_or(0, |b| b.graph.nodes.len()),
+            });
+            vessels(graph, flows)?;
         }
         drop(raw.take());
         let mut output = writing.elapsed().as_secs_f64();
-        let perfusion_summary = perfusion_summary(spec.terminals, &problem, &solution);
+        let bile_phase = match (&bile_problem, &bile_solution, &secreting) {
+            (Some(problem), Some(solution), Some(secreting)) => Some(BilePhase {
+                problem,
+                solution,
+                secreting,
+            }),
+            _ => None,
+        };
+        let perfusion_summary =
+            perfusion_summary(spec.terminals, &problem, &solution, bile_phase.as_ref());
 
         let stops = stops(&study.time.outputs, study.time.end, study.curve_dt());
         let mut totals = vec![Total {
@@ -460,43 +526,63 @@ fn run_solving_to(
             description: "the times of the time courses: the output and the curve times".into(),
             values: stops.iter().map(|s| s.t).collect(),
         }];
-        // The perfusion's problem and solution until the last field's plan on the CPU: the
-        // transports run without them, the host memory of their steps the transports' alone. On
-        // a CUDA device the flows are built there once, for the first field, and shared by every
-        // field; of the perfusion the run keeps the problem alone after them, until the last
-        // field. Every field's transport is built before any steps, and they step together.
-        let mut problem = Some(problem);
-        let mut solution = Some(solution);
+        // Each phase's problem and its solution on the CPU, its flows on a CUDA device, until the
+        // last plan of a field of the phase: the transports run without them, the host memory
+        // of their steps the transports' alone. Every field's transport is built before any
+        // steps, and they step together.
+        let last_of = |phase: Phase| study.fields.iter().rposition(|f| f.phase == phase);
+        let on_cpu = matches!(on, Device::Cpu { .. });
+        let mut blood = PhaseFlows {
+            problem: Some(problem),
+            solution: on_cpu.then_some(solution),
+            flows: blood_flows,
+            last: last_of(Phase::Blood),
+        };
+        let mut bile = PhaseFlows {
+            problem: bile_problem,
+            solution: bile_solution.filter(|_| on_cpu),
+            flows: bile_flows,
+            last: last_of(Phase::Bile),
+        };
+        for phase in [&mut blood, &mut bile] {
+            if phase.last.is_none() {
+                phase.drop_all();
+            }
+        }
+        if let Device::Cuda(gpu) = &on {
+            // The steps' peak from here: the flows, every field's transport, the cells and what
+            // the steps allocate.
+            gpu.reset_peak_bytes();
+        }
         let mut fields = Vec::with_capacity(study.fields.len());
         for (i, field) in study.fields.iter().enumerate() {
             log::info!("voxel run: transport of {}: plan", field.id);
             let planning = Instant::now();
-            let last = i + 1 == study.fields.len();
-            let assembled = problem.as_ref().expect("the last field drops it");
+            let phase = match field.phase {
+                Phase::Blood => &mut blood,
+                Phase::Bile => &mut bile,
+            };
+            let last = phase.last == Some(i);
+            let assembled = phase
+                .problem
+                .as_ref()
+                .expect("held to its phase's last field");
             let transport = match &on {
                 Device::Cpu { threads } => {
-                    let flow = solution.as_ref().expect("the last field drops it");
+                    let flow = phase.solution.as_ref().expect("held on the CPU");
                     let plan = plan_field(assembled, flow, field, &options, study.time.dt)?;
                     if last {
-                        (problem, solution) = (None, None);
+                        phase.drop_all();
                     }
                     Transport::new(plan, *threads)?
                 }
-                Device::Cuda(gpu) => {
-                    if let Some(perfusion) = on_device.take() {
-                        flows = Some(device_flows(assembled, perfusion, gpu)?);
-                    }
-                    if solution.take().is_some() {
-                        // The steps' peak from here: the flows, every field's transport, the
-                        // cells and what the steps allocate.
-                        gpu.reset_peak_bytes();
-                    }
-                    let on_flows = flows.as_ref().expect("built for the first field");
+                Device::Cuda(_) => {
+                    let on_flows = phase.flows.as_ref().expect("built for a phase with fields");
                     let (dt, options) = (study.time.dt, &options);
                     let transport =
                         Transport::on_device(on_flows, assembled, field, options, dt, precision)?;
                     if last {
-                        (problem, flows) = (None, None);
+                        phase.drop_all();
                     }
                     transport
                 }
@@ -540,7 +626,7 @@ fn run_solving_to(
             end: study.time.end,
             stops: &stops,
             terminals: spec.terminals,
-            lumen: !beads,
+            vessels: vessel_rows,
             observation: observation.as_ref(),
         };
         let stepped = steps(&run, fields, cells, &writer)?;
@@ -590,6 +676,7 @@ fn run_solving_to(
             phases: VoxelPhases {
                 setup,
                 perfusion: solve,
+                bile: bile_solve,
                 transport: stepped.transport_time,
                 cells: stepped.cells_time,
                 observation: observation_setup + stepped.curves_time + stepped.volumes_time,
@@ -615,16 +702,49 @@ fn run_solving_to(
     ran
 }
 
-/// The flows of the blood's transport on the CUDA device `gpu` ([`DeviceFlows::build`]) from the
-/// perfusion `perfusion` of `problem` solved there, whose arrays the build frees; logs the
-/// build's time and its peak on the device, from the perfusion's arrays it starts with: what it
-/// held at once and what the driver gave up.
+/// The steady flows of a phase as the plans of its fields take them, each held until the plan
+/// of the phase's last field ([`PhaseFlows::drop_all`]).
+struct PhaseFlows {
+    /// The phase's problem, which every plan takes.
+    problem: Option<PerfusionProblem>,
+    /// Its solution, which the plans on the CPU take.
+    solution: Option<PerfusionSolution>,
+    /// Its flows built on a CUDA device, which every transport there shares.
+    flows: Option<DeviceFlows>,
+    /// The last field of the phase, by its place among the study's fields; `None` where the
+    /// phase has none.
+    last: Option<usize>,
+}
+
+impl PhaseFlows {
+    /// Drops the problem, the solution and the flows: the phase's last field is planned.
+    fn drop_all(&mut self) {
+        (self.problem, self.solution, self.flows) = (None, None, None);
+    }
+}
+
+/// The bile phase of a run as its summary takes it: the bile's problem, its solve and the voxels
+/// that secrete.
+struct BilePhase<'a> {
+    /// The bile's problem.
+    problem: &'a PerfusionProblem,
+    /// Its solution.
+    solution: &'a PerfusionSolution,
+    /// The voxels that secrete.
+    secreting: &'a Secreting,
+}
+
+/// The flows of the transport of `phase` on the CUDA device `gpu` ([`DeviceFlows::build`]) from
+/// the solve `perfusion` of `problem`, the phase's, there, whose arrays the build frees; logs the
+/// build's time and its peak on the device, from the solve's arrays it starts with: what it held
+/// at once and what the driver gave up.
 ///
 /// Errors: those of [`DeviceFlows::build`] and of the device's memory queries.
 fn device_flows(
     problem: &PerfusionProblem,
     perfusion: perfusion::DevicePerfusion,
     gpu: &CudaDevice,
+    phase: Phase,
 ) -> Result<DeviceFlows, VoxelError> {
     let free = gpu.free_memory()? + perfusion.bytes();
     gpu.reset_peak_bytes();
@@ -633,8 +753,9 @@ fn device_flows(
     let per_voxel = |b: u64| b as f64 / problem.grid.len() as f64;
     let peak = gpu.peak_bytes();
     log::info!(
-        "voxel run: the transport's flows on the device in {:.3} s, {} wavefronts; the build's \
+        "voxel run: the {}'s transport flows on the device in {:.3} s, {} wavefronts; the build's \
          peak {peak} bytes held, {:.1} per voxel, {:.1} per voxel taken from the device",
+        phase.name(),
         built.build_time(),
         built.depth(),
         per_voxel(peak),
@@ -754,22 +875,20 @@ fn tree_tag(tree: TreeId) -> &'static str {
 }
 
 /// The perfusion of the summary: the roots and their flows (trees), the beads of each tag and
-/// theirs (beads), the terminals' flows, and the solve.
+/// theirs (beads), the terminals' flows, and the solve; with the bile phase `bile`, B's root
+/// after the blood's, the bile's solve ([`bile_summary`]) and the fluid balance
+/// ([`fluid_balance`]).
 fn perfusion_summary(
     terminals: VoxelTerminals,
     problem: &PerfusionProblem,
     solution: &PerfusionSolution,
+    bile: Option<&BilePhase<'_>>,
 ) -> VoxelPerfusionSummary {
     let tags = terminals.tags();
-    let roots = (problem.graph.roots.iter())
-        .zip(&problem.root_pa)
-        .zip(&solution.root_flow)
-        .map(|((root, &pressure_pa), &flow_um3_per_s)| TagFlow {
-            tag: tree_tag(root.tree).to_string(),
-            pressure_pa,
-            flow_um3_per_s,
-        })
-        .collect();
+    let mut roots = root_flows(problem, solution);
+    if let Some(bile) = bile {
+        roots.extend(root_flows(bile.problem, bile.solution));
+    }
     let beads = (solution.bead_flow.iter().enumerate())
         .map(|(n, &flow_um3_per_s)| TagFlow {
             tag: tags[n].to_string(),
@@ -777,6 +896,9 @@ fn perfusion_summary(
             flow_um3_per_s,
         })
         .collect();
+    let of_bile = bile.map(bile_summary);
+    let fluid = (bile.zip(of_bile.as_ref()))
+        .map(|(bile, summary)| fluid_balance(problem, solution, bile, summary));
     VoxelPerfusionSummary {
         terminals,
         nodes: problem.graph.nodes.len(),
@@ -796,21 +918,118 @@ fn perfusion_summary(
         residual: solution.residual,
         imbalance: solution.imbalance,
         imbalance_tolerance: solution.imbalance_tolerance,
+        bile: of_bile,
+        fluid,
     }
 }
 
-/// Refuses a study with the bile phase (`bile`, or a field of the bile phase), which the
-/// contracts take but the engine does not run whole yet: the bile's solve and the blood's sink
-/// are in the run, the bile field, its summary and the cells' bile link come with Task 10 of
-/// docs/superpowers/plans/2026-12-07-voxel-biliary.md, which removes this refusal. Until then
-/// every run sees the blood phase alone.
-fn refuse_bile(study: &Study) -> Result<(), VoxelError> {
-    if study.bile.is_some() || study.fields.iter().any(|f| f.phase == Phase::Bile) {
-        return Err(VoxelError::Contract(ContractError::Invalid(
-            "bile: the voxel engine does not run the bile phase yet: the fields of the bile \
-             phase, the summary of the bile and the cells' link to them are missing"
-                .into(),
-        )));
+/// Each root of `problem`'s graph with its tag, its pressure and its flow in `solution`.
+fn root_flows(problem: &PerfusionProblem, solution: &PerfusionSolution) -> Vec<TagFlow> {
+    (problem.graph.roots.iter())
+        .zip(&problem.root_pa)
+        .zip(&solution.root_flow)
+        .map(|((root, &pressure_pa), &flow_um3_per_s)| TagFlow {
+            tag: tree_tag(root.tree).to_string(),
+            pressure_pa,
+            flow_um3_per_s,
+        })
+        .collect()
+}
+
+/// The flow in um^3/s into the domain at the roots of `problem`'s tree `tree` in `solution`.
+fn tree_flow(problem: &PerfusionProblem, solution: &PerfusionSolution, tree: TreeId) -> f64 {
+    (problem.graph.roots.iter().zip(&solution.root_flow))
+        .filter(|(root, _)| root.tree == tree)
+        .map(|(_, &q)| q)
+        .sum()
+}
+
+/// The bile's solve of the summary: its solver's numbers, the secretion
+/// ([`PerfusionProblem::volume_source_total`]), the tissue that does not secrete, the highest
+/// bile pressure of a tissue voxel and B's terminals' flows.
+fn bile_summary(bile: &BilePhase<'_>) -> VoxelBileSummary {
+    let (problem, solution) = (bile.problem, bile.solution);
+    let highest_pressure_pa = (solution.tissue_pa.iter())
+        .filter(|p| !p.is_nan())
+        .fold(f64::NEG_INFINITY, |m, &p| m.max(p));
+    VoxelBileSummary {
+        iterations: solution.iterations,
+        residual: solution.residual,
+        imbalance: solution.imbalance,
+        imbalance_tolerance: solution.imbalance_tolerance,
+        secretion_um3_per_s: problem.volume_source_total(),
+        dry_tissue_um3: bile.secreting.dry_tissue_um3,
+        highest_pressure_pa,
+        terminal_flows: (problem.graph.terminals.iter())
+            .zip(&solution.terminal_flow)
+            .map(|(terminal, &flow_um3_per_s)| BileTerminalFlow {
+                row: terminal.row as u64,
+                at_um: terminal.at_um,
+                flow_um3_per_s,
+            })
+            .collect(),
+    }
+}
+
+/// The fluid balance of the summary, `A + P = V + B`, of the blood's `problem` solved to
+/// `solution` and the bile's `bile` with its summary `of_bile`: the root flows, the secretion,
+/// `(A + P - V - B) / (A + P)` and its bound, the sum of the two solves' imbalance tolerances
+/// (each relative to its own inflow, what each solve holds its flows to).
+fn fluid_balance(
+    problem: &PerfusionProblem,
+    solution: &PerfusionSolution,
+    bile: &BilePhase<'_>,
+    of_bile: &VoxelBileSummary,
+) -> VoxelFluidBalance {
+    let inflow = tree_flow(problem, solution, TreeId::A) + tree_flow(problem, solution, TreeId::P);
+    let venous = -tree_flow(problem, solution, TreeId::V);
+    let biliary = -tree_flow(bile.problem, bile.solution, TreeId::B);
+    VoxelFluidBalance {
+        inflow_um3_per_s: inflow,
+        venous_um3_per_s: venous,
+        biliary_um3_per_s: biliary,
+        secretion_um3_per_s: of_bile.secretion_um3_per_s,
+        residual: (inflow - venous - biliary) / inflow,
+        tolerance: solution.imbalance_tolerance + bile.solution.imbalance_tolerance,
+    }
+}
+
+/// Refuses the parts of a study with the bile phase the engine does not run yet: a link of the
+/// cells to a field of the bile phase (the cells couple to the blood alone; the second link of
+/// the cells comes with Task 11 of docs/superpowers/plans/2026-12-07-voxel-biliary.md), and with
+/// a field of the bile phase the observation of `voxel.regions`, `voxel.mri` or `voxel.ct` (the
+/// observation of the bile, which comes with Task 12, which would leave the bile field's agent
+/// out of the curves and the images). The cells' images and every other part of a study with the
+/// bile phase run: its fields of both phases, its summary of the bile and its fluid balance.
+fn refuse_unrun_bile(study: &Study) -> Result<(), VoxelError> {
+    let refused = |message: String| Err(VoxelError::Contract(ContractError::Invalid(message)));
+    let of_bile = |id: &str| (study.fields.iter()).any(|f| f.id == id && f.phase == Phase::Bile);
+    if let Some(cells) = &study.cells
+        && let Some((i, link)) = (cells.species.iter().enumerate()).find(|(_, l)| of_bile(&l.field))
+    {
+        return refused(format!(
+            "cells.species[{i}] '{}': the voxel engine does not couple the cells to the field \
+             '{}' of the bile phase yet: link the cells to the blood alone",
+            link.species, link.field
+        ));
+    }
+    let options = study.voxel.clone().unwrap_or_default();
+    if let Some(field) = (study.fields.iter()).find(|f| f.phase == Phase::Bile)
+        && observe::observes(&options)
+    {
+        let key = if !options.regions.is_empty() {
+            "voxel.regions"
+        } else if options.mri.is_some() {
+            "voxel.mri"
+        } else {
+            "voxel.ct"
+        };
+        return refused(format!(
+            "{key}: the voxel engine does not observe the field '{}' of the bile phase yet: \
+             leave out voxel.regions, voxel.mri and voxel.ct in a study with a field of the bile \
+             phase",
+            field.id
+        ));
     }
     Ok(())
 }
@@ -844,7 +1063,7 @@ mod tests {
     use contracts::VoxelTerminals;
     use vessels::TreeId;
 
-    use super::{parts_not_run, refuse_bile, tree_tag};
+    use super::{parts_not_run, refuse_unrun_bile, tree_tag};
 
     /// The trees study of set 10, as loaded.
     fn study() -> Study {
@@ -892,19 +1111,48 @@ mod tests {
     }
 
     #[test]
-    fn a_bile_study_is_refused_until_the_bile_solve() {
-        let message = "bile: the voxel engine does not run the bile phase yet: the fields of the \
-                       bile phase, the summary of the bile and the cells' link to them are \
-                       missing";
+    fn a_bile_study_runs_but_the_cells_link_and_the_observation_of_its_bile() {
+        // The bile phase runs with its fields of both phases; a link of the cells to a field of
+        // the bile phase is refused, and so is the observation of regions, MRI or CT with one.
         let mut study = study();
-        refuse_bile(&study).unwrap();
-        let mut with_bile = study.clone();
-        with_bile.bile = Some(serde_json::from_value(serde_json::json!({"k": 1.0})).unwrap());
-        assert_eq!(refuse_bile(&with_bile).unwrap_err().to_string(), message);
+        study.bile = Some(serde_json::from_value(serde_json::json!({"k": 1.0})).unwrap());
+        refuse_unrun_bile(&study).unwrap();
         let mut field = study.fields[0].clone();
         field.id = "ged_bile".into();
         field.phase = contracts::Phase::Bile;
+        field.boundaries.clear();
         study.fields.push(field);
-        assert_eq!(refuse_bile(&study).unwrap_err().to_string(), message);
+        refuse_unrun_bile(&study).unwrap();
+
+        let mut linked = study.clone();
+        let cells = serde_json::json!({
+            "model": "cell.xml", "solver": "batched", "time_unit_s": 60.0,
+            "species": [{"species": "S", "field": "ged"}, {"species": "B", "field": "ged_bile"}],
+            "volumes": {"blood": "Vb", "cells": "Vc", "bile": "Vbi"},
+            "parameters": [], "split_step": 0.5
+        });
+        linked.cells = Some(serde_json::from_value(cells).unwrap());
+        assert_eq!(
+            refuse_unrun_bile(&linked).unwrap_err().to_string(),
+            "cells.species[1] 'B': the voxel engine does not couple the cells to the field \
+             'ged_bile' of the bile phase yet: link the cells to the blood alone"
+        );
+        linked.cells.as_mut().unwrap().species.pop();
+        refuse_unrun_bile(&linked).unwrap();
+
+        let mut observed = study.clone();
+        let regions = serde_json::json!({
+            "regions": [{"id": "left", "min_um": [0, 0, 0], "max_um": [1, 1, 1]}]
+        });
+        observed.voxel = Some(serde_json::from_value(regions).unwrap());
+        assert_eq!(
+            refuse_unrun_bile(&observed).unwrap_err().to_string(),
+            "voxel.regions: the voxel engine does not observe the field 'ged_bile' of the bile \
+             phase yet: leave out voxel.regions, voxel.mri and voxel.ct in a study with a field \
+             of the bile phase"
+        );
+        // Without the field of the bile phase the observation runs.
+        observed.fields.pop();
+        refuse_unrun_bile(&observed).unwrap();
     }
 }

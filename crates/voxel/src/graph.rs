@@ -158,6 +158,32 @@ impl VesselGraph {
         }
     }
 
+    /// The graph of the pieces of `self` and then those of `other`, `other`'s edges, roots and
+    /// terminals by its nodes' places after `self`'s: two phases' graphs as one, the store's
+    /// vessels ([`crate::store::Store::write_vessels`]). Of a node of `other` the joined graph's
+    /// is the node `self.nodes.len()` places further.
+    pub fn joined(&self, other: &VesselGraph) -> VesselGraph {
+        let offset = u32::try_from(self.nodes.len()).expect("a graph's nodes have 32-bit indices");
+        let mut joined = self.clone();
+        joined.nodes.extend_from_slice(&other.nodes);
+        joined.edges.extend(other.edges.iter().map(|e| Edge {
+            a: e.a + offset,
+            b: e.b + offset,
+            ..*e
+        }));
+        joined.roots.extend(other.roots.iter().map(|r| Root {
+            node: r.node + offset,
+            ..*r
+        }));
+        joined
+            .terminals
+            .extend(other.terminals.iter().map(|t| GraphTerminal {
+                node: t.node + offset,
+                ..*t
+            }));
+        joined
+    }
+
     /// The graph of pieces of the trees that carry `phase` ([`VesselGraph::trees_of`]) of `raw`
     /// over the voxels of `grid`, with the viscosity `viscosity_pa_s` of the phase for the
     /// conductances: its pieces, roots and terminals are those of the phase's trees alone, tree
@@ -766,6 +792,54 @@ mod tests {
 
     use super::{VesselGraph, terminal_points};
     use crate::{Grid, VoxelError};
+
+    #[test]
+    fn a_joined_graph_has_the_second_graphs_pieces_after_the_first() {
+        // Two straight trees on a grid of 4 x 1 x 1 voxels of 100 um: A's graph and then B's,
+        // B's edges, root and terminal on its pieces in their new places.
+        let grid = Grid::new([[0.0; 3], [400.0, 100.0, 100.0]], 100.0).unwrap();
+        let tree = |id: TreeId, y: f64| RawTree {
+            id,
+            is_inflow: id == TreeId::A,
+            root: Some([0.0, y, 0.05]),
+            segments: vec![RawSegment {
+                a: [0.0, y, 0.05],
+                b: [0.35, y, 0.05],
+                volume_l: 0.0,
+                radius_mm: Some(0.01),
+            }],
+        };
+        let terminal = |tree: TreeId, y: f64| RawTerminal {
+            tree,
+            row: 0,
+            at: [0.35, y, 0.05],
+            pressure_pa: None,
+            flow_um3_per_s: None,
+            pressure_flow_um3_per_s: None,
+        };
+        let raw = VesselTrees {
+            trees: vec![tree(TreeId::A, 0.03), tree(TreeId::B, 0.07)],
+            terminals: vec![terminal(TreeId::A, 0.03), terminal(TreeId::B, 0.07)],
+            node_pressures_pa: HashMap::new(),
+        };
+        let blood = VesselGraph::rasterize(&raw, &grid, 0.0024, Phase::Blood).unwrap();
+        let bile = VesselGraph::rasterize(&raw, &grid, 0.001, Phase::Bile).unwrap();
+        let joined = blood.joined(&bile);
+        let n = blood.nodes.len();
+        assert_eq!(joined.nodes[..n], blood.nodes[..]);
+        assert_eq!(joined.nodes[n..], bile.nodes[..]);
+        assert_eq!(joined.edges[..blood.edges.len()], blood.edges[..]);
+        for (e, edge) in joined.edges[blood.edges.len()..].iter().zip(&bile.edges) {
+            assert_eq!((e.a, e.b), (edge.a + n as u32, edge.b + n as u32));
+            assert_eq!(e.conductance, edge.conductance);
+        }
+        assert_eq!(joined.roots.len(), 2);
+        assert_eq!(joined.roots[1].node, bile.roots[0].node + n as u32);
+        assert_eq!(joined.roots[1].tree, TreeId::B);
+        assert_eq!(joined.terminals[1].node, bile.terminals[0].node + n as u32);
+        let at = |g: &VesselGraph, node: u32| g.nodes[node as usize].tree;
+        assert_eq!(at(&joined, joined.terminals[1].node), TreeId::B);
+    }
 
     /// The beads need only the terminals: a radius that is no radius on a segment no terminal
     /// ends keeps the trees from being a graph, which a beads run then writes no vessels of, but

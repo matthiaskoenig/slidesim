@@ -116,6 +116,7 @@ pub fn tube_in(r_um: f64, dp: f64, across: usize) -> PerfusionProblem {
         fractions: Arc::new(fractions),
         phase: Phase::Blood,
         volume_source: None,
+        bile: None,
     }
 }
 
@@ -233,6 +234,6 @@ pub fn balance(transport: &Transport, start: f64) -> f64 {
     let totals = transport.boundary().unwrap();
     let inflow: f64 = totals.inflow.iter().sum();
     let outflow: f64 = totals.outflow.iter().sum();
-    let amount = amounts.blood + amounts.lumen;
+    let amount = amounts.tissue + amounts.lumen;
     (amount - start - inflow + outflow - totals.continuity) / (start + inflow)
 }

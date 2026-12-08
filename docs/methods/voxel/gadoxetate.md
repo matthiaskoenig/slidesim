@@ -10,13 +10,14 @@
     conservative form with volume sources on the CPU and the GPU ([The implicit
     step](transport.md#the-implicit-step)), and the biliary tree B as a graph of its own with its
     lumen carved from the tissue in every scene of the trees mode ([Grid and
-    geometry](geometry.md#the-vessel-trees-as-graphs-of-pieces)). A run refuses a study with
-    `bile` or a field of the bile phase, naming the missing step. To come, as designed on this
-    page in the sections marked so: the bile's pressure solve with the
-    blood's matching sink, the fields of the bile phase with the excreted amount and the fluid
-    balance, the cells coupled to the blood and the bile, the MRI and CT of the agent in bile, and
-    the default of the bile's permeability `k`, calibrated so that the highest bile pressure in set
-    10 stays near 2 kPa; its value follows with that calibration.
+    geometry](geometry.md#the-vessel-trees-as-graphs-of-pieces)), the bile's pressure solve with
+    the secretion and the blood's matching sink, the fields of the bile phase with the excreted
+    amount at `B_root`, and the summary of the bile and of the fluid balance. A run refuses a link
+    of the cells to a field of the bile phase and the regions, the MRI and the CT beside a field of
+    the bile phase, naming what is missing. To come, as designed on this page in the sections
+    marked so: the cells coupled to the blood and the bile, the MRI and CT of the agent in bile,
+    and the default of the bile's permeability `k`, calibrated so that the highest bile pressure
+    in set 10 stays near 2 kPa; its value follows with that calibration.
 
 Gadoxetate (Gd-EOB-DTPA) is a contrast agent of the liver's MRI that the hepatocytes take up from
 the blood and excrete into the bile. Its signal over the first minutes shows the blood and the
@@ -93,7 +94,7 @@ trees, (1 − θ) V, and the tissue, θ V; the tissue splits into the blood φ �
 hepatocytes (1 − φ − β) θ V and the bile β θ V, which the model's Vext, Vli and Vbi are. The
 transporters (indigo) move the agent between them. The litres are those of a voxel of
 h = 100 µm with θ = 0.8 at φ = 0.15 and β = 0.005; the bile is drawn far wider than its share.
-Its field ged_bile is to come.</figcaption>
+The bile holds the field ged_bile, the blood the field ged.</figcaption>
 </figure>
 
 A voxel of edge \(h\) has the volume \(V = h^3\). Its tissue fraction \(\theta\) is the share
@@ -142,7 +143,8 @@ wells and the V root. The hepatocytes take the agent up (OATP1B1, OATP1B3), retu
 blood (MRP3) and excrete it into the bile (MRP2). They secrete agent-free water from the blood into
 the bile, which carries the agent through the B wells and the B tree to the B root, where it
 leaves as the excreted amount. The B tree is a graph of its own with its lumen carved; the bile's
-flow and the secretion are solved, the agent in the bile is to come.</figcaption>
+flow, the secretion and the agent in the bile are solved, the hepatocytes' share of the agent
+with the cells' link to the bile to come.</figcaption>
 </figure>
 
 The vessel sets hold four trees: the arterial A and the portal P bring the blood, the venous V takes
@@ -161,7 +163,7 @@ the root's pressure: `A_root` and `P_root` (from the vessel set unless the study
 | --- | --- | --- | --- |
 | A, P | blood | enters at the root, leaves at the terminals' wells | the inflow concentration at the root |
 | V | blood | enters at the wells, leaves at the root | the venous outflow |
-| B | bile | enters at the wells, leaves at the root | the excreted amount (to come) |
+| B | bile | enters at the wells, leaves at the root | the excreted amount |
 
 The agent passes from one phase to the other only through the hepatocytes: in from the blood by
 OATP1B1 and OATP1B3, back by MRP3, on into the bile by MRP2. Water passes from the blood into the
@@ -171,10 +173,11 @@ bile by secretion, without the agent.
 
 !!! info "To come"
 
-    The bile's pressure solve with the secretion and the blood's sink are implemented, on the
-    contract of `study.bile` and the transport with volume sources; the bile field, the summary of
-    the bile and the cells' link to it follow this design. Until they come, a run refuses a study
-    with the bile phase.
+    The bile's pressure solve with the secretion and the blood's sink, the bile field and the
+    summary of the bile are implemented, on the contract of `study.bile` and the transport with
+    volume sources; the cells' link to the bile field and the observation of the agent in bile
+    follow this design. Until they come, a run refuses a link of the cells to a field of the bile
+    phase and the regions, the MRI and the CT beside a field of the bile phase.
 
 The hepatocytes secrete bile fluid into the canaliculi at a constant rate \(s\) per volume of
 tissue (`bile.secretion_per_s`). The bile flows through the bile phase by Darcy's law, with the
@@ -284,9 +287,10 @@ refuse links in different laws.
 
 !!! info "To come"
 
-    The summary's fluid balance and the agent balance over both phases come with the bile solve
-    and field; today's balance of a blood field ([Conservation](transport.md#conservation)) is
-    implemented.
+    The summary's fluid balance and the balance of each field in its own phase, of the blood and
+    of the bile ([Conservation](transport.md#conservation)), are implemented; the agent balance
+    over both phases comes with the cells' link to the bile field, which hands the agent from one
+    phase to the other.
 
 **Fluid.** The blood enters at A and P and leaves at V and, as secretion, into the bile, which
 leaves at B:
@@ -297,9 +301,11 @@ Q_A + Q_P = Q_V + Q_B, \qquad Q_B = \sum_v s\, \theta_v\, V,
 
 the sum over the secreting voxels. Both hold to the solves' tolerances: the first, relative to
 \(Q_A + Q_P\), within the sum of the blood's and the bile's imbalance tolerances (4.2e-9 in set 10
-at 1000 um, growing with the voxels by the rounding of the blood's), the second within the bile's.
-The summary reports the four root flows, the secretion and
-\((Q_A + Q_P - Q_V - Q_B) / (Q_A + Q_P)\).
+at 1000 um and 2.5e-8 at 400 um, growing with the voxels by the rounding of the blood's), the
+second within the bile's. The summary reports the four root flows, the secretion,
+\((Q_A + Q_P - Q_V - Q_B) / (Q_A + Q_P)\) and its bound (`perfusion.fluid`; [Usage](../../usage.md)):
+in set 10 with `bile.k` 1e-3 the secretion is 9.01e8 um^3/s, about 3e-4 of \(Q_A + Q_P\), and
+the residual -6.4e-10 at 1000 um and 7.7e-9 at 400 um, the blood's own imbalance.
 
 **Agent.** The agent that entered at A and P since the start is in the blood, in the lumen of A,
 P and V, in the hepatocytes, in the bile and in B's lumen, or has left at V or, as the excreted

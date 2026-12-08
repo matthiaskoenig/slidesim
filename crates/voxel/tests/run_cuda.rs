@@ -5,7 +5,8 @@
 //! memory cannot hold refused before the perfusion; and the output's levels, made on the device
 //! and copied to the host while it steps on, the bits of the host's. With cells, a run in double
 //! gives the totals of the CPU's run to 1e-10, its balance closes in double and in single, and
-//! the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes of the device per voxel.
+//! the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes of the device per voxel. With the
+//! bile phase, a run in double gives the totals of the CPU's run to 1e-10.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -33,6 +34,7 @@ use zarrs::filesystem::FilesystemStore;
 
 mod common;
 
+use common::bile::bile_study;
 use common::cells::{bolus, cells_section, cubic};
 use common::reference::{Case, DEFAULT_DT};
 use common::studies;
@@ -988,4 +990,124 @@ fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
         );
         assert!(estimate >= counted, "{}: estimate {estimate}", case.name);
     }
+}
+
+#[test]
+fn a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double() {
+    // Set 10 trees at 1000 um with the blood field and the bile field at 1 mM over 20 s in
+    // double, on the device and on the CPU, each solving its own perfusions to
+    // CELLS_PERFUSION_RTOL: on the device the blood's transport flows are built before the
+    // bile's solve and the bile's after it; the bile's solve takes the CPU's iterations, its
+    // root flow and the fluid balance agree to 1e-10, and every total of the store is within
+    // 1e-10 of the CPU's, relative to the largest magnitude of its time course (the residuals
+    // absolute, each continuity on its field's balance scale, as
+    // `a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double` compares them).
+    let Some(_dev) = cuda_or_skip() else { return };
+    let alone = voxel::testing::device_alone();
+    keep_lines(&alone);
+    let dir = scratch("bile-double");
+    let study = bile_study(&dir, 1000.0, 1.0, &[0.0, 10.0, 20.0], |study| {
+        study["voxel"] = json!({ "precision": "double" });
+    });
+    let (gpu_out, cpu_out) = (dir.join("cuda"), dir.join("cpu"));
+    let rtol = CELLS_PERFUSION_RTOL;
+    LINES.lock().unwrap().clear();
+    let gpu =
+        run_with_perfusion_rtol(&study, &gpu_out, DeviceChoice::Cuda, Some(THREADS), rtol).unwrap();
+    let lines = LINES.lock().unwrap().clone();
+    let at = |mark: &str| {
+        (lines.iter().position(|l| l.contains(mark)))
+            .unwrap_or_else(|| panic!("no line with {mark:?}: {lines:#?}"))
+    };
+    let (blood_flows, bile_solve, bile_flows) = (
+        at("voxel run: the blood's transport flows on the device"),
+        at("voxel run: the bile's solve"),
+        at("voxel run: the bile's transport flows on the device"),
+    );
+    assert!(
+        blood_flows < bile_solve && bile_solve < bile_flows,
+        "{lines:#?}"
+    );
+    let cpu =
+        run_with_perfusion_rtol(&study, &cpu_out, DeviceChoice::Cpu, Some(THREADS), rtol).unwrap();
+    assert_eq!(gpu.device.precision, Precision::Double);
+    let (g, c) = (&gpu.perfusion, &cpu.perfusion);
+    let (gb, cb) = (g.bile.as_ref().unwrap(), c.bile.as_ref().unwrap());
+    eprintln!("bile: GPU {gb:?}\nCPU {cb:?}");
+    assert_eq!(
+        (g.iterations, gb.iterations),
+        (c.iterations, cb.iterations),
+        "the solves' iterations"
+    );
+    let close = |a: f64, b: f64, what: &str| {
+        assert!(
+            (a - b).abs() <= 1e-10 * b.abs(),
+            "{what}: {a:e} against {b:e}"
+        );
+    };
+    for (gr, cr) in g.roots.iter().zip(&c.roots) {
+        assert_eq!(gr.tag, cr.tag);
+        close(gr.flow_um3_per_s, cr.flow_um3_per_s, &gr.tag);
+    }
+    close(
+        gb.secretion_um3_per_s,
+        cb.secretion_um3_per_s,
+        "the secretion",
+    );
+    close(
+        gb.highest_pressure_pa,
+        cb.highest_pressure_pa,
+        "the highest bile pressure",
+    );
+    for summary in [&gpu, &cpu] {
+        let fluid = summary.perfusion.fluid.as_ref().unwrap();
+        assert!(fluid.residual.abs() <= fluid.tolerance, "{fluid:?}");
+    }
+
+    let (on_gpu, on_cpu) = (totals(&gpu_out), totals(&cpu_out));
+    assert_eq!(
+        on_gpu.keys().collect::<Vec<_>>(),
+        on_cpu.keys().collect::<Vec<_>>()
+    );
+    assert!(on_cpu.contains_key("ged_bile.outflow.B_root"));
+    // Each field's balance scale: its amount at time 0 and what entered since, at its largest.
+    let scale_of = |field: &str, phase: &str| {
+        let start = on_cpu[&format!("{field}.amount.{phase}")][0]
+            + on_cpu[&format!("{field}.amount.lumen")][0];
+        let inflows: Vec<&Vec<f64>> = (on_cpu.iter())
+            .filter(|(name, _)| name.starts_with(&format!("{field}.inflow.")))
+            .map(|(_, values)| values)
+            .collect();
+        (0..on_cpu["time"].len())
+            .map(|i| start + inflows.iter().map(|v| v[i]).sum::<f64>())
+            .fold(0.0f64, f64::max)
+    };
+    let mut worst = (0.0f64, String::new());
+    for (name, expected) in &on_cpu {
+        let actual = &on_gpu[name];
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        let difference = (actual.iter().zip(expected))
+            .map(|(a, e)| (a - e).abs())
+            .fold(0.0f64, f64::max);
+        let scale = match name.as_str() {
+            "ged.residual" | "ged_bile.residual" => 1.0,
+            "ged.continuity" => scale_of("ged", "blood"),
+            "ged_bile.continuity" => scale_of("ged_bile", "bile"),
+            _ => expected.iter().fold(0.0f64, |m, e| m.max(e.abs())),
+        };
+        let relative = match (difference, scale) {
+            (0.0, _) => 0.0,
+            (_, 0.0) => f64::INFINITY,
+            _ => difference / scale,
+        };
+        eprintln!("{name}: largest {scale:.6e}, relative difference {relative:.3e}");
+        if relative >= worst.0 {
+            worst = (relative, name.clone());
+        }
+    }
+    eprintln!(
+        "the largest relative difference of a total: {:.3e} ({})",
+        worst.0, worst.1
+    );
+    assert!(worst.0 <= 1e-10, "{worst:?}");
 }

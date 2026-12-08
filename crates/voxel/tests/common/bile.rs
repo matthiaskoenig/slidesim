@@ -2,14 +2,16 @@
 //! the scene, the blood's perfusion, the bile with the tests' permeability and the vessel set,
 //! and the two problems with the secretion.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use contracts::{Bile, MeshSource, Perfusion, Precision, Scene, Study, VoxelSpec};
+use contracts::{Bile, FieldSpec, MeshSource, Perfusion, Precision, Scene, Study, VoxelSpec};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
 use voxel::bile::{self, Phases};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::{Device, PerfusionProblem};
+
+use super::studies;
 
 /// The permeability of the bile phase in um^2 the tests take.
 pub const BILE_K: f64 = 1e-3;
@@ -84,4 +86,38 @@ pub fn root_flow(problem: &PerfusionProblem, solution: &PerfusionSolution, lette
         .filter(|(root, _)| root.tree.letter() == letter)
         .map(|(_, &q)| q)
         .sum()
+}
+
+/// The field `ged_bile` of the bile phase at `initial` mM, advected and diffusing at 300 um^2/s
+/// (the blood field's of the shipped studies).
+pub fn bile_field(initial: f64) -> FieldSpec {
+    serde_json::from_value(serde_json::json!({
+        "id": "ged_bile",
+        "phase": "bile",
+        "advection": true,
+        "diffusion": 300.0,
+        "initial": initial
+    }))
+    .unwrap()
+}
+
+/// The shipped study of set 10 trees at `voxel_um` with the bile phase of the tests (`bile` of
+/// `k` [`BILE_K`], the other keys their defaults) and, after its blood field `ged`, the bile
+/// field `ged_bile` ([`bile_field`]) at `bile_initial` mM, over `outputs` (the last `time.end`),
+/// changed by `change`, written into `dir` ([`studies::shipped_study`]). Returns its path.
+pub fn bile_study(
+    dir: &Path,
+    voxel_um: f64,
+    bile_initial: f64,
+    outputs: &[f64],
+    change: impl FnOnce(&mut serde_json::Value),
+) -> PathBuf {
+    studies::shipped_study(dir, "trees", voxel_um, |study| {
+        study["bile"] = serde_json::json!({ "k": BILE_K });
+        let field = serde_json::to_value(bile_field(bile_initial)).unwrap();
+        study["fields"].as_array_mut().unwrap().push(field);
+        study["time"]["end"] = serde_json::Value::from(*outputs.last().unwrap());
+        study["time"]["outputs"] = serde_json::Value::from(outputs);
+        change(study);
+    })
 }

@@ -541,7 +541,7 @@ fn the_regions_sum_to_the_domain() {
     assert!(outside > 0.0, "set 10's roots lie outside its box");
     assert!(close(sum("lumen") + outside, all("lumen"), 1e-12));
     let amounts = observed.transport.amounts().unwrap();
-    assert!(close(all("blood"), amounts.blood, 1e-12));
+    assert!(close(all("blood"), amounts.tissue, 1e-12));
     assert!(close(all("lumen"), amounts.lumen, 1e-12));
     let cells = observed.cells.as_ref().unwrap();
     let stored = cells.stored().unwrap();
@@ -554,7 +554,7 @@ fn the_regions_sum_to_the_domain() {
     assert!(all("cells") < cells.amounts().unwrap().coupled);
     let blood_volume: f64 = storage[..tissue_cells].iter().sum();
     let mean = curve(&curves, "region.all.ged.mean.blood");
-    assert!(close(mean, amounts.blood / blood_volume, 1e-12), "{mean}");
+    assert!(close(mean, amounts.tissue / blood_volume, 1e-12), "{mean}");
     let (signal, hu) = observed.signals();
     for (name, values) in [("mri", signal), ("ct", hu)] {
         let finite: Vec<f64> = values.into_iter().filter(|s| s.is_finite()).collect();

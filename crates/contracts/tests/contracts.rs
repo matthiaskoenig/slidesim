@@ -283,9 +283,12 @@ fn voxel_summary(
             residual: 1e-11,
             imbalance: 1e-12,
             imbalance_tolerance: 1e-10,
+            bile: None,
+            fluid: None,
         },
         transport: vec![contracts::VoxelTransportSummary {
             field: "ged".into(),
+            phase: contracts::Phase::Blood,
             dt: 0.25,
             bound_dt: Some(1.0),
             steps: 20,
@@ -347,6 +350,7 @@ fn the_voxel_summary_schema_has_the_cells() {
     let phases = contracts::VoxelPhases {
         setup: 0.5,
         perfusion: 1.0,
+        bile: 0.0,
         transport: 2.0,
         cells: 3.0,
         observation: 0.5,
@@ -390,6 +394,119 @@ fn the_voxel_summary_schema_has_the_cells() {
     );
 }
 
+/// The schema of `voxel-summary/1` has the bile's solve and the fluid balance of a run with the
+/// bile phase, each `null` without it, every key of theirs required, the phase of each field's
+/// transport and the wall time of the bile's solve, required: a summary with the bile and one
+/// without validate and read back, one without the phase `bile` or a field's `phase` does not.
+#[test]
+fn the_voxel_summary_schema_has_the_bile_and_the_fluid_balance() {
+    let schema = contracts::schema_voxel_summary();
+    let required = |def: &serde_json::Value| -> Vec<String> {
+        serde_json::from_value(def["required"].clone()).unwrap()
+    };
+    let defs = &schema["$defs"];
+    for (key, def) in [("bile", "VoxelBileSummary"), ("fluid", "VoxelFluidBalance")] {
+        assert_eq!(
+            defs["VoxelPerfusionSummary"]["properties"][key]["anyOf"],
+            serde_json::json!([{"$ref": format!("#/$defs/{def}")}, {"type": "null"}]),
+            "{schema}"
+        );
+        assert_eq!(defs[def]["additionalProperties"], false, "{def}");
+    }
+    assert!(required(&defs["VoxelPhases"]).contains(&"bile".to_string()));
+    assert!(required(&defs["VoxelTransportSummary"]).contains(&"phase".to_string()));
+    assert_eq!(
+        required(&defs["VoxelBileSummary"]),
+        [
+            "iterations",
+            "residual",
+            "imbalance",
+            "imbalance_tolerance",
+            "secretion_um3_per_s",
+            "dry_tissue_um3",
+            "highest_pressure_pa",
+            "terminal_flows"
+        ]
+    );
+    assert_eq!(
+        required(&defs["VoxelFluidBalance"]),
+        [
+            "inflow_um3_per_s",
+            "venous_um3_per_s",
+            "biliary_um3_per_s",
+            "secretion_um3_per_s",
+            "residual",
+            "tolerance"
+        ]
+    );
+    assert_eq!(
+        required(&defs["BileTerminalFlow"]),
+        ["row", "at_um", "flow_um3_per_s"]
+    );
+
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let phases = contracts::VoxelPhases {
+        setup: 0.5,
+        perfusion: 1.0,
+        bile: 0.5,
+        transport: 2.0,
+        cells: 0.0,
+        observation: 0.0,
+        output: 0.25,
+        total: 4.25,
+    };
+    let mut with_bile = voxel_summary(phases, None, None);
+    with_bile.perfusion.bile = Some(contracts::VoxelBileSummary {
+        iterations: 9,
+        residual: 5e-14,
+        imbalance: 4e-11,
+        imbalance_tolerance: 1e-10,
+        secretion_um3_per_s: 9.0e8,
+        dry_tissue_um3: 0.0,
+        highest_pressure_pa: 2000.0,
+        terminal_flows: vec![contracts::BileTerminalFlow {
+            row: 3,
+            at_um: [1.0, 2.0, 3.0],
+            flow_um3_per_s: -9.0e8,
+        }],
+    });
+    with_bile.perfusion.fluid = Some(contracts::VoxelFluidBalance {
+        inflow_um3_per_s: 3.0e12,
+        venous_um3_per_s: 3.0e12 - 9.0e8,
+        biliary_um3_per_s: 9.0e8,
+        secretion_um3_per_s: 9.0e8,
+        residual: -6e-10,
+        tolerance: 4.2e-9,
+    });
+    with_bile.transport[0].phase = contracts::Phase::Bile;
+    for summary in [with_bile, voxel_summary(phases, None, None)] {
+        let doc = serde_json::to_value(&summary).unwrap();
+        let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+        assert!(errors.is_empty(), "{errors:?}\n{doc}");
+        let read: contracts::VoxelSummary = serde_json::from_value(doc).unwrap();
+        assert_eq!(read, summary);
+    }
+    let doc = serde_json::to_value(voxel_summary(phases, None, None)).unwrap();
+    assert_eq!(doc["perfusion"]["bile"], serde_json::Value::Null);
+    assert_eq!(doc["perfusion"]["fluid"], serde_json::Value::Null);
+    assert_eq!(doc["transport"][0]["phase"], "blood");
+    let mut without = doc.clone();
+    without["phases"].as_object_mut().unwrap().remove("bile");
+    assert!(
+        !validator.is_valid(&without),
+        "a summary without the bile's phase"
+    );
+    let mut without = doc;
+    without["transport"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("phase");
+    assert!(
+        !validator.is_valid(&without),
+        "a transport without its phase"
+    );
+}
+
 /// The schema of `voxel-summary/1` has the observation of a run, `null` without regions, MRI or
 /// CT, every key of its required but the MRI's level (`null` without MRI), and the wall time of
 /// the phase `observation`, required: a summary with an observation and one without validate,
@@ -427,6 +544,7 @@ fn the_voxel_summary_schema_has_the_observation() {
     let phases = contracts::VoxelPhases {
         setup: 0.5,
         perfusion: 1.0,
+        bile: 0.0,
         transport: 2.0,
         cells: 0.0,
         observation: 0.75,
@@ -2865,6 +2983,7 @@ fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
     // where an infinite `f64` would be written as `null` and fail to read back as a number.
     let transport = contracts::VoxelTransportSummary {
         field: "ged".into(),
+        phase: contracts::Phase::Blood,
         dt: 0.25,
         bound_dt: None,
         steps: 4,

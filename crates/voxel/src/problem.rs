@@ -30,6 +30,7 @@ use crate::bile::Secreting;
 use crate::fractions::voxel_ranges;
 use crate::graph::{TerminalPoint, lumen_capsules, terminal_points};
 use crate::perfusion::VolumeSource;
+use crate::reduce::{Accumulator, Neumaier, grid_sum};
 use crate::wells::Wells;
 use crate::{Fractions, Grid, VesselGraph, VoxelError};
 
@@ -86,6 +87,11 @@ pub struct PerfusionProblem {
     /// the voxels' out-flows exceed their in-flows by it. `None` for none
     /// ([`PerfusionProblem::with_secretion`]).
     pub volume_source: Option<VolumeSource>,
+    /// The study's bile section where the problem is the bile's ([`Phase::Bile`]): its
+    /// `fraction` is the share of the tissue a field of the bile phase lives in
+    /// ([`contracts::voxel_field`]). `None` for the blood's problem, each of whose fields gives
+    /// its own share (its `porosity`).
+    pub bile: Option<Bile>,
 }
 
 impl PerfusionProblem {
@@ -166,6 +172,7 @@ impl PerfusionProblem {
                     fractions,
                     phase: Phase::Blood,
                     volume_source: None,
+                    bile: None,
                 }
             }
             VoxelTerminals::Trees => {
@@ -193,6 +200,7 @@ impl PerfusionProblem {
                     fractions,
                     phase: Phase::Blood,
                     volume_source: None,
+                    bile: None,
                 }
             }
         };
@@ -278,6 +286,7 @@ impl PerfusionProblem {
             fractions,
             phase: Phase::Bile,
             volume_source: None,
+            bile: Some(bile.clone()),
         })
     }
 
@@ -303,6 +312,25 @@ impl PerfusionProblem {
             voxels: Some(Arc::clone(bits)),
         });
         self
+    }
+
+    /// The flow in um^3/s the volume source ([`PerfusionProblem::volume_source`]) brings into
+    /// the domain: its sum over the voxels outside the beads ([`VolumeSource::at`]), per brick
+    /// ([`crate::reduce::grid_sum`]), the same on any number of threads; 0 without a source. The
+    /// bile's secretion, and the blood's loss of it (negative). The one sum of it: the solve's
+    /// balance takes it as the source's flow ([`crate::perfusion`]).
+    pub fn volume_source_total(&self) -> f64 {
+        let Some(source) = &self.volume_source else {
+            return 0.0;
+        };
+        let tissue = &self.fractions.tissue;
+        let volume = self.grid.voxel_um.powi(3);
+        let bead = |v: usize| self.bead_tag.get(v).copied().unwrap_or(0);
+        grid_sum::<Neumaier>(self.grid.dims, |v| {
+            let v = v as usize;
+            (bead(v) == 0).then(|| source.at(v, tissue[v], volume))
+        })
+        .value()
     }
 }
 

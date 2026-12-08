@@ -183,7 +183,7 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
         .unwrap();
     let mut cells = Cells::new(Arc::new(model), &mut transport, 0.0, 1, Precision::Double).unwrap();
     let total = |transport: &Transport, cells: &Cells| {
-        transport.amounts().unwrap().blood + cells.amounts().unwrap().coupled
+        transport.amounts().unwrap().tissue + cells.amounts().unwrap().coupled
     };
     let before = total(&transport, &cells);
     split_step(&mut transport, &mut cells, 0.0, SPLIT).unwrap();

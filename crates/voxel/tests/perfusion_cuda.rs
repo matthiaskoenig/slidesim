@@ -376,6 +376,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
         }),
         phase: Phase::Blood,
         volume_source: None,
+        bile: None,
     };
     let gpu = Device::Cuda(dev);
     for precision in [Precision::Single, Precision::Double] {

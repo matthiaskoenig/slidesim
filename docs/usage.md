@@ -309,6 +309,28 @@ Courant number of the step (which the sweep allows at any value) and the balance
 transport of ged: 1200 steps of 2.500e-1 s (diffusion bound 4.000e1 s), sweep depth 1807, Courant number 1.884e2, balance residual 2.245e-16
 ```
 
+A study with `bile` (the trees mode) solves the bile's flow through the tissue to the biliary tree
+B after the blood's, with the hepatocytes' secretion its source and the blood's matching sink
+([The gadoxetate model](methods/voxel/gadoxetate.md#the-bile-phase)). A field with `phase` `bile`
+(such as `ged_bile`) is transported in the bile: its concentration in the store is that in the
+bile, its totals are `<id>.amount.bile` and `<id>.amount.lumen` (B's lumen), and its one boundary
+is `B_root`, whose `<id>.outflow.B_root` is the excreted amount. The vessel pieces of the store
+are the blood's and then B's, each field's lumen concentration NaN in the other phase's pieces.
+The summary's perfusion gets `B_root` after the blood's roots, `bile` (the bile's solve, the
+secretion, the tissue that does not secrete, the highest bile pressure and B's terminals' flows)
+and `fluid`, the balance \(Q_A + Q_P = Q_V + Q_B\) with its residual and its bound, the sum of
+the two solves' imbalance tolerances; `phases.bile` is the bile's solve's time, and each field's
+`transport` names its `phase`. The run prints two lines more:
+
+```text
+bile: 9 iterations, residual 5.258e-14, imbalance 4.085e-11 (tolerance 1.020e-10); secretion 9.013867e8 um^3/s, highest pressure 84153.3 Pa, 0.000e0 um^3 of tissue without secretion
+fluid: A + P 3.015484e12, V 3.014583e12, B 9.013867e8 um^3/s, residual -6.443e-10 (tolerance 4.235e-9)
+```
+
+A link of the cells to a field of the bile phase, and `voxel.regions`, `voxel.mri` or `voxel.ct`
+beside one, are refused: the engine couples the cells and observes the agent in the blood alone
+for now.
+
 A study with `cells` couples one species of its cell model to one field: every tissue voxel holds
 a cell, which takes up the field from the voxel's blood by Strang splitting (half a split step
 `cells.split_step` of the transport, the cells over the whole split step by Rodas3, the other

@@ -119,7 +119,7 @@ pub fn results(transport: &Transport) -> Vec<u64> {
     let amounts = transport.amounts().unwrap();
     let totals = transport.boundary().unwrap();
     (transport.state().unwrap().into_iter())
-        .chain([amounts.blood, amounts.lumen, totals.continuity])
+        .chain([amounts.tissue, amounts.lumen, totals.continuity])
         .chain(totals.inflow)
         .chain(totals.outflow)
         .map(f64::to_bits)

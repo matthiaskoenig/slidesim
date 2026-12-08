@@ -157,6 +157,7 @@ pub fn box_with_bead_faces(
         fractions: Arc::new(Fractions::new(&grid, &[], false)),
         phase: Phase::Blood,
         volume_source: None,
+        bile: None,
     }
 }
 
@@ -207,6 +208,7 @@ pub fn beads_past_32_bit_indices() -> PerfusionProblem {
         }),
         phase: Phase::Blood,
         volume_source: None,
+        bile: None,
     }
 }
 

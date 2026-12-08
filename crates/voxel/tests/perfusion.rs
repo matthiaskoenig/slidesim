@@ -255,6 +255,7 @@ fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem 
         fractions: Arc::new(Fractions::new(&grid, &[], false)),
         phase: Phase::Blood,
         volume_source: None,
+        bile: None,
     }
 }
 

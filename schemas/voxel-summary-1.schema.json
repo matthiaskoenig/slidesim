@@ -1,5 +1,38 @@
 {
   "$defs": {
+    "BileTerminalFlow": {
+      "additionalProperties": false,
+      "description": "A terminal of the biliary tree B and the flow through it.",
+      "properties": {
+        "at_um": {
+          "description": "The terminal point in um, as the vessel set gives it (in mm there).",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "flow_um3_per_s": {
+          "description": "The flow in um^3/s from the terminal's vessel into the tissue, negative: the bile the\nterminal drains.",
+          "format": "double",
+          "type": "number"
+        },
+        "row": {
+          "description": "The row of the vessel set's `T.arrow` that lists the terminal, from 0.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "row",
+        "at_um",
+        "flow_um3_per_s"
+      ],
+      "type": "object"
+    },
     "DeviceChoice": {
       "description": "The device a voxel run asks for (`slidesim run --device`).",
       "oneOf": [
@@ -82,6 +115,21 @@
         "dims"
       ],
       "type": "object"
+    },
+    "Phase": {
+      "description": "The phase of the tissue a field lives in.",
+      "oneOf": [
+        {
+          "const": "blood",
+          "description": "The blood of the sinusoids, the field's `porosity` of the tissue, carried by the\nperfusion through the trees A, P and V.",
+          "type": "string"
+        },
+        {
+          "const": "bile",
+          "description": "The bile of the canaliculi, [`Bile::fraction`] of the tissue, carried by the bile flow\nthrough the biliary tree B to its root `B_root` (voxel engine only).",
+          "type": "string"
+        }
+      ]
     },
     "Precision": {
       "description": "The floating point precision of the voxel engine's states and kernels on a GPU\n(`voxel.precision`). The CPU reference always computes in double whatever is asked, and the\nGPU's single and double precision are checked against it; sums of amounts and balances are\ndouble on both.",
@@ -207,6 +255,66 @@
       "required": [
         "count",
         "source"
+      ],
+      "type": "object"
+    },
+    "VoxelBileSummary": {
+      "additionalProperties": false,
+      "description": "The steady flow of the bile: the secretion of the tissue drained through the biliary tree B\nto its root. The root's pressure and flow are among [`VoxelPerfusionSummary::roots`]\n(`B_root`). Flows in um^3/s, pressures in Pa.",
+      "properties": {
+        "dry_tissue_um3": {
+          "description": "The tissue volume in um^3 that secretes nothing: tissue that reaches no ball of a terminal\nof B through the bile's open faces, or none of A, P or V through the blood's (cut off by\nthe lumen or the box). Its bile pressure is no unknown but at the balls of B.",
+          "format": "double",
+          "type": "number"
+        },
+        "highest_pressure_pa": {
+          "description": "The highest bile pressure of a tissue voxel.",
+          "format": "double",
+          "type": "number"
+        },
+        "imbalance": {
+          "description": "`|inflow - outflow| / inflow` over B's root and the secretion.",
+          "format": "double",
+          "type": "number"
+        },
+        "imbalance_tolerance": {
+          "description": "The tolerance the imbalance was held to, as the blood's\n([`VoxelPerfusionSummary::imbalance_tolerance`]), relative to the secretion.",
+          "format": "double",
+          "type": "number"
+        },
+        "iterations": {
+          "description": "The conjugate gradient's iterations.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "residual": {
+          "description": "The relative residual `|b - A x| / |b|` of the bile's pressure solution.",
+          "format": "double",
+          "type": "number"
+        },
+        "secretion_um3_per_s": {
+          "description": "The secretion, the bile's inflow: `bile.secretion_per_s` times the tissue volume of the\nvoxels that secrete, summed per brick.",
+          "format": "double",
+          "type": "number"
+        },
+        "terminal_flows": {
+          "description": "Each terminal of B and the flow from its vessel into the tissue, negative: B drains the\nbile there. In the order of the vessel set's `T.arrow`.",
+          "items": {
+            "$ref": "#/$defs/BileTerminalFlow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "iterations",
+        "residual",
+        "imbalance",
+        "imbalance_tolerance",
+        "secretion_um3_per_s",
+        "dry_tissue_um3",
+        "highest_pressure_pa",
+        "terminal_flows"
       ],
       "type": "object"
     },
@@ -336,6 +444,51 @@
         }
       ]
     },
+    "VoxelFluidBalance": {
+      "additionalProperties": false,
+      "description": "The balance of the fluid of a study with the bile phase: the blood that enters at A and P\nleaves at V and, secreted into the bile, at B. Flows in um^3/s, positive.",
+      "properties": {
+        "biliary_um3_per_s": {
+          "description": "The outflow of the bile at the root of B, `B`.",
+          "format": "double",
+          "type": "number"
+        },
+        "inflow_um3_per_s": {
+          "description": "The inflow of the blood at the roots of A and P, `A + P`.",
+          "format": "double",
+          "type": "number"
+        },
+        "residual": {
+          "description": "`(A + P - V - B) / (A + P)`.",
+          "format": "double",
+          "type": "number"
+        },
+        "secretion_um3_per_s": {
+          "description": "The secretion, the water the blood loses to the bile\n([`VoxelBileSummary::secretion_um3_per_s`]): `B` to the bile's imbalance.",
+          "format": "double",
+          "type": "number"
+        },
+        "tolerance": {
+          "description": "The bound of `|residual|`: the sum of the blood's and the bile's imbalance tolerances,\neach relative to its own inflow (the secretion is the smaller), what the two solves hold\ntheir flows to.",
+          "format": "double",
+          "type": "number"
+        },
+        "venous_um3_per_s": {
+          "description": "The outflow of the blood at the root of V, `V`.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "inflow_um3_per_s",
+        "venous_um3_per_s",
+        "biliary_um3_per_s",
+        "secretion_um3_per_s",
+        "residual",
+        "tolerance"
+      ],
+      "type": "object"
+    },
     "VoxelObservationSummary": {
       "additionalProperties": false,
       "description": "The observation of a voxel run: the region curves at every output and curve time, and the\nimages of the MRI signal and the CT attenuation at every output time.",
@@ -413,6 +566,28 @@
           },
           "type": "array"
         },
+        "bile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelBileSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bile's solve of a study with the bile phase (`bile`); `None` (`null`) without it."
+        },
+        "fluid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelFluidBalance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The balance of the fluid of a study with the bile phase, `A + P = V + B`; `None` (`null`)\nwithout it."
+        },
         "imbalance": {
           "description": "`|inflow - outflow| / inflow` over the roots and the beads.",
           "format": "double",
@@ -441,7 +616,7 @@
           "type": "number"
         },
         "roots": {
-          "description": "Each root of the trees (trees mode; none with beads), in the order of the graph: the\ntree's root tag, the pressure at the root point and the flow from it into the tree.",
+          "description": "Each root of the trees (trees mode; none with beads), in the order of the graph: the\ntree's root tag, the pressure at the root point and the flow from it into the tree. With\nthe bile phase the biliary tree's root `B_root` comes last, from the bile's solve, its flow\nnegative: the bile leaves there.",
           "items": {
             "$ref": "#/$defs/TagFlow"
           },
@@ -476,6 +651,11 @@
       "additionalProperties": false,
       "description": "The time in s of each phase of a voxel run: the wall time, but the cells' split steps on a\nCUDA device ([`VoxelCellsTimings::steps`]).",
       "properties": {
+        "bile": {
+          "description": "The steady solve of the bile's flow; 0 for a study without the bile phase.",
+          "format": "double",
+          "type": "number"
+        },
         "cells": {
           "description": "The cells: their setup ([`VoxelCellsTimings::setup`]) and their split steps\n([`VoxelCellsTimings::steps`]), on a CUDA device the time the device ran their kernels;\n0 for a study without them. There the copies of the cells' counts and amounts between\nthe host and the device count in no phase.",
           "format": "double",
@@ -492,12 +672,12 @@
           "type": "number"
         },
         "perfusion": {
-          "description": "The steady perfusion solve.",
+          "description": "The steady perfusion solve of the blood.",
           "format": "double",
           "type": "number"
         },
         "setup": {
-          "description": "The study, the scene, the vessel set and the perfusion problem; the output directory\nprepared.",
+          "description": "The study, the scene, the vessel set and the perfusion problem (with the bile phase the\nbile's beside it); the output directory prepared.",
           "format": "double",
           "type": "number"
         },
@@ -515,6 +695,7 @@
       "required": [
         "setup",
         "perfusion",
+        "bile",
         "transport",
         "cells",
         "observation",
@@ -570,6 +751,10 @@
           "description": "The field, its `id` in the study.",
           "type": "string"
         },
+        "phase": {
+          "$ref": "#/$defs/Phase",
+          "description": "The phase of the tissue the field lives in, the field's `phase`."
+        },
         "residual": {
           "description": "The largest balance residual over the curve times, in magnitude: `|amount(t) -\namount(0) - inflow + outflow - continuity| / (amount(0) + inflow)`, the totals'\n`<field>.residual`.",
           "format": "double",
@@ -588,6 +773,7 @@
       },
       "required": [
         "field",
+        "phase",
         "dt",
         "steps",
         "depth",

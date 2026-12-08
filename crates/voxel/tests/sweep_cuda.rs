@@ -140,7 +140,7 @@ fn run(mut transport: Transport) -> Vec<Snapshot> {
             transport.advance(t).unwrap();
             let amounts = transport.amounts().unwrap();
             let totals = transport.boundary().unwrap();
-            let mut sums = vec![amounts.blood, amounts.lumen];
+            let mut sums = vec![amounts.tissue, amounts.lumen];
             sums.extend(totals.inflow.iter().chain(&totals.outflow));
             sums.push(totals.continuity);
             Snapshot {
@@ -604,12 +604,12 @@ impl Sourced {
 /// since then.
 fn forty_steps(mut transport: Transport) -> Snapshot {
     let start = transport.amounts().unwrap();
-    let start = start.blood + start.lumen;
+    let start = start.tissue + start.lumen;
     transport.advance(40.0 * transport.dt()).unwrap();
     assert_eq!(transport.steps(), 40);
     let amounts = transport.amounts().unwrap();
     let totals = transport.boundary().unwrap();
-    let mut sums = vec![amounts.blood, amounts.lumen];
+    let mut sums = vec![amounts.tissue, amounts.lumen];
     sums.extend(totals.inflow.iter().chain(&totals.outflow));
     sums.push(totals.continuity);
     Snapshot {
@@ -664,7 +664,7 @@ fn gpu_single_sweep_with_sources_balances_to_1e_6() {
         let name = &case.name;
         let mut transport = case.gpu(&dev, Precision::Single);
         let start = transport.amounts().unwrap();
-        let start = start.blood + start.lumen;
+        let start = start.tissue + start.lumen;
         transport.advance(40.0 * transport.dt()).unwrap();
         assert_eq!(transport.steps(), 40);
         let residual = balance(&transport, start);

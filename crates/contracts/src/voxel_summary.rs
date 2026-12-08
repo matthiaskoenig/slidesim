@@ -2,8 +2,9 @@
 //!
 //! The device the run asked for and the one it ran on, its threads, the voxel grid, the steady
 //! perfusion (the flows by the roots, the beads and the terminals, the solver's iterations,
-//! residual and imbalance), the transport of each field (its step, the step's diffusion bound,
-//! the steps taken, the depth of its sweep, its Courant number, its balance and timings), the
+//! residual and imbalance; with the bile phase the bile's solve and the fluid balance), the
+//! transport of each field (its phase, its step, the step's diffusion bound, the steps taken, the
+//! depth of its sweep, its Courant number, its balance and timings), the
 //! cells coupled to a field (the model, its split steps and their integration), the observation
 //! (the regions of the curves, the MRI's level, the lumen map) and the wall time of each phase.
 //! Units: flows um^3/s, pressures Pa, times s.
@@ -11,7 +12,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{GridMeta, Precision, TerminalTree, ThreadsSummary, VoxelTerminals};
+use crate::{GridMeta, Phase, Precision, TerminalTree, ThreadsSummary, VoxelTerminals};
 
 /// The version of the summary, the value of [`VoxelSummary::version`].
 pub const VOXEL_SUMMARY_VERSION: &str = "voxel-summary/1";
@@ -71,11 +72,13 @@ pub struct VoxelSummary {
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VoxelPhases {
-    /// The study, the scene, the vessel set and the perfusion problem; the output directory
-    /// prepared.
+    /// The study, the scene, the vessel set and the perfusion problem (with the bile phase the
+    /// bile's beside it); the output directory prepared.
     pub setup: f64,
-    /// The steady perfusion solve.
+    /// The steady perfusion solve of the blood.
     pub perfusion: f64,
+    /// The steady solve of the bile's flow; 0 for a study without the bile phase.
+    pub bile: f64,
     /// The transport of the fields: their plans, their steps and their totals.
     pub transport: f64,
     /// The cells: their setup ([`VoxelCellsTimings::setup`]) and their split steps
@@ -120,7 +123,9 @@ pub struct VoxelPerfusionSummary {
     /// The vessel pieces of the trees' graph (trees mode); 0 with beads.
     pub nodes: usize,
     /// Each root of the trees (trees mode; none with beads), in the order of the graph: the
-    /// tree's root tag, the pressure at the root point and the flow from it into the tree.
+    /// tree's root tag, the pressure at the root point and the flow from it into the tree. With
+    /// the bile phase the biliary tree's root `B_root` comes last, from the bile's solve, its flow
+    /// negative: the bile leaves there.
     pub roots: Vec<TagFlow>,
     /// The beads of each tag (beads mode; none with trees), `A_terminal`, `P_terminal`,
     /// `V_terminal`: their pressure and the flow out of them into the tissue around (negative
@@ -141,6 +146,75 @@ pub struct VoxelPerfusionSummary {
     /// rounding the imbalance cannot fall below) and `eps` the double precision's machine
     /// epsilon.
     pub imbalance_tolerance: f64,
+    /// The bile's solve of a study with the bile phase (`bile`); `None` (`null`) without it.
+    pub bile: Option<VoxelBileSummary>,
+    /// The balance of the fluid of a study with the bile phase, `A + P = V + B`; `None` (`null`)
+    /// without it.
+    pub fluid: Option<VoxelFluidBalance>,
+}
+
+/// The steady flow of the bile: the secretion of the tissue drained through the biliary tree B
+/// to its root. The root's pressure and flow are among [`VoxelPerfusionSummary::roots`]
+/// (`B_root`). Flows in um^3/s, pressures in Pa.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelBileSummary {
+    /// The conjugate gradient's iterations.
+    pub iterations: u32,
+    /// The relative residual `|b - A x| / |b|` of the bile's pressure solution.
+    pub residual: f64,
+    /// `|inflow - outflow| / inflow` over B's root and the secretion.
+    pub imbalance: f64,
+    /// The tolerance the imbalance was held to, as the blood's
+    /// ([`VoxelPerfusionSummary::imbalance_tolerance`]), relative to the secretion.
+    pub imbalance_tolerance: f64,
+    /// The secretion, the bile's inflow: `bile.secretion_per_s` times the tissue volume of the
+    /// voxels that secrete, summed per brick.
+    pub secretion_um3_per_s: f64,
+    /// The tissue volume in um^3 that secretes nothing: tissue that reaches no ball of a terminal
+    /// of B through the bile's open faces, or none of A, P or V through the blood's (cut off by
+    /// the lumen or the box). Its bile pressure is no unknown but at the balls of B.
+    pub dry_tissue_um3: f64,
+    /// The highest bile pressure of a tissue voxel.
+    pub highest_pressure_pa: f64,
+    /// Each terminal of B and the flow from its vessel into the tissue, negative: B drains the
+    /// bile there. In the order of the vessel set's `T.arrow`.
+    pub terminal_flows: Vec<BileTerminalFlow>,
+}
+
+/// A terminal of the biliary tree B and the flow through it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BileTerminalFlow {
+    /// The row of the vessel set's `T.arrow` that lists the terminal, from 0.
+    pub row: u64,
+    /// The terminal point in um, as the vessel set gives it (in mm there).
+    pub at_um: [f64; 3],
+    /// The flow in um^3/s from the terminal's vessel into the tissue, negative: the bile the
+    /// terminal drains.
+    pub flow_um3_per_s: f64,
+}
+
+/// The balance of the fluid of a study with the bile phase: the blood that enters at A and P
+/// leaves at V and, secreted into the bile, at B. Flows in um^3/s, positive.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelFluidBalance {
+    /// The inflow of the blood at the roots of A and P, `A + P`.
+    pub inflow_um3_per_s: f64,
+    /// The outflow of the blood at the root of V, `V`.
+    pub venous_um3_per_s: f64,
+    /// The outflow of the bile at the root of B, `B`.
+    pub biliary_um3_per_s: f64,
+    /// The secretion, the water the blood loses to the bile
+    /// ([`VoxelBileSummary::secretion_um3_per_s`]): `B` to the bile's imbalance.
+    pub secretion_um3_per_s: f64,
+    /// `(A + P - V - B) / (A + P)`.
+    pub residual: f64,
+    /// The bound of `|residual|`: the sum of the blood's and the bile's imbalance tolerances,
+    /// each relative to its own inflow (the secretion is the smaller), what the two solves hold
+    /// their flows to.
+    pub tolerance: f64,
 }
 
 /// A terminal of a tree and the flow through it into the tissue.
@@ -178,6 +252,8 @@ pub struct TagFlow {
 pub struct VoxelTransportSummary {
     /// The field, its `id` in the study.
     pub field: String,
+    /// The phase of the tissue the field lives in, the field's `phase`.
+    pub phase: Phase,
     /// The step in s, the study's `time.dt`. A step that ends past an output or a curve time is
     /// shortened to it; a rest of one to two steps before it takes two equal steps.
     pub dt: f64,

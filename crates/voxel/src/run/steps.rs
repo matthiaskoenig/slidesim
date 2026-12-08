@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use contracts::{
-    CellsSpec, FieldSpec, VoxelCellsSummary, VoxelCellsTimings, VoxelTerminals,
+    CellsSpec, FieldSpec, Phase, VoxelCellsSummary, VoxelCellsTimings, VoxelTerminals,
     VoxelTransportSummary, VoxelTransportTimings,
 };
 
@@ -144,14 +144,40 @@ pub(super) struct Steps<'a> {
     pub(super) end: f64,
     /// The times the run stops at ([`super::transport::stops`]).
     pub(super) stops: &'a [Stop],
-    /// The terminal mode, whose tags the totals have columns of.
+    /// The terminal mode, whose tags the totals of a field of the blood phase have columns of.
     pub(super) terminals: VoxelTerminals,
-    /// Whether the store's vessels are the transport's nodes (trees), whose lumen concentrations
-    /// it writes; with beads they stay NaN.
-    pub(super) lumen: bool,
-    /// The observation: its curves at every stop where it takes them, its images at every
-    /// output time.
+    /// The store's vessel pieces where they are the transports' nodes (trees), whose lumen
+    /// concentrations it writes ([`VesselRows`]); `None` with beads, whose vessels stay NaN.
+    pub(super) vessels: Option<VesselRows>,
+    /// The observation of the fields of the blood phase: its curves at every stop where it takes
+    /// them, its images at every output time.
     pub(super) observation: Option<&'a Observation>,
+}
+
+/// The vessel pieces of the store in the trees mode: the blood's graph's nodes and then, with the
+/// bile phase, the bile's. A field's lumen concentrations are its own phase's nodes, NaN at the
+/// other phase's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct VesselRows {
+    /// The nodes of the blood's graph, the first rows.
+    pub(super) blood: usize,
+    /// The nodes of the bile's graph after them; 0 without the bile phase.
+    pub(super) bile: usize,
+}
+
+impl VesselRows {
+    /// The store's lumen concentrations of a field of `phase` whose nodes hold `nodes`: the rows
+    /// of the other phase NaN.
+    fn of(self, phase: Phase, nodes: Vec<f32>) -> Vec<f32> {
+        let (before, after) = match phase {
+            Phase::Blood => (0, self.bile),
+            Phase::Bile => (self.blood, 0),
+        };
+        let mut rows = vec![f32::NAN; before];
+        rows.extend(nodes);
+        rows.resize(rows.len() + after, f32::NAN);
+        rows
+    }
 }
 
 /// What the steps of a run give: per field its summary, the totals of the fields and the cells,
@@ -190,14 +216,14 @@ pub(super) struct Stepped {
 /// rest as [`Transport::advance`] does; every other field advances from stop to stop, as
 /// without cells, so the cells change no other field's numbers. At every stop it
 /// takes each field's totals, with the amounts of the cells in their field's
-/// ([`Curves::take`]), and the observation's curves where it takes them
-/// ([`Observation::at`], [`crate::observe::Snapshot::curves`]); at each output time it submits
-/// the observation's images to `writer` one at a time ([`crate::observe::Snapshot::images`]) and
-/// each field's levels
-/// ([`Transport::field_levels`], each coarse level weighted by the blood volume of its voxels),
-/// each image from the level the run's plan gives and none the plan does not write then
-/// ([`OutputPlan::first`]), and in trees mode the lumen concentrations of
-/// the vessel pieces, and steps on while the writer writes them, with a line of each field's
+/// ([`Curves::take`], the tags of its phase), and the observation's curves where it takes them
+/// (of the fields of the blood phase, [`Observation::at`], [`crate::observe::Snapshot::curves`]);
+/// at each output time it submits the observation's images to `writer` one at a time
+/// ([`crate::observe::Snapshot::images`]) and each field's levels ([`Transport::field_levels`],
+/// each coarse level weighted by the volume of the field's phase in its voxels), each image from
+/// the level the run's plan gives and none the plan does not write then ([`OutputPlan::first`]),
+/// and in trees mode the lumen concentrations of the vessel pieces ([`VesselRows`]), and steps
+/// on while the writer writes them, with a line of each field's
 /// progress and of the cells' on stderr. On a CUDA device the cells' field waits for its steps
 /// queued before the cells step and after its last split step to a stop, and with cells every
 /// other field for its steps to the stop, each wait counted as the field's own, since the
@@ -223,8 +249,8 @@ pub(super) fn steps(
                 .filter(|cells| cells.field == i)
                 .map(|cells| CellCurves::new(&cells.model));
             Field {
+                curves: Curves::new(run.terminals, run_of.spec.phase, of_cells),
                 run: run_of,
-                curves: Curves::new(run.terminals, of_cells),
                 steps: Duration::ZERO,
                 output: 0.0,
                 reported: Instant::now(),
@@ -288,7 +314,11 @@ pub(super) fn steps(
             field.curves.take(&field.run.transport, of_cells)?;
             field.steps += taking.elapsed();
         }
-        let transports: Vec<&Transport> = fields.iter().map(|f| &f.run.transport).collect();
+        // The observation's fields are those of the blood phase.
+        let transports: Vec<&Transport> = (fields.iter())
+            .filter(|f| f.run.spec.phase == Phase::Blood)
+            .map(|f| &f.run.transport)
+            .collect();
         let of_cells = cells.as_ref().map(|cells| &cells.cells);
         let observing = run
             .observation
@@ -332,11 +362,11 @@ pub(super) fn steps(
                         levels: transport.field_levels(first)?,
                     })?;
                 }
-                if run.lumen {
+                if let Some(rows) = run.vessels {
                     writer.submit(OutputJob::Lumen {
                         name: id.clone(),
                         time: i,
-                        values: transport.nodes()?,
+                        values: rows.of(field.run.spec.phase, transport.nodes()?),
                     })?;
                 }
                 field.output += writing.elapsed().as_secs_f64();
@@ -365,6 +395,7 @@ pub(super) fn steps(
         let bound_dt = transport.bound_dt();
         let summary = VoxelTransportSummary {
             field: field.run.spec.id.clone(),
+            phase: field.run.spec.phase,
             dt: transport.dt(),
             // Infinite where nothing diffuses, which JSON has no number for.
             bound_dt: bound_dt.is_finite().then_some(bound_dt),

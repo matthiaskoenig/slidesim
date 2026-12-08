@@ -280,6 +280,7 @@ mod tests {
             fractions: std::sync::Arc::new(Fractions::new(&grid, &[], false)),
             phase: contracts::Phase::Blood,
             volume_source: None,
+            bile: None,
         };
         (problem, x_t)
     }

@@ -120,6 +120,20 @@ fn reached(problem: &PerfusionProblem, within: &[u64]) -> Vec<u64> {
     bits.into_iter().map(AtomicU64::into_inner).collect()
 }
 
+/// Checks that some voxel of `secreting` secretes.
+///
+/// Errors: [`VoxelError::Contract`] where none does, naming B and the other trees.
+pub(crate) fn check_secreting(secreting: &Secreting) -> Result<(), VoxelError> {
+    if secreting.voxels.iter().all(|&word| word == 0) {
+        return Err(VoxelError::Contract(ContractError::Invalid(
+            "bile: no tissue voxel reaches both a ball of a terminal of B and a ball of a \
+             terminal of A, P or V: nothing can secrete"
+                .into(),
+        )));
+    }
+    Ok(())
+}
+
 /// The two problems of a study with the bile phase and the voxels that secrete ([`assemble`]).
 #[derive(Debug, Clone)]
 pub struct Phases {
@@ -132,32 +146,70 @@ pub struct Phases {
 }
 
 /// The blood's and the bile's problems of the voxel grid `spec` and the vessel set `raw` with the
-/// study's `perfusion` and `bile`, in this order: the blood's problem, the bile's beside it, the
-/// voxels that secrete from both ([`secreting`]), and the secretion `bile.secretion_per_s` in both
-/// ([`PerfusionProblem::with_secretion`]): the bile's source, the blood's sink.
+/// study's `perfusion` and `bile`: the blood's problem ([`PerfusionProblem::assemble`]) and
+/// [`beside`] it the bile's.
 ///
-/// Errors: those of [`PerfusionProblem::assemble`] and [`PerfusionProblem::assemble_bile`];
-/// [`VoxelError::Contract`] where no voxel secretes, naming B.
+/// Errors: those of [`PerfusionProblem::assemble`] and [`beside`].
 pub fn assemble(
     spec: &VoxelSpec,
     perfusion: &Perfusion,
     bile: &Bile,
     raw: &VesselTrees,
 ) -> Result<Phases, VoxelError> {
-    let blood = PerfusionProblem::assemble(spec, perfusion, raw)?;
+    beside(
+        spec,
+        bile,
+        raw,
+        PerfusionProblem::assemble(spec, perfusion, raw)?,
+    )
+}
+
+/// The two problems of a study with the bile phase from the blood's problem `blood` of the voxel
+/// grid `spec` and the vessel set `raw` and the study's `bile`, in this order: the bile's problem
+/// beside the blood's ([`PerfusionProblem::assemble_bile`], sharing its fractions), the voxels
+/// that secrete from both ([`secreting`]), and the secretion `bile.secretion_per_s` in both
+/// ([`PerfusionProblem::with_secretion`]): the bile's source, the blood's sink.
+///
+/// Errors: those of [`PerfusionProblem::assemble_bile`]; [`VoxelError::Contract`] where no
+/// voxel secretes, no tissue voxel reaching both a ball of a terminal of B and one of A, P or V.
+pub fn beside(
+    spec: &VoxelSpec,
+    bile: &Bile,
+    raw: &VesselTrees,
+    blood: PerfusionProblem,
+) -> Result<Phases, VoxelError> {
     let problem = PerfusionProblem::assemble_bile(spec, bile, raw, &blood)?;
     let secreting = secreting(&blood, &problem);
-    if secreting.voxels.iter().all(|&word| word == 0) {
-        return Err(VoxelError::Contract(ContractError::Invalid(
-            "bile: no tissue voxel reaches both a ball of a terminal of B and a ball of a \
-             terminal of A, P or V: nothing can secrete"
-                .into(),
-        )));
-    }
+    check_secreting(&secreting)?;
     let rate = bile.secretion_per_s;
     Ok(Phases {
         blood: blood.with_secretion(&secreting, rate),
         bile: problem.with_secretion(&secreting, rate),
         secreting,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{Secreting, check_secreting};
+
+    #[test]
+    fn a_study_where_nothing_secretes_is_refused() {
+        let none = Secreting {
+            voxels: Arc::from(vec![0u64; 3]),
+            dry_tissue_um3: 5.0,
+        };
+        assert_eq!(
+            check_secreting(&none).unwrap_err().to_string(),
+            "bile: no tissue voxel reaches both a ball of a terminal of B and a ball of a \
+             terminal of A, P or V: nothing can secrete"
+        );
+        let one = Secreting {
+            voxels: Arc::from(vec![0, 1u64 << 63, 0]),
+            ..none
+        };
+        check_secreting(&one).unwrap();
+    }
 }

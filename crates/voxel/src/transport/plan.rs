@@ -1,15 +1,18 @@
 //! The finite volumes of the transport: its cells, their storages, the faces between them with
-//! the perfusion's flows and the diffusive conductances, the boundary faces where blood enters
-//! and leaves, and the step.
+//! the perfusion's flows and the diffusive conductances, the boundary faces where the phase
+//! enters and leaves, and the step.
 //!
-//! The cells are the free tissue voxels (no bead, some tissue), whose storage is their blood
-//! volume `phi * tissue * h^3`, and then the nodes of the graph, whose storage is their lumen
-//! `volume_um3`. The faces are the tissue faces between two free voxels and the edges of the
-//! graph, and the well links from a terminal node to each voxel of its ball are found from the
-//! wells' balls ([`PlanWells`]), their flows computed where they are used; the boundary faces are
-//! the bead links (a bead voxel to a free neighbour) and the roots of the trees. Bead voxels are
-//! no cells: an arterial or portal bead holds the inflow concentration of its tag, a venous bead
-//! absorbs what reaches it.
+//! A field is planned on the problem of its phase and its flows ([`field_coefficients`]): a field
+//! of the blood phase on the blood's perfusion, one of the bile phase on the bile's solve, whose
+//! graph is the biliary tree B and whose one boundary is B's root. The cells are the free tissue
+//! voxels (no bead, some tissue), whose storage is their volume of the phase `phi * tissue * h^3`
+//! (`phi` the blood field's porosity, or the bile's fraction `bile.fraction`), and then the nodes
+//! of the phase's graph, whose storage is their lumen `volume_um3`. The faces are the tissue faces
+//! between two free voxels and the edges of the graph, and the well links from a terminal node to
+//! each voxel of its ball are found from the wells' balls ([`PlanWells`]), their flows computed
+//! where they are used; the boundary faces are the bead links (a bead voxel to a free neighbour)
+//! and the roots of the trees. Bead voxels are no cells: an arterial or portal bead holds the
+//! inflow concentration of its tag, a venous bead absorbs what reaches it.
 //!
 //! The step of the implicit sweep is set by [`TransportPlan::with_step`], at most the field's
 //! diffusion bound ([`TransportPlan::bound_dt`]), which depends on the tissue fractions, the
@@ -104,13 +107,13 @@ impl InflowTable {
     }
 }
 
-/// Where blood crosses the domain's boundary: the beads of one tag, or one root of a tree.
+/// Where the phase crosses the domain's boundary: the beads of one tag, or one root of a tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Boundary {
     /// The tag: `A_terminal`, `P_terminal` or `V_terminal` for the beads, `A_root`, `P_root` or
-    /// `V_root` for a root.
+    /// `V_root` for a root of the blood's trees, `B_root` for the biliary tree's.
     pub tag: String,
-    /// The concentration of the blood that enters here.
+    /// The concentration of the fluid that enters here (0 at `B_root`, where nothing enters).
     pub inflow: InflowTable,
 }
 
@@ -439,6 +442,27 @@ pub(crate) fn boundaries_of(
     Ok(boundaries)
 }
 
+/// The coefficients of `field` for its transport through `problem` ([`voxel_field`] with the
+/// problem's bile section, [`PerfusionProblem::bile`]): a field is planned on the problem of its
+/// phase, a field of the bile phase living in `bile.fraction` of the tissue.
+///
+/// Errors: those of [`voxel_field`]; [`VoxelError::Contract`] for a field of another phase than
+/// the problem's, naming the field and both phases.
+pub(crate) fn field_coefficients(
+    problem: &PerfusionProblem,
+    field: &FieldSpec,
+) -> Result<VoxelField, VoxelError> {
+    if field.phase != problem.phase {
+        return Err(invalid(format!(
+            "field '{}' of the {} phase: planned on the problem of the {} phase",
+            field.id,
+            field.phase.name(),
+            problem.phase.name()
+        )));
+    }
+    Ok(voxel_field(field, problem.bile.as_ref())?)
+}
+
 /// The harmonic mean of two tissue fractions, that of the perfusion's face conductances.
 fn hmean(a: f32, b: f32) -> f64 {
     harmonic_mean(f64::from(a), f64::from(b))
@@ -459,14 +483,15 @@ fn bead_boundary(tag: u8) -> u32 {
 /// before the first field steps. Returns the bound in s.
 ///
 /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take
-/// ([`voxel_field`]) and a step that is not finite and positive; [`VoxelError::Step`] for a
-/// step above the bound, naming the field, the bound and the voxel of its worst cell.
+/// ([`voxel_field`]), a field of another phase than the problem's ([`PerfusionProblem::phase`])
+/// and a step that is not finite and positive; [`VoxelError::Step`] for a step above the bound,
+/// naming the field, the bound and the voxel of its worst cell.
 pub fn check_step(
     problem: &PerfusionProblem,
     field: &FieldSpec,
     dt: f64,
 ) -> Result<f64, VoxelError> {
-    let tissue = TissueCoefficients::of(problem, &voxel_field(field, None)?);
+    let tissue = TissueCoefficients::of(problem, &field_coefficients(problem, field)?);
     let (bound, voxel) = diffusion_bound(problem, &tissue);
     step_within(&field.id, dt, bound, voxel, problem.grid.dims)?;
     Ok(bound)
@@ -582,7 +607,8 @@ fn diffusion_bound(problem: &PerfusionProblem, coefficients: &TissueCoefficients
 }
 
 impl TransportPlan {
-    /// The plan of the transport of `field` through `problem` with its steady perfusion `flow`
+    /// The plan of the transport of `field` through `problem`, the problem of the field's phase
+    /// (the blood's, or the bile's for a field of the bile phase), with its steady flows `flow`
     /// ([`crate::perfusion::solve`]), without a step yet: its diffusion bound
     /// ([`TransportPlan::bound_dt`]) is known, and [`TransportPlan::with_step`] sets the step a
     /// transport takes. Its last pass builds the order of the sweep from the pressures of `flow`
@@ -593,14 +619,16 @@ impl TransportPlan {
     /// `g (p_node - p_voxel)` from its conductance and the pressures, `PlanWells`), and none
     /// where the field is not advected. A tissue face (and an arterial or portal bead link)
     /// diffuses with the conductance `d * phi * A / h * hmean(tissue)` for the field's diffusion
-    /// coefficient `d` and porosity `phi`, the face's area `A = h^2` and the voxel size `h`; the
-    /// edges and the wells do not diffuse. The inflow concentration of each boundary is the
-    /// table of its tag and the field in `options.inflow`, else the field's `dirichlet`
-    /// boundary on the tag, else 0.
+    /// coefficient `d` and porosity `phi` (of a field of the bile phase the bile's fraction
+    /// `beta`), the face's area `A = h^2` and the voxel size `h`; the edges and the wells do not
+    /// diffuse. The inflow concentration of each boundary is the table of its tag and the field
+    /// in `options.inflow`, else the field's `dirichlet` boundary on the tag, else 0 (a field of
+    /// the bile phase has neither: nothing enters at `B_root`).
     ///
     /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take (a
-    /// coefficient by map, a decay or a source, a flux boundary, a porosity outside `(0, 1]`), an
-    /// inflow table that is no table, a `flow` that is not the solution of `problem` (its arrays'
+    /// coefficient by map, a decay or a source, a flux boundary, a porosity outside `(0, 1]`) or
+    /// of another phase than `problem`'s ([`PerfusionProblem::phase`]), an inflow table that is
+    /// no table, a `flow` that is not the solution of `problem` (its arrays'
     /// lengths), wells beside beads or a node without storage; [`VoxelError::Capacity`] for more
     /// cells or faces than a 32-bit index holds; [`VoxelError::Cycle`] for a flow against the
     /// pressures of `flow` ([`SweepOrder`]).
@@ -610,7 +638,7 @@ impl TransportPlan {
         field: &FieldSpec,
         options: &VoxelOptions,
     ) -> Result<TransportPlan, VoxelError> {
-        let coefficients = voxel_field(field, None)?;
+        let coefficients = field_coefficients(problem, field)?;
         if field.advection {
             check_flow(problem, flow)?;
         }
@@ -1466,6 +1494,7 @@ pub(crate) mod tests {
             fractions: Arc::new(Fractions::new(&grid, &[], false)),
             phase: Phase::Blood,
             volume_source: None,
+            bile: None,
         };
         let flow = PerfusionSolution {
             tissue_pa: (0..n).map(pressure).collect(),
@@ -1536,6 +1565,7 @@ pub(crate) mod tests {
             fractions: Arc::new(fractions),
             phase: Phase::Blood,
             volume_source: None,
+            bile: None,
         };
         let mut face_x = vec![x; n];
         face_x[n - 1] = 0.0;

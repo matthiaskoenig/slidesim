@@ -1,6 +1,7 @@
-//! The transport of a field by the blood: conservative implicit finite volumes through the
-//! tissue's blood (a concentration per free voxel) and the trees' lumen (one per vessel node),
-//! with the steady flows of the perfusion.
+//! The transport of a field by the flow of its phase: conservative implicit finite volumes
+//! through the tissue's share of the phase (a concentration per free voxel) and the lumen of the
+//! phase's trees (one per vessel node), with the phase's steady flows: the blood's perfusion
+//! through A, P and V, or the bile's flow through B ([`TransportPlan::new`]).
 //!
 //! The scheme is first-order upwind backward Euler in flux form over the faces of each cell `c`
 //! with its storage `S_c` ([`TransportPlan`]): `S_c (u_c' - u_c) = dt sum_in Q_f u_up' - dt
@@ -59,7 +60,7 @@ mod wells;
 
 use std::sync::Arc;
 
-use contracts::{ContractError, FieldSpec, Precision, VoxelOptions, voxel_field};
+use contracts::{ContractError, FieldSpec, Precision, VoxelOptions};
 use rayon::ThreadPool;
 use rayon::prelude::*;
 
@@ -75,11 +76,12 @@ pub use plan::{Boundary, DIFFUSION_SAFETY, InflowTable, PlanSizes, TransportPlan
 use device_plan::FlowsIn;
 use plan::{NO_VOXEL, NONE, TissueCoefficients};
 
-/// The amounts of the field in the two compartments the blood carries it in, in mM um^3.
+/// The amounts of the field in the two compartments its phase carries it in, in mM um^3.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Amounts {
-    /// In the sinusoidal blood of the tissue: `sum S_c u_c` over the tissue cells.
-    pub blood: f64,
+    /// In the tissue's share of the field's phase, the sinusoidal blood or the bile: `sum S_c
+    /// u_c` over the tissue cells.
+    pub tissue: f64,
     /// In the lumen of the trees: `sum S_n u_n` over the vessel nodes.
     pub lumen: f64,
 }
@@ -481,13 +483,15 @@ impl Transport {
     /// A field that is not advected steps every cell in one launch, the flows unread.
     ///
     /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take
-    /// ([`voxel_field`]), an inflow table that is no table, a `precision` other than the flows',
-    /// flows of another problem, a step that is not finite and positive and a step at which a
-    /// tissue cell's sink exceeds what its in-flow carries (the CPU's [`TransportPlan::with_step`],
-    /// naming the voxel of the first such cell, its in-flow and its source); [`VoxelError::Step`]
-    /// for a step above the diffusion bound, naming the field, the bound and the voxel of its
-    /// worst cell ([`check_step`]); [`VoxelError::Memory`] where the transport does not fit the
-    /// device beside its flows; [`VoxelError::Cuda`] where NVRTC or the driver fail.
+    /// ([`contracts::voxel_field`]) or of another phase than `problem`'s
+    /// ([`PerfusionProblem::phase`]), an inflow table that is no table, a `precision` other than
+    /// the flows', flows of another problem, a step that is not finite and positive and a step
+    /// at which a tissue cell's sink exceeds what its in-flow carries (the CPU's
+    /// [`TransportPlan::with_step`], naming the voxel of the first such cell, its in-flow and its
+    /// source); [`VoxelError::Step`] for a step above the diffusion bound, naming the field, the
+    /// bound and the voxel of its worst cell ([`check_step`]); [`VoxelError::Memory`] where the
+    /// transport does not fit the device beside its flows; [`VoxelError::Cuda`] where NVRTC or the
+    /// driver fail.
     pub fn on_device(
         flows: &DeviceFlows,
         problem: &PerfusionProblem,
@@ -503,7 +507,8 @@ impl Transport {
                 flows.precision()
             )));
         }
-        let coefficients = TissueCoefficients::of(problem, &voxel_field(field, None)?);
+        let coefficients = plan::field_coefficients(problem, field)?;
+        let coefficients = TissueCoefficients::of(problem, &coefficients);
         let boundaries = plan::boundaries_of(problem, field, options)?;
         let (cells, count) = match &flows.inner {
             FlowsIn::Single(f) => (f.cells, f.boundaries),
@@ -861,15 +866,15 @@ impl Transport {
         Ok(())
     }
 
-    /// The amounts in the tissue's blood and in the lumen.
+    /// The amounts in the tissue's share of the field's phase and in the lumen.
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
     pub fn amounts(&self) -> Result<Amounts, VoxelError> {
-        let (blood, lumen) = match &self.backend {
+        let (tissue, lumen) = match &self.backend {
             Backend::Cpu { pool, state, plan } => pool.install(|| sweep::amounts(plan, state.u())),
             Backend::Cuda { state, .. } => state.amounts()?,
         };
-        Ok(Amounts { blood, lumen })
+        Ok(Amounts { tissue, lumen })
     }
 
     /// The rate `q_in / S` of each cell in 1/s, whose greatest times the step is the Courant

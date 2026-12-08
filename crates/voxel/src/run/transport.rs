@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use contracts::{FieldSpec, Precision, VoxelOptions, VoxelTerminals};
+use contracts::{FieldSpec, Phase, Precision, VoxelOptions, VoxelTerminals};
 
 use crate::cells::{CellAmounts, CellModel};
 use crate::cuda::memory::{ObserveSizes, ensure_transport_fits};
@@ -13,20 +13,43 @@ use crate::store::Total;
 use crate::transport::{PlanSizes, Transport, TransportPlan, check_step};
 use crate::{PerfusionProblem, VoxelError};
 
-/// Checks, from the assembled `problem` before its perfusion is solved, that the step `dt` s
-/// (the study's `time.dt`) is within the diffusion bound of every field of `fields`
-/// ([`check_step`]): a step too long for any field is refused before the first field steps.
+/// Checks, from the assembled problems before they are solved, the blood's `problem` and with
+/// the bile phase the bile's `bile`, that the step `dt` s (the study's `time.dt`) is within the
+/// diffusion bound of every field of `fields`, each on the problem of its phase ([`check_step`]):
+/// a step too long for any field is refused before the first field steps.
 ///
 /// Errors: those of [`check_step`], of the first field refused.
+///
+/// # Panics
+///
+/// Where a field of the bile phase comes without `bile` ([`contracts::check_voxels`] refuses
+/// it).
 pub(super) fn check_steps(
     problem: &PerfusionProblem,
+    bile: Option<&PerfusionProblem>,
     fields: &[FieldSpec],
     dt: f64,
 ) -> Result<(), VoxelError> {
     for field in fields {
-        check_step(problem, field, dt)?;
+        let of_phase = match field.phase {
+            Phase::Blood => problem,
+            Phase::Bile => {
+                bile.expect("check_voxels refuses a field of the bile phase without bile")
+            }
+        };
+        check_step(of_phase, field, dt)?;
     }
     Ok(())
+}
+
+/// The tags of the boundaries of a field of `phase` in the terminal mode `terminals`, whose totals
+/// it takes: the mode's tags for the blood ([`VoxelTerminals::tags`]), B's root `B_root` for the
+/// bile.
+pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String> {
+    match phase {
+        Phase::Blood => terminals.tags().map(String::from).into(),
+        Phase::Bile => vec!["B_root".into()],
+    }
 }
 
 /// Checks, from the assembled `problem` before its perfusion is solved, that the transports of
@@ -196,11 +219,13 @@ impl CellCurves {
 /// The time courses of a field's totals, a value per curve time ([`field_totals`]), with those of
 /// the cells coupled to it.
 pub(super) struct Curves {
-    /// The tags of the terminal mode ([`VoxelTerminals::tags`]), each with its columns.
+    /// The phase of the field.
+    phase: Phase,
+    /// The tags of the field's phase ([`phase_tags`]), each with its columns.
     tags: Vec<String>,
-    /// The amount in the tissue's blood.
-    blood: Vec<f64>,
-    /// The amount in the trees' lumen.
+    /// The amount in the tissue's share of the phase, the blood or the bile.
+    tissue: Vec<f64>,
+    /// The amount in the lumen of the phase's trees.
     lumen: Vec<f64>,
     /// The amount that entered through each tag since time 0.
     inflow: Vec<Vec<f64>>,
@@ -210,19 +235,24 @@ pub(super) struct Curves {
     continuity: Vec<f64>,
     /// The balance residual.
     residual: Vec<f64>,
-    /// The amount at time 0, the first taken: in the blood, the lumen and the cells.
+    /// The amount at time 0, the first taken: in the tissue, the lumen and the cells.
     start: Option<f64>,
     /// The amounts in the cells coupled to the field.
     cells: Option<CellCurves>,
 }
 
 impl Curves {
-    /// No values yet, of the tags of `terminals`, with the cells `cells` where they are coupled to
-    /// the field.
-    pub(super) fn new(terminals: VoxelTerminals, cells: Option<CellCurves>) -> Curves {
-        let tags: Vec<String> = terminals.tags().map(String::from).into();
+    /// No values yet, of a field of `phase` in the terminal mode `terminals` ([`phase_tags`]),
+    /// with the cells `cells` where they are coupled to the field.
+    pub(super) fn new(
+        terminals: VoxelTerminals,
+        phase: Phase,
+        cells: Option<CellCurves>,
+    ) -> Curves {
+        let tags = phase_tags(terminals, phase);
         Curves {
-            blood: Vec::new(),
+            phase,
+            tissue: Vec::new(),
             lumen: Vec::new(),
             inflow: vec![Vec::new(); tags.len()],
             outflow: vec![Vec::new(); tags.len()],
@@ -236,7 +266,7 @@ impl Curves {
 
     /// Takes the totals of `transport` now, its boundaries summed per tag in their order, 0 for a
     /// tag without a boundary, and of the cells coupled to it, whose amounts are `cells`: the
-    /// field's amount is that in the blood, the lumen and the cells.
+    /// field's amount is that in the tissue's share of its phase, the lumen and the cells.
     ///
     /// Errors: those of [`Transport::amounts`] and [`Transport::boundary`].
     ///
@@ -255,7 +285,7 @@ impl Curves {
         for (b, boundary_of) in transport.boundaries().iter().enumerate() {
             let tag = (self.tags.iter())
                 .position(|t| *t == boundary_of.tag)
-                .expect("every boundary's tag is one of the mode's");
+                .expect("every boundary's tag is one of the phase's");
             inflow[tag] += boundary.inflow[b];
             outflow[tag] += boundary.outflow[b];
         }
@@ -271,7 +301,7 @@ impl Curves {
             }
             _ => panic!("the cells' amounts are taken with the curves of their field alone"),
         };
-        let amount = amounts.blood + amounts.lumen + in_cells;
+        let amount = amounts.tissue + amounts.lumen + in_cells;
         let start = *self.start.get_or_insert(amount);
         let entered: f64 = boundary.inflow.iter().sum();
         let left: f64 = boundary.outflow.iter().sum();
@@ -282,7 +312,7 @@ impl Curves {
         } else {
             balance
         });
-        self.blood.push(amounts.blood);
+        self.tissue.push(amounts.tissue);
         self.lumen.push(amounts.lumen);
         for (tag, (i, o)) in inflow.into_iter().zip(outflow).enumerate() {
             self.inflow[tag].push(i);
@@ -301,16 +331,17 @@ impl Curves {
 /// The totals of the field `id` from its time courses `curves`, in this order (amounts in mM
 /// um^3, the residual relative):
 ///
-/// - `<id>.amount.blood`, `<id>.amount.lumen`: the amounts in the tissue's blood and in the
-///   trees' lumen;
-/// - `<id>.inflow.<tag>`, `<id>.outflow.<tag>` for each tag of the terminal mode: the amounts
-///   that entered and left through the tag's beads or roots since time 0, 0 throughout for a tag
-///   without any (a tree that does not enter the box);
+/// - `<id>.amount.<phase>`, `<id>.amount.lumen`: the amounts in the tissue's share of the field's
+///   phase (`blood` or `bile`) and in the lumen of the phase's trees;
+/// - `<id>.inflow.<tag>`, `<id>.outflow.<tag>` for each tag of the field's phase
+///   ([`phase_tags`]): the amounts that entered and left through the tag's beads or roots since
+///   time 0, 0 throughout for a tag without any (a tree that does not enter the box); a field of
+///   the bile phase's `<id>.outflow.B_root` is the excreted amount;
 /// - `<id>.continuity`: the amount the compensation of the flows' continuity residual added
 ///   since time 0 (negative where it removed);
 /// - `<id>.residual`: the balance `amount(t) - amount(0) - inflow + outflow - continuity`
 ///   relative to `amount(0) + inflow` (absolute where that is 0), rounding alone; the amount is
-///   that in the blood, the lumen and the cells coupled to the field;
+///   that in the tissue's share of the phase, the lumen and the cells coupled to the field;
 ///
 /// and for the field the cells are coupled to:
 ///
@@ -325,17 +356,18 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
         values,
     };
     let amount = "mM um^3";
+    let phase = curves.phase.name();
     let mut totals = vec![
         total(
-            format!("{id}.amount.blood"),
+            format!("{id}.amount.{phase}"),
             amount,
-            format!("the amount of {id} in the tissue's blood"),
-            curves.blood,
+            format!("the amount of {id} in the tissue's {phase}"),
+            curves.tissue,
         ),
         total(
             format!("{id}.amount.lumen"),
             amount,
-            format!("the amount of {id} in the lumen of the trees"),
+            format!("the amount of {id} in the lumen of the {phase}'s trees"),
             curves.lumen,
         ),
     ];
@@ -349,7 +381,12 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
         totals.push(total(
             format!("{id}.outflow.{tag}"),
             amount,
-            format!("the amount of {id} that left through {tag} since time 0"),
+            match tag.as_str() {
+                "B_root" => {
+                    format!("the amount of {id} excreted: left through B_root since time 0")
+                }
+                _ => format!("the amount of {id} that left through {tag} since time 0"),
+            },
             outflow,
         ));
     }
@@ -363,9 +400,9 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
         curves.continuity,
     ));
     let held = if curves.cells.is_some() {
-        "the blood, the lumen and the cells"
+        format!("the {phase}, the lumen and the cells")
     } else {
-        "the blood and the lumen"
+        format!("the {phase} and the lumen")
     };
     totals.push(total(
         format!("{id}.residual"),

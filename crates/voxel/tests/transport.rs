@@ -150,6 +150,7 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
         fractions: Arc::new(Fractions::new(&grid, &[], false)),
         phase: Phase::Blood,
         volume_source: None,
+        bile: None,
     };
     let flow = no_flow(&problem);
     let field = field(0.0, false, &[], 0.0);
@@ -222,6 +223,7 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
         fractions: Arc::new(fractions),
         phase: Phase::Blood,
         volume_source: None,
+        bile: None,
     };
     let (g, s) = (1800.0, [37500.0, 150000.0]);
     let field = field(0.0, false, &[], 0.0);
@@ -270,7 +272,7 @@ fn venous_bead_links_do_not_diffuse() {
     let tags: Vec<&str> = plan.boundaries().iter().map(|b| b.tag.as_str()).collect();
     assert_eq!(tags, ["A_terminal", "P_terminal", "V_terminal"]);
     let mut transport = Transport::new(plan, 1).unwrap();
-    let start = transport.amounts().unwrap().blood;
+    let start = transport.amounts().unwrap().tissue;
     transport.advance(50.0 * dt).unwrap();
     let totals = transport.boundary().unwrap();
     assert!(

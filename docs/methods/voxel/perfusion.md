@@ -608,8 +608,17 @@ The tests of the crate pin each part against an exact solution:
   the blood's, secretes nothing (its bile pressures NaN but at B's balls, its blood without sink)
   while the rest still balances, as does a voxel of a ball with every face closed (it secretes
   where it is a voxel of balls of both phases), and the secreting voxels are the same bits on 1
-  and on 4 threads; on a CUDA device
-  in double the bile's and the blood's solves with the secretion match the CPU to 1e-10.
+  and on 4 threads; on a CUDA device in double the bile's and the blood's solves with the
+  secretion match the CPU to 1e-10;
+- the field of the bile phase on set 10 at 1000 um: it leaves through `B_root` alone, its storage
+  the bile's share of the tissue, with its balance residual within 1e-12 and its excreted amount
+  rising; the agent-free secretion dilutes it, no concentration rising above the initial one or
+  falling below 0; a blood field with the sink still balances to 1e-12; a field planned on the
+  other phase's problem is refused; the sweep cut into 3 parts along x and 2 along z (at 400 um)
+  is the whole's bits; on a CUDA device in double it is the CPU's bits; and a run of the bile
+  phase on the CPU, and on a CUDA device to 1e-10 of it, writes `B_root`, the bile's summary and
+  the fluid balance within its bound, the B pieces after the blood's in the store, each field's
+  lumen NaN in the other phase's pieces, and the excreted amount rising.
 
 ## References
 

@@ -184,7 +184,7 @@ fn mass_balance_closes_to_1e_12_at_any_step() {
             let mut transport = cpu(at_multiple(plan.clone(), k));
             let dt = transport.dt();
             let start = transport.amounts().unwrap();
-            let start = start.blood + start.lumen;
+            let start = start.tissue + start.lumen;
             transport.advance(50.0 * dt).unwrap();
             let residual = balance(&transport, start);
             let totals = transport.boundary().unwrap();
@@ -350,7 +350,7 @@ fn boundaries_take_their_value_by_the_sign_of_their_flow() {
     assert!(steps.len() >= 3, "{steps:?}");
     for dt in steps {
         let mut transport = cpu(on_one_thread(|| plan.clone().with_step(dt)).unwrap());
-        let start = transport.amounts().unwrap().blood;
+        let start = transport.amounts().unwrap().tissue;
         let mut last = 0.5;
         for n in 1..=20 {
             transport.advance(f64::from(n) * dt).unwrap();
@@ -508,6 +508,7 @@ fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
         fractions: Arc::new(fractions),
         phase: Phase::Blood,
         volume_source: None,
+        bile: None,
     };
     let n = grid.len();
     let flow = PerfusionSolution {
@@ -555,7 +556,7 @@ fn the_sweep_is_bitwise_alike_on_one_and_four_threads() {
                 .map(|u| u.to_bits())
                 .collect();
             bits.extend((totals.inflow.iter().chain(&totals.outflow)).map(|x| x.to_bits()));
-            bits.extend([amounts.blood, amounts.lumen, totals.continuity].map(f64::to_bits));
+            bits.extend([amounts.tissue, amounts.lumen, totals.continuity].map(f64::to_bits));
             bits
         };
         assert!(
@@ -614,10 +615,10 @@ fn the_amounts_are_brick_sums_of_the_state() {
     let amounts = transport.amounts().unwrap();
     let (blood, lumen) = (tree_combine(blood).value(), tree_combine(lumen).value());
     assert_eq!(
-        amounts.blood.to_bits(),
+        amounts.tissue.to_bits(),
         blood.to_bits(),
         "{} {blood}",
-        amounts.blood
+        amounts.tissue
     );
     assert_eq!(
         amounts.lumen.to_bits(),
@@ -768,7 +769,7 @@ fn mass_balance_closes_with_sources_to_1e_12_at_any_step() {
                 .unwrap();
             let dt = transport.dt();
             let start = transport.amounts().unwrap();
-            let start = start.blood + start.lumen;
+            let start = start.tissue + start.lumen;
             transport.advance(50.0 * dt).unwrap();
             let residual = balance(&transport, start);
             let totals = transport.boundary().unwrap();
@@ -858,7 +859,7 @@ fn a_cell_whose_sink_exceeds_its_inflow_is_refused_naming_the_voxel() {
     // continuity's amount.
     let mut transport = cpu(on_one_thread(|| plan.with_step(0.5)).unwrap());
     transport.set_state(&[0.5; 3]).unwrap();
-    let start = transport.amounts().unwrap().blood;
+    let start = transport.amounts().unwrap().tissue;
     transport.advance(2.0).unwrap();
     let state = transport.state().unwrap();
     assert!(state.iter().all(|&u| u > 0.5), "{state:?}");
