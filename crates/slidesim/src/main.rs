@@ -272,16 +272,6 @@ fn mesh(args: &MeshArgs) -> ExitCode {
     }
 }
 
-/// The processes of the run under `mpiexec` (MPICH's `PMI_SIZE`, Open MPI's
-/// `OMPI_COMM_WORLD_SIZE`), 1 without.
-fn launched_processes() -> usize {
-    ["PMI_SIZE", "OMPI_COMM_WORLD_SIZE"]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok()?.parse().ok())
-        .max()
-        .unwrap_or(1)
-}
-
 /// `slidesim run` of a voxel study: `voxel::run::run`, without PETSc.
 fn voxel_command(args: &RunArgs) -> ExitCode {
     let refused = if !args.petsc_options.is_empty() {
@@ -296,7 +286,7 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                 .to_string(),
         )
     } else {
-        let processes = launched_processes();
+        let processes = petsc::launched_processes().unwrap_or(1);
         (processes > 1)
             .then(|| format!("a voxel study runs on one process, not on {processes} (mpiexec)"))
     };

@@ -304,6 +304,9 @@ impl Mpiexec {
             // its process, where it stays after MPI_Finalize: the processes of an mpiexec this
             // process starts would select no PMIx server and crash in MPI_Init.
             .env_remove("OMPI_MCA_pmix")
+            // Nor the session directory tree `Petsc::init` gives an isolated singleton: mpiexec
+            // makes one of its own (`pid.<pid of mpiexec>` in Open MPI's default tree).
+            .env_remove("OMPI_MCA_orte_top_session_dir")
             .process_group(0);
         cmd
     }

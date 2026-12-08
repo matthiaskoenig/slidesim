@@ -46,6 +46,7 @@ mod matrix;
 mod metric;
 mod options;
 mod pc;
+mod session;
 mod sf;
 mod snes;
 mod ts;
@@ -75,6 +76,7 @@ pub use matrix::{ThreadedMults, threaded_mults};
 pub use metric::MetricOptions;
 pub use options::{OptionsScope, get as global_option, set_global_reproducible_ptap};
 pub use pc::Pc;
+pub use session::launched_processes;
 pub use sf::{Leaf, Sf};
 pub use snes::Snes;
 pub use ts::{ExactFinalTime, Implicit, ProblemType, Ts};
@@ -190,6 +192,7 @@ impl Petsc {
             ));
         }
         OWNER.with(|owner| owner.set(true));
+        session::own_open_mpi_session_dir();
         let mut argv: Vec<*mut c_char> = args.iter().map(|a| a.as_ptr().cast_mut()).collect();
         argv.push(null_mut());
         let mut argc = args.len() as c_int;

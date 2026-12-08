@@ -45,6 +45,16 @@ int petsc_sys_mpi_bcast(void *buffer, int count, MPI_Datatype datatype, int root
 int petsc_sys_mpi_barrier(MPI_Comm comm) { return MPI_Barrier(comm); }
 int petsc_sys_mpi_abort(MPI_Comm comm, int code) { return MPI_Abort(comm, code); }
 
+/* The major version of Open MPI if PETSc is built with it, else 0 (MPICH, MPIUNI): from mpi.h. */
+int petsc_sys_open_mpi_major_version(void)
+{
+#if defined(OMPI_MAJOR_VERSION)
+  return OMPI_MAJOR_VERSION;
+#else
+  return 0;
+#endif
+}
+
 /* MPI_Gather of one int per process and MPI_Gatherv of bytes to `root`, as the calls above. */
 int petsc_sys_mpi_gather_int(int value, int *values, int root, MPI_Comm comm)
 {

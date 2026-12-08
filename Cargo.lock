@@ -1724,6 +1724,7 @@ dependencies = [
  "petsc",
  "petsc-sys",
  "rayon",
+ "tempfile",
  "test-support",
 ]
 
