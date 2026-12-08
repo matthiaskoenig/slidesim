@@ -201,6 +201,15 @@ stale:
 cargo run -p contracts --example write-schemas
 ```
 
+The bile phase's variant of the gadoxetate cell model, `testdata/models/gdeobdtpa_liver_bile.xml`,
+is generated from `gdeobdtpa_liver.xml`; `scripts/tests/bile_variant_current.sh` (in
+`scripts/check.sh` and CI) fails when it is stale and prints the command that regenerates it:
+
+```bash
+uv run --no-project --with python-libsbml==5.20.4 python3 scripts/models/bile_variant.py \
+  testdata/models/gdeobdtpa_liver.xml testdata/models/gdeobdtpa_liver_bile.xml
+```
+
 ## Lint
 
 ```bash
