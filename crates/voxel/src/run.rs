@@ -141,7 +141,7 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// assembled and before the perfusion is solved ([`crate::transport::check_step`]);
 /// [`VoxelError::Memory`] on a CUDA device for a transport, with cells the transports and the
 /// cells, with regions, MRI or CT the observation, its free memory cannot hold, from their arrays
-/// ([`crate::cuda::memory::ensure_transport_fits`]) once the problem is assembled and before the
+/// ([`crate::cuda::memory::ensure_run_fits`]) once the problem is assembled and before the
 /// perfusion is solved, else from each one's whole need before it allocates;
 /// [`VoxelError::CellStep`] where the cell model of a voxel fails in a split step, naming the
 /// voxel, the split step and the reason; and every error of [`PerfusionProblem::assemble`],
@@ -386,19 +386,29 @@ fn run_solving_to(
         };
         let observation_setup = observing.elapsed().as_secs_f64();
         if let Device::Cuda(gpu) = &on {
-            // The transport's arrays, the cells' and the observation's on the device, from the
-            // problem's cells and faces and the observation's lumen map before the perfusion is
-            // solved: a grid whose transport, cells and observation cannot fit is refused now,
-            // not after the solve and the properties. What the device's memory pool keeps of the
-            // buffers freed before, the process's other code's included, counts as free, as it
-            // does for each part's own check (`CudaDevice::ensure_fits`).
+            // The solves, the transports' arrays, the cells' and the observation's on the device,
+            // each phase's from its problem's cells and faces and the observation's from its
+            // lumen maps, before the perfusion is solved: a grid whose solves, transports, cells
+            // and observation cannot fit is refused now, not after the blood's solve, the bile's
+            // or the properties. What the device's memory pool keeps of the buffers freed before,
+            // the process's other code's included, counts as free, as it does for each part's own
+            // check (`CudaDevice::ensure_fits`).
             gpu.release_memory()?;
             let free = gpu.free_memory()?;
             let cells = cell_model.as_deref();
             let observe = (observation.as_ref())
                 .filter(|o| o.takes_curves())
                 .map(Observation::device_sizes);
-            ensure_fields_fit(&problem, &study.fields, cells, observe, precision, free)?;
+            let bile = bile_problem.as_ref();
+            ensure_fields_fit(
+                &problem,
+                bile,
+                &study.fields,
+                cells,
+                observe,
+                precision,
+                free,
+            )?;
             // The observation's program built and its arrays made on the device now, before the
             // perfusion: a compiler which fails or arrays which do not fit stop the run before
             // the solve.

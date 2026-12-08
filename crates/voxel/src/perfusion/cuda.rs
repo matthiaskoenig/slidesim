@@ -39,9 +39,7 @@ use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
 use super::{BLOCK as SUM_BLOCK, PerfusionSolution, Tissue, Tolerances, VolumeSource};
 use crate::cuda::download::download_staged;
-use crate::cuda::memory::{
-    Buffer, PERFUSION_PART, Released, device_perfusion_bytes, perfusion_bytes,
-};
+use crate::cuda::memory::{Buffer, Released, device_perfusion_bytes, perfusion_bytes, solve_part};
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, wells_source};
 use crate::cuda::{
@@ -517,7 +515,7 @@ fn fitting_wells(
     let with = problem.wells.sizes();
     let without = WellSizes { links: 0, ..with };
     device.ensure_fits(
-        PERFUSION_PART,
+        &solve_part(problem.phase),
         perfusion_bytes(dims, &without, beads, precision),
     )?;
     if !links || with.links == 0 {

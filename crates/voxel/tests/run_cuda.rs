@@ -1,12 +1,13 @@
 //! A voxel run end to end on a CUDA device in single precision ([`voxel::run::run`]): the same
 //! store bit for bit and the same numbers on every run of the same build, the balance of its
 //! totals closed to 1e-6 by their double sums, no concentration below 0, the step of `time.dt` as
-//! on the CPU and one above a field's diffusion bound refused, and a transport the device's free
-//! memory cannot hold refused before the perfusion; and the output's levels, made on the device
-//! and copied to the host while it steps on, the bits of the host's. With cells, a run in double
+//! on the CPU and one above a field's diffusion bound refused, and a run the device's free memory
+//! cannot hold refused before the perfusion; and the output's levels, made on the device and
+//! copied to the host while it steps on, the bits of the host's. With cells, a run in double
 //! gives the totals of the CPU's run to 1e-10, its balance closes in double and in single, and
 //! the cells take at most [`CELLS_BYTES_PER_VOXEL_MAX`] bytes of the device per voxel. With the
-//! bile phase, a run in double gives the totals of the CPU's run to 1e-10.
+//! bile phase, a run in double gives the totals of the CPU's run to 1e-10, and the device memory
+//! it adds is the buffers the engine counts.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -21,7 +22,9 @@ use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    CELLS_BYTES_PER_VOXEL_MAX, POOL_CHUNK, cells_bytes, observe_buffers, observe_bytes,
+    CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, GRANULE, POOL_CHUNK, cells_bytes, early_depth,
+    flows_buffers, flows_bytes, observe_buffers, observe_bytes, output_buffers, output_bytes,
+    plan_build_bytes, transport_buffers, transport_bytes,
 };
 use voxel::observe::Observation;
 use voxel::run::{
@@ -226,14 +229,15 @@ const LEFT: u64 = 64 << 20;
 
 #[test]
 fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
-    // Set 10 trees at 400 um, whose transport's flows and arrays need 239 MB of device memory at
-    // the higher of their build's peak and the sweep's, seven times the driver pool's step
-    // (`POOL_CHUNK`), with all the device's memory but 64 MiB taken by a buffer of the test:
-    // the run is refused with the transport's need and
-    // the free bytes once the problem is assembled, before the perfusion is solved (no progress
-    // line of it), and leaves no output. The free memory is the device's: the test runs alone
-    // (.config/nextest.toml, and `device_alone` among the tests of a process) and needs an idle
-    // GPU, which no other process allocates on meanwhile (`CUDA_VISIBLE_DEVICES`).
+    // Set 10 trees at 400 um, whose parts on the device need at most 403 MB, the blood's
+    // perfusion solve (above its transport's flows and arrays, 239 MB at the higher of their
+    // build's peak and the sweep's), twelve times the driver pool's step (`POOL_CHUNK`), with
+    // all the device's memory but 64 MiB taken by a buffer of the test: the run is refused with
+    // the solve's need and the free bytes once the problem is assembled, before the perfusion is
+    // solved (no progress line of it), and leaves no output. The free memory is the device's:
+    // the test runs alone (.config/nextest.toml, and `device_alone` among the tests of a process)
+    // and needs an idle GPU, which no other process allocates on meanwhile
+    // (`CUDA_VISIBLE_DEVICES`).
     let Some(dev) = cuda_or_skip() else { return };
     let alone = voxel::testing::device_alone();
     keep_lines(&alone);
@@ -253,13 +257,9 @@ fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
     let VoxelError::Memory { part, needed, free } = &error else {
         panic!("not a memory error: {error}");
     };
-    // The flows and the arrays of the assembled problem's transport, before the depth of its
-    // sweep is known: their estimate, not the pool's floor, is what refuses the run.
-    assert_eq!(
-        part,
-        "the transport of field 'ged' (the build of its flows and its arrays, before the depth of \
-         its sweep is known)"
-    );
+    // The run's part of the largest need, the blood's solve: its estimate, not the pool's floor,
+    // is what refuses the run.
+    assert_eq!(part, "the perfusion solve of the blood");
     assert!(free < needed && *needed > 4 * POOL_CHUNK, "{error}");
     let lines = LINES.lock().unwrap().clone();
     assert_eq!(lines, ["voxel run: setup"]);
@@ -1002,6 +1002,104 @@ fn the_cells_and_the_observation_take_at_most_30_bytes_per_voxel() {
             case.name
         );
         assert!(estimate >= counted, "{}: estimate {estimate}", case.name);
+    }
+}
+
+/// The device's peaks of a run of set 10 trees at 400 um over 5 s in `precision` with the blood's
+/// field `ged` and, `with_bile`, the bile phase of the tests and its field `ged_bile`
+/// ([`bile_study`]): of the build of its last phase's flows and of its steps.
+fn peaks_of_a_bile_run(precision: Precision, with_bile: bool) -> (u64, u64) {
+    let dir = scratch(&format!("bile-bytes-{precision:?}-{with_bile}"));
+    let study = bile_study(&dir, 400.0, 1.0, &[0.0, 5.0], |study| {
+        study["voxel"] = json!({ "precision": precision });
+        if !with_bile {
+            study.as_object_mut().unwrap().remove("bile");
+            study["fields"].as_array_mut().unwrap().pop();
+        }
+    });
+    let summary = run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(THREADS)).unwrap();
+    assert_eq!(summary.perfusion.bile.is_some(), with_bile);
+    assert_eq!(summary.transport.len(), 1 + usize::from(with_bile));
+    peaks()
+}
+
+#[test]
+fn the_bile_phase_counts_what_it_adds() {
+    // Set 10 trees at 400 um with the blood's field over 5 s, in single and in double precision,
+    // with the bile phase and its field and without them. The device's peak of the steps grows
+    // by what the bile phase adds: the bile's flows and their output's images, the bile field's
+    // transport, and the blood's sink, a value per blood cell of its flows. The engine's count of
+    // those buffers (`flows_buffers`, `output_buffers`, `transport_buffers` with the counts of
+    // the bile's flows built on the device) is at or above what they added and within 2 % of it;
+    // the run's early check counts at or above it (room for every count, the pool's granules).
+    // The peak of the build of the bile's flows, beside the blood's flows held, is within the
+    // early check's count of that part.
+    let Some(dev) = cuda_or_skip() else { return };
+    let alone = voxel::testing::device_alone();
+    keep_lines(&alone);
+    let (spec, perfusion_spec, bile_spec, raw) = common::bile::set_10_bile(400.0);
+    let phases = common::bile::on_threads(THREADS, || {
+        voxel::bile::assemble(&spec, &perfusion_spec, &bile_spec, &raw)
+    })
+    .unwrap();
+    let (blood, bile) = (PlanSizes::of(&phases.blood), PlanSizes::of(&phases.bile));
+    for precision in [Precision::Single, Precision::Double] {
+        let (_, without) = peaks_of_a_bile_run(precision, false);
+        let (build, with) = peaks_of_a_bile_run(precision, true);
+        let added = (with.checked_sub(without)).unwrap_or_else(|| {
+            panic!("{precision:?}: the steps' peak with the bile {with} below without {without}")
+        });
+        // The counts of the bile's flows, as the run builds them.
+        let counts = common::bile::on_threads(THREADS, || {
+            let (_, on_device) =
+                perfusion::solve_on_device(&phases.bile, &dev, precision, 1e-10).unwrap();
+            DeviceFlows::build(&phases.bile, on_device, &dev)
+                .unwrap()
+                .counts()
+        });
+        let real = match precision {
+            Precision::Single => 4,
+            Precision::Double => 8,
+        };
+        let sink = blood.cells * real;
+        let counted: u64 = (flows_buffers(&bile, &counts, precision).iter())
+            .chain(&output_buffers(&bile))
+            .chain(&transport_buffers(&bile, &counts, precision))
+            .sum::<u64>()
+            + sink;
+        let room = FlowCounts::room(&bile);
+        let early = flows_bytes(&bile, &room, precision)
+            + output_bytes(&bile)
+            + transport_bytes(&bile, &room, early_depth(&bile), precision)
+            + sink.next_multiple_of(GRANULE);
+        let blood_flows =
+            flows_bytes(&blood, &FlowCounts::room(&blood), precision) + output_bytes(&blood);
+        let bile_build = blood_flows + plan_build_bytes(&bile, false, precision);
+        let voxels = blood.voxels as f64;
+        eprintln!(
+            "{precision:?}: {} voxels, the bile's {} cells, the blood's {}: the steps' peak \
+             {without} bytes without the bile, {with} with it: {added} added ({:.2} per voxel); \
+             counted {counted} ({:+.3} % of the added), early {early} ({:.2} per voxel); the \
+             bile's build's peak {build} ({:.2} per voxel), counted {bile_build} ({:.2}); the \
+             bile's flows' counts {counts:?}, the room {room:?}",
+            blood.voxels,
+            bile.cells,
+            blood.cells,
+            added as f64 / voxels,
+            100.0 * (counted as f64 / added as f64 - 1.0),
+            early as f64 / voxels,
+            build as f64 / voxels,
+            bile_build as f64 / voxels,
+        );
+        assert!(
+            counted >= added && counted as f64 <= 1.02 * added as f64,
+            "{precision:?}: counted {counted}, added {added}"
+        );
+        assert!(early >= counted, "{precision:?}: early {early}");
+        assert!(
+            build <= bile_build,
+            "{precision:?}: the bile's build's peak {build} above its count {bile_build}"
+        );
     }
 }
 

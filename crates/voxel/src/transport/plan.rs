@@ -326,8 +326,8 @@ pub struct PlanSizes {
     pub boundaries: u64,
     /// Whether the tissue cells have a volume source ([`TransportPlan::source`], from the
     /// perfusion's [`VolumeSource`]): the flows on a device hold a `REAL` per cell for it.
-    /// [`PlanSizes::of`] counts none, the problem does not carry the source: the perfusion's
-    /// solution does.
+    /// [`PlanSizes::of`] takes the problem's ([`PerfusionProblem::volume_source`]), which its
+    /// solve carries into the solution.
     pub source: bool,
 }
 
@@ -384,7 +384,7 @@ impl PlanSizes {
             boundaries: beads + count(graph.roots.len()),
             well_links: problem.wells.links_total(&problem.fractions.tissue),
             wells: problem.wells.sizes(),
-            source: false,
+            source: problem.volume_source.is_some(),
         }
     }
 }

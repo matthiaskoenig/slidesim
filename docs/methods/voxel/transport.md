@@ -538,9 +538,9 @@ of its buffers on the budget's basis, the graph of a step included, 75.7, 72.5 (
 98.7. Each is at most 100, as the design allows; a transport that is dropped gives its memory back
 to the driver. These studies have no volume source: with one the flows hold 4 more bytes a cell in
 single (8 in double), and the build the voxels' bits of the source, a bit a voxel, while it
-computes the cells' sources. The build's own check counts both; the estimate from the sizes counts
-them where the sizes carry the source, which a run's check before the perfusion's solve does not
-yet do (its problem carries no source). The least free memory of set 1000's run, the
+computes the cells' sources. The build's own check counts both, and so does a run's check before
+the perfusion's solve, from its problem's source (the secretion of the bile phase). The least free
+memory of set 1000's run, the
 minimum of samples of `nvidia-smi` every 100 ms (the CUDA context of 0.4 GB and the graph
 included), was about 3.3 GB of the card's 25.3 GB, 13 %.
 
@@ -619,15 +619,24 @@ measurement). The output's levels take some 9 bytes per voxel more ([Result
 store](store.md#writing-while-the-transport-steps)). The perfusion's arrays are released when its
 solve ends, all but the pressures and the faces' conductances (32 bytes per voxel), which the build
 of the flows takes and frees, so the transport has the card to itself. The run checks its need
-against the free memory right after the perfusion problem is assembled, before the solve: the higher
-of the build of the flows and of the sweep with its output (each with the observation's arrays,
-which a run observing regions, MRI or CT makes before the perfusion; the sweep with the cells'),
-the graph of a step counted at eight times \(n_x + n_y + n_z\) wavefronts, a margin over the
-depths measured, at most 7.1 times that ([The upwind graph and its
-order](#the-upwind-graph-and-its-order)). It refuses a grid too large
-with an error naming the transport of the field and the bytes needed and free. The build and each
-field's transport check their own need again before they allocate, with the counts and the depth of
-the order, so a deeper order is refused there, after the solve, before the sweep allocates. An RTX
+against the free memory right after the perfusion problem is assembled, before the solve, part by
+part in their order, each with the observation's arrays (which a run observing regions, MRI or CT
+makes before the perfusion): the perfusion's solve, the build of the flows, and the sweep with its
+output and the cells', the graph of a step counted at eight times \(n_x + n_y + n_z\)
+wavefronts, a margin over the depths measured, at most 7.1 times that ([The upwind graph and its
+order](#the-upwind-graph-and-its-order)). With the bile phase the bile's solve and the build of
+its flows come after the blood's flows are built, beside them, and the sweep holds both phases'
+flows, each with its own output's levels. It refuses a grid too large with an error naming the
+part of the largest need (a solve by its phase, the builds and the sweep as the transport of the
+fields) and the bytes needed and free. The solves, the builds and each field's transport check
+their own need again before they allocate, with the counts and the depth of the order, so a deeper
+order is refused there, after the solve, before the sweep allocates. The bile phase adds to the
+sweep's peak its flows (with the secretion, a value per cell) and their output's levels, its
+field's transport and the blood's sink, a value per blood cell: 88.5 bytes per voxel in `float`
+and 122.8 in double for set 10 with trees at 400 um, measured on an RTX 4090 with a field in each
+phase (169.8 and 230.8 in all, 81.2 and 108.0 without the bile), so set 10 with the bile phase at
+200 um (2.5e7 voxels, some 4.3 GB in `float`) fits an RTX 4090 and at 100 um (some 34 GB) an
+A100 of 80 GB. An RTX
 4090, 25.3 GB, so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees mode at 100
 um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 198 bytes per voxel on the CPU and 47
 with a GPU ([Usage](../../usage.md#the-voxel-engine)). On a GPU the build of the flows takes 1.9 s

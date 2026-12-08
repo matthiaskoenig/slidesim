@@ -383,7 +383,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     for precision in [Precision::Single, Precision::Double] {
         match perfusion::solve(&problem, &gpu, precision, RTOL) {
             Err(VoxelError::Memory { part, needed, free }) => {
-                assert_eq!(part, "the perfusion solve");
+                assert_eq!(part, "the perfusion solve of the blood");
                 assert_eq!(
                     needed,
                     perfusion_bytes(problem.grid.dims, &Default::default(), 0, precision)
