@@ -1128,9 +1128,21 @@ impl TransportPlan {
     }
 }
 
-/// Checks that `flow` has the arrays of the solution of `problem`.
+/// Checks that `flow` has the arrays of the solution of `problem`, the bits of its volume
+/// source's voxels among them (a word per 64 voxels).
 fn check_flow(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Result<(), VoxelError> {
     let n = problem.grid.len();
+    let bits = (flow.volume_source.as_ref()).and_then(|source| source.voxels.as_ref());
+    if let Some(bits) = bits
+        && bits.len() != n.div_ceil(64)
+    {
+        return Err(invalid(format!(
+            "the volume source of the perfusion has bits for {} voxels in its words of 64, the \
+             problem's {n} voxels need {} words",
+            64 * bits.len(),
+            n.div_ceil(64)
+        )));
+    }
     let wells = problem.wells.is_empty()
         || (flow.tissue_pa.len() == n && flow.node_pa.len() == problem.graph.nodes.len());
     let alike = flow.face_flux.iter().all(|q| q.len() == n)

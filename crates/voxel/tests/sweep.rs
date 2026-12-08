@@ -864,3 +864,35 @@ fn a_cell_whose_sink_exceeds_its_inflow_is_refused_naming_the_voxel() {
     let residual = balance(&transport, start);
     assert!(residual.abs() <= 1e-12, "balance {residual:e}");
 }
+
+#[test]
+fn a_volume_source_whose_bits_do_not_cover_the_voxels_is_refused() {
+    // A channel of 70 voxels and 2 beads needs 2 words of bits; one would turn the source off
+    // past the 64th voxel without a word.
+    let (problem, mut flow) = source_channel(70, 1e4, 4.8e-6);
+    flow.volume_source = Some(VolumeSource {
+        rate_per_s: 4.8e-6,
+        voxels: Some(vec![u64::MAX].into()),
+    });
+    let field = channel_field(0.0);
+    let options = VoxelOptions::default();
+    let error = on_one_thread(|| TransportPlan::new(&problem, &flow, &field, &options))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains(
+            "has bits for 64 voxels in its words of 64, the problem's 72 voxels need 2 words"
+        ),
+        "{error}"
+    );
+    flow.volume_source = Some(VolumeSource {
+        rate_per_s: 4.8e-6,
+        voxels: Some(vec![u64::MAX; 2].into()),
+    });
+    let plan = plan_of(&problem, &flow, &field, &options);
+    assert!(
+        plan.source().iter().all(|&q| q == 4.8e-6 * 1e6),
+        "{:?}",
+        plan.source()
+    );
+}

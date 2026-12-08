@@ -188,7 +188,7 @@ in-flow \(Q_f > 0\) of the cell \(c\) carries (the new value of its upwind cell,
 concentration at \(t + \Delta t\) at a boundary),
 
 \[
-S_c\, (u_c' - u_c) = \Delta t \sum_{f\ \text{into}\ c} Q_f\, (v_f - u_c') + \Delta t \sum_{f} D_f\, (w_f - u_c),
+S_c\, (u_c' - u_c) = \Delta t \sum_{f\ \text{into}\ c} Q_f\, v_f - \Delta t\, q_{\text{out}}\, u_c' + \Delta t \sum_{f} D_f\, (w_f - u_c),
 \]
 
 with \(w_f\) the value at \(t\) of the other cell of a diffusive face (the inflow concentration at
@@ -244,7 +244,10 @@ agent in the out-flow's volume, with a sink (\(Q < 0\)) as with a source. A sink
 where it exceeds the cell's in-flow (\(q_{\text{out}} < 0\): a stagnant voxel, or one of little
 flow where the perfusion's residual is the larger): the step stays exact in balance and positive
 while \(S_c + \Delta t\, q_{\text{out}} > 0\), and a plan refuses a step at which a tissue cell
-breaks that, the error naming the cell's voxel, its in-flow and its source.
+breaks that, the error naming the cell's voxel, its in-flow and its source. Such a cell grows its
+concentration by \(S_c / (S_c + \Delta t\, q_{\text{out}})\) a step without bound, booked as
+continuity: the perfusion with sources keeps the sink a cell's flows do not carry (its \(d_c\))
+small.
 
 ## Time step and the diffusion bound
 
@@ -298,13 +301,13 @@ boundaries' amounts and the continuity amount:
 \sum_c S_c u_c(t) - \sum_c S_c u_c(0) = \text{inflow} - \text{outflow} + \text{continuity},
 \]
 
-for any step and with or without sources, the balance unchanged. Booking the continuity term at
-\(u_c\) of the step's start, as an explicit scheme does, would leave the balance open by \(\Delta t
-\sum_c d_c (u_c' - u_c)\), which grows with the step, which is why it is booked at \(u_c'\). The
-continuity amount is at most \(t \max_c |d_c| / S_c\) of the amount and is small; it is reported in
-the totals so that the balance \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} +
-\text{outflow} - \text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\) closes to
-rounding: 1e-12 in double and 1e-6 in single in the tests, 1e-16 as measured.
+for any step, with or without sources. Booking the continuity term at \(u_c\) of the step's start,
+as an explicit scheme does, would leave the balance open by \(\Delta t \sum_c d_c (u_c' - u_c)\),
+which grows with the step, which is why it is booked at \(u_c'\). The continuity amount is at most
+\(t \max_c |d_c| / S_c\) of the amount and is small; it is reported in the totals so that the
+balance \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
+\text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\) closes to rounding: 1e-12
+in double and 1e-6 in single in the tests, 1e-16 as measured.
 
 ## Accuracy and the default step
 

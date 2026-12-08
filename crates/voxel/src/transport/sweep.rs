@@ -386,10 +386,11 @@ pub(crate) fn ball_chunk_sums(plan: &TransportPlan, next: &[f64]) -> super::Ball
 pub(crate) fn new_value(uc: f64, storage: f64, s: Sums, h: f64) -> f64 {
     let value = uc + h * (s.adv + s.dif - s.q_out * uc) / (storage + h * s.q_out);
     // Within the diffusion bound the new value is a convex combination of values at least
-    // 0, which only the rounding of a value of exactly 0 takes below it, by a few ulp of the
-    // cell's value (a sum of many terms up to 5 to 8): the floor removes that rounding, and a
-    // value further below or NaN is a step above the bound or a broken plan, not to pass
-    // silently.
+    // 0, scaled by `(S + h q_in) / (S + h q_out) > 0` where the cell has a source
+    // ([`TransportPlan::with_step`] keeps the denominator above 0), which only the rounding
+    // of a value of exactly 0 takes below it, by a few ulp of the cell's value (a sum of many
+    // terms up to 5 to 8): the floor removes that rounding, and a value further below or NaN
+    // is a step above the bound or a broken plan, not to pass silently.
     debug_assert!(
         value >= -8.0 * f64::EPSILON * uc,
         "the new value {value} from {uc} is below 0 beyond rounding"
