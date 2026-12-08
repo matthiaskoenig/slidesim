@@ -20,7 +20,7 @@
     so that the highest bile pressure in set 10 is 2 kPa ([The bile's
     permeability](perfusion.md#the-biles-permeability)), with the shipped study of the bile
     phase, `vessels_10_ged_trees_bile.study.json` ([Example
-    studies](../../examples.md#the-voxel-engine)).
+    studies](../../examples.md#gadoxetate-on-the-voxel-grid)).
 
 Gadoxetate (Gd-EOB-DTPA) is a contrast agent of the liver's MRI that the hepatocytes take up from
 the blood and excrete into the bile. Its signal over the first minutes shows the blood and the
@@ -212,7 +212,7 @@ tissue volume left without secretion (`perfusion.bile.dry_tissue_um3`).
 | `bile.viscosity`, \(\mu_b\) | 0.001 Pa s | hepatic bile from T-tubes, 0.92 ± 0.06 mPa s ([Jüngst et al. 2001](#references)) |
 | `bile.root_pressure_pa` | 1000 Pa | about 10 cmH2O, held fixed at the outlet of the tree; see below |
 | `bile.terminal_conductance_total_um3_per_s_pa` | none, the wells alone | the total conductance of the ductules below B's terminals that the tree does not resolve, by the rule of the blood's trees ([Trees mode](perfusion.md#trees-mode-terminals-as-wells)): each of B's \(T_B\) terminals takes the total over \(T_B\), in series with its well, so one total holds for vessel sets of any density; a total on a vessel set without a terminal of B is refused |
-| `bile.k`, \(k\) | 0.108 um^2 | calibrated so that the highest bile pressure of set 10 is the maximal secretory pressure of bile, 21.8 ± 1.1 cmH2O (2.1 kPa) in rats ([Cotting and Reichen 1989](#references)), rounded to 2 kPa (20 cmH2O), at the other defaults: 0.10800 um^2 at 100 um, the same to four digits at 200 and 400 um ([The bile's permeability](perfusion.md#the-biles-permeability)); one value for every set |
+| `bile.k`, \(k\) | 0.108 um^2 | calibrated so that the highest bile pressure of set 10 is the maximal secretory pressure of bile, 21.8 ± 1.1 cmH2O (2.1 kPa) in rats ([Cotting and Reichen 1989](#references)), rounded to 2 kPa (20 cmH2O), at the other defaults: 0.10800 um^2 at 100 um, the same to four digits at 200 and 400 um; in effect it sets the resistance of the openings of B's terminals, across which most of the drop to the root sits ([The bile's permeability](perfusion.md#the-biles-permeability)); one value for every set |
 
 The secretion takes the whole bile flow, the ductules' share included, as the tissue's: the tree
 resolves no ductules of its own. The root's 1000 Pa lies above the 3.0 ± 2.5 mmHg (about 400 Pa)
@@ -220,12 +220,17 @@ that endoscopic manometry measured in the common bile duct of healthy volunteers
 duodenum ([Carr-Locke and Gregg 1981](#references)). The bile's problem has no other pressure
 boundary, so the root's pressure shifts every bile pressure by the same amount and changes no flow.
 It does set what `k` is calibrated for: with the root at 1000 Pa, the target of 2 kPa leaves a drop
-of 1 kPa from the highest bile pressure to the root, about 770 Pa of it in the tissue and the
-wells and 230 Pa along B's edges. With the root at the measured 400 Pa the default \(k\) gives a
-highest bile pressure of 1.4 kPa, and a calibration to 2 kPa over that root would take 0.061 um^2.
+of 1 kPa from the highest bile pressure to the root: 18 Pa of it in the tissue, which is close to
+one pressure, 654 Pa across the well of B's terminal nearest the highest pressure, from its ball to
+its node, and 328 Pa along B's edges, which no \(k\) changes. With the root at the measured 400 Pa
+the default \(k\) gives a highest bile pressure of 1.4 kPa, and a calibration to 2 kPa over that
+root would take 0.061 um^2.
 
-The permeability is a property of the tissue, calibrated once on set 10: a denser B tree then
-gives lower bile pressures, as it should.
+The permeability is calibrated once on set 10 and used for every set. Since the drop sits across
+the openings of B's terminals (the well conductance, [The bile's
+permeability](perfusion.md#the-biles-permeability)), what it fixes is their resistance, and it
+does not change with the voxel size: a set with more terminals of B puts less bile through each
+and has lower bile pressures at the same \(k\), by the well model.
 The bile's mean residence time in the tissue is \(\beta / s\), about 1040 s, which is why the
 studies of the hepatobiliary phase run 1800 s. The secretion is small against the blood: 0.29
 uL/min per mL of tissue against a perfusion of about 1 mL/min per mL, about \(3 \times 10^{-4}\)

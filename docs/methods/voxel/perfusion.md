@@ -606,7 +606,9 @@ conductances are proportional to \(k\), and of B's edges, which no \(k\) changes
 close to \(c / k + d\): from `--k-start` (the study's `bile.k` by default) a first step takes it
 as \(c / k\), then secant steps on \(\ln k\) of \(\ln(p_{\max} - p_{\text{root}}) - \ln(2000 -
 p_{\text{root}})\) end it when the highest pressure is within 1 % of the target. Each solve is the
-run's, to a relative tolerance of 1e-10.
+run's, to a relative tolerance of 1e-10. The example refuses a target that no \(k\) reaches, at
+or below the root's pressure plus the drop along B's edges of the first solve, and a step that
+gives no positive finite \(k\). It prints each solve's split of the drop (`drop`, below).
 
 Set 10 (the repository's `Rectangle_quad_10`), from \(k = 10^{-3}\) um^2 (a highest pressure of
 84 kPa), double precision; 1000 um on 4 CPU threads, the others on an RTX 4090:
@@ -619,20 +621,51 @@ Set 10 (the repository's `Rectangle_quad_10`), from \(k = 10^{-3}\) um^2 (a high
 | 100 um | 1000 x 1000 x 200 | 4 | 0.10800 | 2000.8 | 6 | 5 s |
 
 The solves of each grid are \(k\) = 1e-3, 0.0832, 0.1037 and the last, with highest pressures of
-84,153, 2233.5, 2033.6 and 2000.8 Pa, the same on every grid to 0.1 Pa: the highest pressure lies
-in the tissue far from B's balls, where the grid resolves the Darcy flow at every size. The 100 um
-calibration takes 52 s and 17.6 GB of host memory, and in single precision gives the same \(k\) to
-2e-8. Its value, rounded, is the default: `bile.k` = 0.108 um^2 (`contracts::BILE_K_UM2`), which
-gives 2000.9 Pa at 400 um. One value holds for every vessel set: \(k\) is a property of the
-tissue, and a denser B, with more terminals and shorter paths to them, gives lower bile pressures.
+84,153, 2233.5, 2033.6 and 2000.8 Pa, the same on every grid to 0.1 Pa. The 100 um calibration
+takes 52 s and 17.6 GB of host memory, and in single precision gives the same \(k\) to 2e-8. Its
+value, rounded, is the default: `bile.k` = 0.108 um^2 (`contracts::BILE_K_UM2`), which gives
+2000.9 Pa at 400 um.
 
-The root's pressure is part of the calibration. It shifts every bile pressure by the same amount
-and changes no flow, so with `B_root` at 1000 Pa the calibration sets the drop from the highest
-bile pressure to the root to 1 kPa, about 770 Pa of it in the tissue and the wells and 230 Pa
-along B's edges (\(c / k + d\) through the first and the last solve). With the root at the 400 Pa
-measured in the common bile duct ([Gadoxetate](gadoxetate.md#the-bile-phase)) the same \(k\)
-gives a highest pressure of 1400.9 Pa; a target of 2 kPa over that root would take \(k\) = 0.0607
-um^2 (2006.3 Pa at 400 um).
+**Where the drop sits.** The example splits the drop of each solve along the path from the
+highest tissue voxel to the terminal of B nearest it: the tissue's part from the voxel to the mean
+pressure of the terminal's ball (its links' conductance-weighted mean, what the well sees), the
+well's from the ball's mean to the terminal's node, and that of B's edges from the node to the
+root. At the default \(k\), the same at 1000, 400 and 200 um to 0.1 Pa:
+
+| Part | Drop (Pa) | Over B's 11 terminals |
+| --- | --- | --- |
+| tissue, from the highest voxel (a corner of the block, 28 mm from the terminal) to the ball's mean | 18 | the balls' means 1886 to 1983 Pa |
+| well, from the ball's mean to the node | 654 | 559 to 844 Pa |
+| B's edges, from the node to `B_root` | 328 | the nodes 1065 to 1360 Pa |
+
+The tissue is close to one pressure: across a distance \(L\) of tissue the secretion builds a
+drop of about \(s L^2 / (2 \sigma_b)\), 17 Pa over 28 mm at \(\sigma_b = k / \mu_b = 108\)
+um^2/(Pa s). The drop sits across the wells: each carries its terminal's share of the secretion,
+6.5e7 to 9.9e7 um^3/s, through the well conductance \(G = 4 \pi \sigma_b / (1/r_w - 6/(5R))\)
+([Trees mode](#trees-mode-terminals-as-wells)), 1.17e5 um^3/(s Pa) for B's terminal vessels of
+\(r_w\) = 83.9 um in balls of \(R\) = 4000 um, nearly all of it the opening's
+\(1 / (4 \pi \sigma_b r_w)\). So what the calibration fits in effect is the resistance of the
+openings of B's 11 terminals, the drop \(Q_t\, \mu_b / (4 \pi k\, r_w)\) at each. That resistance
+is analytic, with no voxel size in it, which is why the highest pressure does not change with the
+grid: a calibration at 400 um gives the same \(k\).
+
+**One value for every set.** \(k\) stands for the permeability of the canalicular network, one
+value for the tissue, but the number it takes is set by the well model at set 10's terminals. A
+set with \(T_B\) terminals of radius \(r_w\) puts the secretion through \(T_B\) openings, each
+taking \(1/T_B\) of it, so the drop across them scales as \(1 / (T_B\, r_w)\): a denser B gives
+lower bile pressures, by its count of terminals and their radii more than by its paths through
+the tissue. The bile pressures of the denser sets at this \(k\) are therefore those of the well
+model's openings, not a second calibration; they are measured with the runs of those sets.
+
+**The root's pressure.** The root's pressure shifts every bile pressure by the same amount and
+changes no flow, so with `B_root` at 1000 Pa the calibration sets the drop from the highest bile
+pressure to the root to 1 kPa. B's edges take 328 Pa of it at any \(k\) (Poiseuille's
+conductances at the bile's viscosity), so \(k\) sets the other 672 Pa, nearly all across the
+openings; no \(k\) takes the highest pressure below about \(p_{\text{root}} + 330\) Pa. With the
+root at the 400 Pa measured in the common bile duct ([Gadoxetate](gadoxetate.md#the-bile-phase))
+the same \(k\) gives a highest pressure of 1400.9 Pa; a target of 2 kPa over that root leaves
+\(k\) about 1270 Pa to set, near twice as much, and the calibration gives \(k\) = 0.0607 um^2
+(2006.3 Pa at 400 um).
 
 ## Verification
 
@@ -662,7 +695,10 @@ The tests of the crate pin each part against an exact solution:
   secretion match the CPU to 1e-10;
 - the calibrated permeability: the bile of set 10 at 400 um with the bile's defaults has a highest
   pressure within 10 % of 2 kPa (2000.9 Pa), and the calibration example on set 10 at 1000 um
-  meets its target to 1 % in at most 6 solves;
+  meets its target to 1 % in at most 6 solves, its split of the drop summing to it with the
+  tissue's part below a tenth and the well's above half; it refuses a target at or below the
+  root, one no \(k\) reaches (below the root and B's edges), arguments that are not finite or
+  not positive, and a secant step without a positive finite \(k\);
 - the field of the bile phase on set 10 at 1000 um: it leaves through `B_root` alone, its storage
   the bile's share of the tissue, with its balance residual within 1e-12 and its excreted amount
   rising; the agent-free secretion dilutes it, no concentration rising above the initial one or

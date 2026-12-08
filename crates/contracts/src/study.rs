@@ -158,13 +158,20 @@ fn default_bile_viscosity() -> f64 {
 /// highest bile pressure of the tissue of set 10 (the trees study, `Rectangle_quad_10`) at 100 um
 /// is 2 kPa, about the maximal secretory pressure of bile (21.8 cmH2O, 2.1 kPa, in rats; Cotting
 /// and Reichen 1989), with the other defaults of [`Bile`]: the secretion 4.8e-6 per s, the
-/// viscosity 0.001 Pa s, no terminal conductance and the root `B_root` at 1000 Pa. It so sets the
-/// drop from the highest bile pressure to the root to 1 kPa; with the root at the 400 Pa measured
-/// in the common bile duct the same `k` gives 1.4 kPa (a target of 2 kPa would take about
-/// 0.061). Calibrated by the example `bile_calibration` of the voxel crate (secant steps on
-/// `ln k` until the highest pressure is within 1 % of the target): 0.10800 at 100 um (2000.8
-/// Pa), the same to four digits at 200 and 400 um (docs/methods/voxel/perfusion.md, "The bile's
-/// permeability"). One value for every vessel set: a denser B gives lower bile pressures.
+/// viscosity 0.001 Pa s, no terminal conductance and the root `B_root` at 1000 Pa. Calibrated by
+/// the example `bile_calibration` of the voxel crate (secant steps on `ln k` until the highest
+/// pressure is within 1 % of the target): 0.10800 at 100 um (2000.8 Pa), the same to four digits
+/// at 200 and 400 um.
+///
+/// Of the 1 kPa drop from the highest pressure to the root, the tissue carries 18 Pa (it is close
+/// to one pressure), the well of B's terminal 654 Pa and B's edges 328 Pa, which no `k` changes.
+/// So `k` in effect fits the resistance of the openings of set 10's 11 terminals of B (radius 84
+/// um), `Q mu / (4 pi k r_w)` each by the well conductance: analytic, with no voxel size, hence
+/// the same value on every grid. A set with more terminals of B puts less flow through each, and
+/// its bile pressures at this `k` are lower by the well model, not by a calibration of its own.
+/// The root's pressure shifts every bile pressure: with it at the 400 Pa measured in the common
+/// bile duct this `k` gives 1.4 kPa, and 2 kPa would take about 0.061
+/// (docs/methods/voxel/perfusion.md, "The bile's permeability").
 pub const BILE_K_UM2: f64 = 0.108;
 
 /// The default [`Bile::k`], [`BILE_K_UM2`].
