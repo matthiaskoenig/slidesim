@@ -635,9 +635,9 @@ region curves ([Observation](observation.md#region-curves)), and at an output ti
 images of the cells' species, the MRI and the CT and hands them to the writer before the fields'
 levels.
 
-The sweep holds 59.4 bytes per voxel in `float` for set 10 at 200 um in the trees mode (measured
+The sweep holds 59.7 bytes per voxel in `float` for set 10 at 200 um in the trees mode (measured
 from the build of the flows through ten steps, [On the GPU](#on-the-gpu)); estimated from the sizes
-of its buffers, 57.1 at 100 um for set 10 with beads and 62.5 for set 1000 with trees, its well
+of its buffers, 57.2 at 100 um for set 10 with beads and 62.6 for set 1000 with trees, its well
 links walked, within the 64 of the run's limit; with the output's levels set 1000 leaves about 48 %
 of the card free. The build of the flows peaks at 48.9 bytes per voxel for set 10 at 200 um in the
 trees mode (measured), 61.6 estimated for set 1000 at 100 um. In double

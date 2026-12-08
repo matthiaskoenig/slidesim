@@ -55,12 +55,12 @@
 //! samples in the lumen and the wells' arrays kept (9 bytes per voxel). Besides: the nodes'
 //! storages, in-flows and slots, the boundary faces, the blocks' sums and the CUDA graph of a
 //! step, a kernel per wavefront ([`sweep_graph_bytes`]). Estimated so from the sizes of the
-//! buffers (the graph at the depth of a run's early check), set 10 trees at 200 um takes 58.1
-//! bytes per voxel in single precision with its links stored (63.0 walked), set 10 beads at 100
-//! um 57.1 and set 1000 trees at 100 um 62.5 with its links walked (84.7 stored, 6.7e8 links).
-//! Measured on an RTX 4090 in single precision, set 10 trees at 200 um holds 59.4 bytes per voxel
+//! buffers (the graph at the depth of a run's early check), set 10 trees at 200 um takes 58.5
+//! bytes per voxel in single precision with its links stored (63.3 walked), set 10 beads at 100
+//! um 57.2 and set 1000 trees at 100 um 62.6 with its links walked (84.8 stored, 6.7e8 links).
+//! Measured on an RTX 4090 in single precision, set 10 trees at 200 um holds 59.7 bytes per voxel
 //! from the flows' build through ten steps, its graph's 2.2 among them (the estimate at the
-//! depth of the order 60.8, its buffers' 1.6 % above theirs). The run's output comes on top once,
+//! depth of the order 61.2, its buffers' 1.6 % above theirs). The run's output comes on top once,
 //! the one pyramid its flows hold ([`output_buffers`], some 4.9 bytes per voxel): the levels of an
 //! image at an output time as `float`, made on the device and copied to the host while the sweep
 //! steps on, and the coarse levels' means and weights in double; every field's image, every cell
