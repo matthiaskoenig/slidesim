@@ -4,13 +4,16 @@
    default profile which give a test more than one CPU (`threads-required`), joined in their
    order;
 2. every test which starts more than one process or thread is in those lists: a `#[test]` fn of
-   crates/ which calls, itself or through a fn of its file (or of its tests/common/), one of
-   test_support's `parallel*` and `on_threads*`, `Mpiexec::find`, `slidesim_parallel*`, `on_ranks`, `run_on`
-   with more than one process, `Parallel::new` or `Threads::from_options` with more than one
-   thread, builds a rayon `ThreadPoolBuilder` of more than one thread (`num_threads` other than
-   1, or none: a thread per CPU), starts its own test binary again (`current_exe()`), or (in
-   tests/) runs the CLI on more than one thread (`--threads`, `SLIDESIM_THREADS` other than 1 or
-   unset), must be named in them;
+   crates/ which calls, itself or through a fn of its file (or of its tests/common/; a free fn
+   by its name, an associated fn by `Type::` or `Self::`, not a method after a `.`), one of
+   test_support's `parallel*` and `on_threads*`, `Mpiexec::find`, `slidesim_parallel*`,
+   `on_ranks`, `run_on` with more than one process, `Parallel::new` or `Threads::from_options`
+   with more than one thread, in the voxel crate `Transport::new`, `Transport::on_parts` or
+   `Cells::new` with more than one thread, builds a rayon `ThreadPoolBuilder` of more than one
+   thread (`num_threads` other than 1, or none: a thread per CPU; a file's own `on_threads` of
+   such a pool is judged by its argument), starts its own test binary again (`current_exe()`), or
+   (in tests/) runs the CLI on more than one thread (`--threads`, `SLIDESIM_THREADS` other than 1
+   or unset), must be named in them;
 3. with `--list` (scripts/check.sh before its full suite, against the built tests): every test the
    lists name (`test(=name)`) and every binary (`binary_id(name)`) exists.
 
@@ -38,6 +41,14 @@ CALLS = [
     (re.compile(r"\bon_ranks(?:::<[^>(]*>)?\("), None),
     (re.compile(r"Threads::from_options\("), "Some(1)"),
 ]
+# A call of the voxel crate's (in its files alone: other crates have types of these names) which
+# starts threads unless its argument at the index is one: its transports and cells, each on a
+# rayon pool of that many threads.
+VOXEL_POOLS = [
+    (re.compile(r"\bTransport::new\("), 1),
+    (re.compile(r"\bTransport::on_parts\("), 2),
+    (re.compile(r"\bCells::new\("), 3),
+]
 # A rayon pool: of more than one thread unless its `num_threads` is one (none: a thread per CPU).
 POOL = re.compile(r"\bThreadPoolBuilder::new\(\)")
 NUM_THREADS = re.compile(r"\s*\.num_threads\(")
@@ -56,6 +67,13 @@ CLI_THREADS = [
 JUDGED = {"parallel", "parallel_with_env", "on_threads", "on_threads_with_env"}
 JUDGED |= {"slidesim_parallel", "slidesim_parallel_with_env", "run_on"}
 COMMENT = re.compile(r"//.*")
+# An `impl` block of a type at the start of a line, its type in the group (`impl Trait for Type`
+# its type), or a `mod` block (its fns of no type: the group `None`).
+IMPL = re.compile(
+    r"^impl(?:<[^>]*>)?\s+(?:[\w:]+(?:<[^>]*>)?\s+for\s+)?(\w+)"
+    r"|^[ \t]*(?:pub\s+)?mod\s+\w+\s*\{",
+    re.MULTILINE,
+)
 FN = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)\s*(?:<[^>]*>)?\(", re.MULTILINE
 )
@@ -90,10 +108,14 @@ def arguments(text: str, start: int) -> tuple[list[str], int]:
 
 
 class Fn:
-    """A fn: its name, whether it is a `#[test]`, the names of its parameters and its body."""
+    """A fn: its name, whether it is a `#[test]`, the names of its parameters, its body and the
+    type of the `impl` it is in (`None` for a free fn)."""
 
-    def __init__(self, name: str, is_test: bool, params: list[str], body: str):
+    def __init__(
+        self, name: str, is_test: bool, params: list[str], body: str, owner: str | None
+    ):
         self.name, self.is_test, self.params, self.body = name, is_test, params, body
+        self.owner = owner
         self.multi = False
         self.cond: set[int] = (
             set()
@@ -114,17 +136,28 @@ def functions(path: Path) -> list[Fn]:
     """The fns of the file `path`, each body up to the next fn, without comments."""
     text = COMMENT.sub("", path.read_text())
     starts = list(FN.finditer(text))
+    impls = list(IMPL.finditer(text))
     out = []
     for i, m in enumerate(starts):
+        # An indented fn is of the last `impl` before it, unless a `mod` (of the tests) opens
+        # after that `impl`; a fn at the start of a line is free.
+        at = m.start() + len(m.group(0)) - len(m.group(0).lstrip())
+        owner = None
+        if at > text.rfind("\n", 0, at) + 1:
+            before = [b for b in impls if b.start() < at]
+            if before:
+                owner = before[-1].group(1)
         params, after = arguments(text, m.end())
         names = [p.split(":")[0].strip().removeprefix("mut ") for p in params]
         end = starts[i + 1].start() if i + 1 < len(starts) else len(text)
         attributes = text[max(0, m.start() - 300) : m.start()].split("}")[-1]
-        out.append(Fn(m.group(1), "#[test]" in attributes, names, text[after:end]))
+        out.append(
+            Fn(m.group(1), "#[test]" in attributes, names, text[after:end], owner)
+        )
     return out
 
 
-def own_calls(fn: Fn, in_tests: bool) -> bool:
+def own_calls(fn: Fn, in_tests: bool, voxel: bool) -> bool:
     """Whether the calls of CALLS (and CLI_THREADS) in the body of `fn` make it start more."""
     for pattern, single in CALLS:
         for m in pattern.finditer(fn.body):
@@ -134,6 +167,11 @@ def own_calls(fn: Fn, in_tests: bool) -> bool:
                     continue
                 return True
             if args and fn.judge(args[0]):
+                return True
+    for pattern, index in VOXEL_POOLS if voxel else []:
+        for m in pattern.finditer(fn.body):
+            args, _ = arguments(fn.body, m.end())
+            if index < len(args) and fn.judge(args[index]):
                 return True
     for m in POOL.finditer(fn.body):
         threads = NUM_THREADS.match(fn.body, m.end())
@@ -162,20 +200,35 @@ def multi_cpu_tests() -> set[tuple[str, str]]:
             for helper in sorted(common.glob("*.rs")):
                 scope += functions(helper)
         for fn in scope:
-            fn.multi = own_calls(fn, in_tests)
+            fn.multi = own_calls(fn, in_tests, rel.parts[1] == "voxel")
         changed = True
         while changed:
             changed = False
             for caller in scope:
                 for callee in scope:
-                    if callee is caller or callee.name in JUDGED or caller.multi:
+                    if callee is caller or caller.multi:
                         continue
-                    if not (callee.multi or callee.cond):
+                    # A fn of JUDGED's names is judged by its arguments alone: CALLS judges
+                    # test_support's, and a file's own (a local `on_threads` of a rayon pool)
+                    # by the parameters its pool or its processes take.
+                    multi = callee.multi and callee.name not in JUDGED
+                    if not (multi or callee.cond):
                         continue
-                    for m in re.finditer(rf"(?<![\w:.]){callee.name}\(", caller.body):
+                    # A free fn called by its name, an associated fn by its type's path or
+                    # `Self::` (not a method after a `.`: its receiver's type is not known here,
+                    # and the names of methods repeat from type to type).
+                    if callee.owner is None:
+                        call = rf"(?<![\w:.]){callee.name}\("
+                    else:
+                        call = rf"\b(?:{callee.owner}|Self)::{callee.name}\("
+                    if callee.owner is None and re.search(
+                        rf"\blet\s+(?:mut\s+)?{callee.name}\b", caller.body
+                    ):
+                        continue  # a closure of the caller's of that name
+                    for m in re.finditer(call, caller.body):
                         args, _ = arguments(caller.body, m.end())
                         before = (len(caller.cond), caller.multi)
-                        if callee.multi or any(
+                        if multi or any(
                             i < len(args) and caller.judge(args[i]) for i in callee.cond
                         ):
                             caller.multi = True

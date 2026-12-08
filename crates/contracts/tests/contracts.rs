@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use contracts::{
-    AxialSpec, Coefficient, Condition, ContractError, Inflow, MeshSource, MriProtocol, Polygons,
-    Precision, ResultMeta, Scene, Study, Table, TerminalKind, VesselSize, VesselSpec, VoxelOptions,
-    VoxelSpec, VoxelTerminals, check_fem, check_maps, check_voxels, grid_dims, names_voxel_scene,
+    AxialSpec, Bile, Coefficient, Condition, ContractError, Inflow, MeshSource, MriProtocol, Phase,
+    Polygons, Precision, ResultMeta, Scene, Study, Table, TerminalKind, VesselSize, VesselSpec,
+    VoxelOptions, VoxelSpec, VoxelTerminals, check_fem, check_maps, check_voxels, grid_dims,
+    level_dims, names_voxel_scene, voxel_field,
 };
 
 fn data(name: &str) -> PathBuf {
@@ -2455,7 +2456,7 @@ fn voxel_options_take_their_defaults() {
     assert_eq!(options.precision, Precision::Single);
     assert_eq!(options.curve_dt, None);
     assert!(options.inflow.is_empty());
-    assert_eq!(options.full_resolution_times, None);
+    assert!(options.images.is_empty());
     assert_eq!(options, VoxelOptions::default());
     let options: VoxelOptions = serde_json::from_str(r#"{"precision": "double"}"#).unwrap();
     assert_eq!(options.precision, Precision::Double);
@@ -2467,8 +2468,8 @@ fn voxel_options_are_checked_at_load() {
     for (options, named) in [
         (serde_json::json!({"curve_dt": 0}), "voxel.curve_dt"),
         (
-            serde_json::json!({"full_resolution_times": [0, 7]}),
-            "voxel.full_resolution_times",
+            serde_json::json!({"images": [{"times": [0, 7]}]}),
+            "voxel.images[0]",
         ),
     ] {
         let mut value = serde_json::to_value(&study).unwrap();
@@ -2651,16 +2652,100 @@ fn a_negative_inflow_concentration_is_refused() {
     );
 }
 
+/// `voxel.images` names output times of the study, strictly increasing, levels of the grid and
+/// images the run makes: each refused naming its entry.
 #[test]
-fn full_resolution_times_must_increase_strictly() {
-    let (mut value, scene) = trees_study_json();
-    value["voxel"] = serde_json::json!({"full_resolution_times": [0, 30, 15]});
-    let error = check_voxels_json(value, &scene).unwrap_err().to_string();
-    assert!(error.contains("voxel.full_resolution_times"), "{error}");
-    assert!(
-        error.contains("increasing") && error.contains("15 after 30"),
-        "{error}"
-    );
+fn voxel_images_name_output_times_and_levels_of_the_grid() {
+    // The trees scene at 20 um: 5000 x 5000 x 1000 voxels, 8 levels (0 to 7).
+    let (value, mut scene) = trees_study_json();
+    let MeshSource::Voxels(spec) = &mut scene.mesh else {
+        panic!("a voxels scene");
+    };
+    spec.voxel_um = 20.0;
+    assert_eq!(level_dims(spec.dims().unwrap()).len(), 8);
+    let with = |images: serde_json::Value| {
+        let mut value = value.clone();
+        value["voxel"] = serde_json::json!({ "images": images });
+        check_voxels_json(value, &scene)
+    };
+    with(serde_json::json!([
+        {"images": ["ged"], "times": [0, 15, 300], "level": 7},
+        {"times": [0]},
+    ]))
+    .unwrap();
+    for (entry, says) in [
+        (
+            serde_json::json!({"times": [0, 7]}),
+            "7 is not one of time.outputs",
+        ),
+        (serde_json::json!({"times": [30, 15]}), "15 after 30"),
+        (serde_json::json!({"level": 9}), "coarsest level 7"),
+        (serde_json::json!({"images": ["mir"]}), "'mir' is no image"),
+    ] {
+        let error = with(serde_json::json!([entry])).unwrap_err().to_string();
+        assert!(
+            error.contains("voxel.images[0]") && error.contains(says),
+            "{entry}: {error}"
+        );
+    }
+    // An entry takes no other key.
+    let error = with(serde_json::json!([{"levels": 1}]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("levels"), "{error}");
+}
+
+/// An entry of `voxel.images` with an empty list of images or of times would select no image at
+/// any time: refused naming the entry and its list (absent is every image, every output time).
+#[test]
+fn an_empty_list_of_voxel_images_is_refused_naming_its_entry() {
+    let (value, scene) = trees_study_json();
+    let with = |images: serde_json::Value| {
+        let mut value = value.clone();
+        value["voxel"] = serde_json::json!({ "images": images });
+        check_voxels_json(value, &scene)
+    };
+    for (entries, says) in [
+        (
+            serde_json::json!([{"times": []}]),
+            "voxel.images[0].times must not be empty",
+        ),
+        (
+            serde_json::json!([{"level": 1}, {"images": [], "times": [0]}]),
+            "voxel.images[1].images must not be empty",
+        ),
+    ] {
+        let error = with(entries.clone()).unwrap_err().to_string();
+        assert!(error.contains(says), "{entries}: {error}");
+        assert!(error.contains("select no image"), "{entries}: {error}");
+    }
+    // The schema says so too.
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/study-1.schema.json")).unwrap();
+    let output = &schema["$defs"]["ImageOutput"]["properties"];
+    for list in ["images", "times"] {
+        assert_eq!(output[list]["minItems"], 1, "{list}: {}", output[list]);
+    }
+}
+
+/// The images `mri`, `ct` and `cells.<state>` are the run's only with their protocol or cells.
+#[test]
+fn an_mri_image_without_the_protocol_is_refused() {
+    for name in ["mri", "ct", "cells.ged"] {
+        let error = observation_err(serde_json::json!({"images": [{"images": [name]}]}));
+        assert!(
+            error.contains("voxel.images[0]") && error.contains(&format!("'{name}' is no image")),
+            "{name}: {error}"
+        );
+    }
+    let (value, scene) = observation_study_json(serde_json::json!({
+        "mri": {}, "images": [{"images": ["mri", "ged"], "level": 1}]
+    }));
+    check_voxels_json(value, &scene).unwrap();
+    let mut value = serde_json::to_value(voxel_cells_study()).unwrap();
+    value["voxel"] = serde_json::json!({"images": [{"images": ["cells.ged"]}]});
+    let (_, scene) = voxel_study("vessels_10_ged_beads.study.json");
+    check_voxels_json(value, &scene).unwrap();
 }
 
 #[test]
@@ -2826,7 +2911,7 @@ fn voxel_cells_err(change: impl FnOnce(&mut contracts::CellsSpec)) -> String {
 }
 
 #[test]
-fn a_voxel_study_couples_exactly_one_species() {
+fn a_voxel_study_without_bile_couples_exactly_one_species() {
     let study = voxel_cells_study();
     assert_eq!(study.time.dt, 0.25);
     contracts::check_voxel_cells(&study).unwrap();
@@ -2835,14 +2920,19 @@ fn a_voxel_study_couples_exactly_one_species() {
     let link = study.cells.as_ref().unwrap().species[0].clone();
     let none = voxel_cells_err(|c| c.species.clear());
     assert!(
-        none.contains(
-            "cells.species: the voxel engine couples one species of the cell model with one \
-             field, got 0"
+        none.ends_with(
+            "cells.species: the cells need a species linked to a field of the blood phase"
         ),
         "{none}"
     );
     let two = voxel_cells_err(|c| c.species = vec![link.clone(), link.clone()]);
-    assert!(two.contains("with one field, got 2"), "{two}");
+    assert!(
+        two.ends_with(
+            "cells.species: the voxel engine couples at most one species per phase, got 2 in \
+             'blood'"
+        ),
+        "{two}"
+    );
 }
 
 #[test]
@@ -3363,4 +3453,463 @@ fn the_mri_defaults_are_the_gadoxetate_models() {
         "ct": {"hu0": 40, "agents": [{"field": "ged", "k": [1, 1, 1]}]}
     }));
     check_voxels_json(value, &scene).unwrap();
+}
+
+// The bile phase.
+
+/// The trees study of set 10 as JSON with a bile section of `k` 1 and the defaults, a bile field
+/// `ged_bile` and cells linking `S` to the blood field `ged` and `S_bi` to `ged_bile`, the
+/// model's bile compartment `Vbi`: a study `check_voxels` accepts.
+fn bile_study_json() -> (serde_json::Value, Scene) {
+    let (mut value, scene) = trees_study_json();
+    value["bile"] = serde_json::json!({"k": 1.0});
+    value["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "ged_bile", "diffusion": 300.0, "advection": true, "phase": "bile"
+        }));
+    let mut cells = cells_json();
+    cells["species"] = serde_json::json!([
+        {"species": "S", "field": "ged"},
+        {"species": "S_bi", "field": "ged_bile"}
+    ]);
+    cells["volumes"] = serde_json::json!({"blood": "Vb", "cells": "Vc", "bile": "Vbi"});
+    cells["parameters"] = serde_json::json!([{"id": "k", "value": 2.0}]);
+    cells["split_step"] = 0.5.into();
+    cells["rtol"] = 1e-4.into();
+    cells.as_object_mut().unwrap().remove("areas");
+    value["cells"] = cells;
+    (value, scene)
+}
+
+/// The error of `check_voxels` for the bile study after `change`.
+fn bile_err(change: impl FnOnce(&mut serde_json::Value)) -> String {
+    let (mut value, scene) = bile_study_json();
+    change(&mut value);
+    check_voxels_json(value, &scene).unwrap_err().to_string()
+}
+
+/// The bile study, loaded.
+fn bile_study() -> (Study, Scene) {
+    let (value, scene) = bile_study_json();
+    let study = Study::from_value(value, &voxels_dir().join("x.study.json")).unwrap();
+    (study, scene)
+}
+
+#[test]
+fn a_bile_study_with_two_cell_links_and_a_bile_field_passes_the_checks() {
+    let (study, scene) = bile_study();
+    check_voxels(&study, &scene).unwrap();
+    let field = &study.fields[1];
+    assert_eq!(field.phase, Phase::Bile);
+    assert_eq!(study.fields[0].phase, Phase::Blood);
+    let cells = study.cells.as_ref().unwrap();
+    assert_eq!(cells.volumes.bile.as_deref(), Some("Vbi"));
+    // A field of the blood phase and a study without bile leave the keys out.
+    let value = serde_json::to_value(&study).unwrap();
+    assert_eq!(value["fields"][1]["phase"], "bile");
+    assert!(value["fields"][0].get("phase").is_none(), "{value}");
+    let (plain, _) = trees_study_json();
+    assert!(plain.get("bile").is_none(), "{plain}");
+}
+
+#[test]
+fn the_bile_defaults_are_the_specs() {
+    let (study, _) = bile_study();
+    let bile = study.bile.as_ref().unwrap();
+    assert_eq!(bile.fraction, 0.005);
+    assert_eq!(bile.secretion_per_s, 4.8e-6);
+    assert_eq!(bile.viscosity, 0.001);
+    assert_eq!(bile.k, 1.0);
+    assert_eq!(bile.root_pressure_pa, 1000.0);
+    assert_eq!(bile.terminal_ball_um, None);
+    assert_eq!(bile.terminal_conductance_um3_per_s_pa, None);
+    // `k` has no default yet: it is calibrated on set 10 later.
+    let (mut value, _) = bile_study_json();
+    value["bile"] = serde_json::json!({});
+    let error = Study::from_value(value, &voxels_dir().join("x.study.json"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("missing field `k`"), "{error}");
+}
+
+#[test]
+fn bile_needs_the_trees() {
+    let (mut value, scene) = observation_study_json(serde_json::json!({}));
+    value["bile"] = serde_json::json!({"k": 1.0});
+    let error = check_voxels_json(value, &scene).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "bile: the bile phase drains through the biliary tree, which \
+         mesh.terminals 'beads' does not simulate: use 'trees'"
+    );
+}
+
+#[test]
+fn the_bile_numbers_are_checked_by_name() {
+    let (study, scene) = bile_study();
+    let error = |change: &dyn Fn(&mut Bile)| {
+        let mut study = study.clone();
+        change(study.bile.as_mut().unwrap());
+        check_voxels(&study, &scene).unwrap_err().to_string()
+    };
+    for f in [0.0, 1.0, -0.1, f64::NAN] {
+        assert!(
+            error(&|b| b.fraction = f)
+                .ends_with(&format!("bile.fraction must be in (0, 1), got {f}")),
+            "{f}"
+        );
+    }
+    type Set = fn(&mut Bile, f64);
+    let positive: [(&str, Set); 4] = [
+        ("secretion_per_s", |b, v| b.secretion_per_s = v),
+        ("viscosity", |b, v| b.viscosity = v),
+        ("k", |b, v| b.k = v),
+        ("terminal_conductance_um3_per_s_pa", |b, v| {
+            b.terminal_conductance_um3_per_s_pa = Some(v)
+        }),
+    ];
+    for (key, set) in positive {
+        for v in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+            let e = error(&|b| set(b, v));
+            assert!(
+                e.ends_with(&format!("bile.{key} must be finite and > 0, got {v}")),
+                "{key} {v}: {e}"
+            );
+        }
+    }
+    for p in [f64::INFINITY, f64::NAN] {
+        let e = error(&|b| b.root_pressure_pa = p);
+        assert!(
+            e.ends_with(&format!("bile.root_pressure_pa must be finite, got {p}")),
+            "{e}"
+        );
+    }
+    // The root pressure may be 0 or below (relative to the venous root's).
+    let mut below = study.clone();
+    below.bile.as_mut().unwrap().root_pressure_pa = -10.0;
+    check_voxels(&below, &scene).unwrap();
+    // The schema states the bounds the checks enforce, so an editor shows them.
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/study-1.schema.json")).unwrap();
+    let bile = &schema["$defs"]["Bile"]["properties"];
+    assert_eq!(bile["fraction"]["exclusiveMinimum"], 0);
+    assert_eq!(bile["fraction"]["exclusiveMaximum"], 1);
+    for (key, _) in positive {
+        assert_eq!(bile[key]["exclusiveMinimum"], 0, "{key}: {}", bile[key]);
+    }
+}
+
+#[test]
+fn the_bile_terminal_ball_spans_at_least_a_voxel() {
+    let (study, scene) = bile_study();
+    assert_eq!(voxel_spec_of(&scene).voxel_um, 400.0);
+    for r in [100.0, 0.0, f64::NAN] {
+        let mut small = study.clone();
+        small.bile.as_mut().unwrap().terminal_ball_um = Some(r);
+        let error = check_voxels(&small, &scene).unwrap_err().to_string();
+        assert!(
+            error.ends_with(&format!(
+                "bile.terminal_ball_um ({r}) is below the voxel (400 um)"
+            )),
+            "{error}"
+        );
+    }
+    let mut voxel = study.clone();
+    voxel.bile.as_mut().unwrap().terminal_ball_um = Some(400.0);
+    check_voxels(&voxel, &scene).unwrap();
+}
+
+#[test]
+fn bile_fraction_and_porosity_leave_the_hepatocytes_a_share() {
+    let error = bile_err(|v| v["bile"]["fraction"] = 0.85.into());
+    assert!(
+        error.ends_with(
+            "field 'ged': porosity 0.15 and bile.fraction 0.85 leave the hepatocytes no share \
+             of the tissue: porosity + fraction must be below 1"
+        ),
+        "{error}"
+    );
+    let (mut value, scene) = bile_study_json();
+    value["bile"]["fraction"] = 0.849.into();
+    check_voxels_json(value, &scene).unwrap();
+    // Every field of the blood phase, the cells' or not.
+    let error = bile_err(|v| {
+        let mut other = v["fields"][0].clone();
+        other["id"] = "other".into();
+        other["porosity"] = 1.0.into();
+        v["fields"].as_array_mut().unwrap().push(other);
+    });
+    assert!(
+        error.ends_with(
+            "field 'other': porosity 1 and bile.fraction 0.005 leave the hepatocytes no share \
+             of the tissue: porosity + fraction must be below 1"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_bile_field_needs_the_bile_section() {
+    let error = bile_err(|v| {
+        v.as_object_mut().unwrap().remove("bile");
+        v.as_object_mut().unwrap().remove("cells");
+    });
+    assert!(
+        error.ends_with("field 'ged_bile': phase 'bile' needs the study's bile section"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_bile_field_has_no_inflow() {
+    for tag in ["B_root", "A_root"] {
+        let error = bile_err(|v| {
+            v["fields"][1]["boundaries"] = serde_json::json!([{"tag": tag, "dirichlet": 0.5}]);
+        });
+        assert!(
+            error.ends_with(&format!(
+                "field 'ged_bile': a field of the bile phase has no inflow, its one boundary is \
+                 the outflow at B_root: remove boundary '{tag}'"
+            )),
+            "{error}"
+        );
+    }
+    // Nor an inflow table.
+    let error = bile_err(|v| {
+        v["voxel"] = serde_json::json!({"inflow": [
+            {"tag": "A_root", "field": "ged_bile", "points": [[0.0, 1.0]]}
+        ]});
+    });
+    assert!(
+        error.ends_with(
+            "voxel.inflow[0] (tag 'A_root', field 'ged_bile'): a field of the bile phase has no \
+             inflow, its one boundary is the outflow at B_root"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_bile_field_takes_its_porosity_from_the_bile_fraction() {
+    let error = bile_err(|v| v["fields"][1]["porosity"] = 0.005.into());
+    assert!(
+        error.ends_with(
+            "field 'ged_bile': a field of the bile phase lives in bile.fraction of the tissue: \
+             leave out its porosity"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn voxel_field_of_a_bile_field_takes_the_bile_fraction() {
+    let (study, _) = bile_study();
+    let bile = study.bile.as_ref();
+    let field = voxel_field(&study.fields[1], bile).unwrap();
+    assert_eq!(field.porosity, 0.005);
+    assert_eq!(field.phase, Phase::Bile);
+    assert_eq!(field.diffusion, 300.0);
+    let blood = voxel_field(&study.fields[0], bile).unwrap();
+    assert_eq!((blood.porosity, blood.phase), (0.15, Phase::Blood));
+    let error = voxel_field(&study.fields[1], None).unwrap_err().to_string();
+    assert!(
+        error.ends_with("field 'ged_bile': phase 'bile' needs the study's bile section"),
+        "{error}"
+    );
+}
+
+#[test]
+fn cells_link_at_most_one_species_per_phase() {
+    let link = |species: &str, field: &str| serde_json::json!({"species": species, "field": field});
+    // The bile study links one species per phase; a second one of either is refused.
+    for (phase, second) in [
+        ("blood", link("T", "ged")),
+        ("bile", link("T_bi", "ged_bile")),
+    ] {
+        let error = bile_err(|v| {
+            let species = v["cells"]["species"].as_array_mut().unwrap();
+            species.push(second);
+        });
+        assert!(
+            error.ends_with(&format!(
+                "cells.species: the voxel engine couples at most one species per phase, got 2 \
+                 in '{phase}'"
+            )),
+            "{error}"
+        );
+    }
+    for species in [
+        serde_json::json!([]),
+        serde_json::json!([link("S_bi", "ged_bile")]),
+    ] {
+        let error = bile_err(|v| v["cells"]["species"] = species.clone());
+        assert!(
+            error.ends_with(
+                "cells.species: the cells need a species linked to a field of the blood phase"
+            ),
+            "{species}: {error}"
+        );
+    }
+    // A study without bile links one species, in the blood.
+    let study = voxel_cells_study();
+    contracts::check_voxel_cells(&study).unwrap();
+}
+
+#[test]
+fn a_bile_link_needs_the_bile_volume() {
+    let error = bile_err(|v| {
+        v["cells"]["volumes"]
+            .as_object_mut()
+            .unwrap()
+            .remove("bile");
+    });
+    assert!(
+        error.ends_with(
+            "cells.species[1] 'S_bi': the species of the bile field 'ged_bile' lives in \
+             cells.volumes.bile, which the study does not give"
+        ),
+        "{error}"
+    );
+    // The bile's volume without the bile section.
+    let mut study = voxel_cells_study();
+    study.cells.as_mut().unwrap().volumes.bile = Some("Vbi".into());
+    let error = contracts::check_voxel_cells(&study)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.ends_with(
+            "cells.volumes.bile: the bile's volume is bile.fraction of the tissue, and the study \
+             has no bile section"
+        ),
+        "{error}"
+    );
+    // The bile's volume without a bile link: the model's bile compartment, no species of it
+    // coupled.
+    let (mut value, scene) = bile_study_json();
+    value["cells"]["species"].as_array_mut().unwrap().pop();
+    check_voxels_json(value, &scene).unwrap();
+}
+
+#[test]
+fn a_bile_agent_has_no_cell_species() {
+    let agent_err = |protocol: &str, agent: serde_json::Value| {
+        bile_err(|v| {
+            v["voxel"] = match protocol {
+                "mri" => serde_json::json!({"mri": {"field_t": 3.0, "agents": [agent]}}),
+                _ => serde_json::json!({"ct": {"hu0": 40, "agents": [agent]}}),
+            };
+        })
+    };
+    let at = |protocol: &str, key: &str| {
+        format!(
+            "voxel.{protocol}.agents[0] (field 'ged_bile', phase bile): {key} is for a field of \
+             the blood phase"
+        )
+    };
+    for (key, agent) in [
+        (
+            "cell_species",
+            serde_json::json!({"field": "ged_bile", "cell_species": "S_bi"}),
+        ),
+        (
+            "r1.blood",
+            serde_json::json!({"field": "ged_bile", "r1": {"blood": 6.0}}),
+        ),
+        (
+            "r1.cells",
+            serde_json::json!({"field": "ged_bile", "r1": {"cells": 14.6}}),
+        ),
+        (
+            "r2s.blood",
+            serde_json::json!({"field": "ged_bile", "r2s": {"blood": 1.0}}),
+        ),
+        (
+            "r2s.cells",
+            serde_json::json!({"field": "ged_bile", "r2s": {"cells": 1.0}}),
+        ),
+    ] {
+        let error = agent_err("mri", agent);
+        assert!(error.ends_with(&at("mri", key)), "{key}: {error}");
+    }
+    let error = agent_err(
+        "ct",
+        serde_json::json!({"field": "ged_bile", "cell_species": "S_bi", "k": [1, 1, 1]}),
+    );
+    assert!(error.ends_with(&at("ct", "cell_species")), "{error}");
+    let error = agent_err(
+        "ct",
+        serde_json::json!({"field": "ged_bile", "k": [1, 1, 1]}),
+    );
+    assert!(error.ends_with(&at("ct", "k")), "{error}");
+    // A blood field's agent takes no share in bile.
+    for (key, agent) in [
+        (
+            "r1.bile",
+            serde_json::json!({"field": "ged", "cell_species": "S", "r1": {"bile": 6.0}}),
+        ),
+        (
+            "r2s.bile",
+            serde_json::json!({"field": "ged", "cell_species": "S", "r2s": {"bile": 1.0}}),
+        ),
+    ] {
+        let error = agent_err("mri", agent);
+        assert!(
+            error.ends_with(&format!(
+                "voxel.mri.agents[0] (field 'ged', phase blood): {key} is for a field of the \
+                 bile phase"
+            )),
+            "{key}: {error}"
+        );
+    }
+    // The bile field's agent takes its bile and lumen shares; without r1.bile it needs the
+    // field strength, whose blood r1 is its default.
+    let (mut value, scene) = bile_study_json();
+    value["voxel"] = serde_json::json!({"mri": {"field_t": 3.0, "agents": [
+        {"field": "ged", "cell_species": "S"},
+        {"field": "ged_bile", "r1": {"bile": 6.0, "lumen": 6.0}, "r2s": {"bile": 1.0}}
+    ]}});
+    check_voxels_json(value, &scene).unwrap();
+    let error = bile_err(|v| {
+        v["voxel"] = serde_json::json!({"mri": {"agents": [{"field": "ged_bile"}]}});
+    });
+    assert!(
+        error.contains("voxel.mri.field_t is absent while voxel.mri.agents[0].r1.bile is"),
+        "{error}"
+    );
+    let (mut value, scene) = bile_study_json();
+    value["voxel"] = serde_json::json!({"mri": {"agents": [
+        {"field": "ged_bile", "r1": {"bile": 6.0}}
+    ]}});
+    check_voxels_json(value, &scene).unwrap();
+}
+
+#[test]
+fn the_finite_elements_refuse_the_bile_phase() {
+    let scene = Scene::load(data("scene-lobules.json")).unwrap();
+    let study = Study::load(data("study-minimal.json")).unwrap();
+    check_fem(&study, &scene).unwrap();
+    let mut bile = study.clone();
+    bile.bile = Some(serde_json::from_value(serde_json::json!({"k": 1.0})).unwrap());
+    let error = check_fem(&bile, &scene).unwrap_err().to_string();
+    assert!(
+        error.ends_with("bile: the finite elements have no bile phase"),
+        "{error}"
+    );
+    let mut field = study.clone();
+    field.fields[0].phase = Phase::Bile;
+    let error = check_fem(&field, &scene).unwrap_err().to_string();
+    assert!(
+        error.ends_with("field 'oxygen': the finite elements have no bile phase"),
+        "{error}"
+    );
+    let mut volume = cells_study(cells_json());
+    check_fem(&volume, &scene).unwrap();
+    volume.cells.as_mut().unwrap().volumes.bile = Some("Vbi".into());
+    let error = check_fem(&volume, &scene).unwrap_err().to_string();
+    assert!(
+        error.ends_with("cells.volumes.bile: the finite elements have no bile phase"),
+        "{error}"
+    );
 }

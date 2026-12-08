@@ -1,5 +1,67 @@
 {
   "$defs": {
+    "Bile": {
+      "additionalProperties": false,
+      "description": "The bile phase of a voxel study (`bile`): a share of every voxel's tissue into which the\nhepatocytes secrete bile fluid, which flows by Darcy's law through the canalicular network to\nthe biliary tree B and leaves the liver at B's root. The voxel's tissue `theta V` splits into\nblood `phi theta V` (a blood field's `porosity` `phi`), bile `beta theta V` and hepatocytes\n`(1 - phi - beta) theta V`. The voxel engine alone runs it, on a scene of `mesh.terminals`\n`trees` ([`crate::check_voxels`]).",
+      "properties": {
+        "fraction": {
+          "default": 0.005,
+          "description": "The bile's share of the tissue, `beta`, in (0, 1), default 0.005: about the canalicular\nvolume of 0.4 % of the parenchyma in rat liver stereology (Blouin, Bolender and Weibel\n1977), rounded up for the smallest ductules the tree does not resolve.",
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "k": {
+          "description": "The permeability of the bile phase in um^2, finite and > 0: calibrated so the highest bile\npressure in set 10 stays near the canalicular secretory pressure (about 2 kPa, 20 cmH2O)\nat the default secretion, one value for every set. Required until the calibration gives\nit a default.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "root_pressure_pa": {
+          "default": 1000.0,
+          "description": "The pressure in Pa at B's root, `B_root`, finite, default 1000 (about 10 cmH2O).",
+          "format": "double",
+          "type": "number"
+        },
+        "secretion_per_s": {
+          "default": 4.8e-6,
+          "description": "The hepatocytes' secretion of bile fluid per volume of tissue in 1/s, `s`, finite and > 0,\ndefault 4.8e-6: about 0.3 uL/min per mL (0.43 mL/min of bile, of which 0.27 canalicular, in\nfasting patients, over a liver of about 1.5 kg). The secreted water leaves the blood where\nit is secreted.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        },
+        "terminal_ball_um": {
+          "description": "The radius in um of the ball of voxels a terminal of B drains, at least `mesh.voxel_um`.\nAbsent: the scene's `mesh.terminal_ball_um`.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "terminal_conductance_um3_per_s_pa": {
+          "description": "The conductance in um^3/(s Pa) in series with each terminal's well of B, finite and > 0,\nas the blood's `perfusion.terminal_conductance_um3_per_s_pa`. Absent: none, the well\nalone.",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "viscosity": {
+          "default": 0.001,
+          "description": "The bile's viscosity in Pa s, finite and > 0, default 0.001 (that of water).",
+          "exclusiveMinimum": 0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "k"
+      ],
+      "type": "object"
+    },
     "BoundarySpec": {
       "additionalProperties": false,
       "description": "Boundary condition on one mesh tag, serialized as\n`{\"tag\": \"...\", \"dirichlet\": 0.1}` or `{\"tag\": \"...\", \"flux\": 1.0}`.",
@@ -173,7 +235,7 @@
           "description": "Solver of the cell models, default `batched`."
         },
         "species": {
-          "description": "Model species exchanged with fields.",
+          "description": "Model species exchanged with fields. The voxel engine couples one species to a field\nof the blood phase and at most one to a field of the bile phase, the field's phase\ndeciding the compartment it couples (`volumes.blood`, `volumes.bile`).",
           "items": {
             "$ref": "#/$defs/SpeciesLink"
           },
@@ -193,7 +255,7 @@
         },
         "volumes": {
           "$ref": "#/$defs/VolumeLink",
-          "description": "Compartments of the model whose volumes follow the porosity."
+          "description": "Compartments of the model whose volumes follow the tissue's phases."
         }
       },
       "required": [
@@ -208,7 +270,7 @@
     },
     "CtAgent": {
       "additionalProperties": false,
-      "description": "A field as a CT contrast agent.",
+      "description": "A field as a CT contrast agent, of a field of the blood phase: `k` holds no share in bile.",
       "properties": {
         "cell_species": {
           "description": "The species of the cell model whose amount in the cells is the agent's concentration\nthere, as for [`MriAgent::cell_species`].",
@@ -218,7 +280,7 @@
           ]
         },
         "field": {
-          "description": "Id of a field of the study.",
+          "description": "Id of a field of the study, of the blood phase.",
           "type": "string"
         },
         "k": {
@@ -392,6 +454,10 @@
           "format": "double",
           "type": "number"
         },
+        "phase": {
+          "$ref": "#/$defs/Phase",
+          "description": "The phase of the tissue the field lives in, default [`Phase::Blood`]; [`Phase::Bile`] in\nthe voxel engine alone."
+        },
         "porosity": {
           "anyOf": [
             {
@@ -432,7 +498,7 @@
               "type": "object"
             }
           ],
-          "description": "Fraction of the volume the field lives in (dimensionless), must be > 0 (a number or a\ntable over a map)."
+          "description": "Fraction of the volume the field lives in (dimensionless), must be > 0 (a number or a\ntable over a map). A field of [`Phase::Bile`] leaves it out: it lives in\n[`Bile::fraction`] of the tissue."
         },
         "source": {
           "anyOf": [
@@ -480,6 +546,43 @@
         "id",
         "diffusion"
       ],
+      "type": "object"
+    },
+    "ImageOutput": {
+      "additionalProperties": false,
+      "description": "An entry of `voxel.images`: the images it writes, at which output times and from which level\nof the result pyramid on ([`VoxelOptions::images`]).",
+      "properties": {
+        "images": {
+          "description": "The images, at least one, each a field id of the study, `mri` (with `voxel.mri`), `ct`\n(with `voxel.ct`) or `cells.<state>` (with `cells`, a species state the cells store).\nAbsent: every image.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "level": {
+          "default": 0,
+          "description": "The finest level written, 0 (default, the voxel grid) up to the coarsest level of the\ngrid ([`level_dims`]).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "times": {
+          "description": "The output times, at least one, each one of `time.outputs`, strictly increasing. Absent:\nevery output time.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "minItems": 1,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "Inflow": {
@@ -531,10 +634,10 @@
     },
     "MriAgent": {
       "additionalProperties": false,
-      "description": "A field as an MRI contrast agent.",
+      "description": "A field as an MRI contrast agent. The field's phase decides its compartments: a field of the\nblood phase is in the blood, the lumen of the trees A, P and V and (the cells' field) the\ncells; a field of the bile phase in the bile and the lumen of the tree B.",
       "properties": {
         "cell_species": {
-          "description": "The species of the cell model whose amount in the cells is the agent's concentration\nthere: required for the field the cells couple to (`cells.species`), refused for every\nother field and without `cells`; a species state in `cells.volumes.cells`, checked when\nthe model loads.",
+          "description": "The species of the cell model whose amount in the cells is the agent's concentration\nthere: required for the field of the blood phase the cells couple to (`cells.species`),\nrefused for every other field (a field of the bile phase included) and without `cells`;\na species state in `cells.volumes.cells`, checked when the model loads.",
           "type": [
             "string",
             "null"
@@ -547,12 +650,12 @@
         "r1": {
           "$ref": "#/$defs/Shares",
           "default": {},
-          "description": "The r1 in 1/(mM s) per compartment. Defaults: cells [`GADOXETATE_R1_CELLS`], blood the\ntable's at `field_t` ([`MriProtocol::blood_r1`]), lumen the blood's."
+          "description": "The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`\nfor a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each\nother one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile the table's\nat `field_t` ([`MriProtocol::blood_r1`]), lumen the blood's or the bile's."
         },
         "r2s": {
           "$ref": "#/$defs/Shares",
           "default": {},
-          "description": "The r2* in 1/(mM s) per compartment. Default 0 in each: the model fixes T2*."
+          "description": "The r2* in 1/(mM s) per compartment of the field's phase, as `r1`. Default 0 in each: the\nmodel fixes T2*."
         }
       },
       "required": [
@@ -757,6 +860,21 @@
       ],
       "type": "object"
     },
+    "Phase": {
+      "description": "The phase of the tissue a field lives in.",
+      "oneOf": [
+        {
+          "const": "blood",
+          "description": "The blood of the sinusoids, the field's `porosity` of the tissue, carried by the\nperfusion through the trees A, P and V.",
+          "type": "string"
+        },
+        {
+          "const": "bile",
+          "description": "The bile of the canaliculi, [`Bile::fraction`] of the tissue, carried by the bile flow\nthrough the biliary tree B to its root `B_root` (voxel engine only).",
+          "type": "string"
+        }
+      ]
+    },
     "Precision": {
       "description": "The floating point precision of the voxel engine's states and kernels on a GPU\n(`voxel.precision`). The CPU reference always computes in double whatever is asked, and the\nGPU's single and double precision are checked against it; sums of amounts and balances are\ndouble on both.",
       "oneOf": [
@@ -906,10 +1024,18 @@
     },
     "Shares": {
       "additionalProperties": false,
-      "description": "A value per compartment of a voxel: the blood of its tissue, the lumen of its vessels and its\ncells; each absent one takes its default.",
+      "description": "A value per compartment of a voxel: the blood of its tissue, the lumen of its vessels, its\ncells and the bile of its tissue; each absent one takes its default.",
       "properties": {
+        "bile": {
+          "description": "In the bile of the tissue, for a field of the bile phase; default the blood table's r1 at\n`field_t` ([`MriProtocol::blood_r1`]) for `r1`, 0 for `r2s`.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "blood": {
-          "description": "In the blood of the tissue.",
+          "description": "In the blood of the tissue, for a field of the blood phase.",
           "format": "double",
           "type": [
             "number",
@@ -917,7 +1043,7 @@
           ]
         },
         "cells": {
-          "description": "In the cells.",
+          "description": "In the cells, for a field of the blood phase.",
           "format": "double",
           "type": [
             "number",
@@ -925,7 +1051,7 @@
           ]
         },
         "lumen": {
-          "description": "In the lumen of the vessels.",
+          "description": "In the lumen of the vessels: of A, P and V for a field of the blood phase, of B for a\nfield of the bile phase.",
           "format": "double",
           "type": [
             "number",
@@ -1033,12 +1159,21 @@
     },
     "VolumeLink": {
       "additionalProperties": false,
-      "description": "Compartment ids of the model, set per element to the porosity (blood) and 1 - porosity\n(cells).",
+      "description": "Compartment ids of the model, set per element to the tissue's phases: the porosity (blood),\nthe rest of the tissue (cells) and, with [`Study::bile`], the bile's fraction (bile).",
       "properties": {
+        "bile": {
+          "description": "The compartment of the bile, [`Bile::fraction`] of the tissue: the voxel engine alone,\nwith [`Study::bile`]; required where a species is linked to a field of the bile phase.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "blood": {
+          "description": "The compartment of the blood, the porosity of the tissue.",
           "type": "string"
         },
         "cells": {
+          "description": "The compartment of the hepatocytes, the rest of the tissue: `1 - porosity`, with bile\n`1 - porosity - bile.fraction`.",
           "type": "string"
         }
       },
@@ -1072,16 +1207,12 @@
             "null"
           ]
         },
-        "full_resolution_times": {
-          "description": "The output times at which the two finest levels of the result pyramid are written; each\none of `time.outputs`. Absent: all of them.",
+        "images": {
+          "description": "The images of the store written at each output time and the finest level each is\nwritten from ([`ImageOutput`]): image `i` at output time `t` from the least `level` of\nthe entries that hold both, to the coarsest level; no entry holds them, not written at\n`t` (NaN, its ranges `null`). Empty (default): every image at every output time from\nlevel 0. `mri` and `ct` from at most `mri.level`, so the MRI volume is there wherever\n`mri` is written.",
           "items": {
-            "format": "double",
-            "type": "number"
+            "$ref": "#/$defs/ImageOutput"
           },
-          "type": [
-            "array",
-            "null"
-          ]
+          "type": "array"
         },
         "inflow": {
           "description": "Inflow concentrations over time, at most one per tag and field.",
@@ -1158,6 +1289,17 @@
   "additionalProperties": false,
   "description": "`study/1`: the simulation description.",
   "properties": {
+    "bile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Bile"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The bile phase of the tissue, for the voxel engine alone (the finite elements refuse it,\nsee [`crate::check_fem`]): its share of the tissue, the hepatocytes' secretion and the\nflow of the bile to the biliary tree. Required for a field of [`Phase::Bile`]."
+    },
     "cells": {
       "anyOf": [
         {

@@ -2,11 +2,12 @@
 //! CUDA kernel repeats operation for operation.
 //!
 //! The cell model of a voxel holds the voxel's blood amount of the coupled field as its coupled
-//! species, `y[link] = A / volume` in the model's units (its compartments are the voxel's volume
-//! shares). Before the step the total `T_j` of every conservation law of the model is taken in
-//! double, the coupled species' term from the blood's amount in double; after the integration
-//! each species below 0 goes to 0, each law is projected back onto its total by scaling its
-//! states but the coupled one, and the blood gets what the coupled law leaves for it:
+//! species, `y[link] = A / volume`: the model's amounts are in units of the voxel's volume, its
+//! compartments the voxel's phases in those units ([`CellModel::point`]). Before the step the
+//! total `T_j` of every conservation law of the model is taken in double, the coupled species'
+//! term from the blood's amount in double; after the integration each species below 0 goes to 0,
+//! each law is projected back onto its total by scaling its states but the coupled one, and the
+//! blood gets what the coupled law leaves for it:
 //! `A' = volume (T - sum_{k in law, k != link} w_k y_k) / w_link`. So the voxel's total of the
 //! law is exact by construction to the rounding of double, and the exchange with the blood is
 //! `A - A'`. In single precision the cell model's states and the blood's concentration
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use contracts::Precision;
 use sbmlsim_c::Library;
 
-use super::CellModel;
+use super::{CellModel, PhaseShares};
 use crate::VoxelError;
 
 /// The types [`CellReal`] is for, and no others.
@@ -195,11 +196,11 @@ impl<R: CellReal> HostIntegrator<R> {
 pub struct Voxel {
     /// The voxel's tissue fraction.
     pub tissue: f32,
-    /// The field's porosity: the blood's share of the tissue.
-    pub porosity: f64,
+    /// The shares of the tissue's phases: the blood's the field's porosity.
+    pub shares: PhaseShares,
     /// The volume of a voxel in um^3.
     pub volume: f64,
-    /// The voxel's blood volume in um^3, `porosity * tissue * volume`: the storage of its cell
+    /// The voxel's blood volume in um^3, `shares.blood * tissue * volume`: the storage of its cell
     /// in the transport ([`crate::transport::TransportPlan::storage`]), its one source.
     pub storage: f64,
 }
@@ -264,11 +265,12 @@ pub struct Coupled {
 ///
 /// ```text
 /// t     = the voxel's tissue fraction (f32 to f64); S = its storage (the transport's)
-/// p     = [porosity * t, (1 - porosity) * t, parameters...]        each to REAL
+/// p     = CellModel::point(shares, t, volume)                      each to REAL
+/// atol  = CellModel::integration_atol(shares)                      double
 /// A     = S * u + register                                         double
 /// y     = [stored states], y[link] = REAL(A / volume)              the integrator's input
 /// T_j   = sum_{k in law j} w_k * x_k, x_link = A / volume, else y_k  double, k ascending
-/// integrate y from 0 to REAL((t1 - t0) / time_unit_s), the cell's step h
+/// integrate y from 0 to REAL((t1 - t0) / time_unit_s), the cell's step h, at REAL(atol)
 /// species states below 0 -> 0
 /// each law j: s_j = sum_{k in j} w_k * y_k (double); if s_j > 0: y_k = REAL(y_k * (T_j / s_j))
 ///       for k in j but link; the projection the largest |T_j - s_j| / max(T_j, atol sum |w_k|)
@@ -302,10 +304,10 @@ pub fn couple<R: CellReal>(
     let CellScratch { p, y, totals } = scratch;
     let t = f64::from(voxel.tissue);
     let storage = voxel.storage;
-    let shares = [voxel.porosity * t, (1.0 - voxel.porosity) * t];
-    for (slot, &value) in p.iter_mut().zip(shares.iter().chain(&model.parameters)) {
+    for (slot, value) in p.iter_mut().zip(model.point(voxel.shares, t, voxel.volume)) {
         *slot = R::of(value);
     }
+    let atol = model.integration_atol(voxel.shares);
     let amount = storage * (*cell.u).into() + *cell.register;
     y.fill(R::default());
     for (&k, &value) in model.stored.iter().zip(cell.stored.iter()) {
@@ -332,7 +334,7 @@ pub fn couple<R: CellReal>(
         p,
         &mut h,
         R::of(model.rtol),
-        R::of(model.atol),
+        R::of(atol),
         model.max_steps,
     );
     let mut coupled = Coupled {
@@ -361,7 +363,7 @@ pub fn couple<R: CellReal>(
             // The projection's move against the larger of the total and the law's floor, its
             // absolute tolerance: atol times the sum of its coefficients' magnitudes.
             let weights: f64 = law.iter().map(|&(_, w)| w.abs()).sum();
-            let least = model.atol * weights;
+            let least = atol * weights;
             let moved = (total - sum).abs() / total.max(least);
             coupled.projection = coupled.projection.max(moved);
         }

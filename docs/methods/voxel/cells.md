@@ -28,21 +28,58 @@ Each voxel \(v\) integrates its own initial value problem
 \frac{d\mathbf{y}_v}{dt} = \mathbf{f}(t, \mathbf{y}_v, \lambda_v),
 \]
 
-with the states \(\mathbf{y}_v\) of the model and the parameters \(\lambda_v\) of the
-voxel.
-The model's compartments take the voxel's shares, not its volumes, as the finite element study
-maps them: the plasma `Vext` is the voxel's blood share \(\phi\, \theta\), the liver `Vli` its
-cell share \((1 - \phi)\, \theta\). The model's amounts are thus per voxel volume \(H = h^3\):
-the voxel's blood volume is \(\phi\, \theta\, H\) and its cell volume \((1 - \phi)\, \theta\,
-H\). The species `ged_ext` of the model is the blood concentration of the field `ged`.
+with the states \(\mathbf{y}_v\) of the model and the parameters \(\lambda_v\) of the voxel. The
+model's compartments are the voxel's phases in units of the voxel's volume \(H = h^3\): the plasma
+`Vext` is the voxel's blood share \(\phi\, \theta\), the liver `Vli` its hepatocytes' \((1 - \phi -
+\beta)\, \theta\) and, in the variant of the bile phase, the bile `Vbi` its bile share \(\beta\,
+\theta\) (\(\phi\) the porosity of the field, \(\beta\) the study's `bile.fraction`, 0 without bile,
+\(\theta\) the tissue fraction). In litres these are the voxel's \(\phi\, \theta\, H\), \((1 - \phi
+- \beta)\, \theta\, H\) and \(\beta\, \theta\, H\) times \(10^{-15}\) L per um^3
+(`voxel::cells::LITRES_PER_UM3`, the one conversion). The shares give the concentrations of those
+litres because every rate of the model is homogeneous of degree 1 in its compartments' sizes and
+amounts: scaling both by \(c\) scales the rate of each species by \(c\) and leaves its
+concentrations. The gadoxetate model is: each rate law is proportional to `Vli` (the uptake
+`GEDIM_OATP1B1` and `GEDIM_OATP1B3`, the export `GEDEX2PL` and the excretion `GEDEX`). The load of a
+cell model checks it from the form of the math, not from values at a point: the compartments and the
+amounts are of degree 1, the parameters of degree 0, a product adds its factors' degrees, a sum, a
+maximum or the pieces of a `piecewise` take the one degree of their terms, a comparison takes two
+sides of one degree, any other function terms of degree 0. It refuses a reaction's rate of another
+degree than 1 (a rate rule's of another than its state's), naming the reaction, so a threshold on an
+amount or a volume (a `piecewise` on `V S > 1e-6`, a `max` with a number), which would take one
+branch at the voxel's scale and the other in litres, is refused too. So the model's amounts are per
+voxel volume: times \(H \cdot 10^{-15}\) they are mmol, and an amount of the engine in mM um^3 times
+\(10^{-15}\) is one in mmol. The species `ged_ext` of the model is the blood concentration of the
+field `ged`.
 
-A species of any other compartment sits in a compartment of a fixed size, the model's default:
-gadoxetate's bile `ged_bi` in `Vbi` = 1 and its intestinal lumen `ged_lumen` in `Vlumen` = 0.1,
-beside the shares below 1 of the blood and the cells. These species stay internal states of the
-voxel, and they and their images `cells.ged_bi` and `cells.ged_lumen`
-([result/3](../../contracts.md#result3)) are model-internal amounts over that default size, not
-physical concentrations. A planned project, the biliary phase, gives the bile a share of the
-voxel of its own and makes the compartments physical volumes.
+A species of any other compartment sits in a compartment of a fixed size, the model's default in
+litres in every voxel, which the engine gives the model as that many litres over the voxel's,
+\(V / (H \cdot 10^{-15})\): the plain model's bile `ged_bi` in `Vbi` = 1 L and its intestinal
+lumen `ged_lumen` in `Vlumen` = 0.1 L. Their images `cells.ged_bi` and `cells.ged_lumen`
+([result/3](../../contracts.md#result3)) are concentrations in those litres. The model of the
+bile phase, `testdata/models/gdeobdtpa_liver_bile.xml` (generated from the plain model by
+`scripts/models/bile_variant.py`), drops the pass-through of the bile into the intestinal lumen
+(`GEDBIEX`, `ged_lumen`, `Vlumen`): its excreted gadoxetate stays in the bile, the voxel's
+\(\beta\, \theta\), and `ged_ext`, `ged` and `ged_bi` are one conservation law.
+
+**Tolerances.** `cells.atol` is a concentration in mM. The integrator's absolute tolerance, one
+number for every state of every voxel, is `cells.atol` times the lesser share of the blood and
+the hepatocytes, \(m = \min(\phi, 1 - \phi - \beta)\). A state of a phase of the share \(s\) in a
+voxel of the tissue fraction \(\theta\) is then controlled at the concentration tolerance
+\(\text{atol}\, m / (s\, \theta)\): at most `cells.atol` \(/ \theta\) in the blood and the
+hepatocytes (`cells.atol` itself in their lesser share of a voxel all tissue), and
+\(\text{atol}\, m / (\beta\, \theta)\) in the bile, which the minimum leaves out: with \(\beta\)
+far below the others (0.005 against 0.15 at the defaults) it would tighten every state by their
+ratio, 30 times, for bile concentrations already controlled to \(3 \cdot 10^{-8}\) mM, far below
+their values (the relative tolerance still binds). For the states of the blood, the hepatocytes
+and the bile the error control does not depend on the voxel's size: a voxel of 100 um takes the
+same steps to the same concentrations as one of 400 um, and in `float` one of 20 um (a blood of
+about \(10^{-12}\) L) the steps of one of 400 um (the tests
+`the_cells_take_the_same_steps_at_any_voxel_size` and `the_float_cells_hold_at_20_um`). A state
+of a compartment of a fixed size is not: its size in units of the voxel's volume grows as the
+voxel shrinks, so its concentration is controlled at `cells.atol` \(m\) over that size, tighter
+in a smaller voxel (for the plain model's bile of 1 L at 100 um about \(10^{-19}\) mM). In the
+gadoxetate model those compartments are sinks no rate reads back, so the steps do not change
+with the voxel.
 
 ## Rodas3
 
@@ -164,6 +201,15 @@ per voxel to the steps' peak on the device, and the observation's arrays 0.2 and
 card's 25.3 GB free, 20 %. The balance residual of the field stays at 2.2e-16 and 2.9e-16, the
 largest projection onto the conservation laws is 5.8e-7 and 6.2e-7, and no stored value is
 negative.
+
+These figures predate `cells.atol` as a concentration (the integrator's atol then `cells.atol`
+per amount in units of the voxel's share). Remeasured on 2026-12-08 the same way, against a
+build before the change in the same session, the integrator's atol of `cells.atol`
+\(\min(\phi, 1 - \phi - \beta)\) gives 2.69e10 and 2.53e10 accepted steps (2.63e10 and 2.48e10
+before, 2.3 % and 2.1 % more; 2.2 % and 1.5 % rejected), 5.04 and 4.61 s for the cells' split
+steps (4.96 and 4.54 s before), and a largest projection of 6.6e-7 for both (5.8e-7 and 6.2e-7
+before); the runs took 139 and 162 s in all (141 and 156 s before, the store's share of them
+varying from run to run).
 
 ## References
 

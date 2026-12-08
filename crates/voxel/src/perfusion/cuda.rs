@@ -37,7 +37,7 @@ use super::cpu::{
 };
 use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
-use super::{BLOCK as SUM_BLOCK, PerfusionSolution, Tissue, Tolerances};
+use super::{BLOCK as SUM_BLOCK, PerfusionSolution, Tissue, Tolerances, VolumeSource};
 use crate::cuda::download::download_staged;
 use crate::cuda::memory::{
     Buffer, PERFUSION_PART, Released, device_perfusion_bytes, perfusion_bytes,
@@ -847,6 +847,10 @@ pub struct DevicePerfusion {
     pub(crate) edge_flow: Vec<f64>,
     /// The flow of each root into its node.
     pub(crate) root_flow: Vec<f64>,
+    /// The volume source the flows carry ([`PerfusionSolution::volume_source`]), on the host:
+    /// the build of the transport's flows uploads its voxels' bits for the while it computes each
+    /// cell's source.
+    pub(crate) volume_source: Option<VolumeSource>,
     /// The device memory of the buffers given back when they are dropped: the last field.
     _released: Released,
 }
@@ -863,8 +867,9 @@ impl std::fmt::Debug for DevicePerfusion {
 
 impl DevicePerfusion {
     /// The perfusion `solution` of `problem` ([`super::solve`]) uploaded to `device`: its
-    /// voxels' pressures and the problem's face conductances, for a transport in double
-    /// precision ([`DevicePerfusion::with_precision`]).
+    /// voxels' pressures and the problem's face conductances, with its volume source
+    /// ([`PerfusionSolution::volume_source`]), for a transport in double precision
+    /// ([`DevicePerfusion::with_precision`]).
     ///
     /// Errors: [`VoxelError::Contract`] for a solution that is not that of `problem` and a
     /// problem without its conductances (a run drops them after the solve);
@@ -930,6 +935,7 @@ impl DevicePerfusion {
             node_pa: solution.node_pa.clone(),
             edge_flow: solution.edge_flow.clone(),
             root_flow: solution.root_flow.clone(),
+            volume_source: solution.volume_source.clone(),
             _released: Released(device.clone()),
         })
     }

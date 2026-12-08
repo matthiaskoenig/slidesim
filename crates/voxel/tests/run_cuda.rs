@@ -24,7 +24,7 @@ use voxel::cuda::memory::{
 };
 use voxel::observe::Observation;
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
-use voxel::store::{FieldLevels, RESULT_STORE, multiscale};
+use voxel::store::{RESULT_STORE, multiscale};
 use voxel::testing::{cuda_or_skip, device_pyramid};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport};
 use voxel::{PerfusionProblem, VoxelError, perfusion};
@@ -330,7 +330,7 @@ fn the_device_pyramid_equals_the_host_pyramid_bit_for_bit() {
         let options = Case::named(&format!("set10_{mode}_400um_bolus")).options();
         let dims = contracts::level_dims(problem.grid.dims);
         assert_eq!(dims.len(), 3);
-        let porosity = voxel_field(&field).unwrap().porosity;
+        let porosity = voxel_field(&field, None).unwrap().porosity;
         let weights: Vec<f32> = (problem.fractions.tissue.iter())
             .map(|&t| (porosity * f64::from(t)) as f32)
             .collect();
@@ -344,15 +344,15 @@ fn the_device_pyramid_equals_the_host_pyramid_bit_for_bit() {
                 values.iter().any(|&v| v > 0.0),
                 "{mode} {precision:?}: the field moved"
             );
-            for (levels, first) in [(FieldLevels::All, 0), (FieldLevels::Coarse, 2)] {
-                let device = transport.field_levels(levels).unwrap();
+            for first in [0, 1, 2] {
+                let device = transport.field_levels(first).unwrap();
                 assert_eq!(device.first(), first);
                 let device = device.wait().unwrap();
                 let host = host_levels(&dims, &values, &weights, first);
                 assert_eq!(
                     level_bits(&device),
                     level_bits(&host),
-                    "{mode} {precision:?} {levels:?}"
+                    "{mode} {precision:?} from level {first}"
                 );
             }
         }
@@ -396,7 +396,7 @@ fn a_cuda_run_writes_what_its_fields_read() {
         )
         .unwrap();
         let dims = contracts::level_dims(problem.grid.dims);
-        let porosity = voxel_field(field).unwrap().porosity;
+        let porosity = voxel_field(field, None).unwrap().porosity;
         let weights: Vec<f32> = (problem.fractions.tissue.iter())
             .map(|&t| (porosity * f64::from(t)) as f32)
             .collect();

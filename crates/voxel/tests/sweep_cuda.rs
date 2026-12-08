@@ -7,16 +7,17 @@
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{FieldSpec, Precision, VoxelOptions, voxel_field};
 use voxel::cuda::memory::{
-    SWEEP_BYTES_PER_VOXEL_MAX, output_bytes, plan_build_bytes, sweep_budget_bytes, sweep_bytes,
-    voxel_map_bytes, well_link_buffers,
+    FlowCounts, SWEEP_BYTES_PER_VOXEL_MAX, flows_bytes, output_bytes, plan_build_bytes,
+    sweep_budget_bytes, sweep_bytes, voxel_map_bytes, well_link_buffers,
 };
 use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
-use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
+use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution, VolumeSource};
 use voxel::reduce::{Neumaier, brick_count, brick_sum, chunk_sum, chunks};
 use voxel::testing::{cuda_or_skip, sweep_parts};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan};
@@ -24,11 +25,12 @@ use voxel::{CudaDevice, Device, PerfusionProblem};
 
 mod common;
 
+use common::fnv1a;
 use common::reference::{
     CURVE_DT_S, Case, Cells, DEFAULT_DT, END_S, Extract, Regions, compare, outputs_to,
     region_amounts,
 };
-use common::sweep::{on_cuda, random_state};
+use common::sweep::{channel_field, on_cuda, random_state, source_channel};
 use common::transport::{balance, set_10};
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
@@ -383,6 +385,388 @@ fn two_gpu_runs_give_the_same_bits() {
     }
 }
 
+/// The hash of the state ([`fnv1a`]) of set 10 trees at 400 um after 40 steps of the bolus at
+/// [`DEFAULT_DT`] on the GPU in single precision, its perfusion solved on the GPU in double
+/// (`without_sources_the_float_sweep_keeps_its_bits`): recorded on an RTX 4090 with the NVRTC of
+/// CUDA 12, every kernel compiled with `--fmad=false`, before the sweep took volume sources,
+/// which a perfusion without them must not change by a bit. Another device or NVRTC may round
+/// the perfusion's V-cycle otherwise (as for `perfusion_cuda.rs`'s `TREES_400_PRESSURES`):
+/// re-pin it there from the hash the test prints, on a commit whose sweep is known good, and
+/// after a change that is meant to change the bits. The hash runs through the perfusion's solve
+/// too: a change of the perfusion moves it as well. Re-pinned on main with #58
+/// (`0x8276_d3e6_1065_c73b` before), whose partition-independent sums moved the pressures
+/// (`TREES_400_PRESSURES`): main without the sources gives the same hash.
+const SWEEP_TREES_400_FLOAT_BITS: u64 = 0xfbaf_8798_fa32_4dbf;
+
+#[test]
+fn without_sources_the_float_sweep_keeps_its_bits() {
+    let Some(dev) = cuda_or_skip() else { return };
+    let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
+    assert_eq!(
+        perfused.flow.volume_source, None,
+        "a perfusion without sources"
+    );
+    let mut transport = perfused.gpu(&dev, Precision::Single, DEFAULT_DT);
+    transport.advance(40.0 * DEFAULT_DT).unwrap();
+    assert_eq!(transport.steps(), 40);
+    let hash = fnv1a(0xcbf2_9ce4_8422_2325, &transport.state().unwrap());
+    eprintln!("set 10 trees at 400 um, 40 steps of the bolus in single: state hash {hash:#018x}");
+    assert_eq!(
+        hash,
+        SWEEP_TREES_400_FLOAT_BITS,
+        "state hash {hash:#018x}; the pin is the device's and NVRTC's ({}): on another, or after \
+         a change meant to change the bits, re-pin SWEEP_TREES_400_FLOAT_BITS",
+        dev.name()
+    );
+}
+
+/// A transport with volume sources: its problem, its perfusion with the source, its field and
+/// options, its step and its state at time 0 (the field's initial value where `None`).
+struct Sourced {
+    /// The case.
+    name: String,
+    /// The problem.
+    problem: PerfusionProblem,
+    /// Its perfusion, in double, with its volume source.
+    flow: PerfusionSolution,
+    /// The field.
+    field: FieldSpec,
+    /// The options.
+    options: VoxelOptions,
+    /// The step in s.
+    dt: f64,
+    /// The state at time 0, or `None` for the field's initial value.
+    initial: Option<Vec<f64>>,
+    /// Whether the flows carry the source, so that the continuity amount is rounding.
+    carried: bool,
+}
+
+impl Sourced {
+    /// The cases of the sources: a diffusing channel of 20 voxels ([`source_channel`]) whose
+    /// flows carry a secretion or a sink of 2 % of a voxel's volume per s, from a random state at
+    /// a step of 1 s, and the secretion's channel with the source on its even voxels alone (the
+    /// voxels' bits, which the flows do not follow); and set 10 trees at 1000 um with the bolus,
+    /// perfused on `dev`, with a uniform sink of 1e-9 of the tissue's volume per s on its
+    /// unchanged flows (so its continuity residual carries the sink), at the default step.
+    fn cases(dev: &CudaDevice) -> Vec<Sourced> {
+        let even: Arc<[u64]> = Arc::new([0x5555_5555_5555_5555]);
+        let channels = [(0.02, None), (-0.02, None), (0.02, Some(even))];
+        let mut cases: Vec<Sourced> = (channels.into_iter())
+            .map(|(rate, voxels)| {
+                let (problem, mut flow) = source_channel(20, 1e6, rate);
+                let cells = problem.grid.len() - 2;
+                let carried = voxels.is_none();
+                let name = if carried {
+                    format!("a channel with the source {rate} per s")
+                } else {
+                    format!("a channel with the source {rate} per s on its even voxels")
+                };
+                flow.volume_source = Some(VolumeSource {
+                    rate_per_s: rate,
+                    voxels,
+                });
+                Sourced {
+                    name,
+                    problem,
+                    flow,
+                    field: channel_field(300.0),
+                    options: VoxelOptions::default(),
+                    dt: 1.0,
+                    initial: Some(random_state(cells, 13)),
+                    carried,
+                }
+            })
+            .collect();
+        let case = Case::named("set10_trees_1000um_bolus");
+        let perfused = Perfused::on(dev, &case);
+        cases.push(Sourced {
+            name: format!("{} with the sink -1e-9 per s", case.name()),
+            problem: perfused.problem,
+            flow: PerfusionSolution {
+                volume_source: Some(VolumeSource {
+                    rate_per_s: -1e-9,
+                    voxels: None,
+                }),
+                ..perfused.flow
+            },
+            field: perfused.field,
+            options: perfused.options,
+            dt: DEFAULT_DT,
+            initial: None,
+            carried: false,
+        });
+        cases
+    }
+
+    /// The case's sweep on the CPU's [`THREADS`] threads, at its state at time 0.
+    fn cpu(&self) -> Transport {
+        let plan = on_threads(THREADS, || {
+            TransportPlan::new(&self.problem, &self.flow, &self.field, &self.options)
+                .unwrap()
+                .with_step(self.dt)
+                .unwrap()
+        });
+        self.started(Transport::new(plan, THREADS).unwrap())
+    }
+
+    /// The case's sweep on `dev` in `precision`, at its state at time 0.
+    fn gpu(&self, dev: &CudaDevice, precision: Precision) -> Transport {
+        let transport = on_threads(THREADS, || {
+            on_cuda(
+                &self.problem,
+                &self.flow,
+                &self.field,
+                &self.options,
+                self.dt,
+                dev,
+                precision,
+            )
+        });
+        self.started(transport)
+    }
+
+    /// `transport` at the case's state at time 0.
+    fn started(&self, mut transport: Transport) -> Transport {
+        if let Some(initial) = &self.initial {
+            transport.set_state(initial).unwrap();
+        }
+        transport
+    }
+}
+
+/// What `transport` gives after 40 steps from its state at time 0 ([`Snapshot`]), its balance
+/// since then.
+fn forty_steps(mut transport: Transport) -> Snapshot {
+    let start = transport.amounts().unwrap();
+    let start = start.blood + start.lumen;
+    transport.advance(40.0 * transport.dt()).unwrap();
+    assert_eq!(transport.steps(), 40);
+    let amounts = transport.amounts().unwrap();
+    let totals = transport.boundary().unwrap();
+    let mut sums = vec![amounts.blood, amounts.lumen];
+    sums.extend(totals.inflow.iter().chain(&totals.outflow));
+    sums.push(totals.continuity);
+    Snapshot {
+        state: transport.state().unwrap(),
+        sums,
+        balance: balance(&transport, start),
+    }
+}
+
+#[test]
+fn gpu_double_sweep_with_sources_equals_the_cpu_bit_for_bit() {
+    let Some(dev) = cuda_or_skip() else { return };
+    for case in Sourced::cases(&dev) {
+        let name = &case.name;
+        let cpu = forty_steps(case.cpu());
+        let gpu = forty_steps(case.gpu(&dev, Precision::Double));
+        let differing = (gpu.state.iter().zip(&cpu.state))
+            .filter(|(g, c)| g.to_bits() != c.to_bits())
+            .count();
+        eprintln!(
+            "{name}: {differing} of {} concentrations differ, the continuity {:e} against {:e}",
+            cpu.state.len(),
+            gpu.sums[gpu.sums.len() - 1],
+            cpu.sums[cpu.sums.len() - 1]
+        );
+        assert_eq!(
+            differing,
+            0,
+            "{name}: {differing} of {} concentrations differ, by up to {:e} of the highest",
+            cpu.state.len(),
+            max_relative_difference(&gpu.state, &cpu.state)
+        );
+        assert_eq!(
+            bits(&gpu.sums),
+            bits(&cpu.sums),
+            "{name}: the amounts, boundaries and continuity {:?} against {:?}",
+            gpu.sums,
+            cpu.sums
+        );
+    }
+}
+
+#[test]
+fn gpu_single_sweep_with_sources_balances_to_1e_6() {
+    // The balance closes with the continuity amount among its terms; where the flows carry the
+    // source (the channels with it on every voxel) that amount is the rounding of the flows to
+    // `float`, where they do not (on the even voxels, set 10) it books the source.
+    let Some(dev) = cuda_or_skip() else { return };
+    for case in Sourced::cases(&dev) {
+        let name = &case.name;
+        let mut transport = case.gpu(&dev, Precision::Single);
+        let start = transport.amounts().unwrap();
+        let start = start.blood + start.lumen;
+        transport.advance(40.0 * transport.dt()).unwrap();
+        assert_eq!(transport.steps(), 40);
+        let residual = balance(&transport, start);
+        let totals = transport.boundary().unwrap();
+        let inflow: f64 = totals.inflow.iter().sum();
+        let continuity = totals.continuity / (start + inflow);
+        eprintln!(
+            "{name}, 40 steps in single: balance {residual:.2e}, continuity {continuity:.2e}"
+        );
+        assert!(residual.abs() <= 1e-6, "{name}: the balance {residual:e}");
+        if case.carried {
+            assert!(
+                continuity.abs() <= 1e-6,
+                "{name}: the flows carry the source, the continuity {continuity:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sink_its_in_flow_cannot_carry_is_refused_on_the_device_as_on_the_cpu() {
+    // A channel of 5 voxels whose flows of 1e4 um^3/s carry no source, with a sink of 0.2 of a
+    // voxel's volume per s (2e5 um^3/s) on its voxels 2 and 4: at 1 s their `S + dt q_out` is
+    // 1.5e5 + 1e4 - 2e5 um^3, below 0, and the voxel 2 is the first; at 0.5 s it is 5.5e4.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (problem, mut flow) = source_channel(5, 1e4, 0.0);
+    flow.volume_source = Some(VolumeSource {
+        rate_per_s: -0.2,
+        voxels: Some(Arc::new([0b1_0100])),
+    });
+    let field = channel_field(300.0);
+    let options = VoxelOptions::default();
+    let plan = TransportPlan::new(&problem, &flow, &field, &options).unwrap();
+    let cpu = plan.clone().with_step(1.0).unwrap_err().to_string();
+    eprintln!("the CPU: {cpu}");
+    assert!(
+        cpu.contains(
+            "the cell of voxel [2, 0, 0]: its in-flow 10000 um^3/s cannot carry its sink -200000 \
+             um^3/s at the step 1 s"
+        ),
+        "{cpu}"
+    );
+    assert!(plan.with_step(0.5).is_ok());
+    for precision in [Precision::Double, Precision::Single] {
+        let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
+            .unwrap()
+            .with_precision(precision);
+        let flows = DeviceFlows::build(&problem, perfusion, &dev).unwrap();
+        let on = |dt: f64| Transport::on_device(&flows, &problem, &field, &options, dt, precision);
+        // The step of 0.5 s is taken; a longer one on the same flows is checked again.
+        let mut transport = on(0.5).unwrap();
+        transport.advance(2.0).unwrap();
+        let state = transport.state().unwrap();
+        assert!(
+            state.iter().all(|u| u.is_finite()),
+            "{precision:?}: {state:?}"
+        );
+        let gpu = on(1.0).unwrap_err().to_string();
+        eprintln!("the device in {precision:?}: {gpu}");
+        assert_eq!(gpu, cpu, "{precision:?}");
+    }
+}
+
+#[test]
+fn the_flows_hold_the_cpu_source_and_give_back_its_bits() {
+    // A channel of 100 voxels (two words of bits) whose flows carry a secretion of 2 % of a
+    // voxel's volume per s, the source on its even voxels: the flows on the device hold the CPU
+    // plan's source and continuity (to the bit in double, as rounded to `float` in single), and
+    // they hold `REAL` more per cell than without a source, the bits given back after the build.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (problem, mut flow) = source_channel(100, 1e6, 0.02);
+    flow.volume_source = Some(VolumeSource {
+        rate_per_s: 0.02,
+        voxels: Some(Arc::new([0x5555_5555_5555_5555; 2])),
+    });
+    let none = PerfusionSolution {
+        volume_source: None,
+        ..flow.clone()
+    };
+    let field = channel_field(300.0);
+    let plan = TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap();
+    let cells = plan.cells() as u64;
+    let built = |flow: &PerfusionSolution, precision: Precision| {
+        let before = dev.live_bytes();
+        let perfusion = DevicePerfusion::upload(&problem, flow, &dev)
+            .unwrap()
+            .with_precision(precision);
+        let flows = DeviceFlows::build(&problem, perfusion, &dev).unwrap();
+        (dev.live_bytes() - before, flows)
+    };
+    for (precision, real) in [(Precision::Double, 8u64), (Precision::Single, 4)] {
+        let (without, flows) = built(&none, precision);
+        assert!(flows.view().unwrap().source.is_empty());
+        drop(flows);
+        let (with, flows) = built(&flow, precision);
+        eprintln!("{precision:?}: the flows hold {without} bytes without a source, {with} with it");
+        assert_eq!(
+            with - without,
+            real * cells,
+            "{precision:?}: the source's bytes"
+        );
+        let view = flows.view().unwrap();
+        let held = |values: &[f64]| -> Vec<u64> {
+            (values.iter())
+                .map(|&x| match precision {
+                    Precision::Double => x.to_bits(),
+                    Precision::Single => f64::from(x as f32).to_bits(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            bits(&view.source),
+            held(plan.source()),
+            "{precision:?}: the source"
+        );
+        if precision == Precision::Double {
+            assert_eq!(
+                bits(&view.continuity),
+                bits(plan.continuity()),
+                "the continuity"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_device_volume_source_whose_bits_do_not_cover_the_voxels_is_refused() {
+    let Some(dev) = cuda_or_skip() else { return };
+    // 70 voxels need two words of bits.
+    let (problem, mut flow) = source_channel(68, 1e4, 4.8e-6);
+    flow.volume_source = Some(VolumeSource {
+        rate_per_s: 4.8e-6,
+        voxels: Some(Arc::new([u64::MAX])),
+    });
+    let perfusion = DevicePerfusion::upload(&problem, &flow, &dev).unwrap();
+    let error = DeviceFlows::build(&problem, perfusion, &dev).unwrap_err();
+    assert!(
+        error.to_string().contains(
+            "has bits for 64 voxels in its words of 64, the problem's 70 voxels need 2 words"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_counted_sweep_bytes_include_the_source() {
+    // A plan of 2^24 cells, whose source of 4 or 8 bytes a cell fills whole granules of the
+    // pool: with a source the flows and the sweep count `REAL` more per cell.
+    let (problem, _) = source_channel(3, 1e4, 0.0);
+    let without = PlanSizes {
+        cells: 1 << 24,
+        ..PlanSizes::of(&problem)
+    };
+    assert!(!without.source, "a problem without a source of its own");
+    let with = PlanSizes {
+        source: true,
+        ..without
+    };
+    for (precision, real) in [(Precision::Single, 4u64), (Precision::Double, 8)] {
+        let room = FlowCounts::room(&without);
+        let flows = flows_bytes(&with, &room, precision) - flows_bytes(&without, &room, precision);
+        let sweep = sweep_bytes(&with, 100, precision) - sweep_bytes(&without, 100, precision);
+        eprintln!(
+            "{precision:?}: the source adds {flows} bytes to the flows, {sweep} to the sweep"
+        );
+        assert_eq!(flows, real << 24, "{precision:?}: the flows");
+        assert_eq!(sweep, real << 24, "{precision:?}: the sweep");
+    }
+}
+
 #[test]
 fn the_sweep_reads_back_the_state_in_voxel_order() {
     // The device holds the cells in the order of the wavefronts: set 10 trees at 1000 um in
@@ -662,7 +1046,7 @@ fn the_default_step_at_100_um() {
         (problem, flow)
     });
     let regions = Regions::columns(&problem.grid, case.lumen());
-    let cells = Cells::of_problem(&problem, voxel_field(&field).unwrap().porosity);
+    let cells = Cells::of_problem(&problem, voxel_field(&field, None).unwrap().porosity);
     let options = case.options();
     eprintln!("setup {:.1} s", start.elapsed().as_secs_f64());
     let sweep = |dt: f64, end: f64| {

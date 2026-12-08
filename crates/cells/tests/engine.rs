@@ -360,6 +360,7 @@ fn study_start_checks() {
                 volumes: VolumeLink {
                     blood: "Vb".into(),
                     cells: "Vli".into(),
+                    bile: None,
                 },
                 ..base.clone()
             },
@@ -370,6 +371,7 @@ fn study_start_checks() {
                 volumes: VolumeLink {
                     blood: "Vext".into(),
                     cells: "k".into(),
+                    bile: None,
                 },
                 ..base.clone()
             },

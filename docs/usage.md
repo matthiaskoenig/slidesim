@@ -366,9 +366,10 @@ A line on stderr lists the parts of the study the engine does not run (`cells.so
 `engine`, a non-empty `cells.outputs`, `result.raster`, `time.adaptive`, the finite elements'
 `solver` and `mesh` options) where the study names them.
 
-Each output time costs a pyramid per field in the store, of which levels 0 and 1 are nearly
-all: `voxel.full_resolution_times` keeps those two levels to the times it lists, and the coarser
-levels hold every output time.
+Each output time costs a pyramid per image in the store, of which levels 0 and 1 are nearly
+all: `voxel.images` chooses per output time the images written and the level each is written
+from, for example every image from level 1 every 10 s and from level 0 at a few times
+([Store](methods/voxel/store.md#the-pyramids)).
 
 The memory a run needs grows with the voxels of its box. On a GPU in single precision a run logs the
 bytes its buffers held during the steps (`the steps' peak on the device`; the CUDA context and the

@@ -159,12 +159,14 @@ where one opens, else the CPU). It writes in DIR:
   result.zarr             the store result/3 (Zarr v3, OME-Zarr 0.5 multiscale images in shards,
                           zstd), each image a pyramid of levels down to one chunk of 64^3
                           voxels: the properties pressure (Pa), lumen_fraction, tissue_fraction
-                          and, with beads, bead_tag; per output time the images fields/<field>
-                          (mM), with cells fields/cells.<state> (each species state of the
-                          cells, mM in its compartment), with mri fields/mri (the signal, its
-                          level mri_level of the root attributes the MRI volume) and with ct
-                          fields/ct (HU); the vessel pieces with their flow and per field their
-                          lumen's concentration; the totals, with regions per region
+                          and, with beads, bead_tag; at the output times and from the levels
+                          voxel.images chooses (default every output time from level 0) the
+                          images fields/<field> (mM), with cells fields/cells.<state> (each
+                          species state of the cells, mM in its compartment), with mri
+                          fields/mri (the signal, its level mri_level of the root attributes
+                          the MRI volume) and with ct fields/ct (HU); the vessel pieces with
+                          their flow and per field their lumen's concentration; the totals,
+                          with regions per region
 
 The cell model of a study with cells is compiled at the start of the run: by the finite elements
 with $CC (or cc); by the voxel engine on the CPU as C++17 with $CXX -x c++ -std=c++17 (or c++),

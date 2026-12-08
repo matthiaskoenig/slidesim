@@ -38,7 +38,7 @@ pub const MAX_EMULATED_PASSES: u32 = 4096;
 pub struct EmulatedState {
     /// The value of each cell in mM: a `float`'s in single precision.
     pub u: Vec<f64>,
-    /// The rounding of each cell's last new value carried into its next step, `(S + h q_in)
+    /// The rounding of each cell's last new value carried into its next step, `(S + h q_out)
     /// (value - float(value))`; 0 in double.
     pub reg: Vec<f64>,
 }
@@ -600,8 +600,8 @@ impl<'a> PartedSweep<'a> {
         if !self.single {
             return (new_value(uc, storage, s, h), 0.0);
         }
-        let increment = h * (s.adv + s.dif - s.q_in * uc) + r;
-        let den = storage + h * s.q_in;
+        let increment = h * (s.adv + s.dif - s.q_out * uc) + r;
+        let den = storage + h * s.q_out;
         let mut value = uc + increment / den;
         if value < 0.0 {
             value = 0.0;

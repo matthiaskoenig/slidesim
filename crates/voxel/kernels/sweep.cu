@@ -15,7 +15,8 @@
 // row (the faces towards -z, -y, -x, +x, +y, +z), are slots of tissue cells, BEAD with the
 // boundary face of a bead link, or NONE; a tissue face keeps its signed flow (from its lower cell
 // to its upper one) and its diffusive conductance at its lower cell's slot, an array per axis, so
-// a cell reads its faces towards -axis at its neighbours'. The well links are compressed rows of
+// a cell reads its faces towards -axis at its neighbours'. A tissue cell's volume source, where
+// the flows have one, is a REAL at its slot. The well links are compressed rows of
 // (slot, flow), the flow the positive one along the link: a tissue cell's links whose flow runs
 // from the node into it, in the order of the wells (the slot the node's), then a ball's links
 // whose flow runs into its node, per segment of each row of the ball's box (its voxels between
@@ -97,6 +98,7 @@ struct Arrays {
     double* reg;                 // per slot: the register (single precision alone)
     const REAL* residual;        // per cell in the order of the bricks (`Parts::brick_first`,
                                  // then the nodes): the continuity residual, rounded to REAL
+    const REAL* source;          // per slot: a tissue cell's volume source; 0 for none
     const double* node_storage;  // per node: its storage
     const u32* link_start;       // per slot and one more: its in-flowing links' start (none: beads)
     const u32* link_index;       // per link: the slot it flows from
@@ -123,7 +125,7 @@ struct Arrays {
     double* continuity;          // per brick, then per chunk of the nodes: the compensation's
                                  // amount, a compensated sum
 };
-static_assert(sizeof(Arrays) == 37 * 8, "the Rust ArraysArg");
+static_assert(sizeof(Arrays) == 38 * 8, "the Rust ArraysArg");
 
 // The parts of the sums over the cells (reduce.cuh), for the kernels that take them alone (the
 // wavefronts' launches keep the smaller `Arrays`): the Rust `transport::gpu::PartsArg`, field for
@@ -170,17 +172,18 @@ __device__ __forceinline__ double register_of(const Arrays& a, u64 s) {
     return SINGLE ? a.reg[s] : 0.0;
 }
 
-// The new value of the cell in slot `s` of the value `uc`, register `reg`, storage `storage` and
-// sums `q_in`, `adv` and `dif` at the step `h`, written to `next` (and its rounding to the
-// register): the CPU's `uc + h (adv + dif - q_in uc) / (S + h q_in)`, 0 below 0, the register
-// added to the increment in single precision.
+// The new value of the cell in slot `s` of the value `uc`, register `reg`, storage `storage`,
+// out-flows `q_out` and sums `adv` and `dif` at the step `h`, written to `next` (and its rounding
+// to the register): the CPU's `uc + h (adv + dif - q_out uc) / (S + h q_out)`, 0 below 0, the
+// register added to the increment in single precision. Without a volume source `q_out` is the
+// sum of the in-flows `q_in`.
 __device__ __forceinline__ void finish(const Arrays& a, u64 s, REAL uc, double reg,
-                                       double storage, double q_in, double adv, double dif,
+                                       double storage, double q_out, double adv, double dif,
                                        double h, REAL* next) {
     const double ucd = (double)uc;
-    double increment = h * (adv + dif - q_in * ucd);
+    double increment = h * (adv + dif - q_out * ucd);
     if (SINGLE) increment = increment + reg;
-    const double den = storage + h * q_in;
+    const double den = storage + h * q_out;
     double value = ucd + increment / den;
     if (value < 0.0) value = 0.0;
     const REAL out = (REAL)value;
@@ -189,17 +192,21 @@ __device__ __forceinline__ void finish(const Arrays& a, u64 s, REAL uc, double r
 }
 
 // The new value of the tissue cell in slot `s` of the tissue fraction `ts`, its flows taken
-// where `ADVECT` (a field that is not advected has none). Every load of the cell's faces is
-// issued first, unconditionally and side by side (a load behind a branch waits for the loads the
-// branch tests): a wavefront's time is the latency of its chain of dependent loads, and so the
-// cell's values and neighbours come in one round, and its faces, values and neighbours' values
-// in the next. A face to no tissue cell reads the cell's own slot, unused.
+// where `ADVECT` (a field that is not advected has none), its out-flows `q_out` its in-flows and
+// its volume source where the flows have one (the CPU's `q_in + Q_c`; `q_in` itself without, the
+// same operations as before sources). Every load of the cell's faces is issued first,
+// unconditionally and side by side (a load behind a branch waits for the loads the branch
+// tests): a wavefront's time is the latency of its chain of dependent loads, and so the cell's
+// values and neighbours come in one round, and its faces, values and neighbours' values in the
+// next. A face to no tissue cell reads the cell's own slot, unused.
 template <bool ADVECT>
 __device__ void tissue_cell(const Arrays& a, u64 s, float ts, double h, const REAL* u,
                             REAL* next) {
     const u64 C = a.cells;
     const REAL uc = u[s];
     const double reg = register_of(a, s);
+    const bool sourced = ADVECT && a.source != nullptr;
+    const REAL source = sourced ? a.source[s] : (REAL)0;
     u32 links = 0, links_end = 0;
     if (ADVECT && a.link_start != nullptr) {
         links = a.link_start[s];
@@ -256,7 +263,8 @@ __device__ void tissue_cell(const Arrays& a, u64 s, float ts, double h, const RE
         }
         if (df > (REAL)0) dif += (double)df * (inflow_start(a, b) - (double)uc);
     }
-    finish(a, s, uc, reg, tissue_storage(a, ts), q_in, adv, dif, h, next);
+    const double q_out = sourced ? q_in + (double)source : q_in;
+    finish(a, s, uc, reg, tissue_storage(a, ts), q_out, adv, dif, h, next);
 }
 
 // The in-flows of the node `n` over its edges (`roots` false) or its roots (true), added to
@@ -273,7 +281,8 @@ __device__ __forceinline__ void node_inflows(const Arrays& a, u64 n, bool roots,
 }
 
 // The new value of the node `n` in slot `s` without in-flowing well links (or of any node where
-// the field is not advected, `ADVECT` false: no in-flows).
+// the field is not advected, `ADVECT` false: no in-flows); a node has no volume source, its
+// out-flows its in-flows.
 template <bool ADVECT>
 __device__ void node_cell(const Arrays& a, u64 s, u64 n, double h, const REAL* u, REAL* next) {
     double q_in = 0, adv = 0;
@@ -607,34 +616,38 @@ __device__ __forceinline__ double bound_of_cell(const Arrays& a, u64 s, float t)
     return 0.45 * tissue_storage(a, t) / sum;
 }
 
+// The sum of the in-flows of the tissue cell in slot `s` in the order of its row: its tissue
+// faces, its well links and its bead links (the host's `TransportPlan::in_flows`).
+__device__ __forceinline__ double tissue_in_flow(const Arrays& a, u64 s) {
+    const u64 C = a.cells;
+    double q_in = 0.0;
+    for (int k = 0; k < 6; ++k) {
+        const u32 nb = a.nb[k * C + s];
+        if (nb >= BEAD) continue;
+        const bool below = k < 3;
+        const int axis = below ? 2 - k : k - 3;
+        const double into = below ? (double)a.flow[axis * C + nb] : -(double)a.flow[axis * C + s];
+        if (into > 0.0) q_in += into;
+    }
+    if (a.link_start != nullptr) {
+        for (u32 e = a.link_start[s]; e < a.link_start[s + 1]; ++e) q_in += a.link_flow[e];
+    }
+    for (int k = 0; k < 6; ++k) {
+        const u32 nb = a.nb[k * C + s];
+        if (nb == NONE || nb < BEAD) continue;
+        const double into = (double)a.bound_flow[nb & ~BEAD];
+        if (into > 0.0) q_in += into;
+    }
+    return q_in;
+}
+
 // The rate `q_in / S` of the cell in slot `s` of the word `w`: the sum of its in-flows in the
 // order of its row (a tissue cell's tissue faces, well links and bead links; a node's edges, its
 // wells' links into it, each well's in the shape of every ball sum, and its roots) over its
 // storage.
 __device__ __forceinline__ double rate_of_cell(const Arrays& a, u64 s, u32 w) {
-    const u64 C = a.cells;
+    if (!(w & NODE)) return tissue_in_flow(a, s) / tissue_storage(a, __uint_as_float(w));
     double q_in = 0.0;
-    if (!(w & NODE)) {
-        for (int k = 0; k < 6; ++k) {
-            const u32 nb = a.nb[k * C + s];
-            if (nb >= BEAD) continue;
-            const bool below = k < 3;
-            const int axis = below ? 2 - k : k - 3;
-            const double into =
-                below ? (double)a.flow[axis * C + nb] : -(double)a.flow[axis * C + s];
-            if (into > 0.0) q_in += into;
-        }
-        if (a.link_start != nullptr) {
-            for (u32 e = a.link_start[s]; e < a.link_start[s + 1]; ++e) q_in += a.link_flow[e];
-        }
-        for (int k = 0; k < 6; ++k) {
-            const u32 nb = a.nb[k * C + s];
-            if (nb == NONE || nb < BEAD) continue;
-            const double into = (double)a.bound_flow[nb & ~BEAD];
-            if (into > 0.0) q_in += into;
-        }
-        return q_in / tissue_storage(a, __uint_as_float(w));
-    }
     const u64 n = w & ~(NODE | BALL);
     for (u32 e = a.node_start[n]; e < a.node_split[n]; ++e) q_in += a.node_flow[e];
     if (w & BALL) {
@@ -702,4 +715,28 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
         partial[2 * blockIdx.x] = least[0];
         partial[2 * blockIdx.x + 1] = most[0];
     }
+}
+
+// --- The sinks a step can carry (the host's `TransportPlan::with_step`). ---
+
+// The first voxel, by its index, of a tissue cell whose denominator `S + h (q_in + Q)` at the step
+// `h` is not above 0 (its sink exceeds what its in-flow and storage carry), into `first` by a
+// 64-bit integer atomicMin (the voxels' positions are 64-bit; all ones where there is none): a
+// thread per voxel of the `voxels`, its slot in `voxel_slot` (NONE for no cell), on flows with a
+// volume source (`a.source` set).
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
+    sinks(const Arrays a, const u32* voxel_slot, u64 voxels, double h, u64* first) {
+    const u64 v = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
+    if (v >= voxels) return;
+    const u32 s = voxel_slot[v];
+    if (s == NONE) return;
+    const double q_out = tissue_in_flow(a, s) + (double)a.source[s];
+    const double room = tissue_storage(a, __uint_as_float(a.word[s])) + h * q_out;
+    if (!(room > 0.0)) atomicMin(first, v);
+}
+
+// The in-flow and the volume source of the tissue cell in slot `s` into `out`: one thread.
+extern "C" __global__ void sink_of(const Arrays a, u64 s, double* out) {
+    out[0] = tissue_in_flow(a, s);
+    out[1] = (double)a.source[s];
 }

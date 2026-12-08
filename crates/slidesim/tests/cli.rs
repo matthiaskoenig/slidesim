@@ -2751,14 +2751,17 @@ fn voxel_run_writes_fields_at_every_output_time() {
     assert!(summary.phases.transport > 0.0);
 }
 
-/// `voxel.full_resolution_times` limits the two finest levels of a field to the output times it
-/// lists: at another output time level 0 has no chunk (NaN where read, its range null), and the
-/// coarsest level (here level 1, the grid of 1000 um has two) holds every time.
+/// `voxel.images` chooses per output time the images written and their first level: here the
+/// field `ged` from level 1 at every output time and every image from level 0 at time 0 alone.
+/// Level 0 of `ged` has a chunk at time 0 and none after (NaN where read, its range `null`),
+/// level 1 (the coarsest of the grid of 1000 um) one per time.
 #[test]
-fn full_resolution_times_limit_the_two_finest_levels() {
-    let dir = scratch("full_resolution_times_limit_the_two_finest_levels");
+fn an_image_selection_writes_what_it_names() {
+    let dir = scratch("an_image_selection_writes_what_it_names");
     let study = voxel_study_over(&dir, "beads", 1000.0, &[0.0, 1.0, 2.0], |study| {
-        study["voxel"] = serde_json::json!({"full_resolution_times": [0.0, 2.0]});
+        study["voxel"] = serde_json::json!({
+            "images": [{"images": ["ged"], "level": 1}, {"times": [0]}]
+        });
     });
     let out = dir.join("out");
     let mut run_args = args(&study, &out, &[]);
@@ -2766,20 +2769,26 @@ fn full_resolution_times_limit_the_two_finest_levels() {
     assert_success(&slidesim(&run_args));
 
     let level_0 = out.join("result.zarr/fields/ged/0/c");
-    assert!(level_0.join("0").is_dir() && level_0.join("2").is_dir());
-    assert!(
-        !level_0.join("1").exists(),
-        "level 0 at time 1 is not written"
-    );
+    assert!(level_0.join("0").is_dir());
+    for t in ["1", "2"] {
+        assert!(
+            !level_0.join(t).exists(),
+            "level 0 at time {t} is not written"
+        );
+    }
+    let level_1 = out.join("result.zarr/fields/ged/1/c");
+    for t in ["0", "1", "2"] {
+        assert!(level_1.join(t).is_dir(), "level 1 at time {t} is written");
+    }
     let (shape, values) = zarr_array::<f32>(&out, "/fields/ged/0");
     let voxels = (shape[1] * shape[2] * shape[3]) as usize;
     let finite = |at: &[f32]| at.iter().filter(|u| u.is_finite()).count();
     let times: Vec<&[f32]> = values.chunks(voxels).collect();
-    assert!(finite(times[0]) > 0 && finite(times[2]) == finite(times[0]));
-    assert_eq!(finite(times[1]), 0);
+    assert!(finite(times[0]) > 0);
+    assert_eq!((finite(times[1]), finite(times[2])), (0, 0));
     let range = &zarr_metadata(&out, "fields/ged/0")["attributes"]["range"];
     assert!(
-        range[0].is_array() && range[1].is_null() && range[2].is_array(),
+        range[0].is_array() && range[1].is_null() && range[2].is_null(),
         "{range}"
     );
 

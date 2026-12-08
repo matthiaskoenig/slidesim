@@ -22,7 +22,7 @@ use common::{
     CUBE_SIDES, Scratch, ceed, map_of, read_maps, unit_cube, unit_cube_size, unit_square,
 };
 use contracts::{
-    BoundarySpec, Coefficient, Condition, Direction, FieldSpec, Perfusion, PressureBoundary,
+    BoundarySpec, Coefficient, Condition, Direction, FieldSpec, Perfusion, Phase, PressureBoundary,
     SolverOptions, TimeSpec,
 };
 use maps::Maps;
@@ -132,6 +132,7 @@ fn field(d: f64, k: f64, phi: f64, boundaries: Vec<BoundarySpec>) -> FieldSpec {
         decay: Coefficient::Constant(k),
         source: Coefficient::Constant(0.0),
         porosity: Coefficient::Constant(phi),
+        phase: Phase::Blood,
         advection: true,
         initial: 0.0,
         boundaries,

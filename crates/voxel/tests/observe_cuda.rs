@@ -30,7 +30,7 @@ use voxel::observe::{ImageWeight, Observation, RegionSums};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::reduce::{Accumulator, Neumaier};
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
-use voxel::store::{FieldLevels, RESULT_STORE};
+use voxel::store::{OutputPlan, RESULT_STORE};
 use voxel::testing::cuda_or_skip;
 use voxel::transport::{Transport, TransportPlan};
 use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
@@ -76,6 +76,20 @@ struct Perfused {
 }
 
 impl Perfused {
+    /// The plan of `voxel.images` `images` for one output time, 0, over the images of
+    /// `observation` on the problem's grid.
+    fn plan(&self, images: Value, observation: &Observation) -> OutputPlan {
+        let options: VoxelOptions = serde_json::from_value(json!({ "images": images })).unwrap();
+        let levels = contracts::level_dims(self.problem.grid.dims).len();
+        let (names, mri_level) = (observation.images(), observation.mri_level());
+        OutputPlan::new(&options, &[0.0], &names, levels, mri_level).unwrap()
+    }
+
+    /// The plan of every image of `observation` from level 0 at one output time, 0.
+    fn every_image(&self, observation: &Observation) -> OutputPlan {
+        self.plan(json!([]), observation)
+    }
+
     /// Set 10 of `case` perfused on `dev`, the observation's agent with the cell species `ged`
     /// where `cells`, on the host's [`THREADS`] threads.
     fn on(dev: &CudaDevice, case: &Case, cells: bool) -> Perfused {
@@ -188,12 +202,13 @@ struct Taken {
     sums: RegionSums,
 }
 
-/// [`Taken`] of `observation` over `transport` and `cells`, the images of `levels`.
+/// [`Taken`] of `observation` over `transport` and `cells`, the images `plan` writes at its
+/// output time 0.
 fn take(
     observation: &Observation,
     transport: &Transport,
     cells: Option<&Cells>,
-    levels: FieldLevels,
+    plan: &OutputPlan,
 ) -> Taken {
     on_threads(THREADS, || {
         let now = observation.at(&[transport], cells).unwrap();
@@ -202,7 +217,7 @@ fn take(
         let sums = now.sums().unwrap();
         let signals = now.signals().unwrap();
         let mut images = Vec::new();
-        now.images(levels, &mut |image| {
+        now.images(plan, 0, &mut |image| {
             images.push((image.name, image.weight, image.levels.wait()?));
             Ok(())
         })
@@ -243,8 +258,18 @@ fn gpu_region_amounts_equal_the_cpu_bit_for_bit_in_double() {
         randomize(&mut [&mut cpu, &mut gpu], 11);
         let observation = perfused.observation(&dev, None, Precision::Double);
         let (on_cpu, on_gpu) = (
-            take(&observation, &cpu, None, FieldLevels::All),
-            take(&observation, &gpu, None, FieldLevels::All),
+            take(
+                &observation,
+                &cpu,
+                None,
+                &perfused.every_image(&observation),
+            ),
+            take(
+                &observation,
+                &gpu,
+                None,
+                &perfused.every_image(&observation),
+            ),
         );
         let (sums_cpu, sums_gpu) = (&on_cpu.sums, &on_gpu.sums);
         assert_eq!(sums_cpu.regions.len(), sums_gpu.regions.len());
@@ -451,8 +476,18 @@ fn gpu_mri_within_1e_13_of_the_cpu_in_double() {
         let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
         randomize(&mut [&mut cpu, &mut gpu], 12);
         let observation = perfused.observation(&dev, None, Precision::Double);
-        let on_cpu = take(&observation, &cpu, None, FieldLevels::All);
-        let on_gpu = take(&observation, &gpu, None, FieldLevels::All);
+        let on_cpu = take(
+            &observation,
+            &cpu,
+            None,
+            &perfused.every_image(&observation),
+        );
+        let on_gpu = take(
+            &observation,
+            &gpu,
+            None,
+            &perfused.every_image(&observation),
+        );
         let (worst, compared) = worst_relative(&on_gpu.mri, &on_cpu.mri);
         let differing = (on_gpu.mri.iter().zip(&on_cpu.mri))
             .filter(|(g, c)| g.to_bits() != c.to_bits() && !c.is_nan())
@@ -477,8 +512,18 @@ fn gpu_ct_equals_the_cpu_bit_for_bit_in_double() {
         let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
         randomize(&mut [&mut cpu, &mut gpu], 13);
         let observation = perfused.observation(&dev, None, Precision::Double);
-        let on_cpu = take(&observation, &cpu, None, FieldLevels::All);
-        let on_gpu = take(&observation, &gpu, None, FieldLevels::All);
+        let on_cpu = take(
+            &observation,
+            &cpu,
+            None,
+            &perfused.every_image(&observation),
+        );
+        let on_gpu = take(
+            &observation,
+            &gpu,
+            None,
+            &perfused.every_image(&observation),
+        );
         let beads = on_cpu.ct.iter().filter(|x| x.is_nan()).count();
         eprintln!(
             "{name}: {} voxels, {beads} of them beads' (NaN)",
@@ -502,7 +547,7 @@ fn with_cells(
     end: f64,
 ) -> (Transport, Cells) {
     let mut transport = perfused.gpu(dev, precision);
-    let mut cells = Cells::new(Arc::clone(model), &mut transport, THREADS, precision).unwrap();
+    let mut cells = Cells::new(Arc::clone(model), &mut transport, 0.0, THREADS, precision).unwrap();
     let mut t = 0.0;
     while t < end {
         transport.advance(t + SPLIT / 2.0).unwrap();
@@ -526,8 +571,15 @@ fn the_device_images_equal_the_host_images_bit_for_bit() {
     let perfused = Perfused::on(&dev, &trees_400(), true);
     let (transport, cells) = with_cells(&dev, &perfused, &model, Precision::Double, 10.0);
     let observation = perfused.observation(&dev, Some(&model), Precision::Double);
-    let all = take(&observation, &transport, Some(&cells), FieldLevels::All);
-    let coarse = take(&observation, &transport, Some(&cells), FieldLevels::Coarse);
+    let all = take(
+        &observation,
+        &transport,
+        Some(&cells),
+        &perfused.every_image(&observation),
+    );
+    // From level 2 at a coarse output time: the MRI's and the CT's from at most the MRI's level.
+    let coarse_plan = perfused.plan(json!([{"level": 2}]), &observation);
+    let coarse = take(&observation, &transport, Some(&cells), &coarse_plan);
     let names: Vec<&str> = all.images.iter().map(|(n, _, _)| n.as_str()).collect();
     assert_eq!(names, observation.images());
     let states = cells.states().unwrap();
@@ -549,7 +601,7 @@ fn the_device_images_equal_the_host_images_bit_for_bit() {
         for (k, (device, host)) in levels.iter().zip(&host).enumerate() {
             assert!(float_bits(device) == float_bits(host), "{name}: level {k}");
         }
-        let first = observation.first_level(name, FieldLevels::Coarse);
+        let first = coarse_plan.first(name, 0).unwrap();
         let host = observation.image_levels(level0.clone(), *weight, first);
         assert_eq!(from_first.len(), host.len(), "{name} from {first}");
         for (k, (device, host)) in from_first.iter().zip(&host).enumerate() {
@@ -648,9 +700,24 @@ fn two_gpu_observations_give_the_same_bits() {
         let (transport, cells) = with_cells(&dev, &perfused, &model, Precision::Single, 10.0);
         let first = perfused.observation(&dev, Some(&model), Precision::Single);
         let second = perfused.observation(&dev, Some(&model), Precision::Single);
-        let a = taken_bits(&take(&first, &transport, Some(&cells), FieldLevels::All));
-        let b = taken_bits(&take(&second, &transport, Some(&cells), FieldLevels::All));
-        let c = taken_bits(&take(&first, &transport, Some(&cells), FieldLevels::All));
+        let a = taken_bits(&take(
+            &first,
+            &transport,
+            Some(&cells),
+            &perfused.every_image(&first),
+        ));
+        let b = taken_bits(&take(
+            &second,
+            &transport,
+            Some(&cells),
+            &perfused.every_image(&second),
+        ));
+        let c = taken_bits(&take(
+            &first,
+            &transport,
+            Some(&cells),
+            &perfused.every_image(&first),
+        ));
         eprintln!("{name}: {} values compared", a.len());
         assert!(a == b, "{name}: two observations differ");
         assert!(a == c, "{name}: two snapshots differ");
@@ -928,10 +995,11 @@ fn the_observation_takes_of_the_driver_what_it_counts() {
     randomize(&mut [&mut gpu], 14);
     voxel::testing::trim_pool(&dev).unwrap();
     let before = dev.free_memory().unwrap();
+    let plan = perfused.every_image(&observation);
     on_threads(THREADS, || {
         let now = observation.at(&[&gpu], None).unwrap();
         assert!(!now.curves().unwrap().is_empty());
-        now.images(FieldLevels::All, &mut |image| {
+        now.images(&plan, 0, &mut |image| {
             image.levels.wait()?;
             Ok(())
         })
@@ -1023,8 +1091,22 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     let model = Arc::new(gadoxetate().0);
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"), true);
     let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
-    let on_cpu = Cells::new(Arc::clone(&model), &mut cpu, THREADS, Precision::Double).unwrap();
-    let on_gpu = Cells::new(Arc::clone(&model), &mut gpu, THREADS, Precision::Double).unwrap();
+    let on_cpu = Cells::new(
+        Arc::clone(&model),
+        &mut cpu,
+        0.0,
+        THREADS,
+        Precision::Double,
+    )
+    .unwrap();
+    let on_gpu = Cells::new(
+        Arc::clone(&model),
+        &mut gpu,
+        0.0,
+        THREADS,
+        Precision::Double,
+    )
+    .unwrap();
     let observation = perfused.observation(&dev, Some(&model), Precision::Double);
     for (transport, cells) in [(&gpu, &on_cpu), (&cpu, &on_gpu)] {
         let Err(e) = observation.at(&[transport], Some(cells)) else {

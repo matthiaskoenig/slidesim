@@ -24,6 +24,11 @@ pub struct Study {
     /// Darcy perfusion of the tissue; required for fields with `advection`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perfusion: Option<Perfusion>,
+    /// The bile phase of the tissue, for the voxel engine alone (the finite elements refuse it,
+    /// see [`crate::check_fem`]): its share of the tissue, the hepatocytes' secretion and the
+    /// flow of the bile to the biliary tree. Required for a field of [`Phase::Bile`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bile: Option<Bile>,
     /// Cell models coupled to the fields; their `outputs` are checked against the model's
     /// states and assignment rule targets at study start, not here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,10 +92,15 @@ pub struct FieldSpec {
     #[serde(default = "zero")]
     pub source: Coefficient,
     /// Fraction of the volume the field lives in (dimensionless), must be > 0 (a number or a
-    /// table over a map).
+    /// table over a map). A field of [`Phase::Bile`] leaves it out: it lives in
+    /// [`Bile::fraction`] of the tissue.
     #[schemars(schema_with = "positive_coefficient_schema")]
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub porosity: Coefficient,
+    /// The phase of the tissue the field lives in, default [`Phase::Blood`]; [`Phase::Bile`] in
+    /// the voxel engine alone.
+    #[serde(default, skip_serializing_if = "Phase::is_blood")]
+    pub phase: Phase,
     /// Advect the field with the Darcy velocity of `Study::perfusion`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub advection: bool,
@@ -100,6 +110,101 @@ pub struct FieldSpec {
     /// Boundary conditions by mesh tag; tags not listed are zero flux.
     #[serde(default)]
     pub boundaries: Vec<BoundarySpec>,
+}
+
+/// The phase of the tissue a field lives in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    /// The blood of the sinusoids, the field's `porosity` of the tissue, carried by the
+    /// perfusion through the trees A, P and V.
+    #[default]
+    Blood,
+    /// The bile of the canaliculi, [`Bile::fraction`] of the tissue, carried by the bile flow
+    /// through the biliary tree B to its root `B_root` (voxel engine only).
+    Bile,
+}
+
+impl Phase {
+    /// The name of the phase in a study file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Phase::Blood => "blood",
+            Phase::Bile => "bile",
+        }
+    }
+
+    fn is_blood(&self) -> bool {
+        *self == Phase::Blood
+    }
+}
+
+/// The default [`Bile::fraction`].
+fn default_bile_fraction() -> f64 {
+    0.005
+}
+
+/// The default [`Bile::secretion_per_s`].
+fn default_bile_secretion_per_s() -> f64 {
+    4.8e-6
+}
+
+/// The default [`Bile::viscosity`].
+fn default_bile_viscosity() -> f64 {
+    0.001
+}
+
+/// The default [`Bile::root_pressure_pa`].
+fn default_bile_root_pressure_pa() -> f64 {
+    1000.0
+}
+
+/// The bile phase of a voxel study (`bile`): a share of every voxel's tissue into which the
+/// hepatocytes secrete bile fluid, which flows by Darcy's law through the canalicular network to
+/// the biliary tree B and leaves the liver at B's root. The voxel's tissue `theta V` splits into
+/// blood `phi theta V` (a blood field's `porosity` `phi`), bile `beta theta V` and hepatocytes
+/// `(1 - phi - beta) theta V`. The voxel engine alone runs it, on a scene of `mesh.terminals`
+/// `trees` ([`crate::check_voxels`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Bile {
+    /// The bile's share of the tissue, `beta`, in (0, 1), default 0.005: about the canalicular
+    /// volume of 0.4 % of the parenchyma in rat liver stereology (Blouin, Bolender and Weibel
+    /// 1977), rounded up for the smallest ductules the tree does not resolve.
+    #[serde(default = "default_bile_fraction")]
+    #[schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 1))]
+    pub fraction: f64,
+    /// The hepatocytes' secretion of bile fluid per volume of tissue in 1/s, `s`, finite and > 0,
+    /// default 4.8e-6: about 0.3 uL/min per mL (0.43 mL/min of bile, of which 0.27 canalicular, in
+    /// fasting patients, over a liver of about 1.5 kg). The secreted water leaves the blood where
+    /// it is secreted.
+    #[serde(default = "default_bile_secretion_per_s")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub secretion_per_s: f64,
+    /// The bile's viscosity in Pa s, finite and > 0, default 0.001 (that of water).
+    #[serde(default = "default_bile_viscosity")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub viscosity: f64,
+    /// The permeability of the bile phase in um^2, finite and > 0: calibrated so the highest bile
+    /// pressure in set 10 stays near the canalicular secretory pressure (about 2 kPa, 20 cmH2O)
+    /// at the default secretion, one value for every set. Required until the calibration gives
+    /// it a default.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub k: f64,
+    /// The pressure in Pa at B's root, `B_root`, finite, default 1000 (about 10 cmH2O).
+    #[serde(default = "default_bile_root_pressure_pa")]
+    pub root_pressure_pa: f64,
+    /// The radius in um of the ball of voxels a terminal of B drains, at least `mesh.voxel_um`.
+    /// Absent: the scene's `mesh.terminal_ball_um`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub terminal_ball_um: Option<f64>,
+    /// The conductance in um^3/(s Pa) in series with each terminal's well of B, finite and > 0,
+    /// as the blood's `perfusion.terminal_conductance_um3_per_s_pa`. Absent: none, the well
+    /// alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub terminal_conductance_um3_per_s_pa: Option<f64>,
 }
 
 fn zero() -> Coefficient {
@@ -417,9 +522,11 @@ pub struct CellsSpec {
     /// Area tags of the mesh that hold cells; default all area tags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub areas: Option<Vec<String>>,
-    /// Model species exchanged with fields.
+    /// Model species exchanged with fields. The voxel engine couples one species to a field
+    /// of the blood phase and at most one to a field of the bile phase, the field's phase
+    /// deciding the compartment it couples (`volumes.blood`, `volumes.bile`).
     pub species: Vec<SpeciesLink>,
-    /// Compartments of the model whose volumes follow the porosity.
+    /// Compartments of the model whose volumes follow the tissue's phases.
     pub volumes: VolumeLink,
     /// Model parameters set per element.
     pub parameters: Vec<CellParameter>,
@@ -459,13 +566,20 @@ pub struct SpeciesLink {
     pub field: String,
 }
 
-/// Compartment ids of the model, set per element to the porosity (blood) and 1 - porosity
-/// (cells).
+/// Compartment ids of the model, set per element to the tissue's phases: the porosity (blood),
+/// the rest of the tissue (cells) and, with [`Study::bile`], the bile's fraction (bile).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VolumeLink {
+    /// The compartment of the blood, the porosity of the tissue.
     pub blood: String,
+    /// The compartment of the hepatocytes, the rest of the tissue: `1 - porosity`, with bile
+    /// `1 - porosity - bile.fraction`.
     pub cells: String,
+    /// The compartment of the bile, [`Bile::fraction`] of the tissue: the voxel engine alone,
+    /// with [`Study::bile`]; required where a species is linked to a field of the bile phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bile: Option<String>,
 }
 
 /// A model parameter set per element.

@@ -136,6 +136,11 @@ jobs:
         # scripts/render_vtu.py: the slices of tetrahedral meshes, the reader of PETSc's VTU
         if: matrix.os == 'ubuntu-24.04'
         run: uvx --with numpy --with matplotlib pytest -q scripts/tests/test_render_vtu.py
+      - name: Generated cell model
+        # testdata/models/gdeobdtpa_liver_bile.xml is scripts/models/bile_variant.py's output
+        # from the plain model, byte for byte (scripts/tests/bile_variant_current.sh).
+        if: matrix.os == 'ubuntu-24.04'
+        run: bash scripts/tests/bile_variant_current.sh
       - name: Test
         # .config/nextest.toml: the profile ci (the fast tests; the slow ones and the runs on 3
         # processes are local only), tests which start mpiexec run alone on the 4 CPUs of a

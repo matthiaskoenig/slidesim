@@ -70,6 +70,39 @@ pub struct PerfusionSolution {
     /// [`Tolerances`]. It is the stated `imbalance` where nothing flows in or the solve took no
     /// iteration.
     pub imbalance_tolerance: f64,
+    /// The volume source the flows balance ([`VolumeSource::at`]): a voxel's out-flows exceed its
+    /// in-flows by its source, to the solve's residual. `None` where the flows conserve volume
+    /// (every perfusion [`solve`] gives).
+    pub volume_source: Option<VolumeSource>,
+}
+
+/// A volume source of the tissue: the volume of agent-free water each voxel's tissue adds to a
+/// phase (the bile's secretion) or takes from it (the blood's loss of the same water), in
+/// proportion to the voxel's tissue. A transport through flows that carry it dilutes the agent
+/// where water is added and concentrates it where water is taken, the agent staying behind.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VolumeSource {
+    /// The volume added per s and um^3 of tissue in 1/s: positive adds volume (the bile),
+    /// negative removes it (the blood's sink).
+    pub rate_per_s: f64,
+    /// The voxels with the source, a bit per voxel in the order of [`crate::Grid::index`] (the
+    /// voxel `v`'s the bit `v % 64` of the word `v / 64`); `None` for every tissue voxel.
+    pub voxels: Option<Arc<[u64]>>,
+}
+
+impl VolumeSource {
+    /// The volume in um^3/s the voxel `v` of the tissue fraction `tissue` and the volume
+    /// `volume_um3` adds (negative where it removes): `rate_per_s * tissue * volume_um3` where
+    /// the voxel's bit is set ([`VolumeSource::voxels`]), else 0.
+    pub fn at(&self, v: usize, tissue: f32, volume_um3: f64) -> f64 {
+        let on = (self.voxels.as_ref())
+            .is_none_or(|bits| bits.get(v / 64).is_some_and(|w| (w >> (v % 64)) & 1 == 1));
+        if on {
+            self.rate_per_s * f64::from(tissue) * volume_um3
+        } else {
+            0.0
+        }
+    }
 }
 
 impl PerfusionSolution {

@@ -8,11 +8,13 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::cells::{POROSITY, engine_states, gadoxetate, study_cells};
+use common::cells::{SHARES, VOXEL_UM, bile_cells, engine_states, gadoxetate, size, study_cells};
 use contracts::{CellParameter, CellsSpec, Coefficient, SpeciesLink, VolumeLink};
 use voxel::VoxelError;
 use voxel::cells::coupling::CellReal;
-use voxel::cells::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel};
+use voxel::cells::{
+    CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel, LITRES_PER_UM3, PhaseShares, physical,
+};
 
 #[test]
 fn the_gadoxetate_model_couples_ged_ext_with_ged_and_ged_lumen_and_holds_ged_bi_in_a_law_of_its_own()
@@ -56,6 +58,10 @@ fn the_gadoxetate_model_couples_ged_ext_with_ged_and_ged_lumen_and_holds_ged_bi_
         CellCompartment::Fixed(0.1)
     );
     assert_eq!(model.compartment[state("tsim")], CellCompartment::None);
+    // The compartments of a fixed size are point parameters after the voxel's phases, at the
+    // model's litres.
+    assert!(!model.bile);
+    assert_eq!(model.fixed, [1.0, 0.1]);
     for (k, id) in ids.iter().enumerate() {
         let expected = match id.as_str() {
             "tsim" => CellInitial::Value(0.0),
@@ -63,7 +69,10 @@ fn the_gadoxetate_model_couples_ged_ext_with_ged_and_ged_lumen_and_holds_ged_bi_
         };
         assert_eq!(model.initial[k], expected, "{id}");
     }
-    assert_eq!(model.source.parameter_ids, ["Vext", "Vli", "f_metabolism"]);
+    assert_eq!(
+        model.source.parameter_ids,
+        ["Vext", "Vli", "Vbi", "Vlumen", "f_metabolism"]
+    );
     assert_eq!(model.parameters, [1.0]);
     assert_eq!(
         (model.time_unit_s, model.rtol, model.atol),
@@ -80,30 +89,24 @@ fn tissue_fractions() -> Vec<f64> {
     (0..64).map(|i| 0.05 + 0.95 * i as f64 / 63.0).collect()
 }
 
-/// The start of a point of the CUDA source at the tissue fraction `t`: each state from its
-/// [`CellInitial`] in its compartment of the voxel, ged_ext at 0.5 mM in the blood.
+/// The start of a point of the CUDA source at the tissue fraction `t` of a voxel of
+/// [`VOXEL_UM`]: each state from its [`CellInitial`] in its compartment of the voxel, ged_ext at
+/// 0.5 mM in the blood.
 fn cuda_start(model: &CellModel, t: f64) -> Vec<f64> {
-    let (blood, cells) = (POROSITY * t, (1.0 - POROSITY) * t);
     (0..model.source.state_ids.len())
-        .map(|k| {
-            let size = match model.compartment[k] {
-                CellCompartment::Blood => blood,
-                CellCompartment::Cells => cells,
-                CellCompartment::Fixed(size) => size,
-                CellCompartment::None => 1.0,
-            };
-            match (k == model.link, model.initial[k]) {
-                (true, _) => 0.5 * blood,
-                (false, CellInitial::Concentration(c)) => c * size,
-                (false, CellInitial::Value(v)) => v,
-            }
+        .map(|k| match (k == model.link, model.initial[k]) {
+            (true, _) => 0.5 * size(model, k, t),
+            (false, CellInitial::Concentration(c)) => c * size(model, k, t),
+            (false, CellInitial::Value(v)) => v,
         })
         .collect()
 }
 
-/// The worst difference of the host build in `R` at `rtol` (the study's `atol`) from the
-/// engine over 30 min in split steps of 5 s, each point's step kept from one to the next: per
-/// state, the largest difference over the points relative to the state's largest value there.
+/// The worst difference of the host build in `R` at `rtol` (the study's `atol` as a
+/// concentration, [`CellModel::integration_atol`]) from the engine over 30 min in split steps of
+/// 5 s, each point's step kept from one to the next, the compartments in units of the voxel's
+/// volume ([`CellModel::point`]): per state, the largest difference over the points relative to
+/// the state's largest value there.
 fn worst_against_the_engine<R: CellReal>(rtol: f64) -> f64 {
     let (model, sbml) = gadoxetate();
     // The states of the gadoxetate model after 30 min from 0.5 mM of ged_ext in the blood at
@@ -128,9 +131,7 @@ fn worst_against_the_engine<R: CellReal>(rtol: f64) -> f64 {
             );
         }
         let mut y: Vec<R> = start.iter().map(|&v| R::of(v)).collect();
-        let p: Vec<R> = [POROSITY * t, (1.0 - POROSITY) * t]
-            .into_iter()
-            .chain(model.parameters.iter().copied())
+        let p: Vec<R> = (model.point(SHARES, t, VOXEL_UM.powi(3)))
             .map(R::of)
             .collect();
         let (mut h, mut status, mut steps) = ([R::default()], [0i32], [0i32; 2]);
@@ -149,7 +150,7 @@ fn worst_against_the_engine<R: CellReal>(rtol: f64) -> f64 {
                     status.as_mut_ptr(),
                     steps.as_mut_ptr(),
                     R::of(rtol),
-                    R::of(model.atol),
+                    R::of(model.integration_atol(SHARES)),
                     CELL_MAX_STEPS,
                 );
             }
@@ -192,19 +193,249 @@ fn the_cuda_target_follows_the_engine_in_float() {
     assert!(worst <= 1e-3, "{worst:e}");
 }
 
+#[test]
+fn the_bile_variant_conserves_ged_ext_ged_and_ged_bi_in_one_law() {
+    // Without the pass-through into the intestinal lumen the excreted gadoxetate stays in the
+    // bile: ged_ext, ged and ged_bi are one law, of coefficients 1, and ged_bi lives in the
+    // voxel's bile, the third point parameter.
+    let (spec, dir) = bile_cells();
+    let model = CellModel::load(&spec, &dir).unwrap();
+    let ids = &model.source.state_ids;
+    let state = |id: &str| ids.iter().position(|s| s == id).unwrap();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    assert_eq!(sorted, ["ged", "ged_bi", "ged_ext", "tsim"]);
+    assert_eq!(model.link, state("ged_ext"));
+    let mut law = vec![
+        (state("ged_ext"), 1.0),
+        (state("ged"), 1.0),
+        (state("ged_bi"), 1.0),
+    ];
+    law.sort_by_key(|&(k, _)| k);
+    assert_eq!(model.law, law);
+    assert!(model.other_laws.is_empty(), "{:?}", model.other_laws);
+    assert_eq!(model.compartment[state("ged_bi")], CellCompartment::Bile);
+    assert!(model.bile);
+    assert!(model.fixed.is_empty());
+    assert_eq!(
+        model.source.parameter_ids,
+        ["Vext", "Vli", "Vbi", "f_metabolism"]
+    );
+}
+
+#[test]
+fn compartments_are_shares_of_the_voxel_and_their_litres_are_physical() {
+    // A voxel of 100 um (1e6 um^3, 1e-9 L) of tissue 0.8, blood 0.15 and bile 0.005: the model's
+    // compartments are its phases in units of the voxel's volume, which in litres are those of
+    // the voxel, `phi t V`, `(1 - phi - beta) t V` and `beta t V`.
+    let (h, t) = (100.0f64, 0.8);
+    let volume = h.powi(3);
+    let shares = PhaseShares {
+        blood: 0.15,
+        bile: 0.005,
+    };
+    let (spec, dir) = bile_cells();
+    let model = CellModel::load(&spec, &dir).unwrap();
+    let state = |id: &str| model.source.state_ids.iter().position(|s| s == id).unwrap();
+    let close = |ours: f64, theirs: f64, what: &str| {
+        assert!(
+            (ours - theirs).abs() <= 1e-15 * theirs.abs(),
+            "{what}: {ours:e}, not {theirs:e}"
+        );
+    };
+    let cells_share = 1.0 - 0.15 - 0.005;
+    for (id, share, litres) in [
+        ("ged_ext", 0.15 * t, 1.2e-10),
+        ("ged", cells_share * t, 0.8 * 0.845 * 1e-9),
+        ("ged_bi", 0.005 * t, 0.8 * 0.005 * 1e-9),
+    ] {
+        let size = voxel::cells::size(&model, shares, state(id), t, volume);
+        close(size, share, id);
+        close(physical(size, volume), litres, &format!("{id} in litres"));
+    }
+    // The point parameters are those sizes, then the study's parameter.
+    let point: Vec<f64> = model.point(shares, t, volume).collect();
+    assert_eq!(point, [0.15 * t, cells_share * t, 0.005 * t, 1.0]);
+    // The absolute tolerance, a concentration, scaled by the lesser share of the blood and the
+    // hepatocytes (the blood's), not by the bile's.
+    assert_eq!(model.integration_atol(shares), 1e-9 * 0.15);
+    assert_eq!(shares.least(), 0.15);
+    let thin_blood = PhaseShares {
+        blood: 0.9,
+        bile: 0.005,
+    };
+    assert_eq!(thin_blood.least(), 1.0 - 0.9 - 0.005);
+    // A compartment of a fixed size is its litres in every voxel: the plain model's bile of 1 L
+    // and lumen of 0.1 L, in units of a voxel of 100 um and of 20 um.
+    let (plain, _) = gadoxetate();
+    let plain_state = |id: &str| plain.source.state_ids.iter().position(|s| s == id).unwrap();
+    for h in [100.0f64, 20.0] {
+        let volume = h.powi(3);
+        for (id, litres) in [("ged_bi", 1.0), ("ged_lumen", 0.1)] {
+            let size = voxel::cells::size(&plain, SHARES, plain_state(id), t, volume);
+            close(size, litres / (volume * LITRES_PER_UM3), id);
+            close(physical(size, volume), litres, &format!("{id} in litres"));
+        }
+    }
+    // An amount in mM um^3 of the engine in mmol.
+    close(physical(2.0e9, 1.0), 2.0e-6, "2e9 mM um^3");
+}
+
+#[test]
+fn a_rate_not_homogeneous_in_the_volumes_is_refused_naming_it() {
+    // A reaction whose rate is a concentration per time, `k S`, not an amount per time: in
+    // units of the voxel's volume it would give another concentration than in litres.
+    let sbml = inline_model(
+        &UNIT,
+        &[("S", "Vb", 1.0), ("P", "Vc", 1.0)],
+        &[(&["S"], &["P"])],
+        "",
+    )
+    .replace("<ci>k</ci><ci>Vb</ci><ci>S</ci>", "<ci>k</ci><ci>S</ci>");
+    let message = refusal(load_inline("concentration_rate", &sbml, Vec::new()));
+    assert!(
+        message.contains("the rate of the reaction 'r0' is")
+            && message.contains("homogeneous of degree 1"),
+        "{message}"
+    );
+    // A rate rule of a state which is no species, reading a volume: it must stay as the volumes
+    // and amounts double.
+    let rule = format!(
+        r#"<listOfRules><rateRule variable="k"><math {MATH}><apply><divide/><cn>1</cn><ci>Vb</ci></apply></math></rateRule></listOfRules>"#
+    );
+    let sbml = inline_model(
+        &UNIT,
+        &[("S", "Vb", 1.0), ("P", "Vc", 1.0)],
+        &[(&["S"], &["P"])],
+        &rule,
+    );
+    let message = refusal(load_inline("volume_rule", &sbml, Vec::new()));
+    assert!(
+        message.contains("the rate of the rate rule of 'k' is")
+            && message.contains("homogeneous of degree 1"),
+        "{message}"
+    );
+}
+
+/// The kinetic law of [`inline_model`]'s first reaction, `k Vb S`, in MathML.
+const LAW: &str = "<apply><times/><ci>k</ci><ci>Vb</ci><ci>S</ci></apply>";
+
+/// The model of [`inline_model`] of `S` (blood) -> `P` (cells) with the kinetic law `law` in
+/// place of `k Vb S` and the constant parameter `g = 0` beside `k`.
+fn inline_law(law: &str) -> String {
+    inline_model(
+        &UNIT,
+        &[("S", "Vb", 1.0), ("P", "Vc", 1.0)],
+        &[(&["S"], &["P"])],
+        "",
+    )
+    .replace(LAW, law)
+    .replace(
+        r#"<parameter id="k" value="1" constant="false"/>"#,
+        r#"<parameter id="k" value="1" constant="false"/><parameter id="g" value="0" constant="true"/>"#,
+    )
+}
+
+#[test]
+fn a_rate_with_a_threshold_in_the_volumes_is_refused_naming_it() {
+    // `k Vb S` while the amount `Vb S` is above 1e-6, else 0: in units of the voxel's volume
+    // (amounts of about 0.1) the first piece holds, in litres (about 1e-10 mmol in a voxel of
+    // 100 um) the other. Close to the voxel's phases both points of a factor 2 hold the first.
+    let amount = "<apply><times/><ci>Vb</ci><ci>S</ci></apply>";
+    let threshold = format!(
+        "<piecewise><piece>{LAW}<apply><gt/>{amount}<cn>1e-6</cn></apply></piece>\
+         <otherwise><cn>0</cn></otherwise></piecewise>"
+    );
+    // `k Vb S` but at least 1e-12, an amount per time, at any scale.
+    let floor = format!("<apply><max/>{LAW}<cn>1e-12</cn></apply>");
+    for (name, law, cause) in [
+        (
+            "threshold",
+            threshold,
+            "it compares terms of the degrees 1 and 0",
+        ),
+        ("floor", floor, "it bounds terms of the degrees 1 and 0"),
+    ] {
+        let message = refusal(load_inline(name, &inline_law(&law), Vec::new()));
+        assert!(
+            message.contains("the rate of the reaction 'r0' is of no one degree")
+                && message.contains(cause)
+                && message.contains("homogeneous of degree 1"),
+            "{name}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_rate_of_0_at_any_point_is_checked_for_its_degree_all_the_same() {
+    // `g S` of the constant `g = 0`: 0 at every point, a concentration per time in its form,
+    // and so any other `g` (a change of the model, a parameter of a study) gives a rate of
+    // another degree. A check of values at points takes it as homogeneous; it is refused.
+    let message = refusal(load_inline(
+        "zero_rate",
+        &inline_law("<apply><times/><ci>g</ci><ci>S</ci></apply>"),
+        Vec::new(),
+    ));
+    assert!(
+        message.contains("the rate of the reaction 'r0' is of degree 0, not 1")
+            && message.contains("homogeneous of degree 1"),
+        "{message}"
+    );
+}
+
+#[test]
+fn rates_homogeneous_through_pieces_and_bounds_are_loaded() {
+    // Pieces of the same degree on conditions of concentrations, a maximum of two amounts per
+    // time, a comparison of an amount with 0 and a concentration's Michaelis-Menten term: each
+    // homogeneous of degree 1 in the compartments' sizes and the amounts at every scale.
+    let twice = "<apply><times/><cn>2</cn><ci>k</ci><ci>Vb</ci><ci>S</ci></apply>";
+    let other = "<apply><times/><ci>k</ci><ci>Vc</ci><ci>P</ci></apply>";
+    let amount = "<apply><times/><ci>Vb</ci><ci>S</ci></apply>";
+    let saturating = "<apply><divide/><apply><times/><ci>Vb</ci><ci>S</ci></apply>\
+                      <apply><plus/><cn>0.5</cn><ci>S</ci></apply></apply>";
+    for (name, law) in [
+        (
+            "pieces",
+            format!(
+                "<piecewise><piece>{LAW}<apply><lt/><ci>S</ci><cn>0.5</cn></apply></piece>\
+                 <otherwise>{twice}</otherwise></piecewise>"
+            ),
+        ),
+        ("bound", format!("<apply><max/>{LAW}{other}</apply>")),
+        (
+            "positive",
+            format!(
+                "<piecewise><piece>{LAW}<apply><gt/>{amount}<cn>0</cn></apply></piece>\
+                 <otherwise><cn>0</cn></otherwise></piecewise>"
+            ),
+        ),
+        ("saturating", saturating.to_string()),
+    ] {
+        let loaded = load_inline(name, &inline_law(&law), Vec::new());
+        assert!(loaded.is_ok(), "{name}: {:?}", loaded.err());
+    }
+}
+
 /// The namespace declaration of MathML.
 const MATH: &str = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
 
 /// A model of the compartments `compartments` (each `id` of its size), with the species
 /// `species` (each `id` in its compartment `c` at its initial concentration), the parameter
 /// `k = 1` (not constant), the reactions `reactions` (each a `(reactants, products)` of mass
-/// action at the rate `k` times its first reactant) and the SBML `rest` after the reactions.
+/// action at the rate `k` times the amount of its first reactant, `k V S` of its concentration
+/// `S` in its compartment `V`) and the SBML `rest` after the reactions.
 fn inline_model(
     compartments: &[(&str, f64)],
     species: &[(&str, &str, f64)],
     reactions: &[(&[&str], &[&str])],
     rest: &str,
 ) -> String {
+    let compartment_of = |id: &str| {
+        (species.iter())
+            .find(|(s, _, _)| *s == id)
+            .map(|&(_, c, _)| c)
+            .unwrap()
+    };
     let compartments: String = compartments
         .iter()
         .map(|(id, size)| format!(r#"<compartment id="{id}" size="{size}" constant="true"/>"#))
@@ -233,8 +464,9 @@ fn inline_model(
                 false => format!("<listOfProducts>{}</listOfProducts>", references(products)),
             };
             format!(
-                r#"<reaction id="r{i}" reversible="false"><listOfReactants>{}</listOfReactants>{products}<kineticLaw><math {MATH}><apply><times/><ci>k</ci><ci>{}</ci></apply></math></kineticLaw></reaction>"#,
+                r#"<reaction id="r{i}" reversible="false"><listOfReactants>{}</listOfReactants>{products}<kineticLaw><math {MATH}><apply><times/><ci>k</ci><ci>{}</ci><ci>{}</ci></apply></math></kineticLaw></reaction>"#,
                 references(reactants),
+                compartment_of(reactants[0]),
                 reactants[0]
             )
         })
@@ -267,6 +499,7 @@ fn load_inline(
         volumes: VolumeLink {
             blood: "Vb".into(),
             cells: "Vc".into(),
+            bile: None,
         },
         parameters,
         outputs: Vec::new(),
@@ -463,6 +696,7 @@ fn the_load_refuses_a_spec_check_voxel_cells_refuses_in_its_words() {
         volumes: VolumeLink {
             blood: "Vb".into(),
             cells: "Vc".into(),
+            bile: None,
         },
         parameters: Vec::new(),
         outputs: Vec::new(),

@@ -35,6 +35,9 @@ pub struct FlowsView {
     /// segments row after row, each row's left to right; none for another cell
     /// ([`crate::transport::TransportPlan::ball_segment_links`]).
     pub segment_links: Vec<Vec<u32>>,
+    /// The volume source of each tissue cell as the device holds it, in the order of the tissue
+    /// cells; empty where the flows have none ([`crate::transport::TransportPlan::source`]).
+    pub source: Vec<f64>,
 }
 
 impl DeviceFlows {
@@ -87,6 +90,10 @@ impl<R: Real> Flows<R> {
         let nb = download(d, &self.nb, 0..FACES * c, what)?;
         let flow = download(d, &self.flow, 0..3 * c, what)?;
         let residual = download(d, &self.residual, 0..c, what)?;
+        let held_source = match &self.source {
+            Some(source) => download(d, source, 0..c, what)?,
+            None => Vec::new(),
+        };
         let bn = self.bound_of_host.len();
         let bound_flow = download(d, &self.bound_flow, 0..bn, what)?;
         let n = self.nodes;
@@ -123,10 +130,22 @@ impl<R: Real> Flows<R> {
         for (at, s) in slots.chain(self.node_slot.iter().copied()).enumerate() {
             continuity[slot_cell[s as usize] as usize] = residual[at].to_f64();
         }
+        let tissue_cells = c - self.nodes;
+        let mut source = vec![
+            0.0;
+            if held_source.is_empty() {
+                0
+            } else {
+                tissue_cells
+            }
+        ];
         let mut in_flows = vec![Vec::new(); c];
         let mut segment_links = vec![Vec::new(); c];
         for s in 0..c {
             let cell = slot_cell[s] as usize;
+            if let Some(q) = source.get_mut(cell) {
+                *q = held_source[s].to_f64();
+            }
             let w = word[s];
             let into = &mut in_flows[cell];
             if w & NODE == 0 {
@@ -198,6 +217,7 @@ impl<R: Real> Flows<R> {
             in_flows,
             continuity,
             segment_links,
+            source,
         })
     }
 }

@@ -21,7 +21,7 @@ mod common;
 
 use common::balls::overlapping_wells;
 use common::entries::{assert_three_entries_balance, three_entries_problem};
-use common::{beads_past_32_bit_indices, box_with_bead_faces, empty_graph, rough_box};
+use common::{beads_past_32_bit_indices, box_with_bead_faces, empty_graph, fnv1a, rough_box};
 
 /// The tolerance of every solve, that of the design.
 const RTOL: f64 = 1e-10;
@@ -336,15 +336,6 @@ fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
             wells.first().map(|&w| (w, host.sums[w], device.sums[w]))
         );
     }
-}
-
-/// The FNV-1a hash of the bits of `values`, each value's eight bytes from the lowest.
-fn fnv1a(hash: u64, values: &[f64]) -> u64 {
-    (values.iter())
-        .flat_map(|x| x.to_bits().to_le_bytes())
-        .fold(hash, |h, byte| {
-            (h ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
 }
 
 /// The hash of the pressures of set 10 trees at 400 um solved on the GPU in double (the voxels',

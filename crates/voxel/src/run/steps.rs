@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use contracts::{
-    CellsSpec, FieldSpec, VoxelCellsSummary, VoxelCellsTimings, VoxelOptions, VoxelTerminals,
+    CellsSpec, FieldSpec, VoxelCellsSummary, VoxelCellsTimings, VoxelTerminals,
     VoxelTransportSummary, VoxelTransportTimings,
 };
 
@@ -18,7 +18,7 @@ use super::transport::{
 use crate::VoxelError;
 use crate::cells::{CellModel, Cells};
 use crate::observe::Observation;
-use crate::store::{FieldLevels, Total};
+use crate::store::{OutputPlan, Total};
 use crate::transport::Transport;
 
 /// The transport of a field of a run, as [`steps`] takes it.
@@ -138,8 +138,8 @@ impl CellRun {
 
 /// What [`steps`] needs of the run besides its fields and cells.
 pub(super) struct Steps<'a> {
-    /// The study's `voxel` options.
-    pub(super) options: &'a VoxelOptions,
+    /// The images written at each output time and the level each is written from.
+    pub(super) plan: &'a OutputPlan,
     /// `time.end`.
     pub(super) end: f64,
     /// The times the run stops at ([`super::transport::stops`]).
@@ -195,8 +195,8 @@ pub(super) struct Stepped {
 /// the observation's images to `writer` one at a time ([`crate::observe::Snapshot::images`]) and
 /// each field's levels
 /// ([`Transport::field_levels`], each coarse level weighted by the blood volume of its voxels),
-/// every level or without levels 0 and 1 ([`FieldLevels::Coarse`]) at a time
-/// `voxel.full_resolution_times` does not list, and in trees mode the lumen concentrations of
+/// each image from the level the run's plan gives and none the plan does not write then
+/// ([`OutputPlan::first`]), and in trees mode the lumen concentrations of
 /// the vessel pieces, and steps on while the writer writes them, with a line of each field's
 /// progress and of the cells' on stderr. On a CUDA device the cells' field waits for its steps
 /// queued before the cells step and after its last split step to a stop, and with cells every
@@ -234,10 +234,6 @@ pub(super) fn steps(
     for field in &fields {
         log::info!("voxel run: transport of {}: steps", field.run.spec.id);
     }
-    let full = |t: f64| match &run.options.full_resolution_times {
-        Some(times) => times.contains(&t),
-        None => true,
-    };
     let mut now = 0.0;
     let mut curves = Vec::new();
     let (mut curves_time, mut volumes_time, mut images_output) = (0.0, 0.0, 0.0);
@@ -306,14 +302,9 @@ pub(super) fn steps(
             }
             curves_time += taking.elapsed().as_secs_f64();
             if let Some(i) = stop.output {
-                let levels = if full(stop.t) {
-                    FieldLevels::All
-                } else {
-                    FieldLevels::Coarse
-                };
                 // Each image handed to the writer once made, before the next is made.
                 let (making, mut writing) = (Instant::now(), 0.0);
-                now.images(levels, &mut |image| {
+                now.images(run.plan, i, &mut |image| {
                     let submitting = Instant::now();
                     writer.submit(OutputJob::Image {
                         name: image.name,
@@ -334,16 +325,13 @@ pub(super) fn steps(
                 progress(id, stop.t, run.end, transport.steps(), field.steps);
                 field.reported = Instant::now();
                 let writing = Instant::now();
-                let levels = transport.field_levels(if full(stop.t) {
-                    FieldLevels::All
-                } else {
-                    FieldLevels::Coarse
-                })?;
-                writer.submit(OutputJob::Image {
-                    name: id.clone(),
-                    time: i,
-                    levels,
-                })?;
+                if let Some(first) = run.plan.first(id, i) {
+                    writer.submit(OutputJob::Image {
+                        name: id.clone(),
+                        time: i,
+                        levels: transport.field_levels(first)?,
+                    })?;
+                }
                 if run.lumen {
                     writer.submit(OutputJob::Lumen {
                         name: id.clone(),

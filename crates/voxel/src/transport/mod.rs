@@ -3,22 +3,26 @@
 //! with the steady flows of the perfusion.
 //!
 //! The scheme is first-order upwind backward Euler in flux form over the faces of each cell `c`
-//! with its storage `S_c` ([`TransportPlan`]): `S_c (u_c' - u_c) = dt sum_in Q_f (u_up' -
-//! u_c') + dt sum_f D_f (u_nb - u_c)`, the blood entering at a boundary at its inflow
-//! concentration at the step's end. Each face's flux is taken from one cell and added to the
-//! other, so the amount changes only through the boundary. The advection is implicit and solved
-//! exactly by one sweep over the wavefronts of the plan's order ([`SweepOrder`]), each cell after
-//! the cells upwind of it: it takes any step. The diffusion is explicit and bounds the step
-//! ([`TransportPlan::bound_dt`]): within the bound no concentration goes negative or leaves the
-//! range of the initial and the inflow values.
+//! with its storage `S_c` ([`TransportPlan`]): `S_c (u_c' - u_c) = dt sum_in Q_f u_up' - dt
+//! q_out u_c' + dt sum_f D_f (u_nb - u_c)` with `q_out = sum_in Q_f + Q_c`, the blood entering at
+//! a boundary at its inflow concentration at the step's end. The cell's volume source `Q_c`
+//! ([`TransportPlan::source`], 0 without one) is agent-free water its out-flows carry beyond its
+//! in-flows: the bile's secretion, which dilutes it, or the blood's loss of that water, which
+//! concentrates it. Each face's flux is taken from one cell and added to the other, so the amount
+//! changes only through the boundary. The advection is implicit and solved exactly by one sweep
+//! over the wavefronts of the plan's order ([`SweepOrder`]), each cell after the cells upwind of
+//! it: it takes any step. The diffusion is explicit and bounds the step
+//! ([`TransportPlan::bound_dt`]): within the bound no concentration goes negative, and without
+//! sources none leaves the range of the initial and the inflow values. A sink its cell's in-flow
+//! cannot carry bounds the step too ([`TransportPlan::with_step`]).
 //!
-//! The perfusion's flows conserve volume per cell only to its residual: a cell's net outflow,
-//! its continuity residual `d_c` ([`TransportPlan::continuity`]), is small but not 0, and in
-//! flux form a constant field would drift by `u d_c / S_c`. As finite volume codes do with an
-//! imperfectly continuous flux field (OpenFOAM's `- Sp(div(phi), T)`), the scheme compensates
-//! it: the cell drops its continuity residual's term at its new value, a constant field stays
-//! constant to rounding, and the amount changes through the boundary and by the compensation's
-//! integral, which the transport accounts for ([`BoundaryTotals::continuity`]).
+//! The perfusion's flows carry the source per cell only to its residual: a cell's net outflow
+//! less its source, its continuity residual `d_c` ([`TransportPlan::continuity`]), is small but
+//! not 0, and in flux form a constant field would drift by `u d_c / S_c`. As finite volume codes
+//! do with an imperfectly continuous flux field (OpenFOAM's `- Sp(div(phi), T)`), the scheme
+//! compensates it: the cell drops its continuity residual's term at its new value, a constant
+//! field stays constant to rounding, and the amount changes through the boundary and by the
+//! compensation's integral, which the transport accounts for ([`BoundaryTotals::continuity`]).
 //!
 //! The CPU runs the sweep in double precision, the reference. A CUDA device runs it a launch per
 //! wavefront, the launches of a step captured once into a CUDA graph, its concentrations in
@@ -61,7 +65,7 @@ use rayon::prelude::*;
 
 use crate::cuda::download::Download;
 use crate::partition::Partition;
-use crate::store::{FieldLevels, multiscale};
+use crate::store::multiscale;
 use crate::{PerfusionProblem, VoxelError};
 
 pub use device_plan::{DeviceFlows, FlowsView, Upwind};
@@ -478,7 +482,9 @@ impl Transport {
     ///
     /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take
     /// ([`voxel_field`]), an inflow table that is no table, a `precision` other than the flows',
-    /// flows of another problem and a step that is not finite and positive; [`VoxelError::Step`]
+    /// flows of another problem, a step that is not finite and positive and a step at which a
+    /// tissue cell's sink exceeds what its in-flow carries (the CPU's [`TransportPlan::with_step`],
+    /// naming the voxel of the first such cell, its in-flow and its source); [`VoxelError::Step`]
     /// for a step above the diffusion bound, naming the field, the bound and the voxel of its
     /// worst cell ([`check_step`]); [`VoxelError::Memory`] where the transport does not fit the
     /// device beside its flows; [`VoxelError::Cuda`] where NVRTC or the driver fail.
@@ -497,7 +503,7 @@ impl Transport {
                 flows.precision()
             )));
         }
-        let coefficients = TissueCoefficients::of(problem, &voxel_field(field)?);
+        let coefficients = TissueCoefficients::of(problem, &voxel_field(field, None)?);
         let boundaries = plan::boundaries_of(problem, field, options)?;
         let (cells, count) = match &flows.inner {
             FlowsIn::Single(f) => (f.cells, f.boundaries),
@@ -527,6 +533,9 @@ impl Transport {
             // The host names the voxel of the worst cell, the bound its own.
             check_step(problem, field, dt)?;
             plan::step_within(&field.id, dt, bound, NO_VOXEL, dims)?;
+        }
+        if let Some((voxel, q_in, source)) = state.uncarried_sink(dt)? {
+            return Err(plan::sink_error(dims, voxel, q_in, source, dt));
         }
         let depth = match (advect, cells) {
             (_, 0) => 0,
@@ -745,8 +754,8 @@ impl Transport {
         }
     }
 
-    /// The levels of the field's multiscale image now, `levels` of them (from
-    /// [`FieldLevels::first`] on), as the store writes them
+    /// The levels of the field's multiscale image now, from level `first` to the coarsest
+    /// ([`crate::store::OutputPlan::first`]), as the store writes them
     /// ([`crate::store::Store::write_field_levels`]): level 0 the concentration of each voxel's
     /// blood ([`Transport::tissue`]), each coarser level the mean of its blocks weighted by their
     /// blood volume fractions `porosity * tissue`, the bits of [`multiscale::coarse_levels`]. On
@@ -758,9 +767,17 @@ impl Transport {
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch, the copy or a host buffer's allocation fails
     /// on a CUDA device.
-    pub fn field_levels(&mut self, levels: FieldLevels) -> Result<PendingLevels, VoxelError> {
+    ///
+    /// # Panics
+    ///
+    /// Where `first` is past the coarsest level.
+    pub fn field_levels(&mut self, first: usize) -> Result<PendingLevels, VoxelError> {
         let dims = contracts::level_dims(self.dims);
-        let first = levels.first(dims.len());
+        assert!(
+            first < dims.len(),
+            "first level {first} of an image of {} levels",
+            dims.len()
+        );
         match &mut self.backend {
             Backend::Cpu { pool, state, plan } => Ok(PendingLevels::ready(
                 first,

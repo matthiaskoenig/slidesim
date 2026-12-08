@@ -18,9 +18,9 @@ use voxel::observe::signal::{MriConstants, spgr};
 use voxel::observe::{ImageWeight, LumenMap, Observation};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::run::{DeviceChoice, SUMMARY_FILE, run};
-use voxel::store::{FieldLevels, RESULT_STORE, Store};
+use voxel::store::{OutputPlan, RESULT_STORE, Store};
 use voxel::transport::Transport;
-use voxel::{Fractions, PerfusionProblem};
+use voxel::{Fractions, Grid, PerfusionProblem};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
 
@@ -77,7 +77,7 @@ impl Observed {
         let mut transport = Transport::new(plan, 1).unwrap();
         let model = cells.then(|| Arc::new(gadoxetate().0));
         let cells = (model.as_ref()).map(|model| {
-            Cells::new(Arc::clone(model), &mut transport, 1, Precision::Double).unwrap()
+            Cells::new(Arc::clone(model), &mut transport, 0.0, 1, Precision::Double).unwrap()
         });
         let observation = Observation::new(
             &problem,
@@ -108,7 +108,7 @@ impl Observed {
 
     /// The field's porosity.
     fn porosity(&self) -> f64 {
-        contracts::voxel_field(&self.field).unwrap().porosity
+        contracts::voxel_field(&self.field, None).unwrap().porosity
     }
 
     /// The place of the state `id` among the cells' stored states.
@@ -200,14 +200,14 @@ impl Observed {
             .collect()
     }
 
-    /// The images now at an output time of `levels`, their levels read.
-    fn images(&self, levels: FieldLevels) -> Vec<Made> {
+    /// The images `plan` writes now at its output time 0, their levels read.
+    fn images_of(&self, plan: &OutputPlan) -> Vec<Made> {
         let transports = self.transports();
         let now = (self.observation)
             .at(&transports, self.cells.as_ref())
             .unwrap();
         let mut images = Vec::new();
-        now.images(levels, &mut |image| {
+        now.images(plan, 0, &mut |image| {
             images.push(Made {
                 name: image.name,
                 weight: image.weight,
@@ -220,11 +220,30 @@ impl Observed {
         images
     }
 
+    /// Every image now, each from level 0, their levels read.
+    fn images(&self) -> Vec<Made> {
+        self.images_of(&every_image(&self.observation, &self.problem.grid))
+    }
+
     /// The voxels holding a cell.
     fn with_cells(&self) -> Vec<bool> {
         let stored = self.cells.as_ref().unwrap().stored().unwrap();
         stored[0].iter().map(|y| !y.is_nan()).collect()
     }
+}
+
+/// The plan of `voxel.images` `images` for one output time, 0, over the images of
+/// `observation` on `grid`.
+fn image_plan(images: Value, observation: &Observation, grid: &Grid) -> OutputPlan {
+    let options: VoxelOptions = serde_json::from_value(json!({ "images": images })).unwrap();
+    let levels = contracts::level_dims(grid.dims).len();
+    let (names, mri_level) = (observation.images(), observation.mri_level());
+    OutputPlan::new(&options, &[0.0], &names, levels, mri_level).unwrap()
+}
+
+/// The plan of every image of `observation` on `grid` from level 0 at one output time, 0.
+fn every_image(observation: &Observation, grid: &Grid) -> OutputPlan {
+    image_plan(json!([]), observation, grid)
 }
 
 /// An image of the observation ([`voxel::observe::Image`]) with its levels read.
@@ -333,7 +352,7 @@ fn an_mri_voxel_is_the_mean_of_its_fine_voxels() {
     let mut observed = Observed::set_10("trees", 400.0, false, options(2, false, Vec::new()));
     observed.randomize(11);
     // Every level of each, from level 0.
-    let images = observed.images(FieldLevels::All);
+    let images = observed.images();
     let names: Vec<&str> = images.iter().map(|image| image.name.as_str()).collect();
     assert_eq!(names, ["mri", "ct"]);
     let grid = observed.problem.grid;
@@ -350,14 +369,30 @@ fn an_mri_voxel_is_the_mean_of_its_fine_voxels() {
         properties: Vec::new(),
         mri_level: Some(2),
     };
+    // A plan of `ct` alone from level 1: the snapshot makes that image alone, its levels those
+    // from level 1 of the whole pyramid.
+    let plan = image_plan(
+        json!([{"images": ["ct"], "level": 1}]),
+        &observed.observation,
+        &grid,
+    );
+    let chosen = observed.images_of(&plan);
+    let [ct] = chosen.as_slice() else {
+        panic!(
+            "ct alone: {:?}",
+            chosen.iter().map(|i| &i.name).collect::<Vec<_>>()
+        );
+    };
+    assert_eq!((ct.name.as_str(), ct.first), ("ct", 1));
+    let bits = |levels: &[Vec<f32>]| -> Vec<u32> {
+        levels.iter().flatten().map(|x| x.to_bits()).collect()
+    };
+    assert_eq!(bits(&ct.levels), bits(&images[1].levels[1..]));
     let mut store = Store::create(&out, &grid, &meta).unwrap();
     for image in images {
         let name = &image.name;
         assert_eq!(image.weight, ImageWeight::Plain, "{name}");
         assert_eq!(image.first, 0, "{name}");
-        let first = observed.observation.first_level(name, FieldLevels::Coarse);
-        // The MRI's level and the CT's, at the MRI's resolution, at every output time.
-        assert_eq!(first, 2, "{name}");
         store.write_field_levels(name, 0, &image.levels, 0).unwrap();
     }
     store.finish().unwrap();
@@ -591,7 +626,7 @@ fn bead_voxels_have_no_signal() {
         assert_eq!(signal[v].is_nan(), bead, "{v}");
         assert_eq!(hu[v].is_nan(), bead, "{v}");
     }
-    for image in observed.images(FieldLevels::All) {
+    for image in observed.images() {
         for (v, &b) in beads.iter().enumerate() {
             if b != 0 {
                 assert!(image.levels[0][v].is_nan(), "{} {v}", image.name);
@@ -674,7 +709,8 @@ fn observation_is_bitwise_alike_on_one_and_four_threads() {
             let (curves, signals) = (now.curves().unwrap(), now.signals().unwrap());
             let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<u64>>();
             let mut images: Vec<(String, Vec<u32>)> = Vec::new();
-            now.images(FieldLevels::All, &mut |image| {
+            let plan = every_image(&observation, &observed.problem.grid);
+            now.images(&plan, 0, &mut |image| {
                 let levels = image.levels.wait()?;
                 let bits = levels.iter().flatten().map(|x| x.to_bits()).collect();
                 images.push((image.name, bits));
@@ -709,7 +745,7 @@ fn a_cell_state_is_weighted_by_its_compartment() {
     one_thread();
     let observed = Observed::set_10("beads", 1000.0, true, options(0, true, Vec::new()));
     let model = observed.model.as_ref().unwrap();
-    let images = observed.images(FieldLevels::All);
+    let images = observed.images();
     for Made { name, weight, .. } in &images {
         let expected = match name.strip_prefix("cells.") {
             Some(state) => {
@@ -717,7 +753,7 @@ fn a_cell_state_is_weighted_by_its_compartment() {
                     .position(|id| id == state)
                     .unwrap();
                 match model.compartment[k] {
-                    CellCompartment::Cells => ImageWeight::Cells,
+                    CellCompartment::Cells | CellCompartment::Bile => ImageWeight::Cells,
                     CellCompartment::Blood => ImageWeight::Blood,
                     CellCompartment::Fixed(_) => ImageWeight::Plain,
                     CellCompartment::None => panic!("{name} is no species"),
@@ -746,7 +782,7 @@ fn a_coarse_cell_image_is_the_mean_weighted_by_the_hepatocytes() {
     let p = observed.porosity();
     let tissue = observed.problem.fractions.tissue.clone();
     let [nx, ny, nz] = observed.problem.grid.dims;
-    let images = observed.images(FieldLevels::All);
+    let images = observed.images();
     let mut checked = 0;
     for (name, hepatocytes) in [("cells.ged", true), ("cells.ged_bi", false)] {
         let image = images.iter().find(|image| image.name == name).unwrap();
@@ -929,6 +965,31 @@ fn level_at(out: &Path, name: &str, level: usize, t: u64) -> (Vec<f32>, Vec<u64>
         ]))
         .unwrap();
     (values, shape)
+}
+
+#[test]
+fn a_cells_image_the_cells_do_not_store_is_refused_before_the_outputs() {
+    // `voxel.images` names a state of no species of the model: the run refuses the entry as the
+    // model loads, and the outputs of an earlier run stay.
+    let dir = dir("cells-image");
+    let study = observed_study(&dir, "beads", json!([]), 0);
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&study).unwrap()).unwrap();
+    doc["voxel"]["images"] = json!([{"images": ["cells.ged", "cells.nope"]}]);
+    std::fs::write(&study, doc.to_string()).unwrap();
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join(SUMMARY_FILE), "earlier").unwrap();
+    let e = run(&study, &out, DeviceChoice::Cpu, Some(1)).unwrap_err();
+    let message = e.to_string();
+    assert!(
+        message.contains("voxel.images[0].images: 'cells.nope' is no image of the run")
+            && message.contains("cells.ged"),
+        "{message}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join(SUMMARY_FILE)).unwrap(),
+        "earlier"
+    );
 }
 
 #[test]

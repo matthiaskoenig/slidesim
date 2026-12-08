@@ -40,7 +40,7 @@ use crate::cells::{CellCompartment, CellModel, Cells};
 use crate::cuda::CudaDevice;
 use crate::cuda::memory::ObserveSizes;
 use crate::reduce::{Accumulator, Neumaier};
-use crate::store::{FieldLevels, Total};
+use crate::store::{OutputPlan, Total};
 use crate::transport::{PendingLevels, Transport};
 use crate::{Grid, PerfusionProblem, VoxelError};
 
@@ -87,6 +87,35 @@ pub fn check_cell_species(options: &VoxelOptions, model: &CellModel) -> Result<(
     Ok(())
 }
 
+/// The images of the species states the cells of `model` store: the name `cells.<state>`, the
+/// place among the stored states and the weight of the coarse levels.
+fn cell_images(model: &CellModel) -> Vec<(String, usize, ImageWeight)> {
+    (model.stored.iter().enumerate())
+        .filter(|&(_, &k)| model.species[k])
+        .map(|(j, &k)| {
+            let weight = match model.compartment[k] {
+                CellCompartment::Blood => ImageWeight::Blood,
+                // The bile's volume `beta t` is a constant multiple of the hepatocytes' `(1 - phi
+                // - beta) t`, so it weighs a block's mean as theirs does.
+                CellCompartment::Cells | CellCompartment::Bile => ImageWeight::Cells,
+                CellCompartment::Fixed(_) | CellCompartment::None => ImageWeight::Plain,
+            };
+            (format!("cells.{}", model.source.state_ids[k]), j, weight)
+        })
+        .collect()
+}
+
+/// The names of the images of a run's store besides the fields' with the options `options` and
+/// the cell model `model`, in order, as [`Observation::images`] gives them: `cells.<state>` per
+/// species state the cells store, then `mri` and `ct` where the study has them.
+pub fn image_names(options: &VoxelOptions, model: Option<&CellModel>) -> Vec<String> {
+    let cells = model.into_iter().flat_map(cell_images);
+    (cells.map(|(name, _, _)| name))
+        .chain(options.mri.as_ref().map(|_| "mri".to_string()))
+        .chain(options.ct.as_ref().map(|_| "ct".to_string()))
+        .collect()
+}
+
 /// The key and the cell species of every agent of `options` which names one.
 fn agent_species(options: &VoxelOptions) -> Vec<(String, String)> {
     let mri = (options.mri.iter().flat_map(|m| m.agents.iter().enumerate()))
@@ -123,6 +152,7 @@ fn place(compartment: CellCompartment) -> &'static str {
     match compartment {
         CellCompartment::Blood => "the blood, cells.volumes.blood",
         CellCompartment::Cells => "the cells",
+        CellCompartment::Bile => "the bile, cells.volumes.bile",
         CellCompartment::Fixed(_) => "a compartment of a fixed size",
         CellCompartment::None => "no compartment",
     }
@@ -232,7 +262,7 @@ impl Observation {
             .map(|f| {
                 Ok(ObservedField {
                     id: f.id.clone(),
-                    porosity: voxel_field(f)?.porosity,
+                    porosity: voxel_field(f, None)?.porosity,
                     cells: coupled == Some(f.id.as_str()),
                 })
             })
@@ -245,20 +275,9 @@ impl Observation {
             Some(model) => {
                 check_cell_species(options, model)?;
                 let field = field_of("cells.species[0]", &model.field)?;
-                let images = (model.stored.iter().enumerate())
-                    .filter(|&(_, &k)| model.species[k])
-                    .map(|(j, &k)| {
-                        let weight = match model.compartment[k] {
-                            CellCompartment::Blood => ImageWeight::Blood,
-                            CellCompartment::Cells => ImageWeight::Cells,
-                            CellCompartment::Fixed(_) | CellCompartment::None => ImageWeight::Plain,
-                        };
-                        (format!("cells.{}", model.source.state_ids[k]), j, weight)
-                    })
-                    .collect();
                 Some(CellsOf {
                     porosity: fields[field].porosity,
-                    images,
+                    images: cell_images(model),
                     in_cells: (crate::cells::coupled_terms(model).into_iter())
                         .filter(|&(j, _)| {
                             model.compartment[model.stored[j]] == CellCompartment::Cells
@@ -527,17 +546,6 @@ impl Observation {
         curves
     }
 
-    /// The first level of the image `name` written at an output time of `levels`: that of a
-    /// field ([`FieldLevels::first`]), and for `mri` and `ct` at most the MRI's level, so that
-    /// the MRI volume (and the CT at its resolution) is written at every output time.
-    pub fn first_level(&self, name: &str, levels: FieldLevels) -> usize {
-        let first = levels.first(contracts::level_dims(self.grid.dims).len());
-        match (name, self.mri_level) {
-            ("mri" | "ct", Some(m)) => first.min(m as usize),
-            _ => first,
-        }
-    }
-
     /// The levels from `first` on of an image whose level 0 is `values`, as the store writes
     /// them ([`crate::store::multiscale::levels_from`]): each coarse level the mean of its block
     /// weighted per `weight` (by the blood or the cell volume of the cells' field, or plain), on
@@ -699,7 +707,7 @@ pub struct Image {
     pub name: String,
     /// How its coarse levels average a block.
     pub weight: ImageWeight,
-    /// The first of its levels ([`Observation::first_level`]).
+    /// The first of its levels ([`OutputPlan::first`]).
     pub first: usize,
     /// Its levels from `first` on ([`Observation::image_levels`]): made on the host, or made on
     /// a CUDA device and on their way to the host.
@@ -784,12 +792,13 @@ impl Snapshot<'_> {
         })
     }
 
-    /// The images ([`Observation::images`], in its order) at an output time of `levels`, each
-    /// handed to `each` once made, so the host holds one image's level 0 at a time: per species
-    /// state of the cells its concentration in its compartment ([`Cells::each_state`], NaN in a
-    /// voxel without a cell), its coarse levels weighted by its compartment's volume (plain for
-    /// one of a fixed size); the MRI signal and the CT attenuation as `float`, plain. Each from
-    /// its first level ([`Observation::first_level`]). On a CUDA device each made there by the
+    /// The images ([`Observation::images`], in its order) `plan` writes at the output time of
+    /// index `time`, each handed to `each` once made, so the host holds one image's level 0 at
+    /// a time: per species state of the cells its concentration in its compartment
+    /// ([`Cells::each_state`], NaN in a voxel without a cell), its coarse levels weighted by its
+    /// compartment's volume (plain for one of a fixed size); the MRI signal and the CT
+    /// attenuation as `float`, plain. Each from its first level ([`OutputPlan::first`]); an
+    /// image the plan does not write then is not made. On a CUDA device each made there by the
     /// run's one pyramid of the flows, from a level 0 written there, and on its way to the host
     /// as it is handed on.
     ///
@@ -797,7 +806,8 @@ impl Snapshot<'_> {
     /// [`VoxelError::Cuda`] where a launch, a copy or a host buffer's allocation fails.
     pub fn images(
         &self,
-        levels: FieldLevels,
+        plan: &OutputPlan,
+        time: usize,
         each: &mut dyn FnMut(Image) -> Result<(), VoxelError>,
     ) -> Result<(), VoxelError> {
         let of = self.of;
@@ -809,25 +819,30 @@ impl Snapshot<'_> {
         };
         match &self.now {
             Now::Cpu(view) => {
-                let mut make = |name: &str, values: Vec<f32>, weight: ImageWeight| {
-                    let first = of.first_level(name, levels);
+                let mut make = |name: &str, first: usize, values: Vec<f32>, weight| {
                     let made = of.image_levels(values, weight, first);
                     each(image(name, weight, PendingLevels::ready(first, made)))
                 };
                 if let (Some(cells_of), Some(cells)) = (&of.cells, self.cells) {
-                    let states: Vec<usize> = cells_of.images.iter().map(|&(_, j, _)| j).collect();
-                    cells.each_state(&states, &mut |j, values| {
-                        let (name, _, weight) = (cells_of.images.iter())
-                            .find(|&&(_, k, _)| k == j)
-                            .expect("a state of the images");
-                        make(name, values, *weight)
-                    })?;
+                    let states: Vec<usize> = (cells_of.images.iter())
+                        .filter(|(name, _, _)| plan.first(name, time).is_some())
+                        .map(|&(_, j, _)| j)
+                        .collect();
+                    if !states.is_empty() {
+                        cells.each_state(&states, &mut |j, values| {
+                            let (name, _, weight) = (cells_of.images.iter())
+                                .find(|&&(_, k, _)| k == j)
+                                .expect("a state of the images");
+                            let first = plan.first(name, time).expect("a state written now");
+                            make(name, first, values, *weight)
+                        })?;
+                    }
                 }
                 for (mri, present) in [(true, of.mri.is_some()), (false, of.ct.is_some())] {
-                    if present {
+                    let name = if mri { "mri" } else { "ct" };
+                    if let (true, Some(first)) = (present, plan.first(name, time)) {
                         let view = view.as_ref().expect("a view with MRI or CT");
-                        let name = if mri { "mri" } else { "ct" };
-                        make(name, view.signal_floats(mri), ImageWeight::Plain)?;
+                        make(name, first, view.signal_floats(mri), ImageWeight::Plain)?;
                     }
                 }
             }
@@ -835,14 +850,14 @@ impl Snapshot<'_> {
                 if let (Some(cells_of), Some(cells)) = (&of.cells, self.cells) {
                     let cells = cells.on_device().expect("cells on the device");
                     for (name, j, weight) in &cells_of.images {
-                        let first = of.first_level(name, levels);
-                        each(image(name, *weight, cells.image(*j, *weight, first)?))?;
+                        if let Some(first) = plan.first(name, time) {
+                            each(image(name, *weight, cells.image(*j, *weight, first)?))?;
+                        }
                     }
                 }
                 for (mri, present) in [(true, of.mri.is_some()), (false, of.ct.is_some())] {
-                    if present {
-                        let name = if mri { "mri" } else { "ct" };
-                        let first = of.first_level(name, levels);
+                    let name = if mri { "mri" } else { "ct" };
+                    if let (true, Some(first)) = (present, plan.first(name, time)) {
                         each(image(name, ImageWeight::Plain, view.image(mri, first)?))?;
                     }
                 }

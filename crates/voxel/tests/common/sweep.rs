@@ -5,11 +5,12 @@
 
 use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions};
 use voxel::partition::{Axis, Partition, layer_weights};
-use voxel::perfusion::{DevicePerfusion, PerfusionSolution};
+use voxel::perfusion::{DevicePerfusion, PerfusionSolution, VolumeSource};
 use voxel::transport::{DeviceFlows, Transport, TransportPlan};
 use voxel::{CudaDevice, PerfusionProblem};
 
-use super::transport::on_one_thread;
+use super::box_with_bead_faces;
+use super::transport::{field, on_one_thread};
 
 /// The steps of the property tests, in multiples of the explicit scheme's stable step
 /// ([`explicit_limit`]).
@@ -17,14 +18,16 @@ pub const MULTIPLES: [f64; 3] = [1.0, 10.0, 100.0];
 
 /// The stable step of the explicit scheme the sweep replaces: `min_c 0.45 S_c / (in_c + out_c +
 /// D_c + max(0, -d_c))` over the cells, with the sums of the flows into and out of the cell, of
-/// its diffusive conductances and its continuity residual `d_c = out_c - in_c`; infinite where no
-/// cell has a flow or diffuses. Computed on one thread.
+/// its diffusive conductances and its continuity residual `d_c = out_c - in_c - Q_c` net of its
+/// volume source `Q_c` ([`TransportPlan::source`], 0 without one); infinite where no cell has a
+/// flow or diffuses. Computed on one thread.
 pub fn explicit_limit(plan: &TransportPlan) -> f64 {
     let (in_flows, diffusive) = on_one_thread(|| (plan.in_flows(), plan.diffusive_conductances()));
     (plan.storage().iter().enumerate())
         .map(|(c, &s)| {
             let d = plan.continuity()[c];
-            let out = in_flows[c] + d;
+            let source = plan.source().get(c).copied().unwrap_or(0.0);
+            let out = in_flows[c] + source + d;
             let rate = in_flows[c] + out + diffusive[c] + (-d).max(0.0);
             if rate > 0.0 {
                 0.45 * s / rate
@@ -46,6 +49,56 @@ pub fn at_multiple(plan: TransportPlan, k: f64) -> TransportPlan {
         "{k} times the explicit limit, {dt} s, is above the diffusion bound {bound} s"
     );
     on_one_thread(|| plan.with_step(dt)).unwrap()
+}
+
+/// The voxel size of a channel ([`source_channel`]) in um.
+pub const CHANNEL_UM: f64 = 100.0;
+
+/// A channel of `n` full tissue voxels of [`CHANNEL_UM`] in a row along x between an arterial
+/// bead (tag 1, the voxel at `x = 0`) and a venous one (tag 3, at `x = n + 1`), and steady flows
+/// that carry a volume source of `rate_per_s` on every voxel ([`VolumeSource`]): the face below
+/// the channel's voxel `i` (from 0, the arterial bead's face for `i = 0`) carries `q0 + i
+/// rate_per_s h^3` um^3/s towards +x and the venous bead's face `q0 + n rate_per_s h^3`, so each
+/// voxel's out-flow exceeds its in-flow by its source `rate_per_s h^3`. The pressures fall along
+/// x by 1 Pa a voxel, the direction of every flow, and the conductance of each face along x is
+/// its flow over that 1 Pa: a device, which computes the flows `g (p_v - p_w)` from the
+/// conductances and the pressures, has the same flows to the bit.
+pub fn source_channel(n: usize, q0: f64, rate_per_s: f64) -> (PerfusionProblem, PerfusionSolution) {
+    let mut problem = box_with_bead_faces([n + 2, 1, 1], CHANNEL_UM, (n + 1) as f64, 0.0);
+    let voxels = problem.grid.len();
+    let volume = problem.grid.voxel_volume_um3();
+    let face = |i: usize| q0 + i as f64 * rate_per_s * volume;
+    let along_x: Vec<f64> = (0..voxels)
+        .map(|i| if i <= n { face(i) } else { 0.0 })
+        .collect();
+    problem.face_g[0].clone_from(&along_x);
+    let flow = PerfusionSolution {
+        tissue_pa: (0..voxels).map(|x| (n + 1 - x) as f64).collect(),
+        node_pa: Vec::new(),
+        face_flux: [along_x, vec![0.0; voxels], vec![0.0; voxels]],
+        edge_flow: Vec::new(),
+        bead_flow: vec![face(0), 0.0, -face(n)],
+        root_flow: Vec::new(),
+        terminal_flow: Vec::new(),
+        iterations: 0,
+        residual: 0.0,
+        imbalance: 0.0,
+        imbalance_tolerance: 0.0,
+        volume_source: Some(VolumeSource {
+            rate_per_s,
+            voxels: None,
+        }),
+    };
+    (problem, flow)
+}
+
+/// The field of the channels ([`source_channel`]): the gadoxetate field (porosity 0.15) at 0 mM,
+/// advected, held at 1 mM at the arterial bead, with the diffusion coefficient `diffusion`
+/// um^2/s.
+pub fn channel_field(diffusion: f64) -> FieldSpec {
+    let mut field = field(0.0, true, &["A_terminal"], 1.0);
+    field.diffusion = Coefficient::Constant(diffusion);
+    field
 }
 
 /// The transport of `plan` on one CPU thread, in double precision.

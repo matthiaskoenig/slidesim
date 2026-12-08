@@ -522,6 +522,14 @@ describe('the source of a result/2 store', () => {
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
       /result\/1 is no longer read: rerun with this slidesim/,
     )
+    // a store of the voxel engine: named, not taken for a broken result/2
+    await writeFile(
+      join(path, 'zarr.json'),
+      JSON.stringify({ ...root, attributes: { slidesim: { contract: 'result/3' } } }),
+    )
+    await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
+      /a result\/3 store of the voxel engine, which this viewer does not read yet/,
+    )
   })
 
   test('zarr_source_read_aborted_in_flight_rejects_and_the_source_lives_on', async () => {

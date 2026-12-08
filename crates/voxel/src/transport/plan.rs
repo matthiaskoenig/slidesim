@@ -26,7 +26,7 @@ use rayon::prelude::*;
 use super::device_plan::Upwind;
 use super::order::SweepOrder;
 pub(crate) use super::wells::{PlanWells, WellLink};
-use crate::perfusion::PerfusionSolution;
+use crate::perfusion::{PerfusionSolution, VolumeSource};
 use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
 use crate::wells::BallSum;
 use crate::{Grid, PerfusionProblem, VoxelError, WellSizes};
@@ -271,10 +271,14 @@ pub struct TransportPlan {
     /// The faces of the cells, each an index into the faces and then the boundary faces
     /// (`faces.len() + b` for the boundary face `b`), ascending within a cell.
     pub(crate) links: Vec<u32>,
+    /// The volume source of each tissue cell in um^3/s ([`TransportPlan::source`]), the volume
+    /// its out-flows carry beyond its in-flows; empty where the perfusion has no source or the
+    /// field is not advected.
+    pub(crate) source: Vec<f64>,
     /// The continuity residual of each cell in um^3/s: the flows out of it less the flows into
-    /// it over its faces (the boundary faces among them), each a sum in the order of its faces.
-    /// The scheme adds `u_c * continuity_c` to the cell's rate, so a constant field stays
-    /// constant whatever the perfusion's residual (R19).
+    /// it over its faces (the boundary faces among them), each a sum in the order of its faces,
+    /// less its volume source. The scheme adds `u_c * continuity_c` to the cell's rate, so a
+    /// constant field stays constant whatever the perfusion's residual (R19).
     pub(crate) continuity: Vec<f64>,
     /// The concentration of every cell at time 0, in mM.
     pub(crate) initial: f64,
@@ -293,8 +297,8 @@ pub struct TransportPlan {
 }
 
 /// The sizes of the plan of a field through a problem ([`PlanSizes::of`]), which neither the
-/// field nor the flows change: known as soon as the problem is assembled, before its perfusion
-/// is solved.
+/// field nor the flows change but for the volume source ([`PlanSizes::source`]): known as soon as
+/// the problem is assembled, before its perfusion is solved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanSizes {
     /// The voxels of the grid.
@@ -317,6 +321,11 @@ pub struct PlanSizes {
     pub boundary_faces: u64,
     /// The boundaries: the bead tags where the problem has beads, and the roots.
     pub boundaries: u64,
+    /// Whether the tissue cells have a volume source ([`TransportPlan::source`], from the
+    /// perfusion's [`VolumeSource`]): the flows on a device hold a `REAL` per cell for it.
+    /// [`PlanSizes::of`] counts none, the problem does not carry the source: the perfusion's
+    /// solution does.
+    pub source: bool,
 }
 
 impl PlanSizes {
@@ -372,6 +381,7 @@ impl PlanSizes {
             boundaries: beads + count(graph.roots.len()),
             well_links: problem.wells.links_total(&problem.fractions.tissue),
             wells: problem.wells.sizes(),
+            source: false,
         }
     }
 }
@@ -456,7 +466,7 @@ pub fn check_step(
     field: &FieldSpec,
     dt: f64,
 ) -> Result<f64, VoxelError> {
-    let tissue = TissueCoefficients::of(problem, &voxel_field(field)?);
+    let tissue = TissueCoefficients::of(problem, &voxel_field(field, None)?);
     let (bound, voxel) = diffusion_bound(problem, &tissue);
     step_within(&field.id, dt, bound, voxel, problem.grid.dims)?;
     Ok(bound)
@@ -600,7 +610,7 @@ impl TransportPlan {
         field: &FieldSpec,
         options: &VoxelOptions,
     ) -> Result<TransportPlan, VoxelError> {
-        let coefficients = voxel_field(field)?;
+        let coefficients = voxel_field(field, None)?;
         if field.advection {
             check_flow(problem, flow)?;
         }
@@ -621,6 +631,12 @@ impl TransportPlan {
         let node_cell = |n: u32| (tissue_cells as u32) + n;
         let tissue = TissueCoefficients::of(problem, &coefficients);
         let storage = storages(problem, &voxel_cell, tissue_cells, &tissue)?;
+        let source = match &flow.volume_source {
+            Some(volume) if field.advection => {
+                sources(problem, volume, &voxel_cell, tissue_cells, &tissue)
+            }
+            _ => Vec::new(),
+        };
 
         let (mut faces, mut boundary_faces) =
             tissue_faces(problem, flow, field.advection, &voxel_cell, &tissue);
@@ -676,6 +692,7 @@ impl TransportPlan {
             porosity: tissue.porosity,
             grid: problem.grid,
             storage,
+            source,
             faces,
             tissue_faces: tissue_face_count,
             boundary_faces,
@@ -699,15 +716,51 @@ impl TransportPlan {
     /// The plan with the step `dt` in s of the implicit sweep ([`crate::transport`]): first-order
     /// upwind backward Euler, solved exactly by one pass over the wavefronts of its order
     /// ([`TransportPlan::order`]), the diffusion explicit. Any step solves the advection; the
-    /// diffusion bounds it ([`TransportPlan::bound_dt`]).
+    /// diffusion bounds it ([`TransportPlan::bound_dt`]), and so does a sink its in-flow cannot
+    /// carry ([`TransportPlan::source`]): a cell takes `S_c + dt q_out` with `q_out = q_in + Q_c`
+    /// as the denominator of its step, which must stay above 0.
     ///
-    /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive;
-    /// [`VoxelError::Step`] for a step above the diffusion bound, naming the field, the bound and
-    /// the voxel of its worst cell.
+    /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive, and for a
+    /// step at which a tissue cell has `S_c + dt q_out <= 0`, naming the voxel of the first such
+    /// cell, its in-flow and its source; [`VoxelError::Step`] for a step above the diffusion
+    /// bound, naming the field, the bound and the voxel of its worst cell.
     pub fn with_step(mut self, dt: f64) -> Result<TransportPlan, VoxelError> {
         step_within(&self.field, dt, self.bound, self.bound_voxel, self.dims)?;
+        self.sinks_within(dt)?;
         self.dt = dt;
         Ok(self)
+    }
+
+    /// Checks that each tissue cell's in-flow carries its sink at the step `dt` s: `S_c + dt
+    /// (q_in + Q_c) > 0` with the sum of its in-flows `q_in` ([`TransportPlan::in_flows`]) and
+    /// its source `Q_c`. A cell whose sink exceeds its in-flow (a stagnant voxel, or one of little
+    /// flow where the perfusion's residual is the larger) has `q_out < 0` and steps exactly and
+    /// positively below the step at which the denominator reaches 0.
+    ///
+    /// Errors: [`VoxelError::Contract`] naming the voxel of the first cell, in the order of the
+    /// voxels, whose denominator is not above 0, its in-flow and its source.
+    fn sinks_within(&self, dt: f64) -> Result<(), VoxelError> {
+        if self.source.is_empty() {
+            return Ok(());
+        }
+        let in_flows = self.in_flows();
+        let short = |c: usize| {
+            let room = self.storage[c] + dt * (in_flows[c] + self.source[c]);
+            room <= 0.0 || room.is_nan()
+        };
+        let Some(c) = (0..self.tissue_cells).find(|&c| short(c)) else {
+            return Ok(());
+        };
+        let voxel = (self.voxel_cell.iter())
+            .position(|&cell| cell as usize == c)
+            .expect("a tissue cell has a voxel");
+        Err(sink_error(
+            self.dims,
+            voxel,
+            in_flows[c],
+            self.source[c],
+            dt,
+        ))
     }
 
     /// The longest step of the implicit sweep in s, at which the explicit diffusion of every cell
@@ -883,7 +936,8 @@ impl TransportPlan {
         self.storage.len()
     }
 
-    /// The sizes of the plan ([`PlanSizes::of`] of its problem).
+    /// The sizes of the plan ([`PlanSizes::of`] of its problem, with its source where it has
+    /// one).
     pub fn sizes(&self) -> PlanSizes {
         let count = |n: usize| n as u64;
         let nodes = self.cells() - self.tissue_cells;
@@ -902,6 +956,7 @@ impl TransportPlan {
             boundaries: count(self.boundaries.len()),
             well_links,
             wells,
+            source: !self.source.is_empty(),
         }
     }
 
@@ -997,10 +1052,20 @@ impl TransportPlan {
         &self.boundaries
     }
 
+    /// The volume source of each tissue cell in um^3/s, of the perfusion's
+    /// ([`PerfusionSolution::volume_source`], [`VolumeSource::at`]): the volume its out-flows
+    /// carry beyond its in-flows, positive where agent-free water enters the cell and negative
+    /// where it leaves it. Empty where the perfusion has none or the field is not advected; the
+    /// nodes have none.
+    pub fn source(&self) -> &[f64] {
+        &self.source
+    }
+
     /// The continuity residual of each cell in um^3/s: its net volumetric outflow, the flows
-    /// out of it less the flows into it over its faces and boundary faces. It would be 0 for
-    /// steady flows that conserve volume exactly; the perfusion's flows do so per cell only to
-    /// its residual and their rounding. The transport compensates it ([`crate::transport`]).
+    /// out of it less the flows into it over its faces and boundary faces, less its volume source
+    /// ([`TransportPlan::source`]). It would be 0 for steady flows that carry the source exactly;
+    /// the perfusion's flows do so per cell only to its residual and their rounding. The
+    /// transport compensates it ([`crate::transport`]).
     pub fn continuity(&self) -> &[f64] {
         &self.continuity
     }
@@ -1014,9 +1079,10 @@ impl TransportPlan {
             .fold(0.0, f64::max)
     }
 
-    /// The net volumetric outflow of each cell ([`TransportPlan::continuity`]), a sum over its
-    /// faces in the order of its row: the negative of the net inflow the update sums, so that a
-    /// constant field's fluxes and its compensation cancel to rounding.
+    /// The net volumetric outflow of each cell less its volume source
+    /// ([`TransportPlan::continuity`]), a sum over its faces in the order of its row: the
+    /// negative of the net inflow the update sums, so that a constant field's fluxes and its
+    /// compensation cancel to rounding where nothing enters or leaves but the flows.
     fn net_outflows(&self) -> Vec<f64> {
         self.net_outflows_of(|q| q)
     }
@@ -1024,7 +1090,8 @@ impl TransportPlan {
     /// The net volumetric outflow of each cell of the flows `held(q)` of its faces (the flows
     /// as a device holds them: the plan's in double, each rounded to float in single), summed
     /// in double in the order of each cell's row, a node's links of each of its wells in the
-    /// shape of every ball sum ([`crate::wells::ball_sum`]): the one definition of the
+    /// shape of every ball sum ([`crate::wells::ball_sum`]), less the cell's volume source
+    /// `held(Q_c)` ([`TransportPlan::source`]) where the plan has one: the one definition of the
     /// continuity residual (R19) of every device, so a constant field stays constant to the
     /// sums' rounding with the flows the device steps with.
     pub(crate) fn net_outflows_of(&self, held: impl Fn(f64) -> f64 + Sync) -> Vec<f64> {
@@ -1060,15 +1127,48 @@ impl TransportPlan {
                 for &f in bounds {
                     inflow += held(self.boundary_faces[f as usize - n_faces].flow);
                 }
-                -inflow
+                match self.source.get(c) {
+                    Some(&source) => -inflow - held(source),
+                    None => -inflow,
+                }
             })
             .collect()
     }
 }
 
-/// Checks that `flow` has the arrays of the solution of `problem`.
+/// The refusal of the step `dt` s at which the tissue cell of the voxel `voxel` of a grid of
+/// `dims` voxels, of the in-flow `q_in` and the volume source `source` in um^3/s, has `S_c + dt
+/// (q_in + Q_c) <= 0` ([`TransportPlan::with_step`]): the one message of the CPU and of a device
+/// ([`super::Transport::on_device`]).
+pub(crate) fn sink_error(
+    dims: [usize; 3],
+    voxel: usize,
+    q_in: f64,
+    source: f64,
+    dt: f64,
+) -> VoxelError {
+    invalid(format!(
+        "the cell of voxel {:?}: its in-flow {q_in} um^3/s cannot carry its sink {source} um^3/s \
+         at the step {dt} s",
+        crate::grid::ijk(dims, voxel),
+    ))
+}
+
+/// Checks that `flow` has the arrays of the solution of `problem`, the bits of its volume
+/// source's voxels among them (a word per 64 voxels).
 fn check_flow(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Result<(), VoxelError> {
     let n = problem.grid.len();
+    let bits = (flow.volume_source.as_ref()).and_then(|source| source.voxels.as_ref());
+    if let Some(bits) = bits
+        && bits.len() != n.div_ceil(64)
+    {
+        return Err(invalid(format!(
+            "the volume source of the perfusion has bits for {} voxels in its words of 64, the \
+             problem's {n} voxels need {} words",
+            64 * bits.len(),
+            n.div_ceil(64)
+        )));
+    }
     let wells = problem.wells.is_empty()
         || (flow.tissue_pa.len() == n && flow.node_pa.len() == problem.graph.nodes.len());
     let alike = flow.face_flux.iter().all(|q| q.len() == n)
@@ -1154,6 +1254,25 @@ fn storages(
         storage.push(s);
     }
     Ok(storage)
+}
+
+/// The volume source of each tissue cell in um^3/s: `volume` at the cell's voxel with its tissue
+/// fraction and the voxel's volume ([`VolumeSource::at`]).
+fn sources(
+    problem: &PerfusionProblem,
+    volume: &VolumeSource,
+    voxel_cell: &[u32],
+    tissue_cells: usize,
+    coefficients: &TissueCoefficients,
+) -> Vec<f64> {
+    let tissue = &problem.fractions.tissue;
+    let mut source = vec![0.0; tissue_cells];
+    for (v, &cell) in voxel_cell.iter().enumerate() {
+        if cell != NONE {
+            source[cell as usize] = volume.at(v, tissue[v], coefficients.volume);
+        }
+    }
+    source
 }
 
 /// The face of `kind` between the cells `a` and `b` with the flow `q` from `a` to `b`, oriented
@@ -1358,6 +1477,7 @@ pub(crate) mod tests {
             residual: 0.0,
             imbalance: 0.0,
             imbalance_tolerance: 0.0,
+            volume_source: None,
         };
         (problem, flow)
     }
@@ -1433,6 +1553,7 @@ pub(crate) mod tests {
             residual: 0.0,
             imbalance: 0.0,
             imbalance_tolerance: 0.0,
+            volume_source: None,
         };
         let field: FieldSpec = serde_json::from_str(
             r#"{"id": "u", "diffusion": 0.0, "porosity": 0.5, "advection": true}"#,

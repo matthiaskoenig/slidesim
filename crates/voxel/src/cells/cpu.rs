@@ -7,7 +7,9 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use super::coupling::{CellScratch, CellState, HostIntegrator, Voxel, couple};
-use super::{CellAmounts, CellInitial, CellModel, CellStats, EachState, failure, size};
+use super::{
+    CellAmounts, CellInitial, CellModel, CellStats, EachState, PhaseShares, failure, size,
+};
 use crate::VoxelError;
 use crate::reduce::{Accumulator, Neumaier, grid_sum};
 use crate::transport::plan::NONE;
@@ -25,6 +27,8 @@ pub struct CpuCells {
     integrator: HostIntegrator<f64>,
     /// The plan of the transport the cells exchange with.
     plan: Arc<TransportPlan>,
+    /// The shares of the tissue's phases, the blood's the plan's porosity.
+    shares: PhaseShares,
     /// The pool the blocks run on.
     pool: ThreadPool,
     /// The voxel of each cell, its position in the whole grid ([`crate::Grid::index`]).
@@ -49,15 +53,16 @@ struct Block {
 }
 
 impl CpuCells {
-    /// The cells of the tissue cells of the plan `plan` with the cell model `model` on a pool of
-    /// `threads` threads, each cell's stored states from [`CellModel::initial`] in its voxel, its
-    /// step 0.
+    /// The cells of the tissue cells of the plan `plan` with the cell model `model` and the
+    /// tissue's phases `shares` (the blood's the plan's porosity) on a pool of `threads` threads,
+    /// each cell's stored states from [`CellModel::initial`] in its voxel, its step 0.
     ///
     /// Errors: [`VoxelError::Cells`] where the host build of the model fails;
     /// [`VoxelError::Solver`] where the pool cannot be built.
     pub(crate) fn new(
         model: Arc<CellModel>,
         plan: Arc<TransportPlan>,
+        shares: PhaseShares,
         threads: usize,
     ) -> Result<CpuCells, VoxelError> {
         let integrator = HostIntegrator::new(&model)?;
@@ -71,12 +76,13 @@ impl CpuCells {
             }
         }
         let width = model.stored.len() + 1;
+        let volume = plan.grid.voxel_volume_um3();
         let mut cells = vec![0.0; voxels.len() * width];
         for (cell, &v) in cells.chunks_mut(width).zip(&voxels) {
             let t = f64::from(plan.tissue[v as usize]);
             for (value, &k) in cell[1..].iter_mut().zip(&model.stored) {
                 *value = match model.initial[k] {
-                    CellInitial::Concentration(c) => c * size(&model, plan.porosity, k, t),
+                    CellInitial::Concentration(c) => c * size(&model, shares, k, t, volume),
                     CellInitial::Value(value) => value,
                 };
             }
@@ -85,6 +91,7 @@ impl CpuCells {
             model,
             integrator,
             plan,
+            shares,
             pool,
             voxels,
             cells,
@@ -106,8 +113,13 @@ impl CpuCells {
     /// stepped, a failing block up to its failing cell), so the run cannot continue from them.
     pub(crate) fn step(&mut self, u: &mut [f64], t0: f64, t1: f64) -> Result<(), VoxelError> {
         let width = self.model.stored.len() + 1;
-        let (model, integrator, plan, voxels) =
-            (&self.model, &self.integrator, &self.plan, &self.voxels);
+        let (model, integrator, plan, voxels, shares) = (
+            &self.model,
+            &self.integrator,
+            &self.plan,
+            &self.voxels,
+            self.shares,
+        );
         let volume = plan.grid.voxel_volume_um3();
         let cells = &mut self.cells;
         let blocks: Vec<Block> = self.pool.install(|| {
@@ -121,7 +133,7 @@ impl CpuCells {
                         let c = b * BLOCK + i;
                         let voxel = Voxel {
                             tissue: plan.tissue[voxels[c] as usize],
-                            porosity: plan.porosity,
+                            shares,
                             volume,
                             storage: plan.storage[c],
                         };
@@ -204,7 +216,8 @@ impl CpuCells {
         states: &[usize],
         each: &mut EachState<'_>,
     ) -> Result<(), VoxelError> {
-        let (model, plan) = (&self.model, &self.plan);
+        let (model, plan, shares) = (&self.model, &self.plan, self.shares);
+        let volume = plan.grid.voxel_volume_um3();
         for &j in states {
             let k = model.stored[j];
             let values = self.pool.install(|| {
@@ -214,7 +227,7 @@ impl CpuCells {
                         None => f32::NAN,
                         Some(y) => {
                             let t = f64::from(plan.tissue[v]);
-                            as_value(y[j] / size(model, plan.porosity, k, t))
+                            as_value(y[j] / size(model, shares, k, t, volume))
                         }
                     })
                     .collect()

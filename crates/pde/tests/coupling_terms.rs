@@ -10,7 +10,7 @@
 mod common;
 
 use common::{ceed, unit_cube, unit_square};
-use contracts::{BoundarySpec, Coefficient, Condition, FieldSpec, SolverOptions, TimeSpec};
+use contracts::{BoundarySpec, Coefficient, Condition, FieldSpec, Phase, SolverOptions, TimeSpec};
 use maps::Maps;
 use mesh::Mesh;
 use pde::{Exchange, Inputs, MassBalance, Problem};
@@ -48,6 +48,7 @@ fn field(initial: f64, left: Option<f64>) -> FieldSpec {
         decay: Coefficient::Constant(0.0),
         source: Coefficient::Constant(0.0),
         porosity: Coefficient::Constant(POROSITY),
+        phase: Phase::Blood,
         advection: false,
         initial,
         boundaries: left

@@ -5,12 +5,15 @@
 //! The program of a cell model is its CUDA source ([`CellModel::source`], whose per-point entry
 //! the kernel calls in the same translation unit), the model's constants written after it as
 //! constant arrays and numbers (the laws, the stored states, their starts and compartments, the
-//! parameters, the tolerances; each double as the hexadecimal literal of its bits), then
+//! parameters, the relative tolerance; each double as the hexadecimal literal of its bits), then
 //! `kernels/reduce.cuh` and `kernels/cells.cu`. It is compiled through [`CudaDevice::module`]
 //! under the name `cells-<the first 16 hexadecimal digits of the SHA-256 of the program and its
 //! defines>` with `-DCELL_POINT=<the per-point entry>`, `-DCELL_N=<states>`,
 //! `-DCELL_LINK=<the coupled state>` and `-DCELL_MAX_STEPS=<CellModel::max_steps>`: one module
-//! per model, its tolerances and its budget of step attempts, the same model once per device.
+//! per model, its relative tolerance and its budget of step attempts, the same model once per
+//! device. What depends on the run, the shares of the tissue's phases, the voxel's volume and the
+//! integrator's absolute tolerance ([`CellModel::integration_atol`]), the kernels take as
+//! arguments.
 //!
 //! The cells keep per slot (the nodes' unused) their stored states and their step in `REAL`; a
 //! split step reads and writes the transport's blood ([`DeviceBlood`]) in place, after the steps
@@ -29,7 +32,8 @@ use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 
 use super::{
-    CellAmounts, CellCompartment, CellInitial, CellModel, CellStats, EachState, failure, size,
+    CellAmounts, CellCompartment, CellInitial, CellModel, CellStats, EachState, LITRES_PER_UM3,
+    PhaseShares, failure, size,
 };
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, CELL_COUNTS, Released, cells_bytes, cells_part};
@@ -57,9 +61,11 @@ const _: () = assert!(CELL_THREADS.is_multiple_of(32) && AMOUNT_THREADS.is_multi
 #[derive(Debug, Clone, Copy, Default)]
 struct CellsArg {
     slots: u64,
-    porosity: f64,
+    blood: f64,
+    bile: f64,
     volume: f64,
     span: f64,
+    atol: f64,
     u: u64,
     reg: u64,
     word: u64,
@@ -68,8 +74,8 @@ struct CellsArg {
     counts: u64,
 }
 
-// The kernels' `Cells` holds 10 fields of 8 bytes.
-const _: () = assert!(std::mem::size_of::<CellsArg>() == 10 * 8);
+// The kernels' `Cells` holds 12 fields of 8 bytes.
+const _: () = assert!(std::mem::size_of::<CellsArg>() == 12 * 8);
 
 // SAFETY: plain old data of the kernels' `Cells`, field for field.
 unsafe impl DeviceRepr for CellsArg {}
@@ -155,7 +161,8 @@ impl DeviceCells {
     /// The cells of the tissue cells of the transport whose blood is `blood` on `flows`, with the
     /// cell model `model`, in the precision of the flows: the model's program compiled (or the
     /// module of the same program and defines found), each cell's stored states from
-    /// [`CellModel::initial`] in its voxel, its step 0.
+    /// [`CellModel::initial`] in its voxel, its step 0; the tissue's phases `shares`, the blood's
+    /// the porosity of the blood's field.
     ///
     /// Errors: [`VoxelError::Memory`] where the cells do not fit the device's free memory
     /// ([`cells_bytes`]), checked before anything is allocated; [`VoxelError::Cells`] for a
@@ -165,10 +172,15 @@ impl DeviceCells {
         model: Arc<CellModel>,
         blood: &DeviceBlood,
         flows: &FlowsIn,
+        shares: PhaseShares,
     ) -> Result<DeviceCells, VoxelError> {
         let inner: Box<dyn OnDevice> = match flows {
-            FlowsIn::Single(f) => Box::new(GpuCells::<f32>::new(model, blood, Arc::clone(f))?),
-            FlowsIn::Double(f) => Box::new(GpuCells::<f64>::new(model, blood, Arc::clone(f))?),
+            FlowsIn::Single(f) => {
+                Box::new(GpuCells::<f32>::new(model, blood, Arc::clone(f), shares)?)
+            }
+            FlowsIn::Double(f) => {
+                Box::new(GpuCells::<f64>::new(model, blood, Arc::clone(f), shares)?)
+            }
         };
         Ok(DeviceCells { inner })
     }
@@ -245,7 +257,8 @@ impl DeviceCells {
     /// ([`crate::transport::pyramid::Pyramid::image`]): level 0 its concentration in its
     /// compartment per voxel as [`DeviceCells::each_state`] gives it (`kernels/cells.cu`'s
     /// `state_level`), each coarse level weighted per `weight` by the voxels' share of the
-    /// cells' field's porosity; on their way to the host.
+    /// cells' field's porosity (the bile's weighed as the hepatocytes', [`ImageWeight`]); on
+    /// their way to the host.
     ///
     /// Errors: [`VoxelError::Cuda`] where a launch, the copy or a host buffer's allocation fails.
     pub(crate) fn image(
@@ -344,8 +357,8 @@ struct GpuCells<R: CellsReal> {
     flows: Arc<Flows<R>>,
     /// The registers of the transport's blood: with the flows, which transport it is.
     register: u64,
-    /// The field's porosity.
-    porosity: f64,
+    /// The shares of the tissue's phases, the blood's the field's porosity.
+    shares: PhaseShares,
     /// The volume of a voxel in um^3.
     volume: f64,
     /// The module of the kernels.
@@ -385,6 +398,7 @@ impl<R: CellsReal> GpuCells<R> {
         model: Arc<CellModel>,
         blood: &DeviceBlood,
         flows: Arc<Flows<R>>,
+        shares: PhaseShares,
     ) -> Result<GpuCells<R>, VoxelError> {
         let device = flows.device.clone();
         if !on_flows(blood, &flows) {
@@ -414,7 +428,7 @@ impl<R: CellsReal> GpuCells<R> {
             model,
             flows,
             register: blood.register,
-            porosity: blood.porosity,
+            shares,
             volume: blood.volume,
             module,
             k,
@@ -445,9 +459,11 @@ impl<R: CellsReal> GpuCells<R> {
         let stream = self.device.stream();
         CellsArg {
             slots: self.flows.cells as u64,
-            porosity: self.porosity,
+            blood: self.shares.blood,
+            bile: self.shares.bile,
             volume: self.volume,
             span,
+            atol: self.model.integration_atol(self.shares),
             u,
             reg,
             word: address(&self.flows.word, stream),
@@ -596,9 +612,10 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
     }
 
     fn each_state(&self, states: &[usize], each: &mut EachState<'_>) -> Result<(), VoxelError> {
-        let (model, porosity) = (&self.model, self.porosity);
-        let value =
-            |j: usize, y: R, t| as_value(y.to_f64() / size(model, porosity, model.stored[j], t));
+        let (model, shares, volume) = (&self.model, self.shares, self.volume);
+        let value = |j: usize, y: R, t| {
+            as_value(y.to_f64() / size(model, shares, model.stored[j], t, volume))
+        };
         self.per_voxel(states, f32::NAN, value, each)
     }
 
@@ -642,7 +659,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         let slot = address(&self.flows.voxel_slots, stream);
         let voxels = self.flows.sizes.voxels;
         let j = j as u64;
-        (self.flows.pyramid).image(weight, self.porosity, first, |out| {
+        (self.flows.pyramid).image(weight, self.shares.blood, first, |out| {
             let mut builder = stream.launch_builder(&self.k.state_level);
             builder.arg(&arg).arg(&slot).arg(&voxels).arg(&j).arg(&out);
             // SAFETY: the arguments are the kernel's, in number, type and order; the voxels'
@@ -734,7 +751,8 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
         CellCompartment::None => (0, 0.0),
         CellCompartment::Blood => (1, 0.0),
         CellCompartment::Cells => (2, 0.0),
-        CellCompartment::Fixed(size) => (3, size),
+        CellCompartment::Fixed(litres) => (3, litres),
+        CellCompartment::Bile => (4, 0.0),
     };
     let start = |k: usize| match model.initial[k] {
         CellInitial::Concentration(c) => (1, c),
@@ -747,6 +765,8 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
     for (name, value) in [
         ("CELL_STORED_N", stored.len()),
         ("CELL_P", model.source.parameter_ids.len()),
+        ("CELL_BILE", usize::from(model.bile)),
+        ("CELL_FIXED_N", model.fixed.len()),
         ("CELL_LAWS", laws.len()),
         ("CELL_AMOUNTS", model.amount_count()),
         ("CELL_COUPLED_N", coupled.len()),
@@ -754,11 +774,10 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
         constants += &format!("constexpr int {name} = {value};\n");
     }
     constants += &format!(
-        "constexpr double CELL_RTOL = {};\nconstexpr double CELL_ATOL = {};\n",
+        "constexpr double CELL_RTOL = {};\nconstexpr double CELL_LITRES_PER_UM3 = {};\n",
         literal(model.rtol, "the relative tolerance of the cell model")
             .map_err(VoxelError::Cells)?,
-        literal(model.atol, "the absolute tolerance of the cell model")
-            .map_err(VoxelError::Cells)?
+        literal(LITRES_PER_UM3, "litres per um^3").map_err(VoxelError::Cells)?
     );
     constants += &array("int", "CELL_STORED", &ints(&mut stored.iter().copied()));
     constants += &array(
@@ -776,6 +795,11 @@ fn program(model: &CellModel) -> Result<(String, String, Vec<String>), VoxelErro
     constants += &array("double", "CELL_LAW_W", &w);
     let parameters = doubles(&mut model.parameters.iter().copied(), "a parameter")?;
     constants += &array("double", "CELL_PARAMETER", &parameters);
+    let litres = doubles(
+        &mut model.fixed.iter().copied(),
+        "a fixed compartment's size",
+    )?;
+    constants += &array("double", "CELL_FIXED_LITRES", &litres);
     constants += &array(
         "int",
         "CELL_COMPARTMENT",

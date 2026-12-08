@@ -174,9 +174,10 @@ which only the full suite runs:
   of the flow on the tagged mesh and of its conservative velocity and the bound of the multigrid
   iterations, the emulated and the partitioned CPU sweeps of set 10 against the one-card sweep
   (of `voxel::emulate` the sweeps in double and in single and the passes counted where the values
-  differ, and `the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit`; the sweep in single in
-  its first steps and the twin of 2 cuts stay), and the 2-process runs of the mesh, the flow and
-  the multigrid.
+  differ, `the_partitioned_cpu_sweep_equals_the_whole_bit_for_bit` and
+  `a_partitioned_sweep_with_a_volume_source_equals_the_whole_bit_for_bit`; the sweep in single in
+  its first steps, the twin of 2 cuts and the box with a volume source stay), and the 2-process
+  runs of the mesh, the flow and the multigrid.
 
 They were about 567 s of the 915 s of test time on a CI runner when last measured, before the
 bytes of the driven coupling on 1 and 4 threads (about 80 s locally) joined and before the tests
@@ -198,6 +199,15 @@ stale:
 
 ```bash
 cargo run -p contracts --example write-schemas
+```
+
+The bile phase's variant of the gadoxetate cell model, `testdata/models/gdeobdtpa_liver_bile.xml`,
+is generated from `gdeobdtpa_liver.xml`; `scripts/tests/bile_variant_current.sh` (in
+`scripts/check.sh` and CI) fails when it is stale and prints the command that regenerates it:
+
+```bash
+uv run --no-project --with python-libsbml==5.20.4 python3 scripts/models/bile_variant.py \
+  testdata/models/gdeobdtpa_liver.xml testdata/models/gdeobdtpa_liver_bile.xml
 ```
 
 ## Lint

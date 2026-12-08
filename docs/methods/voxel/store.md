@@ -79,13 +79,24 @@ signal and the HU take the plain mean of their finite values, so that a coarser 
 MRI at a coarser resolution: level `mri_level` is the MRI volume, each voxel the mean signal of
 its \(2^m\) voxels on a side ([Observation](observation.md#mri-spoiled-gradient-echo)).
 
-A field at one output time is a whole pyramid, of which level 0 holds some 7/8 of the voxels and
-level 1 most of the rest. Where a study needs the full resolution at a few times only (the end
-of an infusion, a peak), `voxel.full_resolution_times` lists them: at the other output times
-the run writes the levels from 2 on, made from the same level 0 all the same, and the coarsest
-level always, so every time has some level, and a viewer falls back to the finest level a time
-has. The images `mri` and `ct` are written from level `mri_level` on at every output time, so the
-MRI volume has every output time.
+An image at one output time is a whole pyramid, of which level 0 holds some 7/8 of the voxels
+and level 1 most of the rest. A study chooses per output time which images are written and from
+which level, `voxel.images`: a list of entries `{"images", "times", "level"}`, an entry without
+`images` holding every image, without `times` every output time, `level` 0 by default. Image
+\(i\) at output time \(t\) is written from the least `level` of the entries holding both, down
+to the coarsest level, the coarse levels made from the same level 0 all the same; no entry
+holds them, it is not written at \(t\): no chunk, NaN where read, its range `null` at every
+level. Without entries every image is written at every output time from level 0. The planned
+viewer (below) draws an image at a time from the finest level that time holds, and at a time
+that holds no level of the image it draws nothing of it and says that the image is not written
+then, rather than show another time's values. A long run with outputs every 10 s writes, for example,
+the fields, the hepatocytes' agent and the MRI from level 1 every 10 s (a video at twice the
+voxel) and every image from level 0 at a few chosen times. The images `mri` and `ct` are written
+from at most level `mri_level` wherever they are, so the MRI volume is there whenever `mri` is.
+The run refuses an entry naming an image it does not make (a field it does not have, `mri`
+without `voxel.mri`, `ct` without `voxel.ct`, `cells.<state>` of a state the cells do not
+store), an output time not in `time.outputs`, times not strictly increasing or a level above
+the coarsest, before it reads the vessel set.
 
 ## Chunks and shards
 
@@ -125,7 +136,7 @@ from its level 0 on its own threads. On a GPU they are made on the device, in th
 double precision sums of the host's, from the concentration of each voxel's cell and its blood
 volume fraction \(\phi\, \theta_i\), so they are the host's bits (a NaN concentration of a run that
 diverged too), in a kernel on the sweep's stream after the step of the output time; the levels to be
-written (from level 0, or from level 2 at a time `voxel.full_resolution_times` does not list) are
+written (from the level `voxel.images` gives the field at the time) are
 copied to the host on a stream of their own into one of two page-locked host buffers, while the
 sweep steps on. The writer copies them from the buffer on its threads as it starts their output
 time, which frees the buffer for the next. The levels take some 9 bytes per voxel of device memory (the slot of each
@@ -143,6 +154,42 @@ writer, which compresses the last output time's five images after the steps.
 Set 10 measurements: the beads run at 1000 um (100 x 100 x 20 voxels) writes a store of 1.1 MB,
 at 400 um (250 x 250 x 50 voxels) 12 MB.
 
+### Dense outputs at 100 um
+
+A run of set 10 with trees and the cells at 100 um (1000 x 1000 x 200 voxels, levels 0 to 4,
+the gadoxetate model, the MRI at level 2) to 300 s with an output every 10 s (31 output times),
+on one RTX 4090 of hu-gpu in single precision (measured on 2026-12-08), with
+
+```json
+"images": [
+  {"images": ["ged", "cells.ged", "mri"], "level": 1},
+  {"times": [0, 300]}
+]
+```
+
+writes a store of 10.57 GB (`du -sb result.zarr`): 9.89 GB of images, 0.68 GB of properties,
+1.1 MB of vessels. The run takes 147 s and waits 9.7 s for the writer in all. The bytes of an image
+per output time, the mean over the output times after 0 (the store compresses a level of the
+blood's concentration to some 73 % of its 100 MB of `float` at level 1), and those of one output
+time at full resolution, at 300 s:
+
+| Image | level 1 | level 2 | level 3 | level 4 | levels 1 to 4 | level 0 at 300 s | all levels at 300 s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ged` | 73.5 MB | 9.5 MB | 1.2 MB | 0.17 MB | 84.4 MB | 563 MB | 647 MB |
+| `cells.ged` | 74.7 MB | 9.7 MB | 1.3 MB | 0.17 MB | 85.8 MB | 552 MB | 635 MB |
+| `mri` | 72.2 MB | 9.6 MB | 1.3 MB | 0.17 MB | 83.1 MB | 521 MB | 602 MB |
+| `cells.ged_lumen` | | | | | | 563 MB | 647 MB |
+| `cells.ged_bi` | | | | | | 1.0 MB | 1.4 MB |
+
+Projected to 181 output times (1800 s every 10 s) with a bile field added, written as the blood's
+field (from level 1 at every output time, about 84 MB each, and from level 0 at 0 and 1800 s):
+181 x (84.4 + 85.8 + 83.1 + 84.4) MB = 61.1 GB at the dense times, 2.9 GB more for level 0 of every
+image at the end and 0.7 GB of properties, about 65 GB per run: twice the 30 GB the long runs
+aim for. Level 2 at every output time costs some 11 MB per image (four images over 181 times:
+7.9 GB), level 1 some 84 MB, so a selection within 30 GB writes level 1 at fewer times, for example
+level 2 every 10 s with level 1 every 60 s (31 times) and level 0 at the end: about 6.5 + 10.5 +
+2.9 + 0.7 = 21 GB.
+
 ## Reading the pyramids
 
 !!! info "Planned"
@@ -152,8 +199,12 @@ at 400 um (250 x 250 x 50 voxels) 12 MB.
 A viewer opens a store as it opens an OME-Zarr slide and reads chunks as bricks. Per frame it
 picks for each visible region the level whose voxel projects to about one screen pixel, requests
 the missing bricks nearest first and draws with the best bricks already loaded (the coarsest
-level is always loaded, so a frame never waits): zooming into a region of the liver loads finer
-bricks of that region, as zooming into a slide loads finer tiles.
+level the time holds is loaded first, so a frame never waits): zooming into a region of the
+liver loads finer bricks of that region, as zooming into a slide loads finer tiles. A level the
+time does not hold (`voxel.images` writes the image there from a coarser level) is never
+requested, and at a time that holds no level of an image the image is not drawn: the viewer
+says it is not written at that time. Today's viewer reads `result/2` alone: it refuses a
+`result/3` store, saying it does not read the voxel engine's stores yet.
 
 ## References
 
