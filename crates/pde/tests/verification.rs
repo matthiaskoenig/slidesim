@@ -15,7 +15,7 @@ use std::f64::consts::PI;
 use std::rc::Rc;
 
 use common::{CUBE_SIDES, PIXELS, Scratch, ceed, unit_cube, unit_square};
-use contracts::{BoundarySpec, Coefficient, Condition, FieldSpec, SolverOptions, TimeSpec};
+use contracts::{BoundarySpec, Coefficient, Condition, FieldSpec, Phase, SolverOptions, TimeSpec};
 use maps::Maps;
 use mesh::{Mesh, MeshError};
 use pde::{Inputs, PdeError, PointData, Problem, Terms, Transport};
@@ -70,6 +70,7 @@ fn field_on(sides: &[&str], diffusion: f64, decay: f64) -> FieldSpec {
         decay: Coefficient::Constant(decay),
         source: Coefficient::Constant(0.0),
         porosity: Coefficient::Constant(1.0),
+        phase: Phase::Blood,
         advection: false,
         initial: 0.0,
         boundaries: sides
@@ -90,6 +91,7 @@ fn natural_field(decay: f64, boundaries: Vec<BoundarySpec>) -> FieldSpec {
         decay: Coefficient::Constant(decay),
         source: Coefficient::Constant(0.0),
         porosity: Coefficient::Constant(1.0),
+        phase: Phase::Blood,
         advection: false,
         initial: 0.0,
         boundaries,

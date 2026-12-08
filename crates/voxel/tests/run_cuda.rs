@@ -330,7 +330,7 @@ fn the_device_pyramid_equals_the_host_pyramid_bit_for_bit() {
         let options = Case::named(&format!("set10_{mode}_400um_bolus")).options();
         let dims = contracts::level_dims(problem.grid.dims);
         assert_eq!(dims.len(), 3);
-        let porosity = voxel_field(&field).unwrap().porosity;
+        let porosity = voxel_field(&field, None).unwrap().porosity;
         let weights: Vec<f32> = (problem.fractions.tissue.iter())
             .map(|&t| (porosity * f64::from(t)) as f32)
             .collect();
@@ -396,7 +396,7 @@ fn a_cuda_run_writes_what_its_fields_read() {
         )
         .unwrap();
         let dims = contracts::level_dims(problem.grid.dims);
-        let porosity = voxel_field(field).unwrap().porosity;
+        let porosity = voxel_field(field, None).unwrap().porosity;
         let weights: Vec<f32> = (problem.fractions.tissue.iter())
             .map(|&t| (porosity * f64::from(t)) as f32)
             .collect();

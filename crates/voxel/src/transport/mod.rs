@@ -497,7 +497,7 @@ impl Transport {
                 flows.precision()
             )));
         }
-        let coefficients = TissueCoefficients::of(problem, &voxel_field(field)?);
+        let coefficients = TissueCoefficients::of(problem, &voxel_field(field, None)?);
         let boundaries = plan::boundaries_of(problem, field, options)?;
         let (cells, count) = match &flows.inner {
             FlowsIn::Single(f) => (f.cells, f.boundaries),

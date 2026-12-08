@@ -10,7 +10,7 @@ mod common;
 
 use common::{Scratch, ceed, map_of, unit_cube, unit_cube_size, unit_square};
 use contracts::{
-    BoundarySpec, Coefficient, Condition, Direction, FieldSpec, Perfusion, PressureBoundary,
+    BoundarySpec, Coefficient, Condition, Direction, FieldSpec, Perfusion, Phase, PressureBoundary,
     SolverOptions, TimeSpec,
 };
 use maps::Maps;
@@ -102,6 +102,7 @@ impl Front {
             decay: Coefficient::Constant(0.0),
             source: Coefficient::Constant(0.0),
             porosity: Coefficient::Constant(1.0),
+            phase: Phase::Blood,
             advection: true,
             initial: 0.0,
             boundaries: vec![BoundarySpec {

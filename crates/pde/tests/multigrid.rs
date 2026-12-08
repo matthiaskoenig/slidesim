@@ -18,8 +18,8 @@ use std::rc::Rc;
 
 use ceed::{Ceed, DEFAULT_RESOURCE};
 use contracts::{
-    BoundarySpec, Coefficient, Condition, FieldSpec, LengthUnit, MeshSource, SCENE_VERSION, Scene,
-    SolverOptions, TimeSpec, Units,
+    BoundarySpec, Coefficient, Condition, FieldSpec, LengthUnit, MeshSource, Phase, SCENE_VERSION,
+    Scene, SolverOptions, TimeSpec, Units,
 };
 use maps::Maps;
 use mesh::Mesh;
@@ -471,6 +471,7 @@ fn tissue_field() -> FieldSpec {
         decay: Coefficient::Constant(K),
         source: Coefficient::Constant(0.0),
         porosity: Coefficient::Constant(1.0),
+        phase: Phase::Blood,
         advection: false,
         initial: 0.0,
         boundaries: vec![BoundarySpec {

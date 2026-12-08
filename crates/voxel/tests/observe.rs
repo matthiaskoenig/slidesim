@@ -108,7 +108,7 @@ impl Observed {
 
     /// The field's porosity.
     fn porosity(&self) -> f64 {
-        contracts::voxel_field(&self.field).unwrap().porosity
+        contracts::voxel_field(&self.field, None).unwrap().porosity
     }
 
     /// The place of the state `id` among the cells' stored states.

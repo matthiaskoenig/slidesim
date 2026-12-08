@@ -11,7 +11,7 @@ use std::f64::consts::PI;
 
 use common::{CUBE_SIDES, Scratch, ceed, map_of, unit_cube, unit_cube_size, unit_square};
 use contracts::{
-    BoundarySpec, Coefficient, Condition, Direction, FieldSpec, Perfusion, PressureBoundary,
+    BoundarySpec, Coefficient, Condition, Direction, FieldSpec, Perfusion, Phase, PressureBoundary,
     SolverOptions, TimeSpec,
 };
 use maps::Maps;
@@ -119,6 +119,7 @@ fn field(d: f64, k: f64, phi: f64, advection: bool, boundaries: Vec<BoundarySpec
         decay: Coefficient::Constant(k),
         source: Coefficient::Constant(0.0),
         porosity: Coefficient::Constant(phi),
+        phase: Phase::Blood,
         advection,
         initial: 0.0,
         boundaries,

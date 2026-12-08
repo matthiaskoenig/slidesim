@@ -10,8 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CellsSpec, Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion, Scene,
-    Study, TimeSpec, VESSEL_ARRAYS,
+    Bile, CellsSpec, Coefficient, Condition, ContractError, FieldSpec, MeshSource, Perfusion,
+    Phase, Scene, Study, TimeSpec, VESSEL_ARRAYS,
 };
 
 fn invalid(message: String) -> ContractError {
@@ -501,41 +501,51 @@ impl MriProtocol {
     }
 }
 
-/// A field as an MRI contrast agent.
+/// A field as an MRI contrast agent. The field's phase decides its compartments: a field of the
+/// blood phase is in the blood, the lumen of the trees A, P and V and (the cells' field) the
+/// cells; a field of the bile phase in the bile and the lumen of the tree B.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MriAgent {
     /// Id of a field of the study.
     pub field: String,
     /// The species of the cell model whose amount in the cells is the agent's concentration
-    /// there: required for the field the cells couple to (`cells.species`), refused for every
-    /// other field and without `cells`; a species state in `cells.volumes.cells`, checked when
-    /// the model loads.
+    /// there: required for the field of the blood phase the cells couple to (`cells.species`),
+    /// refused for every other field (a field of the bile phase included) and without `cells`;
+    /// a species state in `cells.volumes.cells`, checked when the model loads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_species: Option<String>,
-    /// The r1 in 1/(mM s) per compartment. Defaults: cells [`GADOXETATE_R1_CELLS`], blood the
-    /// table's at `field_t` ([`MriProtocol::blood_r1`]), lumen the blood's.
+    /// The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`
+    /// for a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each
+    /// other one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile the table's
+    /// at `field_t` ([`MriProtocol::blood_r1`]), lumen the blood's or the bile's.
     #[serde(default)]
     pub r1: Shares,
-    /// The r2* in 1/(mM s) per compartment. Default 0 in each: the model fixes T2*.
+    /// The r2* in 1/(mM s) per compartment of the field's phase, as `r1`. Default 0 in each: the
+    /// model fixes T2*.
     #[serde(default)]
     pub r2s: Shares,
 }
 
-/// A value per compartment of a voxel: the blood of its tissue, the lumen of its vessels and its
-/// cells; each absent one takes its default.
+/// A value per compartment of a voxel: the blood of its tissue, the lumen of its vessels, its
+/// cells and the bile of its tissue; each absent one takes its default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Shares {
-    /// In the blood of the tissue.
+    /// In the blood of the tissue, for a field of the blood phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blood: Option<f64>,
-    /// In the lumen of the vessels.
+    /// In the lumen of the vessels: of A, P and V for a field of the blood phase, of B for a
+    /// field of the bile phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lumen: Option<f64>,
-    /// In the cells.
+    /// In the cells, for a field of the blood phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cells: Option<f64>,
+    /// In the bile of the tissue, for a field of the bile phase; default the blood table's r1 at
+    /// `field_t` ([`MriProtocol::blood_r1`]) for `r1`, 0 for `r2s`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bile: Option<f64>,
 }
 
 /// The protocol of a CT attenuation image: the tissue's attenuation without agent and what each
@@ -551,11 +561,11 @@ pub struct CtProtocol {
     pub agents: Vec<CtAgent>,
 }
 
-/// A field as a CT contrast agent.
+/// A field as a CT contrast agent, of a field of the blood phase: `k` holds no share in bile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CtAgent {
-    /// Id of a field of the study.
+    /// Id of a field of the study, of the blood phase.
     pub field: String,
     /// The species of the cell model whose amount in the cells is the agent's concentration
     /// there, as for [`MriAgent::cell_species`].
@@ -595,6 +605,12 @@ impl VoxelOptions {
                     "{at}: the study has no field '{}', its fields are [{}]",
                     inflow.field,
                     ids.join(", ")
+                )));
+            }
+            if phase_of(fields, &inflow.field) == Some(Phase::Bile) {
+                return Err(invalid(format!(
+                    "{at}: a field of the bile phase has no inflow, its one boundary is the \
+                     outflow at B_root"
                 )));
             }
             if !pairs.insert((inflow.tag.as_str(), inflow.field.as_str())) {
@@ -713,45 +729,58 @@ impl VoxelOptions {
                 }
             }
         }
-        let coupled = cells
-            .and_then(|c| c.species.first())
-            .map(|l| l.field.as_str());
+        // The link of the blood phase, the field whose agent the cells hold.
+        let coupled = cells.and_then(|c| {
+            (c.species.iter().enumerate())
+                .find(|(_, l)| phase_of(fields, &l.field) == Some(Phase::Blood))
+                .map(|(i, l)| (i, l.field.as_str()))
+        });
+        let coupled_field = coupled.map(|(_, f)| f);
+        let coupled_key = coupled.map_or_else(
+            || "cells.species[0].field".to_string(),
+            |(i, _)| format!("cells.species[{i}].field"),
+        );
+        // The checks of every agent; returns the phase of its field.
         let agent_checks = |key: &str,
                             n: usize,
                             field: &str,
                             cell_species: &Option<String>,
                             agents: &mut HashSet<String>|
-         -> Result<(), ContractError> {
+         -> Result<Phase, ContractError> {
             let at = format!("voxel.{key}.agents[{n}] (field '{field}')");
-            if !fields.iter().any(|f| f.id == field) {
+            let Some(phase) = phase_of(fields, field) else {
                 let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
                 return Err(invalid(format!(
                     "{at}: the study has no field '{field}', its fields are [{}]",
                     ids.join(", ")
                 )));
-            }
+            };
             if !agents.insert(field.to_string()) {
                 return Err(invalid(format!(
                     "{at}: a second agent of the same field, whose terms would add: give one \
                      agent per field"
                 )));
             }
+            if phase == Phase::Bile {
+                if cell_species.is_some() {
+                    return Err(not_of_phase(key, n, field, phase, "cell_species"));
+                }
+                return Ok(phase);
+            }
             match (cell_species, cells) {
                 (Some(_), None) => Err(invalid(format!(
                     "{at}: cell_species is given but the study has no cells"
                 ))),
-                (None, Some(_)) if coupled == Some(field) => Err(invalid(format!(
-                    "{at}: the field is the one the cells take up (cells.species[0].field): \
-                     cell_species names the species whose amount in the cells is its \
-                     concentration there"
+                (None, Some(_)) if coupled_field == Some(field) => Err(invalid(format!(
+                    "{at}: the field is the one the cells take up ({coupled_key}): cell_species \
+                     names the species whose amount in the cells is its concentration there"
                 ))),
-                (Some(_), Some(_)) if coupled != Some(field) => Err(invalid(format!(
+                (Some(_), Some(_)) if coupled_field != Some(field) => Err(invalid(format!(
                     "{at}: cell_species is given, but only the agent of the field the cells take \
-                     up (cells.species[0].field '{}') has one: the cells hold that field's \
-                     agent alone",
-                    coupled.unwrap_or_default()
+                     up ({coupled_key} '{}') has one: the cells hold that field's agent alone",
+                    coupled_field.unwrap_or_default()
                 ))),
-                _ => Ok(()),
+                _ => Ok(phase),
             }
         };
         if let Some(mri) = &self.mri {
@@ -792,16 +821,31 @@ impl VoxelOptions {
             }
             let mut agents = HashSet::new();
             for (n, a) in mri.agents.iter().enumerate() {
-                agent_checks("mri", n, &a.field, &a.cell_species, &mut agents)?;
-                if mri.field_t.is_none() && a.r1.blood.is_none() {
+                let phase = agent_checks("mri", n, &a.field, &a.cell_species, &mut agents)?;
+                // The shares of the other phase's compartments.
+                for (what, shares) in [("r1", &a.r1), ("r2s", &a.r2s)] {
+                    let other = match phase {
+                        Phase::Blood => vec![("bile", shares.bile)],
+                        Phase::Bile => vec![("blood", shares.blood), ("cells", shares.cells)],
+                    };
+                    if let Some((compartment, _)) = other.iter().find(|(_, v)| v.is_some()) {
+                        let key = format!("{what}.{compartment}");
+                        return Err(not_of_phase("mri", n, &a.field, phase, &key));
+                    }
+                }
+                let (own, own_r1) = match phase {
+                    Phase::Blood => ("blood", a.r1.blood),
+                    Phase::Bile => ("bile", a.r1.bile),
+                };
+                if mri.field_t.is_none() && own_r1.is_none() {
                     return Err(invalid(format!(
-                        "voxel.mri.field_t is absent while voxel.mri.agents[{n}].r1.blood is: \
-                         give field_t, one of [{}] T, or r1.blood",
+                        "voxel.mri.field_t is absent while voxel.mri.agents[{n}].r1.{own} is: \
+                         give field_t, one of [{}] T, or r1.{own}",
                         strengths()
                     )));
                 }
                 for (what, shares) in [("r1", &a.r1), ("r2s", &a.r2s)] {
-                    for v in [shares.blood, shares.lumen, shares.cells]
+                    for v in [shares.blood, shares.lumen, shares.cells, shares.bile]
                         .into_iter()
                         .flatten()
                     {
@@ -823,7 +867,10 @@ impl VoxelOptions {
             }
             let mut agents = HashSet::new();
             for (n, a) in ct.agents.iter().enumerate() {
-                agent_checks("ct", n, &a.field, &a.cell_species, &mut agents)?;
+                let phase = agent_checks("ct", n, &a.field, &a.cell_species, &mut agents)?;
+                if phase == Phase::Bile {
+                    return Err(not_of_phase("ct", n, &a.field, phase, "k"));
+                }
                 if let Some(v) = a.k.iter().find(|v| !v.is_finite()) {
                     return Err(invalid(format!(
                         "voxel.ct.agents[{n}].k must be finite, got {v}"
@@ -833,6 +880,26 @@ impl VoxelOptions {
         }
         Ok(())
     }
+}
+
+/// The phase of the field `id` of `fields`; `None` where the study has no such field.
+fn phase_of(fields: &[FieldSpec], id: &str) -> Option<Phase> {
+    fields.iter().find(|f| f.id == id).map(|f| f.phase)
+}
+
+/// The refusal of `key` of the agent `n` of the protocol `protocol` (`mri`, `ct`), whose field
+/// is of `phase`: the key is for a field of the other phase.
+fn not_of_phase(protocol: &str, n: usize, field: &str, phase: Phase, key: &str) -> ContractError {
+    let other = match phase {
+        Phase::Blood => Phase::Bile,
+        Phase::Bile => Phase::Blood,
+    };
+    invalid(format!(
+        "voxel.{protocol}.agents[{n}] (field '{field}', phase {}): {key} is for a field of the {} \
+         phase",
+        phase.name(),
+        other.name()
+    ))
 }
 
 /// The name of a mesh source in a scene file.
@@ -847,8 +914,9 @@ fn format_name(mesh: &MeshSource) -> &'static str {
 }
 
 /// Checks a study against its scene for the voxel engine: the scene is a voxel grid, the study
-/// gives a perfusion the engine runs on it ([`check_voxel_perfusion`]), its fields are ones the
-/// transport takes ([`voxel_field`]) and none is named as an array of the store's vessel pieces
+/// gives a perfusion the engine runs on it ([`check_voxel_perfusion`]) and a bile section it runs
+/// ([`check_voxel_bile`]), its fields are ones the transport takes ([`voxel_field`]) and none is
+/// named as an array of the store's vessel pieces
 /// ([`VESSEL_ARRAYS`]), the default `voxel.curve_dt` of a study without `voxel` gives at most
 /// [`CURVE_TIMES_LIMIT`] curve times, and its fields and `voxel.inflow` name only the scene's
 /// inflow tags. It needs neither the vessel set nor the grid's voxels, so a run checks it before
@@ -856,7 +924,7 @@ fn format_name(mesh: &MeshSource) -> &'static str {
 ///
 /// `perfusion` is required. A field's boundaries are `dirichlet` concentrations on the inflow
 /// tags ([`VoxelTerminals::inflow_tags`]), as are the tags of `voxel.inflow`: the draining tree
-/// takes none.
+/// takes none, and a field of the bile phase none at all.
 pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     let MeshSource::Voxels(spec) = &scene.mesh else {
         return Err(invalid(format!(
@@ -879,6 +947,7 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
         )));
     };
     check_voxel_perfusion(spec, perfusion)?;
+    check_voxel_bile(study, spec)?;
     let inflow_only = |what: &str, tag: &str| {
         if inflow_tags.contains(&tag) {
             Ok(())
@@ -903,10 +972,11 @@ pub fn check_voxels(study: &Study, scene: &Scene) -> Result<(), ContractError> {
                 f.id
             )));
         }
+        // Before the tags: a field of the bile phase is refused any boundary for its phase.
+        voxel_field(f, study.bile.as_ref())?;
         for b in &f.boundaries {
             inflow_only(&format!("field '{}': boundary", f.id), &b.tag)?;
         }
-        voxel_field(f)?;
         if f.id == "mri" || f.id == "ct" {
             return Err(invalid(format!(
                 "field '{}': the id is the name of an array of the result's signals (mri, ct): \
@@ -980,6 +1050,63 @@ fn check_observation_grid(options: &VoxelOptions, spec: &VoxelSpec) -> Result<()
     Ok(())
 }
 
+/// Checks the `bile` section of a voxel study against the voxel grid `spec` (none: nothing to
+/// check): the bile drains through the biliary tree, which the beads mode does not simulate;
+/// `fraction` in (0, 1); `secretion_per_s`, `viscosity`, `k` and a
+/// `terminal_conductance_um3_per_s_pa` finite and > 0; `root_pressure_pa` finite; a
+/// `terminal_ball_um` of at least a voxel. [`check_voxels`] runs it before it checks the fields
+/// ([`voxel_field`], which checks the phases' shares against `fraction`); whether the vessel set
+/// has a tree B is known once it is read.
+pub fn check_voxel_bile(study: &Study, spec: &VoxelSpec) -> Result<(), ContractError> {
+    let Some(bile) = &study.bile else {
+        return Ok(());
+    };
+    if spec.terminals == VoxelTerminals::Beads {
+        return Err(invalid(
+            "bile: the bile phase drains through the biliary tree, which mesh.terminals 'beads' \
+             does not simulate: use 'trees'"
+                .into(),
+        ));
+    }
+    let f = bile.fraction;
+    if !(f > 0.0 && f < 1.0) {
+        return Err(invalid(format!("bile.fraction must be in (0, 1), got {f}")));
+    }
+    let positive = [
+        ("secretion_per_s", Some(bile.secretion_per_s)),
+        ("viscosity", Some(bile.viscosity)),
+        ("k", Some(bile.k)),
+        (
+            "terminal_conductance_um3_per_s_pa",
+            bile.terminal_conductance_um3_per_s_pa,
+        ),
+    ];
+    for (key, v) in positive {
+        if let Some(v) = v
+            && !(v.is_finite() && v > 0.0)
+        {
+            return Err(invalid(format!(
+                "bile.{key} must be finite and > 0, got {v}"
+            )));
+        }
+    }
+    let p = bile.root_pressure_pa;
+    if !p.is_finite() {
+        return Err(invalid(format!(
+            "bile.root_pressure_pa must be finite, got {p}"
+        )));
+    }
+    if let Some(r) = bile.terminal_ball_um
+        && (r.is_nan() || r < spec.voxel_um)
+    {
+        return Err(invalid(format!(
+            "bile.terminal_ball_um ({r}) is below the voxel ({} um)",
+            spec.voxel_um
+        )));
+    }
+    Ok(())
+}
+
 /// The smallest `cells.rtol` of cells which run in single precision: their states are single
 /// precision floats, which hold no tolerance below it.
 pub const SINGLE_CELLS_RTOL_MIN: f64 = 1e-4;
@@ -1004,41 +1131,72 @@ pub fn check_cells_precision(study: &Study, precision: Precision) -> Result<(), 
     Ok(())
 }
 
-/// Checks the `cells` section of a voxel study (none: nothing to check): one species of the
-/// cell model linked to one field of the study, whose porosity is below 1 (the cells' share of
-/// the tissue is `1 - porosity`), no area tags, parameters which are numbers, a
-/// `split_step` of `2 k time.dt` for an integer `k >= 1` (the cells run between two halves of
-/// whole transport steps), a curve step ([`Study::curve_dt`]) of a whole multiple of
-/// `split_step` (curve times cut no split step). The tolerances are positive numbers by
-/// [`Study::load`]; their bound in single precision depends on the device
-/// ([`check_cells_precision`]). [`check_voxels`] runs it.
+/// Checks the `cells` section of a voxel study (none: nothing to check): species of the cell model
+/// linked to fields of the study, one to a field of the blood phase, whose porosity is below 1 (the
+/// cells' share of the tissue is `1 - porosity`), and at most one to a field of the bile phase,
+/// whose species lives in `cells.volumes.bile`; `cells.volumes.bile` only with the study's `bile`
+/// (the bile's volume is its `fraction` of the tissue); no area tags, parameters which are numbers,
+/// a `split_step` of `2 k time.dt` for an integer `k >= 1` (the cells run between two halves of
+/// whole transport steps), a curve step ([`Study::curve_dt`]) of a whole multiple of `split_step`
+/// (curve times cut no split step). The tolerances are positive numbers by [`Study::load`]; their
+/// bound in single precision depends on the device ([`check_cells_precision`]). [`check_voxels`]
+/// runs it.
 pub fn check_voxel_cells(study: &Study) -> Result<(), ContractError> {
     let Some(cells) = &study.cells else {
         return Ok(());
     };
-    if cells.species.len() != 1 {
+    if cells.volumes.bile.is_some() && study.bile.is_none() {
+        return Err(invalid(
+            "cells.volumes.bile: the bile's volume is bile.fraction of the tissue, and the study \
+             has no bile section"
+                .into(),
+        ));
+    }
+    // The links with their fields, in the order of the study.
+    let mut linked = Vec::with_capacity(cells.species.len());
+    for (i, link) in cells.species.iter().enumerate() {
+        let Some(field) = study.fields.iter().find(|f| f.id == link.field) else {
+            let ids: Vec<&str> = study.fields.iter().map(|f| f.id.as_str()).collect();
+            return Err(invalid(format!(
+                "cells.species[{i}].field '{0}': the study has no field '{0}', its fields are \
+                 [{1}]",
+                link.field,
+                ids.join(", ")
+            )));
+        };
+        linked.push((i, link, field));
+    }
+    for phase in [Phase::Blood, Phase::Bile] {
+        let n = linked.iter().filter(|(_, _, f)| f.phase == phase).count();
+        if n > 1 {
+            return Err(invalid(format!(
+                "cells.species: the voxel engine couples at most one species per phase, got {n} \
+                 in '{}'",
+                phase.name()
+            )));
+        }
+    }
+    let Some(&(i, _, field)) = linked.iter().find(|(_, _, f)| f.phase == Phase::Blood) else {
+        return Err(invalid(
+            "cells.species: the cells need a species linked to a field of the blood phase".into(),
+        ));
+    };
+    if let Some((i, link, field)) = linked.iter().find(|(_, _, f)| f.phase == Phase::Bile)
+        && cells.volumes.bile.is_none()
+    {
         return Err(invalid(format!(
-            "cells.species: the voxel engine couples one species of the cell model with one \
-             field, got {}",
-            cells.species.len()
+            "cells.species[{i}] '{}': the species of the bile field '{}' lives in \
+             cells.volumes.bile, which the study does not give",
+            link.species, field.id
         )));
     }
-    let link = &cells.species[0];
-    let Some(field) = study.fields.iter().find(|f| f.id == link.field) else {
-        let ids: Vec<&str> = study.fields.iter().map(|f| f.id.as_str()).collect();
-        return Err(invalid(format!(
-            "cells.species[0].field '{0}': the study has no field '{0}', its fields are [{1}]",
-            link.field,
-            ids.join(", ")
-        )));
-    };
     // A porosity which is no number [`check_voxels`] refuses for the field.
     if let Coefficient::Constant(porosity) = field.porosity
         && porosity >= 1.0
     {
         return Err(invalid(format!(
             "field '{}': porosity {porosity} leaves the cells no share of the tissue (1 - \
-             porosity): the field the cells take up (cells.species[0].field) needs a porosity \
+             porosity): the field the cells take up (cells.species[{i}].field) needs a porosity \
              below 1",
             field.id
         )));
@@ -1121,23 +1279,49 @@ fn check_curve_times(curve_dt: f64, end: f64) -> Result<(), ContractError> {
 pub struct VoxelField {
     /// The diffusion coefficient in um^2/s.
     pub diffusion: f64,
-    /// The blood's share of the tissue.
+    /// The share of the tissue the field lives in: its phase's, the blood's porosity or the
+    /// bile's fraction.
     pub porosity: f64,
+    /// The phase of the tissue the field lives in.
+    pub phase: Phase,
 }
 
-/// The coefficients of `field` for the voxel engine's transport, which carries a field in the
-/// blood alone: constant coefficients (no table over a map), a diffusion coefficient finite and
-/// `>= 0` (0 for the engine's tests of advection alone, which build their fields by hand; a
-/// study refuses 0 as it loads, its fields' [`FieldSpec::diffusion`] `> 0`), a porosity (the
-/// blood's share of the tissue) in `(0, 1]`, no decay and no source (a cell's uptake belongs to
-/// the cell models), an initial concentration finite and `>= 0`, and `dirichlet` boundaries
-/// alone (no flux). [`check_voxels`] checks each field of a study with
-/// it, before a run reads its vessel set.
+/// The coefficients of `field` for the voxel engine's transport, which carries a field in one
+/// phase of the tissue, the blood or the bile of the study's `bile`: constant coefficients (no
+/// table over a map), a diffusion coefficient finite and `>= 0` (0 for the engine's tests of
+/// advection alone, which build their fields by hand; a study refuses 0 as it loads, its fields'
+/// [`FieldSpec::diffusion`] `> 0`), no decay and no source (a cell's uptake belongs to the cell
+/// models), an initial concentration finite and `>= 0`, and `dirichlet` boundaries alone (no
+/// flux). A field of the blood phase has a porosity (the blood's share of the tissue) in `(0,
+/// 1]`, with `bile` below `1 - bile.fraction` (the hepatocytes keep a share); a field of the
+/// bile phase needs `bile`, whose `fraction` is its share, gives no porosity of its own and no
+/// boundary (the bile has no inflow, it leaves at `B_root`). [`check_voxels`] checks each field
+/// of a study with it, before a run reads its vessel set.
 ///
 /// Errors: [`ContractError::Invalid`] naming the field and what it holds that the transport does
 /// not take.
-pub fn voxel_field(field: &FieldSpec) -> Result<VoxelField, ContractError> {
+pub fn voxel_field(field: &FieldSpec, bile: Option<&Bile>) -> Result<VoxelField, ContractError> {
     let id = &field.id;
+    if field.phase == Phase::Bile {
+        if bile.is_none() {
+            return Err(invalid(format!(
+                "field '{id}': phase 'bile' needs the study's bile section"
+            )));
+        }
+        if let Some(b) = field.boundaries.first() {
+            return Err(invalid(format!(
+                "field '{id}': a field of the bile phase has no inflow, its one boundary is the \
+                 outflow at B_root: remove boundary '{}'",
+                b.tag
+            )));
+        }
+        if field.porosity != Coefficient::Constant(1.0) {
+            return Err(invalid(format!(
+                "field '{id}': a field of the bile phase lives in bile.fraction of the tissue: \
+                 leave out its porosity"
+            )));
+        }
+    }
     let constant = |what: &str, c: &Coefficient| match c {
         Coefficient::Constant(value) => Ok(*value),
         Coefficient::Table(_) => Err(invalid(format!(
@@ -1150,13 +1334,27 @@ pub fn voxel_field(field: &FieldSpec) -> Result<VoxelField, ContractError> {
             "field '{id}': diffusion must be finite and >= 0, got {diffusion}"
         )));
     }
-    let porosity = constant("porosity", &field.porosity)?;
-    if !(porosity.is_finite() && porosity > 0.0 && porosity <= 1.0) {
-        return Err(invalid(format!(
-            "field '{id}': porosity, the blood's share of the tissue, must be in (0, 1], got \
-             {porosity}"
-        )));
-    }
+    let porosity = match (field.phase, bile) {
+        (Phase::Bile, Some(bile)) => bile.fraction,
+        _ => {
+            let porosity = constant("porosity", &field.porosity)?;
+            if !(porosity.is_finite() && porosity > 0.0 && porosity <= 1.0) {
+                return Err(invalid(format!(
+                    "field '{id}': porosity, the blood's share of the tissue, must be in (0, 1], \
+                     got {porosity}"
+                )));
+            }
+            if let Some(beta) = bile.map(|b| b.fraction)
+                && porosity + beta >= 1.0
+            {
+                return Err(invalid(format!(
+                    "field '{id}': porosity {porosity} and bile.fraction {beta} leave the \
+                     hepatocytes no share of the tissue: porosity + fraction must be below 1"
+                )));
+            }
+            porosity
+        }
+    };
     for (what, c) in [("decay", &field.decay), ("source", &field.source)] {
         let value = constant(what, c)?;
         if value != 0.0 {
@@ -1184,6 +1382,7 @@ pub fn voxel_field(field: &FieldSpec) -> Result<VoxelField, ContractError> {
     Ok(VoxelField {
         diffusion,
         porosity,
+        phase: field.phase,
     })
 }
 
@@ -1298,8 +1497,9 @@ pub fn names_voxel_scene(study_path: &Path) -> bool {
     crate::read_json(&scene).is_ok_and(|scene| scene["mesh"]["format"] == "voxels")
 }
 
-/// Checks a study against its scene for the finite elements: they run no voxel grid, and the
-/// options of the voxel engine mean nothing to them.
+/// Checks a study against its scene for the finite elements: they run no voxel grid and no bile
+/// phase (`bile`, a field of the bile phase, `cells.volumes.bile`), and the options of the voxel
+/// engine mean nothing to them.
 pub fn check_fem(study: &Study, scene: &Scene) -> Result<(), ContractError> {
     if let MeshSource::Voxels(_) = scene.mesh {
         return Err(invalid(
@@ -1314,6 +1514,26 @@ pub fn check_fem(study: &Study, scene: &Scene) -> Result<(), ContractError> {
              {}, which the finite elements run: leave voxel out",
             format_name(&scene.mesh)
         )));
+    }
+    if study.bile.is_some() {
+        return Err(invalid(
+            "bile: the finite elements have no bile phase".into(),
+        ));
+    }
+    if let Some(f) = study.fields.iter().find(|f| f.phase == Phase::Bile) {
+        return Err(invalid(format!(
+            "field '{}': the finite elements have no bile phase",
+            f.id
+        )));
+    }
+    if study
+        .cells
+        .as_ref()
+        .is_some_and(|c| c.volumes.bile.is_some())
+    {
+        return Err(invalid(
+            "cells.volumes.bile: the finite elements have no bile phase".into(),
+        ));
     }
     Ok(())
 }

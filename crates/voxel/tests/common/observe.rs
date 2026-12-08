@@ -37,6 +37,7 @@ pub fn mri(level: u32, cell_species: Option<&str>) -> MriProtocol {
                 blood: Some(R2S[0]),
                 lumen: Some(R2S[1]),
                 cells: Some(R2S[2]),
+                bile: None,
             },
         }],
         ..MriProtocol::default()

@@ -103,7 +103,9 @@ impl CellModel {
         let path = study_dir.join(&spec.model);
         let sbml = std::fs::read_to_string(&path)
             .map_err(|e| refused(format!("cannot read {}: {e}", path.display())))?;
-        // The guards of `contracts::check_voxel_cells`, in its words: the spec comes unchecked.
+        // The guards of `contracts::check_voxel_cells`: the spec comes unchecked. The engine
+        // couples one link, of the blood phase, until it runs the bile phase (a run refuses a
+        // study with bile before it loads the model).
         let [coupled] = spec.species.as_slice() else {
             return Err(refused(format!(
                 "cells.species: the voxel engine couples one species of the cell model with one \

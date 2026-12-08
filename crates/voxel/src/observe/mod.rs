@@ -259,7 +259,7 @@ impl Observation {
             .map(|f| {
                 Ok(ObservedField {
                     id: f.id.clone(),
-                    porosity: voxel_field(f)?.porosity,
+                    porosity: voxel_field(f, None)?.porosity,
                     cells: coupled == Some(f.id.as_str()),
                 })
             })

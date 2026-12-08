@@ -662,7 +662,7 @@ fn the_default_step_at_100_um() {
         (problem, flow)
     });
     let regions = Regions::columns(&problem.grid, case.lumen());
-    let cells = Cells::of_problem(&problem, voxel_field(&field).unwrap().porosity);
+    let cells = Cells::of_problem(&problem, voxel_field(&field, None).unwrap().porosity);
     let options = case.options();
     eprintln!("setup {:.1} s", start.elapsed().as_secs_f64());
     let sweep = |dt: f64, end: f64| {

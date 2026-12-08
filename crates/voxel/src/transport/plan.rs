@@ -456,7 +456,7 @@ pub fn check_step(
     field: &FieldSpec,
     dt: f64,
 ) -> Result<f64, VoxelError> {
-    let tissue = TissueCoefficients::of(problem, &voxel_field(field)?);
+    let tissue = TissueCoefficients::of(problem, &voxel_field(field, None)?);
     let (bound, voxel) = diffusion_bound(problem, &tissue);
     step_within(&field.id, dt, bound, voxel, problem.grid.dims)?;
     Ok(bound)
@@ -600,7 +600,7 @@ impl TransportPlan {
         field: &FieldSpec,
         options: &VoxelOptions,
     ) -> Result<TransportPlan, VoxelError> {
-        let coefficients = voxel_field(field)?;
+        let coefficients = voxel_field(field, None)?;
         if field.advection {
             check_flow(problem, flow)?;
         }

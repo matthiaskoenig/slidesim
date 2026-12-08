@@ -12,7 +12,8 @@ use std::path::Path;
 
 use common::{ceed, fixture_mesh};
 use contracts::{
-    BoundarySpec, Coefficient, Condition, FieldSpec, Scene, SolverOptions, Study, Table, TimeSpec,
+    BoundarySpec, Coefficient, Condition, FieldSpec, Phase, Scene, SolverOptions, Study, Table,
+    TimeSpec,
 };
 use maps::Maps;
 use mesh::Mesh;
@@ -53,6 +54,7 @@ fn field(initial: f64, portal: f64) -> FieldSpec {
         decay: Coefficient::Constant(0.0),
         source: Coefficient::Constant(0.0),
         porosity: porosity(),
+        phase: Phase::Blood,
         advection: false,
         initial,
         boundaries: vec![BoundarySpec {

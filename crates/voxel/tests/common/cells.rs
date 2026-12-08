@@ -108,6 +108,7 @@ pub fn inline_model(binary: &str, name: &str, sbml: &str) -> CellModel {
         volumes: VolumeLink {
             blood: "Vb".into(),
             cells: "Vc".into(),
+            bile: None,
         },
         parameters: Vec::new(),
         outputs: Vec::new(),

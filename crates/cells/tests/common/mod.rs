@@ -92,6 +92,7 @@ pub fn linear_spec(parameters: Vec<CellParameter>) -> CellsSpec {
         volumes: VolumeLink {
             blood: "Vext".to_string(),
             cells: "Vli".to_string(),
+            bile: None,
         },
         parameters,
         split_step: 1.0,
@@ -150,6 +151,7 @@ pub fn spt_spec(solver: CellSolverKind) -> CellsSpec {
         volumes: VolumeLink {
             blood: "Vext".to_string(),
             cells: "Vli".to_string(),
+            bile: None,
         },
         parameters: vec![
             parameter("pattern", Coefficient::Constant(7.0)),

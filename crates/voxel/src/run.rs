@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
-    CellSolverKind, ContractError, GridMeta, MeshOptions, MeshSource, RESULT_3_CONTRACT,
+    CellSolverKind, ContractError, GridMeta, MeshOptions, MeshSource, Phase, RESULT_3_CONTRACT,
     Result3Meta, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource, ThreadsSummary,
     VOXEL_SUMMARY_VERSION, VoxelDevice, VoxelObservationSummary, VoxelObservationTimings,
     VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTerminals, check_cells_precision,
@@ -117,7 +117,9 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
 /// for a study or scene that cannot be read or is not a voxel study, and once the device is
-/// known for a `cells.rtol` the precision used on it cannot hold ([`check_cells_precision`]);
+/// known for a `cells.rtol` the precision used on it cannot hold ([`check_cells_precision`]),
+/// and for a study with the bile phase (`bile` or a field of the bile phase), which the engine
+/// does not run yet, after the study's checks;
 /// [`VoxelError::Cells`] for a cell model the voxel engine refuses, before the device
 /// ([`VoxelError::Contract`] for an agent's `cell_species` that is no species state of the model
 /// in its cells, [`observe::check_cell_species`], and for an image of `voxel.images` that is no
@@ -164,6 +166,7 @@ pub fn run_with(
     let study = Study::load(study_path)?;
     let scene = Scene::load(&study.scene)?;
     check_voxels(&study, &scene)?;
+    refuse_bile(&study)?;
     let MeshSource::Voxels(spec) = &scene.mesh else {
         unreachable!("check_voxels refuses a scene of another format");
     };
@@ -710,6 +713,21 @@ fn perfusion_summary(
     }
 }
 
+/// Refuses a study with the bile phase (`bile`, or a field of the bile phase), which the
+/// contracts take but the engine does not run yet: the bile solve, the bile field and the cells'
+/// bile link come with Task 10 of docs/superpowers/plans/2026-12-07-voxel-biliary.md, which
+/// removes this refusal. Until then every part of a run sees the blood phase alone.
+fn refuse_bile(study: &Study) -> Result<(), VoxelError> {
+    if study.bile.is_some() || study.fields.iter().any(|f| f.phase == Phase::Bile) {
+        return Err(VoxelError::Contract(ContractError::Invalid(
+            "bile: the voxel engine does not run the bile phase yet \
+             (docs/superpowers/plans/2026-12-07-voxel-biliary.md, Task 10)"
+                .into(),
+        )));
+    }
+    Ok(())
+}
+
 /// Makes the output directory `out` if missing and removes the outputs of an earlier run in it,
 /// the store and the summary, so a run that fails leaves none of them behind.
 fn prepare_out(out: &Path) -> Result<(), VoxelError> {
@@ -736,7 +754,7 @@ mod tests {
 
     use contracts::Study;
 
-    use super::parts_not_run;
+    use super::{parts_not_run, refuse_bile};
 
     /// The trees study of set 10, as loaded.
     fn study() -> Study {
@@ -774,5 +792,21 @@ mod tests {
         cells.solver = contracts::CellSolverKind::Batched;
         cells.outputs.clear();
         assert!(parts_not_run(&study).is_empty());
+    }
+
+    #[test]
+    fn a_bile_study_is_refused_until_the_bile_solve() {
+        let message = "bile: the voxel engine does not run the bile phase yet \
+                       (docs/superpowers/plans/2026-12-07-voxel-biliary.md, Task 10)";
+        let mut study = study();
+        refuse_bile(&study).unwrap();
+        let mut with_bile = study.clone();
+        with_bile.bile = Some(serde_json::from_value(serde_json::json!({"k": 1.0})).unwrap());
+        assert_eq!(refuse_bile(&with_bile).unwrap_err().to_string(), message);
+        let mut field = study.fields[0].clone();
+        field.id = "ged_bile".into();
+        field.phase = contracts::Phase::Bile;
+        study.fields.push(field);
+        assert_eq!(refuse_bile(&study).unwrap_err().to_string(), message);
     }
 }

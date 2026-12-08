@@ -267,6 +267,7 @@ fn load_inline(
         volumes: VolumeLink {
             blood: "Vb".into(),
             cells: "Vc".into(),
+            bile: None,
         },
         parameters,
         outputs: Vec::new(),
@@ -463,6 +464,7 @@ fn the_load_refuses_a_spec_check_voxel_cells_refuses_in_its_words() {
         volumes: VolumeLink {
             blood: "Vb".into(),
             cells: "Vc".into(),
+            bile: None,
         },
         parameters: Vec::new(),
         outputs: Vec::new(),
