@@ -10,7 +10,7 @@ use voxel::transport::{DeviceFlows, Transport, TransportPlan};
 use voxel::{CudaDevice, PerfusionProblem};
 
 use super::box_with_bead_faces;
-use super::transport::on_one_thread;
+use super::transport::{field, on_one_thread};
 
 /// The steps of the property tests, in multiples of the explicit scheme's stable step
 /// ([`explicit_limit`]).
@@ -60,15 +60,18 @@ pub const CHANNEL_UM: f64 = 100.0;
 /// the channel's voxel `i` (from 0, the arterial bead's face for `i = 0`) carries `q0 + i
 /// rate_per_s h^3` um^3/s towards +x and the venous bead's face `q0 + n rate_per_s h^3`, so each
 /// voxel's out-flow exceeds its in-flow by its source `rate_per_s h^3`. The pressures fall along
-/// x by 1 Pa a voxel, the direction of every flow.
+/// x by 1 Pa a voxel, the direction of every flow, and the conductance of each face along x is
+/// its flow over that 1 Pa: a device, which computes the flows `g (p_v - p_w)` from the
+/// conductances and the pressures, has the same flows to the bit.
 pub fn source_channel(n: usize, q0: f64, rate_per_s: f64) -> (PerfusionProblem, PerfusionSolution) {
-    let problem = box_with_bead_faces([n + 2, 1, 1], CHANNEL_UM, (n + 1) as f64, 0.0);
+    let mut problem = box_with_bead_faces([n + 2, 1, 1], CHANNEL_UM, (n + 1) as f64, 0.0);
     let voxels = problem.grid.len();
     let volume = problem.grid.voxel_volume_um3();
     let face = |i: usize| q0 + i as f64 * rate_per_s * volume;
-    let along_x = (0..voxels)
+    let along_x: Vec<f64> = (0..voxels)
         .map(|i| if i <= n { face(i) } else { 0.0 })
         .collect();
+    problem.face_g[0].clone_from(&along_x);
     let flow = PerfusionSolution {
         tissue_pa: (0..voxels).map(|x| (n + 1 - x) as f64).collect(),
         node_pa: Vec::new(),
@@ -87,6 +90,15 @@ pub fn source_channel(n: usize, q0: f64, rate_per_s: f64) -> (PerfusionProblem, 
         }),
     };
     (problem, flow)
+}
+
+/// The field of the channels ([`source_channel`]): the gadoxetate field (porosity 0.15) at 0 mM,
+/// advected, held at 1 mM at the arterial bead, with the diffusion coefficient `diffusion`
+/// um^2/s.
+pub fn channel_field(diffusion: f64) -> FieldSpec {
+    let mut field = field(0.0, true, &["A_terminal"], 1.0);
+    field.diffusion = Coefficient::Constant(diffusion);
+    field
 }
 
 /// The transport of `plan` on one CPU thread, in double precision.

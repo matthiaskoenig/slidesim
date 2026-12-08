@@ -12,9 +12,10 @@
 //!    before the pass), and the cells by depth (the same sort of the depths), the slots;
 //! 2. the flows: per slot the flows of its tissue faces towards `+x`, `+y` and `+z`, `g (p_v -
 //!    p_w)` in double rounded to `REAL` once, and the bead links; the conductances are freed;
-//! 3. the rows: per slot its word, its six neighbours and its continuity residual; the well links
-//!    into each tissue cell and into each ball's node; per node its word and residual; the
-//!    pressures and the voxels' fractions are freed.
+//! 3. the rows: per slot its word, its six neighbours and its continuity residual, and with a
+//!    volume source each tissue cell's (the voxels' bits of the source uploaded for the while);
+//!    the well links into each tissue cell and into each ball's node; per node its word and
+//!    residual; the pressures and the voxels' fractions are freed.
 //!
 //! The host keeps the slot of each voxel and node, which the readback of a field's values needs,
 //! the wavefronts and the boundary of each boundary face.
@@ -37,7 +38,7 @@ use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, WellsArg, wells_source};
 use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
 use crate::partition::{ONE_CARD, one_card_slab};
-use crate::perfusion::DevicePerfusion;
+use crate::perfusion::{DevicePerfusion, VolumeSource};
 use crate::reduce::{self, LANES};
 use crate::{PerfusionProblem, VoxelError};
 
@@ -190,11 +191,15 @@ struct PlanArg {
     segment_start: u64,
     segment_first: u64,
     into_node: u64,
+    rate: f64,
+    volume: f64,
+    source_voxels: u64,
+    source: u64,
     wells: WellsArg,
 }
 
-// The kernels' `Plan`: 42 fields of 8 bytes and the wells.
-const _: () = assert!(std::mem::size_of::<PlanArg>() == 42 * 8 + 72);
+// The kernels' `Plan`: 46 fields of 8 bytes and the wells.
+const _: () = assert!(std::mem::size_of::<PlanArg>() == 46 * 8 + 72);
 
 // SAFETY: plain old data of the kernels' `Plan`, field for field.
 unsafe impl DeviceRepr for PlanArg {}
@@ -378,14 +383,18 @@ pub(crate) struct Flows<R: Real> {
     /// The signed flow of each slot's tissue face towards `+x`, `+y`, `+z` (an axis after the
     /// other), from the cell to its neighbour, in um^3/s; 0 where there is no face.
     pub(crate) flow: Buffer<R>,
-    /// The continuity residual of each cell in `REAL`, held in `REAL`, in the order of the
-    /// bricks of the grid ([`crate::reduce`]): each brick's tissue cells in ascending in-brick
-    /// position from [`Flows::brick_first`] on, then the nodes in their order. The sweeps'
-    /// compensation reads it side by side.
+    /// The continuity residual of each cell in `REAL`, held in `REAL`, net of a tissue cell's
+    /// volume source as [`Flows::source`] holds it, in the order of the bricks of the grid
+    /// ([`crate::reduce`]): each brick's tissue cells in ascending in-brick position from
+    /// [`Flows::brick_first`] on, then the nodes in their order. The sweeps' compensation reads
+    /// it side by side.
     pub(crate) residual: Buffer<R>,
     /// The first of each brick's tissue cells in [`Flows::residual`], and after the last the
     /// tissue cells: the first node's.
     pub(crate) brick_first: Buffer<u32>,
+    /// The volume source of each slot's tissue cell in um^3/s ([`super::TransportPlan::source`])
+    /// in `REAL`, 0 at the nodes' slots; `None` where the perfusion has no source.
+    pub(crate) source: Option<Buffer<R>>,
     /// The storage of each node in um^3.
     pub(crate) node_storage: Buffer<f64>,
     /// The wells in the trees mode.
@@ -581,18 +590,19 @@ impl DeviceFlows {
     /// ([`crate::perfusion::solve_on_device`]), in the perfusion's precision: the cells sorted
     /// by pressure, their depths in the upwind graph, the wavefronts and the slots, and per slot
     /// the flows `g (p_v - p_w)` of its faces in double rounded to `REAL` once, its well links and
-    /// bead links, its continuity residual; per node its in-flows. The conductances are freed
-    /// once the flows are built, the pressures once the rows are: of the perfusion the flows
-    /// keep nothing.
+    /// bead links, its continuity residual net of its volume source, and the source where the
+    /// perfusion has one ([`DevicePerfusion::upload`]); per node its in-flows. The conductances
+    /// are freed once the flows are built, the pressures once the rows are: of the perfusion the
+    /// flows keep nothing.
     ///
     /// Errors: [`VoxelError::Contract`] for a perfusion that is not that of `problem` (its
-    /// arrays' lengths), wells beside beads and a node without a finite positive volume;
-    /// [`VoxelError::Capacity`] naming the card for more voxels, cells, nodes, boundary faces,
-    /// well links or segments of the wells' boxes' rows in its slab (the whole grid on one card)
-    /// than the device's 32-bit indices inside a slab hold, before anything is built;
-    /// [`VoxelError::Memory`] where the build does not fit the
-    /// device's free memory; [`VoxelError::Cycle`] for a flow against the pressures, naming its
-    /// cells as the host's order does; [`VoxelError::Cuda`] where NVRTC or the driver fail.
+    /// arrays' lengths, its volume source's bits), wells beside beads and a node without a finite
+    /// positive volume; [`VoxelError::Capacity`] naming the card for more voxels, cells, nodes,
+    /// boundary faces, well links or segments of the wells' boxes' rows in its slab (the whole
+    /// grid on one card) than the device's 32-bit indices inside a slab hold, before anything is
+    /// built; [`VoxelError::Memory`] where the build does not fit the device's free memory;
+    /// [`VoxelError::Cycle`] for a flow against the pressures, naming its cells as the host's
+    /// order does; [`VoxelError::Cuda`] where NVRTC or the driver fail.
     pub fn build(
         problem: &PerfusionProblem,
         perfusion: DevicePerfusion,
@@ -724,7 +734,7 @@ fn invalid(message: String) -> VoxelError {
 }
 
 /// The checks of `problem` and `perfusion` before a build ([`DeviceFlows::build`]): the sizes of
-/// its plan.
+/// its plan, with the perfusion's source.
 ///
 /// Errors: those of [`DeviceFlows::build`] but the memory's, the cycles' and the driver's.
 fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<PlanSizes, VoxelError> {
@@ -749,6 +759,17 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
                 .into(),
         ));
     }
+    let bits = (perfusion.volume_source.as_ref()).and_then(|source| source.voxels.as_ref());
+    if let Some(bits) = bits
+        && bits.len() != voxels.div_ceil(64)
+    {
+        return Err(invalid(format!(
+            "the volume source of the perfusion on the device has bits for {} voxels in its \
+             words of 64, the problem's {voxels} voxels need {} words",
+            64 * bits.len(),
+            voxels.div_ceil(64)
+        )));
+    }
     for (n, node) in graph.nodes.iter().enumerate() {
         let s = node.volume_um3;
         if !(s.is_finite() && s > 0.0) {
@@ -768,7 +789,10 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
     if nodes as u64 >= u64::from(BALL) {
         return Err(too_many("transport nodes", nodes as u64, u64::from(BALL)));
     }
-    let sizes = PlanSizes::of(problem);
+    let sizes = PlanSizes {
+        source: perfusion.volume_source.is_some(),
+        ..PlanSizes::of(problem)
+    };
     if sizes.cells >= u64::from(BEAD) {
         return Err(too_many("transport cells", sizes.cells, u64::from(BEAD)));
     }
@@ -888,11 +912,13 @@ struct Faces<R: Real> {
     first_root: usize,
 }
 
-/// The slots' rows: their words, neighbours and continuity residuals.
+/// The slots' rows: their words, neighbours, continuity residuals and volume sources.
 struct Rows<R: Real> {
     word: Buffer<u32>,
     nb: Buffer<u32>,
     residual: Buffer<R>,
+    /// The volume source of each slot's tissue cell, where the perfusion has one.
+    source: Option<Buffer<R>>,
 }
 
 impl Builder<'_> {
@@ -1252,26 +1278,49 @@ impl Builder<'_> {
         Ok(out)
     }
 
-    /// The rows of the tissue cells of `a` (phase 3): each slot's word, neighbours and residual.
+    /// The rows of the tissue cells of `a` (phase 3): each slot's word, neighbours and residual,
+    /// and with the volume source `source` of a grid of voxels of `volume` um^3 each tissue
+    /// cell's source ([`VolumeSource::at`]), the voxels' bits of the source on the device for the
+    /// launch alone.
     ///
-    /// Errors: [`VoxelError::Cuda`] where an allocation or a launch fails.
-    fn rows<R: Real>(&self, a: &mut PlanArg) -> Result<Rows<R>, VoxelError> {
+    /// Errors: [`VoxelError::Cuda`] where an allocation, a copy or a launch fails.
+    fn rows<R: Real>(
+        &self,
+        a: &mut PlanArg,
+        source: Option<&VolumeSource>,
+        volume: f64,
+    ) -> Result<Rows<R>, VoxelError> {
         let (device, s) = (self.device, self.stream());
         let cells = a.cells as usize;
         let rows = Rows {
             word: Buffer::<u32>::zeros(device, cells)?,
             nb: Buffer::zeros(device, FACES * cells)?,
             residual: Buffer::<R>::zeros(device, cells)?,
+            source: match source {
+                Some(_) => Some(Buffer::<R>::zeros(device, cells)?),
+                None => None,
+            },
+        };
+        let bits = match source.and_then(|q| q.voxels.as_deref()) {
+            Some(bits) => Some(Buffer::from_host(device, bits)?),
+            None => None,
         };
         a.word = address(&rows.word, s);
         a.nb = address(&rows.nb, s);
         a.residual = address(&rows.residual, s);
+        a.source = rows.source.as_ref().map_or(0, |b| address(b, s));
+        a.source_voxels = bits.as_ref().map_or(0, |b| address(b, s));
+        a.rate = source.map_or(0.0, |q| q.rate_per_s);
+        a.volume = volume;
         launch!(
             s,
             self.k.tissue_rows,
             linear(a.voxels as usize, THREADS),
             &*a
         )?;
+        // The bits are freed in the stream's order, after the launch.
+        drop(bits);
+        a.source_voxels = 0;
         Ok(rows)
     }
 
@@ -1467,6 +1516,7 @@ impl<R: Real> Flows<R> {
             node_pa,
             edge_flow,
             root_flow,
+            volume_source,
             ..
         } = perfusion;
         let node_rows = NodeRows::new(problem, &edge_flow, &root_flow);
@@ -1497,7 +1547,8 @@ impl<R: Real> Flows<R> {
 
         // 3. The rows: the tissue cells', the well links, the nodes'.
         let rowing = Instant::now();
-        let rows = b.rows::<R>(&mut a)?;
+        let volume = grid.voxel_volume_um3();
+        let rows = b.rows::<R>(&mut a, volume_source.as_ref(), volume)?;
         drop(faces.bead_start);
         a.bead_start = 0;
         device.synchronize()?;
@@ -1610,6 +1661,7 @@ impl<R: Real> Flows<R> {
             flow: faces.flow,
             residual,
             brick_first,
+            source: rows.source,
             node_storage: Buffer::from_host(device, &storage)?,
             wells,
             node_start: Buffer::from_host(device, &node_start)?,

@@ -279,18 +279,22 @@ impl FlowCounts {
 ///
 /// Per cell (a slot: the empty voxels have none) the continuity residual in `REAL`, its word, its
 /// six neighbours and the signed flows of its three faces towards `+x`, `+y`, `+z` in `REAL`: 44
-/// bytes per cell in single, 60 in double. In the trees mode per well link its index and flow in
-/// `REAL` (8 bytes in single), the start of each cell's and each segment of the wells' boxes' rows'
-/// well links, per well its box's rows and segments, the wells of each node, and per task of the
-/// nodes' balls its description. Per node its storage, its in-flows and its slot; per boundary face
-/// its cell, boundary, flow and the harmonic mean of its voxels' tissue fractions; per voxel its
-/// slot (4 bytes), the run's one map, which the fields' images and the cells read (the last
-/// buffer); per brick of the grid its first cell in the residuals (4 bytes).
+/// bytes per cell in single, 60 in double; with a volume source ([`PlanSizes::source`]) its source
+/// in `REAL` too, 48 and 68. In the trees mode per well link its index and flow in `REAL` (8 bytes
+/// in single), the start of each cell's and each segment of the wells' boxes' rows' well links,
+/// per well its box's rows and segments, the wells of each node, and per task of the nodes' balls
+/// its description. Per node its storage, its in-flows and its slot; per boundary face its cell,
+/// boundary, flow and the harmonic mean of its voxels' tissue fractions; per voxel its slot (4
+/// bytes), the run's one map, which the fields' images and the cells read (the last buffer); per
+/// brick of the grid its first cell in the residuals (4 bytes).
 pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     let s = sizes;
     let mut buffers = vec![bytes(s.cells, real)];
+    if s.source {
+        buffers.push(bytes(s.cells, real));
+    }
     if s.wells.wells > 0 {
         buffers.extend(well_link_buffers(s, counts.well_links, real));
     }
@@ -463,8 +467,9 @@ pub fn device_perfusion_bytes(voxels: u64) -> u64 {
 ///   the trees mode the voxels of the balls' links into their nodes (room for every link).
 /// - The faces' flows: the perfusion, the voxels' fractions and indices, the bead links' starts,
 ///   the slots' flows and the boundary faces with the bead links' keys.
-/// - The rows: the voxels' pressures, fractions and indices (with beads the bead links' starts)
-///   and the flows' buffers ([`flows_buffers`]) with the scans' sums.
+/// - The rows: the voxels' pressures, fractions and indices (with beads the bead links' starts,
+///   with a volume source its voxels' bits) and the flows' buffers ([`flows_buffers`]) with the
+///   scans' sums.
 /// - The residuals in the order of the bricks: the flows' buffers and the slots' residuals in
 ///   their order.
 pub fn plan_build_bytes(sizes: &PlanSizes, beads: bool, precision: Precision) -> u64 {
@@ -528,6 +533,10 @@ pub fn plan_build_bytes(sizes: &PlanSizes, beads: bool, precision: Precision) ->
     if beads {
         // The bead links' starts, which the tissue cells' rows read.
         rows.push(v.saturating_add(1).saturating_mul(4));
+    }
+    if s.source {
+        // The voxels' bits of the source, a word per 64 voxels, which the rows read.
+        rows.push(v.div_ceil(64).saturating_mul(8));
     }
     let flows = flows_buffers(s, &FlowCounts::room(s), precision);
     rows.extend(flows.iter().copied());
@@ -694,7 +703,8 @@ pub fn flows_bytes(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision)
 /// ([`transport_buffers`]) each in the pool's granules, and its graph ([`sweep_graph_bytes`]),
 /// saturating at `u64::MAX`. From the sizes alone, which the problem fixes before its perfusion
 /// is solved: a run checks it with its [`early_depth`] before the solve, the transport with the
-/// order's depth before it allocates. Per cell 72 bytes in single, 100 in double.
+/// order's depth before it allocates. Per cell 72 bytes in single, 100 in double; with a volume
+/// source ([`PlanSizes::source`]) 76 and 108.
 pub fn sweep_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precision) -> u64 {
     let room = FlowCounts::room(sizes);
     (flows_bytes(sizes, &room, precision))

@@ -30,7 +30,7 @@
 //! [`tree_combine`], the shape a device, or the cards holding parts of the ball, sum a node's ball
 //! in.
 //! In single precision a device carries the rounding of each new value as a remainder (R26),
-//! `(S_c + dt q_in) (u_c'' - u_c')` of its value `u_c''` in double, into the cell's next step; in
+//! `(S_c + dt q_out) (u_c'' - u_c')` of its value `u_c''` in double, into the cell's next step; in
 //! double there is none.
 //!
 //! The boundary faces' amounts are summed per face over the steps (R27): blood entering carries

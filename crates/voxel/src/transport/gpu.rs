@@ -7,15 +7,15 @@
 //!
 //! The sweep reads the flows built on the device ([`super::DeviceFlows`]), which the fields of a
 //! run share: the cells in their slots (by wavefront, the empty voxels in none), per slot its
-//! word, its six neighbours, the signed flows of its tissue faces towards `+x`, `+y` and `+z` and
-//! its continuity residual in `REAL`, in the trees mode its well links; per node its storage and
-//! its in-flowing edges and roots; per boundary face its cell's slot, boundary and flow; the
-//! wavefronts as ranges of slots, and the nodes whose balls flow into them as tasks of 32 rows of
-//! their boxes. Of its own the sweep holds the field's diffusive conductances of the same faces
-//! and of the boundary faces in `REAL`, computed on the device from the slots' tissue fractions,
-//! and the values at a step's start and at its end, two buffers that swap at each step, read back
-//! in the order of the cells. A field that is not advected steps every slot in one launch, its
-//! flows unread.
+//! word, its six neighbours, the signed flows of its tissue faces towards `+x`, `+y` and `+z`,
+//! its continuity residual and, where the perfusion has one, its volume source in `REAL`, in the
+//! trees mode its well links; per node its storage and its in-flowing edges and roots; per
+//! boundary face its cell's slot, boundary and flow; the wavefronts as ranges of slots, and the
+//! nodes whose balls flow into them as tasks of 32 rows of their boxes. Of its own the sweep holds
+//! the field's diffusive conductances of the same faces and of the boundary faces in `REAL`,
+//! computed on the device from the slots' tissue fractions, and the values at a step's start and
+//! at its end, two buffers that swap at each step, read back in the order of the cells. A field
+//! that is not advected steps every slot in one launch, its flows (and its source) unread.
 //!
 //! A step is one launch per wavefront, then the boundary faces' amounts and the compensation's
 //! amount per brick of the grid and per chunk of the nodes, captured once into a CUDA graph: the
@@ -180,6 +180,7 @@ struct ArraysArg {
     diffusive: u64,
     reg: u64,
     residual: u64,
+    source: u64,
     node_storage: u64,
     link_start: u64,
     link_index: u64,
@@ -205,8 +206,8 @@ struct ArraysArg {
     continuity: u64,
 }
 
-// The kernels' `Arrays` holds 37 fields of 8 bytes.
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 37 * 8);
+// The kernels' `Arrays` holds 38 fields of 8 bytes.
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 38 * 8);
 
 // SAFETY: plain old data of the kernels' `Arrays`, field for field.
 unsafe impl DeviceRepr for ArraysArg {}
@@ -472,6 +473,11 @@ impl<R: Real> Sweep<R> {
                 0
             },
             residual: address(&f.residual, stream),
+            // A field that is not advected has no flows to carry a source.
+            source: match &f.source {
+                Some(source) if advect => address(source, stream),
+                _ => 0,
+            },
             node_storage: address(&f.node_storage, stream),
             link_start: w.map_or(0, |w| address(&w.csr.start, stream)),
             link_index: w.map_or(0, |w| address(&w.csr.index, stream)),

@@ -188,7 +188,8 @@ in-flow \(Q_f > 0\) of the cell \(c\) carries (the new value of its upwind cell,
 concentration at \(t + \Delta t\) at a boundary),
 
 \[
-S_c\, (u_c' - u_c) = \Delta t \sum_{f\ \text{into}\ c} Q_f\, v_f - \Delta t\, q_{\text{out}}\, u_c' + \Delta t \sum_{f} D_f\, (w_f - u_c),
+S_c\, (u_c' - u_c) = \Delta t \sum_{f\ \text{into}\ c} Q_f\, v_f - \Delta t\, q_{\text{out}}\, u_c'
++ \Delta t \sum_{f} D_f\, (w_f - u_c),
 \]
 
 with \(w_f\) the value at \(t\) of the other cell of a diffusive face (the inflow concentration at
@@ -208,13 +209,15 @@ sweep solves it exactly, with no iteration and no limit on \(\Delta t\) from the
 \(\text{adv} = \sum_{\text{in}} Q_f v_f\) and \(\text{dif} = \sum_f D_f (w_f - u_c)\) the cell takes
 
 \[
-u_c' = u_c + \frac{\Delta t\, (\text{adv} + \text{dif} - q_{\text{out}}\, u_c)}{S_c + \Delta t\, q_{\text{out}}},
+u_c' = u_c + \frac{\Delta t\, (\text{adv} + \text{dif} - q_{\text{out}}\, u_c)}
+{S_c + \Delta t\, q_{\text{out}}},
 \]
 
 the increment form of
 
 \[
-u_c' = \frac{(S_c - \Delta t \sum_f D_f)\, u_c + \Delta t \sum_f D_f\, w_f + \Delta t \sum_{\text{in}} Q_f\, v_f}{S_c + \Delta t\, q_{\text{out}}},
+u_c' = \frac{(S_c - \Delta t \sum_f D_f)\, u_c + \Delta t \sum_f D_f\, w_f
++ \Delta t \sum_{\text{in}} Q_f\, v_f}{S_c + \Delta t\, q_{\text{out}}},
 \]
 
 floored at 0 (which only the rounding of a value of exactly 0 reaches). The increment form keeps a
@@ -429,15 +432,27 @@ over 32 rows of the ball's box, a lane per row, which sums its rows in the fixed
 task of the node to finish (an integer counter, no float atomics) combines the tasks' sums in the
 same tree and finishes the node, as the CPU's sum does, so that these sums have the same bits too.
 
+**Volume sources.** Where the perfusion has a volume source ([The implicit
+step](#the-implicit-step)), the build of the flows computes each tissue cell's source in the phase
+of its rows, as the CPU's plan does: the source's rate times the voxel's tissue fraction and volume
+where the voxel's bit is set (every voxel where the source has no bits), the bits on the device for
+that phase alone. The cell's slot holds the source in `REAL`, and its continuity residual net of
+the source as the slot holds it. The sweep takes \(q_{\text{out}} = q_{\text{in}} + Q_c\) where the
+flows hold a source and \(q_{\text{in}}\) where they hold none, the CPU's operations either way; a
+field that is not advected reads no source. In double the GPU equals the CPU to the bit with
+sources too (tests on channels whose flows carry a secretion or a sink, a channel with the source
+on half its voxels, and set 10 with trees at 1000 um with a sink its flows do not carry), and in
+single the balance closes to 1.8e-16.
+
 **Precision.** In single precision the concentrations are `float`, with the cell's sums and its
 update in double and the new value rounded once. The part the rounding leaves out stays in the
-cell's **remainder register** of the next step, \(R_c = (S_c + \Delta t\, q_{\text{in}})\, (u_c'' -
-u_c')\) for the value \(u_c''\) in double and its rounding \(u_c'\), so that the cell does not lose
-the same increment in every step (the balance drifted to some 6e-6 in a minute without it). The
-continuity residual of a cell is held in `float`, which moves the balance by about 1e-14 of the
-amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card, its sweep 98.2 bytes per
-voxel held during the steps). In double the GPU equals the CPU to the bit, and two runs give the same
-bits in either precision.
+cell's **remainder register** of the next step, \(R_c = (S_c + \Delta t\, q_{\text{out}})\,
+(u_c'' - u_c')\) for the value \(u_c''\) in double and its rounding \(u_c'\), so that the cell does
+not lose the same increment in every step (the balance drifted to some 6e-6 in a minute without
+it). The continuity residual of a cell is held in `float`, which moves the balance by about 1e-14
+of the amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card, its sweep 98.2
+bytes per voxel held during the steps), and so is its volume source. In double the GPU equals the
+CPU to the bit, and two runs give the same bits in either precision.
 
 **Measured.** Runs of the release build of the command line tool on 2026-12-06 on one RTX 4090
 (single, 32 host threads, 300 s in 1200 steps of 0.25 s with seven output times; the steps' time
@@ -509,9 +524,11 @@ the flows hold the slot once per run for the fields' images and the cells, and t
 it with the output), so the sweep takes 72.0, 71.8, 71.8 and 98.2, and the estimate from the sizes
 of its buffers on the budget's basis, the graph of a step included, 75.7, 72.5 (at 100 um) and
 98.7. Each is at most 100, as the design allows; a transport that is dropped gives its memory back
-to the driver. The least free memory of set 1000's run, the minimum of samples of `nvidia-smi`
-every 100 ms (the CUDA context of 0.4 GB and the graph included), was about 3.3 GB of the card's
-25.3 GB, 13 %.
+to the driver. These studies have no volume source: with one the flows hold 4 more bytes a cell in
+single (8 in double), which the estimate counts, and the build the voxels' bits of the source, a
+bit a voxel, while it computes the cells' sources. The least free memory of set 1000's run, the
+minimum of samples of `nvidia-smi` every 100 ms (the CUDA context of 0.4 GB and the graph
+included), was about 3.3 GB of the card's 25.3 GB, 13 %.
 
 ## Precision, balance and determinism
 

@@ -16,8 +16,8 @@ mod common;
 
 use common::reference::{Case, DEFAULT_DT};
 use common::sweep::{
-    CHANNEL_UM, MULTIPLES, Other, at_multiple, couplings, cpu, explicit_limit, random_state,
-    residual, source_channel,
+    CHANNEL_UM, MULTIPLES, Other, at_multiple, channel_field, couplings, cpu, explicit_limit,
+    random_state, residual, source_channel,
 };
 use common::transport::{ONE, balance, field, on_one_thread, set_10_flow, tube};
 use common::{box_with_bead_faces, fnv1a};
@@ -687,15 +687,6 @@ fn without_sources_the_sweep_keeps_its_bits() {
         eprintln!("set 10 {mode} at 1000 um, 40 steps of the bolus: state hash {hash:#018x}");
         assert_eq!(hash, pin, "{mode}: state hash {hash:#018x}");
     }
-}
-
-/// The field of the channels ([`source_channel`]): the gadoxetate field (porosity 0.15) at 0 mM,
-/// advected, held at 1 mM at the arterial bead, with the diffusion coefficient `diffusion`
-/// um^2/s.
-fn channel_field(diffusion: f64) -> FieldSpec {
-    let mut field = field(0.0, true, &["A_terminal"], 1.0);
-    field.diffusion = Coefficient::Constant(diffusion);
-    field
 }
 
 /// The steady state of a channel of 20 voxels with the volume source `rate` per s on each voxel

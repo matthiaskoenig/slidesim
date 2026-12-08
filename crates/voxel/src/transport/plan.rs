@@ -297,8 +297,8 @@ pub struct TransportPlan {
 }
 
 /// The sizes of the plan of a field through a problem ([`PlanSizes::of`]), which neither the
-/// field nor the flows change: known as soon as the problem is assembled, before its perfusion
-/// is solved.
+/// field nor the flows change but for the volume source ([`PlanSizes::source`]): known as soon as
+/// the problem is assembled, before its perfusion is solved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanSizes {
     /// The voxels of the grid.
@@ -321,6 +321,11 @@ pub struct PlanSizes {
     pub boundary_faces: u64,
     /// The boundaries: the bead tags where the problem has beads, and the roots.
     pub boundaries: u64,
+    /// Whether the tissue cells have a volume source ([`TransportPlan::source`], from the
+    /// perfusion's [`VolumeSource`]): the flows on a device hold a `REAL` per cell for it.
+    /// [`PlanSizes::of`] counts none, the problem does not carry the source: the perfusion's
+    /// solution does.
+    pub source: bool,
 }
 
 impl PlanSizes {
@@ -376,6 +381,7 @@ impl PlanSizes {
             boundaries: beads + count(graph.roots.len()),
             well_links: problem.wells.links_total(&problem.fractions.tissue),
             wells: problem.wells.sizes(),
+            source: false,
         }
     }
 }
@@ -930,7 +936,8 @@ impl TransportPlan {
         self.storage.len()
     }
 
-    /// The sizes of the plan ([`PlanSizes::of`] of its problem).
+    /// The sizes of the plan ([`PlanSizes::of`] of its problem, with its source where it has
+    /// one).
     pub fn sizes(&self) -> PlanSizes {
         let count = |n: usize| n as u64;
         let nodes = self.cells() - self.tissue_cells;
@@ -949,6 +956,7 @@ impl TransportPlan {
             boundaries: count(self.boundaries.len()),
             well_links,
             wells,
+            source: !self.source.is_empty(),
         }
     }
 
