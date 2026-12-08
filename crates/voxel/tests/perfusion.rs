@@ -20,7 +20,7 @@ use common::entries::{
     FACE_TERMINAL, assert_three_entries_balance, three_entries, three_entries_problem,
     with_a_terminal_at_the_face,
 };
-use common::{MU, SIGMA, beads_past_32_bit_indices, box_with_bead_faces, empty_graph};
+use common::{MU, SIGMA, beads_past_32_bit_indices, box_with_bead_faces, empty_graph, rough_box};
 
 /// The total flow of the finite element study of set 10, 0.20 L/min, in um^3/s.
 const FEM_TOTAL_FLOW: f64 = 3.33e12;
@@ -811,11 +811,58 @@ fn an_imbalance_tolerance_below_the_rounding_floor_rises_to_it() {
     assert_eq!(solution.imbalance_tolerance, 1e-10);
 }
 
+/// The tolerances under which the conjugate gradient on [`rough_box`] meets the residual's
+/// many iterations before the imbalance's: a residual of 1e-4, an imbalance of 1e-12 without
+/// the rounding floor (the imbalance's floor is about 2e-14 there).
+const LAGGING: Tolerances = Tolerances {
+    residual: 1e-4,
+    imbalance: 1e-12,
+    rounding: 0.0,
+};
+
+/// The first iteration of a solve of `problem` on `device` in `precision` whose residual is
+/// within [`LAGGING`]'s, where an imbalance of 1 or less holds too.
+fn residual_converged_at(problem: &PerfusionProblem, device: &Device, precision: Precision) -> u32 {
+    let tolerances = Tolerances {
+        imbalance: 1.0,
+        ..LAGGING
+    };
+    let solution =
+        on_one_thread(|| perfusion::solve_with(problem, device, precision, &tolerances)).unwrap();
+    solution.iterations
+}
+
+#[test]
+fn the_imbalance_may_take_many_iterations_after_the_residual() {
+    // The trees of 10,000 terminals per tree at 100 um meet the residual's tolerance while the
+    // imbalance is still far above its own and falling: the solve goes on while it falls, past
+    // the 10 iterations it once gave it. On the rough box the residual's 1e-4 holds at
+    // iteration 6, the imbalance's 1e-12 at iteration 18.
+    let problem = rough_box([33, 17, 9], 100.0, 1000.0, 200.0);
+    let first = residual_converged_at(&problem, &ONE, Precision::Double);
+    let solution =
+        on_one_thread(|| perfusion::solve_with(&problem, &ONE, Precision::Double, &LAGGING))
+            .unwrap();
+    eprintln!(
+        "rough box: the residual within 1e-4 at iteration {first}, the imbalance {:e} within \
+         1e-12 at iteration {}",
+        solution.imbalance, solution.iterations
+    );
+    assert!(
+        solution.iterations > first + 10,
+        "{first} {}",
+        solution.iterations
+    );
+    assert!(solution.imbalance <= 1e-12, "{:e}", solution.imbalance);
+    assert!(solution.residual <= 1e-4, "{:e}", solution.residual);
+    assert_eq!(solution.imbalance_tolerance, 1e-12);
+}
+
 #[test]
 fn an_unreachable_imbalance_stops_on_the_best_iterate() {
     // An imbalance tolerance of 1e-30 without the rounding floor cannot be met: the solve stops
-    // 10 iterations after the residual's convergence and names the iterate of the lowest
-    // imbalance, whose residual is within its tolerance, not the last.
+    // where 10 iterations have not lowered the imbalance below 0.9 times its lowest, and names
+    // the iterate of the lowest imbalance, whose residual is within its tolerance, not the last.
     let problem = box_with_bead_faces([33, 17, 9], 100.0, 1000.0, 200.0);
     let tolerances = Tolerances {
         residual: 1e-10,
@@ -829,6 +876,8 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate() {
     let VoxelError::Imbalance {
         solver,
         first,
+        fell,
+        factor,
         more,
         best,
         residual,
@@ -840,7 +889,11 @@ fn an_unreachable_imbalance_stops_on_the_best_iterate() {
     };
     assert_eq!(solver, "the perfusion's conjugate gradient");
     assert_eq!(more, 10);
-    assert!(first <= best && best <= first + more, "{first} {best}");
+    assert!(
+        first <= fell && fell <= best && best <= fell + more,
+        "{first} {fell} {best}"
+    );
+    assert_eq!(factor, 0.9);
     assert!(residual <= 1e-10, "{residual:e}");
     assert!(imbalance > 0.0 && imbalance < 1e-10, "{imbalance:e}");
     assert_eq!(tolerance, 1e-30);
