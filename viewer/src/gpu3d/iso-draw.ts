@@ -10,6 +10,7 @@ import { HEADLIGHT } from '../gpu/style'
 import { ISO_VERTEX_WGSL, MAX_LEVELS } from './iso-pass'
 import shader from './shaders/iso-draw.wgsl?raw'
 import { DEPTH_FORMAT, PICK_FORMAT, PICKS_PER_FRAME, type SurfaceFrame } from './surface-pass'
+import { bindGroupLayout, pipelineLayout, renderPipeline, shaderModule } from '../gpu/compiled'
 
 /** The bytes of the uniforms of shaders/iso-draw.wgsl. */
 const UNIFORM_BYTES = 128
@@ -52,7 +53,7 @@ export class IsoDrawPass {
   ) {
     const vertex = GPUShaderStage.VERTEX
     const fragment = GPUShaderStage.FRAGMENT
-    this.layout = device.createBindGroupLayout({
+    this.layout = bindGroupLayout(device, {
       label: 'iso-surfaces',
       entries: [
         { binding: 0, visibility: vertex | fragment, buffer: { type: 'uniform' } },
@@ -60,13 +61,13 @@ export class IsoDrawPass {
         { binding: 2, visibility: fragment, sampler: {} },
       ],
     })
-    this.pickLayout = device.createBindGroupLayout({
+    this.pickLayout = bindGroupLayout(device, {
       label: 'iso pick',
       entries: [
         { binding: 0, visibility: vertex, buffer: { type: 'uniform', hasDynamicOffset: true } },
       ],
     })
-    const module = device.createShaderModule({
+    const module = shaderModule(device, {
       label: 'iso-surfaces',
       code: `${ISO_VERTEX_WGSL}\n${shader}`,
     })
@@ -81,9 +82,9 @@ export class IsoDrawPass {
       },
     ]
     const pipeline = (pick: boolean) =>
-      device.createRenderPipeline({
+      renderPipeline(device, {
         label: pick ? 'iso-surfaces pick' : 'iso-surfaces',
-        layout: device.createPipelineLayout({
+        layout: pipelineLayout(device, {
           bindGroupLayouts: pick ? [this.layout, this.pickLayout] : [this.layout],
         }),
         vertex: { module, entryPoint: pick ? 'vs_pick' : 'vs', buffers },

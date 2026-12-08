@@ -32,6 +32,7 @@
 // grid's `destroy` destroys its passes too; a destroyed pass refuses to resample.
 import type { GpuSlicer } from '../slice/gpu-slice'
 import code from './shaders/resample.wgsl?raw'
+import { computePipeline, shaderModule } from '../gpu/compiled'
 
 const WORKGROUP = 256
 /** The bytes of the shader's `Params`. */
@@ -45,26 +46,18 @@ interface Destroyable {
 }
 
 /**
- * The shader's pipelines on each device, compiled once for all its grids (a grid is made anew
- * whenever the panels in the volume mode change its size).
+ * The pipelines of shaders/resample.wgsl on `device`: made once for all its grids (a grid is made
+ * anew whenever the panels in the volume mode change its size), as compiled.ts keeps them.
  */
-const compiled = new WeakMap<GPUDevice, Record<Pipeline, GPUComputePipeline>>()
-
-/** The pipelines of shaders/resample.wgsl on `device`. */
 function pipelinesOf(device: GPUDevice): Record<Pipeline, GPUComputePipeline> {
-  let pipelines = compiled.get(device)
-  if (!pipelines) {
-    const module = device.createShaderModule({ label: 'volume', code })
-    const pipeline = (entryPoint: Pipeline) =>
-      device.createComputePipeline({
-        label: `volume ${entryPoint}`,
-        layout: 'auto',
-        compute: { module, entryPoint },
-      })
-    pipelines = { own: pipeline('own'), clear: pipeline('clear'), fill: pipeline('fill') }
-    compiled.set(device, pipelines)
-  }
-  return pipelines
+  const module = shaderModule(device, { label: 'volume', code })
+  const pipeline = (entryPoint: Pipeline) =>
+    computePipeline(device, {
+      label: `volume ${entryPoint}`,
+      layout: 'auto',
+      compute: { module, entryPoint },
+    })
+  return { own: pipeline('own'), clear: pipeline('clear'), fill: pipeline('fill') }
 }
 
 /**

@@ -1218,7 +1218,9 @@ test.describe('the 3D view', () => {
     expect(await counts()).toEqual({ slicers: 1, workers: 0, surfaces: 0 })
     for (let k = 0; k < 10; k++) {
       await viewRadio(page, '3D view').click()
-      await drawn(page, layers, 0, scene3d('z:300'))
+      // the first 3D view of the page builds the pipelines of its renderers, as the first frames
+      // of a store do; those after it take them (compiled.ts), on the same device (device.ts)
+      await drawn(page, layers, 0, scene3d('z:300'), k === 0 ? FIRST_FRAMES_TIMEOUT : undefined)
       await expect(page.locator('.pin-marker')).toHaveCount(4)
       expect(await counts()).toEqual({ slicers: 1, workers: 1, surfaces: 1 })
       await viewRadio(page, '2D slice').click()
@@ -2757,13 +2759,14 @@ test.describe('the volume mode', () => {
     await axisButton(page, 'x').click()
     await sliceField(page).fill('300')
     await sliceField(page).press('Enter')
-    await drawn(page, ['field:S'], 0, scene3d('x:300'))
+    // the clip moved: the cloud marched again at rest
+    await drawn(page, ['field:S'], 0, scene3d('x:300'), REST_FRAME_TIMEOUT)
     const below = await shot3d(page)
     expect(await page0(below, [100, 150])).toEqual(Array<boolean>(6).fill(false))
     expect(await page0(below, [450, 500])).toEqual(Array<boolean>(6).fill(true))
     // flipped: the other side
     await flipButton(page).click()
-    await drawn(page, ['field:S'], 0, scene3d('x:300', 'above'))
+    await drawn(page, ['field:S'], 0, scene3d('x:300', 'above'), REST_FRAME_TIMEOUT)
     const above = await shot3d(page)
     expect(await page0(above, [100, 150])).toEqual(Array<boolean>(6).fill(true))
     expect(await page0(above, [450, 500])).toEqual(Array<boolean>(6).fill(false))
@@ -2975,7 +2978,8 @@ test.describe('the volume mode', () => {
     const before = await made(page)
     // P gone: the same grid serves S alone, kept rather than made again
     await page.getByRole('button', { name: 'Remove P' }).click()
-    await drawn(page, ['field:S'], 0, scene3d('z:300'))
+    // the panel of S alone, larger: its cloud marched again at rest
+    await drawn(page, ['field:S'], 0, scene3d('z:300'), REST_FRAME_TIMEOUT)
     await expect.poll(() => grids(page)).toEqual([{ grid, panels: 1, bytes: volumeBytes(grid, 1) }])
     expect(await made(page)).toBe(before)
     await expect.poll(async () => covered(await shot3d(page))).toBeGreaterThan(0.1)

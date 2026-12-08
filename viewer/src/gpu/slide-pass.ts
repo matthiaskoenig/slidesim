@@ -10,6 +10,7 @@ import type { Bounds } from './geometry'
 import { LruBytes } from './lru'
 import { PREMULTIPLIED, source } from './mesh-pass'
 import code from './shaders/slide.wgsl?raw'
+import { renderPipeline, shaderModule } from './compiled'
 
 /**
  * How the slide is drawn: brightness -1 to 1 (added), contrast 0 up (about the middle), opacity 0
@@ -222,8 +223,8 @@ export class SlidePass {
     sampleCount: number,
     budget: number,
   ) {
-    const module = device.createShaderModule({ label: 'slide', code })
-    this.pipeline = device.createRenderPipeline({
+    const module = shaderModule(device, { label: 'slide', code })
+    this.pipeline = renderPipeline(device, {
       label: 'slide',
       layout: 'auto',
       vertex: {

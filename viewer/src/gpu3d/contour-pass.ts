@@ -34,6 +34,7 @@ import { DEFAULT_INK, faintPressureLineStyle, PRESSURE_LINE_STYLES } from './con
 import type { Line3dFrame, Line3dLayer, Line3dPass, Line3dSegments } from './lines3d'
 import code from './shaders/contour.wgsl?raw'
 import type { GpuSurface } from './shared-surface'
+import { computePipeline, shaderModule } from '../gpu/compiled'
 
 /** The pressure (`[V]`, Pa) and the levels of its lines (ascending, flow/pressure-levels.ts). */
 export interface PressureField {
@@ -60,8 +61,6 @@ type Pipelines = Record<
   GPUComputePipeline
 >
 
-const compiled = new WeakMap<GPUDevice, Pipelines>()
-
 /** The extractions dispatched on the page, of the surfaces' lines and the cuts': for the tests. */
 const extractions = { surface: 0, cut: 0 }
 
@@ -70,28 +69,23 @@ export function contourExtractions(): { surface: number; cut: number } {
   return { ...extractions }
 }
 
-/** The compute pipelines of the lines on `device`, made once. */
+/** The compute pipelines of the lines on `device`, made once (compiled.ts keeps them). */
 function pipelinesOf(device: GPUDevice): Pipelines {
-  let made = compiled.get(device)
-  if (!made) {
-    const module = device.createShaderModule({ label: 'contour', code })
-    const pipeline = (entryPoint: string) =>
-      device.createComputePipeline({
-        label: `contour ${entryPoint}`,
-        layout: 'auto',
-        compute: { module, entryPoint },
-      })
-    made = {
-      cut: pipeline('cut_lines'),
-      cutClaims: pipeline('cut_claims'),
-      surface: pipeline('surface_lines'),
-      surfaceClaims: pipeline('surface_claims'),
-      finish: pipeline('finish'),
-      spans: pipeline('tet_spans'),
-    }
-    compiled.set(device, made)
+  const module = shaderModule(device, { label: 'contour', code })
+  const pipeline = (entryPoint: string) =>
+    computePipeline(device, {
+      label: `contour ${entryPoint}`,
+      layout: 'auto',
+      compute: { module, entryPoint },
+    })
+  return {
+    cut: pipeline('cut_lines'),
+    cutClaims: pipeline('cut_claims'),
+    surface: pipeline('surface_lines'),
+    surfaceClaims: pipeline('surface_claims'),
+    finish: pipeline('finish'),
+    spans: pipeline('tet_spans'),
   }
-  return made
 }
 
 /**

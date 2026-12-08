@@ -17,6 +17,7 @@
 // the depth left behind is that of the nearest of all, which hides the lines behind it.
 import { PREMULTIPLIED } from '../gpu/mesh-pass'
 import { DEPTH_FORMAT, PICK_FORMAT } from './surface-pass'
+import { pipelineLayout, renderPipeline } from '../gpu/compiled'
 
 /** The pipelines of the shell: each side's (its depth, then its colour), its picks (both sides). */
 export interface ShellPipelines {
@@ -36,13 +37,13 @@ export function shellPipelines(
   { format, sampleCount }: { format: GPUTextureFormat; sampleCount: number },
 ): ShellPipelines {
   const [surface, picks] = layouts
-  const layout = device.createPipelineLayout({ bindGroupLayouts: [surface] })
+  const layout = pipelineLayout(device, { bindGroupLayouts: [surface] })
   /**
    * A side (`cullMode` culls the other): its depth and its colour at that depth, its depth moved
    * back by `bias`.
    */
   const side = (label: string, cullMode: GPUCullMode, bias: Partial<GPUDepthStencilState>) =>
-    device.createRenderPipeline({
+    renderPipeline(device, {
       label: `shell ${label}`,
       layout,
       vertex: { module, entryPoint: 'vs' },
@@ -60,9 +61,9 @@ export function shellPipelines(
     // behind the outer side by a pixel of its own slope, where they meet at the silhouette
     inner: side('inner', 'front', { depthBias: 1, depthBiasSlopeScale: 1 }),
     outer: side('outer', 'back', {}),
-    pick: device.createRenderPipeline({
+    pick: renderPipeline(device, {
       label: 'shell pick',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [surface, picks] }),
+      layout: pipelineLayout(device, { bindGroupLayouts: [surface, picks] }),
       vertex: { module, entryPoint: 'vs_pick' },
       fragment: { module, entryPoint: 'fs_pick', targets: [{ format: PICK_FORMAT }] },
       primitive: { topology: 'triangle-list', cullMode: 'none' },

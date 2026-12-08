@@ -8,6 +8,7 @@ import { colormaps, COLORMAP_SIZE } from './colormap'
 import { ARROW_STYLE } from './flow2d-style'
 import { PREMULTIPLIED, source } from './mesh-pass'
 import code from './shaders/arrow.wgsl?raw'
+import { renderPipeline, shaderModule } from './compiled'
 
 /** The bytes of the uniforms of shaders/arrow.wgsl. */
 const UNIFORM_BYTES = 96
@@ -24,8 +25,8 @@ export class ArrowPass {
     format: GPUTextureFormat,
     sampleCount: number,
   ) {
-    const module = device.createShaderModule({ label: 'arrow', code })
-    this.pipeline = device.createRenderPipeline({
+    const module = shaderModule(device, { label: 'arrow', code })
+    this.pipeline = renderPipeline(device, {
       label: 'arrow',
       layout: 'auto',
       vertex: { module, entryPoint: 'vs' },

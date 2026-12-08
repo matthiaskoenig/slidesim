@@ -16,6 +16,7 @@ import { SURFACE_TAGS } from './boundary'
 import cutCode from './shaders/cut.wgsl?raw'
 import { encodeShell, shellPipelines, type ShellPipelines } from './shell'
 import surfaceShader from './shaders/surface.wgsl?raw'
+import { bindGroupLayout, pipelineLayout, renderPipeline, shaderModule } from '../gpu/compiled'
 
 /** shaders/surface.wgsl with its number of tags: `SURFACE_TAGS` is the one source of it. */
 const surfaceCode = `const SURFACE_TAGS: u32 = ${String(SURFACE_TAGS)}u;\n${surfaceShader}`
@@ -141,7 +142,7 @@ export class SurfacePass {
     const uniform = { type: 'uniform' } as const
     const texture = { binding: 0, visibility: fragment, texture: {} }
     const sampler = { binding: 0, visibility: fragment, sampler: {} }
-    this.surfaceLayout = device.createBindGroupLayout({
+    this.surfaceLayout = bindGroupLayout(device, {
       label: 'surface',
       entries: [
         { binding: 0, visibility: vertex | fragment, buffer: uniform },
@@ -151,7 +152,7 @@ export class SurfacePass {
         { binding: 8, visibility: fragment, buffer: uniform },
       ],
     })
-    this.cutLayout = device.createBindGroupLayout({
+    this.cutLayout = bindGroupLayout(device, {
       label: 'cut face',
       entries: [
         { binding: 0, visibility: vertex | fragment, buffer: uniform },
@@ -160,12 +161,12 @@ export class SurfacePass {
         { ...sampler, binding: 5 },
       ],
     })
-    this.pickLayout = device.createBindGroupLayout({
+    this.pickLayout = bindGroupLayout(device, {
       label: 'pick',
       entries: [{ binding: 0, visibility: vertex, buffer: { ...uniform, hasDynamicOffset: true } }],
     })
-    const surfaceModule = device.createShaderModule({ label: 'surface', code: surfaceCode })
-    const cutModule = device.createShaderModule({ label: 'cut face', code: cutCode })
+    const surfaceModule = shaderModule(device, { label: 'surface', code: surfaceCode })
+    const cutModule = shaderModule(device, { label: 'cut face', code: cutCode })
     const pipeline = (
       label: string,
       module: GPUShaderModule,
@@ -174,9 +175,9 @@ export class SurfacePass {
       pick: boolean,
       depthCompare: GPUCompareFunction,
     ) =>
-      device.createRenderPipeline({
+      renderPipeline(device, {
         label,
-        layout: device.createPipelineLayout({
+        layout: pipelineLayout(device, {
           bindGroupLayouts: pick ? [layout, this.pickLayout] : [layout],
         }),
         vertex: { module, entryPoint: pick ? 'vs_pick' : 'vs' },

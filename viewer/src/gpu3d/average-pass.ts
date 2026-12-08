@@ -17,6 +17,7 @@
 import type { Mesh } from '../source/types'
 import { vertexTableInWorker, type VertexTable } from './average'
 import code from './shaders/average.wgsl?raw'
+import { computePipeline, shaderModule } from '../gpu/compiled'
 
 const WORKGROUP = 256
 
@@ -42,10 +43,10 @@ export class GpuVertexTable {
     this.offsets = storage('average offsets', table.offsets)
     this.tets = storage('average tets', table.tets)
     this.volumes = storage('average volumes', table.volumes)
-    this.pipeline = device.createComputePipeline({
+    this.pipeline = computePipeline(device, {
       label: 'average cells',
       layout: 'auto',
-      compute: { module: device.createShaderModule({ label: 'average', code }) },
+      compute: { module: shaderModule(device, { label: 'average', code }) },
     })
   }
 
