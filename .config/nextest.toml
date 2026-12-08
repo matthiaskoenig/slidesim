@@ -27,7 +27,7 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # Every CPU: the default number of threads of the CLI is all of them; the CPU references of the
 # GPU benchmarks and the generator of the frozen extracts (ignored but for --run-ignored) run on
 # 32; the GPU memory tests read the device's free memory, which a test beside them would change
-# (and the refusal's and the run's after a freed buffer take it all).
+# (and the refusal's takes it all).
 [[profile.default.overrides]]
 filter = """
 (binary_id(slidesim::cli) & test(=summary_records_threads)) \
@@ -36,9 +36,11 @@ filter = """
                                       | test(=a_device_dot_is_the_plain_grid_sum_of_its_bricks_bit_for_bit)))\
 | (binary_id(voxel::perfusion) & test(=imbalance_floor_on_set_10_beads))\
 | (binary_id(voxel::run_cuda) & (test(=a_run_beyond_the_free_memory_is_refused_before_the_perfusion) \
-                                | test(=a_run_counts_the_device_memory_freed_before_it_as_free)))\
+                                | test(=a_run_counts_the_device_memory_freed_before_it_as_free) \
+                                | test(=the_output_stays_within_64_bytes_per_voxel_with_the_sweep)))\
 | (binary_id(voxel::accuracy) & test(=the_default_step_meets_the_accuracy_gates_at_400_um))\
 | (binary_id(voxel::sweep_cuda) & (test(=gpu_sweep_timings_on_set_10) \
+                                  | test(=gpu_output_timings_on_set_10) \
                                   | test(=the_default_step_at_100_um) \
                                   | test(=the_sweep_of_a_study_fits_its_estimate) \
                                   | test(=the_sweep_takes_at_most_64_bytes_per_voxel_in_single) \
@@ -65,8 +67,6 @@ filter = """
                                   | test(=gpu_single_sweep_equals_its_emulation_bit_for_bit) \
                                   | test(=two_gpu_runs_give_the_same_bits) \
                                   | test(=without_sources_the_float_sweep_keeps_its_bits) \
-                                  | test(=the_float_sweep_keeps_its_bits_with_its_freed_buffers_poisoned) \
-                                  | test(=every_sweep_keeps_its_bits_with_its_freed_buffers_poisoned) \
                                   | test(=gpu_double_sweep_with_sources_equals_the_cpu_bit_for_bit) \
                                   | test(=gpu_single_sweep_with_sources_balances_to_1e_6)))\
 | (binary_id(voxel::device_plan) & (test(=the_device_flows_equal_the_host_plan_bit_for_bit) \
@@ -443,9 +443,11 @@ filter = """
                                          | test(=a_device_dot_is_the_plain_grid_sum_of_its_bricks_bit_for_bit))) \
    | (binary_id(voxel::perfusion) & test(=imbalance_floor_on_set_10_beads)) \
    | (binary_id(voxel::run_cuda) & (test(=a_run_beyond_the_free_memory_is_refused_before_the_perfusion) \
-                                   | test(=a_run_counts_the_device_memory_freed_before_it_as_free))) \
+                                   | test(=a_run_counts_the_device_memory_freed_before_it_as_free) \
+                                   | test(=the_output_stays_within_64_bytes_per_voxel_with_the_sweep))) \
    | (binary_id(voxel::accuracy) & test(=the_default_step_meets_the_accuracy_gates_at_400_um)) \
    | (binary_id(voxel::sweep_cuda) & (test(=gpu_sweep_timings_on_set_10) \
+                                     | test(=gpu_output_timings_on_set_10) \
                                      | test(=the_default_step_at_100_um) \
                                      | test(=the_sweep_of_a_study_fits_its_estimate) \
                                      | test(=the_sweep_takes_at_most_64_bytes_per_voxel_in_single) \
@@ -465,8 +467,6 @@ filter = """
                                      | test(=gpu_single_sweep_equals_its_emulation_bit_for_bit) \
                                      | test(=two_gpu_runs_give_the_same_bits) \
                                      | test(=without_sources_the_float_sweep_keeps_its_bits) \
-                                     | test(=the_float_sweep_keeps_its_bits_with_its_freed_buffers_poisoned) \
-                                     | test(=every_sweep_keeps_its_bits_with_its_freed_buffers_poisoned) \
                                      | test(=gpu_double_sweep_with_sources_equals_the_cpu_bit_for_bit) \
                                      | test(=gpu_single_sweep_with_sources_balances_to_1e_6))) \
    | (binary_id(voxel::device_plan) & (test(=the_device_flows_equal_the_host_plan_bit_for_bit) \

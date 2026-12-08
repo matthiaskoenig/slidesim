@@ -22,8 +22,9 @@ use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, POOL_CHUNK, PhaseNeed, cells_bytes, ensure_run_fits,
-    flows_buffers, observe_buffers, observe_bytes, output_buffers, solve_bytes, transport_buffers,
+    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, POOL_CHUNK, PhaseNeed,
+    cells_bytes, ensure_run_fits, flows_buffers, observe_buffers, observe_bytes, output_buffers,
+    solve_bytes, transport_buffers,
 };
 use voxel::observe::Observation;
 use voxel::run::{
@@ -42,7 +43,7 @@ use common::bile::bile_study;
 use common::cells::{bolus, cells_section, cubic, two_links};
 use common::reference::{Case, DEFAULT_DT};
 use common::studies;
-use common::sweep::{on_cuda, random_state};
+use common::sweep::{on_cuda, perfused_on_device, random_state};
 use common::transport::{on_one_thread, set_10, set_10_flow_on};
 
 /// The threads of the runs with cells, on the CPU and on the host of a CUDA run.
@@ -324,12 +325,13 @@ fn host_levels(
 #[test]
 fn the_device_pyramid_equals_the_host_pyramid_bit_for_bit() {
     // Random values with NaN (no cell, or a cell whose value is a NaN of other bits) and weights
-    // with zeros on grids of odd dims, halved down to one voxel (four and seven levels: the
-    // kernel of levels 0 to 2 and the one of each level after), from every first level: the
-    // device's levels are the host's bits, its NaN `f32::NAN`. Then set 10 with beads and with
-    // trees (each voxel's slot word the bits of its tissue fraction) at 400 um (three levels) in
-    // single and double after 40 steps, every level and the coarse ones: the transport's levels
-    // are those of its concentrations and the blood volume fractions, made on the host.
+    // with zeros on grids of odd dims, halved down to one voxel (four and seven levels: all made
+    // on the device, and the device's up to the alignment with the host's after them), from every
+    // first level: the device's levels are the host's bits, its NaN `f32::NAN`. Then set 10
+    // with beads and with trees (each voxel's slot word the bits of its tissue fraction) at 400
+    // um (three levels) in single and double after 40 steps, every level and the coarse ones:
+    // the transport's levels are those of its concentrations and the blood volume fractions,
+    // made on the host.
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     for (dims, seed) in [([7, 5, 3], 1), ([37, 21, 13], 2)] {
@@ -474,6 +476,86 @@ fn a_cuda_run_writes_what_its_fields_read() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn the_output_stays_within_64_bytes_per_voxel_with_the_sweep() {
+    // Set 10 trees at 200 um in single precision (2.5e7 voxels), the perfusion solved on the
+    // device, without and with a volume source (a secretion on every other voxel): from the
+    // flows built, which hold the run's one pyramid, through ten steps of a transport with an
+    // output's levels made after the fifth (every level, read once the steps are done), the
+    // device holds at most BYTES_PER_VOXEL_MAX bytes per voxel at its peak, the graph of a step
+    // among them: the output's live bytes counted with the sweep's, not beside them.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
+    let options = Case::named("set10_trees_400um_bolus").options();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(THREADS)
+        .build()
+        .unwrap();
+    let problem =
+        pool.install(|| PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap());
+    let dims = contracts::level_dims(problem.grid.dims);
+    // A second capture in the process takes the driver's memory the first graph gave back,
+    // which the free memory does not show: the graphs are of the same launches, and the first's
+    // memory counts for both.
+    let mut first_graph = 0;
+    for sourced in [false, true] {
+        let perfusion = pool.install(|| perfused_on_device(&problem, &dev, sourced));
+        let voxels = problem.grid.len() as f64;
+        // The perfusion's pressures and conductances (32 bytes per voxel), which the build frees.
+        let before = dev.live_bytes() - 32 * problem.grid.len() as u64;
+        let flows = pool
+            .install(|| DeviceFlows::build(&problem, perfusion, &dev))
+            .unwrap();
+        let sizes = PlanSizes {
+            source: sourced,
+            ..PlanSizes::of(&problem)
+        };
+        let output: u64 = output_buffers(&sizes).iter().sum();
+        dev.reset_peak_bytes();
+        let mut transport = Transport::on_device(
+            &flows,
+            &problem,
+            &field,
+            &options,
+            DEFAULT_DT,
+            Precision::Single,
+        )
+        .unwrap();
+        let mut pending = None;
+        for k in 1..=10 {
+            transport.advance(k as f64 * DEFAULT_DT).unwrap();
+            if k == 5 {
+                pending = Some(transport.field_levels(0).unwrap());
+            }
+        }
+        let levels = pool.install(|| pending.unwrap().wait()).unwrap();
+        assert_eq!(levels.len(), dims.len(), "every level read");
+        let graph = transport.graph_memory().unwrap().max(first_graph);
+        assert!(graph > 0, "the graph's memory measured");
+        first_graph = graph;
+        let peak = dev.peak_bytes() - before + graph;
+        eprintln!(
+            "set 10 trees at 200 um, source {sourced}: {} voxels, the flows, the transport and \
+             the output {peak} bytes at the peak with the graph's {graph} ({:.2} per voxel), the \
+             output's buffers {output} ({:.2} per voxel)",
+            problem.grid.len(),
+            peak as f64 / voxels,
+            output as f64 / voxels,
+        );
+        assert!(
+            peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+            "source {sourced}: {:.2} bytes per voxel at the peak",
+            peak as f64 / voxels
+        );
+        drop((transport, flows));
+        assert_eq!(
+            dev.live_bytes(),
+            before,
+            "the flows and the transport freed all"
+        );
     }
 }
 

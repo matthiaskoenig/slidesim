@@ -61,14 +61,18 @@
 //! Measured on an RTX 4090 in single precision, set 10 trees at 200 um holds 59.7 bytes per voxel
 //! from the flows' build through ten steps, its graph's 2.2 among them (the estimate at the
 //! depth of the order 61.2, its buffers' 1.6 % above theirs). The run's output comes on top once,
-//! the one pyramid its flows hold ([`output_buffers`], some 4.9 bytes per voxel): the levels of an
-//! image at an output time as `float`, made on the device and copied to the host while the sweep
-//! steps on, and the coarse levels' means and weights in double; every field's image, every cell
-//! state's and the observation's take it in turn. The build of the flows ([`plan_build_bytes`])
-//! peaks in the order of the cells with the perfusion's pressures and conductances: 49.3 bytes
-//! per voxel estimated for set 10 trees at 200 um (48.9 measured), 51.3 for set 10 beads at 100
-//! um and 61.6 for set 1000 trees at 100 um, of which the voxels of the balls' links into their
-//! nodes 13.5.
+//! the one pyramid its flows hold ([`output_buffers`], 4 bytes per voxel): level 0 of an image at
+//! an output time as `float`, copied to the host while the sweep steps on, its levels up to
+//! [`crate::partition::ALIGN_LEVELS`] made from it into a staging buffer of two chunks of blocks
+//! (1.2 MB) and copied chunk by chunk as they are made, and the coarser ones made on the host;
+//! every field's image, every cell state's and the observation's take it in turn. Measured on an
+//! RTX 4090 in single precision, set 10 trees at 200 um holds 63.79 bytes per voxel with the
+//! output from the flows' build through ten steps and an output's levels between them (63.91
+//! with a volume source), where the output's levels all on the device took 64.56. The build of
+//! the flows ([`plan_build_bytes`]) peaks in the order of the cells with the perfusion's
+//! pressures and conductances: 49.3 bytes per voxel estimated for set 10 trees at 200 um (48.9
+//! measured), 51.3 for set 10 beads at 100 um and 61.6 for set 1000 trees at 100 um, of which
+//! the voxels of the balls' links into their nodes 13.5.
 //!
 //! The cells of a cell model coupled to a field ([`crate::cells::Cells`]) keep per slot their
 //! stored states and their step in `REAL`, and per fixed brick of the grid the partial sums of
@@ -602,21 +606,20 @@ pub fn stage_words(sizes: &PlanSizes) -> u64 {
 
 /// The bytes of each buffer of the output's images on the device of a plan of `sizes`, the run's
 /// one pyramid its flows hold ([`crate::transport::Transport::field_levels`], the cells' and the
-/// observation's images), in the order it allocates them (each at least one value), saturating
-/// at `u64::MAX`: every level of an image ([`contracts::level_dims`]) as `float`, and the means
-/// and weights in double of the levels from 2 that another follows, from which the next is made.
-/// Some 4.9 bytes per voxel: 4.6 and 0.3 (the slot of each voxel is the flows',
-/// [`flows_buffers`]).
+/// observation's images), in the order it allocates them, saturating at `u64::MAX`: level 0 of
+/// an image as `float`, 4 bytes per voxel, and where it has more than one level the staging
+/// buffer of two chunks of the records of levels 1 to [`crate::partition::ALIGN_LEVELS`], which
+/// leave the device chunk by chunk as they are made (1.2 MB at most); the coarser levels are made
+/// on the host (the slot of each voxel is the flows', [`flows_buffers`]).
 pub fn output_buffers(sizes: &PlanSizes) -> Vec<u64> {
-    let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     let levels = contracts::level_dims(sizes.dims);
-    let voxels = |d: &[usize; 3]| d.iter().map(|&n| n as u64).product::<u64>();
-    let all = levels.iter().map(voxels).sum::<u64>();
-    let kept = (levels.iter().enumerate())
-        .filter(|&(k, _)| k >= 2 && k + 1 < levels.len())
-        .map(|(_, d)| voxels(d))
-        .sum::<u64>();
-    vec![bytes(all, 4), bytes(kept, 8), bytes(kept, 8)]
+    let voxels = levels[0].iter().map(|&n| n as u64).product::<u64>();
+    let mut buffers = vec![voxels.max(1).saturating_mul(4)];
+    match crate::transport::pyramid::stage_floats(&levels) {
+        0 => {}
+        floats => buffers.push(4 * floats as u64),
+    }
+    buffers
 }
 
 /// The device memory in bytes of the output's images on the device of a plan of `sizes`

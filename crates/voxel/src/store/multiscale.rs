@@ -30,7 +30,7 @@ pub fn shard_dims(dims: [usize; 3]) -> [usize; 3] {
 /// A coarse level: its values and their weights, a value per voxel in the order of
 /// [`crate::Grid::index`] over the level's dims.
 #[derive(Debug, Clone)]
-pub(crate) struct Level {
+pub struct Level {
     /// The voxels along x, y and z.
     pub dims: [usize; 3],
     /// The weighted mean of each voxel's block, NaN where its weight is 0.
@@ -42,7 +42,7 @@ pub(crate) struct Level {
 /// The level after the one of `dims` voxels whose voxel `n` has the value `value(n)` and the
 /// weight `weight(n)` (0 for a voxel left out: a NaN value, or no weight), on the threads of the
 /// rayon pool it is called in.
-pub(crate) fn coarsen(
+pub fn coarsen(
     dims: [usize; 3],
     value: impl Fn(usize) -> f64 + Sync,
     weight: impl Fn(usize) -> f64 + Sync,
@@ -81,6 +81,24 @@ pub(crate) fn coarsen(
         values,
         weights,
     }
+}
+
+/// The levels after `level` whose dims are `dims` (finest first, each the one before halved
+/// rounding up, the first `level`'s halved), each made from the one before by [`coarsen`] with
+/// its means and weights: from the means and weights in double of a level a CUDA device made
+/// (level [`crate::partition::ALIGN_LEVELS`] of a run's images, the coarser ones made on the
+/// host), the bits of [`coarse_levels`] of the same level 0. On the threads of the rayon pool it
+/// is called in.
+pub fn levels_past(level: &Level, dims: &[[usize; 3]]) -> Vec<Level> {
+    let mut past: Vec<Level> = Vec::with_capacity(dims.len());
+    for want in dims {
+        let before = past.last().unwrap_or(level);
+        let (values, weights) = (&before.values, &before.weights);
+        let next = coarsen(before.dims, |n| values[n], |n| weights[n]);
+        debug_assert_eq!(&next.dims, want, "a level of a halving pyramid");
+        past.push(next);
+    }
+    past
 }
 
 /// The levels from `first` on of an image of the levels `levels` (their dims, finest first:

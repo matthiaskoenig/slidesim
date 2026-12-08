@@ -1135,6 +1135,85 @@ fn gpu_sweep_timings_on_set_10() {
     }
 }
 
+#[test]
+#[ignore = "a benchmark of minutes, for the report"]
+fn gpu_output_timings_on_set_10() {
+    // The output phase of the cases of `gpu_sweep_timings_on_set_10` (set 10 trees at 200 um by
+    // default) in single precision on CUDA: SLIDESIM_TIMINGS_STEPS rounds (20) after a step that
+    // warms, each a step alone and a step after an output's levels from level 0, both waited
+    // for, then the levels read on 8 threads. The medians of the step alone, of the step after
+    // the output (the levels made on the engine's stream before it), of their difference per
+    // round (what the output costs the steps) and of the read (from the call making the levels
+    // to the levels on the host).
+    let Some(dev) = cuda_or_skip() else { return };
+    let rounds: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        1e3 * v[v.len() / 2]
+    };
+    for (mode, voxel_um) in timing_cases() {
+        let (spec, perfusion_spec, field, raw, options) = timing_case(&mode, voxel_um);
+        let (problem, perfusion) = on_threads(32, || {
+            let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
+            let perfusion = if voxel_um < 200.0 {
+                let device = Device::Cpu { threads: 32 };
+                let flow = perfusion::solve(&problem, &device, Precision::Single, 1e-10).unwrap();
+                DevicePerfusion::upload(&problem, &flow, &dev)
+                    .unwrap()
+                    .with_precision(Precision::Single)
+            } else {
+                perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10)
+                    .unwrap()
+                    .1
+            };
+            (problem, perfusion)
+        });
+        let flows = on_threads(32, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
+        let mut transport = Transport::on_device(
+            &flows,
+            &problem,
+            &field,
+            &options,
+            DEFAULT_DT,
+            Precision::Single,
+        )
+        .unwrap();
+        // A step to `t`, waited for.
+        let step = |transport: &mut Transport, t: f64| {
+            transport.advance_with(t, |_, _, wait| wait()).unwrap();
+        };
+        let mut t = DEFAULT_DT;
+        step(&mut transport, t);
+        let (mut alone, mut after, mut cost, mut read) = (vec![], vec![], vec![], vec![]);
+        for _ in 0..rounds {
+            t += DEFAULT_DT;
+            let begun = Instant::now();
+            step(&mut transport, t);
+            let alone_s = begun.elapsed().as_secs_f64();
+            t += DEFAULT_DT;
+            let begun = Instant::now();
+            let pending = transport.field_levels(0).unwrap();
+            step(&mut transport, t);
+            let with = begun.elapsed().as_secs_f64();
+            let levels = on_threads(8, || pending.wait()).unwrap();
+            read.push(begun.elapsed().as_secs_f64());
+            assert!(!levels.is_empty());
+            alone.push(alone_s);
+            after.push(with);
+            cost.push(with - alone_s);
+        }
+        eprintln!(
+            "{mode} at {voxel_um} um, {} voxels: a step {:.2} ms, a step after an output {:.2} \
+             ms, the output's cost to the steps {:.2} ms, its levels read {:.2} ms after the call",
+            problem.grid.len(),
+            median(alone),
+            median(after),
+            median(cost),
+            median(read)
+        );
+    }
+}
+
 /// The amounts per region of `transport` of `case` at each second to `end` s, as an extract.
 fn region_curve(
     mut transport: Transport,

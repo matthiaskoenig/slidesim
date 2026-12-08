@@ -125,6 +125,59 @@ fn pyramid_levels_halve_until_one_chunk() {
 }
 
 #[test]
+fn levels_past_the_alignment_from_level_4_equal_the_host_pyramid() {
+    // Random values with NaN and weights with zeros on 300 x 200 x 70 voxels, halved down to one
+    // voxel (ten levels): the levels past the alignment (5 to 9), made from level 4's means and
+    // weights in double, as a run takes them from the device, are the host pyramid's bits.
+    let dims = [300, 200, 70];
+    let mut levels = vec![dims];
+    while levels.last().unwrap().iter().any(|&n| n > 1) {
+        levels.push(levels.last().unwrap().map(|n: usize| n.div_ceil(2)));
+    }
+    assert_eq!(levels.len(), 10);
+    let n: usize = dims.iter().product();
+    let draws = common::sweep::random_state(3 * n, 9);
+    let values: Vec<f32> = (0..n)
+        .map(|v| match draws[v] < 0.2 {
+            true => f32::NAN,
+            false => (10.0 * draws[n + v]) as f32,
+        })
+        .collect();
+    let weights: Vec<f32> = (0..n)
+        .map(|v| match draws[2 * n + v] {
+            w if w < 0.2 => 0.0,
+            w => (0.15 * w) as f32,
+        })
+        .collect();
+    let host = on_threads(1, || {
+        multiscale::coarse_levels(&levels, &values, Some(&weights), 5)
+    });
+    let past = on_threads(1, || {
+        let mut level = multiscale::coarsen(
+            dims,
+            |v| f64::from(values[v]),
+            |v| match values[v].is_nan() {
+                true => 0.0,
+                false => f64::from(weights[v]),
+            },
+        );
+        for _ in 2..=4 {
+            let (values, weights) = (&level.values, &level.weights);
+            level = multiscale::coarsen(level.dims, |v| values[v], |v| weights[v]);
+        }
+        assert_eq!(level.dims, levels[4]);
+        multiscale::levels_past(&level, &levels[5..])
+    });
+    assert_eq!(past.len(), host.len());
+    for (k, (past, host)) in (5..).zip(past.iter().zip(&host)) {
+        assert_eq!(past.dims, levels[k], "level {k}");
+        let past: Vec<u32> = past.values.iter().map(|&v| (v as f32).to_bits()).collect();
+        let host: Vec<u32> = host.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(past, host, "level {k}");
+    }
+}
+
+#[test]
 fn coarse_level_is_the_weighted_mean_and_nan_without_weight() {
     // 131 x 3 x 2 voxels: three levels (131, 66, 33 along x), the last block of each axis of odd
     // length a lone child.

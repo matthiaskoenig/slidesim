@@ -121,8 +121,8 @@ pub struct BoundaryTotals {
 pub const PINNED_BUFFERS: usize = 2;
 
 /// The levels of a field's multiscale image at an output time from a level on
-/// ([`Transport::field_levels`]): made on the CPU, or made on a CUDA device and on their way to
-/// the host.
+/// ([`Transport::field_levels`]): made on the CPU, or made on a CUDA device up to the alignment
+/// and on their way to the host, the coarser ones made there once they have come.
 pub struct PendingLevels {
     /// The first level.
     first: usize,
@@ -134,12 +134,12 @@ pub struct PendingLevels {
 enum Pending {
     /// Made on the host.
     Ready(Vec<Vec<f32>>),
-    /// Copied from the device, each level's values after the last's.
+    /// Copied from the device, where they lie in its host buffer as `layout` says.
     Copied {
         /// The copy.
         download: Download,
-        /// The values of each level.
-        lens: Vec<usize>,
+        /// Where the levels lie in its host buffer.
+        layout: pyramid::Layout,
     },
 }
 
@@ -152,12 +152,16 @@ impl PendingLevels {
         }
     }
 
-    /// The levels from `first` on, of `lens` values each, on their way to the host by
-    /// `download`.
-    pub(crate) fn copied(first: usize, download: Download, lens: Vec<usize>) -> PendingLevels {
+    /// The levels from `first` on, on their way to the host by `download`, lying in its host
+    /// buffer as `layout` says.
+    pub(crate) fn copied(
+        first: usize,
+        download: Download,
+        layout: pyramid::Layout,
+    ) -> PendingLevels {
         PendingLevels {
             first,
-            levels: Pending::Copied { download, lens },
+            levels: Pending::Copied { download, layout },
         }
     }
 
@@ -168,13 +172,15 @@ impl PendingLevels {
 
     /// The levels from [`PendingLevels::first`] on, finest first, each a value per voxel of its
     /// level in the order of [`crate::Grid::index`] over its dims; from a CUDA device once their
-    /// copy has run, its host buffer then free for the next.
+    /// copy has run, read from its host buffer on the threads of the rayon pool this is called
+    /// in (the levels past [`crate::partition::ALIGN_LEVELS`] made there from its means and
+    /// weights, [`multiscale::levels_past`]), the buffer then free for the next.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy, or the device's work before it, failed.
     pub fn wait(self) -> Result<Vec<Vec<f32>>, VoxelError> {
         match self.levels {
             Pending::Ready(levels) => Ok(levels),
-            Pending::Copied { download, lens } => download.wait(&lens),
+            Pending::Copied { download, layout } => download.read(|values| layout.read(values)),
         }
     }
 }

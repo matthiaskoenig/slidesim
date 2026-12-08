@@ -28,10 +28,11 @@
 //!   `units` and `description`; the attribute `names` of the group lists them but `time`.
 //!
 //! A field's levels at an output time come whole ([`Store::write_field_levels`]): made on the
-//! device, or on the host by [`multiscale::levels_from`] (the transport on the CPU and
-//! [`Store::write_field`]). The chunks are encoded
-//! on the threads of the rayon pool the writer is called in, and the store is the same byte for
-//! byte on any number of them.
+//! device up to [`crate::partition::ALIGN_LEVELS`] and on the host past it from the means and
+//! weights of that level ([`multiscale::levels_past`]), or on the host by
+//! [`multiscale::levels_from`] (the transport on the CPU and [`Store::write_field`]). The chunks
+//! are encoded on the threads of the rayon pool the writer is called in, and the store is the
+//! same byte for byte on any number of them.
 
 pub mod multiscale;
 
