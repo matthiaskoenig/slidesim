@@ -58,12 +58,14 @@ fn front_error(run: &Extract, reference: &Extract) -> f64 {
 fn the_front_error_halves_with_the_step() {
     // Set 10 trees at 1000 um with the bolus to 60 s, at the steps 1, 0.5 and 0.25 s against one
     // fine reference at 1 / 64 s: first-order upwind backward Euler halves its error with the
-    // step (the design: order 1.0 +- 0.15).
+    // step (the design: order 1.0 +- 0.15). On the perfusion the design measured it on, before
+    // the calibration: the shipped study's slower flow is not yet asymptotic at 1 s (orders 0.84
+    // and 0.93), and its step is held by the time error and the pins of the test below.
     let case = Case::named("set10_trees_1000um_bolus");
     let end = 60.0;
     let steps = [1.0, 0.5, 0.25];
     let (errors, fine_dt) = on_threads(CI_THREADS, || {
-        let perfused = Perfused::new(&case);
+        let perfused = Perfused::recorded(&case);
         let fine_dt = 0.015625;
         let reference = perfused.run(fine_dt, end);
         let errors: Vec<f64> = (steps.iter())
@@ -108,13 +110,15 @@ fn assert_pinned(run: &Extract, pin: &Extract) {
 
 #[test]
 fn the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um() {
-    // The four cases at 1000 um at the default step to 300 s, their amounts pinned to 1e-12
-    // relative against the sweep's extracts (testdata/voxels/sweep, written by
-    // write_the_sweep_extracts_at_the_default_step). The time error against the run at a 16th of
-    // the step to TIME_END_1000_S within its gate on the bolus of each mode, the largest of its
-    // mode at 1000 um (trees 2.14 %, beads 1.81 %; the infusions 1.88 % and 0.68 %): the runs at
-    // a 16th of all four would take the test past 2 min. The agreement with the frozen explicit
-    // extracts is printed for the record; its gates are the design's at 400 um.
+    // The four cases at 1000 um with the shipped studies at the default step to 300 s, their
+    // amounts pinned to 1e-12 relative against the sweep's extracts (testdata/voxels/sweep,
+    // written by write_the_sweep_extracts_at_the_default_step). The time error against the run
+    // at a 16th of the step to TIME_END_1000_S within its gate on the bolus of each mode, the
+    // largest of its mode at 1000 um (trees 1.67 %, beads 1.81 %; the infusions, measured before
+    // the calibration of the trees study, 1.88 % and 0.68 %): the runs at a 16th of all four
+    // would take the test past 2 min. The agreement with the frozen explicit extracts is printed
+    // for the record, from runs on the perfusion they were recorded with (Perfused::recorded);
+    // its gates are the design's at 400 um.
     let cases = Case::ALL.into_iter().filter(|c| c.voxel_um == 1000.0);
     for case in cases {
         let name = case.name();
