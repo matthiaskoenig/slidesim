@@ -121,6 +121,12 @@ cargo nextest run --workspace   # one process per test; some start mpiexec
 cargo test --doc --workspace    # doctests, among them compile_fail tests
 ```
 
+The voxel engine's CUDA tests skip without a GPU; on a machine with one, `SLIDESIM_REQUIRE_CUDA=1`
+makes them fail instead. Before a pull request which touches the engine's GPU code, also run them
+with `SLIDESIM_POISON_FREED=1 SLIDESIM_REQUIRE_CUDA=1 cargo nextest run -p voxel`: every buffer of
+the engine is then set to all ones when it is freed, so a kernel which reads a buffer after its
+free fails its test instead of reading what the memory still held.
+
 `.config/nextest.toml` gives each test its CPUs (`threads-required`): one, or for a test which
 starts `mpiexec` or runs on several threads the most processes times threads it runs at once, so
 that on as many test threads as CPUs the tests never take more CPUs than there are (MPI processes

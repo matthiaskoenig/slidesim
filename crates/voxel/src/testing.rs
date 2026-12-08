@@ -1,5 +1,7 @@
 //! Helpers of the engine's tests that need a CUDA device, or the crate's inner orders.
 
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
 use contracts::Precision;
 
 use crate::cuda::memory::Buffer;
@@ -21,20 +23,76 @@ pub fn trim_pool(device: &CudaDevice) -> Result<(), VoxelError> {
     device.release_memory()
 }
 
+/// The CUDA devices of a test process, which its tests share or take alone ([`device_shared`],
+/// [`device_alone`]).
+static DEVICES: RwLock<()> = RwLock::new(());
+
+/// A test's use of the CUDA devices of its process beside the other tests which share them: a
+/// test which neither measures the devices' free memory nor changes what the engine does for
+/// every test of its process holds it, so that no test which does runs at the same time; the
+/// tests which do ([`fail_device_snapshots`], [`poison_freed_buffers`]) hold [`device_alone`].
+/// Tests run as threads of one process under `cargo test`, as processes of their own under
+/// nextest, where the guard waits for nothing. A test takes its guard right after
+/// [`cuda_or_skip`]: opening a device retains the process's primary context and takes a handle
+/// of its default stream, allocating nothing on the device and changing nothing another test
+/// sees, so it needs no guard.
+pub fn device_shared() -> RwLockReadGuard<'static, ()> {
+    DEVICES.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A test's use of the CUDA devices of its process alone, while no other test of its process
+/// uses them ([`device_shared`]): a test which measures the devices' free memory, whose fall
+/// another test's buffers would add to, holds it.
+pub fn device_alone() -> RwLockWriteGuard<'static, ()> {
+    DEVICES.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Makes every buffer of the engine on a CUDA device set each of its bytes to `0xff` when it is
+/// dropped, before its memory is freed, in this process while the guard it returns lives: a
+/// kernel which reads a buffer after its free, before another allocation has taken its memory,
+/// then reads NaNs and all-ones words and indices instead of the values it held, as it would
+/// once another thread of the process had taken the memory. It changes what the engine does for
+/// every test of the process, so a test which poisons holds the devices alone
+/// ([`device_alone`]): a test beside it which compares its results against poisoned ones would
+/// compare poisoned against poisoned. [`POISON_FREED_ENV`] poisons every test of its process.
+#[must_use = "the buffers are poisoned only while the guard lives"]
+pub fn poison_freed_buffers() -> PoisonedFrees {
+    (crate::cuda::memory::POISONED_FREES).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    PoisonedFrees(())
+}
+
+/// The guard of [`poison_freed_buffers`]: while it, or another, lives, every buffer dropped is
+/// poisoned before its free.
+#[derive(Debug)]
+pub struct PoisonedFrees(());
+
+impl Drop for PoisonedFrees {
+    fn drop(&mut self) {
+        (crate::cuda::memory::POISONED_FREES).fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Makes every snapshot of an observation taking the curves on a CUDA device fail with a
 /// [`VoxelError::Cuda`] in this process while the guard it returns lives: a run fails in its
-/// observation at its first stop, after it has created its store. Dropped, the guard lets the
-/// snapshots be again, so a test cannot leave the failure to the tests after it in its process.
+/// observation at its first stop, after it has created its store. The guard holds the devices
+/// alone ([`device_alone`]), so no test sharing them sees its snapshots fail; dropped, it lets
+/// the snapshots be again, so a test cannot leave the failure to the tests after it in its
+/// process.
 #[must_use = "the snapshots fail only while the guard lives"]
 pub fn fail_device_snapshots() -> FailingSnapshots {
+    let alone = device_alone();
     crate::observe::gpu::FAIL_SNAPSHOTS.store(true, std::sync::atomic::Ordering::Relaxed);
-    FailingSnapshots(())
+    FailingSnapshots { _alone: alone }
 }
 
 /// The guard of [`fail_device_snapshots`]: while it lives, every snapshot of an observation on a
-/// CUDA device fails; dropped, none does.
+/// CUDA device fails and no other test of the process uses the devices; dropped, no snapshot
+/// fails.
 #[derive(Debug)]
-pub struct FailingSnapshots(());
+pub struct FailingSnapshots {
+    /// The devices alone while the snapshots fail.
+    _alone: RwLockWriteGuard<'static, ()>,
+}
 
 impl Drop for FailingSnapshots {
     fn drop(&mut self) {
@@ -46,11 +104,22 @@ impl Drop for FailingSnapshots {
 /// none opens instead of skipping: set on the machines with a GPU (hu-gpu).
 pub const REQUIRE_CUDA_ENV: &str = "SLIDESIM_REQUIRE_CUDA";
 
+/// The environment variable which, set to `1`, poisons every freed buffer of the engine for the
+/// whole test process from its first [`cuda_or_skip`] on ([`poison_freed_buffers`]): a run of
+/// the CUDA tests with it finds a kernel that reads a buffer after its free.
+pub const POISON_FREED_ENV: &str = "SLIDESIM_POISON_FREED";
+
 /// The CUDA device 0 for a test, or `None` after printing `SKIP: no CUDA device` (and why) where
-/// none opens: a test starts with `let Some(dev) = cuda_or_skip() else { return };`.
+/// none opens: a test starts with `let Some(dev) = cuda_or_skip() else { return };`. Where
+/// [`POISON_FREED_ENV`] is `1`, the freed buffers of the process are poisoned from then on.
 ///
 /// Panics where no device opens and [`REQUIRE_CUDA_ENV`] is `1`.
 pub fn cuda_or_skip() -> Option<CudaDevice> {
+    static POISONED: std::sync::Once = std::sync::Once::new();
+    if std::env::var(POISON_FREED_ENV).is_ok_and(|v| v == "1") {
+        // The guard is kept for the process: every test of it after this one poisons too.
+        POISONED.call_once(|| std::mem::forget(poison_freed_buffers()));
+    }
     match CudaDevice::open(0) {
         Ok(device) => Some(device),
         Err(e) => {

@@ -276,7 +276,10 @@ pub fn run_with(
             // The transport's arrays, the cells' and the observation's on the device, from the
             // problem's cells and faces and the observation's lumen map before the perfusion is
             // solved: a grid whose transport, cells and observation cannot fit is refused now,
-            // not after the solve and the properties.
+            // not after the solve and the properties. What the device's memory pool keeps of the
+            // buffers freed before, the process's other code's included, counts as free, as it
+            // does for each part's own check (`CudaDevice::ensure_fits`).
+            gpu.release_memory()?;
             let free = gpu.free_memory()?;
             let cells = cell_model.as_deref();
             let observe = (observation.as_ref())

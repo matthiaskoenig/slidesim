@@ -83,8 +83,10 @@
 //! ([`early_depth`]), before the perfusion is solved ([`ensure_transport_fits`]); the build and
 //! each field's transport check their own need again before they allocate.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use contracts::Precision;
-use cudarc::driver::{CudaSlice, DeviceRepr, ValidAsZeroBits};
+use cudarc::driver::{CudaSlice, DevicePtr, DeviceRepr, ValidAsZeroBits};
 
 use super::scan::{SCAN_ITEMS, SCAN_THREADS};
 use super::wells::wells_buffers;
@@ -883,6 +885,11 @@ impl Drop for Released {
     }
 }
 
+/// How many guards of the tests' [`crate::testing::poison_freed_buffers`] live in the process:
+/// while one does, a [`Buffer`] dropped sets each of its bytes to `0xff` before its memory is
+/// freed, in the order of its device's stream.
+pub(crate) static POISONED_FREES: AtomicUsize = AtomicUsize::new(0);
+
 /// A buffer on a device, counted in its [`CudaDevice::live_bytes`] while it lives.
 pub(crate) struct Buffer<T> {
     /// The device memory.
@@ -895,6 +902,23 @@ pub(crate) struct Buffer<T> {
 
 impl<T> Drop for Buffer<T> {
     fn drop(&mut self) {
+        if POISONED_FREES.load(Ordering::Relaxed) > 0 {
+            let stream = self.device.stream();
+            let (ptr, _) = self.slice.device_ptr(stream);
+            // SAFETY: the buffer's `bytes` on the device, written in the stream's order after
+            // every launch and copy queued before, and freed after (the slice's drop, below).
+            let poisoned = unsafe {
+                cudarc::driver::result::memset_d8_async(
+                    ptr,
+                    0xff,
+                    self.bytes as usize,
+                    stream.cu_stream(),
+                )
+            };
+            // As the slice's own drop does: the context keeps the error, which its next call
+            // returns.
+            stream.context().record_err(poisoned);
+        }
         self.device.release(self.bytes);
     }
 }
