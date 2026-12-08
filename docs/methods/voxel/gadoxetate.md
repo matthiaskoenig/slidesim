@@ -299,7 +299,6 @@ amount, its water carrying no agent. No concentration in any phase is negative.
 - Blouin A, Bolender RP, Weibel ER (1977). Distribution of organelles and membranes between
   hepatocytes and nonhepatocytes in the rat liver parenchyma: a stereological study. *J. Cell
   Biol.* 72(2):441-455. [doi:10.1083/jcb.72.2.441](https://doi.org/10.1083/jcb.72.2.441)
-
 - Boyer JL, Bloomer JR (1974). Canalicular bile secretion in man: studies utilizing the biliary
   clearance of [14C]mannitol. *J. Clin. Invest.* 54(4):773-781.
   [doi:10.1172/JCI107817](https://doi.org/10.1172/JCI107817)
