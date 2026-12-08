@@ -369,24 +369,23 @@ before the first step otherwise), and outflow tags without a condition are free 
 | `k_along`, `k_across` | permeability along and across the direction (um^2, > 0), coefficients. `k_along` goes with `direction`: both or neither, and one without the other is refused |
 | `direction` | the gradient of the map `map` gives the direction; below the gradient magnitude `g0` (1/um) the permeability fades to isotropic. Optional: left out, the permeability is isotropic `k_across` everywhere and `k_along` is not read, which is what a scene with no maps has to use |
 | `boundaries` | fixed pressures (Pa) by tag, at least one, unique tags; every other boundary has no flow |
-| `terminal_conductance_um3_per_s_pa` | the voxel engine's trees mode: per tree `A`, `P` or `V`, the conductance (um^3/(s Pa), > 0) of the vessels below each of its terminals that the tree does not resolve (arterioles and portal venules before the sinusoids, central and sublobular veins after them), in series with the terminal's well, `1 / (1 / G_well + 1 / G_terminal)`, split over the well's voxels by the same weights. A tree left out has none. Optional; refused by a mesh and by the beads mode, which have no wells |
+| `terminal_conductance_total_um3_per_s_pa` | the voxel engine's trees mode: per tree `A`, `P` or `V`, the total conductance (um^3/(s Pa), > 0) of the vessels below its terminals that the tree does not resolve (arterioles and portal venules before the sinusoids, central and sublobular veins after them). Each of the tree's `T` terminals takes `G_terminal = total / T`, in series with its well, `1 / (1 / G_well + 1 / G_terminal)`, split over the well's voxels by the same weights, so the same totals hold for vessel sets of any density; a total of a tree the vessel set has no terminal of is refused, naming the tree. A tree left out has none. Optional; refused by a mesh and by the beads mode, which have no wells |
 
 The shipped trees studies of set 10 (`vessels_10_ged_trees.study.json` and its cell study
-`vessels_10_ged_trees_cells.study.json` of `testdata/studies/voxels`) are calibrated to the liver's blood flow ([Calibration](methods/voxel/perfusion.md#calibration),
+`vessels_10_ged_trees_cells.study.json` of `testdata/studies/voxels`) are calibrated to the
+liver's blood flow ([Calibration](methods/voxel/perfusion.md#calibration),
 `scripts/calibration/perfusion.py`): about 1 mL/min per mL of tissue, a quarter of it arterial,
 the tissue at about 6 mmHg between the portal root's 10 and the venous root's 4.05 mmHg, every
 terminal flowing with its tree, and the same within a few percent on the vessel sets of 10, 100
-and 1000 terminals per tree. Their `k_across` is 2000 um^2, and each tree X of A, P and V has a
-total terminal conductance, the same for every set (`G_A` 7.771e7, `G_P` 4.467e9 and `G_V`
-1.275e10 um^3/(s Pa)): the vessels below the terminals that the tree does not resolve (the
-arterioles, the portal venules, the central and sublobular veins). Each of a set's `T_X`
-terminals of the tree takes `G_X / T_X`, for set 10's 11 terminals per tree
-`{"A": 7065000.0, "P": 406100000.0, "V": 1159000000.0}`; a study of another vessel set divides
-the totals by its own counts. The root pressures stay those of the vessel set (A 80 mmHg, P 10
-mmHg) and `V_root` 540.4 Pa. Before the calibration the studies gave the arterial terminals alone
-`5.45e7` (the design flow of the arterial tree over the drop to the 7 mmHg of the finite element
-study) and `k_across` 107.4 um^2: set 10 then took 2.1 mL/min/mL, 80 % of it arterial, and one
-portal terminal drained the tissue. The beads studies keep `k_across` 107.4 um^2 and their
+and 1000 terminals per tree (and on the set of 10000, not fitted). Their `k_across` is 2000
+um^2, and `terminal_conductance_total_um3_per_s_pa` is `{"A": 77710000.0, "P": 4467000000.0,
+"V": 12750000000.0}`, the same for every set: the vessels below the terminals that the tree does
+not resolve (the arterioles, the portal venules, the central and sublobular veins), of which each
+of set 10's 11 terminals per tree takes an eleventh. The root pressures stay those of the
+vessel set (A 80 mmHg, P 10 mmHg) and `V_root` 540.4 Pa. Before the calibration the studies gave
+the arterial terminals alone `5.45e7` each (the design flow of the arterial tree over the drop to
+the 7 mmHg of the finite element study) and `k_across` 107.4 um^2: set 10 then took 2.1
+mL/min/mL, 80 % of it arterial, and one portal terminal drained the tissue. The beads studies keep `k_across` 107.4 um^2 and their
 terminal pressures, which already give the liver's flows.
 
 ### The voxel engine
@@ -402,7 +401,7 @@ study is checked against its scene (`contracts::check_voxels`):
   set states (a root of neither is an error naming the tree and the tag).
 - The tissue is isotropic and uniform: `k_across` a number (no table), no `k_along` and no
   `direction`; `k_across` and `viscosity` finite and > 0.
-- `terminal_conductance_um3_per_s_pa` only with trees, which have wells; with trees
+- `terminal_conductance_total_um3_per_s_pa` only with trees, which have wells; with trees
   `mesh.terminal_ball_um` at least `mesh.voxel_um`.
 - A field's `boundaries` are `dirichlet` concentrations on the inflow tags (`A_terminal`,
   `P_terminal`, or `A_root`, `P_root`), as are the tags of `voxel.inflow`: the draining tree and
@@ -511,7 +510,7 @@ of the bile phase and `cells.volumes.bile`.
 | `k` | the permeability of the bile phase in um^2, finite and > 0, required: calibrated so the highest bile pressure in set 10 stays near the canalicular secretory pressure (about 2 kPa) at the default secretion, one value for every set |
 | `root_pressure_pa` | the pressure at `B_root` in Pa, finite, default 1000 (about 10 cmH2O) |
 | `terminal_ball_um` | the radius in um of the ball of voxels a terminal of B drains, at least `mesh.voxel_um`; default the scene's `mesh.terminal_ball_um` |
-| `terminal_conductance_um3_per_s_pa` | the conductance in um^3/(s Pa) in series with each well of B, finite and > 0, as the blood's `perfusion.terminal_conductance_um3_per_s_pa`; default none |
+| `terminal_conductance_total_um3_per_s_pa` | the total conductance in um^3/(s Pa) of the ductules below B's terminals that the tree does not resolve, finite and > 0, by the rule of the blood's `perfusion.terminal_conductance_total_um3_per_s_pa`: the engine gives each of B's `T` terminals `total / T`, in series with its well, and refuses a total on a vessel set without a terminal of B; default none, the wells alone |
 
 A field of `phase` `bile` (`{"id": "ged_bile", "diffusion": 300, "advection": true, "phase":
 "bile"}`) lives in the bile: its share of the tissue is `fraction`, so it gives no `porosity`,

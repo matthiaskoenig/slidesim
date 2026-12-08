@@ -108,9 +108,9 @@ lumens, advected fields), so the cost is a second instance of each, not a new me
 - `study.bile` (new, voxel engine only): `fraction` (beta, in (0, 1), default 0.005),
   `secretion_per_s` (s, > 0, default 4.8e-6), `viscosity` (Pa s, default 0.001), `k` (the bile
   phase's permeability, um^2, a calibrated default, below), `root_pressure_pa` (default 1000),
-  `terminal_ball_um` (default the scene's), `terminal_conductance_um3_per_s_pa` (optional, as the
-  blood's). Refused when the scene's vessel set has no B tree, with `terminals: beads`, or when
-  `phi + beta >= 1`.
+  `terminal_ball_um` (default the scene's), `terminal_conductance_total_um3_per_s_pa` (optional, a
+  total over B's terminals as the blood's per-tree totals). Refused when the scene's vessel set
+  has no B tree, with `terminals: beads`, or when `phi + beta >= 1`.
 - `FieldSpec.phase`: `blood` (default) or `bile`. A bile field's `porosity` is the bile fraction
   (the field may not set its own); its `boundaries` take no Dirichlet inflow (bile has no
   inflow; the outflow is B's root, tag `B_root`).

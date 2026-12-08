@@ -159,8 +159,9 @@ pub fn with_a_terminal_at_the_face(raw: &mut VesselTrees) {
 /// The trees scene of the vessel set ([`three_entries_vessels`]), with balls of 250 um, and the
 /// field of the shipped set 10 trees study (the gadoxetate field held at the arterial and portal
 /// roots) with its perfusion before the calibration ([`recorded_perfusion`]: `V_root` at 540.4
-/// Pa, the arterial terminals' conductance alone). The calibrated conductances are set 10's per
-/// terminal and mean nothing on this small set.
+/// Pa, the arterial terminals' conductance alone). The calibrated totals are those of the whole
+/// block of 100 x 100 x 20 mm: over this small box's few terminals they would push the block's
+/// blood through it.
 pub fn three_entries() -> (VoxelSpec, Perfusion, FieldSpec, VesselTrees) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
     let study = Study::load(dir.join("vessels_10_ged_trees.study.json")).unwrap();
@@ -174,7 +175,7 @@ pub fn three_entries() -> (VoxelSpec, Perfusion, FieldSpec, VesselTrees) {
         carve_lumen: true,
     };
     let (_, raw) = three_entries_vessels();
-    let perfusion = recorded_perfusion(study.perfusion.unwrap());
+    let perfusion = recorded_perfusion(study.perfusion.unwrap(), &raw);
     (spec, perfusion, study.fields[0].clone(), raw)
 }
 

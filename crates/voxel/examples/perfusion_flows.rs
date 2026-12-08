@@ -20,6 +20,8 @@
 //! - the solve's iterations, residual, imbalance and its tolerance, and its time.
 
 use std::collections::BTreeMap;
+#[cfg(test)]
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -111,7 +113,12 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
 
 /// Solves the perfusion of the study of `args` and prints its numbers.
 fn run(args: Vec<String>) -> Result<(), String> {
-    let args = parse(args)?;
+    println!("{}", flows(&parse(args)?)?);
+    Ok(())
+}
+
+/// The numbers of the perfusion of the study of `args`, solved.
+fn flows(args: &Args) -> Result<Value, String> {
     let error = |e: voxel::VoxelError| e.to_string();
     let study = Study::load(&args.study).map_err(|e| e.to_string())?;
     let scene = Scene::load(&study.scene).map_err(|e| e.to_string())?;
@@ -150,8 +157,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         out["dims"] = json!(problem.grid.dims);
         out["precision"] = json!(format!("{precision:?}").to_lowercase());
         out["seconds"] = json!({"assemble": assembled, "solve": solved});
-        println!("{out}");
-        Ok(())
+        Ok(out)
     })
 }
 
@@ -297,4 +303,63 @@ fn stats(values: &[f64], weights: &[f64]) -> Value {
         "max": values[order[order.len() - 1]],
         "percentiles": percentiles,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shipped_trees_study_gives_every_number_the_calibration_reads() {
+        // Set 10 with the shipped trees study at 2000 um on two threads: every key that
+        // scripts/calibration/perfusion.py reads (`numbers`) is there, the roots balance, each
+        // tree has its 11 terminals and none flows against its tree, and the percentiles rise.
+        let study = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/studies/voxels/vessels_10_ged_trees.study.json");
+        let args = Args {
+            study,
+            voxel_um: Some(2000.0),
+            cuda: false,
+            threads: 2,
+            precision: Some(Precision::Double),
+        };
+        let out = flows(&args).unwrap();
+        let number = |pointer: &str| {
+            (out.pointer(pointer).and_then(Value::as_f64))
+                .unwrap_or_else(|| panic!("no number at {pointer} in {out}"))
+        };
+        let mut sum = 0.0;
+        for tree in ["A", "P", "V"] {
+            sum += number(&format!("/roots/{tree}/flow_um3_per_s"));
+            assert!(number(&format!("/roots/{tree}/pressure_pa")) > 0.0);
+            assert_eq!(number(&format!("/terminals/{tree}/count")), 11.0, "{tree}");
+            assert_eq!(number(&format!("/terminals/{tree}/against")), 0.0, "{tree}");
+            assert_eq!(
+                number(&format!("/terminals/{tree}/against_flow_um3_per_s")),
+                0.0,
+                "{tree}"
+            );
+        }
+        let inflow = number("/roots/A/flow_um3_per_s") + number("/roots/P/flow_um3_per_s");
+        assert!(
+            inflow > 0.0 && sum.abs() <= 1e-6 * inflow,
+            "{sum} of {inflow}"
+        );
+        assert!(number("/tissue/volume_um3") > 0.0);
+        assert!(number("/tissue/pressure_pa/mean") > 0.0);
+        let pressure: Vec<f64> = ["p5", "p50", "p95"]
+            .map(|p| number(&format!("/tissue/pressure_pa/percentiles/{p}")))
+            .into();
+        assert!(pressure.is_sorted(), "{pressure:?}");
+        let delivered: Vec<f64> = ["p10", "p50", "p90", "p99"]
+            .map(|p| number(&format!("/delivered/per_s/percentiles/{p}")))
+            .into();
+        assert!(delivered.is_sorted(), "{delivered:?}");
+        let reached = number("/delivered/reached_share");
+        assert!(reached > 0.0 && reached <= 1.0, "{reached}");
+        assert!(number("/iterations") >= 1.0);
+        assert!(number("/imbalance") <= number("/imbalance_tolerance"));
+        assert!(number("/seconds/solve") >= 0.0);
+        assert_eq!(number("/voxel_um"), 2000.0);
+    }
 }

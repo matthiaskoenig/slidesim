@@ -144,18 +144,21 @@ pub fn set_10(mode: &str, voxel_um: f64) -> (VoxelSpec, Perfusion, FieldSpec, Ve
 }
 
 /// The perfusion of the trees study before its calibration (docs/methods/voxel/perfusion.md,
-/// "Calibration"): the tissue's 107.4 um^2 and the arterial terminals' 5.45e7 um^3/(s Pa) alone,
-/// in place of those of `perfusion`. The frozen reference extracts of `testdata/voxels/explicit`
-/// and `testdata/voxels/sweep` were recorded with it, and the explicit scheme that wrote the
-/// first is gone, so their cases keep it; so do the tests that need a terminal of an inflow tree
-/// that drains the tissue, which the calibrated study has none of.
-pub fn recorded_perfusion(mut perfusion: Perfusion) -> Perfusion {
+/// "Calibration") on the vessel set `raw`: the tissue's 107.4 um^2 and 5.45e7 um^3/(s Pa) for each
+/// arterial terminal alone (the total 5.45e7 times the arterial terminals of `raw`, which the
+/// engine divides back to 5.45e7 exactly), in place of those of `perfusion`. The frozen reference
+/// extracts of `testdata/voxels/explicit` were recorded with it, and the explicit scheme that
+/// wrote them is gone, so the comparisons with them keep it; so do the tests that need a terminal
+/// of an inflow tree that drains the tissue, which the calibrated study has none of.
+pub fn recorded_perfusion(mut perfusion: Perfusion, raw: &VesselTrees) -> Perfusion {
+    let arterial = raw.terminals.iter().filter(|t| t.tree == TreeId::A).count();
     perfusion.k_across = Coefficient::Constant(107.4);
-    perfusion.terminal_conductance_um3_per_s_pa = [(TerminalTree::A, 5.45e7)].into();
+    perfusion.terminal_conductance_total_um3_per_s_pa =
+        [(TerminalTree::A, 5.45e7 * arterial as f64)].into();
     perfusion
 }
 
-/// [`set_10`] with the perfusion of the frozen references in the trees mode
+/// [`set_10`] with the perfusion of the frozen explicit references in the trees mode
 /// ([`recorded_perfusion`]); the beads study is unchanged.
 pub fn set_10_recorded(
     mode: &str,
@@ -163,7 +166,7 @@ pub fn set_10_recorded(
 ) -> (VoxelSpec, Perfusion, FieldSpec, VesselTrees) {
     let (spec, perfusion, field, raw) = set_10(mode, voxel_um);
     let perfusion = if mode == "trees" {
-        recorded_perfusion(perfusion)
+        recorded_perfusion(perfusion, &raw)
     } else {
         perfusion
     };
@@ -189,7 +192,7 @@ pub fn set_10_flow_on(
     flow_on(set_10(mode, voxel_um), threads)
 }
 
-/// [`set_10_flow_at`] with the perfusion of the frozen references ([`set_10_recorded`]).
+/// [`set_10_flow_at`] with the perfusion of the frozen explicit references ([`set_10_recorded`]).
 pub fn set_10_recorded_flow_at(
     mode: &str,
     voxel_um: f64,

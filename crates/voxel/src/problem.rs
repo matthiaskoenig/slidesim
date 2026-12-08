@@ -10,7 +10,7 @@
 //! Dirichlet point at its root pressure and each terminal node is coupled to the voxels of a
 //! ball around it by a well ([`crate::Well`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -91,7 +91,8 @@ impl PerfusionProblem {
     /// conductances in the beads mode, a terminal ball smaller than a voxel), [`Grid::new`] and
     /// [`VesselGraph::rasterize`] (in the beads mode, those of the trees' topology and of the
     /// terminals); [`VoxelError::Contract`] for a root whose pressure neither the study (its
-    /// tree's root tag) nor the vessel set gives, naming the tree and the tag;
+    /// tree's root tag) nor the vessel set gives, naming the tree and the tag, and for a terminal
+    /// conductance total of a tree without terminals, naming the tree;
     /// [`VoxelError::Terminal`] naming the terminal
     /// for a bead that holds no voxel centre (its pressure would hold no voxel), a terminal ball
     /// below twice the terminal's vessel radius ([`well_conductance`]), a ball that holds no
@@ -152,9 +153,15 @@ impl PerfusionProblem {
                 // At least a voxel, check_voxel_perfusion checks.
                 let ball_um = (spec.terminal_ball_um)
                     .expect("a trees scene has a terminal ball, VoxelSpec::validate checks");
-                let terminal_g = &perfusion.terminal_conductance_um3_per_s_pa;
-                let wells =
-                    Wells::new(&grid, &graph, &fractions.tissue, sigma, ball_um, terminal_g)?;
+                let terminal_g = terminal_conductances(&graph, perfusion)?;
+                let wells = Wells::new(
+                    &grid,
+                    &graph,
+                    &fractions.tissue,
+                    sigma,
+                    ball_um,
+                    &terminal_g,
+                )?;
                 let root_pa = root_pressures(&graph, perfusion)?;
                 PerfusionProblem {
                     grid,
@@ -219,6 +226,35 @@ pub fn well_conductance(sigma: f64, r_w: f64, ball_r: f64) -> Result<f64, VoxelE
         )));
     }
     Ok(4.0 * PI * sigma / (1.0 / r_w - 6.0 / (5.0 * ball_r)))
+}
+
+/// The conductance of each terminal of the trees that have one in um^3/(s Pa): the tree's total
+/// (`perfusion.terminal_conductance_total_um3_per_s_pa`) over the count of its terminals in
+/// `graph`.
+///
+/// Errors: [`VoxelError::Contract`] for a tree with a total but no terminal in `graph`, naming
+/// the tree.
+pub(crate) fn terminal_conductances(
+    graph: &VesselGraph,
+    perfusion: &Perfusion,
+) -> Result<BTreeMap<TerminalTree, f64>, VoxelError> {
+    let totals = &perfusion.terminal_conductance_total_um3_per_s_pa;
+    totals
+        .iter()
+        .map(|(&tree, &total)| {
+            let count = (graph.terminals.iter())
+                .filter(|terminal| terminal_tree(terminal.tree) == Some(tree))
+                .count();
+            if count == 0 {
+                return Err(invalid(format!(
+                    "perfusion.terminal_conductance_total_um3_per_s_pa: tree '{}' has a total but \
+                     the vessel set has no terminal of it",
+                    tree.letter()
+                )));
+            }
+            Ok((tree, total / count as f64))
+        })
+        .collect()
 }
 
 /// A [`VoxelError::Contract`] error with `message`.

@@ -1075,7 +1075,7 @@ fn check_observation_grid(options: &VoxelOptions, spec: &VoxelSpec) -> Result<()
 /// Checks the `bile` section of a voxel study against the voxel grid `spec` (none: nothing to
 /// check): the bile drains through the biliary tree, which the beads mode does not simulate;
 /// `fraction` in (0, 1); `secretion_per_s`, `viscosity`, `k` and a
-/// `terminal_conductance_um3_per_s_pa` finite and > 0; `root_pressure_pa` finite; a
+/// `terminal_conductance_total_um3_per_s_pa` finite and > 0; `root_pressure_pa` finite; a
 /// `terminal_ball_um` of at least a voxel. [`check_voxels`] runs it before it checks the fields
 /// ([`voxel_field`], which checks the phases' shares against `fraction`); whether the vessel set
 /// has a tree B is known once it is read.
@@ -1099,8 +1099,8 @@ pub fn check_voxel_bile(study: &Study, spec: &VoxelSpec) -> Result<(), ContractE
         ("viscosity", Some(bile.viscosity)),
         ("k", Some(bile.k)),
         (
-            "terminal_conductance_um3_per_s_pa",
-            bile.terminal_conductance_um3_per_s_pa,
+            "terminal_conductance_total_um3_per_s_pa",
+            bile.terminal_conductance_total_um3_per_s_pa,
         ),
     ];
     for (key, v) in positive {
@@ -1416,8 +1416,8 @@ pub fn voxel_field(field: &FieldSpec, bile: Option<&Bile>) -> Result<VoxelField,
 ///   pressures of [`VoxelTerminals::required_pressures`].
 /// - The tissue is isotropic and uniform: a constant `k_across` and no `k_along` or `direction`
 ///   (no permeability by map), the permeability and the viscosity finite and > 0.
-/// - Terminal conductances (`terminal_conductance_um3_per_s_pa`) only with trees: the beads hold
-///   their terminals at their pressures, without wells to put a conductance in series with.
+/// - Terminal conductances (`terminal_conductance_total_um3_per_s_pa`) only with trees: the beads
+///   hold their terminals at their pressures, without wells to put a conductance in series with.
 /// - With trees, a terminal ball (`mesh.terminal_ball_um`) of at least a voxel: a well spreads
 ///   over a ball of voxels.
 pub fn check_voxel_perfusion(spec: &VoxelSpec, perfusion: &Perfusion) -> Result<(), ContractError> {
@@ -1475,9 +1475,9 @@ pub fn check_voxel_perfusion(spec: &VoxelSpec, perfusion: &Perfusion) -> Result<
     }
     match mode {
         VoxelTerminals::Beads => {
-            if !perfusion.terminal_conductance_um3_per_s_pa.is_empty() {
+            if !perfusion.terminal_conductance_total_um3_per_s_pa.is_empty() {
                 return Err(invalid(
-                    "perfusion.terminal_conductance_um3_per_s_pa: mesh.terminals \"beads\" holds \
+                    "perfusion.terminal_conductance_total_um3_per_s_pa: mesh.terminals \"beads\" holds \
                      its terminals at the beads' pressures, without wells for a conductance in \
                      series with; it is read in the trees mode alone"
                         .into(),

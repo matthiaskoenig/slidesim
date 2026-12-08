@@ -61,8 +61,8 @@
             "null"
           ]
         },
-        "terminal_conductance_um3_per_s_pa": {
-          "description": "The conductance in um^3/(s Pa) in series with each terminal's well of B, finite and > 0,\nas the blood's `perfusion.terminal_conductance_um3_per_s_pa`. Absent: none, the well\nalone.",
+        "terminal_conductance_total_um3_per_s_pa": {
+          "description": "The total conductance in um^3/(s Pa) of the bile ducts below B's terminals that the tree\ndoes not resolve, finite and > 0, by the rule of the blood's\n`perfusion.terminal_conductance_total_um3_per_s_pa`: the engine gives each of B's `T`\nterminals `total / T`, in series with the terminal's well, and refuses a total on a vessel\nset with no terminal of B. Absent: none, the wells alone.",
           "exclusiveMinimum": 0,
           "format": "double",
           "type": [
@@ -1290,12 +1290,12 @@
           ],
           "description": "Permeability along the flow direction in um^2, must be > 0. Required with `direction`\nand refused without it, because nothing else reads it."
         },
-        "terminal_conductance_um3_per_s_pa": {
+        "terminal_conductance_total_um3_per_s_pa": {
           "additionalProperties": {
             "exclusiveMinimum": 0,
             "type": "number"
           },
-          "description": "The voxel engine's trees mode: the conductance in um^3/(s Pa) of the vessels below a\nterminal of each tree that the tree does not resolve (the arterioles and portal venules\nbefore the sinusoids, the central and sublobular veins after them), in series with each\nof its terminals' wells, by tree `A`, `P` or `V`, each > 0. A tree left out has none: its\nterminals meet the tissue through their wells alone. Empty by default; refused by a mesh\nand by the beads mode, which have no wells.",
+          "description": "The voxel engine's trees mode: per tree `A`, `P` or `V`, the total conductance in\num^3/(s Pa), > 0, of the vessels below its terminals that the tree does not resolve (the\narterioles and portal venules before the sinusoids, the central and sublobular veins after\nthem). The engine gives each of the tree's `T` terminals `total / T`, in series with the\nterminal's well, so the same totals hold for vessel sets of any density; a tree with a\ntotal but no terminal is refused. A tree left out has none: its terminals meet the tissue\nthrough their wells alone. Empty by default; refused by a mesh and by the beads mode,\nwhich have no wells.",
           "propertyNames": {
             "$ref": "#/$defs/TerminalTree"
           },

@@ -1,23 +1,32 @@
 """Calibrate the trees mode's perfusion to the liver's flows (docs/methods/voxel/perfusion.md).
 
 Usage:
-    python3 scripts/calibration/perfusion.py solve --set 10 [--voxel-um 400]
-    python3 scripts/calibration/perfusion.py fit [--sets 10,100,1000] [--voxel-um 400]
-    python3 scripts/calibration/perfusion.py table [--sets 10,100,1000] [--voxel-um 400]
+    python3 scripts/calibration/perfusion.py solve --trees DIR --set 10 [--voxel-um 400]
+    python3 scripts/calibration/perfusion.py fit --trees DIR [--sets 10,100,1000] [--voxel-um 400]
+    python3 scripts/calibration/perfusion.py table --trees DIR [--sets 10,100,1000]
     python3 scripts/calibration/perfusion.py studies
 
-Common options: `--binary PATH` (the example `perfusion_flows` of the voxel crate, by default
+The vessel sets: `--trees DIR` holds `DIR/Rectangle_quad_<set>/graphs/` with the Arrow files of
+the sets of 10, 100, 1000 and 10000 terminals per tree that VascularTrees, the lab's Julia
+generator of vessel trees, built on 2026-12-07 (commit ee8d9e63100ced61d87586e9900d5cca61678b98;
+`build_info.toml` of each set). They are not in the repository (34 MB for set 10000): copy them
+from the lab's store, `/data/koeniglab/vascular_trees/julia/julia_vessel_trees/Rectangle_quad/
+Rectangle_quad_<set>/graphs/` (on the cluster `/lustre/biologie/koenigmx/slidesim/trees/`). The
+files of each set are checked against `trees.sha256` beside this script before a solve; the set
+`repo10` is the repository's own `testdata/studies/vessels/Rectangle_quad_10`, a different
+build of set 10.
+
+Other options: `--binary PATH` (the example `perfusion_flows` of the voxel crate, by default
 `target/release/examples/perfusion_flows`; build it with `cargo build --release -p voxel
---example perfusion_flows`), `--trees DIR` (the vessel sets, `DIR/Rectangle_quad_<set>`, its
-Arrow files in `graphs/`; the set `repo10` is the repository's
-`testdata/studies/vessels/Rectangle_quad_10`), `--work DIR` (the generated studies and the cache
-of the solves, by default `target/calibration`), `--threads N`, `--device cpu|cuda`, `--precision
-single|double` and `--values PATH` (the knobs, by default `perfusion.json` beside this script).
+--example perfusion_flows`), `--work DIR` (the generated studies and the cache of the solves, by
+default `target/calibration`), `--threads N`, `--device cpu|cuda`, `--precision single|double`
+and `--values PATH` (the knobs, by default `perfusion.json` beside this script).
 
 The knobs (`perfusion.json`): the tissue permeability `k_across_um2`, one value for every set, and
-per tree X of A, P and V the total terminal conductance `G_X_total`, the same for every set, which
-each terminal of the set takes as `G_X_total / T_X` for the set's `T_X` terminals of the tree. The
-root pressures stay as the trees give them (A and P) and `V_root` as given.
+per tree X of A, P and V the total terminal conductance `G_X_total`, the same for every set: the
+study's `perfusion.terminal_conductance_total_um3_per_s_pa`, which the engine divides over the
+set's terminals of the tree. The root pressures stay as the trees give them (A and P) and `V_root`
+as given.
 
 - `solve`: one solve of a set with the knobs, its numbers on one line.
 - `fit`: the totals of the three trees that meet the targets (the total perfusion, the arterial
@@ -25,12 +34,13 @@ root pressures stay as the trees give them (A and P) and `V_root` as given.
   Gauss-Newton in the logarithms of the totals with finite differences; `k_across_um2` stays as
   given. Writes the fitted totals back into the values file.
 - `table`: the achieved numbers per set as a Markdown table.
-- `studies`: writes the knobs into the shipped voxel studies with trees: `k_across` and
-  `terminal_conductance_um3_per_s_pa` per terminal of the repository's set 10. The beads studies
-  keep their own perfusion (their terminals are held at pressures).
+- `studies`: writes the knobs into the shipped voxel studies with trees: `k_across` and the
+  totals. The beads studies keep their own perfusion (their terminals are held at pressures).
 
-Every solve goes through the cache in `--work` (`cache.json`), keyed by the set, the voxel size,
-the precision and the knobs, so a rerun of `table` after a `fit` solves nothing again.
+Every solve goes through the cache in `--work` (`cache.json`), keyed by the SHA-256 of the
+binary, of the set's files and of the study and scene of the solve (every knob, the voxel size,
+the bounds), with the device and the precision: a rerun of `table` after a `fit` solves nothing
+again, and a new binary or other trees solve anew.
 
 Only the standard library: it runs where the binary runs (python3 >= 3.10).
 """
@@ -48,7 +58,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 VALUES = HERE / "perfusion.json"
-WORKSPACE_TREES = Path("/datam2/workspaces/slidesim-trees-2026-12-07/trees")
+TREE_SUMS = HERE / "trees.sha256"
 TREES = ("A", "P", "V")
 MMHG_PA = 133.322
 # um^3/s per um^3 of tissue (1/s) in mL/min per mL.
@@ -65,26 +75,52 @@ def load_values(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
-def tree_dir(trees: Path, name: str) -> Path:
+def tree_dir(trees: Path | None, name: str) -> Path:
     if name == "repo10":
         return REPO / "testdata/studies/vessels/Rectangle_quad_10"
+    if trees is None:
+        sys.exit(f"set {name}: give the vessel sets with --trees DIR (see --help)")
     return trees / f"Rectangle_quad_{name}"
 
 
-def write_case(
-    work: Path,
-    name: str,
-    trees: Path,
-    voxel_um: float,
-    values: dict,
-    per_terminal: dict,
-) -> Path:
-    """The study and scene of one solve, in `work`."""
-    case = work / "studies"
-    case.mkdir(parents=True, exist_ok=True)
-    # A name of its own per set and knobs, so that runs beside each other never share a file.
-    knobs = json.dumps([voxel_um, values["k_across_um2"], per_terminal], sort_keys=True)
-    stem = f"set{name}-{hashlib.sha256(knobs.encode()).hexdigest()[:12]}"
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def tree_hashes(trees: Path | None, name: str) -> dict:
+    """The SHA-256 of each file of the set `name`, checked against `trees.sha256` for a set it
+    lists."""
+    root = tree_dir(trees, name)
+    files = sorted(f for f in root.rglob("*") if f.is_file())
+    if not files:
+        sys.exit(f"set {name}: no files in {root}")
+    hashes = {str(f.relative_to(root)): sha256(f) for f in files}
+    if name != "repo10":
+        listed = {}
+        for line in TREE_SUMS.read_text().splitlines():
+            digest, rel = line.split(maxsplit=1)
+            prefix = f"{root.name}/"
+            if rel.startswith(prefix):
+                listed[rel[len(prefix) :]] = digest
+        if not listed:
+            sys.exit(f"set {name}: {root.name} is not in {TREE_SUMS}")
+        for rel, digest in listed.items():
+            if hashes.get(rel) != digest:
+                sys.exit(
+                    f"set {name}: {root / rel} differs from {TREE_SUMS} (or is missing)"
+                )
+    return hashes
+
+
+def case(
+    name: str, trees: Path | None, voxel_um: float, values: dict
+) -> tuple[dict, dict]:
+    """The scene and the study of one solve of the set `name` at `voxel_um` with the knobs
+    `values`; the study names its scene later."""
     scene = {
         "version": "scene/1",
         "dimension": 3,
@@ -103,11 +139,12 @@ def write_case(
         "k_across": values["k_across_um2"],
         "boundaries": [{"tag": "V_root", "pressure": values["v_root_pa"]}],
     }
-    if per_terminal:
-        perfusion["terminal_conductance_um3_per_s_pa"] = per_terminal
+    totals = {t: values[f"G_{t}_total"] for t in TREES if values.get(f"G_{t}_total")}
+    if totals:
+        perfusion["terminal_conductance_total_um3_per_s_pa"] = totals
     study = {
         "version": "study/1",
-        "scene": f"{stem}.scene.json",
+        "scene": "",
         "fields": [
             {
                 "id": "ged",
@@ -123,10 +160,7 @@ def write_case(
         "perfusion": perfusion,
         "time": {"end": 1.0, "dt": 1.0, "adaptive": False, "outputs": [0.0, 1.0]},
     }
-    (case / f"{stem}.scene.json").write_text(json.dumps(scene, indent=2) + "\n")
-    path = case / f"{stem}.study.json"
-    path.write_text(json.dumps(study, indent=2) + "\n")
-    return path
+    return scene, study
 
 
 class Solver:
@@ -134,7 +168,7 @@ class Solver:
 
     def __init__(self, args: argparse.Namespace):
         self.binary = Path(args.binary).resolve()
-        self.trees = Path(args.trees).resolve()
+        self.trees = Path(args.trees).resolve() if args.trees else None
         self.work = Path(args.work).resolve()
         self.work.mkdir(parents=True, exist_ok=True)
         self.threads = args.threads
@@ -144,46 +178,52 @@ class Solver:
         self.cache = (
             json.loads(self.cache_path.read_text()) if self.cache_path.exists() else {}
         )
+        self._binary_hash = None
+        self._tree_hashes = {}
 
-    def counts(self, name: str, values: dict) -> dict:
-        """The terminals per tree of the set `name`, from a solve at 2000 um."""
-        key = f"counts|{tree_dir(self.trees, name)}"
-        if key not in self.cache:
-            coarse = dict(values, k_across_um2=100.0)
-            out = self.run(name, 2000.0, coarse, {})
-            self.cache[key] = {t: out["terminals"][t]["count"] for t in TREES}
-            self.save()
-        return self.cache[key]
+    def binary_hash(self) -> str:
+        if self._binary_hash is None:
+            if not self.binary.is_file():
+                sys.exit(f"no binary {self.binary}: build it (see --help)")
+            self._binary_hash = sha256(self.binary)
+        return self._binary_hash
+
+    def trees_of(self, name: str) -> dict:
+        if name not in self._tree_hashes:
+            self._tree_hashes[name] = tree_hashes(self.trees, name)
+        return self._tree_hashes[name]
 
     def solve(self, name: str, voxel_um: float, values: dict) -> dict:
-        counts = self.counts(name, values)
-        per_terminal = {
-            t: values[f"G_{t}_total"] / counts[t]
-            for t in TREES
-            if values.get(f"G_{t}_total")
+        scene, study = case(name, self.trees, voxel_um, values)
+        inputs = {
+            "binary": self.binary_hash(),
+            "trees": self.trees_of(name),
+            "scene": scene,
+            "study": study,
+            "device": self.device,
+            "precision": self.precision,
         }
-        key = "|".join(
-            [
-                str(tree_dir(self.trees, name)),
-                f"{voxel_um:g}",
-                self.precision,
-                repr(values["k_across_um2"]),
-                repr(values["v_root_pa"]),
-                repr(values["terminal_ball_um"]),
-            ]
-            + [f"{t}={per_terminal.get(t, 0.0)!r}" for t in TREES]
-        )
+        key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
         if key not in self.cache:
-            self.cache[key] = self.run(name, voxel_um, values, per_terminal)
+            self.cache[key] = self.run(
+                name, voxel_um, scene, study, f"set{name}-{key[:16]}"
+            )
             self.save()
         return self.cache[key]
 
-    def run(self, name: str, voxel_um: float, values: dict, per_terminal: dict) -> dict:
-        study = write_case(self.work, name, self.trees, voxel_um, values, per_terminal)
+    def run(
+        self, name: str, voxel_um: float, scene: dict, study: dict, stem: str
+    ) -> dict:
+        cases = self.work / "studies"
+        cases.mkdir(parents=True, exist_ok=True)
+        study = dict(study, scene=f"{stem}.scene.json")
+        (cases / f"{stem}.scene.json").write_text(json.dumps(scene, indent=2) + "\n")
+        path = cases / f"{stem}.study.json"
+        path.write_text(json.dumps(study, indent=2) + "\n")
         command = [
             str(self.binary),
             "--study",
-            str(study),
+            str(path),
             "--voxel-um",
             f"{voxel_um:g}",
             "--threads",
@@ -357,14 +397,11 @@ def table(solver: Solver, values: dict, sets: list[str], voxel_um: float) -> str
     return "\n".join(rows)
 
 
-def write_studies(values: dict, solver: Solver) -> None:
-    """The knobs into the shipped trees studies: `k_across` and the terminal conductances per
-    terminal of the repository's set 10, the perfusion block rewritten in the studies' own layout.
-    The beads studies keep theirs: their terminals are held at pressures, with no conductance."""
-    counts = solver.counts("repo10", values)
-    conductances = ", ".join(
-        f'"{t}": {float(f"{values[f"G_{t}_total"] / counts[t]:.4g}")!r}' for t in TREES
-    )
+def write_studies(values: dict) -> None:
+    """The knobs into the shipped trees studies: `k_across` and the totals of the terminal
+    conductances, the perfusion block rewritten in the studies' own layout. The beads studies
+    keep theirs: their terminals are held at pressures, with no conductance."""
+    totals = ", ".join(f'"{t}": {values[f"G_{t}_total"]!r}' for t in TREES)
     block = (
         '"perfusion": {\n'
         f'    "viscosity": {values["viscosity_pa_s"]!r},\n'
@@ -372,7 +409,7 @@ def write_studies(values: dict, solver: Solver) -> None:
         '    "boundaries": [\n'
         f'      {{"tag": "V_root", "pressure": {values["v_root_pa"]!r}}}\n'
         "    ],\n"
-        f'    "terminal_conductance_um3_per_s_pa": {{{conductances}}}\n'
+        f'    "terminal_conductance_total_um3_per_s_pa": {{{totals}}}\n'
         "  }"
     )
     for rel in STUDIES:
@@ -388,9 +425,7 @@ def write_studies(values: dict, solver: Solver) -> None:
         json.loads(new)
         if new != text:
             path.write_text(new)
-            print(
-                f"wrote {rel}: k_across {values['k_across_um2']!r}, {{{conductances}}}"
-            )
+            print(f"wrote {rel}: k_across {values['k_across_um2']!r}, {{{totals}}}")
 
 
 def main() -> None:
@@ -404,7 +439,9 @@ def main() -> None:
     parser.add_argument(
         "--binary", default=str(REPO / "target/release/examples/perfusion_flows")
     )
-    parser.add_argument("--trees", default=str(WORKSPACE_TREES))
+    parser.add_argument(
+        "--trees", help="the vessel sets (required but for repo10 and studies)"
+    )
     parser.add_argument("--work", default=str(REPO / "target" / "calibration"))
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--device", default="cpu", choices=["cpu", "cuda"])
@@ -444,7 +481,7 @@ def main() -> None:
     elif args.command == "table":
         print(table(solver, values, sets, args.voxel_um))
     else:
-        write_studies(values, solver)
+        write_studies(values)
 
 
 if __name__ == "__main__":

@@ -77,7 +77,7 @@ pub fn overlapping_wells() -> PerfusionProblem {
         k_along: None,
         k_across: Coefficient::Constant(107.4),
         direction: None,
-        terminal_conductance_um3_per_s_pa: Default::default(),
+        terminal_conductance_total_um3_per_s_pa: Default::default(),
         boundaries: [("A_root", 1000.0), ("V_root", 500.0)]
             .map(|(tag, pressure)| PressureBoundary {
                 tag: tag.into(),

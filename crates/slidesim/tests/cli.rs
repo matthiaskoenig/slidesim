@@ -3134,13 +3134,14 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
     scene["mesh"]["path"] = Value::from(dir.join("no-such-set").display().to_string());
     std::fs::write(&scene_path, scene.to_string()).unwrap();
     let mut study: Value = serde_json::from_str(&std::fs::read_to_string(&beads).unwrap()).unwrap();
-    study["perfusion"]["terminal_conductance_um3_per_s_pa"] = serde_json::json!({"A": 5.45e7});
+    study["perfusion"]["terminal_conductance_total_um3_per_s_pa"] =
+        serde_json::json!({"A": 5.45e7});
     std::fs::write(&beads, study.to_string()).unwrap();
     let run = slidesim(&args(&beads, &out, &[]));
     assert_eq!(run.status.unwrap().code(), Some(1), "{}", run.stderr);
     assert!(
         run.stderr
-            .contains("perfusion.terminal_conductance_um3_per_s_pa"),
+            .contains("perfusion.terminal_conductance_total_um3_per_s_pa"),
         "{}",
         run.stderr
     );

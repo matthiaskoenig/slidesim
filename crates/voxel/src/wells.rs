@@ -46,9 +46,10 @@ use crate::{GraphTerminal, Grid, VesselGraph, VoxelError};
 ///
 /// The node exchanges with each voxel `n` of the ball through the conductance `g_n = G w_n`, for
 /// the conductance `G` of the terminal and the voxel's weight `w_n`. `G` is the well conductance
-/// ([`well_conductance`]), or, where the study gives the terminals of the tree a conductance
-/// `G_t` (`perfusion.terminal_conductance_um3_per_s_pa`, the vessels below the terminal the tree
-/// does not resolve), the two in series, `1 / (1 / G_well + 1 / G_t)`. The weight `w_n` is the
+/// ([`well_conductance`]), or, where the study gives the tree a total terminal conductance, with
+/// the terminal's share `G_t` of it (`perfusion.terminal_conductance_total_um3_per_s_pa` over the
+/// tree's terminals, the vessels below the terminal the tree does not resolve), the two in
+/// series, `1 / (1 / G_well + 1 / G_t)`. The weight `w_n` is the
 /// voxel's overlap with the ball, the share of its [`crate::fractions::SAMPLES_PER_AXIS`] cubed
 /// samples within the ball's radius of the terminal point (as [`crate::Fractions`] samples the
 /// lumen), times its tissue fraction, normalised to sum 1 over the ball. Voxels of weight 0,
@@ -288,7 +289,8 @@ pub(crate) fn weight(inside: u32, tissue: f32) -> f64 {
 impl Wells {
     /// The wells of the terminals of `graph` on `grid` with the tissue fractions `tissue`, the
     /// tissue's conductivity `sigma` in um^2/(s Pa), the balls' radius `ball_um` and the
-    /// terminal conductances `terminal_g` of the trees that have one, a terminal per task on the
+    /// conductance of each terminal `terminal_g` of the trees that have one
+    /// ([`crate::problem::terminal_conductances`]), a terminal per task on the
     /// threads of the rayon pool: the same bit for bit on any number of them.
     ///
     /// Errors: the error of the first terminal in their order that has one,

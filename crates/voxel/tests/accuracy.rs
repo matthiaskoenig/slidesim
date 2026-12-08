@@ -119,13 +119,14 @@ fn the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um() {
     for case in cases {
         let name = case.name();
         let start = Instant::now();
-        let (run, fine) = on_threads(CI_THREADS, || {
+        let (run, fine, recorded) = on_threads(CI_THREADS, || {
             let perfused = Perfused::new(&case);
             let run = perfused.run(DEFAULT_DT, END_S);
             let fine = (case.bolus).then(|| perfused.run(DEFAULT_DT / 16.0, TIME_END_1000_S));
-            (run, fine)
+            let recorded = Perfused::recorded(&case).run(DEFAULT_DT, END_S);
+            (run, fine, recorded)
         });
-        let agreement = compare(&run, &Extract::load(Extract::path(&case)), &OUTPUTS);
+        let agreement = compare(&recorded, &Extract::load(Extract::path(&case)), &OUTPUTS);
         let time = fine.map(|fine| {
             compare(
                 &run.until(TIME_END_1000_S),
@@ -186,7 +187,7 @@ fn the_default_step_meets_the_accuracy_gates_at_400_um() {
         .collect();
     let perfused: Vec<Perfused> = std::thread::scope(|scope| {
         let jobs: Vec<_> = (cases.iter())
-            .map(|case| scope.spawn(|| on_threads(1, || Perfused::new(case))))
+            .map(|case| scope.spawn(|| on_threads(1, || Perfused::recorded(case))))
             .collect();
         jobs.into_iter().map(|job| job.join().unwrap()).collect()
     });
