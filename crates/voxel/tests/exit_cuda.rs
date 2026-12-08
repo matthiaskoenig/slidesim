@@ -8,9 +8,10 @@
 //! The test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use contracts::Precision;
@@ -21,12 +22,17 @@ use voxel::testing::cuda_or_skip;
 /// Set in the processes the test starts: they run [`exit_as_the_pool_thread_ends`].
 const CHILD_ENV: &str = "VOXEL_EXIT_CUDA_CHILD";
 
-/// The processes the test starts, one after the other. Before the fix 9 of 10 runs of the test
-/// with 40 failed on an RTX 4090, so with 80 about 1 in 100 passes.
+/// The processes the test starts, one after the other. Before the fix 10 of 10 runs of the test
+/// failed on an RTX 4090, at process 2 to 74; with it the test takes about 25 s there.
 const RUNS: usize = 80;
 
 /// The longest a process of the test may take before it is ended and the test fails.
 const CHILD_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The longest all processes of the test may take together before the running one is ended and
+/// the test fails: well below the 600 s after which nextest ends the test
+/// (`.config/nextest.toml`).
+const TEST_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The name of the test, which its processes run alone.
 const TEST: &str =
@@ -52,12 +58,14 @@ fn malloc_debug() -> Option<PathBuf> {
     library.exists().then_some(library)
 }
 
-/// A directory of the test's own, removed when dropped.
+/// A directory of the test's own in Cargo's directory of the integration tests' temporary files
+/// (under the target directory), removed when dropped.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Scratch {
-        let dir = std::env::temp_dir().join(format!("voxel-exit-cuda-{}", std::process::id()));
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("voxel-exit-cuda-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Scratch(dir)
@@ -109,36 +117,54 @@ fn a_process_exiting_as_a_pool_thread_that_loaded_kernels_ends_keeps_its_heap_in
     // own the test failed about half as often; with none (`CUDA_CACHE_DISABLE=1`), or with every
     // process compiling with NVRTC, it never failed in 3 runs each (40 processes a run).
     let scratch = Scratch::new();
+    let test_started = Instant::now();
     for run in 1..=RUNS {
+        // The output goes to files, which a process never waits on as it would on a full pipe.
+        let (out, err) = (
+            scratch.0.join(format!("{run}.stdout")),
+            scratch.0.join(format!("{run}.stderr")),
+        );
         let mut process = Command::new(&exe);
         process
             .args(["--exact", TEST, "--nocapture", "--test-threads=1"])
             .env(CHILD_ENV, "1")
             .env("XDG_CACHE_HOME", &scratch.0)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stdout(File::create(&out).unwrap())
+            .stderr(File::create(&err).unwrap());
         if let Some(library) = &debug {
             process.env("LD_PRELOAD", library).env("MALLOC_CHECK_", "3");
         }
         let mut child = process.spawn().unwrap();
         let started = Instant::now();
-        while child.try_wait().unwrap().is_none() {
-            if started.elapsed() > CHILD_TIMEOUT {
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            let late = if started.elapsed() > CHILD_TIMEOUT {
+                Some(format!(
+                    "process {run} of {RUNS} still runs after {CHILD_TIMEOUT:?}"
+                ))
+            } else if test_started.elapsed() > TEST_TIMEOUT {
+                Some(format!(
+                    "the test still runs after {TEST_TIMEOUT:?}, at process {run}"
+                ))
+            } else {
+                None
+            };
+            if let Some(late) = late {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("process {run} of {RUNS} still runs after {CHILD_TIMEOUT:?}: ended");
+                panic!("{late}: ended");
             }
             std::thread::sleep(Duration::from_millis(20));
-        }
-        let out = child.wait_with_output().unwrap();
+        };
         let (stdout, stderr) = (
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr),
+            std::fs::read_to_string(&out).unwrap_or_default(),
+            std::fs::read_to_string(&err).unwrap_or_default(),
         );
         assert!(
-            out.status.success(),
-            "process {run} of {RUNS}: {}\n{stderr}",
-            out.status
+            status.success(),
+            "process {run} of {RUNS}: {status}\n{stderr}"
         );
         assert!(
             stdout.contains(MARKER),
