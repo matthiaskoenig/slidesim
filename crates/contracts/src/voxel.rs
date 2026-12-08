@@ -519,8 +519,10 @@ pub struct MriAgent {
     pub cell_species: Option<String>,
     /// The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`
     /// for a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each
-    /// other one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile the table's
-    /// at `field_t` ([`MriProtocol::blood_r1`]), lumen the blood's or the bile's.
+    /// other one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile each the
+    /// blood table's at `field_t` ([`MriProtocol::blood_r1`]; the bile's never an agent's own
+    /// `r1.blood`, which a field of the bile phase does not take), lumen the blood's or the
+    /// bile's.
     #[serde(default)]
     pub r1: Shares,
     /// The r2* in 1/(mM s) per compartment of the field's phase, as `r1`. Default 0 in each: the
@@ -544,8 +546,9 @@ pub struct Shares {
     /// In the cells, for a field of the blood phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cells: Option<f64>,
-    /// In the bile of the tissue, for a field of the bile phase; default the blood table's r1 at
-    /// `field_t` ([`MriProtocol::blood_r1`]) for `r1`, 0 for `r2s`.
+    /// In the bile of the tissue, for a field of the bile phase; default for `r1` the blood
+    /// table's r1 at `field_t` ([`MriProtocol::blood_r1`]), never an agent's own `r1.blood`, and
+    /// 0 for `r2s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bile: Option<f64>,
 }

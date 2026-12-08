@@ -1087,7 +1087,7 @@
         "r1": {
           "$ref": "#/$defs/Shares",
           "default": {},
-          "description": "The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`\nfor a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each\nother one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile the table's\nat `field_t` ([`MriProtocol::blood_r1`]), lumen the blood's or the bile's."
+          "description": "The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`\nfor a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each\nother one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile each the\nblood table's at `field_t` ([`MriProtocol::blood_r1`]; the bile's never an agent's own\n`r1.blood`, which a field of the bile phase does not take), lumen the blood's or the\nbile's."
         },
         "r2s": {
           "$ref": "#/$defs/Shares",
@@ -1531,7 +1531,7 @@
       "description": "A value per compartment of a voxel: the blood of its tissue, the lumen of its vessels, its\ncells and the bile of its tissue; each absent one takes its default.",
       "properties": {
         "bile": {
-          "description": "In the bile of the tissue, for a field of the bile phase; default the blood table's r1 at\n`field_t` ([`MriProtocol::blood_r1`]) for `r1`, 0 for `r2s`.",
+          "description": "In the bile of the tissue, for a field of the bile phase; default for `r1` the blood\ntable's r1 at `field_t` ([`MriProtocol::blood_r1`]), never an agent's own `r1.blood`, and\n0 for `r2s`.",
           "format": "double",
           "type": [
             "number",

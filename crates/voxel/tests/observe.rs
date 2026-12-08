@@ -968,7 +968,8 @@ fn a_run_writes_the_region_curves_and_the_images() {
     let observation = summary.observation.as_ref().expect("an observation");
     assert_eq!(observation.regions, ["all", "left"]);
     assert_eq!(observation.mri_level, Some(1));
-    assert!(observation.lumen_voxels > 0);
+    assert!(observation.lumen.blood.reached > 0);
+    assert_eq!(observation.lumen.bile, None, "no field of the bile phase");
     assert!(summary.phases.observation > 0.0);
     let read: VoxelSummary =
         serde_json::from_str(&std::fs::read_to_string(out.join(SUMMARY_FILE)).unwrap()).unwrap();
@@ -1389,6 +1390,14 @@ fn a_bile_field_has_region_curves_and_images() {
     assert!(mri.iter().all(|s| s.is_finite()), "{mri:?}");
     let observation = summary.observation.as_ref().expect("an observation");
     assert_eq!(observation.regions, ["all", "left"]);
+    // Each phase's lumen map counts its own voxels: the bile's those of B's lumen.
+    let bile = observation.lumen.bile.expect("the bile's lumen map");
+    assert!(bile.reached > 0, "{bile:?}");
+    assert!(
+        observation.lumen.blood.reached > bile.reached,
+        "{:?}",
+        observation.lumen
+    );
     // The bile field's image at the last output: level 1 its blocks' means by `beta t`.
     let (fine, shape) = level_at(&out, "ged_bile", 0, 2);
     let (coarse, _) = level_at(&out, "ged_bile", 1, 2);

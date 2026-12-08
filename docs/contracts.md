@@ -438,7 +438,7 @@ The options of the engine, `voxel`, all optional:
 | `images` | the images of the result written at each output time and the level each is written from, `[{"images", "times", "level"}]`: `images` a list of at least one of the run's images (a field id, `mri` where `mri` is given, `ct` where `ct` is, `cells.<state>` with `cells`, the state one the cells store; absent, every image), `times` at least one output time, each one of `time.outputs`, strictly increasing (absent, every output time), `level` the finest level written (default 0, at most the coarsest level of the grid). Image `i` at output time `t` is written from the least `level` of the entries that hold both to the coarsest level; no entry holds them, it is not written at `t` (NaN, its ranges `null`). `mri` and `ct` from at most `mri.level`. Empty (default): every image at every output time from level 0 |
 | `curve_dt` | the step in s of the time courses of the totals (amounts, inflow, outflow), finite and > 0, default 1 and with `cells` their `split_step`, giving at most a million curve times over `time.end` (the end among them; the error names the least step); with `cells` a whole multiple of `cells.split_step` (to 1e-9 relative), else curve times would cut the split steps and the cells run more often; the transport stops at each, the step before it shortened to it |
 | `regions` | boxes of the grid whose time courses a run reports besides the whole grid's (`all`, implicit): `[{"id", "min_um", "max_um"}]`; a voxel belongs to a region where its centre lies in `[min_um, max_um)` on every axis. The `id` is non-empty, not `all`, holds neither `/` nor `.` and is given once; `min_um < max_um` on every axis, finite, and the box holds a voxel centre of the grid. At most 1000 regions (`REGIONS_LIMIT`): on a CUDA device the box of each region and of `all` is a constant of the observation's program, 24 bytes each, within the 64 KiB of constant memory a program has beside the fields' and the agents' constants (about 100 bytes per field) |
-| `mri` | the MRI protocol of a spoiled gradient echo signal: `level` (the level of the result pyramid, default 0, at most the coarsest level of the grid; set 10 at 1000 um has levels 0 and 1 only), `field_t` (the field strength in T, one of 1.41, 1.5, 3, 4.7 and 7; required where an agent leaves out the r1 of its phase), `tr_s` (0.1), `te_s` (0.005), `t1_s` (0.55) and `t2s_s` (0.045) of the tissue without agent and `m0` (1), each finite and > 0, `flip_deg` in (0, 180) (80), and `agents`, `[{"field", "cell_species", "r1", "r2s"}]`. An agent's `field` is one of the study's, given to one agent of the protocol at most (two would add their terms); `cell_species` is the species of the cell model whose amount in the cells is the concentration there, required for the field of the blood phase `cells.species` couples, refused for every other field (a field of the bile phase included) and without `cells`; `r1` and `r2s` give each compartment of the field's phase in 1/(mM s): `blood`, `lumen` (of A, P and V) and `cells` for a field of the blood phase, `bile` and `lumen` (of B) for a field of the bile phase, each key of the other phase refused. Defaults: `r1.cells` 14.6 (the model's `r1_ged`), `r1.blood` and `r1.bile` gadoxetate's r1 in rat blood at 37 C at `field_t` from Ziemian et al. 2021 (NMR Biomed 34:e4401, doi:10.1002/nbm.4401, Table 2, blood: 7.5 at 1.41 T, 8.1 at 1.5 T, 6.4 at 3 T, 6.4 at 4.7 T, 6.2 at 7 T), `r1.lumen` the blood's or the bile's, and every `r2s` 0 (the model fixes T2*) |
+| `mri` | the MRI protocol of a spoiled gradient echo signal: `level` (the level of the result pyramid, default 0, at most the coarsest level of the grid; set 10 at 1000 um has levels 0 and 1 only), `field_t` (the field strength in T, one of 1.41, 1.5, 3, 4.7 and 7; required where an agent leaves out the r1 of its phase), `tr_s` (0.1), `te_s` (0.005), `t1_s` (0.55) and `t2s_s` (0.045) of the tissue without agent and `m0` (1), each finite and > 0, `flip_deg` in (0, 180) (80), and `agents`, `[{"field", "cell_species", "r1", "r2s"}]`. An agent's `field` is one of the study's, given to one agent of the protocol at most (two would add their terms); `cell_species` is the species of the cell model whose amount in the cells is the concentration there, required for the field of the blood phase `cells.species` couples, refused for every other field (a field of the bile phase included) and without `cells`; `r1` and `r2s` give each compartment of the field's phase in 1/(mM s): `blood`, `lumen` (of A, P and V) and `cells` for a field of the blood phase, `bile` and `lumen` (of B) for a field of the bile phase, each key of the other phase refused. Defaults: `r1.cells` 14.6 (the model's `r1_ged`), `r1.blood` and `r1.bile` gadoxetate's r1 in rat blood at 37 C at `field_t` (the table's for `r1.bile` too, never an agent's own `r1.blood`) from Ziemian et al. 2021 (NMR Biomed 34:e4401, doi:10.1002/nbm.4401, Table 2, blood: 7.5 at 1.41 T, 8.1 at 1.5 T, 6.4 at 3 T, 6.4 at 4.7 T, 6.2 at 7 T), `r1.lumen` the blood's or the bile's, and every `r2s` 0 (the model fixes T2*) |
 | `ct` | the CT protocol: `hu0` (the attenuation in HU of the tissue without agent) and `agents`, `[{"field", "cell_species", "k"}]` with `k` the HU per mM in the blood, the lumen and the cells, all required and finite; `field` and `cell_species` as for `mri`, the field of the blood phase (`k` holds no share in bile, so an agent of a field of the bile phase is refused) |
 
 The engine solves the steady perfusion, transports every field of the study through it together from
@@ -514,13 +514,13 @@ of the bile phase and `cells.volumes.bile`.
 | `terminal_conductance_total_um3_per_s_pa` | the total conductance in um^3/(s Pa) of the ductules below B's terminals that the tree does not resolve, finite and > 0, by the rule of the blood's `perfusion.terminal_conductance_total_um3_per_s_pa`: the engine gives each of B's `T` terminals `total / T`, in series with its well, and refuses a total on a vessel set without a terminal of B; default none, the wells alone |
 
 A field of `phase` `bile` (`{"id": "ged_bile", "diffusion": 300, "advection": true, "phase":
-"bile"}`) lives in the bile: its share of the tissue is `fraction`, so it gives no `porosity`,
-and it takes no `boundaries` and no `voxel.inflow` table, the bile having no inflow. With cells,
-its species is linked as the blood field's is (`cells.species`, at most one link per phase) and
-lives in the model's bile compartment, `cells.volumes.bile`. In `voxel.mri` its agent gives `r1`
-and `r2s` of the `bile` and the `lumen` (of B); `cell_species` and the blood phase's `blood` and
-`cells` are refused, as `bile` is on the agent of a field of the blood phase. `voxel.ct` takes
-agents of the blood phase alone.
+"bile"}`) lives in the bile: its share of the tissue is `fraction`, so it gives no `porosity`, and
+it takes no `boundaries` and no `voxel.inflow` table, the bile having no inflow. With cells, its
+species is linked as the blood field's is (`cells.species`, at most one link per phase) and lives in
+the model's bile compartment, `cells.volumes.bile`. In `voxel.mri` its agent gives `r1` and `r2s` of
+the `bile` and the `lumen` (of B), `r1.bile` by default the blood table's r1 at `field_t`;
+`cell_species` and the blood phase's `blood` and `cells` are refused, as `bile` is on the agent of a
+field of the blood phase. `voxel.ct` takes agents of the blood phase alone.
 
 ### Cells
 
@@ -1135,12 +1135,14 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   the device ran their kernels, from CUDA events around each launch, the transport's steps queued
   before them and the copies of the cells' counts and amounts aside).
 - `observation`: `null` for a study without `voxel.regions`, `voxel.mri` and `voxel.ct`; else the
-  `regions` of the curves (`all` first), the `mri_level` (`null` without MRI), the `lumen_voxels`
-  (the voxels with lumen of a phase, summed over the blood's map and, with a field of the bile
-  phase, the bile's) and of them the `lumen_unreached` (those that reach no voxel holding vessel
-  pieces of their phase, their lumen at concentration 0), and its `timings` in s: `curves` (the
-  region curves at the output and curve times) and `volumes` (the images at the output times,
-  their levels made; handing them to the store's writer counts as output).
+  `regions` of the curves (`all` first), the `mri_level` (`null` without MRI), `lumen` the voxels
+  with lumen of each phase's lumen map, `blood` (of A, P and V) and `bile` (of B; `null` without a
+  field of the bile phase), each `{"reached", "unreached"}`: the voxels whose lumen takes the
+  pieces of its phase nearest it and those that reach no voxel holding pieces of the phase, their
+  lumen at concentration 0 (a voxel with the lumen of both phases counts in each), and its
+  `timings` in s: `curves` (the region curves at the output and curve times) and `volumes` (the
+  images at the output times, their levels made; handing them to the store's writer counts as
+  output).
 - `phases`: the time in s of `setup` (the study, the scene, the vessel set and the perfusion
   problem; the cell model aside), `perfusion` (the solve), `bile` (the bile's solve, 0 without
   `bile`), `transport` (the fields' plans and steps), `cells` (the cells' `setup` and `steps`, 0

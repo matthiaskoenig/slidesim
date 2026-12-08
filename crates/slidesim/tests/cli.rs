@@ -2891,7 +2891,7 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
 }
 
 /// A voxel study with regions and MRI prints its observation on stdout: the regions (`all`
-/// first), the MRI's level and the lumen voxels with those no vessel piece reaches, which a
+/// first), the MRI's level and the blood's lumen voxels with those no vessel piece reaches, which a
 /// warning on stderr names where there are any; the summary has the same. The help of `run`
 /// names the observation's phase and summary and its images in the store.
 #[test]
@@ -2922,18 +2922,22 @@ fn the_voxel_run_prints_its_observation() {
     assert_success(&run);
     let summary = summary_json(&out);
     let observation = &summary["observation"];
-    let (voxels, unreached) = (
-        observation["lumen_voxels"].as_u64().unwrap(),
-        observation["lumen_unreached"].as_u64().unwrap(),
+    let blood = &observation["lumen"]["blood"];
+    let (reached, unreached) = (
+        blood["reached"].as_u64().unwrap(),
+        blood["unreached"].as_u64().unwrap(),
     );
-    assert!(voxels > 0, "{observation}");
+    let voxels = reached + unreached;
+    assert!(reached > 0, "{observation}");
+    // No field of the bile phase: no bile's lumen map.
+    assert!(observation["lumen"]["bile"].is_null(), "{observation}");
     let line = (run.stdout.lines())
         .find(|l| l.starts_with("observation: "))
         .unwrap_or_else(|| panic!("{}", run.stdout));
     assert_eq!(
         line,
         format!(
-            "observation: 2 regions (all, left), MRI at level 0, {voxels} lumen voxels, \
+            "observation: 2 regions (all, left), MRI at level 0, blood's lumen {voxels} voxels, \
              {unreached} unreached"
         )
     );

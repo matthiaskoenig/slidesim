@@ -374,16 +374,35 @@ pub struct VoxelObservationSummary {
     /// The level of the image `mri` that is the MRI volume, `voxel.mri.level`; `None` (`null`)
     /// without MRI.
     pub mri_level: Option<u32>,
-    /// The voxels which hold lumen of a phase (a share of the blood's trees A, P and V, or of
-    /// the biliary tree B in a study with a field of the bile phase), each with the vessel pieces
-    /// of its phase whose concentration is its lumen's, summed over the two phases: a voxel
-    /// holding the lumen of both counts in each.
-    pub lumen_voxels: u64,
-    /// The lumen voxels of a phase that reach no voxel holding vessel pieces of the phase through
-    /// its lumen voxels, summed over the two phases: their lumen counts with concentration 0.
-    pub lumen_unreached: u64,
+    /// The voxels with lumen of each phase's lumen map.
+    pub lumen: VoxelLumenPhases,
     /// The time of the observation.
     pub timings: VoxelObservationTimings,
+}
+
+/// The voxels with lumen of each phase's lumen map of a voxel run's observation: a voxel holding
+/// the lumen of both phases counts in each.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelLumenPhases {
+    /// The blood's: the voxels with lumen of the trees A, P and V (their share of the voxel's
+    /// lumen, B's share left out).
+    pub blood: VoxelLumenCounts,
+    /// The bile's: the voxels with lumen of the biliary tree B; `None` (`null`) without a field
+    /// of the bile phase, whose lumen map the run does not make.
+    pub bile: Option<VoxelLumenCounts>,
+}
+
+/// The voxels with lumen of a phase's lumen map.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelLumenCounts {
+    /// The voxels with lumen of the phase that reach a voxel holding vessel pieces of the phase
+    /// through its voxels with lumen: their lumen counts at the concentration of those pieces.
+    pub reached: u64,
+    /// The voxels with lumen of the phase that reach none: their lumen counts with concentration
+    /// 0.
+    pub unreached: u64,
 }
 
 /// The wall time in s of the observation of a voxel run.

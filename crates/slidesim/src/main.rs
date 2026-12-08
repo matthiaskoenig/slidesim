@@ -156,8 +156,8 @@ where one opens, else the CPU). It writes in DIR:
                           wall time; on a GPU the cells' split steps the time of their
                           kernels); with cells their split steps, Rodas3 steps and largest
                           projection; with voxel.regions, mri or ct the observation: its regions
-                          (all first), the MRI's level, the lumen voxels and those no vessel
-                          piece reaches, and its times
+                          (all first), the MRI's level, per phase the lumen voxels and those
+                          no vessel piece of the phase reaches, and its times
   result.zarr             the store result/3 (Zarr v3, OME-Zarr 0.5 multiscale images in shards,
                           zstd), each image a pyramid of levels down to one chunk of 64^3
                           voxels: the properties pressure (Pa), lumen_fraction, tissue_fraction
@@ -358,20 +358,35 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                 let mri = o
                     .mri_level
                     .map_or("no MRI".to_string(), |l| format!("MRI at level {l}"));
+                let phases = [("blood", Some(o.lumen.blood)), ("bile", o.lumen.bile)];
+                let lumen: Vec<String> = (phases.iter())
+                    .filter_map(|(phase, c)| {
+                        c.map(|c| {
+                            format!(
+                                "{phase}'s lumen {} voxels, {} unreached",
+                                c.reached + c.unreached,
+                                c.unreached
+                            )
+                        })
+                    })
+                    .collect();
                 println!(
-                    "observation: {} region{} ({}), {mri}, {} lumen voxels, {} unreached",
+                    "observation: {} region{} ({}), {mri}, {}",
                     o.regions.len(),
                     if o.regions.len() == 1 { "" } else { "s" },
                     o.regions.join(", "),
-                    o.lumen_voxels,
-                    o.lumen_unreached
+                    lumen.join(", ")
                 );
-                if o.lumen_unreached > 0 {
-                    eprintln!(
-                        "warning: {} of the {} lumen voxels reach no voxel holding vessel pieces \
-                         through lumen voxels: their lumen counts with concentration 0",
-                        o.lumen_unreached, o.lumen_voxels
-                    );
+                for (phase, counts) in phases {
+                    if let Some(c) = counts.filter(|c| c.unreached > 0) {
+                        eprintln!(
+                            "warning: {} of the {} voxels with the {phase}'s lumen reach no voxel \
+                             holding vessel pieces of the {phase} through them: their lumen \
+                             counts with concentration 0",
+                            c.unreached,
+                            c.reached + c.unreached
+                        );
+                    }
                 }
             }
             if let Some(c) = &summary.cells {

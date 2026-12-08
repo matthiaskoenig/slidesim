@@ -528,7 +528,12 @@ fn the_voxel_summary_schema_has_the_observation() {
     assert!(required(&defs["VoxelPhases"]).contains(&"observation".to_string()));
     assert_eq!(
         required(&defs["VoxelObservationSummary"]),
-        ["regions", "lumen_voxels", "lumen_unreached", "timings"]
+        ["regions", "lumen", "timings"]
+    );
+    assert_eq!(required(&defs["VoxelLumenPhases"]), ["blood"]);
+    assert_eq!(
+        required(&defs["VoxelLumenCounts"]),
+        ["reached", "unreached"]
     );
     assert_eq!(
         defs["VoxelObservationSummary"]["properties"]["mri_level"]["type"],
@@ -538,7 +543,12 @@ fn the_voxel_summary_schema_has_the_observation() {
         required(&defs["VoxelObservationTimings"]),
         ["curves", "volumes"]
     );
-    for def in ["VoxelObservationSummary", "VoxelObservationTimings"] {
+    for def in [
+        "VoxelObservationSummary",
+        "VoxelObservationTimings",
+        "VoxelLumenPhases",
+        "VoxelLumenCounts",
+    ] {
         assert_eq!(defs[def]["additionalProperties"], false, "{def}");
     }
 
@@ -556,15 +566,28 @@ fn the_voxel_summary_schema_has_the_observation() {
     let observation = contracts::VoxelObservationSummary {
         regions: vec!["all".into(), "left".into()],
         mri_level: Some(1),
-        lumen_voxels: 1200,
-        lumen_unreached: 0,
+        lumen: contracts::VoxelLumenPhases {
+            blood: contracts::VoxelLumenCounts {
+                reached: 1200,
+                unreached: 3,
+            },
+            bile: Some(contracts::VoxelLumenCounts {
+                reached: 40,
+                unreached: 0,
+            }),
+        },
         timings: contracts::VoxelObservationTimings {
             curves: 0.5,
             volumes: 0.25,
         },
     };
+    // Without MRI and without a field of the bile phase: no bile's map.
     let without_mri = contracts::VoxelObservationSummary {
         mri_level: None,
+        lumen: contracts::VoxelLumenPhases {
+            bile: None,
+            ..observation.lumen
+        },
         ..observation.clone()
     };
     for summary in [

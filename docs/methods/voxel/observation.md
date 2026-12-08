@@ -52,8 +52,8 @@ nearest by the distance of the voxels' centres, of equals the lowest voxel. A wa
 vessel so takes the pieces of the middle voxel of its own cross-section, rather than those of a
 voxel along the vessel's axis that the search reaches in as many steps. A voxel with lumen that the
 search does not reach (its lumen touches no voxel holding pieces of the phase) counts with
-concentration 0; the summary counts the voxels with lumen and those not reached, summed over the
-two maps ([voxel-summary/1](../../contracts.md#voxel-summary1)). A bile duct beside a portal vein
+concentration 0; the summary counts per map the voxels with lumen reached and those not reached
+([voxel-summary/1](../../contracts.md#voxel-summary1)). A bile duct beside a portal vein
 so takes B's pieces for its lumen and the vein's voxels the portal pieces, even where the two
 touch: each phase's lumen counts at its own concentration. The maps are built once per run on the
 host, in parallel, the same on any number of threads; the bile's where a field is of the bile

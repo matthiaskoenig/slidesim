@@ -732,14 +732,7 @@ fn run_solving_to(
                 .map(|observation| VoxelObservationSummary {
                     regions: observation.regions().ids().to_vec(),
                     mri_level: observation.mri_level(),
-                    lumen_voxels: [Phase::Blood, Phase::Bile]
-                        .map(|phase| observation.lumen(phase).lumen_voxels().len() as u64)
-                        .iter()
-                        .sum(),
-                    lumen_unreached: [Phase::Blood, Phase::Bile]
-                        .map(|phase| observation.lumen(phase).unreached())
-                        .iter()
-                        .sum(),
+                    lumen: observation.lumen_counts(),
                     timings: VoxelObservationTimings {
                         curves: stepped.curves_time,
                         volumes: stepped.volumes_time,

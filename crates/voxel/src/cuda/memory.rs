@@ -63,15 +63,18 @@
 //! fit an RTX 4090: its run is refused before the perfusion, needing 25.2 GB of the 24.8 GB free.
 //!
 //! The observation of a run's regions, MRI and CT ([`crate::observe::Observation`]) keeps on the
-//! device its lumen map (8 bytes per voxel with lumen, 12 per vessel piece at most), with beads a
-//! bit per voxel, per field and group of the lumen map its amount and volume, and per fixed brick
-//! and region the partial sums of its quantities ([`observe_buffers`]), in three buffers; its
+//! device the lumen map of each phase, the blood's and the bile's (12 bytes per voxel with lumen
+//! of the phase: its index, its share and its group; 12 per vessel piece at most), with beads a
+//! bit per voxel, per field and group of its phase's lumen map its amount and volume, and per
+//! fixed brick and region the partial sums of its quantities ([`observe_buffers`]), in three
+//! buffers; its
 //! images take the run's pyramid. It makes them before the perfusion, the pool trimmed, and the
 //! driver takes them in the pool's steps of 32 MiB ([`POOL_CHUNK`], [`observe_bytes`]) with a
 //! granule for its program; its kernels take no local memory, the sums of a region and a part of
 //! its quantities (a field's, the MRI's or the CT's, at most six) a launch each, so the driver
 //! reserves none for them whatever the regions and the fields (none measured with 1 to 1000
-//! regions, and with three fields, in either precision). With the cells its buffers stay within
+//! regions, with three fields, and with three fields of the blood and one of the bile, in either
+//! precision). With the cells its buffers stay within
 //! [`CELLS_BYTES_PER_VOXEL_MAX`].
 //!
 //! The flows are built on the device from the perfusion's pressures and conductances

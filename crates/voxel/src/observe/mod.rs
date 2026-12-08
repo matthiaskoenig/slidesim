@@ -36,7 +36,7 @@ pub mod signal;
 
 use contracts::{
     ContractError, FieldSpec, GADOXETATE_R1_CELLS, MriProtocol, Phase, Precision, Shares,
-    VoxelOptions, voxel_field,
+    VoxelLumenCounts, VoxelLumenPhases, VoxelOptions, voxel_field,
 };
 
 use std::sync::{Arc, OnceLock};
@@ -545,6 +545,23 @@ impl Observation {
     /// field of the bile phase.
     pub fn lumen(&self, phase: Phase) -> &LumenMap {
         &self.lumen[phase_index(phase)]
+    }
+
+    /// The voxels with lumen of each phase's lumen map, those its search reaches and those it
+    /// does not ([`LumenMap::unreached`]); the bile's `None` without a field of the bile phase.
+    pub fn lumen_counts(&self) -> VoxelLumenPhases {
+        let counts = |lumen: &LumenMap| {
+            let unreached = lumen.unreached();
+            VoxelLumenCounts {
+                reached: lumen.lumen_voxels().len() as u64 - unreached,
+                unreached,
+            }
+        };
+        let with_bile = self.fields.iter().any(|f| f.phase == Phase::Bile);
+        VoxelLumenPhases {
+            blood: counts(self.lumen(Phase::Blood)),
+            bile: with_bile.then(|| counts(self.lumen(Phase::Bile))),
+        }
     }
 
     /// The counts of its arrays on a CUDA device ([`crate::cuda::memory::observe_bytes`]): per

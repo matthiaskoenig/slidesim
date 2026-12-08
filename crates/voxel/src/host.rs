@@ -70,12 +70,14 @@ pub struct HostPhases {
     /// at an output time, one image's level 0 at a time with its weights and levels on the CPU,
     /// on a CUDA device the levels of one image at a time, made there
     /// ([`crate::observe::Snapshot::images`]) and copied from it as a field's are, the writer
-    /// holding up to two output times' levels; its lumen map and, with beads, its copy of the
-    /// bead tags; on a CUDA device the problem's tissue fractions, which it keeps once the
-    /// problem is dropped (4 bytes; on the CPU the plans keep them, which the observation
-    /// shares). In the perfusion's and the plan's phases it shares the problem's tissue
-    /// fractions and adds its lumen map alone, at most 1.4 bytes per voxel measured (none
-    /// without regions, MRI and CT): not counted.
+    /// holding up to two output times' levels; its lumen maps (the blood's, and the bile's with
+    /// a field of the bile phase) and, with beads, its copy of the bead tags; on a CUDA device the
+    /// problem's tissue fractions, which it keeps once the problem is dropped (4 bytes; on the
+    /// CPU the plans keep them, which the observation shares). In the perfusion's and the plan's
+    /// phases it shares the problem's tissue fractions and adds its lumen maps alone, at most 1.4
+    /// bytes per voxel measured with the blood's map before it held a share per voxel with lumen
+    /// (to re-measure with the shares and the bile's map; none without regions, MRI and CT): not
+    /// counted.
     pub observation: u64,
     /// What the bile phase adds to the perfusion's phase ([`HostRun::bile`]), counted from its
     /// arrays, not yet measured. The bile's problem, assembled before the blood's solve, holds

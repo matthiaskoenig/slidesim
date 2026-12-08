@@ -1017,6 +1017,62 @@ fn the_observation_kernels_take_no_local_memory() {
 }
 
 #[test]
+fn the_observation_kernels_of_both_phases_take_no_local_memory() {
+    // Set 10 trees at 1000 um with the bile phase and the cells of the variant linked to `ged`
+    // and `ged_bile`: two and three fields of the blood and the bile's, each an agent of the MRI
+    // (the bile's in its bile and B's lumen) and the blood's of the CT, with 4 and 40 regions
+    // besides `all`, in either precision: no kernel of the observation takes local memory, so
+    // the code of both phases keeps the registers of the blood's alone.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let (_, _, bile, _) = set_10_bile(1000.0);
+    let phases = on_threads(THREADS, || set_10_phases(1000.0, bile.secretion_per_s));
+    let (spec, dir) = two_links();
+    let model = CellModel::load(&spec, &link_fields(), &dir).unwrap();
+    let blood = three_fields(&common::transport::field(
+        0.0,
+        true,
+        &["A_root", "P_root"],
+        0.5,
+    ));
+    let observed = VoxelOptions {
+        precision: Precision::Double,
+        mri: Some(common::observe::mri(1, Some("ged"))),
+        ct: Some(common::observe::ct(Some("ged"))),
+        ..VoxelOptions::default()
+    };
+    for n in [2, 3] {
+        let mut fields = blood[..n].to_vec();
+        fields.push(bile_field(0.0));
+        for count in [4, 40] {
+            let mut options = VoxelOptions {
+                regions: slabs(count),
+                ..with_agents(&observed, &blood[..n])
+            };
+            let bile_agent = bile_mri(None).agents.pop().unwrap();
+            options.mri.as_mut().unwrap().agents.push(bile_agent);
+            let observation = on_threads(THREADS, || {
+                let (blood, bile) = (&phases.blood, &phases.bile);
+                Observation::new(blood, Some(bile), &options, &fields, Some(&model)).unwrap()
+            });
+            for precision in [Precision::Double, Precision::Single] {
+                let local = observation.kernels_local_bytes(&dev, precision).unwrap();
+                eprintln!(
+                    "{count} regions, {n} fields of the blood and the bile's, {precision:?}: \
+                     local bytes per thread {local:?}"
+                );
+                for (kernel, bytes) in &local {
+                    assert_eq!(
+                        *bytes, 0,
+                        "{count} regions, {n} fields, {precision:?}: {kernel}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn the_observation_takes_of_the_driver_what_it_counts() {
     // Set 10 trees at 400 um, four regions, MRI and CT, in double. The device's free memory
     // falls by no more than `observe_bytes` when the observation makes its arrays (as a run
