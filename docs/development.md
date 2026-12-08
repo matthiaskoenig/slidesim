@@ -675,6 +675,16 @@ These need the slides, which are not in the repository, and run on the optimized
   mesh exactly; it prints `within RTOL (largest <x>)` or the deviations, and fails above `RTOL`
   (and on a part it cannot read, as an error). The yardstick of a change which may
   move 2D values by rounding only.
+- The example `cpu_step_timing` of `voxel` (`cargo build --release -p voxel --example
+  cpu_step_timing`): the step of the voxel transport on the CPU (the whole grid), the mean of
+  `--steps` steps after `--warm`, and a hash of the state that tells whether two builds step the
+  same bits. To compare a change of the sweep (`transport/sweep.rs`, `transport/plan.rs`, the
+  wells) with its base, build the example once per tree, uninstrumented and each in its own
+  target dir. Then run the builds alternately on a quiet machine, the order reversed every other
+  round, for at least 5 rounds, and compare the medians. Use 4 idle cores of one NUMA node of
+  hu-gpu under `nice -n 10 taskset`, for example set 10 beads and trees at `--voxel-um 400` on 4
+  threads; the runs of a build spread by about 1 ms there. A loaded workstation gives outliers of
+  several times the step. No slide needed.
 - `scripts/bench/scaling.sh`: the scaling study, a study on every combination of processes
   (`--ranks`) and threads per process (`--threads`) within `--max-cores`, each run repeated
   (`--repeats`, the least stepping time counts) and each process bound to CPUs of its own; it

@@ -73,6 +73,9 @@ use crate::wells::BallSum;
 /// runs on the calling thread.
 pub(crate) const CELLS_PER_TASK: usize = 64;
 
+// The cells of a block that are due are the bits of a `u64` ([`sweep_fronts`]).
+const _: () = assert!(CELLS_PER_TASK <= u64::BITS as usize);
+
 /// The state of an implicit transport on the CPU.
 #[derive(Debug)]
 pub(crate) struct Sweep {
@@ -199,9 +202,7 @@ pub(crate) fn sums_in(
     segments: &impl Segments,
 ) -> Sums {
     let mut partial = face_sums(plan, c, &old, &ahead, &coefficient);
-    if plan.wells.is_some() {
-        well_sums(plan, c, &ahead, &coefficient, rows, segments, &mut partial);
-    }
+    well_sums(plan, c, &ahead, &coefficient, rows, segments, &mut partial);
     boundary_sums(plan, c, &coefficient, start, end, partial)
 }
 
@@ -518,34 +519,40 @@ pub(crate) fn sweep_fronts<'a, V: Visit>(
         let run = |rows: &mut Rows, cells: &[u32]| {
             // Each part of the cells' rows ([`sums_in`]) over the whole block before the next:
             // the faces, the well links (none in the beads mode), then the boundary faces and
-            // the new values. The cells of a wavefront read no new value of one another, so each
+            // the new values. The cells of a wavefront read no new value of one another (a
+            // cell's upwind cells lie in earlier wavefronts, [`super::SweepOrder`]), so each
             // cell's sums run in its row's order, the bits of [`sums_in`]. Each loop stays small
             // and its own: the faces' loop, the hot one, is no longer shaped by the well links'
             // code around it, which took the CPU sweep 3 to 7 % slower on set 10 at 400 um.
+            // Which cells are due is taken once, before any new value of the block is written,
+            // and holds for all three parts.
             let mut partials = [Partial::default(); CELLS_PER_TASK];
             let partials = &mut partials[..cells.len()];
             let old = |o: usize| u[o];
             let ahead = |c: usize| f64::from_bits(next[c].load(Ordering::Relaxed));
             let coefficient = |x: f64| x;
-            for (&c, partial) in cells.iter().zip(partials.iter_mut()) {
+            let mut due = 0u64;
+            for (i, (&c, partial)) in cells.iter().zip(partials.iter_mut()).enumerate() {
                 let c = c as usize;
                 if visit.due(c) {
+                    due |= 1 << i;
                     *partial = face_sums(plan, c, &old, &ahead, &coefficient);
                 }
             }
+            let is_due = |i: usize| due & (1 << i) != 0;
             if plan.wells.is_some() {
-                for (&c, partial) in cells.iter().zip(partials.iter_mut()) {
-                    let c = c as usize;
-                    if visit.due(c) {
+                for (i, (&c, partial)) in cells.iter().zip(partials.iter_mut()).enumerate() {
+                    if is_due(i) {
+                        let c = c as usize;
                         well_sums(plan, c, &ahead, &coefficient, rows, segments, partial);
                     }
                 }
             }
-            for (&c, &partial) in cells.iter().zip(partials.iter()) {
-                let c = c as usize;
-                if !visit.due(c) {
+            for (i, (&c, &partial)) in cells.iter().zip(partials.iter()).enumerate() {
+                if !is_due(i) {
                     continue;
                 }
+                let c = c as usize;
                 let s = boundary_sums(plan, c, &coefficient, start, end, partial);
                 let value = new_value(partial.uc, plan.storage[c], s, h).to_bits();
                 // A cell's new value is written by the one thread computing it.
