@@ -1297,6 +1297,28 @@ fn the_counted_sweep_bytes_include_the_source() {
 }
 
 #[test]
+fn the_output_holds_no_level_0_of_the_grid() {
+    // The output's images on the device of a plan of set 1000 trees at 100 um (1000 x 1000 x 200
+    // voxels) and of one ten times as large: two chunks of 256 blocks of 16^3 voxels of level 0
+    // and their records, 9.6 MB whatever the grid, no `float` per voxel of an image's level 0
+    // (800 MB at 100 um).
+    let (problem, _) = source_channel(3, 1e4, 0.0);
+    for dims in [[1000, 1000, 200], [2000, 2000, 500]] {
+        let sizes = PlanSizes {
+            voxels: dims.iter().product::<usize>() as u64,
+            dims,
+            ..PlanSizes::of(&problem)
+        };
+        let bytes: u64 = output_buffers(&sizes).iter().sum();
+        assert_eq!(bytes, 2 * 256 * (4096 + 590) * 4, "{dims:?}");
+        assert!(
+            output_bytes(&sizes) <= 32 << 20,
+            "{dims:?}: one step of the pool"
+        );
+    }
+}
+
+#[test]
 fn links_are_stored_where_they_fit_and_walked_where_not() {
     // A plan of 2^24 voxels, every one a cell, with four well links per voxel, in single
     // precision: walking the links takes fewer bytes than storing them. A run's early check counts
@@ -1634,7 +1656,8 @@ fn gpu_output_timings_on_set_10() {
     // for, then the levels read on 8 threads. The medians of the step alone, of the step after
     // the output (the levels made on the engine's stream before it), of their difference per
     // round (what the output costs the steps) and of the read (from the call making the levels
-    // to the levels on the host).
+    // to the levels on the host). Set 10's perfusion on the CPU's 32 threads below 200 um, on
+    // CUDA from 200 um, a study's on CUDA, as `gpu_sweep_timings_on_set_10`.
     let Some(dev) = cuda_or_skip() else { return };
     let _alone = voxel::testing::device_alone();
     let rounds: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
@@ -1646,7 +1669,7 @@ fn gpu_output_timings_on_set_10() {
         let (spec, perfusion_spec, field, raw, options) = timing_case(&mode, voxel_um);
         let (problem, perfusion) = on_threads(32, || {
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
-            let perfusion = if voxel_um < 200.0 {
+            let perfusion = if voxel_um < 200.0 && !mode.ends_with(".json") {
                 let device = Device::Cpu { threads: 32 };
                 let flow = perfusion::solve(&problem, &device, Precision::Single, 1e-10).unwrap();
                 DevicePerfusion::upload(&problem, &flow, &dev)
@@ -1946,8 +1969,8 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     // well links stored and walked from the balls (the run's choice on the card,
     // `stores_well_links`, and the leaner, which BYTES_PER_VOXEL_MAX bounds), and of the build of
     // its flows on the device at its peak: the bytes per voxel and what is left of 24 GB with the
-    // output (the design: at most BYTES_PER_VOXEL_MAX per voxel for the leaner sweep and its
-    // build, and 10 % of the card free for set 1000 trees at 100 um).
+    // output (the design: at most BYTES_PER_VOXEL_MAX per voxel for the leaner sweep with the
+    // output's images and for its build, and 10 % of the card free for set 1000 trees at 100 um).
     let Ok(path) = std::env::var("SLIDESIM_SWEEP_STUDY") else {
         eprintln!("SKIP: SLIDESIM_SWEEP_STUDY is not set");
         return;
@@ -2018,12 +2041,13 @@ fn the_sweep_of_a_study_fits_its_estimate() {
         100.0 * build_free
     );
     assert!(
-        per_voxel(bytes) <= BYTES_PER_VOXEL_MAX as f64
+        per_voxel(bytes + output) <= BYTES_PER_VOXEL_MAX as f64
             && per_voxel(build) <= BYTES_PER_VOXEL_MAX as f64
             && free >= 0.1
             && build_free >= 0.1,
-        "{:.2} bytes per voxel, the build {:.2}, {:.1} % free, {:.1} % free at the build's peak",
-        per_voxel(bytes),
+        "{:.2} bytes per voxel with the output, the build {:.2}, {:.1} % free, {:.1} % free at \
+         the build's peak",
+        per_voxel(bytes + output),
         per_voxel(build),
         100.0 * free,
         100.0 * build_free

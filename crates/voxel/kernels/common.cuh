@@ -36,6 +36,32 @@ __device__ __forceinline__ REAL volume_source(const u64* voxels, double rate, do
 constexpr u32 SLOT_BEADS = 0x40000000u;
 __device__ __forceinline__ float slot_tissue(u32 w) { return __uint_as_float(w & ~SLOT_BEADS); }
 
+// The images of a run's output leave the device a chunk of blocks at a time, no image's level 0
+// held whole (crates/voxel/src/transport/pyramid.rs): a block is PARTITION_ALIGN voxels of level
+// 0 along each axis, the blocks in the order of the voxels of their level (x fastest), and a
+// chunk's level 0 is its blocks' voxels block after block, each block's x fastest, LEVEL_BLOCK
+// values a block (none read for a voxel outside the grid). The Rust `LevelChunk`, field for field.
+struct LevelChunk {
+    u64 nx, ny, nz;  // level 0's voxels along x, y and z
+    u64 bx, by;      // the blocks along x and y
+    u64 first;       // the chunk's first block
+    u64 count;       // its blocks
+};
+constexpr u64 LEVEL_BLOCK = (u64)PARTITION_ALIGN * PARTITION_ALIGN * PARTITION_ALIGN;
+// No voxel: the value `t` of a chunk outside the grid.
+constexpr u64 NO_VOXEL = ~0ull;
+
+// The voxel of level 0 of the value `t` (below `c.count * LEVEL_BLOCK`) of the chunk `c`, its
+// index x fastest, NO_VOXEL where it is outside the grid.
+__device__ __forceinline__ u64 chunk_voxel(const LevelChunk& c, u64 t) {
+    const u64 b = c.first + t / LEVEL_BLOCK, in = t % LEVEL_BLOCK;
+    const u64 side = PARTITION_ALIGN;
+    const u64 i = (b % c.bx) * side + in % side;
+    const u64 j = ((b / c.bx) % c.by) * side + (in / side) % side;
+    const u64 k = (b / (c.bx * c.by)) * side + in / (side * side);
+    return i < c.nx && j < c.ny && k < c.nz ? i + c.nx * (j + c.ny * k) : NO_VOXEL;
+}
+
 // The 3D kernels run a thread per cell along x (or per second cell, a red-black half sweep),
 // a block row per (y, z): blockIdx.y is j and blockIdx.z is k.
 

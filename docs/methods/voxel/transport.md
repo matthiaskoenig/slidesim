@@ -815,11 +815,17 @@ levels.
 The sweep holds 59.7 bytes per voxel in `float` for set 10 at 200 um in the trees mode (measured
 from the build of the flows through ten steps, [On the GPU](#on-the-gpu)); estimated from the sizes
 of its buffers, 57.2 at 100 um for set 10 with beads and 62.0 for set 1000 with trees, its well
-links walked, which with the output's 4.0 makes 66.0, above the run's limit of 64; stored, 84.2,
-which a run takes on one RTX 4090 (the card's tenth stays free). The build of the flows peaks at 48.9 bytes per voxel for set 10 at 200 um in the
+links walked, which with the output's 0.17 (its 9.6 MB as the pool takes them, 32 MiB) makes 62.1,
+within the run's limit of 64 (66.0 while the output held its level 0, 4 bytes per voxel); stored,
+84.2, which a run takes on one RTX 4090 (the card's tenth stays free). Measured after the first
+step on an RTX 4090 of hu-gpu, the engine's live bytes with the output are 61.8 per voxel for set
+1000 walked at 100 um (65.8 before) and 60.4 for the slab of set 1000 at 50 um of [The wavefront
+chain](#the-wavefront-chain), 3.2e8 voxels (64.3 before; 61.1 at the peak since the perfusion),
+which leaves 5.3 GB of the card's 25.3 GB free. Stored, the links of that slab take some 82 bytes
+per voxel (81.6 measured on its part from 45 to 60 mm), 26 GB, more than the card holds. The build of the flows peaks at 48.9 bytes per voxel for set 10 at 200 um in the
 trees mode (measured), 61.6 estimated for set 1000 at 100 um. In double
 the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers, not a
-measurement). The output's levels take some 5 bytes per voxel more ([Result
+measurement). The output's levels take 9.6 MB more, whatever the grid ([Result
 store](store.md#writing-while-the-transport-steps)). The perfusion's arrays are released when its
 solve ends, all but the pressures and the faces' conductances (32 bytes per voxel), which the build
 of the flows takes and frees, so the transport has the card to itself. The run checks its need

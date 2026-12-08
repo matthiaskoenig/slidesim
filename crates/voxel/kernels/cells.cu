@@ -333,22 +333,23 @@ extern "C" __global__ void amounts(const Cells a, const u32* voxel_slot, u64 nx,
     }
 }
 
-// Level 0 of the image of the stored state j (kernels/pyramid.cu makes its coarse levels): per
-// voxel of the `voxels` of the grid its concentration in its compartment as a `float`, the
+// Level 0 of the chunk `c` (common.cuh) of the image of the stored state j (kernels/pyramid.cu
+// makes its coarse levels): per voxel its concentration in its compartment as a `float`, the
 // state's value over its compartment's size in double (`cell_size`, the host's
-// `cells::DeviceCells::each_state`), `f32::NAN`'s bits where the voxel holds no cell or the
-// value is NaN; a thread per voxel. `voxel_slot` is the slot of each voxel, CELL_NONE where it is
-// no cell.
-extern "C" __global__ void state_level(const Cells a, const u32* voxel_slot, u64 voxels, u64 j,
-                                       float* out) {
-    const u64 v = (u64)blockIdx.x * blockDim.x + threadIdx.x;
-    if (v >= voxels) return;
-    const u32 s = voxel_slot[v];
+// `cells::DeviceCells::each_state`), `f32::NAN`'s bits where the voxel holds no cell, the value
+// is NaN or the voxel is outside the grid; a thread per value of the chunk. `voxel_slot` is the
+// slot of each voxel, CELL_NONE where it is no cell.
+extern "C" __global__ void state_level(const Cells a, const u32* voxel_slot, const LevelChunk c,
+                                       u64 j, float* out) {
+    const u64 t = (u64)blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= c.count * LEVEL_BLOCK) return;
+    const u64 v = chunk_voxel(c, t);
+    const u32 s = v == NO_VOXEL ? CELL_NONE : voxel_slot[v];
     float value = __int_as_float(0x7fc00000);
     if (s != CELL_NONE) {
         const double t = (double)slot_tissue(a.word[s]);
         value = (float)((double)a.y[j * a.slots + s] / cell_size(a, (int)j, t));
         if (isnan(value)) value = __int_as_float(0x7fc00000);
     }
-    out[v] = value;
+    out[t] = value;
 }

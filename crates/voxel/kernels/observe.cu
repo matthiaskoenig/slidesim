@@ -448,17 +448,27 @@ extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS)
     }
 }
 
-// The MRI signal (`mri` 1) or the CT attenuation of each of the `voxels` voxels, a thread each:
-// as a `float` to `level` (`f32::NAN`'s bits where it is NaN, the CPU's `as_value`) and in double
-// to `values`, each where it is not null.
+// The MRI signal (`mri` 1) or the CT attenuation of each of the `voxels` voxels in double to
+// `values`, a thread each.
 extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS)
-    signal_level(const Observe a, u64 voxels, u64 mri, float* level, double* values) {
+    signal_values(const Observe a, u64 voxels, u64 mri, double* values) {
     const u64 v = obs_thread();
     if (v >= voxels) return;
-    const double s = voxel_signal(a, v, mri != 0);
-    if (level != nullptr) {
-        const float f = (float)s;
-        level[v] = isnan(f) ? obs_nan_f() : f;
+    values[v] = voxel_signal(a, v, mri != 0);
+}
+
+// Level 0 of the chunk `c` (common.cuh) of the image of the MRI signal (`mri` 1) or the CT
+// attenuation to `level`, a thread per value of the chunk: each voxel's as a `float`, `f32::NAN`'s
+// bits where it is NaN (the CPU's `as_value`) or the voxel is outside the grid.
+extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS)
+    signal_level(const Observe a, const LevelChunk c, u64 mri, float* level) {
+    const u64 t = obs_thread();
+    if (t >= c.count * LEVEL_BLOCK) return;
+    const u64 v = chunk_voxel(c, t);
+    float f = obs_nan_f();
+    if (v != NO_VOXEL) {
+        f = (float)voxel_signal(a, v, mri != 0);
+        if (isnan(f)) f = obs_nan_f();
     }
-    if (values != nullptr) values[v] = s;
+    level[t] = f;
 }

@@ -336,12 +336,13 @@ pub fn device_image(
     let slot = Buffer::from_host(device, &slot)?;
     let stream = device.stream();
     let (word, slot) = (address(&word, stream), address(&slot, stream));
+    // Level 0 on the device, gathered chunk by chunk as a field's of the slots' values, each
+    // voxel its own slot.
+    let image = Buffer::from_host(device, values)?;
+    let u = address(&image, stream);
     let pyramid = Pyramid::new(device, Precision::Single, levels.to_vec(), slot, word)?;
-    let pending = pyramid.image(weight, shares, first, |level0| {
-        // SAFETY: level 0 of the pyramid holds a `float` per voxel of `values`; the pyramid's
-        // kernels, which the stream runs after the copy, read it.
-        unsafe { cudarc::driver::result::memcpy_htod_async(level0, values, stream.cu_stream()) }
-            .map_err(|e| crate::cuda::cuda_error("an image's level 0 to the device", e))
+    let pending = pyramid.image(weight, shares, first, |level0, chunk| {
+        pyramid.gather(u, slot, chunk, level0)
     })?;
     pending.wait()
 }

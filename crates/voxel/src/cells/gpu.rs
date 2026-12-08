@@ -783,16 +783,15 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         let stream = self.device.stream();
         let arg = self.arg(None, None, 0.0);
         let slot = address(&self.flows.voxel_slots, stream);
-        let voxels = self.flows.sizes.voxels;
         let j = j as u64;
-        (self.flows.pyramid).image(weight, self.shares, first, |out| {
+        (self.flows.pyramid).image(weight, self.shares, first, |out, chunk| {
             let mut builder = stream.launch_builder(&self.k.state_level);
-            builder.arg(&arg).arg(&slot).arg(&voxels).arg(&j).arg(&out);
+            builder.arg(&arg).arg(&slot).arg(chunk).arg(&j).arg(&out);
             // SAFETY: the arguments are the kernel's, in number, type and order; the voxels'
             // slots hold one per voxel of the grid, the stored states one per stored state (`j`
-            // among them) and slot, the words one per slot, and `out` the pyramid's level 0 a
-            // `float` per voxel.
-            unsafe { builder.launch(linear(voxels as usize, AMOUNT_THREADS)) }
+            // among them) and slot, the words one per slot, `chunk` is of the grid's level 0 and
+            // `out` holds a `float` of each of its voxels.
+            unsafe { builder.launch(linear(chunk.values(), AMOUNT_THREADS)) }
                 .map(|_| ())
                 .map_err(|e| cuda_error("the kernel state_level", e))
         })

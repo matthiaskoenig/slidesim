@@ -203,8 +203,8 @@ pub const CPU_PHASES: HostPhases = HostPhases {
 /// transport's hold the problem's tissue fraction, the table of the voxels' slots and the
 /// store's writer: the properties waiting to be written while the plan is built (at most
 /// [`crate::run::output::QUEUED_BYTES_PER_VOXEL`]), the two page-locked buffers of the output
-/// times' levels ([`crate::transport::PINNED_BUFFERS`], about 9 bytes per voxel at an output time
-/// of every level) and the levels it compresses. The buffers stay allocated with the device
+/// times' levels ([`crate::transport::PINNED_BUFFERS`], about 10 bytes per voxel at an output
+/// time of every level, level 0 in whole blocks of 16^3 voxels) and the levels it compresses. The buffers stay allocated with the device
 /// ([`crate::cuda::CudaDevice`]) from the first output time to the run's end, across the fields
 /// of a study of several: in its later fields' plans too. The observation's term is the growth
 /// of the steps' peak from set 10 trees at 200 um over 2 s (three output times, 8 threads,

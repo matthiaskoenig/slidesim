@@ -62,14 +62,15 @@
 //! Measured on an RTX 4090 in single precision, set 10 trees at 200 um holds 59.7 bytes per voxel
 //! from the flows' build through ten steps, its graph's 2.2 among them (the estimate at the
 //! depth of the order 61.2, its buffers' 1.6 % above theirs). The run's output comes on top once,
-//! the one pyramid its flows hold ([`output_buffers`], 4 bytes per voxel): level 0 of an image at
-//! an output time as `float`, copied to the host while the sweep steps on, its levels up to
-//! [`crate::partition::ALIGN_LEVELS`] made from it into a staging buffer of two chunks of blocks
-//! (1.2 MB) and copied chunk by chunk as they are made, and the coarser ones made on the host;
-//! every field's image, every cell state's and the observation's take it in turn. Measured on an
-//! RTX 4090 in single precision, set 10 trees at 200 um holds 63.79 bytes per voxel with the
-//! output from the flows' build through ten steps and an output's levels between them (63.91
-//! with a volume source), where the output's levels all on the device took 64.56. The build of
+//! the one pyramid its flows hold ([`output_buffers`], 9.6 MB whatever the grid): an image at an
+//! output time made a chunk of 256 blocks of 16^3 voxels at a time into a staging buffer of two
+//! chunks, each chunk's level 0 as `float` gathered from the values (or written by the image's
+//! kernel) and its levels up to [`crate::partition::ALIGN_LEVELS`] made from it, copied to the
+//! host chunk by chunk as they are made, no level 0 held whole; the coarser levels are made on the
+//! host; every field's image, every cell state's and the observation's take it in turn. Measured
+//! on an RTX 4090 in single precision, set 10 trees at 200 um holds 59.79 bytes per voxel with
+//! the output from the flows' build through ten steps and an output's levels between them (59.91
+//! with a volume source), where level 0 held whole took 63.79 and 63.91. The build of
 //! the flows ([`plan_build_bytes`]) peaks in the order of the cells with the perfusion's
 //! pressures and conductances: 49.3 bytes per voxel estimated for set 10 trees at 200 um (48.9
 //! measured), 51.3 for set 10 beads at 100 um and 61.6 for set 1000 trees at 100 um, of which
@@ -634,20 +635,15 @@ pub fn stage_words(sizes: &PlanSizes) -> u64 {
 
 /// The bytes of each buffer of the output's images on the device of a plan of `sizes`, the run's
 /// one pyramid its flows hold ([`crate::transport::Transport::field_levels`], the cells' and the
-/// observation's images), in the order it allocates them, saturating at `u64::MAX`: level 0 of
-/// an image as `float`, 4 bytes per voxel, and where it has more than one level the staging
-/// buffer of two chunks of the records of levels 1 to [`crate::partition::ALIGN_LEVELS`], which
-/// leave the device chunk by chunk as they are made (1.2 MB at most); the coarser levels are made
-/// on the host (the slot of each voxel is the flows', [`flows_buffers`]).
+/// observation's images), in the order it allocates them, saturating at `u64::MAX`: the staging
+/// buffer of two chunks of the blocks of an image, each block's level 0 as `float` and, where it
+/// has more than one level, its record of levels 1 to [`crate::partition::ALIGN_LEVELS`], which
+/// leave the device chunk by chunk as they are made (9.6 MB at most); no image's level 0 is held
+/// whole, and the coarser levels are made on the host (the slot of each voxel is the flows',
+/// [`flows_buffers`]).
 pub fn output_buffers(sizes: &PlanSizes) -> Vec<u64> {
     let levels = contracts::level_dims(sizes.dims);
-    let voxels = levels[0].iter().map(|&n| n as u64).product::<u64>();
-    let mut buffers = vec![voxels.max(1).saturating_mul(4)];
-    match crate::transport::pyramid::stage_floats(&levels) {
-        0 => {}
-        floats => buffers.push(4 * floats as u64),
-    }
-    buffers
+    vec![4 * crate::transport::pyramid::stage_floats(&levels) as u64]
 }
 
 /// The device memory in bytes of the output's images on the device of a plan of `sizes`

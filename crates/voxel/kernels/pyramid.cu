@@ -1,8 +1,9 @@
 // The levels of a multiscale image at an output time made on the device up to the alignment
 // (crates/voxel/src/transport/pyramid.rs): the host's `store::multiscale::coarse_levels`
 // operation for operation, so each level is its bits. The run's one pyramid makes them for every
-// image in turn: a field's from the transport's values, and an image whose level 0 another
-// kernel wrote into the pyramid's level 0 (a cell state's, the MRI's, the CT's).
+// image in turn, a chunk of blocks at a time (common.cuh's `LevelChunk`), no level 0 held whole:
+// a field's level 0 gathered from the transport's values, an image's written by another kernel
+// into the chunk (a cell state's, the MRI's, the CT's).
 //
 // A field's level 0 is the concentration of each voxel's blood as a `float` (the value of its
 // cell's slot, `f32::NAN`'s bits where the voxel is no cell or its value is NaN); an image's
@@ -16,13 +17,14 @@
 // sum rounds as the CPU's do. No value is written by two threads and there is no atomic: the
 // levels are the same bits on every run.
 //
-// `level_zero` writes a field's level 0 into the pyramid's buffer, a thread per voxel. `coarse`
-// makes levels 1 to PYRAMID_LEVELS from level 0, a block per voxel of level PYRAMID_LEVELS (its
-// 2^PYRAMID_LEVELS voxels of level 0 per axis), each level's means and weights in double in the
-// block's shared memory, and writes the block's record into a small staging buffer: each level's
-// voxels of the block as `float`, then level PYRAMID_LEVELS's mean and weight in double. The
-// records leave the device in chunks of blocks as they are made, the host places each level's
-// voxels and makes the coarser levels from level PYRAMID_LEVELS's means and weights.
+// `level_zero` gathers a field's level 0 of a chunk into a half of the pyramid's staging buffer,
+// a thread per value of the chunk. `coarse` makes levels 1 to PYRAMID_LEVELS from the chunk's
+// level 0, a block per voxel of level PYRAMID_LEVELS (its 2^PYRAMID_LEVELS voxels of level 0 per
+// axis), each level's means and weights in double in the block's shared memory, and writes the
+// block's record into the staging buffer: each level's voxels of the block as `float`, then level
+// PYRAMID_LEVELS's mean and weight in double. The chunk's level 0 and its records leave the
+// device as they are made, the host places each level's voxels and makes the coarser levels from
+// level PYRAMID_LEVELS's means and weights.
 
 #ifndef PYRAMID_THREADS
 #error "the engine defines PYRAMID_THREADS, the threads of a block of `level_zero`"
@@ -35,6 +37,7 @@
 #endif
 
 static_assert(PYRAMID_LEVELS >= 2, "levels 1 and at least one after it in a block");
+static_assert((1 << PYRAMID_LEVELS) == PARTITION_ALIGN, "a block of `coarse` a chunk's block");
 
 // No cell (`transport::plan::NONE`).
 constexpr u32 NONE = 0xffffffffu;
@@ -69,26 +72,27 @@ static_assert(PYRAMID_RECORD == RECORD_DOUBLES + 4, "the Rust RECORD_FLOATS");
 __device__ __forceinline__ float nan_f() { return __int_as_float(0x7fc00000); }
 __device__ __forceinline__ double nan_d() { return __longlong_as_double(0x7ff8000000000000ll); }
 
-// A field's level 0 of `voxels` voxels into `out`: the value of each voxel's slot `slot[n]` in
-// `u` as a `float`, `f32::NAN` where it is no cell or its value is NaN.
+// A field's level 0 of the chunk `c` into `out`: the value of each voxel's slot `slot[n]` in `u`
+// as a `float`, `f32::NAN` where it is no cell, its value is NaN or it is outside the grid.
 extern "C" __global__ void __launch_bounds__(PYRAMID_THREADS)
-    level_zero(const REAL* u, const u32* slot, u64 voxels, float* out) {
-    const u64 n = (u64)blockIdx.x * PYRAMID_THREADS + threadIdx.x;
-    if (n >= voxels) return;
-    const u32 s = slot[n];
+    level_zero(const REAL* u, const u32* slot, const LevelChunk c, float* out) {
+    const u64 t = (u64)blockIdx.x * PYRAMID_THREADS + threadIdx.x;
+    if (t >= c.count * LEVEL_BLOCK) return;
+    const u64 n = chunk_voxel(c, t);
+    const u32 s = n == NO_VOXEL ? NONE : slot[n];
     float value = nan_f();
     if (s != NONE) {
         value = (float)u[s];
         // A NaN concentration (a state that diverged) is the host's NaN.
         if (isnan(value)) value = nan_f();
     }
-    out[n] = value;
+    out[t] = value;
 }
 
 // The arguments of `coarse`: the Rust `transport::pyramid::CoarseArg`, field for field, 8 bytes
 // each.
 struct Coarse {
-    const float* in0;   // level 0
+    const float* in0;   // level 0 of the chunk of the launch's blocks (`LevelChunk`)
     const u32* slot;    // per voxel of level 0: its slot, NONE where it is no cell
     const u32* word;    // per slot: a tissue cell's fraction's bits
     double share;       // the share of the tissue fraction a weight is: a field's porosity
@@ -133,7 +137,9 @@ extern "C" __global__ void __launch_bounds__(COARSE_THREADS) coarse(const Coarse
                 for (u64 jj = 2 * j; jj < jj_end; ++jj) {
                     for (u64 ii = 2 * i; ii < ii_end; ++ii) {
                         const u64 n = ii + nx * (jj + ny * kk);
-                        const float value = a.in0[n];
+                        const u64 in = (ii - bi * SIDE) +
+                                       SIDE * ((jj - bj * SIDE) + SIDE * (kk - bk * SIDE));
+                        const float value = a.in0[(u64)blockIdx.x * LEVEL_BLOCK + in];
                         const double wn = weight_zero(a, n, value);
                         if (wn > 0.0) {
                             sum += wn * (double)value;

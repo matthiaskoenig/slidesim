@@ -13,8 +13,8 @@ use crate::VoxelError;
 use crate::transport::PINNED_BUFFERS;
 
 /// The copies of a download the engine's stream can wait for ([`Sink::order_after`]): the last
-/// two queued.
-const RING: usize = 2;
+/// four queued, the two copies of each of two chunks of an image (`transport::pyramid`).
+const RING: usize = 4;
 
 /// A page-locked host buffer and whether a download holds it ([`Download`]).
 struct Slot {
@@ -73,7 +73,12 @@ impl Downloads {
             ctx: ctx.clone(),
             stream,
             ready: event(untimed)?,
-            copied: [event(untimed)?, event(untimed)?],
+            copied: [
+                event(untimed)?,
+                event(untimed)?,
+                event(untimed)?,
+                event(untimed)?,
+            ],
             done: (0..PINNED_BUFFERS)
                 .map(|_| event(blocking))
                 .collect::<Result<_, _>>()?,
@@ -238,9 +243,9 @@ impl Sink<'_> {
         Ok(n)
     }
 
-    /// Makes the engine's stream wait, on the device, until the copy `copy` (one of the last two
-    /// queued, [`Sink::copy`]) has run: the kernels queued on it after may overwrite what it
-    /// read.
+    /// Makes the engine's stream wait, on the device, until the copy `copy` (one of the last
+    /// [`RING`] queued, [`Sink::copy`]) has run: the kernels queued on it after may overwrite what
+    /// it read.
     ///
     /// Errors: [`VoxelError::Cuda`] where the driver fails.
     pub(crate) fn order_after(&self, copy: usize) -> Result<(), VoxelError> {
@@ -285,18 +290,6 @@ impl Drop for Download {
         drop(state);
         self.downloads.returned.notify_one();
     }
-}
-
-/// The values of `values` in a new vector, copied on the threads of the rayon pool it is called
-/// in, which also first write its pages. On one thread the copy of an image's levels at 100 um
-/// (0.9 GB) from a page-locked buffer took about 1 s, the writer's thread waiting on it for each
-/// image.
-pub(crate) fn copied(values: &[f32]) -> Vec<f32> {
-    let mut part = vec![0.0f32; values.len()];
-    (part.par_chunks_mut(STAGE_CHUNK))
-        .zip(values.par_chunks(STAGE_CHUNK))
-        .for_each(|(d, s)| d.copy_from_slice(s));
-    part
 }
 
 /// The values of a part of a staged download ([`download_staged`]): 32 MiB of `f64`.
