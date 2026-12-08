@@ -540,7 +540,8 @@ fn voxel_slots_bytes(sizes: &PlanSizes) -> u64 {
 /// nodes' balls its two sums and per well a node's counter. Per boundary face its diffusive
 /// conductance and its inflow and outflow as compensated sums; per brick of the grid and per chunk
 /// of the nodes ([`crate::reduce`]) the compensation's sum and the amounts' partial sum, each
-/// compensated; per node its value gathered; the step's buffer.
+/// compensated; per node its value gathered; the step's buffer; the staged neighbours of two
+/// wavefronts of at most [`STAGE_CELLS`] cells, 32 bytes a cell ([`stage_words`]).
 pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
@@ -570,8 +571,25 @@ pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Prec
         bytes(parts.saturating_mul(2), 8),
         bytes(s.nodes, real),
         bytes(s.boundaries.saturating_mul(2).saturating_add(3), 8),
+        bytes(stage_words(s), 4),
     ]);
     buffers
+}
+
+/// The most cells of a wavefront whose cells' neighbours the launch of the wavefront before it
+/// stages (`sweep.cu`'s `STAGE_CELLS`): their slots, and with beads the cells' bead links, read
+/// in one coalesced round with the cells' words in place of a round of gathers through the
+/// voxels' map after them. On set 10 beads at 100 um (an RTX 4090, single) a step took 111.3 ms
+/// staging wavefronts of at most 8192 cells, 109.2 at most 32768, 107.4 at most 131072 and 107.5
+/// at most 2^20; every wavefront of set 10 at 200 um has fewer than 3.3e4 cells. The scratch takes
+/// 8 MiB.
+pub const STAGE_CELLS: u64 = 131072;
+
+/// The words of the staged neighbours of a transport on the flows of a plan of `sizes`: for two
+/// wavefronts (the one stepped and the next) of at most [`STAGE_CELLS`] cells (and the plan's
+/// cells) eight words per cell.
+pub fn stage_words(sizes: &PlanSizes) -> u64 {
+    2 * 8 * STAGE_CELLS.min(sizes.cells.max(1))
 }
 
 /// The bytes of each buffer of the output's images on the device of a plan of `sizes`, the run's

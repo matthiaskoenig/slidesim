@@ -41,7 +41,9 @@ use super::plan::{Boundary, NONE, TissueCoefficients};
 use super::sweep::boundary_totals;
 use super::{BallChunkSums, DeviceBlood, PendingLevels};
 use crate::VoxelError;
-use crate::cuda::memory::{Buffer, Released, transport_bytes, transport_part};
+use crate::cuda::memory::{
+    Buffer, Released, STAGE_CELLS, stage_words, transport_bytes, transport_part,
+};
 use crate::cuda::wells::wells_source;
 use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
 use crate::reduce::{Accumulator, LANES, Neumaier, brick_count, chunks, tree_combine};
@@ -260,11 +262,18 @@ const _: () = assert!(std::mem::size_of::<PartsArg>() == 8 * 8);
 // SAFETY: plain old data of the kernels' `Parts`, field for field.
 unsafe impl DeviceRepr for PartsArg {}
 
-/// The launch of the wavefront `w`: a thread per slot, rounded up to a whole warp, and a warp
-/// per task.
-fn launch_of(w: &Wavefront) -> LaunchConfig {
-    let threads = w.cells.next_multiple_of(32) as usize + 32 * w.tasks as usize;
+/// The launch of the wavefront `w`: a thread per slot, rounded up to a whole warp, a warp per
+/// task, and a thread per cell of the next wavefront it stages, `staged` of them.
+fn launch_of(w: &Wavefront, staged: u32) -> LaunchConfig {
+    let threads = w.cells.next_multiple_of(32) as usize + 32 * w.tasks as usize + staged as usize;
     linear(threads, WAVEFRONT_THREADS)
+}
+
+/// Whether the cells of the wavefront `d` of `wavefronts` read their neighbours staged by the
+/// launch before (`sweep.cu`'s `stage_cell`): every wavefront but the first of at most
+/// [`STAGE_CELLS`] cells.
+fn staged(wavefronts: &[Wavefront], d: usize) -> bool {
+    d > 0 && u64::from(wavefronts[d].cells) <= STAGE_CELLS
 }
 
 /// The kernels of the sweep.
@@ -356,6 +365,9 @@ pub(crate) struct Sweep<R: Real> {
     step: Buffer<u64>,
     /// The step's buffer on the host.
     step_host: Vec<u64>,
+    /// The staged neighbours of two wavefronts, the one stepped and the next, a half each
+    /// ([`stage_words`]): the wavefront `d` reads the half `d % 2`.
+    stage: Buffer<u32>,
     /// The addresses of the buffers and the constants, as the kernels take them.
     arrays: ArraysArg,
     /// The parts of the sums over the cells, as the kernels take them.
@@ -409,8 +421,10 @@ impl<R: Real> Sweep<R> {
             transport_bytes(&flows.sizes, &flows.counts, launches, R::PRECISION),
         )?;
         let wt = format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}");
+        let stage = format!("-DSTAGE_CELLS={STAGE_CELLS}");
         let source = format!("{REDUCE}\n{}\n{}\n{SOURCE}", wells_source(), beads_source());
-        let module = device.module("sweep", &source, R::PRECISION, &[wt.as_str()])?;
+        let options = [wt.as_str(), stage.as_str()];
+        let module = device.module("sweep", &source, R::PRECISION, &options)?;
         let k = Kernels {
             wavefront: module.function("wavefront")?,
             still: module.function("still")?,
@@ -464,6 +478,7 @@ impl<R: Real> Sweep<R> {
             node_values: Mutex::new(Buffer::zeros(&device, nodes)?),
             step: Buffer::zeros(&device, 3 + 2 * boundaries)?,
             step_host: vec![0; 3 + 2 * boundaries],
+            stage: Buffer::zeros(&device, stage_words(&flows.sizes) as usize)?,
             arrays: ArraysArg::default(),
             parts_arg: PartsArg::default(),
             graph: None,
@@ -666,16 +681,33 @@ impl<R: Real> Sweep<R> {
     fn record(&self, stream: &CudaStream) -> Result<(), VoxelError> {
         let arrays = &self.arrays;
         if self.advect {
-            for w in &self.flows.wavefronts {
+            let fronts = &self.flows.wavefronts;
+            // The halves of the staged neighbours.
+            let half = stage_words(&self.flows.sizes) / 2;
+            let stage = address(&self.stage, stream);
+            let halves = [stage, stage + 4 * half];
+            for (d, w) in fronts.iter().enumerate() {
+                let stage_in = if staged(fronts, d) { halves[d % 2] } else { 0 };
+                let (stage_out, next_start, next_cells) =
+                    if d + 1 < fronts.len() && staged(fronts, d + 1) {
+                        let next = &fronts[d + 1];
+                        (halves[(d + 1) % 2], next.start, next.cells)
+                    } else {
+                        (0, 0, 0)
+                    };
                 launch!(
                     stream,
                     self.k.wavefront,
-                    launch_of(w),
+                    launch_of(w, next_cells),
                     arrays,
                     &w.start,
                     &w.cells,
                     &w.task_first,
-                    &w.tasks
+                    &w.tasks,
+                    &stage_in,
+                    &stage_out,
+                    &next_start,
+                    &next_cells
                 )?;
             }
         } else {
