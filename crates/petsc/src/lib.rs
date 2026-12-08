@@ -99,6 +99,7 @@ static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// The MCA parameter of Open MPI 4 for the top of a process's session directory tree, read from
 /// the environment by `MPI_Init`.
+#[cfg(target_os = "linux")]
 const OPEN_MPI_TOP_SESSION_DIR: &str = "OMPI_MCA_orte_top_session_dir";
 
 /// Gives this process a session directory tree of its own if it is an isolated singleton of
