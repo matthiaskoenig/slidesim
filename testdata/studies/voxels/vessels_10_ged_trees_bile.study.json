@@ -1,0 +1,86 @@
+{
+  "version": "study/1",
+  "scene": "vessels_10_ged_trees.scene.json",
+  "fields": [
+    {
+      "id": "ged",
+      "diffusion": 300.0,
+      "decay": 0.0,
+      "source": 0.0,
+      "porosity": 0.15,
+      "advection": true,
+      "initial": 0.0,
+      "boundaries": [
+        {"tag": "A_root", "dirichlet": 0.5},
+        {"tag": "P_root", "dirichlet": 0.5}
+      ]
+    },
+    {
+      "id": "ged_bile",
+      "phase": "bile",
+      "diffusion": 300.0,
+      "decay": 0.0,
+      "source": 0.0,
+      "advection": true,
+      "initial": 0.0
+    }
+  ],
+  "perfusion": {
+    "viscosity": 0.0024,
+    "k_across": 2000.0,
+    "boundaries": [
+      {"tag": "V_root", "pressure": 540.4}
+    ],
+    "terminal_conductance_total_um3_per_s_pa": {"A": 77710000.0, "P": 4467000000.0, "V": 12750000000.0}
+  },
+  "bile": {},
+  "time": {
+    "end": 1800.0, "dt": 0.25, "adaptive": false,
+    "outputs": [
+      0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200,
+      210, 220, 230, 240, 250, 260, 270, 280, 290, 300, 310, 320, 330, 340, 350, 360, 370, 380, 390,
+      400, 410, 420, 430, 440, 450, 460, 470, 480, 490, 500, 510, 520, 530, 540, 550, 560, 570, 580,
+      590, 600, 610, 620, 630, 640, 650, 660, 670, 680, 690, 700, 710, 720, 730, 740, 750, 760, 770,
+      780, 790, 800, 810, 820, 830, 840, 850, 860, 870, 880, 890, 900, 910, 920, 930, 940, 950, 960,
+      970, 980, 990, 1000, 1010, 1020, 1030, 1040, 1050, 1060, 1070, 1080, 1090, 1100, 1110, 1120,
+      1130, 1140, 1150, 1160, 1170, 1180, 1190, 1200, 1210, 1220, 1230, 1240, 1250, 1260, 1270,
+      1280, 1290, 1300, 1310, 1320, 1330, 1340, 1350, 1360, 1370, 1380, 1390, 1400, 1410, 1420,
+      1430, 1440, 1450, 1460, 1470, 1480, 1490, 1500, 1510, 1520, 1530, 1540, 1550, 1560, 1570,
+      1580, 1590, 1600, 1610, 1620, 1630, 1640, 1650, 1660, 1670, 1680, 1690, 1700, 1710, 1720,
+      1730, 1740, 1750, 1760, 1770, 1780, 1790, 1800
+    ]
+  },
+  "cells": {
+    "model": "../../models/gdeobdtpa_liver_bile.xml",
+    "solver": "batched",
+    "time_unit_s": 60.0,
+    "species": [
+      {"species": "ged_ext", "field": "ged"},
+      {"species": "ged_bi", "field": "ged_bile"}
+    ],
+    "volumes": {"blood": "Vext", "cells": "Vli", "bile": "Vbi"},
+    "parameters": [{"id": "f_metabolism", "value": 1.0}],
+    "split_step": 5.0,
+    "rtol": 1e-4,
+    "atol": 1e-9
+  },
+  "voxel": {
+    "precision": "single",
+    "regions": [
+      {"id": "periportal", "min_um": [16000, 6000, 6000], "max_um": [24000, 14000, 14000]},
+      {"id": "pericentral", "min_um": [0, 32500, 8000], "max_um": [7000, 40500, 16000]}
+    ],
+    "mri": {
+      "level": 2,
+      "field_t": 3.0,
+      "agents": [
+        {"field": "ged", "cell_species": "ged"},
+        {"field": "ged_bile"}
+      ]
+    },
+    "images": [
+      {"images": ["ged", "ged_bile", "cells.ged", "mri"], "level": 1},
+      {"times": [0, 600, 1200, 1800]}
+    ]
+  }
+}

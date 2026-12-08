@@ -154,6 +154,24 @@ fn default_bile_viscosity() -> f64 {
     0.001
 }
 
+/// The default of [`Bile::k`], the bile phase's permeability in um^2: the value at which the
+/// highest bile pressure of the tissue of set 10 (the trees study, `Rectangle_quad_10`) at 100 um
+/// is 2 kPa, about the maximal secretory pressure of bile (21.8 cmH2O, 2.1 kPa, in rats; Cotting
+/// and Reichen 1989), with the other defaults of [`Bile`]: the secretion 4.8e-6 per s, the
+/// viscosity 0.001 Pa s, no terminal conductance and the root `B_root` at 1000 Pa. It so sets the
+/// drop from the highest bile pressure to the root to 1 kPa; with the root at the 400 Pa measured
+/// in the common bile duct the same `k` gives 1.4 kPa (a target of 2 kPa would take about
+/// 0.061). Calibrated by the example `bile_calibration` of the voxel crate (secant steps on
+/// `ln k` until the highest pressure is within 1 % of the target): 0.10800 at 100 um (2000.8
+/// Pa), the same to four digits at 200 and 400 um (docs/methods/voxel/perfusion.md, "The bile's
+/// permeability"). One value for every vessel set: a denser B gives lower bile pressures.
+pub const BILE_K_UM2: f64 = 0.108;
+
+/// The default [`Bile::k`], [`BILE_K_UM2`].
+fn default_bile_k() -> f64 {
+    BILE_K_UM2
+}
+
 /// The default [`Bile::root_pressure_pa`].
 fn default_bile_root_pressure_pa() -> f64 {
     1000.0
@@ -185,10 +203,11 @@ pub struct Bile {
     #[serde(default = "default_bile_viscosity")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub viscosity: f64,
-    /// The permeability of the bile phase in um^2, finite and > 0: calibrated so the highest bile
-    /// pressure in set 10 stays near the canalicular secretory pressure (about 2 kPa, 20 cmH2O)
-    /// at the default secretion, one value for every set. Required until the calibration gives
-    /// it a default.
+    /// The permeability of the bile phase in um^2, finite and > 0, default [`BILE_K_UM2`] (0.108):
+    /// calibrated so the highest bile pressure in set 10 is the canalicular secretory pressure
+    /// (about 2 kPa, 20 cmH2O) at the default secretion and root pressure, one value for every
+    /// set.
+    #[serde(default = "default_bile_k")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub k: f64,
     /// The pressure in Pa at B's root, `B_root`, finite, default 1000 (about 10 cmH2O).

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use contracts::{FieldSpec, Phase, Precision, VoxelOptions};
+use contracts::{Bile, FieldSpec, Phase, Precision, VoxelOptions};
 use vessels::{TreeId, VesselTrees};
 use voxel::PerfusionProblem;
 use voxel::bile::{self, Phases, secreting};
@@ -99,6 +99,32 @@ fn bile_pressures_above_the_root_scale_with_the_secretion() {
         assert_close(b - root, 2.0 * (a - root), 1e-9, &format!("node {n}"));
     }
     eprintln!("the highest bile pressure at s: {highest} Pa");
+}
+
+#[test]
+fn the_calibrated_k_gives_a_highest_bile_pressure_near_2_kpa() {
+    // Set 10 at 400 um with the bile's defaults, the permeability the calibrated default
+    // (contracts::BILE_K_UM2, the value of set 10 at 100 um): the highest bile pressure of a
+    // tissue voxel, as the run's summary reports it, near the target of 2 kPa (2000.8 Pa in the
+    // calibration's table at 400 um).
+    let (spec, perfusion, _, raw) = set_10_bile(400.0);
+    let bile: Bile = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(bile.k, contracts::BILE_K_UM2);
+    let phases = on_threads(1, || bile::assemble(&spec, &perfusion, &bile, &raw)).unwrap();
+    let solution = solve(
+        "bile at the calibrated k, set 10 at 400 um",
+        &phases.bile,
+        &ONE,
+        Precision::Double,
+    );
+    let highest = (solution.tissue_pa.iter())
+        .filter(|p| !p.is_nan())
+        .fold(f64::NEG_INFINITY, |m, &p| m.max(p));
+    eprintln!(
+        "the highest bile pressure at k {} um^2: {highest} Pa",
+        bile.k
+    );
+    assert_close(highest, 2000.0, 0.1, "the highest bile pressure");
 }
 
 #[test]

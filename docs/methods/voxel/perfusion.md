@@ -582,7 +582,57 @@ secretion and a permeability of 1e-3 um^2 (a value of the tests, not calibrated)
 | blood with the sink | 8 | 5.9e-14 | 6.4e-10 | 4.1e-9 | 3.02e12 um^3/s in at A and P |
 
 The secretion is 3.0e-4 of the blood's inflow, and `(A + P - V - B) / (A + P)` is -6.4e-10:
-the blood's own imbalance.
+the blood's own imbalance. At the calibrated permeability (below) the bile's solve takes 8
+iterations and its highest pressure is 2000.8 Pa; the flows are the same.
+
+### The bile's permeability
+
+The bile's permeability \(k\) (`bile.k`) is calibrated so that the highest bile pressure of set
+10's tissue is 2 kPa, about the maximal secretory pressure of bile (21.8 cmH2O, 2.1 kPa, in rats,
+[Gadoxetate](gadoxetate.md#the-bile-phase)), with the bile's other defaults: the secretion
+4.8e-6 per s, the viscosity 0.001 Pa s, no terminal conductance and `B_root` at 1000 Pa. The
+highest bile pressure is that of the run's summary, the highest of the tissue voxels'. The
+example `bile_calibration` of the voxel crate (`cargo build --release -p voxel --example
+bile_calibration`) assembles a study's blood and bile problems and the secreting voxels once, then
+solves the bile's problem alone for one \(k\) after the other:
+
+```sh
+bile_calibration --study testdata/studies/voxels/vessels_10_ged_trees_bile.study.json \
+  --voxel-um 100 --target-pa 2000 --device cuda --precision double --k-start 1e-3
+```
+
+The drop from the highest pressure to the root is that of the tissue and the wells, whose
+conductances are proportional to \(k\), and of B's edges, which no \(k\) changes, so it is
+close to \(c / k + d\): from `--k-start` (the study's `bile.k` by default) a first step takes it
+as \(c / k\), then secant steps on \(\ln k\) of \(\ln(p_{\max} - p_{\text{root}}) - \ln(2000 -
+p_{\text{root}})\) end it when the highest pressure is within 1 % of the target. Each solve is the
+run's, to a relative tolerance of 1e-10.
+
+Set 10 (the repository's `Rectangle_quad_10`), from \(k = 10^{-3}\) um^2 (a highest pressure of
+84 kPa), double precision; 1000 um on 4 CPU threads, the others on an RTX 4090:
+
+| Voxel | Voxels | Solves | \(k\) (um^2) | Highest bile pressure (Pa) | Iterations of a solve | Time of a solve |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1000 um | 100 x 100 x 20 | 4 | 0.10801 | 2000.8 | 7 to 9 | 0.1 s |
+| 400 um | 250 x 250 x 50 | 4 | 0.10802 | 2000.8 | 7 to 8 | 0.3 s |
+| 200 um | 500 x 500 x 100 | 4 | 0.10801 | 2000.8 | 7 to 8 | 0.8 s |
+| 100 um | 1000 x 1000 x 200 | 4 | 0.10800 | 2000.8 | 6 | 5 s |
+
+The solves of each grid are \(k\) = 1e-3, 0.0832, 0.1037 and the last, with highest pressures of
+84,153, 2233.5, 2033.6 and 2000.8 Pa, the same on every grid to 0.1 Pa: the highest pressure lies
+in the tissue far from B's balls, where the grid resolves the Darcy flow at every size. The 100 um
+calibration takes 52 s and 17.6 GB of host memory, and in single precision gives the same \(k\) to
+2e-8. Its value, rounded, is the default: `bile.k` = 0.108 um^2 (`contracts::BILE_K_UM2`), which
+gives 2000.9 Pa at 400 um. One value holds for every vessel set: \(k\) is a property of the
+tissue, and a denser B, with more terminals and shorter paths to them, gives lower bile pressures.
+
+The root's pressure is part of the calibration. It shifts every bile pressure by the same amount
+and changes no flow, so with `B_root` at 1000 Pa the calibration sets the drop from the highest
+bile pressure to the root to 1 kPa, about 770 Pa of it in the tissue and the wells and 230 Pa
+along B's edges (\(c / k + d\) through the first and the last solve). With the root at the 400 Pa
+measured in the common bile duct ([Gadoxetate](gadoxetate.md#the-bile-phase)) the same \(k\)
+gives a highest pressure of 1400.9 Pa; a target of 2 kPa over that root would take \(k\) = 0.0607
+um^2 (2006.3 Pa at 400 um).
 
 ## Verification
 
@@ -610,6 +660,9 @@ The tests of the crate pin each part against an exact solution:
   where it is a voxel of balls of both phases), and the secreting voxels are the same bits on 1
   and on 4 threads; on a CUDA device in double the bile's and the blood's solves with the
   secretion match the CPU to 1e-10;
+- the calibrated permeability: the bile of set 10 at 400 um with the bile's defaults has a highest
+  pressure within 10 % of 2 kPa (2000.9 Pa), and the calibration example on set 10 at 1000 um
+  meets its target to 1 % in at most 6 solves;
 - the field of the bile phase on set 10 at 1000 um: it leaves through `B_root` alone, its storage
   the bile's share of the tissue, with its balance residual within 1e-12 and its excreted amount
   rising; the agent-free secretion dilutes it, no concentration rising above the initial one or

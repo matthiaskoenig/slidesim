@@ -1,6 +1,6 @@
 # The gadoxetate model
 
-!!! info "Partly implemented"
+!!! info "Implemented"
 
     Implemented: the liver model of gadoxetate and its variant for the bile phase, the
     compartments of every voxel in litres from its size and its fractions, the cells' tolerance as
@@ -16,9 +16,11 @@
     the blood and the bile with the balance of the agent over both phases, and the observation of
     both phases: the MRI of the agent in the bile and in B's lumen, the hepatocytes' share
     shrunk by the bile's, and the region curves and images of the fields of the bile phase
-    ([Observation](observation.md)). To come, as designed on this page in the sections marked
-    so: the default of the bile's permeability `k`, calibrated so that the highest bile pressure
-    in set 10 stays near 2 kPa; its value follows with that calibration.
+    ([Observation](observation.md)), and the default of the bile's permeability `k`, calibrated
+    so that the highest bile pressure in set 10 is 2 kPa ([The bile's
+    permeability](perfusion.md#the-biles-permeability)), with the shipped study of the bile
+    phase, `vessels_10_ged_trees_bile.study.json` ([Example
+    studies](../../examples.md#the-voxel-engine)).
 
 Gadoxetate (Gd-EOB-DTPA) is a contrast agent of the liver's MRI that the hepatocytes take up from
 the blood and excrete into the bile. Its signal over the first minutes shows the blood and the
@@ -173,13 +175,6 @@ bile by secretion, without the agent.
 
 ## The bile phase
 
-!!! info "Partly implemented"
-
-    The bile's pressure solve with the secretion and the blood's sink, the bile field, the cells'
-    link to it, the summary of the bile and the observation of the agent in bile are
-    implemented, on the contract of `study.bile` and the transport with volume sources. To come:
-    the calibrated default of `bile.k` (below).
-
 The hepatocytes secrete bile fluid into the canaliculi at a constant rate \(s\) per volume of
 tissue (`bile.secretion_per_s`). The bile flows through the bile phase by Darcy's law, with the
 conductivity \(\sigma_b = k / \mu_b\) of the bile's permeability \(k\) (`bile.k`, um^2) and
@@ -205,8 +200,8 @@ A voxel secretes where the bile can leave and the blood brings the water: in eve
 of a connected component of the tissue that holds both the ball of a B terminal and the ball of a
 terminal of A, P or V. A component without both secretes nothing: its bile would have no outlet,
 or its blood's sink no inlet. Its voxels are no unknowns of the bile's solve but at the balls of B
-(elsewhere their bile pressure is NaN), and its blood loses no water. The run computes the tissue
-volume left without secretion, which the summary is to report.
+(elsewhere their bile pressure is NaN), and its blood loses no water. The summary reports the
+tissue volume left without secretion (`perfusion.bile.dry_tissue_um3`).
 
 **Parameters.** The defaults and where they come from:
 
@@ -217,18 +212,20 @@ volume left without secretion, which the summary is to report.
 | `bile.viscosity`, \(\mu_b\) | 0.001 Pa s | hepatic bile from T-tubes, 0.92 ± 0.06 mPa s ([Jüngst et al. 2001](#references)) |
 | `bile.root_pressure_pa` | 1000 Pa | about 10 cmH2O, held fixed at the outlet of the tree; see below |
 | `bile.terminal_conductance_total_um3_per_s_pa` | none, the wells alone | the total conductance of the ductules below B's terminals that the tree does not resolve, by the rule of the blood's trees ([Trees mode](perfusion.md#trees-mode-terminals-as-wells)): each of B's \(T_B\) terminals takes the total over \(T_B\), in series with its well, so one total holds for vessel sets of any density; a total on a vessel set without a terminal of B is refused |
-| `bile.k`, \(k\) | required; its calibrated default to follow | the highest bile pressure in set 10 near the maximal secretory pressure of bile, 21.8 ± 1.1 cmH2O (2.1 kPa) in rats ([Cotting and Reichen 1989](#references)), so about 2 kPa (20 cmH2O), at the default secretion; one value for every set |
+| `bile.k`, \(k\) | 0.108 um^2 | calibrated so that the highest bile pressure of set 10 is the maximal secretory pressure of bile, 21.8 ± 1.1 cmH2O (2.1 kPa) in rats ([Cotting and Reichen 1989](#references)), rounded to 2 kPa (20 cmH2O), at the other defaults: 0.10800 um^2 at 100 um, the same to four digits at 200 and 400 um ([The bile's permeability](perfusion.md#the-biles-permeability)); one value for every set |
 
 The secretion takes the whole bile flow, the ductules' share included, as the tissue's: the tree
 resolves no ductules of its own. The root's 1000 Pa lies above the 3.0 ± 2.5 mmHg (about 400 Pa)
 that endoscopic manometry measured in the common bile duct of healthy volunteers, relative to the
 duodenum ([Carr-Locke and Gregg 1981](#references)). The bile's problem has no other pressure
 boundary, so the root's pressure shifts every bile pressure by the same amount and changes no flow.
-It does set what `k` is calibrated for: with the root at 1000 Pa, the target of about 2 kPa leaves
-a drop of about 1 kPa from the highest bile pressure to the root.
+It does set what `k` is calibrated for: with the root at 1000 Pa, the target of 2 kPa leaves a drop
+of 1 kPa from the highest bile pressure to the root, about 770 Pa of it in the tissue and the
+wells and 230 Pa along B's edges. With the root at the measured 400 Pa the default \(k\) gives a
+highest bile pressure of 1.4 kPa, and a calibration to 2 kPa over that root would take 0.061 um^2.
 
-Until the calibration gives `k` a default, a study gives it. It is a property of the tissue,
-calibrated once on set 10: a denser B tree then gives lower bile pressures, as it should.
+The permeability is a property of the tissue, calibrated once on set 10: a denser B tree then
+gives lower bile pressures, as it should.
 The bile's mean residence time in the tissue is \(\beta / s\), about 1040 s, which is why the
 studies of the hepatobiliary phase run 1800 s. The secretion is small against the blood: 0.29
 uL/min per mL of tissue against a perfusion of about 1 mL/min per mL, about \(3 \times 10^{-4}\)
@@ -307,9 +304,9 @@ the sum over the secreting voxels. Both hold to the solves' tolerances: the firs
 at 1000 um and 2.5e-8 at 400 um, growing with the voxels by the rounding of the blood's), the
 second within the bile's. The summary reports the four root flows, the secretion,
 \((Q_A + Q_P - Q_V - Q_B) / (Q_A + Q_P)\) and its bound (`perfusion.fluid`;
-[Usage](../../usage.md)): in set 10 with `bile.k` 1e-3 the secretion is 9.01e8 um^3/s, about
-3e-4 of \(Q_A + Q_P\), and the residual -6.4e-10 at 1000 um and 7.7e-9 at 400 um, the blood's
-own imbalance.
+[Usage](../../usage.md)): in set 10 the secretion is 9.01e8 um^3/s, about 3e-4 of \(Q_A +
+Q_P\), and the residual -6.4e-10 at 1000 um and 7.7e-9 at 400 um, the blood's own imbalance, at
+any \(k\) (the bile's flows do not depend on it).
 
 **Agent.** The agent that entered at A and P since the start is in the blood, in the lumen of A,
 P and V, in the hepatocytes, in the bile and in B's lumen, or has left at V or, as the excreted

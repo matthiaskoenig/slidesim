@@ -126,7 +126,7 @@ The flows of the steady perfusion then drive the transport over every split step
 | `result/3` with the properties, the fields over time, the vessels with their lumen concentrations and the totals; `slidesim run --device auto, cpu or cuda` | [Result store](store.md) | implemented |
 | Transport: implicit upwind sweep, CPU and GPU, in `slidesim run` | [Transport](transport.md) | implemented |
 | Cell models and their coupling | [Cell models](cells.md) | coupling by Strang splitting on the CPU and on the GPU implemented (integrator from sbmlsim-core 0.74.0) |
-| The gadoxetate model: its variant, the compartments in litres, the bile phase | [The gadoxetate model](gadoxetate.md) | the model, its compartments, the contract of the bile phase and the transport with volume sources implemented; the bile solve, the bile field and the cells coupled to both planned |
+| The gadoxetate model: its variant, the compartments in litres, the bile phase | [The gadoxetate model](gadoxetate.md) | implemented: the model, its compartments, the bile solve with the calibrated permeability, the bile field, the cells coupled to both phases and their observation; the shipped study of the hepatobiliary phase |
 | MRI and CT signal, region curves, on the CPU and on the GPU | [Observation](observation.md) | implemented |
 | 3D viewer of the pyramids | [Result store](store.md#reading-the-pyramids) | planned |
 | 20 um windows, performance | - | planned |

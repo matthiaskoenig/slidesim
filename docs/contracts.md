@@ -500,7 +500,7 @@ engine alone runs it, with `mesh.terminals` `trees`; the finite elements refuse 
 of the bile phase and `cells.volumes.bile`.
 
 ```json
-"bile": {"k": 1.0, "fraction": 0.005, "secretion_per_s": 4.8e-6, "root_pressure_pa": 1000}
+"bile": {"fraction": 0.005, "secretion_per_s": 4.8e-6, "k": 0.108, "root_pressure_pa": 1000}
 ```
 
 | Key | Meaning |
@@ -508,7 +508,7 @@ of the bile phase and `cells.volumes.bile`.
 | `fraction` | the bile's share of the tissue, `beta`, in (0, 1), default 0.005: about the canalicular volume of 0.4 % of the parenchyma in rat liver stereology (Blouin, Bolender and Weibel 1977), rounded up for the smallest ductules the tree does not resolve. Every field of the blood phase leaves the hepatocytes a share: `porosity + fraction` below 1 |
 | `secretion_per_s` | the hepatocytes' secretion of bile fluid per volume of tissue in 1/s, `s`, finite and > 0, default 4.8e-6: about 0.3 uL/min per mL (0.43 mL/min of bile, of which 0.27 canalicular, in fasting patients, over a liver of about 1.5 kg); the secreted water leaves the blood where it is secreted |
 | `viscosity` | the bile's viscosity in Pa s, finite and > 0, default 0.001 |
-| `k` | the permeability of the bile phase in um^2, finite and > 0, required: calibrated so the highest bile pressure in set 10 stays near the canalicular secretory pressure (about 2 kPa) at the default secretion, one value for every set |
+| `k` | the permeability of the bile phase in um^2, finite and > 0, default 0.108: calibrated so the highest bile pressure in set 10 is the canalicular secretory pressure (2 kPa) at the default secretion and root pressure, one value for every set ([The bile's permeability](methods/voxel/perfusion.md#the-biles-permeability)) |
 | `root_pressure_pa` | the pressure at `B_root` in Pa, finite, default 1000 (about 10 cmH2O) |
 | `terminal_ball_um` | the radius in um of the ball of voxels a terminal of B drains, at least `mesh.voxel_um`; default the scene's `mesh.terminal_ball_um` |
 | `terminal_conductance_total_um3_per_s_pa` | the total conductance in um^3/(s Pa) of the ductules below B's terminals that the tree does not resolve, finite and > 0, by the rule of the blood's `perfusion.terminal_conductance_total_um3_per_s_pa`: the engine gives each of B's `T` terminals `total / T`, in series with its well, and refuses a total on a vessel set without a terminal of B; default none, the wells alone |

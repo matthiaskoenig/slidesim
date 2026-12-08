@@ -34,7 +34,8 @@
           "type": "number"
         },
         "k": {
-          "description": "The permeability of the bile phase in um^2, finite and > 0: calibrated so the highest bile\npressure in set 10 stays near the canalicular secretory pressure (about 2 kPa, 20 cmH2O)\nat the default secretion, one value for every set. Required until the calibration gives\nit a default.",
+          "default": 0.108,
+          "description": "The permeability of the bile phase in um^2, finite and > 0, default [`BILE_K_UM2`] (0.108):\ncalibrated so the highest bile pressure in set 10 is the canalicular secretory pressure\n(about 2 kPa, 20 cmH2O) at the default secretion and root pressure, one value for every\nset.",
           "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
@@ -78,9 +79,6 @@
           "type": "number"
         }
       },
-      "required": [
-        "k"
-      ],
       "type": "object"
     },
     "BoundarySpec": {

@@ -318,18 +318,28 @@ is `B_root`, whose `<id>.outflow.B_root` is the excreted amount. The vessel piec
 are the blood's and then B's, each field's lumen concentration NaN in the other phase's pieces.
 The summary's perfusion gets `B_root` after the blood's roots, `bile` (the bile's solve, the
 secretion, the tissue that does not secrete, the highest bile pressure and B's terminals' flows)
-and `fluid`, the balance \(Q_A + Q_P = Q_V + Q_B\) with its residual and its bound, the sum of
-the two solves' imbalance tolerances; `phases.bile` is the bile's solve's time, and each field's
+and `fluid`, the balance \(Q_A + Q_P = Q_V + Q_B\) with its `residual` and its bound `tolerance`,
+the sum of the two solves' imbalance tolerances; `phases.bile` is the bile's solve's time, and each field's
 `transport` names its `phase`. The run prints two lines more:
 
 ```text
-bile: 9 iterations, residual 5.258e-14, imbalance 4.085e-11 (tolerance 1.020e-10); secretion 9.013867e8 um^3/s, highest pressure 84153.3 Pa, 0.000e0 um^3 of tissue without secretion
-fluid: A + P 3.015484e12, V 3.014583e12, B 9.013867e8 um^3/s, residual -6.443e-10 (tolerance 4.235e-9)
+bile: 8 iterations, residual 4.799e-12, imbalance 6.231e-11 (tolerance 1.724e-10); secretion 9.013867e8 um^3/s, highest pressure 2000.8 Pa, 0.000e0 um^3 of tissue without secretion
+fluid: A + P 3.015484e12, V 3.014583e12, B 9.013867e8 um^3/s, residual -6.443e-10 (tolerance 4.306e-9)
 ```
 
-A link of the cells to a field of the bile phase, and `voxel.regions`, `voxel.mri` or `voxel.ct`
-beside one, are refused: the engine couples the cells and observes the agent in the blood alone
-for now.
+(set 10 at 1000 um on 4 CPU threads, the bile's defaults: the highest bile pressure is the 2 kPa
+the permeability `bile.k` is calibrated for, [The bile's
+permeability](methods/voxel/perfusion.md#the-biles-permeability)). The cells link one species to
+a field of each phase, and the observation counts the agent in both
+([The gadoxetate model](methods/voxel/gadoxetate.md#the-bile-phase)). The shipped study of the
+hepatobiliary phase, `testdata/studies/voxels/vessels_10_ged_trees_bile.study.json`, runs the
+cell study of the trees with the bile phase over 1800 s, with an output every 10 s ([Example
+studies](examples.md#gadoxetate-on-the-voxel-grid)); its observation's line counts the voxels of
+each phase's lumen map (at 400 um):
+
+```text
+observation: 3 regions (all, periportal, pericentral), MRI at level 2, blood's lumen 228042 voxels, 0 unreached, bile's lumen 1604 voxels, 0 unreached
+```
 
 A study with `cells` couples one species of its cell model to one field: every tissue voxel holds
 a cell, which takes up the field from the voxel's blood by Strang splitting (half a split step

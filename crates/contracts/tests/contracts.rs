@@ -3670,13 +3670,70 @@ fn the_bile_defaults_are_the_specs() {
     assert_eq!(bile.root_pressure_pa, 1000.0);
     assert_eq!(bile.terminal_ball_um, None);
     assert_eq!(bile.terminal_conductance_total_um3_per_s_pa, None);
-    // `k` has no default yet: it is calibrated on set 10 later.
+}
+
+#[test]
+fn the_bile_k_defaults_to_the_calibrated_value() {
+    // The value of set 10 at 100 um for a highest bile pressure of 2 kPa with the root at 1000
+    // Pa (docs/methods/voxel/perfusion.md, the calibration of the bile's permeability).
+    assert_eq!(contracts::BILE_K_UM2, 0.108);
     let (mut value, _) = bile_study_json();
     value["bile"] = serde_json::json!({});
-    let error = Study::from_value(value, &voxels_dir().join("x.study.json"))
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("missing field `k`"), "{error}");
+    let study = Study::from_value(value, &voxels_dir().join("x.study.json")).unwrap();
+    assert_eq!(study.bile.as_ref().unwrap().k, contracts::BILE_K_UM2);
+    // A study's own value stays its own.
+    let (study, _) = bile_study();
+    assert_eq!(study.bile.unwrap().k, 1.0);
+}
+
+#[test]
+fn the_shipped_bile_study_is_checked() {
+    // The trees study of set 10 with the bile phase at its defaults: the blood field of the cell
+    // study, the bile field beside it, the variant model linked to both, the MRI of the agent in
+    // both phases, 1800 s with an output every 10 s, single precision.
+    let (study, scene) = voxel_study("vessels_10_ged_trees_bile.study.json");
+    check_voxels(&study, &scene).unwrap();
+    let (cells_study, _) = voxel_study("vessels_10_ged_trees_cells.study.json");
+    assert_eq!(study.scene, cells_study.scene);
+    assert_eq!(voxel_spec_of(&scene).voxel_um, 400.0);
+    let bile = study.bile.as_ref().unwrap();
+    let defaults: Bile = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert_eq!(bile, &defaults);
+    assert_eq!(bile.k, contracts::BILE_K_UM2);
+    assert_eq!(study.perfusion, cells_study.perfusion);
+    assert_eq!(study.fields[0], cells_study.fields[0]);
+    let field = &study.fields[1];
+    assert_eq!((field.id.as_str(), field.phase), ("ged_bile", Phase::Bile));
+    assert_eq!(field.diffusion, Coefficient::Constant(300.0));
+    assert!(field.advection && field.boundaries.is_empty());
+
+    let cells = study.cells.as_ref().unwrap();
+    assert!(cells.model.ends_with("gdeobdtpa_liver_bile.xml"));
+    let links: Vec<(&str, &str)> = (cells.species.iter())
+        .map(|l| (l.species.as_str(), l.field.as_str()))
+        .collect();
+    assert_eq!(links, [("ged_ext", "ged"), ("ged_bi", "ged_bile")]);
+    assert_eq!(cells.volumes.bile.as_deref(), Some("Vbi"));
+
+    let voxel = study.voxel.as_ref().unwrap();
+    assert_eq!(voxel.precision, Precision::Single);
+    let agents: Vec<(&str, Option<&str>)> = (voxel.mri.as_ref().unwrap().agents.iter())
+        .map(|a| (a.field.as_str(), a.cell_species.as_deref()))
+        .collect();
+    assert_eq!(agents, [("ged", Some("ged")), ("ged_bile", None)]);
+
+    assert_eq!(study.time.end, 1800.0);
+    let every_10_s: Vec<f64> = (0..=180).map(|i| f64::from(i) * 10.0).collect();
+    assert_eq!(study.time.outputs, every_10_s);
+    // Every 10 s four images from level 1; every image from level 0 every 600 s.
+    let images = serde_json::to_value(&voxel.images).unwrap();
+    assert_eq!(
+        images,
+        serde_json::json!([
+            {"images": ["ged", "ged_bile", "cells.ged", "mri"], "level": 1},
+            {"times": [0.0, 600.0, 1200.0, 1800.0], "level": 0}
+        ])
+    );
 }
 
 #[test]

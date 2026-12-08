@@ -68,6 +68,7 @@ PER_MIN = 60.0
 STUDIES = (
     "testdata/studies/voxels/vessels_10_ged_trees.study.json",
     "testdata/studies/voxels/vessels_10_ged_trees_cells.study.json",
+    "testdata/studies/voxels/vessels_10_ged_trees_bile.study.json",
 )
 
 
