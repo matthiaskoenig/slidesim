@@ -172,20 +172,24 @@ pub struct Bile {
     /// volume of 0.4 % of the parenchyma in rat liver stereology (Blouin, Bolender and Weibel
     /// 1977), rounded up for the smallest ductules the tree does not resolve.
     #[serde(default = "default_bile_fraction")]
+    #[schemars(extend("exclusiveMinimum" = 0, "exclusiveMaximum" = 1))]
     pub fraction: f64,
     /// The hepatocytes' secretion of bile fluid per volume of tissue in 1/s, `s`, finite and > 0,
     /// default 4.8e-6: about 0.3 uL/min per mL (0.43 mL/min of bile, of which 0.27 canalicular, in
     /// fasting patients, over a liver of about 1.5 kg). The secreted water leaves the blood where
     /// it is secreted.
     #[serde(default = "default_bile_secretion_per_s")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
     pub secretion_per_s: f64,
     /// The bile's viscosity in Pa s, finite and > 0, default 0.001 (that of water).
     #[serde(default = "default_bile_viscosity")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
     pub viscosity: f64,
     /// The permeability of the bile phase in um^2, finite and > 0: calibrated so the highest bile
     /// pressure in set 10 stays near the canalicular secretory pressure (about 2 kPa, 20 cmH2O)
     /// at the default secretion, one value for every set. Required until the calibration gives
     /// it a default.
+    #[schemars(extend("exclusiveMinimum" = 0))]
     pub k: f64,
     /// The pressure in Pa at B's root, `B_root`, finite, default 1000 (about 10 cmH2O).
     #[serde(default = "default_bile_root_pressure_pa")]

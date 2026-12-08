@@ -2695,6 +2695,39 @@ fn voxel_images_name_output_times_and_levels_of_the_grid() {
     assert!(error.contains("levels"), "{error}");
 }
 
+/// An entry of `voxel.images` with an empty list of images or of times would select no image at
+/// any time: refused naming the entry and its list (absent is every image, every output time).
+#[test]
+fn an_empty_list_of_voxel_images_is_refused_naming_its_entry() {
+    let (value, scene) = trees_study_json();
+    let with = |images: serde_json::Value| {
+        let mut value = value.clone();
+        value["voxel"] = serde_json::json!({ "images": images });
+        check_voxels_json(value, &scene)
+    };
+    for (entries, says) in [
+        (
+            serde_json::json!([{"times": []}]),
+            "voxel.images[0].times must not be empty",
+        ),
+        (
+            serde_json::json!([{"level": 1}, {"images": [], "times": [0]}]),
+            "voxel.images[1].images must not be empty",
+        ),
+    ] {
+        let error = with(entries.clone()).unwrap_err().to_string();
+        assert!(error.contains(says), "{entries}: {error}");
+        assert!(error.contains("select no image"), "{entries}: {error}");
+    }
+    // The schema says so too.
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/study-1.schema.json")).unwrap();
+    let output = &schema["$defs"]["ImageOutput"]["properties"];
+    for list in ["images", "times"] {
+        assert_eq!(output[list]["minItems"], 1, "{list}: {}", output[list]);
+    }
+}
+
 /// The images `mri`, `ct` and `cells.<state>` are the run's only with their protocol or cells.
 #[test]
 fn an_mri_image_without_the_protocol_is_refused() {
@@ -3557,6 +3590,15 @@ fn the_bile_numbers_are_checked_by_name() {
     let mut below = study.clone();
     below.bile.as_mut().unwrap().root_pressure_pa = -10.0;
     check_voxels(&below, &scene).unwrap();
+    // The schema states the bounds the checks enforce, so an editor shows them.
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/study-1.schema.json")).unwrap();
+    let bile = &schema["$defs"]["Bile"]["properties"];
+    assert_eq!(bile["fraction"]["exclusiveMinimum"], 0);
+    assert_eq!(bile["fraction"]["exclusiveMaximum"], 1);
+    for (key, _) in positive {
+        assert_eq!(bile[key]["exclusiveMinimum"], 0, "{key}: {}", bile[key]);
+    }
 }
 
 #[test]

@@ -376,14 +376,16 @@ pub struct VoxelOptions {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImageOutput {
-    /// The images, each a field id of the study, `mri` (with `voxel.mri`), `ct` (with
-    /// `voxel.ct`) or `cells.<state>` (with `cells`, a species state the cells store). Absent:
-    /// every image.
+    /// The images, at least one, each a field id of the study, `mri` (with `voxel.mri`), `ct`
+    /// (with `voxel.ct`) or `cells.<state>` (with `cells`, a species state the cells store).
+    /// Absent: every image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
     pub images: Option<Vec<String>>,
-    /// The output times, each one of `time.outputs`, strictly increasing. Absent: every output
-    /// time.
+    /// The output times, at least one, each one of `time.outputs`, strictly increasing. Absent:
+    /// every output time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
     pub times: Option<Vec<f64>>,
     /// The finest level written, 0 (default, the voxel grid) up to the coarsest level of the
     /// grid ([`level_dims`]).
@@ -650,8 +652,28 @@ impl VoxelOptions {
         time: &TimeSpec,
         cells: Option<&CellsSpec>,
     ) -> Result<(), ContractError> {
+        // Each entry selects an image at a time: its lists are not empty (an absent list is
+        // every image or every output time, and `time.outputs` holds a time), and each of
+        // their names is an image of the run and each time an output time. So the entries
+        // together select an image at some time, and a run writes images.
         for (k, entry) in self.images.iter().enumerate() {
             let at = format!("voxel.images[{k}]");
+            for (list, empty) in [
+                ("images", entry.images.as_ref().is_some_and(Vec::is_empty)),
+                ("times", entry.times.as_ref().is_some_and(Vec::is_empty)),
+            ] {
+                if empty {
+                    return Err(invalid(format!(
+                        "{at}.{list} must not be empty: it would select no image at any time \
+                         (leave it out for every {})",
+                        if list == "images" {
+                            "image"
+                        } else {
+                            "output time"
+                        }
+                    )));
+                }
+            }
             if let Some(times) = &entry.times {
                 if let Some(&t) = times.iter().find(|t| !time.outputs.contains(t)) {
                     return Err(invalid(format!(

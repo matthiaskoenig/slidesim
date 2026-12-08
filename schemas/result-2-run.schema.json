@@ -28,11 +28,14 @@
         "fraction": {
           "default": 0.005,
           "description": "The bile's share of the tissue, `beta`, in (0, 1), default 0.005: about the canalicular\nvolume of 0.4 % of the parenchyma in rat liver stereology (Blouin, Bolender and Weibel\n1977), rounded up for the smallest ductules the tree does not resolve.",
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
         },
         "k": {
           "description": "The permeability of the bile phase in um^2, finite and > 0: calibrated so the highest bile\npressure in set 10 stays near the canalicular secretory pressure (about 2 kPa, 20 cmH2O)\nat the default secretion, one value for every set. Required until the calibration gives\nit a default.",
+          "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
         },
@@ -45,6 +48,7 @@
         "secretion_per_s": {
           "default": 4.8e-6,
           "description": "The hepatocytes' secretion of bile fluid per volume of tissue in 1/s, `s`, finite and > 0,\ndefault 4.8e-6: about 0.3 uL/min per mL (0.43 mL/min of bile, of which 0.27 canalicular, in\nfasting patients, over a liver of about 1.5 kg). The secreted water leaves the blood where\nit is secreted.",
+          "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
         },
@@ -69,6 +73,7 @@
         "viscosity": {
           "default": 0.001,
           "description": "The bile's viscosity in Pa s, finite and > 0, default 0.001 (that of water).",
+          "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
         }
@@ -588,10 +593,11 @@
       "description": "An entry of `voxel.images`: the images it writes, at which output times and from which level\nof the result pyramid on ([`VoxelOptions::images`]).",
       "properties": {
         "images": {
-          "description": "The images, each a field id of the study, `mri` (with `voxel.mri`), `ct` (with\n`voxel.ct`) or `cells.<state>` (with `cells`, a species state the cells store). Absent:\nevery image.",
+          "description": "The images, at least one, each a field id of the study, `mri` (with `voxel.mri`), `ct`\n(with `voxel.ct`) or `cells.<state>` (with `cells`, a species state the cells store).\nAbsent: every image.",
           "items": {
             "type": "string"
           },
+          "minItems": 1,
           "type": [
             "array",
             "null"
@@ -605,11 +611,12 @@
           "type": "integer"
         },
         "times": {
-          "description": "The output times, each one of `time.outputs`, strictly increasing. Absent: every output\ntime.",
+          "description": "The output times, at least one, each one of `time.outputs`, strictly increasing. Absent:\nevery output time.",
           "items": {
             "format": "double",
             "type": "number"
           },
+          "minItems": 1,
           "type": [
             "array",
             "null"
