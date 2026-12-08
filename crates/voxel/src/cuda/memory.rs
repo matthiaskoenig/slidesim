@@ -11,7 +11,10 @@
 //! - the operator's three faces in double, the problem's, 24 bytes: the outer conjugate
 //!   gradient's matrix-vector product is that of the double precision problem, for it to reach
 //!   the tolerance (1e-10) in single precision too. No diagonal: each kernel recomputes a voxel's
-//!   from its faces, its bead tag and its wells' links, with the CPU's bits;
+//!   from its faces, its bead tag and its wells' links, with the CPU's bits; but in single
+//!   precision with wells the multigrid reads it from a vector in `REAL`, 4 bytes, where the
+//!   budget has room for it (`keeps_diagonal`), as walking each voxel's links at every sweep
+//!   cost the solve more than any other step;
 //! - with beads their tags, a byte per voxel; the right-hand side is 0 but at the free voxels
 //!   beside the beads' faces, which alone hold it (with an index and a pressure gathered for the
 //!   imbalance each, 20 bytes); with a volume source (the bile's secretion, or the blood's loss
@@ -21,14 +24,17 @@
 //!   grid's cells, in one buffer.
 //!
 //! So about 55.6 bytes per voxel in single and 71 in double; with wells the voxels' tissue
-//! fractions (4 bytes per voxel), the wells' balls, rows, surface sample counts and bins
-//! ([`crate::Wells`]) and the voxels' links in compressed rows (4 bytes per voxel and per link,
-//! [`crate::WellSizes::links`]) where the solve keeps them: in single precision only where they
-//! keep it within [`BYTES_PER_VOXEL_MAX`] per voxel, and where a tenth of the card stays free with
-//! them. Set 10 trees at 200 um (2.5e7 voxels, 8.2e5 links) takes 59.9 bytes per voxel in single
-//! precision without them and 64.1 with them, so it finds them from the balls; set 1000 trees at
-//! 100 um (2e8 voxels, 6.7e8 links) 60.8 without them; set 10 beads at 100 um 56.5. Measured on
-//! an RTX 4090, the solve's buffers peak at 59.5, 60.8 and 56.4 bytes per voxel. Besides: the
+//! fractions (their samples in tissue, a byte per voxel), the wells' balls, rows, surface sample
+//! counts and bins ([`crate::Wells`]), the diagonal where it is kept, and the voxels' links in
+//! compressed rows (4 bytes per voxel and per link, [`crate::WellSizes::links`]) where the solve
+//! keeps them (`keeps_links`): in single precision only where they keep it within
+//! [`BYTES_PER_VOXEL_MAX`] per voxel with the diagonal, and where a tenth of the card stays free
+//! with them. Set 10 trees at 200 um (2.5e7 voxels, 8.2e5 links) takes 60.9 bytes per voxel in
+//! single precision with the diagonal, and would take about 65 with the links too, so it finds them
+//! from the balls; set 1000 trees at 100 um (2e8 voxels, 6.7e8 links) 61.9 with the diagonal; set
+//! 10 beads at 100 um 56.5. In double precision set 10 trees at 200 um takes 76.5 with its links
+//! and set 1000 trees at 100 um 90.7. Measured on an RTX 4090, the solve's buffers peak at 60.5,
+//! 61.8, 56.4, 76.1 and 90.7 bytes per voxel, each estimate within 0.7 % above. Besides: the
 //! dot product's partial sums per brick and the magnitudes' sums per block of voxels. The trees'
 //! nodes stay on the host.
 //!
@@ -115,11 +121,10 @@ use contracts::{Phase, Precision};
 use cudarc::driver::{CudaSlice, DevicePtr, DeviceRepr, ValidAsZeroBits};
 
 use super::scan::{SCAN_ITEMS, SCAN_THREADS};
-use super::wells::wells_buffers;
+use super::wells::{INSIDE_BITS, wells_buffers};
 use super::{CudaDevice, cuda_error, fits};
 use crate::cells::CellModel;
 use crate::perfusion::balance::BeadFaces;
-use crate::perfusion::cuda::keeps_links;
 use crate::perfusion::multigrid::level_dims;
 use crate::reduce;
 use crate::transport::PlanSizes;
@@ -173,13 +178,27 @@ pub const OBSERVE_PROGRAM_BYTES: u64 = GRANULE;
 /// have the counts `wells` ([`crate::Wells::sizes`], its `links` 0 for a solve that finds the
 /// links from the balls alone), with the beads `beads` (the free voxels beside the beads' faces;
 /// `None` without beads) and, with `source`, a volume source ([`crate::VolumeSource`]), in
-/// `precision`, in the order the solve allocates them; saturating at `u64::MAX`.
+/// `precision`, in the order the solve allocates them, the finest level's diagonal in `REAL` where
+/// the solve keeps it ([`keeps_diagonal`]); saturating at `u64::MAX`.
 pub(crate) fn perfusion_buffers(
     dims: [usize; 3],
     wells: &WellSizes,
     beads: Option<usize>,
     source: bool,
     precision: Precision,
+) -> Vec<u64> {
+    let diagonal = keeps_diagonal(dims, wells, beads, source, precision);
+    perfusion_buffers_with(dims, wells, beads, source, precision, diagonal)
+}
+
+/// [`perfusion_buffers`] with the finest level's diagonal in `REAL` where `diagonal`.
+fn perfusion_buffers_with(
+    dims: [usize; 3],
+    wells: &WellSizes,
+    beads: Option<usize>,
+    source: bool,
+    precision: Precision,
+    diagonal: bool,
 ) -> Vec<u64> {
     let real = real_bytes(precision);
     let levels = level_dims(dims);
@@ -204,11 +223,16 @@ pub(crate) fn perfusion_buffers(
     let coarse = (levels[1..].iter()).fold(0u64, |n, &level| n.saturating_add(cells(level)));
     buffers.push(coarse.saturating_mul(6).max(1).saturating_mul(real));
     // The wells' balls, rows, sample counts and bins, the voxels' tissue fractions their links'
-    // conductances follow from, and a value per well each way.
+    // conductances follow from (their samples in tissue, a byte each), and a value per well each
+    // way.
     if wells.wells > 0 {
         buffers.extend(wells_buffers(wells));
-        buffers.push(voxels.saturating_mul(4));
+        buffers.push(voxels);
         buffers.extend([wells.wells.saturating_mul(8); 2]);
+    }
+    // The finest level's diagonal, which the multigrid reads in place of the wells' links.
+    if diagonal {
+        buffers.push(voxels.saturating_mul(real));
     }
     // The links in compressed rows (where the solve keeps them, `links` above 0): a start per
     // voxel and the end, an entry per link, and the totals of the scans of the starts' tiles.
@@ -263,6 +287,68 @@ pub fn perfusion_bytes(
     precision: Precision,
 ) -> u64 {
     pool_bytes(&perfusion_buffers(dims, wells, beads, source, precision))
+}
+
+/// Whether a perfusion solve of a grid of `dims` voxels with wells of the counts `with` (its
+/// `links` aside), the beads `beads` and the volume source `source` (as [`perfusion_buffers`]
+/// takes them) in `precision` keeps the finest level's diagonal in `REAL`, which the multigrid's
+/// kernels then read in place of each voxel's faces and wells' links (`kernels/multigrid.cu`): in
+/// single precision with wells, where the solve with it and without the links takes at most
+/// [`BYTES_PER_VOXEL_MAX`] bytes per voxel. Without wells a voxel's diagonal is the sum of its
+/// faces, which the kernels read anyway; in double precision the conjugate gradient's own vectors
+/// take more than the budget, which binds single precision alone, and the links are kept where
+/// they fit instead ([`keeps_links`]). The values are the same either way.
+pub(crate) fn keeps_diagonal(
+    dims: [usize; 3],
+    with: &WellSizes,
+    beads: Option<usize>,
+    source: bool,
+    precision: Precision,
+) -> bool {
+    let without = WellSizes { links: 0, ..*with };
+    let bytes = || {
+        pool_bytes(&perfusion_buffers_with(
+            dims, &without, beads, source, precision, true,
+        ))
+    };
+    with.wells > 0 && precision == Precision::Single && bytes() <= budget_bytes(dims)
+}
+
+/// The run's budget of device memory for a grid of `dims` voxels on one card in single
+/// precision: [`BYTES_PER_VOXEL_MAX`] per voxel.
+fn budget_bytes(dims: [usize; 3]) -> u64 {
+    let voxels = (dims.iter()).fold(1u64, |n, &a| n.saturating_mul(a as u64));
+    BYTES_PER_VOXEL_MAX.saturating_mul(voxels)
+}
+
+/// Whether the voxels' well links of the counts `with` fit their 32-bit entries and offsets
+/// ([`INSIDE_BITS`]): a link's entry holds its well above 8 bits, a row's start a 32-bit offset.
+pub(crate) fn indexed(with: &WellSizes) -> bool {
+    with.wells < 1 << (32 - INSIDE_BITS) && with.links <= u64::from(u32::MAX)
+}
+
+/// Whether a perfusion solve of a grid of `dims` voxels with wells of the counts `with`, the beads
+/// `beads` and the volume source `source` (as [`perfusion_buffers`] takes them) in `precision`
+/// keeps the voxels' well links in compressed rows on a card with room for them: where it has
+/// links and they fit 32 bits ([`indexed`]), in single precision only where the solve with them,
+/// and with its diagonal where it keeps that ([`keeps_diagonal`], which comes first), takes at
+/// most [`BYTES_PER_VOXEL_MAX`] bytes per voxel. Else the links are found from the balls at each
+/// use, with the same bits. The solve stores the links it keeps only where the card has room for
+/// them ([`crate::perfusion::cuda`]'s headroom).
+pub(crate) fn keeps_links(
+    dims: [usize; 3],
+    with: &WellSizes,
+    beads: Option<usize>,
+    source: bool,
+    precision: Precision,
+) -> bool {
+    let within = match precision {
+        Precision::Single => {
+            perfusion_bytes(dims, with, beads, source, precision) <= budget_bytes(dims)
+        }
+        Precision::Double => true,
+    };
+    with.links > 0 && indexed(with) && within
 }
 
 /// The beads of `problem` as [`perfusion_bytes`] counts them: the free voxels beside the beads'

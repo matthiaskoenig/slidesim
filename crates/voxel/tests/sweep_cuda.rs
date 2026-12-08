@@ -31,15 +31,8 @@ use common::reference::{
     CURVE_DT_S, Case, Cells, DEFAULT_DT, END_S, Extract, Regions, compare, outputs_to,
     region_amounts,
 };
-use common::sweep::{channel_field, on_cuda, random_state, source_channel};
+use common::sweep::{SWEEP_BUDGET_PER_VOXEL, channel_field, on_cuda, random_state, source_channel};
 use common::transport::{balance, set_10};
-
-/// The most device memory the implicit sweep may take per voxel in single precision, in bytes:
-/// the speed plan's budget of its flows and a field's transport without the run's map of the
-/// voxels' slots, which counts with the output ([`voxel::cuda::memory::sweep_budget_bytes`]); above
-/// the run's [`voxel::cuda::memory::BYTES_PER_VOXEL_MAX`], which the perfusion keeps and the sweep
-/// does not yet.
-const SWEEP_BUDGET_PER_VOXEL: u64 = 100;
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
 /// end of the minute.

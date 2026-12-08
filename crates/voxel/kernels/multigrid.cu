@@ -28,6 +28,7 @@ __device__ __forceinline__ REAL diagonal(const Coarse& op, u64, u64, u64, u64 at
 
 __device__ __forceinline__ REAL diagonal(const Fine& op, u64 i, u64 j, u64 k, u64 at, u64 nx,
                                          u64 ny, u64 nz) {
+    if (op.diagonal != nullptr) return op.diagonal[at];
     return (REAL)fine_diagonal(op, i, j, k, at, nx, ny, nz);
 }
 
@@ -39,6 +40,7 @@ __device__ __forceinline__ bool unknown(const Coarse& op, u64, u64, u64, u64 at,
 
 __device__ __forceinline__ bool unknown(const Fine& op, u64 i, u64 j, u64 k, u64 at, u64 nx,
                                         u64 ny, u64 nz) {
+    if (op.diagonal != nullptr) return op.diagonal[at] > (REAL)0;
     return fine_unknown<REAL>(op, i, j, k, at, nx, ny, nz);
 }
 
@@ -313,4 +315,14 @@ extern "C" __global__ void load_b(u32 nx, u32 ny, u32 nz, Fine op, const double*
     const bool linked =
         node != nullptr && well_links(op, (u32)i, (u32)j, (u32)k, at, node, well, flow);
     b[at] = linked ? (REAL)(r[at] + flow) : (REAL)r[at];
+}
+
+// The finest level's diagonal as REAL into `diagonal`, which the multigrid's kernels then read
+// in place of the voxels' faces and wells' links (`Fine::diagonal`): a thread per voxel.
+extern "C" __global__ void store_diagonal(u32 nx, u32 ny, u32 nz, Fine op, REAL* diagonal) {
+    const u64 i = row_thread();
+    if (i >= nx) return;
+    const u64 j = blockIdx.y, k = blockIdx.z;
+    const u64 at = cell(i, j, k, nx, ny);
+    diagonal[at] = (REAL)fine_diagonal(op, i, j, k, at, nx, ny, nz);
 }

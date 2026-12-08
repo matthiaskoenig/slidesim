@@ -87,6 +87,20 @@ __device__ __forceinline__ double well_weight(u32 inside, float tissue) {
     return (double)inside / (double)WELL_SAMPLES * (double)tissue;
 }
 
+// The voxels' tissue fractions as the samples of each voxel in its tissue, a byte per voxel of
+// WELL_SAMPLES samples (the perfusion's, the Rust `crate::perfusion::cuda::TissueSamples`): a
+// fraction the float `samples / WELL_SAMPLES`, the host's bit for bit.
+struct TissueSamples {
+    const unsigned char* samples;
+};
+
+// The tissue fraction of the voxel `v` of the voxels' fractions `tissue`: a float per voxel, or
+// their samples in tissue.
+__device__ __forceinline__ float fraction(const float* tissue, u64 v) { return tissue[v]; }
+__device__ __forceinline__ float fraction(TissueSamples tissue, u64 v) {
+    return (float)tissue.samples[v] / (float)WELL_SAMPLES;
+}
+
 // The bin of the voxel (i, j, k).
 __device__ __forceinline__ u64 bin_of(const Wells& wells, u32 i, u32 j, u32 k) {
     const u32 e = wells.edge;
@@ -96,15 +110,16 @@ __device__ __forceinline__ u64 bin_of(const Wells& wells, u32 i, u32 j, u32 k) {
 // The link of the ball `b` at the voxel `x` (from the box's first) of its row `at`, the voxels'
 // tissue fractions `tissue`: its voxel (its linear index) into `v` and its conductance into `g`,
 // as `for_each_link_of_row` gives them; false where the voxel has no link.
+template <typename T>
 __device__ __forceinline__ bool link_of_row_at(const Wells& wells, const Ball& b, u64 at, u32 x,
-                                               const float* tissue, u64& v, double& g) {
+                                               T tissue, u64& v, double& g) {
     const u64 nx = wells.dims[0], ny = wells.dims[1];
     const u64 y = at % b.size[1], z = at / b.size[1];
     const BallRow r = wells.rows[b.rows + at];
     if (x < r.first || x >= r.end) return false;
     v = b.origin[0] + nx * (b.origin[1] + y + ny * (b.origin[2] + z)) + x;
     const double weight =
-        well_weight(row_inside(r, x, wells.samples + b.samples + r.samples), tissue[v]);
+        well_weight(row_inside(r, x, wells.samples + b.samples + r.samples), fraction(tissue, v));
     if (!(weight > 0.0)) return false;
     g = b.conductance * weight / b.weight;
     return true;
@@ -147,9 +162,9 @@ __device__ __forceinline__ void for_each_covering(const Wells& wells, u32 i, u32
 // row `at` of the box of the ball `b` (its rows along x by y, then z), the voxels' tissue
 // fractions `tissue`, in the order of the voxels: those for which `keep(v)` holds (asked first),
 // of the voxels `x` of the row with `x % stride == first` (every voxel with `stride` 1).
-template <typename K, typename F>
+template <typename T, typename K, typename F>
 __device__ __forceinline__ void for_each_link_of_row(const Wells& wells, const Ball& b, u64 at,
-                                                     const float* tissue, K keep, F f,
+                                                     T tissue, K keep, F f,
                                                      u32 first = 0, u32 stride = 1) {
     const u64 nx = wells.dims[0], ny = wells.dims[1];
     const u64 y = at % b.size[1], z = at / b.size[1];
@@ -159,16 +174,15 @@ __device__ __forceinline__ void for_each_link_of_row(const Wells& wells, const B
     for (u32 x = r.first + (first + stride - r.first % stride) % stride; x < r.end; x += stride) {
         const u64 v = base + x;
         if (!keep(v)) continue;
-        const double weight = well_weight(row_inside(r, x, samples), tissue[v]);
+        const double weight = well_weight(row_inside(r, x, samples), fraction(tissue, v));
         if (weight > 0.0) f(v, b.conductance * weight / b.weight);
     }
 }
 
 // Calls `f(v, g)` with the voxel (its linear index) and the conductance of each link of the
 // ball `w`, the voxels' tissue fractions `tissue`, in the order of the voxels.
-template <typename F>
-__device__ __forceinline__ void for_each_link(const Wells& wells, u32 w, const float* tissue,
-                                              F f) {
+template <typename T, typename F>
+__device__ __forceinline__ void for_each_link(const Wells& wells, u32 w, T tissue, F f) {
     const Ball b = wells.balls[w];
     const u64 rows = (u64)b.size[1] * b.size[2];
     for (u64 at = 0; at < rows; at++) {
@@ -198,9 +212,9 @@ static_assert(PARTITION_ALIGN <= 32 && 32 % PARTITION_ALIGN == 0,
 // a `WarpTreeStack`. Each segment with a term is handed to `segment_sum(at, s, sum)` (the box's
 // row, the grid's x over PARTITION_ALIGN, its sum) as it is added to its row, by every lane of
 // its group: the parts, which the tests read back (`ball_parts`).
-template <typename F, typename S>
-__device__ __forceinline__ double ball_warp_sum(const Wells& wells, const Ball& b,
-                                                const float* tissue, F term, S segment_sum) {
+template <typename T, typename F, typename S>
+__device__ __forceinline__ double ball_warp_sum(const Wells& wells, const Ball& b, T tissue,
+                                                F term, S segment_sum) {
     constexpr u32 GROUP = PARTITION_ALIGN, GROUPS = 32 / PARTITION_ALIGN;
     constexpr u32 GROUP_LANES = GROUP == 32 ? 0xffffffffu : (1u << GROUP) - 1u;
     const u32 lane = threadIdx.x % 32, group = lane / GROUP, in_group = lane % GROUP;

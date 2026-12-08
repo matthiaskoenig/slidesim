@@ -10,7 +10,8 @@
 //
 // The finest level of the operator (`Fine`) is read by the conjugate gradient's and the
 // multigrid's kernels (vector.cu and multigrid.cu, which follow this file in the engine's
-// source): each voxel's diagonal recomputed from its faces and its wells' links, none stored.
+// source): each voxel's diagonal recomputed from its faces and its wells' links, but the
+// multigrid's in REAL where the solve keeps it.
 
 // The bits of a link's entry below its ball.
 constexpr u32 INSIDE_BITS = 8;
@@ -39,29 +40,29 @@ __device__ __forceinline__ void for_each_voxel_link(const Wells& wells, const u3
 }
 
 // The links of each voxel into `start` at the voxel, scanned after into the rows' starts.
-extern "C" __global__ void link_counts(u32 nx, u32 ny, u32 nz, Wells wells, const float* tissue,
-                                       u32* start) {
+extern "C" __global__ void link_counts(u32 nx, u32 ny, u32 nz, Wells wells,
+                                       TissueSamples tissue, u32* start) {
     const u64 i = row_thread();
     const u32 j = blockIdx.y, k = blockIdx.z;
     if (i >= nx) return;
     const u64 at = cell(i, j, k, nx, ny);
     u32 count = 0;
     const auto every = [](u32) { return true; };
-    for_each_covering_ball(wells, (u32)i, j, k, tissue[at], every,
+    for_each_covering_ball(wells, (u32)i, j, k, fraction(tissue, at), every,
                            [&](u32, const Ball&, u32, double) { ++count; });
     start[at] = count;
 }
 
 // The links of each voxel from its row's start on, in the order of the wells.
-extern "C" __global__ void link_fill(u32 nx, u32 ny, u32 nz, Wells wells, const float* tissue,
-                                     const u32* start, u32* entry) {
+extern "C" __global__ void link_fill(u32 nx, u32 ny, u32 nz, Wells wells,
+                                     TissueSamples tissue, const u32* start, u32* entry) {
     const u64 i = row_thread();
     const u32 j = blockIdx.y, k = blockIdx.z;
     if (i >= nx) return;
     const u64 at = cell(i, j, k, nx, ny);
     u32 e = start[at];
     const auto every = [](u32) { return true; };
-    for_each_covering_ball(wells, (u32)i, j, k, tissue[at], every,
+    for_each_covering_ball(wells, (u32)i, j, k, fraction(tissue, at), every,
                            [&](u32 w, const Ball&, u32 inside, double) {
                                entry[e++] = w << INSIDE_BITS | inside;
                            });
@@ -72,16 +73,21 @@ extern "C" __global__ void link_fill(u32 nx, u32 ny, u32 nz, Wells wells, const 
 // the conductances of the voxels' faces towards +x, +y and +z in double (the problem's, those
 // beside a bead voxel among them), the voxels' bead tags (none without beads), and the wells
 // with the voxels' tissue fractions (none without wells) and their links in compressed rows
-// (`start` none where they are found from the balls).
+// (`start` none where they are found from the balls). The multigrid reads the diagonal as REAL
+// from `diagonal` where the solve keeps it (none else, `store_diagonal`), the same values.
 struct Fine {
     typedef double Face;
     const double* face[3];
     const unsigned char* tags;
-    const float* tissue;
+    TissueSamples tissue;
     const u32* start;
     const u32* entry;
+    const REAL* diagonal;
     Wells wells;
 };
+static_assert(sizeof(Fine) == 136, "the Rust FineArg");
+// NVRTC has no offsetof: `wells`, the last member, of 8-byte alignment, ends the struct.
+static_assert(sizeof(Fine) - sizeof(Wells) == 64, "the Rust FineArg's wells");
 
 // Whether the voxel at `at` lies in a bead, held at its bead's pressure: no unknown.
 __device__ __forceinline__ bool in_bead(const Fine& op, u64 at) {
@@ -97,7 +103,7 @@ __device__ __forceinline__ bool well_links(const Fine& op, u32 i, u32 j, u32 k, 
     flow = 0.0;
     if (op.wells.count == 0) return false;
     bool any = false;
-    for_each_voxel_link(op.wells, op.start, op.entry, i, j, k, at, op.tissue[at],
+    for_each_voxel_link(op.wells, op.start, op.entry, i, j, k, at, fraction(op.tissue, at),
                         [&](u32 w, double g) {
                             well += g;
                             if (node != nullptr) flow += g * node[w];
@@ -196,7 +202,7 @@ __device__ __forceinline__ double ball_term(u32 mode, const X* x, double n, u64 
 // `node[w]` its node's): the CPU's sums (crates/voxel/src/perfusion/cpu.rs) bit for bit. The
 // voxels' values of the type X: `ball_sums` takes them in double, `ball_sums_real` in REAL.
 template <typename X>
-__device__ __forceinline__ void ball_sums_t(const Wells& wells, const float* tissue, const X* x,
+__device__ __forceinline__ void ball_sums_t(const Wells& wells, TissueSamples tissue, const X* x,
                                             const double* node, u32 mode, double* out) {
     const u64 w = ((u64)blockIdx.x * blockDim.x + threadIdx.x) / 32;
     const u32 lane = threadIdx.x % 32;
@@ -210,12 +216,12 @@ __device__ __forceinline__ void ball_sums_t(const Wells& wells, const float* tis
     if (lane == 0) out[w] = sum;
 }
 
-extern "C" __global__ void ball_sums(Wells wells, const float* tissue, const double* x,
+extern "C" __global__ void ball_sums(Wells wells, TissueSamples tissue, const double* x,
                                      const double* node, u32 mode, double* out) {
     ball_sums_t(wells, tissue, x, node, mode, out);
 }
 
-extern "C" __global__ void ball_sums_real(Wells wells, const float* tissue, const REAL* x,
+extern "C" __global__ void ball_sums_real(Wells wells, TissueSamples tissue, const REAL* x,
                                           const double* node, u32 mode, double* out) {
     ball_sums_t(wells, tissue, x, node, mode, out);
 }
@@ -223,7 +229,7 @@ extern "C" __global__ void ball_sums_real(Wells wells, const float* tissue, cons
 // `ball_sums` with each segment's sum besides, into `segments` at the segment (the ball's first
 // `segment_first[w]`, its rows' segments row after row, each row's left to right; a segment
 // without a term untouched): the parts of the sums, which the tests compare with the CPU's.
-extern "C" __global__ void ball_parts(Wells wells, const float* tissue, const double* x,
+extern "C" __global__ void ball_parts(Wells wells, TissueSamples tissue, const double* x,
                                       const double* node, u32 mode, const u64* segment_first,
                                       double* segments, double* out) {
     const u64 w = ((u64)blockIdx.x * blockDim.x + threadIdx.x) / 32;

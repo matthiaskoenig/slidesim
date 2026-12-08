@@ -13,7 +13,9 @@
 //!
 //! The finest level of the operator ([`FineArg`]) holds the faces' conductances in double, the
 //! problem's, and recomputes each voxel's diagonal where a kernel reads it, from its faces, its
-//! bead tag and its wells' links, with the CPU's bits: no diagonal is stored. The iterate, the
+//! bead tag and its wells' links, with the CPU's bits; but in single precision with wells the
+//! multigrid reads it as `REAL` from a vector computed once where the budget has room for it
+//! ([`keeps_diagonal`]), the same values without walking the links at every sweep. The iterate, the
 //! residual and the operator's product are in double; the search direction and the
 //! preconditioned residual in the precision's `REAL`. The preconditioner's V-cycle runs in `REAL`
 //! with the CPU's rules (`kernels/multigrid.cu`): the finest level's smoother and residual read
@@ -45,8 +47,8 @@ use super::tree::TreeSolver;
 use super::{BLOCK as SUM_BLOCK, FaceTerms, PerfusionSolution, Tolerances, VolumeSource};
 use crate::cuda::download::download_staged;
 use crate::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, Buffer, Released, device_perfusion_bytes, perfusion_beads,
-    perfusion_bytes, solve_bytes_with, solve_part,
+    BYTES_PER_VOXEL_MAX, Buffer, Released, device_perfusion_bytes, indexed, keeps_diagonal,
+    keeps_links, perfusion_beads, solve_bytes_with, solve_part,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, WellsArg, wells_source};
@@ -156,6 +158,8 @@ struct Kernels {
     coarse_diag: CudaFunction,
     /// The finest level's right-hand side.
     load_b: CudaFunction,
+    /// The finest level's diagonal in `REAL`.
+    store_diagonal: CudaFunction,
     /// A red-black half sweep.
     half_sweep: Variants,
     /// The residual restricted to the coarser level.
@@ -194,6 +198,7 @@ impl Kernels {
             coarsen: variants("coarsen")?,
             coarse_diag: module.function("coarse_diag")?,
             load_b: module.function("load_b")?,
+            store_diagonal: module.function("store_diagonal")?,
             half_sweep: variants("half_sweep")?,
             residual_restrict: variants("residual_restrict")?,
             prolong: variants("prolong")?,
@@ -205,8 +210,9 @@ impl Kernels {
 /// The finest level of the operator as the kernels take it (`wells.cu`'s `Fine`): the device
 /// addresses of the conductances of the voxels' faces towards `+x`, `+y` and `+z` in double (the
 /// problem's), of the voxels' bead tags (0 without beads), of their tissue fractions (0 without
-/// wells) and of their well links' compressed rows (0 where the links are found from the balls),
-/// and the wells. Each voxel's diagonal is recomputed from them.
+/// wells), of their well links' compressed rows (0 where the links are found from the balls) and
+/// of the diagonal in `REAL` (0 where the solve does not keep it, [`keeps_diagonal`]), and the
+/// wells. Each voxel's diagonal is recomputed from them where it is not kept.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 struct FineArg {
@@ -214,18 +220,20 @@ struct FineArg {
     face: [u64; 3],
     /// The bead tags, a byte per voxel.
     tags: u64,
-    /// The tissue fractions, a `float` per voxel.
+    /// The tissue fractions as their samples in tissue, a byte per voxel ([`tissue_samples`]).
     tissue: u64,
     /// Where each voxel's links start, and the end of the last ([`WellCsr::start`]).
     start: u64,
     /// The links' entries ([`WellCsr::index`]).
     entry: u64,
+    /// The diagonal in `REAL`, which the multigrid reads.
+    diagonal: u64,
     /// The wells.
     wells: WellsArg,
 }
 
-const _: () = assert!(std::mem::size_of::<FineArg>() == 128);
-const _: () = assert!(std::mem::offset_of!(FineArg, wells) == 56);
+const _: () = assert!(std::mem::size_of::<FineArg>() == 136);
+const _: () = assert!(std::mem::offset_of!(FineArg, wells) == 64);
 
 // SAFETY: plain old data of the kernels' layout.
 unsafe impl DeviceRepr for FineArg {}
@@ -313,10 +321,6 @@ const MAGNITUDE: u32 = 1;
 /// The flows `sum g (x_n - x_t)` out of the nodes.
 const TERMINAL: u32 = 2;
 
-/// The bits of a voxel's link's entry below its well (`wells.cu`'s `INSIDE_BITS`).
-const INSIDE_BITS: u32 = 8;
-const _: () = assert!(SAMPLES < 1 << INSIDE_BITS);
-
 /// The threads of a block of the wells' sums, a warp per ball: few, so the balls spread over the
 /// device's multiprocessors.
 const BALL_THREADS: u32 = 128;
@@ -328,8 +332,8 @@ const BALL_THREADS: u32 = 128;
 struct Wells {
     /// The balls, their rows and bins.
     device: DeviceWells,
-    /// The tissue fraction of each voxel.
-    tissue: Buffer<f32>,
+    /// The tissue fraction of each voxel as its samples in tissue ([`tissue_samples`]).
+    tissue: Buffer<u8>,
     /// The links of each voxel, where the solve stores them ([`fitting_wells`]).
     links: Option<WellCsr>,
     /// A value per well from the host: its node's.
@@ -350,19 +354,20 @@ struct Wells {
 
 impl Wells {
     /// The wells of `problem` on `device` with the kernels of the solve's `module`
-    /// ([`perfusion_module`]), the voxels' links in compressed rows with `links`; `None` where it
-    /// has none.
+    /// ([`perfusion_module`]), the voxels' tissue fractions `tissue` ([`tissue_samples`]), the
+    /// voxels' links in compressed rows with `links`; `None` where it has none.
     fn new(
         problem: &PerfusionProblem,
         device: &CudaDevice,
         module: &Module,
+        tissue: &[u8],
         links: bool,
     ) -> Result<Option<Wells>, VoxelError> {
         let Some(on_device) = DeviceWells::new(device, &problem.wells)? else {
             return Ok(None);
         };
         let n = problem.wells.len();
-        let tissue = Buffer::from_host(device, &problem.fractions.tissue)?;
+        let tissue = Buffer::from_host(device, tissue)?;
         let links = match links {
             true => Some(voxel_links(problem, device, module, &on_device, &tissue)?),
             false => None,
@@ -452,7 +457,7 @@ fn voxel_links(
     device: &CudaDevice,
     module: &Module,
     wells: &DeviceWells,
-    tissue: &Buffer<f32>,
+    tissue: &Buffer<u8>,
 ) -> Result<WellCsr, VoxelError> {
     let dims = problem.grid.dims;
     let voxels = problem.grid.len();
@@ -501,40 +506,40 @@ fn voxel_links(
     Ok(WellCsr { start, index })
 }
 
+/// The tissue fraction of each voxel of `problem` as the device keeps it for the wells: the
+/// samples of the voxel in its tissue, a byte each, of the [`SAMPLES`] a voxel's fractions are
+/// sampled at ([`crate::fractions::Fractions::tissue`], `1 -` a multiple of `1 / SAMPLES`); the
+/// kernels read `samples / SAMPLES` as `float`, the fraction bit for bit (`wells.cuh`'s
+/// `TissueSamples`).
+///
+/// Errors: [`VoxelError::Contract`] where a fraction is no such `float`.
+fn tissue_samples(problem: &PerfusionProblem) -> Result<Vec<u8>, VoxelError> {
+    let steps = SAMPLES as f32;
+    let tissue = &problem.fractions.tissue;
+    let samples: Vec<u8> = (tissue.par_iter())
+        .map(|&t| {
+            let k = (t * steps).round();
+            let exact = (0.0..=steps).contains(&k) && (k / steps).to_bits() == t.to_bits();
+            if exact { k as u8 } else { u8::MAX }
+        })
+        .collect();
+    // No voxel has more samples than a byte holds but the marker of a fraction that is none.
+    const _: () = assert!(SAMPLES < u8::MAX as usize);
+    match samples.par_iter().position_first(|&k| k == u8::MAX) {
+        None => Ok(samples),
+        Some(v) => Err(VoxelError::Contract(contracts::ContractError::Invalid(
+            format!(
+                "the tissue fraction {} of voxel {v} is no multiple of 1/{SAMPLES} (the fractions' \
+             samples), which the perfusion's wells on the GPU take",
+                tissue[v]
+            ),
+        ))),
+    }
+}
+
 /// The share of a device's total memory that stays free after a solve that stores the voxels'
 /// well links ([`stores_links`]): a tenth.
 const LINKS_HEADROOM: u64 = 10;
-
-/// Whether the voxels' well links of the counts `with` fit their 32-bit entries and offsets
-/// ([`INSIDE_BITS`]): a link's entry holds its well above 8 bits, a row's start a 32-bit offset.
-fn indexed(with: &WellSizes) -> bool {
-    with.wells < 1 << (32 - INSIDE_BITS) && with.links <= u64::from(u32::MAX)
-}
-
-/// Whether a solve of a grid of `dims` voxels with wells of the counts `with` and the beads
-/// `beads` (the free voxels beside their faces, `None` without beads), with a volume source where
-/// `source`, in `precision` keeps the
-/// voxels' well links in compressed rows on a card with room for them ([`stores_links`]): where
-/// it has links and they fit 32 bits ([`indexed`]), in single precision only where the solve with
-/// them takes at most [`BYTES_PER_VOXEL_MAX`] bytes per voxel. Else the links are found from the
-/// balls at each use, with the same bits.
-pub(crate) fn keeps_links(
-    dims: [usize; 3],
-    with: &WellSizes,
-    beads: Option<usize>,
-    source: bool,
-    precision: Precision,
-) -> bool {
-    let voxels = (dims.iter()).fold(1u64, |n, &a| n.saturating_mul(a as u64));
-    let within = match precision {
-        Precision::Single => {
-            perfusion_bytes(dims, with, beads, source, precision)
-                <= BYTES_PER_VOXEL_MAX.saturating_mul(voxels)
-        }
-        Precision::Double => true,
-    };
-    with.links > 0 && indexed(with) && within
-}
 
 /// Whether a solve whose wells have the counts `with` stores the voxels' well links, `needed`
 /// bytes with them, on a device of `total` bytes of which `free` are free now (the CUDA context
@@ -742,6 +747,9 @@ struct Gpu<'a, R> {
     /// Every coarse level's iterate, right-hand side, diagonal and faces, one after the other:
     /// held while the kernels read them at their addresses ([`Level`], [`CoarseCoeffs`]).
     _coarse: Buffer<R>,
+    /// The finest level's diagonal in `REAL`, where the solve keeps it ([`keeps_diagonal`]): held
+    /// while the multigrid's kernels read it at its address ([`FineArg::diagonal`]).
+    _diagonal: Option<Buffer<R>>,
     /// The multigrid's levels, the finest first.
     levels: Vec<Level>,
     /// The coefficients of the coarse levels, those of `levels[1..]`.
@@ -1053,6 +1061,10 @@ impl<'a, R: Real> Gpu<'a, R> {
         links: bool,
     ) -> Result<Self, VoxelError> {
         let start = Instant::now();
+        let tissue = match problem.wells.is_empty() {
+            true => Vec::new(),
+            false => tissue_samples(problem)?,
+        };
         let tree = TreeSolver::new(&problem.graph, &cpu::held(problem), &problem.root_pa)?;
         let nodes = Nodes::new(problem);
         let module = perfusion_module(device, R::PRECISION)?;
@@ -1099,7 +1111,16 @@ impl<'a, R: Real> Gpu<'a, R> {
             });
             at += 6 * bytes;
         }
-        let wells = Wells::new(problem, device, &module, links)?;
+        let wells = Wells::new(problem, device, &module, &tissue, links)?;
+        drop(tissue);
+        let beads_of = (!problem.bead_tag.is_empty()).then_some(bead_faces.voxels.len());
+        let sizes = problem.wells.sizes();
+        let source = problem.volume_source.is_some();
+        let dims = problem.grid.dims;
+        let diagonal = match keeps_diagonal(dims, &sizes, beads_of, source, R::PRECISION) {
+            true => Some(Buffer::<R>::zeros(device, voxels)?),
+            false => None,
+        };
         let mut fine = FineArg {
             face: faces.each_ref().map(|f| address(f, device)),
             tags: tags.as_ref().map_or(0, |t| address(t, device)),
@@ -1112,6 +1133,13 @@ impl<'a, R: Real> Gpu<'a, R> {
                 fine.entry = address(&csr.index, device);
             }
             fine.wells = w.device.arg(device.stream());
+        }
+        if let Some(d) = &diagonal {
+            let [nx, ny, nz] = dims32(problem.grid.dims);
+            let cfg = grid3(problem.grid.dims, false);
+            let at = address(d, device);
+            launch!(device, k.store_diagonal, cfg, &nx, &ny, &nz, &fine, &at)?;
+            fine.diagonal = at;
         }
         let beads = BeadVoxels::new(device, problem, slab, &bead_faces.voxels)?;
         let rhs = match problem.volume_source {
@@ -1135,6 +1163,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             faces,
             _tags: tags,
             _coarse: coarse,
+            _diagonal: diagonal,
             levels,
             coarse_coeffs,
             wells,
@@ -1957,7 +1986,8 @@ pub(crate) fn ball_parts(
     term: BallTerm,
 ) -> Result<(Vec<f64>, Vec<f64>), VoxelError> {
     let module = perfusion_module(device, Precision::Double)?;
-    let Some(mut wells) = Wells::new(problem, device, &module, false)? else {
+    let tissue = tissue_samples(problem)?;
+    let Some(mut wells) = Wells::new(problem, device, &module, &tissue, false)? else {
         return Ok((Vec::new(), Vec::new()));
     };
     let mode = match term {
@@ -1998,7 +2028,55 @@ pub(crate) fn ball_parts(
 
 #[cfg(test)]
 mod tests {
-    use super::{INSIDE_BITS, WellSizes, stores_links};
+    use super::{WellSizes, stores_links, tissue_samples};
+    use crate::cuda::wells::INSIDE_BITS;
+    use crate::{Fractions, Grid, PerfusionProblem, VesselGraph, VoxelError};
+
+    /// A problem of a grid of `tissue.len()` voxels along x with the tissue fractions `tissue`.
+    fn with_tissue(tissue: &[f32]) -> PerfusionProblem {
+        let n = tissue.len();
+        PerfusionProblem {
+            grid: Grid::new([[0.0; 3], [n as f64, 1.0, 1.0]], 1.0).unwrap(),
+            face_g: std::array::from_fn(|_| vec![0.0; n]),
+            bead_pa: [f64::NAN; 4],
+            bead_tag: Vec::new(),
+            wells: Default::default(),
+            graph: VesselGraph {
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                roots: Vec::new(),
+                terminals: Vec::new(),
+            },
+            root_pa: Vec::new(),
+            fractions: std::sync::Arc::new(Fractions {
+                lumen: tissue.iter().map(|t| 1.0 - t).collect(),
+                tissue: tissue.into(),
+                bile_lumen: Vec::new(),
+            }),
+            phase: contracts::Phase::Blood,
+            volume_source: None,
+            bile: None,
+        }
+    }
+
+    #[test]
+    fn the_tissue_fractions_are_their_samples_bit_for_bit() {
+        // Every fraction a voxel's 64 samples give, `1 - m / 64` as the fractions compute it: its
+        // samples in tissue, which the kernels divide by 64 back to the same float.
+        let tissue: Vec<f32> = (0..=64).map(|m| 1.0 - m as f32 / 64.0).collect();
+        let samples = tissue_samples(&with_tissue(&tissue)).unwrap();
+        for (t, k) in tissue.iter().zip(&samples) {
+            assert_eq!((*k as f32 / 64.0).to_bits(), t.to_bits(), "{t} as {k}");
+        }
+        // A fraction of no sample count is refused, naming its voxel.
+        for odd in [1e-6, 0.3, 1.5, -1.0 / 64.0, f32::NAN] {
+            let e = tissue_samples(&with_tissue(&[1.0, odd])).unwrap_err();
+            assert!(
+                matches!(&e, VoxelError::Contract(_)) && e.to_string().contains("voxel 1"),
+                "{odd}: {e}"
+            );
+        }
+    }
 
     /// Wells of `wells` balls and `links` links.
     fn sizes(wells: u64, links: u64) -> WellSizes {

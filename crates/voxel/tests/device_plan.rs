@@ -26,15 +26,8 @@ use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 mod common;
 
 use common::reference::{Case, DEFAULT_DT};
-use common::sweep::on_cuda;
+use common::sweep::{SWEEP_BUDGET_PER_VOXEL, on_cuda};
 use common::transport::set_10;
-
-/// The most device memory the implicit sweep may take per voxel in single precision, in bytes:
-/// the speed plan's budget of its flows and a field's transport without the run's map of the
-/// voxels' slots, which counts with the output ([`voxel::cuda::memory::sweep_budget_bytes`]); above
-/// the run's [`voxel::cuda::memory::BYTES_PER_VOXEL_MAX`], which the perfusion keeps and the sweep
-/// does not yet.
-const SWEEP_BUDGET_PER_VOXEL: u64 = 100;
 
 /// The threads of the host's work: the problems, the perfusions, the plans.
 const THREADS: usize = 8;

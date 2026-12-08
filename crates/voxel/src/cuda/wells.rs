@@ -19,6 +19,11 @@ const WELLS: &str = include_str!("../../kernels/wells.cuh");
 // A voxel's sample count is a byte on the device as on the host.
 const _: () = assert!(SAMPLES <= u8::MAX as usize);
 
+/// The bits of a voxel's link's entry below its well (`wells.cu`'s `INSIDE_BITS`): the voxel's
+/// samples inside the well's ball ([`WellCsr`]).
+pub(crate) const INSIDE_BITS: u32 = 8;
+const _: () = assert!(SAMPLES < 1 << INSIDE_BITS);
+
 /// The source of `kernels/wells.cuh` with the samples per voxel of the host's fractions
 /// ([`SAMPLES`]) as `WELL_SAMPLES`, which the kernels' weights `inside / WELL_SAMPLES * tissue`
 /// divide by.

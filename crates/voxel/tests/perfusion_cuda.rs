@@ -472,10 +472,12 @@ fn the_device_memory_of_a_solve_stays_within_its_estimate() {
 const THREADS: usize = 8;
 
 #[test]
-fn the_perfusion_peaks_within_64_bytes_per_voxel_in_single() {
-    // Set 10 trees at 200 um (2.5e7 voxels, 33 wells) in single precision: the engine's buffers
-    // take at most BYTES_PER_VOXEL_MAX bytes per voxel at the solve's peak, and the estimate the
-    // solve checks against the free memory counts them, at most 2 % above.
+fn the_perfusion_peaks_at_its_estimate_within_64_bytes_per_voxel_in_single() {
+    // Set 10 trees at 200 um (2.5e7 voxels, 33 wells, 8.2e5 links): in single precision the
+    // engine's buffers take at most BYTES_PER_VOXEL_MAX bytes per voxel at the solve's peak, the
+    // finest level's diagonal kept and the links found from the balls; in double the links are
+    // stored. In both the estimate the solve checks against the free memory counts the buffers,
+    // at most 2 % above (the links' 4.2 bytes per voxel of some 80 in double among them).
     let Some(dev) = cuda_or_skip() else { return };
     let gpu = Device::Cuda(dev.clone());
     let pool = ThreadPoolBuilder::new()
@@ -484,33 +486,38 @@ fn the_perfusion_peaks_within_64_bytes_per_voxel_in_single() {
         .unwrap();
     let problem = pool.install(|| set_10_problem_here("trees", 200.0));
     let voxels = problem.grid.len() as f64;
-    dev.reset_peak_bytes();
-    let start = Instant::now();
-    let solution = pool
-        .install(|| perfusion::solve(&problem, &gpu, Precision::Single, RTOL))
-        .unwrap();
-    let seconds = start.elapsed().as_secs_f64();
-    let peak = dev.peak_bytes();
-    let estimate = solve_bytes(&problem, true, Precision::Single).unwrap();
-    eprintln!(
-        "set 10 trees at 200 um, single: {} iterations, residual {:.3e}, imbalance {:.3e} in \
-         {seconds:.3} s; the buffers {peak} bytes at the peak ({:.2} per voxel), the estimate \
-         {estimate} ({:.2} per voxel)",
-        solution.iterations,
-        solution.residual,
-        solution.imbalance,
-        peak as f64 / voxels,
-        estimate as f64 / voxels,
-    );
-    assert!(
-        peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
-        "{:.2} bytes per voxel at the peak",
-        peak as f64 / voxels
-    );
-    assert!(
-        estimate >= peak && estimate as f64 <= 1.02 * peak as f64,
-        "the estimate {estimate} against the peak {peak}"
-    );
+    for precision in [Precision::Single, Precision::Double] {
+        dev.reset_peak_bytes();
+        let start = Instant::now();
+        let solution = pool
+            .install(|| perfusion::solve(&problem, &gpu, precision, RTOL))
+            .unwrap();
+        let seconds = start.elapsed().as_secs_f64();
+        let peak = dev.peak_bytes();
+        let estimate = solve_bytes(&problem, true, precision).unwrap();
+        eprintln!(
+            "set 10 trees at 200 um, {precision:?}: {} iterations, residual {:.3e}, imbalance \
+             {:.3e} in {seconds:.3} s; the buffers {peak} bytes at the peak ({:.2} per voxel), \
+             the estimate {estimate} ({:.2} per voxel, {:.4} of the peak)",
+            solution.iterations,
+            solution.residual,
+            solution.imbalance,
+            peak as f64 / voxels,
+            estimate as f64 / voxels,
+            estimate as f64 / peak as f64,
+        );
+        if precision == Precision::Single {
+            assert!(
+                peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+                "{:.2} bytes per voxel at the peak",
+                peak as f64 / voxels
+            );
+        }
+        assert!(
+            estimate >= peak && estimate as f64 <= 1.02 * peak as f64,
+            "{precision:?}: the estimate {estimate} against the peak {peak}"
+        );
+    }
 }
 
 #[test]
