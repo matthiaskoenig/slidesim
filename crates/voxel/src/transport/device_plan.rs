@@ -1278,6 +1278,9 @@ impl Builder<'_> {
                 down_pa: pa(down)?,
             });
         }
+        // No kernel after the depths reads the first flow against the pressures.
+        drop(cycle);
+        a.cycle = 0;
         let partial = Buffer::<u32>::zeros(device, EXTREMUM_BLOCKS as usize)?;
         let cfg = LaunchConfig {
             grid_dim: (EXTREMUM_BLOCKS, 1, 1),
@@ -1831,6 +1834,18 @@ impl<R: Real> Flows<R> {
             root_flow_d,
         ));
         drop((node_well_start, node_wells));
+        // No kernel reads the build's arguments after the nodes' rows: their sizes stay, and
+        // every address, of an array freed now or of one the flows keep, is 0.
+        a = PlanArg {
+            voxels: a.voxels,
+            nodes: a.nodes,
+            tissue_cells: a.tissue_cells,
+            cells: a.cells,
+            nx: a.nx,
+            ny: a.ny,
+            nz: a.nz,
+            ..PlanArg::default()
+        };
         let walked = match (device_wells, segment_first) {
             (Some(wells), Some(segment_first)) if !stored => {
                 let gw = if single {

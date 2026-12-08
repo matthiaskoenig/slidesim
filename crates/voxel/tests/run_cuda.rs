@@ -161,6 +161,7 @@ fn a_run_short_of_room_for_the_stored_links_walks_them() {
     // walks them, its balance closed and its summary naming `walked`, and its store and numbers
     // are the stored run's bit for bit.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let dir = scratch("walked");
     let path = study(&dir, "trees", 200.0);
     let scene_path = dir.join("vessels_10_ged_trees.scene.json");
@@ -558,6 +559,7 @@ fn the_output_stays_within_64_bytes_per_voxel_with_the_sweep() {
     // device holds at most BYTES_PER_VOXEL_MAX bytes per voxel at its peak, the graph of a step
     // among them: the output's live bytes counted with the sweep's, not beside them.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
     let options = Case::named("set10_trees_400um_bolus").options();
     let pool = rayon::ThreadPoolBuilder::new()

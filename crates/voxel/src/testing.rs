@@ -119,7 +119,8 @@ static DEVICES: RwLock<()> = RwLock::new(());
 /// A test's use of the CUDA devices of its process beside the other tests which share them: a
 /// test which neither measures the devices' free memory nor changes what the engine does for
 /// every test of its process holds it, so that no test which does runs at the same time; the
-/// tests which do ([`fail_device_snapshots`], [`poison_freed_buffers`]) hold [`device_alone`].
+/// tests which do ([`fail_device_snapshots`], [`poison_freed_buffers`], [`cap_free_memory`],
+/// [`rewalk_every_out_link`], [`guard_the_stage`]) hold [`device_alone`].
 /// Tests run as threads of one process under `cargo test`, as processes of their own under
 /// nextest, where the guard waits for nothing. A test takes its guard right after
 /// [`cuda_or_skip`]: opening a device retains the process's primary context and takes a handle

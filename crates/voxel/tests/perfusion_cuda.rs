@@ -491,6 +491,7 @@ fn the_perfusion_peaks_at_its_estimate_within_64_bytes_per_voxel_in_single() {
     // stored. In both the estimate the solve checks against the free memory counts the buffers,
     // at most 2 % above (the links' 4.2 bytes per voxel of some 80 in double among them).
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let gpu = Device::Cuda(dev.clone());
     let pool = ThreadPoolBuilder::new()
         .num_threads(THREADS)
@@ -539,6 +540,7 @@ fn the_stored_links_in_single_keep_the_bits_and_peak_at_their_estimate() {
     // the same, the solve keeps every bit of the walking path, and the estimate with the links
     // counts its buffers at most 2 % above the peak.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let pool = ThreadPoolBuilder::new()
         .num_threads(THREADS)
         .build()
@@ -597,6 +599,7 @@ fn the_device_decodes_each_count_of_samples_as_the_host() {
     // A voxel's tissue fraction `1 - m / 64` of its `m` samples in the lumen: the kernels' float
     // the host's (`tissue_of`) bit for bit, for each of the 65 counts.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let lumen: Vec<u8> = (0..=SAMPLES as u8).collect();
     let device = testing::device_tissue_fractions(&dev, &lumen).unwrap();
     assert_eq!(device.len(), 65);

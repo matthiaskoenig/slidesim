@@ -27,7 +27,7 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 # Every CPU: the default number of threads of the CLI is all of them; the CPU references of the
 # GPU benchmarks and the generator of the frozen extracts (ignored but for --run-ignored) run on
 # 32; the GPU memory tests read the device's free memory, which a test beside them would change
-# (and the refusal's takes it all).
+# (and the refusal's and the run's after a freed buffer take it all).
 [[profile.default.overrides]]
 filter = """
 (binary_id(slidesim::cli) & test(=summary_records_threads)) \
@@ -72,6 +72,8 @@ filter = """
                                   | test(=gpu_single_sweep_equals_its_emulation_bit_for_bit) \
                                   | test(=two_gpu_runs_give_the_same_bits) \
                                   | test(=without_sources_the_float_sweep_keeps_its_bits) \
+                                  | test(=the_float_sweep_keeps_its_bits_with_its_freed_buffers_poisoned) \
+                                  | test(=every_sweep_keeps_its_bits_with_its_freed_buffers_poisoned) \
                                   | test(=gpu_double_sweep_with_sources_equals_the_cpu_bit_for_bit) \
                                   | test(=gpu_single_sweep_with_sources_balances_exactly)))\
 | (binary_id(voxel::device_plan) & (test(=the_device_flows_equal_the_host_plan_bit_for_bit) \
@@ -478,6 +480,8 @@ filter = """
                                      | test(=gpu_single_sweep_equals_its_emulation_bit_for_bit) \
                                      | test(=two_gpu_runs_give_the_same_bits) \
                                      | test(=without_sources_the_float_sweep_keeps_its_bits) \
+                                     | test(=the_float_sweep_keeps_its_bits_with_its_freed_buffers_poisoned) \
+                                     | test(=every_sweep_keeps_its_bits_with_its_freed_buffers_poisoned) \
                                      | test(=gpu_double_sweep_with_sources_equals_the_cpu_bit_for_bit) \
                                      | test(=gpu_single_sweep_with_sources_balances_exactly))) \
    | (binary_id(voxel::device_plan) & (test(=the_device_flows_equal_the_host_plan_bit_for_bit) \

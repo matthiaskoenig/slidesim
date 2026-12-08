@@ -2,8 +2,8 @@
 //! mode at 1000 and 400 um with the bolus, 60 s at the default step, each on flows built on the
 //! device ([`DeviceFlows`]): the CPU's bits in double, a single precision run within 1e-5 of the
 //! double one, its fixed-point balance 0 after every step and its wavefront kernel without a
-//! double, the same bits on every run, and all of the device memory given back when the transport
-//! and its flows are dropped.
+//! double, the same bits on every run (and with every freed buffer poisoned), and all of the
+//! device memory given back when the transport and its flows are dropped.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
@@ -179,6 +179,7 @@ fn bits(values: &[f64]) -> Vec<u64> {
 #[test]
 fn gpu_double_sweep_equals_the_cpu_bit_for_bit() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in cases() {
         let name = case.name();
         eprintln!("{name}:");
@@ -229,6 +230,7 @@ fn gpu_double_sweep_parts_are_the_cpus_bricks_and_chunks_bit_for_bit() {
     // combined values agree.
     const END: f64 = 5.0;
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in cases() {
         let name = case.name();
         let perfused = Perfused::on(&dev, &case);
@@ -284,6 +286,7 @@ fn gpu_double_sweep_parts_are_the_cpus_bricks_and_chunks_bit_for_bit() {
 #[test]
 fn gpu_single_sweep_within_1e_5_of_double() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in cases() {
         let name = case.name();
         eprintln!("{name}:");
@@ -310,6 +313,7 @@ fn gpu_single_sweep_equals_its_emulation_bit_for_bit() {
     // 400 um.
     const STEPS: usize = 12;
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in cases().filter(|c| c.voxel_um == 400.0) {
         let name = case.name();
         let perfused = Perfused::on(&dev, &case);
@@ -369,6 +373,7 @@ fn gpu_single_balance_closes_exactly() {
     // minute, set 10 in both modes at 1000 and 400 um; in double there is none. The balance of
     // the amounts in mM um^3 closes to the rounding of their conversion to double.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in cases() {
         let name = case.name();
         let perfused = Perfused::on(&dev, &case);
@@ -421,6 +426,7 @@ fn gpu_single_keeps_a_constant_field_and_the_range() {
     // fixed-point remainder far below a float's rounding); from a random state in [0, 1] with
     // the inflow at 0.3 mM every value stays in [0, 1] after each step.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for mode in ["trees", "beads"] {
         let case = Case::named(&format!("set10_{mode}_1000um_bolus"));
         let mut perfused = Perfused::on(&dev, &case);
@@ -475,6 +481,7 @@ fn the_front_through_a_tube_arrives_on_the_gpu_in_single_as_in_double() {
     // A tube of 40 pieces in steps of its volume over its flow over 20: the outlet's crossing of
     // 0.5 in single within a step of double's.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let problem = tube(30.0, 1000.0);
     let flow = perfusion::solve(&problem, &ONE, Precision::Double, 1e-12).unwrap();
     let volume: f64 = problem.graph.nodes.iter().map(|n| n.volume_um3).sum();
@@ -583,6 +590,7 @@ fn the_single_step_kernels_have_no_double_instruction() {
     // double they have (but the walked wavefronts', which double does not launch), which shows the
     // search finds their bodies.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let single = testing::sweep_ptx(&dev, Precision::Single).unwrap();
     let double = testing::sweep_ptx(&dev, Precision::Double).unwrap();
     for kernel in ["wavefront", "wavefront_walked", "book_faces", "still"] {
@@ -614,6 +622,7 @@ fn the_continuity_of_a_long_run_does_not_wrap() {
     // rounding of its conversion. (With i64 slots that held the whole run, the first step
     // wrapped: the balance 2^64.)
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let case = (Sourced::cases(&dev).into_iter())
         .find(|c| c.name.contains("even voxels"))
         .unwrap();
@@ -655,6 +664,7 @@ fn the_device_refuses_a_step_exactly_where_the_sweeps_denominator_is_not_above_0
     // in float, as its sweep computes it (the emulation's), is above 0, and a step it accepts
     // gives finite values.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (problem, mut flow) = source_channel(5, 1e4, 0.0);
     flow.volume_source = Some(VolumeSource {
         rate_per_s: -0.2,
@@ -699,6 +709,7 @@ fn a_cell_that_walks_its_balls_again_books_as_the_stored_links() {
     // branch of a cell with more than the kept): the same values and fixed-point amounts bit for
     // bit after each of 20 steps, and the balance 0.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
     let p = &perfused;
     let run = |links: VoxelWellLinks| {
@@ -752,6 +763,7 @@ fn walked_nodes_take_their_amounts_from_the_cells() {
     // same values (in single and the same fixed-point amounts) bit for bit after each of 20
     // steps, and in single the balance 0 after each.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
     let p = &perfused;
     for precision in [Precision::Single, Precision::Double] {
@@ -810,6 +822,7 @@ fn walked_nodes_take_their_amounts_from_the_cells() {
 #[test]
 fn two_gpu_runs_give_the_same_bits() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in cases() {
         let name = case.name();
         eprintln!("{name}:");
@@ -852,6 +865,7 @@ const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x6a43_1cec_4b87_cbb8;
 #[test]
 fn without_sources_the_float_sweep_keeps_its_bits() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
     assert_eq!(
         perfused.flow.volume_source, None,
@@ -869,6 +883,61 @@ fn without_sources_the_float_sweep_keeps_its_bits() {
          a change meant to change the bits, re-pin SWEEP_TREES_400_FLOAT_BITS",
         dev.name()
     );
+}
+
+#[test]
+fn the_float_sweep_keeps_its_bits_with_its_freed_buffers_poisoned() {
+    // The sweep of `without_sources_the_float_sweep_keeps_its_bits` with every buffer of the
+    // engine set to all ones when it is dropped (`poison_freed_buffers`), the perfusion's and the
+    // build's included: the pin's bits, so no kernel of them reads a buffer after its free.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let _poisoned = voxel::testing::poison_freed_buffers();
+    let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
+    let mut transport = perfused.gpu(&dev, Precision::Single, DEFAULT_DT);
+    transport.advance(40.0 * DEFAULT_DT).unwrap();
+    let hash = fnv1a(0xcbf2_9ce4_8422_2325, &transport.state().unwrap());
+    assert_eq!(
+        hash, SWEEP_TREES_400_FLOAT_BITS,
+        "state hash {hash:#018x} with the freed buffers poisoned"
+    );
+}
+
+#[test]
+fn every_sweep_keeps_its_bits_with_its_freed_buffers_poisoned() {
+    // Each bolus case of set 10, its perfusion solved, and its sweep in single and in double
+    // built and stepped 40 times, with every buffer of the engine set to all ones when it is
+    // dropped (`poison_freed_buffers`) and without: the same bits, so no kernel of the perfusion,
+    // the build of the flows or the sweep reads a buffer after its free, in the trees mode or the
+    // beads mode. The test takes the device alone, so that no other test's poison reaches its
+    // plain runs (with SLIDESIM_POISON_FREED=1 both are poisoned: the pins check those).
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let hashes = |case: &Case| {
+        let perfused = Perfused::on(&dev, case);
+        [Precision::Single, Precision::Double].map(|precision| {
+            let mut transport = perfused.gpu(&dev, precision, DEFAULT_DT);
+            transport.advance(40.0 * DEFAULT_DT).unwrap();
+            fnv1a(0xcbf2_9ce4_8422_2325, &transport.state().unwrap())
+        })
+    };
+    for case in cases() {
+        let plain = hashes(&case);
+        let poisoned = {
+            let _poisoned = voxel::testing::poison_freed_buffers();
+            hashes(&case)
+        };
+        eprintln!(
+            "{}: state hashes {plain:#018x?} in single and double",
+            case.name()
+        );
+        assert_eq!(
+            poisoned,
+            plain,
+            "{}: the state hashes with the freed buffers poisoned",
+            case.name()
+        );
+    }
 }
 
 /// A transport with volume sources: its problem, its perfusion with the source, its field and
@@ -1007,6 +1076,7 @@ fn forty_steps(mut transport: Transport) -> Snapshot {
 #[test]
 fn gpu_double_sweep_with_sources_equals_the_cpu_bit_for_bit() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in Sourced::cases(&dev) {
         let name = &case.name;
         let cpu = forty_steps(case.cpu());
@@ -1045,6 +1115,7 @@ fn gpu_single_sweep_with_sources_balances_exactly() {
     // source (the channels with it on every voxel) the continuity amount is the rounding of the
     // flows to `float`, where they do not (on the even voxels, set 10) it books the source.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in Sourced::cases(&dev) {
         let name = &case.name;
         let mut transport = case.gpu(&dev, Precision::Single);
@@ -1080,6 +1151,7 @@ fn a_sink_its_in_flow_cannot_carry_is_refused_on_the_device_as_on_the_cpu() {
     // voxel's volume per s (2e5 um^3/s) on its voxels 2 and 4: at 1 s their `S + dt q_out` is
     // 1.5e5 + 1e4 - 2e5 um^3, below 0, and the voxel 2 is the first; at 0.5 s it is 5.5e4.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (problem, mut flow) = source_channel(5, 1e4, 0.0);
     flow.volume_source = Some(VolumeSource {
         rate_per_s: -0.2,
@@ -1125,6 +1197,7 @@ fn the_flows_hold_the_cpu_source_by_its_bits() {
     // plan's source and hold its continuity (to the bit in double, as rounded to `float` in
     // single), and they hold the source's bits more than without a source, 16 bytes.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let (problem, mut flow) = source_channel(100, 1e6, 0.02);
     flow.volume_source = Some(VolumeSource {
         rate_per_s: 0.02,
@@ -1178,6 +1251,7 @@ fn the_flows_hold_the_cpu_source_by_its_bits() {
 #[test]
 fn a_device_volume_source_whose_bits_do_not_cover_the_voxels_is_refused() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     // 70 voxels need two words of bits.
     let (problem, mut flow) = source_channel(68, 1e4, 4.8e-6);
     flow.volume_source = Some(VolumeSource {
@@ -1311,6 +1385,7 @@ fn the_sweep_reads_back_the_state_in_voxel_order() {
     // double precision, a random state written and read back is the same bits, cell for cell,
     // and so are its tissue cells per voxel (NaN where a voxel is no cell) and its nodes in f32.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"));
     let mut transport = perfused.gpu(&dev, Precision::Double, DEFAULT_DT);
     let p = &perfused;
@@ -1339,6 +1414,7 @@ fn the_staged_neighbours_stay_within_their_scratch_on_a_small_plan() {
     // the staged neighbours within the scratch the host allocates for its cells, a guard past it
     // untouched, in both precisions.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let _guard = testing::guard_the_stage();
     let (problem, flow) = source_channel(20, 1e6, 0.0);
     for precision in [Precision::Double, Precision::Single] {
@@ -1381,8 +1457,10 @@ fn free_around(dev: &CudaDevice, perfused: &Perfused) -> [u64; 3] {
 fn a_dropped_gpu_sweep_gives_back_its_device_memory() {
     // Two flows and transports of set 10 beads at 200 um built and dropped one after the other:
     // the free memory after the second is within 1 % of the free memory before the first (the
-    // modules, compiled once per process, stay). The test runs alone (.config/nextest.toml).
+    // modules, compiled once per process, stay). The test runs alone (.config/nextest.toml, and
+    // `device_alone` among the tests of a process).
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let (spec, perfusion_spec, field, raw) = set_10("beads", 200.0);
     let perfused = on_threads(THREADS, || {
         let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
@@ -1475,6 +1553,7 @@ fn gpu_sweep_timings_on_set_10() {
     // 32 threads below 200 um, on CUDA from 200 um; a study's on CUDA). SLIDESIM_TIMINGS_LINKS
     // `walked` walks the well links, else they are stored.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let steps: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
     let links = match std::env::var("SLIDESIM_TIMINGS_LINKS").as_deref() {
         Ok("walked") => VoxelWellLinks::Walked,
@@ -1557,6 +1636,7 @@ fn gpu_output_timings_on_set_10() {
     // round (what the output costs the steps) and of the read (from the call making the levels
     // to the levels on the host).
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let rounds: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
     let median = |mut v: Vec<f64>| {
         v.sort_by(f64::total_cmp);
@@ -1683,6 +1763,7 @@ fn the_default_step_at_100_um() {
     //   CUDA_VISIBLE_DEVICES=<free> nice -n 10 taskset -c 0-31 cargo test -p voxel --release \
     //     --test sweep_cuda -- --ignored --exact the_default_step_at_100_um --nocapture
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let case = Case::PRODUCTION[0];
     assert!(case.bolus);
     let start = Instant::now();
@@ -1747,6 +1828,7 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
     // most 2 % above, and its graph's (`sweep_graph_bytes`, with its spare for another driver)
     // the graph's; the transport holds the bytes of its buffers counted.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
     let options = Case::named("set10_trees_400um_bolus").options();
     let problem = on_threads(THREADS, || {
