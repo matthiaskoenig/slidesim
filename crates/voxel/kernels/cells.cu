@@ -107,7 +107,7 @@ extern "C" __global__ void start(const Cells a) {
     if (s >= a.slots) return;
     const u32 w = a.word[s];
     if (w & CELL_NODE) return;
-    const double t = (double)__uint_as_float(w);
+    const double t = (double)slot_tissue(w);
     for (int j = 0; j < CELL_STORED_N; j++) {
         const double value = CELL_START_CONCENTRATION[j] ? CELL_START[j] * cell_size(a, j, t)
                                                          : CELL_START[j];
@@ -231,7 +231,7 @@ extern "C" __global__ void couple(const Cells a) {
     Counted counted = {0, 0, 0.0};
     if (s < a.slots) {
         const u32 w = a.word[s];
-        if (!(w & CELL_NODE)) counted = couple_cell(a, s, __uint_as_float(w));
+        if (!(w & CELL_NODE)) counted = couple_cell(a, s, slot_tissue(w));
     }
     // Every thread of the warp is here: the launch is of whole warps.
     for (int offset = 16; offset > 0; offset /= 2) {
@@ -306,7 +306,7 @@ extern "C" __global__ void state_level(const Cells a, const u32* voxel_slot, u64
     const u32 s = voxel_slot[v];
     float value = __int_as_float(0x7fc00000);
     if (s != CELL_NONE) {
-        const double t = (double)__uint_as_float(a.word[s]);
+        const double t = (double)slot_tissue(a.word[s]);
         value = (float)((double)a.y[j * a.slots + s] / cell_size(a, (int)j, t));
         if (isnan(value)) value = __int_as_float(0x7fc00000);
     }

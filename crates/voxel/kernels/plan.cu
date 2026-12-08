@@ -621,17 +621,17 @@ __device__ __forceinline__ double link_flow_of(double q) {
     return q > 0.0 || q < 0.0 ? q : 0.0;
 }
 
-// Per tissue cell (a thread per voxel): its word, its voxel and its continuity residual from the
-// flows as the slots hold them (in REAL), summed in the order of its row: its tissue faces, its
-// well links, its bead links, less its volume source in REAL where the perfusion has one (the
-// host's `net_outflows_of`; `volume_source`, common.cuh, as the sweep finds it).
+// Per tissue cell (a thread per voxel): its word (with SLOT_BEADS where it has bead links,
+// common.cuh), its voxel and its continuity residual from the flows as the slots hold them (in
+// REAL), summed in the order of its row: its tissue faces, its well links, its bead links, less
+// its volume source in REAL where the perfusion has one (the host's `net_outflows_of`;
+// `volume_source`, common.cuh, as the sweep finds it).
 extern "C" __global__ void __launch_bounds__(THREADS) tissue_rows(const Plan a) {
     const u64 v = thread_index();
     if (v >= a.voxels || !is_free(a, v)) return;
     const u64 s = a.index[v], C = a.cells;
     u64 ijk[3];
     ijk_of(a, v, ijk);
-    a.word[s] = __float_as_uint(tissue_of(a, v));
     a.voxel[s] = (u32)v;
     double inflow = 0.0;
     for (int k = 0; k < 6; ++k) {
@@ -648,13 +648,15 @@ extern "C" __global__ void __launch_bounds__(THREADS) tissue_rows(const Plan a) 
                       [&](u32 w, double g) {
                           inflow += (double)(REAL)link_flow_of(g * (a.well_p[w] - pv));
                       });
+    u32 beads = 0;
     if (a.bead_links != nullptr) {
         u32 first;
-        const u32 mask = bead_links_of(a.bead_links, v, first);
+        beads = bead_links_of(a.bead_links, v, first);
         for (int k = 0; k < 6; ++k) {
-            if (mask >> k & 1u) inflow += (double)a.bound_flow[bead_link_at(mask, first, k)];
+            if (beads >> k & 1u) inflow += (double)a.bound_flow[bead_link_at(beads, first, k)];
         }
     }
+    a.word[s] = __float_as_uint(tissue_of(a, v)) | (beads != 0 ? SLOT_BEADS : 0u);
     if (a.source_voxels == nullptr) {
         a.residual[s] = (REAL)(-inflow);
         return;

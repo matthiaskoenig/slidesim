@@ -455,20 +455,20 @@ fn walked_buffers(sizes: &PlanSizes) -> Vec<u64> {
 /// ([`crate::transport::DeviceFlows`], shared by every field) of a plan of `sizes` with the
 /// counts `counts` in `precision` (each at least one value), saturating at `u64::MAX`.
 ///
-/// Per cell (a slot: the empty voxels have none) the continuity residual in `REAL`, its word,
-/// its voxel and the signed flows of its three faces towards `+x`, `+y`, `+z` in `REAL`: 24 bytes
-/// per cell in single, 36 in double; a cell's neighbours are the slots of its voxel's neighbours
-/// in the grid. With a volume source ([`PlanSizes::source`]) its voxels' bits, a word per 64
-/// voxels, from which the sweep finds each cell's source. In the `trees` mode either the stored well links (per link its index and flow in
-/// `REAL`, 8 bytes in single, and the starts of each cell's and each segment of the wells' boxes'
-/// rows' links, [`well_link_buffers`]) or what the sweep walks the balls with (a byte and a
-/// pressure in double per voxel, 9 bytes, and the wells' arrays); then per well its box's rows and
-/// segments, the wells of each node, and per task of the nodes' balls its description. With beads
-/// per group of [`BEAD_GROUP`] voxels a record of the directions of their bead links. Per node
-/// its storage, its in-flows and its slot; per boundary face its cell, boundary, flow and the
-/// harmonic mean of its voxels' tissue fractions; per brick of the grid its first cell in the
-/// residuals (4 bytes); per voxel its slot (4 bytes), the run's one map, which the fields'
-/// images and the cells read (the last buffer).
+/// Per cell (a slot: the empty voxels have none) the continuity residual in `REAL`, its word, its
+/// voxel and the signed flows of its three faces towards `+x`, `+y`, `+z` in `REAL`: 24 bytes per
+/// cell in single, 36 in double; a cell's neighbours are the slots of its voxel's neighbours in the
+/// grid. With a volume source ([`PlanSizes::source`]) its voxels' bits, a word per 64 voxels, from
+/// which the sweep finds each cell's source. In the `trees` mode either the stored well links (per
+/// link its index and flow in `REAL`, 8 bytes in single, and the starts of each cell's and each
+/// segment of the wells' boxes' rows' links, [`well_link_buffers`]) or what the sweep walks the
+/// balls with (a byte and a pressure in double per voxel, 9 bytes, and the wells' arrays); then per
+/// well its box's rows and segments, the wells of each node, and per task of the nodes' balls its
+/// description. With beads per group of [`BEAD_GROUP`] voxels a record of the directions of their
+/// bead links. Per node its storage, its in-flows and its slot; per boundary face its cell,
+/// boundary, flow and the harmonic mean of its voxels' tissue fractions; per brick of the grid its
+/// first cell in the residuals (4 bytes); per voxel its slot (4 bytes), the run's one map, which
+/// the fields' images and the cells read (the last buffer).
 pub fn flows_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);

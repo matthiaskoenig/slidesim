@@ -1287,10 +1287,11 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
         let graph_estimate = sweep_graph_bytes(depth);
         let buffers_estimate = estimate - graph_estimate;
         eprintln!(
-            "set 10 trees at 200 um, source {sourced}: {} voxels, {} cells, {} well links (stored {}), D {depth}: the \
-             flows and the transport {peak} bytes at the peak with the graph's {graph} ({:.2} per \
-             voxel), the output's {output} beside; the estimate {estimate} ({:.2} per voxel), of the \
-             buffers {buffers_estimate} ({:.4} of theirs, {buffers}), of the graph {graph_estimate}",
+            "set 10 trees at 200 um, source {sourced}: {} voxels, {} cells, {} well links \
+             (stored {}), D {depth}: the flows and the transport {peak} bytes at the peak with \
+             the graph's {graph} ({:.2} per voxel), the output's {output} beside; the estimate \
+             {estimate} ({:.2} per voxel), of the buffers {buffers_estimate} ({:.4} of theirs, \
+             {buffers}), of the graph {graph_estimate}",
             sizes.voxels,
             sizes.cells,
             counts.well_links,

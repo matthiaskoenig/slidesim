@@ -9,22 +9,24 @@
 //
 // The slots hold the cells in the plan's order, by wavefront, as the plan's build on the device
 // lays them out (crates/voxel/src/transport/device_plan.rs, kernels/plan.cu): a wavefront is a
-// range of slots, and the empty voxels have none. A slot's word tells a tissue
-// cell (its tissue fraction, the bits of a `float` above 0) from a node (NODE and its index, with
-// BALL where a ball's links flow into it). A tissue cell's six neighbours, in the order of its
-// row (the faces towards -z, -y, -x, +x, +y, +z), are the slots of its voxel's neighbours in the
-// grid (`voxel_slot`, NONE where a voxel is no cell), and its bead links follow from its voxel
-// (the records of beads.cuh); a tissue face keeps its signed flow (from its lower cell to its
-// upper one) and its diffusive conductance at its lower cell's slot, an array per axis, so a cell
-// reads its faces towards -axis at its neighbours'. A tissue cell's volume source, where the flows
-// have one, follows from its voxel's bit and its fraction (`volume_source`, common.cuh). The well links are compressed rows of (slot, flow), the flow the positive one along the link: a tissue cell's links whose flow runs from the
-// node into it, in the order of the wells (the slot the node's), then a ball's links whose flow
-// runs into its node, per segment of each row of the ball's box (its voxels between two of the
-// grid's multiples of 16 along x) in the order of the voxels (the slot the voxel's cell's). Where
-// the flows do not store them (`Arrays::walk`), each use walks the wells' balls for them: the
-// same links in the same order, each flow `g (p_n - p_v)` in double rounded to REAL once, as the
-// build rounds a stored one, so the same bits. A node's in-flowing edges and roots are a
-// compressed row of (upwind slot or boundary, flow), the edges first.
+// range of slots, and the empty voxels have none. A slot's word tells a tissue cell (its tissue
+// fraction, the bits of a `float` above 0, with SLOT_BEADS where it has bead links, common.cuh)
+// from a node (NODE and its index, with BALL where a ball's links flow into it). A tissue cell's
+// six neighbours, in the order of its row (the faces towards -z, -y, -x, +x, +y, +z), are the slots
+// of its voxel's neighbours in the grid (`voxel_slot`, NONE where a voxel is no cell), and its bead
+// links follow from its voxel (the records of beads.cuh); a tissue face keeps its signed flow (from
+// its lower cell to its upper one) and its diffusive conductance at its lower cell's slot, an array
+// per axis, so a cell reads its faces towards -axis at its neighbours'. A tissue cell's volume
+// source, where the flows have one, follows from its voxel's bit and its fraction (`volume_source`,
+// common.cuh). The well links are compressed rows of (slot, flow), the flow the positive one along
+// the link: a tissue cell's links whose flow runs from the node into it, in the order of the wells
+// (the slot the node's), then a ball's links whose flow runs into its node, per segment of each row
+// of the ball's box (its voxels between two of the grid's multiples of 16 along x) in the order of
+// the voxels (the slot the voxel's cell's). Where the flows do not store them (`Arrays::walk`),
+// each use walks the wells' balls for them: the same links in the same order, each flow `g (p_n -
+// p_v)` in double rounded to REAL once, as the build rounds a stored one, so the same bits. A
+// node's in-flowing edges and roots are a compressed row of (upwind slot or boundary, flow), the
+// edges first.
 //
 // One launch per wavefront (`wavefront`): the cells of the wavefront a thread each, but the nodes
 // whose balls flow into them, whose links are summed by tasks of a warp each in the shape of every
@@ -183,7 +185,7 @@ __device__ __forceinline__ double tissue_storage(const Arrays& a, float t) {
 
 // The storage of the cell of the word `w` in a slot.
 __device__ __forceinline__ double storage_of(const Arrays& a, u32 w) {
-    return (w & NODE) ? a.node_storage[w & ~(NODE | BALL)] : tissue_storage(a, __uint_as_float(w));
+    return (w & NODE) ? a.node_storage[w & ~(NODE | BALL)] : tissue_storage(a, slot_tissue(w));
 }
 
 // The register of the slot `s`: read before the cell's sums, with its other loads.
@@ -235,13 +237,14 @@ struct Around {
     u32 first;
 };
 
-// The neighbours of the tissue cell of the voxel `v` from its voxel ([`neighbours_of`],
-// [`bead_mask`]).
-__device__ __forceinline__ Around around_of(const Arrays& a, u32 v) {
+// The neighbours of the tissue cell of the voxel `v` and the word `w` from its voxel
+// ([`neighbours_of`]; its bead links, [`bead_mask`], only where its word has SLOT_BEADS).
+__device__ __forceinline__ Around around_of(const Arrays& a, u32 v, u32 w) {
     Around r;
     u32 ijk[3];
     neighbours_of(a, v, ijk, r.nb);
-    r.beads = bead_mask(a, v, r.first);
+    r.first = 0;
+    r.beads = (w & SLOT_BEADS) ? bead_mask(a, v, r.first) : 0u;
     return r;
 }
 
@@ -258,9 +261,9 @@ constexpr u32 STAGED_WORDS = 8;
 
 // Stages the cell in slot `s`, the `i`th of its wavefront, into `out` (nothing for a node).
 __device__ __forceinline__ void stage_cell(const Arrays& a, u64 s, u32 i, u32* out) {
-    const u32 v = a.voxel[s];
-    if (v == NONE) return;
-    const Around r = around_of(a, v);
+    const u32 w = a.word[s], v = a.voxel[s];
+    if (w & NODE) return;
+    const Around r = around_of(a, v, w);
 #pragma unroll
     for (int k = 0; k < 6; ++k) out[k * STAGE_CELLS + i] = r.nb[k];
     if (a.bead_links != nullptr) {
@@ -588,14 +591,14 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
         if (stage_in != nullptr) {
             const Around around = staged_of(a, stage_in, t);
             if (!(w & NODE)) {
-                tissue_cell<true>(a, s, v, __uint_as_float(w), around, h, u, next);
+                tissue_cell<true>(a, s, v, slot_tissue(w), around, h, u, next);
             } else if (!(w & BALL)) {
                 node_cell<true>(a, s, w & ~NODE, h, u, next);
             }
             return;
         }
         if (!(w & NODE)) {
-            tissue_cell<true>(a, s, v, __uint_as_float(w), around_of(a, v), h, u, next);
+            tissue_cell<true>(a, s, v, slot_tissue(w), around_of(a, v, w), h, u, next);
         } else if (!(w & BALL)) {
             node_cell<true>(a, s, w & ~NODE, h, u, next);
         }
@@ -622,7 +625,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) still(const Arrays a
     REAL* next = step_next(a);
     const u32 w = a.word[s], v = a.voxel[s];
     if (!(w & NODE)) {
-        tissue_cell<false>(a, s, v, __uint_as_float(w), around_of(a, v), h, u, next);
+        tissue_cell<false>(a, s, v, slot_tissue(w), around_of(a, v, w), h, u, next);
     } else {
         node_cell<false>(a, s, w & ~(NODE | BALL), h, u, next);
     }
@@ -778,13 +781,13 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     if (i < C) {
         const u32 w = a.word[i];
         if (!(w & NODE)) {
-            const float t = __uint_as_float(w);
+            const float t = slot_tissue(w);
             u32 ijk[3], nb[6];
             neighbours_of(a, a.voxel[i], ijk, nb);
             for (int axis = 0; axis < 3; ++axis) {
                 const u32 up = nb[3 + axis];
                 if (up != NONE) {
-                    const float tu = __uint_as_float(a.word[up]);
+                    const float tu = slot_tissue(a.word[up]);
                     diffusive[axis * C + i] = (REAL)(a.open * hmean(t, tu));
                 }
             }
@@ -805,7 +808,7 @@ __device__ __forceinline__ double bound_of_cell(const Arrays& a, u64 s, float t)
     double sum = 0.0;
     for (int k = 0; k < 6; ++k) {
         if (nb[k] == NONE) continue;
-        const float other = __uint_as_float(a.word[nb[k]]);
+        const float other = slot_tissue(a.word[nb[k]]);
         sum += a.open * (k < 3 ? hmean(other, t) : hmean(t, other));
     }
     for (int k = 0; k < 6; ++k) {
@@ -851,7 +854,7 @@ __device__ __forceinline__ double tissue_in_flow(const Arrays& a, u64 s, float t
 // storage.
 __device__ __forceinline__ double rate_of_cell(const Arrays& a, u64 s, u32 w) {
     if (!(w & NODE)) {
-        const float t = __uint_as_float(w);
+        const float t = slot_tissue(w);
         return tissue_in_flow(a, s, t) / tissue_storage(a, t);
     }
     double q_in = 0.0;
@@ -909,7 +912,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     for (u64 s = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x; s < a.cells;
          s += (u64)gridDim.x * SWEEP_THREADS) {
         const u32 w = a.word[s];
-        if (!(w & NODE)) bound = fmin(bound, bound_of_cell(a, s, __uint_as_float(w)));
+        if (!(w & NODE)) bound = fmin(bound, bound_of_cell(a, s, slot_tissue(w)));
         if (a.advect) rate = fmax(rate, rate_of_cell(a, s, w));
     }
     least[threadIdx.x] = bound;
@@ -941,7 +944,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     if (v >= voxels) return;
     const u32 s = voxel_slot[v];
     if (s == NONE) return;
-    const float t = __uint_as_float(a.word[s]);
+    const float t = slot_tissue(a.word[s]);
     const REAL source = volume_source(a.source_voxels, a.source_rate, a.volume, v, t);
     const double q_out = tissue_in_flow(a, s, t) + (double)source;
     const double room = tissue_storage(a, t) + h * q_out;
@@ -950,7 +953,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
 
 // The in-flow and the volume source of the tissue cell in slot `s` into `out`: one thread.
 extern "C" __global__ void sink_of(const Arrays a, u64 s, double* out) {
-    const float t = __uint_as_float(a.word[s]);
+    const float t = slot_tissue(a.word[s]);
     out[0] = tissue_in_flow(a, s, t);
     out[1] = (double)volume_source(a.source_voxels, a.source_rate, a.volume, a.voxel[s], t);
 }

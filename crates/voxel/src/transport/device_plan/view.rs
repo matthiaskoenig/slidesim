@@ -1,7 +1,10 @@
 //! The flows of the transport on the device read back in the order of the cells
 //! ([`DeviceFlows::view`]), to compare with the host's plan.
 
-use super::{BALL, DeviceFlows, FACES, FlowLinks, Flows, FlowsIn, NODE, StoredLinks, download};
+use super::{
+    BALL, DeviceFlows, FACES, FlowLinks, Flows, FlowsIn, NODE, SLOT_BEADS, StoredLinks, download,
+    slot_tissue,
+};
 use crate::VoxelError;
 use crate::cuda::Real;
 use crate::cuda::memory::BEAD_GROUP;
@@ -192,7 +195,7 @@ impl<R: Real> Flows<R> {
                 {
                     // `common.cuh`'s `volume_source`.
                     let on = bits[v / 64] >> (v % 64) & 1 == 1;
-                    let t = f64::from(f32::from_bits(w));
+                    let t = f64::from(slot_tissue(w));
                     *q = R::from_f64(if on { rate * t * volume } else { 0.0 }).to_f64();
                 }
                 for k in 0..FACES {
@@ -215,7 +218,8 @@ impl<R: Real> Flows<R> {
                         into.push((Upwind::Cell(slot_cell[index[e] as usize]), q[e].to_f64()));
                     }
                 }
-                let (mask, first) = if records.is_empty() {
+                // The bead links of a cell whose word has the bit, as the sweep finds them.
+                let (mask, first) = if w & SLOT_BEADS == 0 || records.is_empty() {
                     (0, 0)
                 } else {
                     bead_links_of(&records, v)

@@ -40,6 +40,7 @@ use crate::cuda::memory::{Buffer, CELL_COUNTS, Released, cells_bytes, cells_part
 use crate::cuda::{CudaDevice, Module, REDUCE, Real, array, cuda_error, linear, literal};
 use crate::observe::ImageWeight;
 use crate::reduce::{self, Accumulator, LANES, Neumaier, tree_combine};
+use crate::transport::device_plan::slot_tissue;
 use crate::transport::device_plan::{Flows, FlowsIn, address, download};
 use crate::transport::plan::NONE;
 use crate::transport::{DeviceBlood, PendingLevels, as_value};
@@ -564,7 +565,7 @@ impl<R: CellsReal> GpuCells<R> {
                 .map(|&s| match s {
                     NONE => nan,
                     s => {
-                        let t = f64::from(f32::from_bits(word[s as usize]));
+                        let t = f64::from(slot_tissue(word[s as usize]));
                         value(j, y[s as usize], t)
                     }
                 })

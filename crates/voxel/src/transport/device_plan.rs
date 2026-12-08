@@ -18,8 +18,8 @@
 //! 3. the rows: per slot its word, its voxel and its continuity residual, net of a tissue cell's
 //!    volume source where the perfusion has one (from the voxels' bits of the source, which the
 //!    flows keep for the sweep); the well links into each tissue cell and into each ball's node
-//!    where the flows store them; per node its word and residual; the pressures and the voxels' fractions are freed, but where the sweep walks
-//!    the wells' balls, which reads them.
+//!    where the flows store them; per node its word and residual; the pressures and the voxels'
+//!    fractions are freed, but where the sweep walks the wells' balls, which reads them.
 //!
 //! A cell's neighbours are the slots of its voxel's neighbours in the grid, through the slot of
 //! each voxel, the run's one map: 8 bytes per cell in place of six slots. The host keeps the slot
@@ -88,6 +88,16 @@ pub(crate) const NODE: u32 = 1 << 31;
 
 /// A node's word's bit for a node whose balls flow into it.
 pub(crate) const BALL: u32 = 1 << 30;
+
+/// A tissue cell's word's bit for a cell with bead links (`common.cuh`'s `SLOT_BEADS`): the
+/// word is the bits of its tissue fraction, a float in (0, 1] whose bit 30 is always 0, with this
+/// bit set where the cell has bead links.
+pub(crate) const SLOT_BEADS: u32 = 1 << 30;
+
+/// The tissue fraction of a tissue cell of the word `word` ([`SLOT_BEADS`]).
+pub(crate) fn slot_tissue(word: u32) -> f32 {
+    f32::from_bits(word & !SLOT_BEADS)
+}
 
 /// The faces of a tissue cell's row: towards -z, -y, -x, +x, +y, +z.
 pub(crate) const FACES: usize = 6;
@@ -671,15 +681,15 @@ impl FlowsIn {
 
 impl DeviceFlows {
     /// The flows of the transport through `problem` with the perfusion `perfusion` on `device`
-    /// ([`crate::perfusion::solve_on_device`]), in the perfusion's precision: the cells sorted
-    /// by pressure, their depths in the upwind graph, the wavefronts and the slots, and per slot
-    /// the flows `g (p_v - p_w)` of its faces in double rounded to `REAL` once, its well links and
-    /// bead links, its continuity residual net of its volume source, and the source where the
-    /// perfusion has one ([`DevicePerfusion::upload`]); per node its in-flows. The conductances are freed
-    /// once the flows are built, the pressures once the rows are: of the perfusion the flows
-    /// keep nothing, but where the sweep walks the wells' balls (in place of the well links
-    /// stored, where a run does not keep them, [`crate::cuda::memory::keeps_well_links`]), the
-    /// voxels' pressures.
+    /// ([`crate::perfusion::solve_on_device`]), in the perfusion's precision: the cells sorted by
+    /// pressure, their depths in the upwind graph, the wavefronts and the slots, and per slot the
+    /// flows `g (p_v - p_w)` of its faces in double rounded to `REAL` once, its well links and bead
+    /// links, its continuity residual net of its volume source, and the source where the perfusion
+    /// has one ([`DevicePerfusion::upload`]); per node its in-flows. The conductances are freed
+    /// once the flows are built, the pressures once the rows are: of the perfusion the flows keep
+    /// nothing, but where the sweep walks the wells' balls (in place of the well links stored,
+    /// where a run does not keep them, [`crate::cuda::memory::keeps_well_links`]), the voxels'
+    /// pressures.
     ///
     /// Errors: [`VoxelError::Contract`] for a perfusion that is not that of `problem` (its
     /// arrays' lengths, its volume source's bits), wells beside beads and a node without a finite

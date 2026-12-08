@@ -29,6 +29,13 @@ __device__ __forceinline__ REAL volume_source(const u64* voxels, double rate, do
     return (REAL)(on ? rate * (double)t * volume : 0.0);
 }
 
+// A transport slot's word (crates/voxel/src/transport/device_plan.rs): a node's has its top bit
+// set; a tissue cell's is the bits of its tissue fraction, a float in (0, 1] whose bit 30 is
+// always 0, with SLOT_BEADS (bit 30) set where the cell has bead links, so that a cell without
+// loads no record of them. A tissue cell's fraction is `slot_tissue` of its word.
+constexpr u32 SLOT_BEADS = 0x40000000u;
+__device__ __forceinline__ float slot_tissue(u32 w) { return __uint_as_float(w & ~SLOT_BEADS); }
+
 // The 3D kernels run a thread per cell along x (or per second cell, a red-black half sweep),
 // a block row per (y, z): blockIdx.y is j and blockIdx.z is k.
 

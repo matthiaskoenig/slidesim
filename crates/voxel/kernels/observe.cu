@@ -209,7 +209,7 @@ __device__ __forceinline__ VoxelPhase voxel_phase(const Observe& a, u64 v, int p
     const ObservePhase& ph = a.phase[p];
     x.slot = ph.voxel_slot[v];
     // A voxel that is no cell and no bead's has no tissue.
-    x.t = x.slot != OBS_NONE ? (double)__uint_as_float(ph.word[x.slot]) : 0.0;
+    x.t = x.slot != OBS_NONE ? (double)slot_tissue(ph.word[x.slot]) : 0.0;
     // The lumen is transported in the trees mode alone; a voxel all tissue has none.
     if (OBS_TREES && x.t < 1.0) {
         const u64 l = obs_find(ph.lumen_voxels, ph.lumen_n, (u32)v);
@@ -327,7 +327,7 @@ __device__ __forceinline__ void part_quantities(const Observe& a, u64 v, int p, 
         const u64 groups = blood ? b.groups : c.groups;
         const double* group_sums = blood ? b.group_sums : c.group_sums;
         const u32 slot = voxel_slot[v];
-        const double t = slot != OBS_NONE ? (double)__uint_as_float(word[slot]) : 0.0;
+        const double t = slot != OBS_NONE ? (double)slot_tissue(word[slot]) : 0.0;
         const u64 pieces = obs_find(piece_voxels, groups, (u32)v);
         if (slot != OBS_NONE) {
             const double s = OBS_POROSITY[f] * t * OBS_VOLUME;

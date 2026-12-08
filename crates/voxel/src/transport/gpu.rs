@@ -6,18 +6,18 @@
 //! 10 beads at 200 um, but left the balance at 5e-8 and drifting instead of 1e-16.
 //!
 //! The sweep reads the flows built on the device ([`super::DeviceFlows`]), which the fields of a
-//! run share: the cells in their slots (by wavefront, the empty voxels in none), per slot its
-//! word, its voxel (whose neighbours' slots, through the voxels' map, are the cell's neighbours),
-//! the signed flows of its tissue faces towards `+x`, `+y` and `+z`, its continuity residual in
-//! `REAL` and, where the perfusion has one, the voxels' bits of its volume source, with beads the records of the bead links, in the trees mode its well links, stored or
-//! walked from the wells' balls at each use with the same bits; per node its storage and
-//! its in-flowing edges and roots; per boundary face its cell's slot, boundary and flow; the
-//! wavefronts as ranges of slots, and the nodes whose balls flow into them as tasks of 32 rows of
-//! their boxes. Of its own the sweep holds the field's diffusive conductances of the same faces
-//! and of the boundary faces in `REAL`, computed on the device from the slots' tissue fractions,
-//! and the values at a step's start and at its end, two buffers that swap at each step, read back
-//! in the order of the cells. A field that is not advected steps every slot in one launch, its
-//! flows (and its source) unread.
+//! run share: the cells in their slots (by wavefront, the empty voxels in none), per slot its word,
+//! its voxel (whose neighbours' slots, through the voxels' map, are the cell's neighbours), the
+//! signed flows of its tissue faces towards `+x`, `+y` and `+z`, its continuity residual in `REAL`
+//! and, where the perfusion has one, the voxels' bits of its volume source, with beads the records
+//! of the bead links, in the trees mode its well links, stored or walked from the wells' balls at
+//! each use with the same bits; per node its storage and its in-flowing edges and roots; per
+//! boundary face its cell's slot, boundary and flow; the wavefronts as ranges of slots, and the
+//! nodes whose balls flow into them as tasks of 32 rows of their boxes. Of its own the sweep holds
+//! the field's diffusive conductances of the same faces and of the boundary faces in `REAL`,
+//! computed on the device from the slots' tissue fractions, and the values at a step's start and at
+//! its end, two buffers that swap at each step, read back in the order of the cells. A field that
+//! is not advected steps every slot in one launch, its flows (and its source) unread.
 //!
 //! A step is one launch per wavefront, then the boundary faces' amounts and the compensation's
 //! amount per brick of the grid and per chunk of the nodes, captured once into a CUDA graph: the

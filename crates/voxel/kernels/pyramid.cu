@@ -76,13 +76,13 @@ __device__ Mean level_one(const Top& a, u64 i, u64 j, u64 k) {
                         if (a.plain != 0) {
                             wn = 1.0;
                         } else if (s != NONE) {
-                            const double tissue = (double)__uint_as_float(a.word[s]);
+                            const double tissue = (double)slot_tissue(a.word[s]);
                             wn = (double)(float)(a.share * tissue);
                         }
                     }
                 } else if (s != NONE) {
                     value = (float)a.u[s];
-                    const double tissue = (double)__uint_as_float(a.word[s]);
+                    const double tissue = (double)slot_tissue(a.word[s]);
                     // A NaN concentration (a state that diverged) is the host's NaN, unweighted.
                     if (isnan(value)) {
                         value = nan_f();
