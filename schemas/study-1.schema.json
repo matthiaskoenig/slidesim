@@ -13,15 +13,15 @@
           "type": "number"
         },
         "k": {
-          "default": 0.108,
-          "description": "The permeability of the bile phase in um^2, finite and > 0, default [`BILE_K_UM2`] (0.108):\ncalibrated so the highest bile pressure in set 10 is the canalicular secretory pressure\n(about 2 kPa, 20 cmH2O) at the default secretion and root pressure, one value for every\nset.",
+          "default": 0.0609,
+          "description": "The permeability of the bile phase in um^2, finite and > 0, default [`BILE_K_UM2`]\n(0.0609): calibrated so the highest bile pressure in set 10 is the canalicular secretory\npressure (about 2 kPa, 20 cmH2O) at the default secretion and root pressure, one value for\nevery set.",
           "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
         },
         "root_pressure_pa": {
-          "default": 1000.0,
-          "description": "The pressure in Pa at B's root, `B_root`, finite, default 1000 (about 10 cmH2O).",
+          "default": 400.0,
+          "description": "The pressure in Pa at B's root, `B_root`, finite, default 400 (3.0 mmHg, about 4 cmH2O):\nthe common bile duct's in healthy volunteers by endoscopic manometry (Carr-Locke and Gregg\n1981).",
           "format": "double",
           "type": "number"
         },

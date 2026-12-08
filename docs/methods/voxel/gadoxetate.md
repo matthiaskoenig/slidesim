@@ -210,21 +210,20 @@ tissue volume left without secretion (`perfusion.bile.dry_tissue_um3`).
 | `bile.fraction`, \(\beta\) | 0.005 | the canalicular volume, about 0.4 % of the parenchyma in rat liver stereology ([Blouin et al. 1977](#references)), rounded up for the smallest ductules the tree does not resolve |
 | `bile.secretion_per_s`, \(s\) | 4.8e-6 1/s | the bile flow of 0.43 ± 0.12 mL/min (0.27 ± 0.16 of it canalicular, by the clearance of mannitol) in fasting patients with a T-tube after cholecystectomy ([Boyer and Bloomer 1974](#references)) over a liver of about 1.5 kg (1561 g on average in adult men, [Molina and DiMaio 2012](#references)), a gram taken as a mL: 0.43 / 1500 per min, 4.8e-6 per s, about 0.3 uL/min per mL of tissue |
 | `bile.viscosity`, \(\mu_b\) | 0.001 Pa s | hepatic bile from T-tubes, 0.92 ± 0.06 mPa s ([Jüngst et al. 2001](#references)) |
-| `bile.root_pressure_pa` | 1000 Pa | about 10 cmH2O, held fixed at the outlet of the tree; see below |
+| `bile.root_pressure_pa` | 400 Pa | the pressure in the common bile duct of healthy volunteers, 3.0 ± 2.5 mmHg relative to the duodenum by endoscopic manometry ([Carr-Locke and Gregg 1981](#references)), held fixed at the outlet of the tree; see below |
 | `bile.terminal_conductance_total_um3_per_s_pa` | none, the wells alone | the total conductance of the ductules below B's terminals that the tree does not resolve, by the rule of the blood's trees ([Trees mode](perfusion.md#trees-mode-terminals-as-wells)): each of B's \(T_B\) terminals takes the total over \(T_B\), in series with its well, so one total holds for vessel sets of any density; a total on a vessel set without a terminal of B is refused |
-| `bile.k`, \(k\) | 0.108 um^2 | calibrated so that the highest bile pressure of set 10 is the maximal secretory pressure of bile, 21.8 ± 1.1 cmH2O (2.1 kPa) in rats ([Cotting and Reichen 1989](#references)), rounded to 2 kPa (20 cmH2O), at the other defaults: 0.10800 um^2 at 100 um, the same to four digits at 200 and 400 um; in effect it sets the resistance of the openings of B's terminals, across which most of the drop to the root sits ([The bile's permeability](perfusion.md#the-biles-permeability)); one value for every set |
+| `bile.k`, \(k\) | 0.0609 um^2 | calibrated so that the highest bile pressure of set 10 is the maximal secretory pressure of bile, 21.8 ± 1.1 cmH2O (2.1 kPa) in rats ([Cotting and Reichen 1989](#references)), rounded to 2 kPa (20 cmH2O), at the other defaults (the root at 400 Pa): 0.060932 um^2 at 100 um, 0.060937 at 200 um and 0.060941 at 400 um; in effect it sets the resistance of the openings of B's terminals, across which most of the drop to the root sits ([The bile's permeability](perfusion.md#the-biles-permeability)); one value for every set |
 
 The secretion takes the whole bile flow, the ductules' share included, as the tissue's: the tree
-resolves no ductules of its own. The root's 1000 Pa lies above the 3.0 ± 2.5 mmHg (about 400 Pa)
-that endoscopic manometry measured in the common bile duct of healthy volunteers, relative to the
-duodenum ([Carr-Locke and Gregg 1981](#references)). The bile's problem has no other pressure
-boundary, so the root's pressure shifts every bile pressure by the same amount and changes no flow.
-It does set what `k` is calibrated for: with the root at 1000 Pa, the target of 2 kPa leaves a drop
-of 1 kPa from the highest bile pressure to the root: 18 Pa of it in the tissue, which is close to
-one pressure, 654 Pa across the well of B's terminal nearest the highest pressure, from its ball to
-its node, and 328 Pa along B's edges, which no \(k\) changes. With the root at the measured 400 Pa
-the default \(k\) gives a highest bile pressure of 1.4 kPa, and a calibration to 2 kPa over that
-root would take 0.061 um^2.
+resolves no ductules of its own. The root's 400 Pa is the 3.0 ± 2.5 mmHg that endoscopic
+manometry measured in the common bile duct of healthy volunteers, relative to the duodenum
+([Carr-Locke and Gregg 1981](#references)). The bile's problem has no other pressure boundary, so
+the root's pressure shifts every bile pressure by the same amount and changes no flow. It does
+set what `k` is calibrated for: the target of 2 kPa leaves a drop of 1.6 kPa from the highest bile
+pressure to the root: 33 Pa of it in the tissue, which is close to one pressure, 1227 Pa across
+the well of B's terminal nearest the highest pressure, from its ball to its node, and 340 Pa along
+B's edges, which no \(k\) changes. With the root at 1000 Pa the same target took \(k\) = 0.108
+um^2.
 
 The permeability is calibrated once on set 10 and used for every set. Since the drop sits across
 the openings of B's terminals (the well conductance, [The bile's

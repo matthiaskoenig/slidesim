@@ -105,7 +105,7 @@ fn bile_pressures_above_the_root_scale_with_the_secretion() {
 fn the_calibrated_k_gives_a_highest_bile_pressure_near_2_kpa() {
     // Set 10 at 400 um with the bile's defaults, the permeability the calibrated default
     // (contracts::BILE_K_UM2, the value of set 10 at 100 um): the highest bile pressure of a
-    // tissue voxel, as the run's summary reports it, near the target of 2 kPa (2000.9 Pa at 400
+    // tissue voxel, as the run's summary reports it, near the target of 2 kPa (2001.2 Pa at 400
     // um, docs/methods/voxel/perfusion.md).
     let (spec, perfusion, _, raw) = set_10_bile(400.0);
     let bile: Bile = serde_json::from_value(serde_json::json!({})).unwrap();

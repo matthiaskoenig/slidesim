@@ -323,12 +323,12 @@ the sum of the two solves' imbalance tolerances; `phases.bile` is the bile's sol
 `transport` names its `phase`. The run prints two lines more:
 
 ```text
-bile: 8 iterations, residual 4.799e-12, imbalance 6.231e-11 (tolerance 1.724e-10); secretion 9.013867e8 um^3/s, highest pressure 2000.8 Pa, 0.000e0 um^3 of tissue without secretion
-fluid: A + P 3.015484e12, V 3.014583e12, B 9.013867e8 um^3/s, residual -6.443e-10 (tolerance 4.306e-9)
+bile: 8 iterations, residual 3.138e-12, imbalance 3.478e-11 (tolerance 1.000e-10); secretion 9.013867e8 um^3/s, highest pressure 2001.0 Pa, 0.000e0 um^3 of tissue without secretion
+fluid: A + P 3.015484e12, V 3.014583e12, B 9.013867e8 um^3/s, residual -6.443e-10 (tolerance 4.233e-9)
 ```
 
-(set 10 at 1000 um on 4 CPU threads, the bile's defaults: the highest bile pressure is the 2 kPa
-the permeability `bile.k` is calibrated for, [The bile's
+(set 10 at 1000 um on 4 CPU threads, the bile's defaults, `B_root` at 400 Pa: the highest bile
+pressure is the 2 kPa the permeability `bile.k` is calibrated for, [The bile's
 permeability](methods/voxel/perfusion.md#the-biles-permeability)). The cells link one species to
 a field of each phase, and the observation counts the agent in both
 ([The gadoxetate model](methods/voxel/gadoxetate.md#the-bile-phase)). The shipped study of the

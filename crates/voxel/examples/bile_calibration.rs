@@ -418,9 +418,9 @@ mod tests {
     #[test]
     fn the_calibration_of_set_10_at_1000_um_meets_its_target_within_1_percent() {
         // The shipped bile study of set 10 at 1000 um on two threads in double, from the k of
-        // the tests, 1e-3 um^2 (about 84 kPa): the first step lands within 12 %, the
-        // secant within 1 %; each solve's highest pressure is above the root, and the last is
-        // the calibrated one.
+        // the tests, 1e-3 um^2 (about 84 kPa, the root at 400 Pa): the first step lands within
+        // 12 %, the secant within 1 %; each solve's highest pressure is above the root, and the
+        // last is the calibrated one.
         let study = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/studies/voxels/vessels_10_ged_trees_bile.study.json");
         let args = Args {
@@ -447,7 +447,7 @@ mod tests {
             "{out}"
         );
         for solve in solves {
-            assert!(number(solve, "/highest_pressure_pa") > 1000.0, "{solve}");
+            assert!(number(solve, "/highest_pressure_pa") > 400.0, "{solve}");
             assert!(number(solve, "/imbalance") <= number(solve, "/imbalance_tolerance"));
         }
         let last = solves.last().unwrap();
@@ -461,7 +461,7 @@ mod tests {
         let drop = &last["drop"];
         let parts = ["tissue_pa", "well_pa", "edges_pa"].map(|p| number(drop, &format!("/{p}")));
         let sum: f64 = parts.iter().sum();
-        assert!((sum - (highest - 1000.0)).abs() <= 1e-9 * highest, "{drop}");
+        assert!((sum - (highest - 400.0)).abs() <= 1e-9 * highest, "{drop}");
         assert!(parts.iter().all(|&p| p > 0.0), "{drop}");
         assert!(parts[0] < 0.1 * sum && parts[1] > 0.5 * sum, "{drop}");
         assert_eq!(drop["terminals"].as_array().unwrap().len(), 11);
@@ -484,24 +484,24 @@ mod tests {
 
     #[test]
     fn a_target_at_or_below_the_root_is_refused() {
-        for target in [1000.0, 500.0] {
+        for target in [400.0, 300.0] {
             assert_eq!(
                 setup(&shipped(2000.0, target)).unwrap_err(),
                 format!(
                     "--target-pa {target} is not above the root's pressure, \
-                     bile.root_pressure_pa 1000 Pa"
+                     bile.root_pressure_pa 400 Pa"
                 )
             );
         }
-        setup(&shipped(2000.0, 1000.5)).unwrap();
+        setup(&shipped(2000.0, 400.5)).unwrap();
     }
 
     #[test]
     fn a_target_no_k_reaches_is_refused_naming_the_drop_along_b() {
-        // B's edges carry about 330 Pa from the terminal nearest the highest voxel to the root
-        // at any k: no k brings the highest pressure down to 1100 Pa, 100 Pa above the root.
-        let error = calibrate(&shipped(1000.0, 1100.0), &mut |_| {}).unwrap_err();
-        let prefix = "--target-pa 1100 is not above the root's pressure and the drop along B's \
+        // B's edges carry about 340 Pa from the terminal nearest the highest voxel to the root
+        // at any k: no k brings the highest pressure down to 700 Pa, 300 Pa above the root.
+        let error = calibrate(&shipped(1000.0, 700.0), &mut |_| {}).unwrap_err();
+        let prefix = "--target-pa 700 is not above the root's pressure and the drop along B's \
                       edges to the terminal nearest the highest pressure, ";
         assert!(error.starts_with(prefix), "{error}");
         assert!(

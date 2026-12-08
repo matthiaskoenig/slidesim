@@ -3667,16 +3667,16 @@ fn the_bile_defaults_are_the_specs() {
     assert_eq!(bile.secretion_per_s, 4.8e-6);
     assert_eq!(bile.viscosity, 0.001);
     assert_eq!(bile.k, 1.0);
-    assert_eq!(bile.root_pressure_pa, 1000.0);
+    assert_eq!(bile.root_pressure_pa, 400.0);
     assert_eq!(bile.terminal_ball_um, None);
     assert_eq!(bile.terminal_conductance_total_um3_per_s_pa, None);
 }
 
 #[test]
 fn the_bile_k_defaults_to_the_calibrated_value() {
-    // The value of set 10 at 100 um for a highest bile pressure of 2 kPa with the root at 1000
-    // Pa (docs/methods/voxel/perfusion.md, the calibration of the bile's permeability).
-    assert_eq!(contracts::BILE_K_UM2, 0.108);
+    // The value of set 10 at 100 um for a highest bile pressure of 2 kPa with the root at 400 Pa
+    // (docs/methods/voxel/perfusion.md, the calibration of the bile's permeability).
+    assert_eq!(contracts::BILE_K_UM2, 0.0609);
     let (mut value, _) = bile_study_json();
     value["bile"] = serde_json::json!({});
     let study = Study::from_value(value, &voxels_dir().join("x.study.json")).unwrap();

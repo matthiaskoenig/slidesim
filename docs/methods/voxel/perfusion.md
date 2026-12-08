@@ -582,15 +582,16 @@ secretion and a permeability of 1e-3 um^2 (a value of the tests, not calibrated)
 | blood with the sink | 8 | 5.9e-14 | 6.4e-10 | 4.1e-9 | 3.02e12 um^3/s in at A and P |
 
 The secretion is 3.0e-4 of the blood's inflow, and `(A + P - V - B) / (A + P)` is -6.4e-10:
-the blood's own imbalance. At the calibrated permeability (below) the bile's solve takes 8
-iterations and its highest pressure is 2000.8 Pa; the flows are the same.
+the blood's own imbalance. At the bile's defaults (the calibrated permeability, below, and
+`B_root` at 400 Pa) the bile's solve takes 8 iterations and its highest pressure is 2001.0 Pa;
+the flows are the same.
 
 ### The bile's permeability
 
 The bile's permeability \(k\) (`bile.k`) is calibrated so that the highest bile pressure of set
 10's tissue is 2 kPa, about the maximal secretory pressure of bile (21.8 cmH2O, 2.1 kPa, in rats,
 [Gadoxetate](gadoxetate.md#the-bile-phase)), with the bile's other defaults: the secretion
-4.8e-6 per s, the viscosity 0.001 Pa s, no terminal conductance and `B_root` at 1000 Pa. The
+4.8e-6 per s, the viscosity 0.001 Pa s, no terminal conductance and `B_root` at 400 Pa. The
 highest bile pressure is that of the run's summary, the highest of the tissue voxels'. The
 example `bile_calibration` of the voxel crate (`cargo build --release -p voxel --example
 bile_calibration`) assembles a study's blood and bile problems and the secreting voxels once, then
@@ -615,34 +616,34 @@ Set 10 (the repository's `Rectangle_quad_10`), from \(k = 10^{-3}\) um^2 (a high
 
 | Voxel | Voxels | Solves | \(k\) (um^2) | Highest bile pressure (Pa) | Iterations of a solve | Time of a solve |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1000 um | 100 x 100 x 20 | 4 | 0.10801 | 2000.8 | 7 to 9 | 0.1 s |
-| 400 um | 250 x 250 x 50 | 4 | 0.10802 | 2000.8 | 7 to 8 | 0.3 s |
-| 200 um | 500 x 500 x 100 | 4 | 0.10801 | 2000.8 | 7 to 8 | 0.8 s |
-| 100 um | 1000 x 1000 x 200 | 4 | 0.10800 | 2000.8 | 6 | 5 s |
+| 1000 um | 100 x 100 x 20 | 4 | 0.060934 | 2000.2 | 8 to 9 | 0.1 s |
+| 400 um | 250 x 250 x 50 | 4 | 0.060941 | 2000.2 | 7 to 9 | 0.2 s |
+| 200 um | 500 x 500 x 100 | 4 | 0.060937 | 2000.2 | 7 to 8 | 0.8 s |
+| 100 um | 1000 x 1000 x 200 | 4 | 0.060932 | 2000.2 | 6 to 8 | 5 s |
 
-The solves of each grid are \(k\) = 1e-3, 0.0832, 0.1037 and the last, with highest pressures of
-84,153, 2233.5, 2033.6 and 2000.8 Pa, the same on every grid to 0.1 Pa. The 100 um calibration
-takes 52 s and 17.6 GB of host memory, and in single precision gives the same \(k\) to 2e-8. Its
-value, rounded, is the default: `bile.k` = 0.108 um^2 (`contracts::BILE_K_UM2`), which gives
-2000.9 Pa at 400 um.
+The solves of each grid are \(k\) = 1e-3, 0.0520, 0.0599 and the last, with highest pressures of
+83,553 to 83,564, 2236.2, 2022.9 and 2000.2 Pa, the last three the same on every grid to 0.1 Pa.
+The 100 um calibration takes 48 s and 17.6 GB of host memory. Its value, rounded, is the
+default: `bile.k` = 0.0609 um^2 (`contracts::BILE_K_UM2`), which gives 2001.0 Pa at 1000 um and
+2001.2 Pa at 400 um.
 
 **Where the drop sits.** The example splits the drop of each solve along the path from the
 highest tissue voxel to the terminal of B nearest it: the tissue's part from the voxel to the mean
 pressure of the terminal's ball (its links' conductance-weighted mean, what the well sees), the
 well's from the ball's mean to the terminal's node, and that of B's edges from the node to the
-root. At the default \(k\), the same at 1000, 400 and 200 um to 0.1 Pa:
+root. At the calibrated \(k\), the same at 1000, 400, 200 and 100 um to 0.1 Pa:
 
 | Part | Drop (Pa) | Over B's 11 terminals |
 | --- | --- | --- |
-| tissue, from the highest voxel (a corner of the block, 28 mm from the terminal) to the ball's mean | 18 | the balls' means 1886 to 1983 Pa |
-| well, from the ball's mean to the node | 654 | 559 to 844 Pa |
-| B's edges, from the node to `B_root` | 328 | the nodes 1065 to 1360 Pa |
+| tissue, from the highest voxel (a corner of the block, 28 mm from the terminal) to the ball's mean | 33 | the balls' means 1814 to 1967 Pa |
+| well, from the ball's mean to the node | 1227 | 1066 to 1387 Pa |
+| B's edges, from the node to `B_root` | 340 | the nodes 465 to 776 Pa |
 
 The tissue is close to one pressure: across a distance \(L\) of tissue the secretion builds a
-drop of about \(s L^2 / (2 \sigma_b)\), 17 Pa over 28 mm at \(\sigma_b = k / \mu_b = 108\)
+drop of about \(s L^2 / (2 \sigma_b)\), 31 Pa over 28 mm at \(\sigma_b = k / \mu_b = 60.9\)
 um^2/(Pa s). The drop sits across the wells: each carries its terminal's share of the secretion,
-6.5e7 to 9.9e7 um^3/s, through the well conductance \(G = 4 \pi \sigma_b / (1/r_w - 6/(5R))\)
-([Trees mode](#trees-mode-terminals-as-wells)), 1.17e5 um^3/(s Pa) for B's terminal vessels of
+7.0e7 to 9.1e7 um^3/s, through the well conductance \(G = 4 \pi \sigma_b / (1/r_w - 6/(5R))\)
+([Trees mode](#trees-mode-terminals-as-wells)), 6.6e4 um^3/(s Pa) for B's terminal vessels of
 \(r_w\) = 83.9 um in balls of \(R\) = 4000 um, nearly all of it the opening's
 \(1 / (4 \pi \sigma_b r_w)\). So what the calibration fits in effect is the resistance of the
 openings of B's 11 terminals, the drop \(Q_t\, \mu_b / (4 \pi k\, r_w)\) at each. That resistance
@@ -657,15 +658,15 @@ lower bile pressures, by its count of terminals and their radii more than by its
 the tissue. The bile pressures of the denser sets at this \(k\) are therefore those of the well
 model's openings, not a second calibration; they are measured with the runs of those sets.
 
-**The root's pressure.** The root's pressure shifts every bile pressure by the same amount and
-changes no flow, so with `B_root` at 1000 Pa the calibration sets the drop from the highest bile
-pressure to the root to 1 kPa. B's edges take 328 Pa of it at any \(k\) (Poiseuille's
-conductances at the bile's viscosity), so \(k\) sets the other 672 Pa, nearly all across the
-openings; no \(k\) takes the highest pressure below about \(p_{\text{root}} + 330\) Pa. With the
-root at the 400 Pa measured in the common bile duct ([Gadoxetate](gadoxetate.md#the-bile-phase))
-the same \(k\) gives a highest pressure of 1400.9 Pa; a target of 2 kPa over that root leaves
-\(k\) about 1270 Pa to set, near twice as much, and the calibration gives \(k\) = 0.0607 um^2
-(2006.3 Pa at 400 um).
+**The root's pressure.** `B_root` is 400 Pa, the 3.0 +- 2.5 mmHg measured in the common bile duct
+of healthy volunteers ([Gadoxetate](gadoxetate.md#the-bile-phase)). The root's pressure shifts
+every bile pressure by the same amount and changes no flow, so it sets the drop the calibration
+fits: 1.6 kPa from the highest bile pressure to the root. B's edges take 340 Pa of it at any
+\(k\) (Poiseuille's conductances at the bile's viscosity), so \(k\) sets the other 1260 Pa,
+nearly all across the openings; no \(k\) takes the highest pressure below about
+\(p_{\text{root}} + 340\) Pa. With the root at 1000 Pa, as before the measured value was taken,
+the same target left \(k\) 670 Pa to set and gave \(k\) = 0.108 um^2; at that root the default
+\(k\) of 0.0609 would give a highest pressure of about 2.6 kPa.
 
 ## Verification
 
@@ -694,7 +695,7 @@ The tests of the crate pin each part against an exact solution:
   and on 4 threads; on a CUDA device in double the bile's and the blood's solves with the
   secretion match the CPU to 1e-10;
 - the calibrated permeability: the bile of set 10 at 400 um with the bile's defaults has a highest
-  pressure within 10 % of 2 kPa (2000.9 Pa), and the calibration example on set 10 at 1000 um
+  pressure within 10 % of 2 kPa (2001.2 Pa), and the calibration example on set 10 at 1000 um
   meets its target to 1 % in at most 6 solves, its split of the drop summing to it with the
   tissue's part below a tenth and the well's above half; it refuses a target at or below the
   root, one no \(k\) reaches (below the root and B's edges), arguments that are not finite or

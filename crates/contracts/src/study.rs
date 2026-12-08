@@ -158,30 +158,32 @@ fn default_bile_viscosity() -> f64 {
 /// highest bile pressure of the tissue of set 10 (the trees study, `Rectangle_quad_10`) at 100 um
 /// is 2 kPa, about the maximal secretory pressure of bile (21.8 cmH2O, 2.1 kPa, in rats; Cotting
 /// and Reichen 1989), with the other defaults of [`Bile`]: the secretion 4.8e-6 per s, the
-/// viscosity 0.001 Pa s, no terminal conductance and the root `B_root` at 1000 Pa. Calibrated by
+/// viscosity 0.001 Pa s, no terminal conductance and the root `B_root` at 400 Pa. Calibrated by
 /// the example `bile_calibration` of the voxel crate (secant steps on `ln k` until the highest
-/// pressure is within 1 % of the target): 0.10800 at 100 um (2000.8 Pa), the same to four digits
-/// at 200 and 400 um.
+/// pressure is within 1 % of the target): 0.060932 at 100 um (2000.2 Pa), 0.060937 at 200 um and
+/// 0.060941 at 400 um.
 ///
-/// Of the 1 kPa drop from the highest pressure to the root, the tissue carries 18 Pa (it is close
-/// to one pressure), the well of B's terminal 654 Pa and B's edges 328 Pa, which no `k` changes.
-/// So `k` in effect fits the resistance of the openings of set 10's 11 terminals of B (radius 84
-/// um), `Q mu / (4 pi k r_w)` each by the well conductance: analytic, with no voxel size, hence
-/// the same value on every grid. A set with more terminals of B puts less flow through each, and
-/// its bile pressures at this `k` are lower by the well model, not by a calibration of its own.
-/// The root's pressure shifts every bile pressure: with it at the 400 Pa measured in the common
-/// bile duct this `k` gives 1.4 kPa, and 2 kPa would take about 0.061
+/// Of the 1.6 kPa drop from the highest pressure to the root, the tissue carries 33 Pa (it is
+/// close to one pressure), the well of B's terminal nearest the highest pressure 1227 Pa and B's
+/// edges 340 Pa, which no `k` changes. So `k` in effect fits the resistance of the openings of set
+/// 10's 11 terminals of B (radius 84 um), `Q mu / (4 pi k r_w)` each by the well conductance:
+/// analytic, with no voxel size, hence the same value on every grid. A set with more terminals of
+/// B puts less flow through each, and its bile pressures at this `k` are lower by the well model,
+/// not by a calibration of its own. The root's pressure shifts every bile pressure and sets what
+/// `k` is calibrated for: with the root at 1000 Pa the same target took 0.108
 /// (docs/methods/voxel/perfusion.md, "The bile's permeability").
-pub const BILE_K_UM2: f64 = 0.108;
+pub const BILE_K_UM2: f64 = 0.0609;
 
 /// The default [`Bile::k`], [`BILE_K_UM2`].
 fn default_bile_k() -> f64 {
     BILE_K_UM2
 }
 
-/// The default [`Bile::root_pressure_pa`].
+/// The default [`Bile::root_pressure_pa`]: 400 Pa, the pressure in the common bile duct of healthy
+/// volunteers relative to the duodenum, 3.0 +- 2.5 mmHg by endoscopic manometry (Carr-Locke and
+/// Gregg 1981, doi:10.1007/BF01307970).
 fn default_bile_root_pressure_pa() -> f64 {
-    1000.0
+    400.0
 }
 
 /// The bile phase of a voxel study (`bile`): a share of every voxel's tissue into which the
@@ -210,14 +212,16 @@ pub struct Bile {
     #[serde(default = "default_bile_viscosity")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub viscosity: f64,
-    /// The permeability of the bile phase in um^2, finite and > 0, default [`BILE_K_UM2`] (0.108):
-    /// calibrated so the highest bile pressure in set 10 is the canalicular secretory pressure
-    /// (about 2 kPa, 20 cmH2O) at the default secretion and root pressure, one value for every
-    /// set.
+    /// The permeability of the bile phase in um^2, finite and > 0, default [`BILE_K_UM2`]
+    /// (0.0609): calibrated so the highest bile pressure in set 10 is the canalicular secretory
+    /// pressure (about 2 kPa, 20 cmH2O) at the default secretion and root pressure, one value for
+    /// every set.
     #[serde(default = "default_bile_k")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub k: f64,
-    /// The pressure in Pa at B's root, `B_root`, finite, default 1000 (about 10 cmH2O).
+    /// The pressure in Pa at B's root, `B_root`, finite, default 400 (3.0 mmHg, about 4 cmH2O):
+    /// the common bile duct's in healthy volunteers by endoscopic manometry (Carr-Locke and Gregg
+    /// 1981).
     #[serde(default = "default_bile_root_pressure_pa")]
     pub root_pressure_pa: f64,
     /// The radius in um of the ball of voxels a terminal of B drains, at least `mesh.voxel_um`.
