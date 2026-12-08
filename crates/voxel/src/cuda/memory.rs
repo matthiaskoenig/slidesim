@@ -95,10 +95,11 @@
 //! on an RTX 4090 for set 10 trees at 400 um (3.1e6 voxels) over 5 s with a field in each phase,
 //! 88.5 bytes per voxel in single and 122.8 in double (169.8 and 230.8 in all, 81.2 and 108.0
 //! without the bile), the bytes of these buffers with the counts of the bile's flows to the byte.
-//! The run's check counts 110.7 and 145.6 for them, with the graph of the bile's step at the
-//! early depth (some 12, outside the buffers of the peak) and the pool's granules; its room for the
-//! counts is that of the build within nine tasks and one in-flow. The build of the bile's
-//! flows beside the blood's peaked at 125.6 and 162.3 bytes per voxel, counted 136.2 and 173.1.
+//! The run's check ([`ensure_run_fits`]) needs 225.5 and 279.2 bytes per voxel for the run, its
+//! steps the largest part: above their peak by the graphs of the two fields' steps at the early
+//! depth (some 12 each, outside the buffers of the peak) and the pool's granules; its room for the
+//! counts is that of the build within nine tasks and one in-flow. The build of the bile's flows
+//! beside the blood's peaked at 125.6 and 162.3 bytes per voxel.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -239,25 +240,6 @@ pub fn perfusion_bytes(
         .map(|bytes| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX))
         .fold(0u64, u64::saturating_add);
     granules.max(POOL_CHUNK)
-}
-
-/// [`perfusion_bytes`] of the solve of `problem` in `precision`, its counts from the problem.
-///
-/// Errors: [`VoxelError::Capacity`] naming card 0 where the grid, the one card's slab, passes
-/// the 32-bit positions inside a slab ([`crate::partition::SLAB_VOXELS_MAX`]), which no solve
-/// takes.
-pub fn perfusion_bytes_of(
-    problem: &PerfusionProblem,
-    precision: Precision,
-) -> Result<u64, VoxelError> {
-    crate::partition::one_card_slab(problem.grid.dims)?;
-    let beads = BeadFaces::new(problem).voxels.len();
-    Ok(perfusion_bytes(
-        problem.grid.dims,
-        &problem.wells.sizes(),
-        beads,
-        precision,
-    ))
 }
 
 /// The device memory in bytes a graph of a transport takes per kernel, an upper bound with some
@@ -859,16 +841,40 @@ pub fn observe_bytes(observe: &ObserveSizes) -> u64 {
     in_chunks(granule_bytes(&observe_buffers(observe))).saturating_add(OBSERVE_PROGRAM_BYTES)
 }
 
-/// The least device memory in bytes the perfusion solve of `problem` takes in `precision`
-/// ([`perfusion_bytes`]): its wells' links found from the balls at each use, as the solve takes
-/// them where storing them would not leave a tenth of the card free; with its beads' faces. The
-/// blood's solve and the bile's, which the run's early check counts ([`ensure_run_fits`]).
-pub fn solve_bytes(problem: &PerfusionProblem, precision: Precision) -> u64 {
-    let wells = WellSizes {
-        links: 0,
-        ..problem.wells.sizes()
-    };
+/// The device memory in bytes the perfusion solve of `problem` takes in `precision`
+/// ([`perfusion_bytes`]) with its beads' faces: with `links` its wells' links stored in
+/// compressed rows, else found from the balls at each use, the least the solve takes (where
+/// storing them would not leave a tenth of the card free). The one count of a solve: the run's
+/// early check counts the blood's and the bile's least ([`ensure_run_fits`]), and the solve checks
+/// both before it allocates.
+///
+/// Errors: [`VoxelError::Capacity`] naming card 0 where the grid, the one card's slab, passes
+/// the 32-bit positions inside a slab ([`crate::partition::SLAB_VOXELS_MAX`]), which no solve
+/// takes.
+pub fn solve_bytes(
+    problem: &PerfusionProblem,
+    links: bool,
+    precision: Precision,
+) -> Result<u64, VoxelError> {
+    crate::partition::one_card_slab(problem.grid.dims)?;
     let beads = BeadFaces::new(problem).voxels.len();
+    Ok(solve_bytes_with(problem, beads, links, precision))
+}
+
+/// [`solve_bytes`] of `problem` whose beads' faces have `beads` free voxels beside them, counted
+/// by the solve, which has them.
+pub(crate) fn solve_bytes_with(
+    problem: &PerfusionProblem,
+    beads: usize,
+    links: bool,
+    precision: Precision,
+) -> u64 {
+    let with = problem.wells.sizes();
+    let wells = if links {
+        with
+    } else {
+        WellSizes { links: 0, ..with }
+    };
     perfusion_bytes(problem.grid.dims, &wells, beads, precision)
 }
 
@@ -880,7 +886,7 @@ pub struct PhaseNeed<'a> {
     pub sizes: PlanSizes,
     /// Whether the phase's problem has beads.
     pub beads: bool,
-    /// The least device memory of its perfusion solve ([`solve_bytes`]).
+    /// The least device memory of its perfusion solve ([`solve_bytes`] without the links).
     pub solve: u64,
     /// The fields of the phase; none, and the run builds no flows of it.
     pub fields: &'a [&'a str],
@@ -978,7 +984,7 @@ pub fn ensure_run_fits(
         format!("{}{observed}", solve_part(Phase::Blood)),
         blood.solve,
     )];
-    let mut transport = blood.build(precision);
+    let mut builds = blood.build(precision);
     let mut steps = (blood_flows).saturating_add(blood.transports(precision));
     if let Some(bile) = bile {
         let beside = if blood.fields.is_empty() {
@@ -991,7 +997,7 @@ pub fn ensure_run_fits(
             blood_flows.saturating_add(bile.solve),
         ));
         if !bile.fields.is_empty() {
-            transport = transport.max(blood_flows.saturating_add(bile.build(precision)));
+            builds = builds.max(blood_flows.saturating_add(bile.build(precision)));
         }
         steps = (steps)
             .saturating_add(bile.flows(precision))
@@ -1027,7 +1033,7 @@ pub fn ensure_run_fits(
                 "the transport of {named}{coupled}{observed} (the build of {its}, before the \
                  depth of {sweep} is known)"
             ),
-            transport.max(steps),
+            builds.max(steps),
         ));
     }
     // The part of the largest need, the first of equal ones; its need with the observation's

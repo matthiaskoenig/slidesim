@@ -77,8 +77,9 @@ pub struct HostPhases {
     /// phases it shares the problem's tissue fractions and adds its lumen maps (each voxel with
     /// lumen of a phase its index, its share and its group) and its regions: measured on set 10
     /// trees at 200 um with four regions, MRI and CT ([`CPU_PHASES`], [`CUDA_PHASES`]), 4.2 bytes
-    /// per voxel to the perfusion's phase on the CPU (10.3 with the bile's solve) and 12.0 to
-    /// 14.1 to the plan's, 2.9 and 3.0 to the perfusion's on a CUDA device: not counted, the
+    /// per voxel to the perfusion's phase on the CPU (10.3 with the bile's solve), 14.1 to the
+    /// plan's with the blood's field (11.7 with the bile beside it, none measurable with the
+    /// bile's field as well), 2.9 and 3.0 to the perfusion's on a CUDA device: not counted, the
     /// phases' figures staying 16 % or more below the peaks of the runs observed.
     pub observation: u64,
     /// What the bile phase adds to the perfusion's phase ([`HostRun::bile`]), about 10 % below
@@ -90,10 +91,15 @@ pub struct HostPhases {
     /// on the CPU its pressures and its faces' flows (32 bytes), the most the bile adds there,
     /// measured 35.8; on a CUDA device, which keeps the faces' flows, its pressures alone (8
     /// bytes), below the blood's solve with the bile's problem, measured 24.6 above the blood's
-    /// solve alone. The bit set of the voxels that secrete, an eighth of a byte, is in these. The
-    /// blood's sink in its plans, a double per cell on the CPU, adds 8.2 bytes per voxel to the
-    /// plan's and the transport's phases there and 1.2 on a CUDA device: not counted, the phases'
-    /// figures staying 14 % or more below the peaks of the runs with the bile.
+    /// solve alone. The bit set of the voxels that secrete (an eighth of a byte), the bile's
+    /// sparse arrays (its wells' balls and B's shares of the lumen, under half a byte) and the
+    /// allocator's rounding are in these: the CPU's 3.8 above its 32 is no array of a byte or more
+    /// per voxel (a copy of the lumen, the one such array the bile's problem could hold, would be
+    /// 4 on a CUDA device too, which measured 0.6 above its 24), and the figure 32 is 10.6 %
+    /// below what was measured, as the phases' figures are. The blood's sink in its plans, a
+    /// double per cell on the CPU, adds 8.2 bytes per voxel to the plan's and the transport's
+    /// phases there and 2.0 to the plan's on a CUDA device: not counted, the phases' figures
+    /// staying 14 % or more below the peaks of the runs with the bile.
     pub bile: u64,
 }
 
@@ -209,7 +215,7 @@ pub const CPU_PHASES: HostPhases = HostPhases {
 /// grew by at most 0.9 and the plan's by at most 1.7: the perfusion's phase stays the highest.
 /// With the bile phase (measured on 2026-12-08, set 10 trees at 200 um, 8 threads, the same
 /// runs as on the CPU, [`CPU_PHASES`]) the perfusion's phase took 90.2 bytes per voxel (65.6
-/// without, the bile's solve after it 75.8), the plan 38.0 and the steps 36.0, with the bile's
+/// without, the bile's solve after it 75.8), the plan 38.0 and the steps 34.5, with the bile's
 /// field 90.3, 40.9 and 45.6; observed (four regions, MRI and CT) 93.2 with the bile, 68.5
 /// without.
 pub const CUDA_PHASES: HostPhases = HostPhases {

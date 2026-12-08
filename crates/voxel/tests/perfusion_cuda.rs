@@ -12,7 +12,7 @@ use std::time::Instant;
 use contracts::{MeshSource, Phase, Precision, Scene, Study};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
-use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
+use voxel::cuda::memory::{GRANULE, perfusion_bytes, solve_bytes};
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
 use voxel::reduce::{Accumulator, Plain, grid_sum};
 use voxel::testing::{self, BallTerm, cuda_or_skip};
@@ -421,7 +421,7 @@ fn the_device_memory_of_a_solve_stays_within_its_estimate() {
         let problem = set_10_problem(mode, 1000.0);
         for precision in [Precision::Single, Precision::Double] {
             let what = format!("set 10 {mode}, {precision:?}");
-            let estimate = perfusion_bytes_of(&problem, precision).unwrap();
+            let estimate = solve_bytes(&problem, true, precision).unwrap();
             // The kernels and the context's lazy allocations in place first.
             solve(&format!("{what}, warm"), &problem, &gpu, precision);
             let mut taken = None;
@@ -753,7 +753,7 @@ fn gpu_perfusion_timings_on_set_10() {
                  free memory {taken}, estimate {}, tissue pressures differ by {tissue:.3e}",
                 dev.peak_bytes(),
                 dev.peak_bytes() as f64 / problem.grid.len() as f64,
-                perfusion_bytes_of(&problem, precision).unwrap(),
+                solve_bytes(&problem, true, precision).unwrap(),
             );
         }
     }
@@ -778,7 +778,7 @@ fn a_beads_grid_past_32_bit_indices_is_refused_on_the_gpu_before_allocating() {
         assert!(error.to_string().contains("card 0's slab"), "{error}");
         assert!(
             matches!(
-                perfusion_bytes_of(&problem, precision),
+                solve_bytes(&problem, true, precision),
                 Err(VoxelError::Capacity { .. })
             ),
             "{precision:?}"

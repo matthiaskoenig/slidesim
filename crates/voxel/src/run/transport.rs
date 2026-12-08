@@ -79,14 +79,16 @@ pub(super) fn ensure_fields_fit(
             .collect()
     };
     let (blood_fields, bile_fields) = (of_phase(Phase::Blood), of_phase(Phase::Bile));
-    let need = |problem: &PerfusionProblem, fields| PhaseNeed {
-        sizes: PlanSizes::of(problem),
-        beads: !problem.bead_tag.is_empty(),
-        solve: solve_bytes(problem, precision),
-        fields,
+    let need = |problem: &PerfusionProblem, fields| -> Result<PhaseNeed, VoxelError> {
+        Ok(PhaseNeed {
+            sizes: PlanSizes::of(problem),
+            beads: !problem.bead_tag.is_empty(),
+            solve: solve_bytes(problem, false, precision)?,
+            fields,
+        })
     };
-    let blood = need(problem, &blood_fields);
-    let bile = bile.map(|bile| need(bile, &bile_fields));
+    let blood = need(problem, &blood_fields)?;
+    let bile = bile.map(|bile| need(bile, &bile_fields)).transpose()?;
     ensure_run_fits(
         &blood,
         bile.as_ref(),
@@ -777,9 +779,22 @@ mod tests {
         // beside the blood's; the steps with both phases' flows and outputs and every field's
         // transport on its phase's; each with the observation's arrays. With the blood's field
         // alone the bile's solve beside the blood's flows is the largest: the run fits in its
-        // bytes and is refused one granule below, the error naming the bile's solve, where the
-        // blood's phase alone fits. With the bile's field too the largest part is refused, naming
-        // the bile's field.
+        // bytes and is refused one byte below, the error naming the bile's solve, where the
+        // blood's phase alone fits. With the bile's field too the builds and the steps are the
+        // largest at this grid: refused one byte below, the error naming the transport of the
+        // fields of both phases. On a pool of TEST_THREADS threads (.config/nextest.toml).
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(TEST_THREADS)
+            .build()
+            .unwrap();
+        pool.install(bile_study_refused);
+    }
+
+    /// The threads of [`a_bile_study_that_cannot_fit_is_refused_before_the_solve`]'s pool.
+    const TEST_THREADS: usize = 2;
+
+    /// The body of [`a_bile_study_that_cannot_fit_is_refused_before_the_solve`], on its pool.
+    fn bile_study_refused() {
         let phases = set_10_bile();
         let (blood_problem, bile_problem) = (&phases.blood, &phases.bile);
         let field = |id: &str, phase: &str| -> FieldSpec {
@@ -823,8 +838,8 @@ mod tests {
                 transport_bytes(sizes, &room, early_depth(sizes), precision)
             };
             let (blood_solve, bile_solve) = (
-                solve_bytes(blood_problem, precision),
-                solve_bytes(bile_problem, precision),
+                solve_bytes(blood_problem, false, precision).unwrap(),
+                solve_bytes(bile_problem, false, precision).unwrap(),
             );
             for observe in [None, Some(observed)] {
                 let o = observe.map_or(0, |o| observe_bytes(&o));
@@ -844,11 +859,11 @@ mod tests {
                     ensure_fields_fit(blood_problem, bile, &fields, None, observe, precision, free)
                 };
                 assert!(fit(Some(bile_problem), need).is_ok());
-                let refused = fit(Some(bile_problem), need - GRANULE);
+                let refused = fit(Some(bile_problem), need - 1);
                 let Err(VoxelError::Memory { part, needed, free }) = refused else {
                     panic!("{precision:?}: {refused:?}");
                 };
-                assert_eq!((needed, free), (need, need - GRANULE));
+                assert_eq!((needed, free), (need, need - 1));
                 let observing = observe.map_or(
                     "",
                     |_| " and the observation of the regions, the MRI and the CT",
@@ -861,40 +876,37 @@ mod tests {
                     )
                 );
                 // Without the bile phase the blood's fits.
-                assert!(fit(None, need - GRANULE).is_ok());
+                assert!(fit(None, need - 1).is_ok());
 
                 // Both fields: the bile's flows held with the blood's through the steps, built
-                // beside them.
+                // beside them. At 1000 um the builds and the steps are the largest part, named
+                // as the transport of both phases' fields.
                 let fields = [ged.clone(), ged_bile.clone()];
                 let steps = steps + held(&bile) + transport(&bile);
                 let builds = build.max(held(&blood) + plan_build_bytes(&bile, false, precision));
-                let need = pool(solves.into_iter().max().unwrap().max(builds).max(steps));
+                let need = pool(builds.max(steps));
+                assert!(
+                    need > pool(*solves.iter().max().unwrap()),
+                    "{precision:?}: the transport's {need}, the solves' {solves:?}"
+                );
                 let fit = |free| {
                     let bile = Some(bile_problem);
                     ensure_fields_fit(blood_problem, bile, &fields, None, observe, precision, free)
                 };
                 assert!(fit(need).is_ok());
-                let refused = fit(need - GRANULE);
+                let refused = fit(need - 1);
                 let Err(VoxelError::Memory { part, needed, .. }) = refused else {
                     panic!("{precision:?}: {refused:?}");
                 };
                 assert_eq!(needed, need, "{part}");
-                let named = if need == pool(builds.max(steps)) {
+                assert_eq!(
+                    part,
                     format!(
                         "the transport of field 'ged' of the blood and field 'ged_bile' of the \
                          bile{observing} (the build of their flows and their arrays, before the \
                          depth of their sweeps is known)"
-                    )
-                } else {
-                    format!(
-                        "the perfusion solve of the bile beside the blood's transport \
-                         flows{observing}"
-                    )
-                };
-                assert_eq!(part, named, "{precision:?}");
-                eprintln!(
-                    "{precision:?}, observed {}: {part}: {need} bytes",
-                    observe.is_some()
+                    ),
+                    "{precision:?}"
                 );
             }
         }

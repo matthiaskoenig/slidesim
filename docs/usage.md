@@ -430,39 +430,39 @@ build and the transport check again before they allocate. With `bile` the bile's
 build of its flows come beside the blood's flows, and the steps hold both phases' flows: the bile
 phase with a field adds 88.5 bytes per voxel in single precision and 122.8 in double to the steps'
 peak (set 10 at 400 um, 169.8 and 230.8 in all), so set 10 with the bile phase takes some 4.3 GB
-at 200 um and some 34 GB at 100 um, which needs a card of more than the RTX 4090's 25.3 GB. The host needs at least 198 bytes per
-voxel on the CPU and 47 with a GPU (about 10 % below the peak of the run's phases measured: on the
-CPU the plan of the first field, the perfusion's problem and solution dropped before the last
-field's transport; on a GPU the perfusion, whose pressures stay on the device for the plan, the
-faces' conductances copied beside them, the plan and the steps taking 20 to 55 bytes per voxel with
-the store's writer, which holds the properties waiting to be written while the plan is built (at
-most 16 bytes per voxel) and two page-locked buffers of an output time's levels, kept to the run's
-end; a study of several fields holds every field's transport at once, which steps them together, and
-each field but one adds at least 152 bytes per voxel on the CPU (its plan and state, measured 170
-with beads and with trees at 200 um while each plan kept its own copy of the tissue fractions, 4
-bytes, which the plans now share) and none on a GPU, whose fields share the flows; with cells each
-tissue voxel's cell adds 8 bytes per value on the CPU, its step and its stored states, and 4 for its
-voxel's index, and on a GPU, which holds the cells, at most 5 bytes per voxel to the plan and the
-steps, below the perfusion's peak; the observation, the images of the cells' species and the
-regions, the MRI and the CT, shares the problem's tissue fractions and adds its lumen maps and
-regions to the perfusion and the plan, measured 2.9 to 14.1 bytes per voxel on set 10 at 200 um and
-not counted (the run's figures stay 16 % or more below such runs), and to the steps its images at
-an output time, made (on a GPU on the device) and handed to the writer one at a time, and on a GPU
-the tissue fractions it keeps once the problem is dropped: at least 3 bytes per voxel on the CPU,
-measured 4.0 to 9.6 on set 10 at 200 um without cells, 2.1 to 6.0 with them, and 0.0 and 10.1 on set
-1000 with them, where the run's phases hold all the same, and 6 on a GPU, measured 7.0 to 10.4 on
-set 10 with trees at 200 um; `bile` adds its problem and solve to the perfusion, at least 32 bytes
-per voxel on the CPU and 22 with a GPU, measured 35.8 and 24.6 on set 10 at 200 um, so the
-perfusion peaks at 204 and 90 there, and a field of the bile phase adds a field's transport); a grid
-the host has too little memory for is refused before the vessel set is read. The well links of the trees mode take no host memory that grows with them: the CPU's
-sweep finds them from the terminals' balls, and a GPU builds their table on the device. On one RTX
-4090 (measured on 2026-12-06, 32 host threads) a step of set 10 at 100 um with beads takes 86.1 ms
-(103 s for the 1200 steps of 300 s, 116 s for the whole run), one of set 1000 in the trees mode at
-100 um 133 ms (159 s, 183 s for the run); the build of the flows takes 1.9 s at 100 um with beads
-and 3.9 s for set 1000 in the trees mode ([the measured
-runs](methods/voxel/transport.md#on-the-gpu)). A tree may branch outside the box and enter it any
-number of times (set 1000's arterial tree enters its box three times): the vessels outside the box
-are vessel pieces without a voxel.
+at 200 um and some 34 GB at 100 um, which needs a card of more than the RTX 4090's 25.3 GB. The host
+needs at least 198 bytes per voxel on the CPU and 47 with a GPU (about 10 % below the peak of the
+run's phases measured: on the CPU the plan of the first field, the perfusion's problem and solution
+dropped before the last field's transport; on a GPU the perfusion, whose pressures stay on the
+device for the plan, the faces' conductances copied beside them, the plan and the steps taking 20 to
+55 bytes per voxel with the store's writer, which holds the properties waiting to be written while
+the plan is built (at most 16 bytes per voxel) and two page-locked buffers of an output time's
+levels, kept to the run's end; a study of several fields holds every field's transport at once,
+which steps them together, and each field but one adds at least 152 bytes per voxel on the CPU (its
+plan and state, measured 170 with beads and with trees at 200 um while each plan kept its own copy
+of the tissue fractions, 4 bytes, which the plans now share) and none on a GPU, whose fields share
+the flows; with cells each tissue voxel's cell adds 8 bytes per value on the CPU, its step and its
+stored states, and 4 for its voxel's index, and on a GPU, which holds the cells, at most 5 bytes per
+voxel to the plan and the steps, below the perfusion's peak; the observation, the images of the
+cells' species and the regions, the MRI and the CT, shares the problem's tissue fractions and adds
+its lumen maps and regions to the perfusion and the plan, measured 2.9 to 14.1 bytes per voxel on
+set 10 at 200 um and not counted (the run's figures stay 16 % or more below such runs), and to the
+steps its images at an output time, made (on a GPU on the device) and handed to the writer one at a
+time, and on a GPU the tissue fractions it keeps once the problem is dropped: at least 3 bytes per
+voxel on the CPU, measured 4.0 to 9.6 on set 10 at 200 um without cells, 2.1 to 6.0 with them, and
+0.0 and 10.1 on set 1000 with them, where the run's phases hold all the same, and 6 on a GPU,
+measured 7.0 to 10.4 on set 10 with trees at 200 um; `bile` adds its problem and solve to the
+perfusion, at least 32 bytes per voxel on the CPU and 22 with a GPU, measured 35.8 and 24.6 on set
+10 at 200 um, so the perfusion peaks at 204 and 90 there, and a field of the bile phase adds a
+field's transport); a grid the host has too little memory for is refused before the vessel set is
+read. The well links of the trees mode take no host memory that grows with them: the CPU's sweep
+finds them from the terminals' balls, and a GPU builds their table on the device. On one RTX 4090
+(measured on 2026-12-06, 32 host threads) a step of set 10 at 100 um with beads takes 86.1 ms (103 s
+for the 1200 steps of 300 s, 116 s for the whole run), one of set 1000 in the trees mode at 100 um
+133 ms (159 s, 183 s for the run); the build of the flows takes 1.9 s at 100 um with beads and 3.9 s
+for set 1000 in the trees mode ([the measured runs](methods/voxel/transport.md#on-the-gpu)). A tree
+may branch outside the box and enter it any number of times (set 1000's arterial tree enters its box
+three times): the vessels outside the box are vessel pieces without a voxel.
 
 ## On a Slurm cluster
 

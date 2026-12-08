@@ -22,9 +22,8 @@ use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, GRANULE, POOL_CHUNK, cells_bytes, early_depth,
-    flows_buffers, flows_bytes, observe_buffers, observe_bytes, output_buffers, output_bytes,
-    plan_build_bytes, transport_buffers, transport_bytes,
+    CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, POOL_CHUNK, PhaseNeed, cells_bytes, ensure_run_fits,
+    flows_buffers, observe_buffers, observe_bytes, output_buffers, solve_bytes, transport_buffers,
 };
 use voxel::observe::Observation;
 use voxel::run::{
@@ -228,7 +227,7 @@ fn keep_lines(_alone: &RwLockWriteGuard<'static, ()>) {
 const LEFT: u64 = 64 << 20;
 
 #[test]
-fn a_transport_beyond_the_free_memory_is_refused_before_the_perfusion() {
+fn a_run_beyond_the_free_memory_is_refused_before_the_perfusion() {
     // Set 10 trees at 400 um, whose parts on the device need at most 403 MB, the blood's
     // perfusion solve (above its transport's flows and arrays, 239 MB at the higher of their
     // build's peak and the sweep's), twelve times the driver pool's step (`POOL_CHUNK`), with
@@ -1030,10 +1029,10 @@ fn the_bile_phase_counts_what_it_adds() {
     // by what the bile phase adds: the bile's flows and their output's images, the bile field's
     // transport, and the blood's sink, a value per blood cell of its flows. The engine's count of
     // those buffers (`flows_buffers`, `output_buffers`, `transport_buffers` with the counts of
-    // the bile's flows built on the device) is at or above what they added and within 2 % of it;
-    // the run's early check counts at or above it (room for every count, the pool's granules).
-    // The peak of the build of the bile's flows, beside the blood's flows held, is within the
-    // early check's count of that part.
+    // the bile's flows built on the device) is at or above what they added and within 2 % of it.
+    // The run's early check (`ensure_run_fits` of the problems), the need of its largest part,
+    // is at or above the steps' peak of the run with the bile and the peak of the build of the
+    // bile's flows beside the blood's.
     let Some(dev) = cuda_or_skip() else { return };
     let alone = voxel::testing::device_alone();
     keep_lines(&alone);
@@ -1067,38 +1066,49 @@ fn the_bile_phase_counts_what_it_adds() {
             .chain(&transport_buffers(&bile, &counts, precision))
             .sum::<u64>()
             + sink;
-        let room = FlowCounts::room(&bile);
-        let early = flows_bytes(&bile, &room, precision)
-            + output_bytes(&bile)
-            + transport_bytes(&bile, &room, early_depth(&bile), precision)
-            + sink.next_multiple_of(GRANULE);
-        let blood_flows =
-            flows_bytes(&blood, &FlowCounts::room(&blood), precision) + output_bytes(&blood);
-        let bile_build = blood_flows + plan_build_bytes(&bile, false, precision);
+        // The run's own early check of the run with the bile: the need of its largest part, the
+        // whole run's, which the check refuses below.
+        let need = |problem: &PerfusionProblem, fields| PhaseNeed {
+            sizes: PlanSizes::of(problem),
+            beads: false,
+            solve: solve_bytes(problem, false, precision).unwrap(),
+            fields,
+        };
+        let early = match ensure_run_fits(
+            &need(&phases.blood, &["ged"]),
+            Some(&need(&phases.bile, &["ged_bile"])),
+            None,
+            None,
+            precision,
+            0,
+        ) {
+            Err(VoxelError::Memory { needed, .. }) => needed,
+            other => panic!("{precision:?}: nothing fits in no byte: {other:?}"),
+        };
         let voxels = blood.voxels as f64;
         eprintln!(
             "{precision:?}: {} voxels, the bile's {} cells, the blood's {}: the steps' peak \
              {without} bytes without the bile, {with} with it: {added} added ({:.2} per voxel); \
-             counted {counted} ({:+.3} % of the added), early {early} ({:.2} per voxel); the \
-             bile's build's peak {build} ({:.2} per voxel), counted {bile_build} ({:.2}); the \
-             bile's flows' counts {counts:?}, the room {room:?}",
+             counted {counted} ({:+.3} % of the added); the bile's build's peak {build} ({:.2} \
+             per voxel); the run's early check {early} ({:.2} per voxel); the bile's flows' \
+             counts {counts:?}, the room {:?}",
             blood.voxels,
             bile.cells,
             blood.cells,
             added as f64 / voxels,
             100.0 * (counted as f64 / added as f64 - 1.0),
-            early as f64 / voxels,
             build as f64 / voxels,
-            bile_build as f64 / voxels,
+            early as f64 / voxels,
+            FlowCounts::room(&bile),
         );
         assert!(
             counted >= added && counted as f64 <= 1.02 * added as f64,
             "{precision:?}: counted {counted}, added {added}"
         );
-        assert!(early >= counted, "{precision:?}: early {early}");
         assert!(
-            build <= bile_build,
-            "{precision:?}: the bile's build's peak {build} above its count {bile_build}"
+            early >= with && early >= build,
+            "{precision:?}: the early check's {early} below the steps' peak {with} or the bile's \
+             build's {build}"
         );
     }
 }
