@@ -158,6 +158,15 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// The blood of the tissue cells after the steps queued, for the cells to exchange with: the
     /// buffer of the current values, the registers and the flows' words and voxels' slots.
     fn blood(&self) -> DeviceBlood;
+
+    /// The first tissue cell, by the index of its voxel, whose sink its in-flow cannot carry at
+    /// the step `dt` s (`S_c + dt (q_in + Q_c) <= 0`, the host's `TransportPlan::with_step`): its
+    /// voxel, its in-flow and its source in um^3/s as the device holds them; `None` where every
+    /// cell carries its sink, the flows have no source or the field is not advected. Checked on
+    /// the device once per step longer than the flows' last one carried for the same storage.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where an allocation, a launch or a copy fails.
+    fn uncarried_sink(&self, dt: f64) -> Result<Option<(usize, f64, f64)>, VoxelError>;
 }
 
 /// The arrays of a sweep and its constants as the kernels take them: `sweep.cu`'s `Arrays`,
@@ -270,6 +279,10 @@ struct Kernels {
     field_bounds: CudaFunction,
     /// The rate of each cell, for the tests.
     cell_rates: CudaFunction,
+    /// The first voxel whose sink its in-flow cannot carry.
+    sinks: CudaFunction,
+    /// The in-flow and the source of a cell.
+    sink_of: CudaFunction,
 }
 
 /// The CUDA graph of a step.
@@ -400,6 +413,8 @@ impl<R: Real> Sweep<R> {
             field_faces: module.function("field_faces")?,
             field_bounds: module.function("field_bounds")?,
             cell_rates: module.function("cell_rates")?,
+            sinks: module.function("sinks")?,
+            sink_of: module.function("sink_of")?,
         };
         let single = R::PRECISION == contracts::Precision::Single;
         let (cells, nodes) = (flows.cells, flows.nodes);
@@ -837,6 +852,58 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         Ok((self.flows.cell_slots().par_iter())
             .map(|&s| rates[s as usize])
             .collect())
+    }
+
+    fn uncarried_sink(&self, dt: f64) -> Result<Option<(usize, f64, f64)>, VoxelError> {
+        let f = &self.flows;
+        if !self.advect || f.source.is_none() || f.cells == 0 {
+            return Ok(None);
+        }
+        let key = [self.arrays.porosity.to_bits(), self.arrays.volume.to_bits()];
+        let mut carried = f.sinks_carried.lock().expect("the sinks' checks");
+        if carried
+            .iter()
+            .any(|&(k, longest)| k == key && dt <= longest)
+        {
+            return Ok(None);
+        }
+        let stream = self.device.stream();
+        let voxels = f.voxel_slot.len() as u64;
+        let first = Buffer::from_host(&self.device, &[u64::MAX])?;
+        let (slots, at) = (address(&f.voxel_slots, stream), address(&first, stream));
+        launch!(
+            stream,
+            self.k.sinks,
+            linear(voxels as usize, SWEEP_THREADS),
+            &self.arrays,
+            &slots,
+            &voxels,
+            &dt,
+            &at
+        )?;
+        let voxel = download(&self.device, &first, 0..1, "the first sink")?[0];
+        if voxel == u64::MAX {
+            match carried.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, longest)) => *longest = longest.max(dt),
+                None => carried.push((key, dt)),
+            }
+            return Ok(None);
+        }
+        let out = Buffer::<f64>::zeros(&self.device, 2)?;
+        let (slot, o) = (
+            u64::from(f.voxel_slot[voxel as usize]),
+            address(&out, stream),
+        );
+        launch!(
+            stream,
+            self.k.sink_of,
+            linear(1, 1),
+            &self.arrays,
+            &slot,
+            &o
+        )?;
+        let values = download(&self.device, &out, 0..2, "the sink")?;
+        Ok(Some((voxel as usize, values[0], values[1])))
     }
 
     fn blood(&self) -> DeviceBlood {

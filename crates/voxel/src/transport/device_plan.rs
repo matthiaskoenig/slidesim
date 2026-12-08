@@ -20,7 +20,7 @@
 //! The host keeps the slot of each voxel and node, which the readback of a field's values needs,
 //! the wavefronts and the boundary of each boundary face.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use contracts::{ContractError, Precision, VoxelTerminals};
@@ -395,6 +395,10 @@ pub(crate) struct Flows<R: Real> {
     /// The volume source of each slot's tissue cell in um^3/s ([`super::TransportPlan::source`])
     /// in `REAL`, 0 at the nodes' slots; `None` where the perfusion has no source.
     pub(crate) source: Option<Buffer<R>>,
+    /// The longest step in s at which the sinks of the tissue cells were checked and carried
+    /// (`sweep.cu`'s `sinks`), per storage of a tissue cell (the bits of a field's porosity and
+    /// of the voxel's volume): the flows are fixed, so a step up to it needs no check.
+    pub(crate) sinks_carried: Mutex<Vec<([u64; 2], f64)>>,
     /// The storage of each node in um^3.
     pub(crate) node_storage: Buffer<f64>,
     /// The wells in the trees mode.
@@ -442,7 +446,8 @@ pub(crate) struct Flows<R: Real> {
     /// The run's one pyramid: the multiscale images of every field, every cell state and the
     /// observation at the output times, one after the other.
     pub(crate) pyramid: Pyramid,
-    /// The sizes of the plan ([`PlanSizes::of`] of its problem).
+    /// The sizes of the plan ([`PlanSizes::of`] of its problem, with
+    /// [`PlanSizes::source`] from the perfusion).
     pub(crate) sizes: PlanSizes,
     /// The counts its buffers hold beside the sizes.
     pub(crate) counts: FlowCounts,
@@ -1662,6 +1667,7 @@ impl<R: Real> Flows<R> {
             residual,
             brick_first,
             source: rows.source,
+            sinks_carried: Mutex::new(Vec::new()),
             node_storage: Buffer::from_host(device, &storage)?,
             wells,
             node_start: Buffer::from_host(device, &node_start)?,

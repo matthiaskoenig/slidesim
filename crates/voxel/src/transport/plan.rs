@@ -754,13 +754,13 @@ impl TransportPlan {
         let voxel = (self.voxel_cell.iter())
             .position(|&cell| cell as usize == c)
             .expect("a tissue cell has a voxel");
-        Err(invalid(format!(
-            "the cell of voxel {:?}: its in-flow {} um^3/s cannot carry its sink {} um^3/s at the \
-             step {dt} s",
-            crate::grid::ijk(self.dims, voxel),
+        Err(sink_error(
+            self.dims,
+            voxel,
             in_flows[c],
-            self.source[c]
-        )))
+            self.source[c],
+            dt,
+        ))
     }
 
     /// The longest step of the implicit sweep in s, at which the explicit diffusion of every cell
@@ -1134,6 +1134,24 @@ impl TransportPlan {
             })
             .collect()
     }
+}
+
+/// The refusal of the step `dt` s at which the tissue cell of the voxel `voxel` of a grid of
+/// `dims` voxels, of the in-flow `q_in` and the volume source `source` in um^3/s, has `S_c + dt
+/// (q_in + Q_c) <= 0` ([`TransportPlan::with_step`]): the one message of the CPU and of a device
+/// ([`super::Transport::on_device`]).
+pub(crate) fn sink_error(
+    dims: [usize; 3],
+    voxel: usize,
+    q_in: f64,
+    source: f64,
+    dt: f64,
+) -> VoxelError {
+    invalid(format!(
+        "the cell of voxel {:?}: its in-flow {q_in} um^3/s cannot carry its sink {source} um^3/s \
+         at the step {dt} s",
+        crate::grid::ijk(dims, voxel),
+    ))
 }
 
 /// Checks that `flow` has the arrays of the solution of `problem`, the bits of its volume

@@ -616,34 +616,38 @@ __device__ __forceinline__ double bound_of_cell(const Arrays& a, u64 s, float t)
     return 0.45 * tissue_storage(a, t) / sum;
 }
 
+// The sum of the in-flows of the tissue cell in slot `s` in the order of its row: its tissue
+// faces, its well links and its bead links (the host's `TransportPlan::in_flows`).
+__device__ __forceinline__ double tissue_in_flow(const Arrays& a, u64 s) {
+    const u64 C = a.cells;
+    double q_in = 0.0;
+    for (int k = 0; k < 6; ++k) {
+        const u32 nb = a.nb[k * C + s];
+        if (nb >= BEAD) continue;
+        const bool below = k < 3;
+        const int axis = below ? 2 - k : k - 3;
+        const double into = below ? (double)a.flow[axis * C + nb] : -(double)a.flow[axis * C + s];
+        if (into > 0.0) q_in += into;
+    }
+    if (a.link_start != nullptr) {
+        for (u32 e = a.link_start[s]; e < a.link_start[s + 1]; ++e) q_in += a.link_flow[e];
+    }
+    for (int k = 0; k < 6; ++k) {
+        const u32 nb = a.nb[k * C + s];
+        if (nb == NONE || nb < BEAD) continue;
+        const double into = (double)a.bound_flow[nb & ~BEAD];
+        if (into > 0.0) q_in += into;
+    }
+    return q_in;
+}
+
 // The rate `q_in / S` of the cell in slot `s` of the word `w`: the sum of its in-flows in the
 // order of its row (a tissue cell's tissue faces, well links and bead links; a node's edges, its
 // wells' links into it, each well's in the shape of every ball sum, and its roots) over its
 // storage.
 __device__ __forceinline__ double rate_of_cell(const Arrays& a, u64 s, u32 w) {
-    const u64 C = a.cells;
+    if (!(w & NODE)) return tissue_in_flow(a, s) / tissue_storage(a, __uint_as_float(w));
     double q_in = 0.0;
-    if (!(w & NODE)) {
-        for (int k = 0; k < 6; ++k) {
-            const u32 nb = a.nb[k * C + s];
-            if (nb >= BEAD) continue;
-            const bool below = k < 3;
-            const int axis = below ? 2 - k : k - 3;
-            const double into =
-                below ? (double)a.flow[axis * C + nb] : -(double)a.flow[axis * C + s];
-            if (into > 0.0) q_in += into;
-        }
-        if (a.link_start != nullptr) {
-            for (u32 e = a.link_start[s]; e < a.link_start[s + 1]; ++e) q_in += a.link_flow[e];
-        }
-        for (int k = 0; k < 6; ++k) {
-            const u32 nb = a.nb[k * C + s];
-            if (nb == NONE || nb < BEAD) continue;
-            const double into = (double)a.bound_flow[nb & ~BEAD];
-            if (into > 0.0) q_in += into;
-        }
-        return q_in / tissue_storage(a, __uint_as_float(w));
-    }
     const u64 n = w & ~(NODE | BALL);
     for (u32 e = a.node_start[n]; e < a.node_split[n]; ++e) q_in += a.node_flow[e];
     if (w & BALL) {
@@ -711,4 +715,28 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
         partial[2 * blockIdx.x] = least[0];
         partial[2 * blockIdx.x + 1] = most[0];
     }
+}
+
+// --- The sinks a step can carry (the host's `TransportPlan::with_step`). ---
+
+// The first voxel, by its index, of a tissue cell whose denominator `S + h (q_in + Q)` at the step
+// `h` is not above 0 (its sink exceeds what its in-flow and storage carry), into `first` by a
+// 64-bit integer atomicMin (the voxels' positions are 64-bit; all ones where there is none): a
+// thread per voxel of the `voxels`, its slot in `voxel_slot` (NONE for no cell), on flows with a
+// volume source (`a.source` set).
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
+    sinks(const Arrays a, const u32* voxel_slot, u64 voxels, double h, u64* first) {
+    const u64 v = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
+    if (v >= voxels) return;
+    const u32 s = voxel_slot[v];
+    if (s == NONE) return;
+    const double q_out = tissue_in_flow(a, s) + (double)a.source[s];
+    const double room = tissue_storage(a, __uint_as_float(a.word[s])) + h * q_out;
+    if (!(room > 0.0)) atomicMin(first, v);
+}
+
+// The in-flow and the volume source of the tissue cell in slot `s` into `out`: one thread.
+extern "C" __global__ void sink_of(const Arrays a, u64 s, double* out) {
+    out[0] = tissue_in_flow(a, s);
+    out[1] = (double)a.source[s];
 }

@@ -482,7 +482,9 @@ impl Transport {
     ///
     /// Errors: [`VoxelError::Contract`] for a field the voxel transport does not take
     /// ([`voxel_field`]), an inflow table that is no table, a `precision` other than the flows',
-    /// flows of another problem and a step that is not finite and positive; [`VoxelError::Step`]
+    /// flows of another problem, a step that is not finite and positive and a step at which a
+    /// tissue cell's sink exceeds what its in-flow carries (the CPU's [`TransportPlan::with_step`],
+    /// naming the voxel of the first such cell, its in-flow and its source); [`VoxelError::Step`]
     /// for a step above the diffusion bound, naming the field, the bound and the voxel of its
     /// worst cell ([`check_step`]); [`VoxelError::Memory`] where the transport does not fit the
     /// device beside its flows; [`VoxelError::Cuda`] where NVRTC or the driver fail.
@@ -531,6 +533,9 @@ impl Transport {
             // The host names the voxel of the worst cell, the bound its own.
             check_step(problem, field, dt)?;
             plan::step_within(&field.id, dt, bound, NO_VOXEL, dims)?;
+        }
+        if let Some((voxel, q_in, source)) = state.uncarried_sink(dt)? {
+            return Err(plan::sink_error(dims, voxel, q_in, source, dt));
         }
         let depth = match (advect, cells) {
             (_, 0) => 0,

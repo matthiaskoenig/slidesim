@@ -439,10 +439,14 @@ where the voxel's bit is set (every voxel where the source has no bits), the bit
 that phase alone. The cell's slot holds the source in `REAL`, and its continuity residual net of
 the source as the slot holds it. The sweep takes \(q_{\text{out}} = q_{\text{in}} + Q_c\) where the
 flows hold a source and \(q_{\text{in}}\) where they hold none, the CPU's operations either way; a
-field that is not advected reads no source. In double the GPU equals the CPU to the bit with
-sources too (tests on channels whose flows carry a secretion or a sink, a channel with the source
-on half its voxels, and set 10 with trees at 1000 um with a sink its flows do not carry), and in
-single the balance closes to 1.8e-16.
+field that is not advected reads no source. A transport on the device refuses a step at which a
+tissue cell's sink exceeds what its in-flow carries, \(S_c + \Delta t\, q_{\text{out}} \le 0\),
+with the CPU's error naming the first such cell's voxel: the flows are checked once per field's
+storage and step longer than the last one carried, the first voxel found by an integer minimum
+over the voxels. In double the GPU equals the CPU to the bit with sources too (tests on channels
+whose flows carry a secretion or a sink, a channel with the source on half its voxels, and set 10
+with trees at 1000 um with a sink its flows do not carry), and in single the balance closes to
+1.8e-16.
 
 **Precision.** In single precision the concentrations are `float`, with the cell's sums and its
 update in double and the new value rounded once. The part the rounding leaves out stays in the
@@ -525,8 +529,10 @@ it with the output), so the sweep takes 72.0, 71.8, 71.8 and 98.2, and the estim
 of its buffers on the budget's basis, the graph of a step included, 75.7, 72.5 (at 100 um) and
 98.7. Each is at most 100, as the design allows; a transport that is dropped gives its memory back
 to the driver. These studies have no volume source: with one the flows hold 4 more bytes a cell in
-single (8 in double), which the estimate counts, and the build the voxels' bits of the source, a
-bit a voxel, while it computes the cells' sources. The least free memory of set 1000's run, the
+single (8 in double), and the build the voxels' bits of the source, a bit a voxel, while it
+computes the cells' sources. The build's own check counts both; the estimate from the sizes counts
+them where the sizes carry the source, which a run's check before the perfusion's solve does not
+yet do (its problem carries no source). The least free memory of set 1000's run, the
 minimum of samples of `nvidia-smi` every 100 ms (the CUDA context of 0.4 GB and the graph
 included), was about 3.3 GB of the card's 25.3 GB, 13 %.
 
