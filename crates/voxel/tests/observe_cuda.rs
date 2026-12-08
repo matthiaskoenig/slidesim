@@ -547,7 +547,7 @@ fn with_cells(
     end: f64,
 ) -> (Transport, Cells) {
     let mut transport = perfused.gpu(dev, precision);
-    let mut cells = Cells::new(Arc::clone(model), &mut transport, THREADS, precision).unwrap();
+    let mut cells = Cells::new(Arc::clone(model), &mut transport, 0.0, THREADS, precision).unwrap();
     let mut t = 0.0;
     while t < end {
         transport.advance(t + SPLIT / 2.0).unwrap();
@@ -1091,8 +1091,22 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     let model = Arc::new(gadoxetate().0);
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"), true);
     let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
-    let on_cpu = Cells::new(Arc::clone(&model), &mut cpu, THREADS, Precision::Double).unwrap();
-    let on_gpu = Cells::new(Arc::clone(&model), &mut gpu, THREADS, Precision::Double).unwrap();
+    let on_cpu = Cells::new(
+        Arc::clone(&model),
+        &mut cpu,
+        0.0,
+        THREADS,
+        Precision::Double,
+    )
+    .unwrap();
+    let on_gpu = Cells::new(
+        Arc::clone(&model),
+        &mut gpu,
+        0.0,
+        THREADS,
+        Precision::Double,
+    )
+    .unwrap();
     let observation = perfused.observation(&dev, Some(&model), Precision::Double);
     for (transport, cells) in [(&gpu, &on_cpu), (&cpu, &on_gpu)] {
         let Err(e) = observation.at(&[transport], Some(cells)) else {

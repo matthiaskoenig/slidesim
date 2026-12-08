@@ -9,15 +9,15 @@ mod common;
 use std::sync::Arc;
 
 use common::cells::{
-    POROSITY, VOXEL_UM, cubic_model, engine_states, gadoxetate, inline_model, inner, size,
-    still_field, tissue_box, tissue_fractions,
+    CUBIC_FAILING, POROSITY, SHARES, VOXEL_UM, bile_cells, cubic_model, engine_states, gadoxetate,
+    inline_model, inner, size, still_field, tissue_box, tissue_fractions,
 };
 use common::reference::Case;
 use common::sweep::random_state;
 use common::transport::{field, plan_at, set_10_flow};
 use contracts::{Precision, VoxelOptions};
 use voxel::cells::coupling::{CellReal, CellScratch, CellState, HostIntegrator, Voxel, couple};
-use voxel::cells::{CELL_MAX_STEPS, CellModel, Cells};
+use voxel::cells::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel, Cells, PhaseShares};
 use voxel::perfusion::PerfusionSolution;
 use voxel::transport::Transport;
 use voxel::{PerfusionProblem, VoxelError};
@@ -91,7 +91,14 @@ fn a_closed_voxel_follows_the_cell_model() {
     let mut transport = closed(&problem, &flow, 0.5, 1);
     let (model, sbml) = gadoxetate();
     let model = Arc::new(model);
-    let mut cells = Cells::new(Arc::clone(&model), &mut transport, 1, Precision::Double).unwrap();
+    let mut cells = Cells::new(
+        Arc::clone(&model),
+        &mut transport,
+        0.0,
+        1,
+        Precision::Double,
+    )
+    .unwrap();
     for s in 0..360 {
         split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
     }
@@ -151,7 +158,7 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
         let before = storage * u + volume * in_cell(&model, &stored);
         let voxel = Voxel {
             tissue: t as f32,
-            porosity: POROSITY,
+            shares: SHARES,
             volume,
             storage: POROSITY * f64::from(t as f32) * volume,
         };
@@ -174,7 +181,7 @@ fn the_cell_step_conserves_each_voxel_to_1e_12() {
     transport
         .set_state(&random_state(transport.cells(), 13))
         .unwrap();
-    let mut cells = Cells::new(Arc::new(model), &mut transport, 1, Precision::Double).unwrap();
+    let mut cells = Cells::new(Arc::new(model), &mut transport, 0.0, 1, Precision::Double).unwrap();
     let total = |transport: &Transport, cells: &Cells| {
         transport.amounts().unwrap().blood + cells.amounts().unwrap().coupled
     };
@@ -213,7 +220,7 @@ fn a_single_cell_step_closes_each_voxel_with_its_register() {
         let storage = POROSITY * t * volume;
         let voxel = Voxel {
             tissue: t as f32,
-            porosity: POROSITY,
+            shares: SHARES,
             volume,
             storage: POROSITY * f64::from(t as f32) * volume,
         };
@@ -257,7 +264,14 @@ fn no_state_goes_negative() {
     let (mut model, _) = gadoxetate();
     model.rtol = 1e-4;
     let model = Arc::new(model);
-    let mut cells = Cells::new(Arc::clone(&model), &mut transport, 1, Precision::Double).unwrap();
+    let mut cells = Cells::new(
+        Arc::clone(&model),
+        &mut transport,
+        0.0,
+        1,
+        Precision::Double,
+    )
+    .unwrap();
     for s in 0..12 {
         split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
         let blood = transport.state().unwrap();
@@ -293,7 +307,14 @@ fn a_voxel_without_agent_stays_without_agent() {
     let mut transport = Transport::new(plan, 1).unwrap();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
-    let mut cells = Cells::new(Arc::clone(&model), &mut transport, 1, Precision::Double).unwrap();
+    let mut cells = Cells::new(
+        Arc::clone(&model),
+        &mut transport,
+        0.0,
+        1,
+        Precision::Double,
+    )
+    .unwrap();
     for s in 0..5 {
         split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
         assert!(transport.state().unwrap().iter().all(|&u| u == 0.0));
@@ -345,7 +366,7 @@ fn voxels_without_tissue_hold_no_cell() {
     let beads = problem.bead_tag.iter().filter(|&&b| b != 0).count();
     assert!(beads > 0);
     let (model, _) = gadoxetate();
-    let mut cells = Cells::new(Arc::new(model), &mut transport, 1, Precision::Double).unwrap();
+    let mut cells = Cells::new(Arc::new(model), &mut transport, 0.0, 1, Precision::Double).unwrap();
     let mut largest = 0.0f32;
     for s in 0..12 {
         split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
@@ -368,18 +389,24 @@ fn voxels_without_tissue_hold_no_cell() {
     assert!(largest > 0.0, "the thin voxel took up nothing");
 }
 
-/// The error of the first split step of the closed box at 0.5 mM on `threads` threads with the
-/// cell model `model`, the inner voxels `thin` of 1 % tissue and the others of tissue alone.
-fn first_split_step(model: &Arc<CellModel>, thin: &[[usize; 3]], threads: usize) -> VoxelError {
-    let (mut problem, flow) = tissue_box(|_| 1.0);
-    for &ijk in thin {
-        let at = problem.grid.index(ijk);
-        std::sync::Arc::make_mut(&mut problem.fractions.tissue)[at] = 0.01;
-    }
+/// The error of the first split step of the closed box of tissue alone on `threads` threads with
+/// the cell model `model`, the blood of the inner voxels `failing` at [`CUBIC_FAILING`] mM and
+/// that of the others at 0.5 mM.
+fn first_split_step(model: &Arc<CellModel>, failing: &[[usize; 3]], threads: usize) -> VoxelError {
+    let (problem, flow) = tissue_box(|_| 1.0);
     let mut transport = closed(&problem, &flow, 0.5, threads);
+    // The tissue cells are the inner voxels in their order; the box has no nodes.
+    let cells = inner(&problem);
+    let mut blood = transport.state().unwrap();
+    for &ijk in failing {
+        let at = problem.grid.index(ijk);
+        blood[cells.iter().position(|&v| v == at).unwrap()] = CUBIC_FAILING;
+    }
+    transport.set_state(&blood).unwrap();
     let mut cells = Cells::new(
         Arc::clone(model),
         &mut transport,
+        0.0,
         threads,
         Precision::Double,
     )
@@ -389,7 +416,7 @@ fn first_split_step(model: &Arc<CellModel>, thin: &[[usize; 3]], threads: usize)
 
 #[test]
 fn a_failing_cell_model_names_its_voxel() {
-    // A voxel of 1 % tissue fails, the others step on: with the budget of step attempts its step
+    // A voxel of much blood fails, the others step on: with the budget of step attempts its step
     // falls below 1e-10 of the interval (after about 200 attempts), with 100 attempts it runs out
     // of them first (the others take about 30).
     for (max_steps, reason) in [
@@ -401,13 +428,13 @@ fn a_failing_cell_model_names_its_voxel() {
             ..cubic_model("cells")
         });
         for threads in [1, 4] {
-            for (thin, named) in [
+            for (failing, named) in [
                 (vec![[3, 2, 2]], [3, 2, 2]),
                 (vec![[3, 2, 2], [2, 1, 1]], [2, 1, 1]),
             ] {
-                let error = first_split_step(&model, &thin, threads);
+                let error = first_split_step(&model, &failing, threads);
                 let message = error.to_string();
-                eprintln!("{threads} threads, thin {thin:?}: {message}");
+                eprintln!("{threads} threads, failing {failing:?}: {message}");
                 assert!(
                     matches!(&error, VoxelError::CellStep { voxel, t0, t1, reason: r }
                         if *voxel == named && *t0 == 0.0 && *t1 == SPLIT && r == reason),
@@ -429,8 +456,14 @@ fn the_cell_step_is_bitwise_alike_on_one_and_four_threads() {
     let run = |threads: usize| {
         let (mut transport, _) = set_10_bolus(threads, |_| {});
         let (model, _) = gadoxetate();
-        let mut cells =
-            Cells::new(Arc::new(model), &mut transport, threads, Precision::Double).unwrap();
+        let mut cells = Cells::new(
+            Arc::new(model),
+            &mut transport,
+            0.0,
+            threads,
+            Precision::Double,
+        )
+        .unwrap();
         for s in 0..12 {
             split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
         }
@@ -451,10 +484,13 @@ fn the_cell_step_is_bitwise_alike_on_one_and_four_threads() {
     assert!(run(1) == run(4), "the cells differ on one and four threads");
 }
 
-/// A cell model of the chain `S -> P -> Q`, each of mass action, at 100 and 1e5 per min: the
-/// coupled species `S` (in `Vb`) goes into the cells (`P` and `Q` in `Vc`), and both `S` and `P`
-/// fall to 0 within a split step. At rtol 1e-2 and atol 1e-4 Rodas3 overshoots below 0: without
-/// the clamp of the coupled step, `P` ends the first split step of 0.5 mM at -1.3e-10 (measured).
+/// A cell model of the chain `S -> P -> Q`, each of mass action, at 100 per min of the blood's
+/// concentration and 1e5 per min of the cells' in a voxel of tissue alone (rates `k V [S]` of the
+/// amounts of 100 / 0.15 and 1e5 / 0.85 per min): the coupled species `S` (in `Vb`) goes into the
+/// cells (`P` and `Q` in `Vc`), and both `S` and `P` fall to 0 within a split step. At rtol 1e-2
+/// and atol 1e-4 of the amounts (`cells.atol` 1e-4 / 0.15 of the blood's concentration) Rodas3
+/// overshoots below 0: without the clamp of the coupled step, `P` ends the first split step of
+/// 0.5 mM at -1.3e-10 (measured).
 fn chain_model() -> CellModel {
     let math = r#"xmlns="http://www.w3.org/1998/Math/MathML""#;
     let species = |id: &str, c: &str| {
@@ -465,24 +501,26 @@ fn chain_model() -> CellModel {
     let reference = |id: &str| {
         format!(r#"<speciesReference species="{id}" stoichiometry="1" constant="true"/>"#)
     };
-    let reaction = |id: &str, from: &str, to: &str, k: &str| {
+    // Of the amount: `k V [from]` with `V` the compartment of `from`.
+    let reaction = |id: &str, from: &str, to: &str, k: &str, v: &str| {
         format!(
-            r#"<reaction id="{id}" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts><kineticLaw><math {math}><apply><times/><ci>{k}</ci><ci>{from}</ci></apply></math></kineticLaw></reaction>"#,
+            r#"<reaction id="{id}" reversible="false"><listOfReactants>{}</listOfReactants><listOfProducts>{}</listOfProducts><kineticLaw><math {math}><apply><times/><ci>{k}</ci><ci>{v}</ci><ci>{from}</ci></apply></math></kineticLaw></reaction>"#,
             reference(from),
             reference(to)
         )
     };
+    let (k1, k2) = (100.0 / POROSITY, 1e5 / (1.0 - POROSITY));
     let sbml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="chain"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{}{}{}</listOfSpecies><listOfParameters><parameter id="k1" value="100" constant="true"/><parameter id="k2" value="1e5" constant="true"/></listOfParameters><listOfReactions>{}{}</listOfReactions></model></sbml>"#,
+        r#"<?xml version="1.0" encoding="UTF-8"?><sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" level="3" version="2"><model id="chain"><listOfCompartments><compartment id="Vb" size="1" constant="true"/><compartment id="Vc" size="1" constant="true"/></listOfCompartments><listOfSpecies>{}{}{}</listOfSpecies><listOfParameters><parameter id="k1" value="{k1:e}" constant="true"/><parameter id="k2" value="{k2:e}" constant="true"/></listOfParameters><listOfReactions>{}{}</listOfReactions></model></sbml>"#,
         species("S", "Vb"),
         species("P", "Vc"),
         species("Q", "Vc"),
-        reaction("r1", "S", "P", "k1"),
-        reaction("r2", "P", "Q", "k2"),
+        reaction("r1", "S", "P", "k1", "Vb"),
+        reaction("r2", "P", "Q", "k2", "Vc"),
     );
     let mut model = inline_model("cells", "chain", &sbml);
     model.rtol = 1e-2;
-    model.atol = 1e-4;
+    model.atol = 1e-4 / POROSITY;
     model
 }
 
@@ -499,7 +537,7 @@ fn a_state_overshooting_below_0_is_clamped_and_the_voxel_still_closes() {
     let storage = POROSITY * volume;
     let voxel = Voxel {
         tissue: 1.0,
-        porosity: POROSITY,
+        shares: SHARES,
         volume,
         storage: POROSITY * volume,
     };
@@ -550,7 +588,7 @@ fn split_step_from<R: CellReal>(model: &CellModel, h: f64) -> (i32, u64) {
     let volume = VOXEL_UM.powi(3);
     let voxel = Voxel {
         tissue: 1.0,
-        porosity: POROSITY,
+        shares: SHARES,
         volume,
         storage: POROSITY * volume,
     };
@@ -583,4 +621,196 @@ fn a_kept_step_below_the_smallest_step_of_the_split_step_still_steps() {
         assert_eq!(status, 0, "{precision}");
         assert!(accepted > 0, "{precision}");
     }
+}
+
+/// The gadoxetate models with their phases: the plain model of set 10's study (blood 0.15, no
+/// bile) and the variant of the bile phase (blood 0.15, bile 0.005).
+fn gadoxetate_models() -> [(&'static str, CellModel, PhaseShares); 2] {
+    let (bile_spec, dir) = bile_cells();
+    let variant = CellModel::load(&bile_spec, &dir).unwrap();
+    let with_bile = PhaseShares {
+        blood: POROSITY,
+        bile: 0.005,
+    };
+    [
+        ("plain", gadoxetate().0, SHARES),
+        ("bile variant", variant, with_bile),
+    ]
+}
+
+/// What one voxel did through `couple` in `R`: per state its value at the end (the blood's
+/// concentration, then each stored state's concentration in its compartment, a state of a
+/// compartment of a fixed size its amount in units of the voxel's volume, another state its
+/// value) and the accepted and rejected step attempts.
+#[derive(Debug)]
+struct OneVoxel {
+    values: Vec<f64>,
+    accepted: u64,
+    rejected: u64,
+}
+
+/// One voxel of tissue 0.9 and `h` um of `model` with the phases `shares` through `couple` in
+/// `R`: 0.5 mM of blood, the cell at its start, 30 min in split steps of 5 s, the cell's step
+/// kept from one to the next.
+fn one_voxel<R: CellReal>(model: &CellModel, shares: PhaseShares, h: f64) -> OneVoxel {
+    let integrator = HostIntegrator::<R>::new(model).unwrap();
+    let mut scratch = CellScratch::new(model);
+    let tissue = 0.9f32;
+    let (t, volume) = (f64::from(tissue), h.powi(3));
+    let voxel = Voxel {
+        tissue,
+        shares,
+        volume,
+        storage: shares.blood * t * volume,
+    };
+    let size = |k: usize| voxel::cells::size(model, shares, k, t, volume);
+    let mut stored: Vec<R> = (model.stored.iter())
+        .map(|&k| match model.initial[k] {
+            CellInitial::Concentration(c) => R::of(c * size(k)),
+            CellInitial::Value(v) => R::of(v),
+        })
+        .collect();
+    let (mut u, mut register, mut h) = (R::of(0.5), 0.0, R::default());
+    let (mut accepted, mut rejected) = (0, 0);
+    for s in 0..360 {
+        let cell = CellState {
+            u: &mut u,
+            register: &mut register,
+            stored: &mut stored,
+            h: &mut h,
+        };
+        let t0 = SPLIT * s as f64;
+        let coupled = couple(
+            model,
+            &integrator,
+            t0,
+            t0 + SPLIT,
+            voxel,
+            cell,
+            &mut scratch,
+        );
+        assert_eq!(coupled.status, 0, "split step {s}");
+        accepted += coupled.accepted;
+        rejected += coupled.rejected;
+    }
+    let values = std::iter::once(u.into())
+        .chain((model.stored.iter().zip(&stored)).map(|(&k, &y)| {
+            let y: f64 = y.into();
+            match model.compartment[k] {
+                CellCompartment::Fixed(_) => y,
+                _ => y / size(k),
+            }
+        }))
+        .collect();
+    OneVoxel {
+        values,
+        accepted,
+        rejected,
+    }
+}
+
+/// The largest difference of `ours` from `theirs` relative to each value of `theirs` (0 where
+/// both are 0), and the place of it.
+fn worst_relative(ours: &[f64], theirs: &[f64]) -> (f64, usize) {
+    (ours.iter().zip(theirs).enumerate())
+        .map(|(i, (&a, &b))| match (a - b).abs() {
+            0.0 => (0.0, i),
+            d => (d / b.abs(), i),
+        })
+        .fold((0.0, 0), |worst, x| if x.0 > worst.0 { x } else { worst })
+}
+
+#[test]
+fn the_cells_take_the_same_steps_at_any_voxel_size() {
+    // The model's compartments are the voxel's phases in units of its volume, and `cells.atol`
+    // is a concentration: a voxel of 100 um and one of 400 um (64 times its volume) take the
+    // same steps to the same concentrations. A compartment of a fixed size holds its litres in
+    // every voxel, so its state is compared as the amount per voxel volume, which is the same.
+    for (name, model, shares) in gadoxetate_models() {
+        let large = one_voxel::<f64>(&model, shares, 400.0);
+        let small = one_voxel::<f64>(&model, shares, 100.0);
+        let (worst, at) = worst_relative(&small.values, &large.values);
+        eprintln!(
+            "{name}: {} accepted, {} rejected; worst relative difference {worst:.3e} (value {at})",
+            large.accepted, large.rejected
+        );
+        assert_eq!(
+            (small.accepted, small.rejected),
+            (large.accepted, large.rejected),
+            "{name}"
+        );
+        assert!(worst <= 1e-12, "{name}: {worst:e} at value {at}");
+    }
+}
+
+#[test]
+fn the_float_cells_hold_at_20_um() {
+    // A voxel of 20 um (8e-12 L, the blood about 1e-12 L, its amounts about 1e-12 mmol) in
+    // single precision at rtol 1e-4: its concentrations follow those in double to 1e-3, and it
+    // takes the steps the voxel of 400 um takes in single.
+    for (name, model, shares) in gadoxetate_models() {
+        let single = CellModel {
+            rtol: 1e-4,
+            ..model.clone()
+        };
+        let small = one_voxel::<f32>(&single, shares, 20.0);
+        let large = one_voxel::<f32>(&single, shares, 400.0);
+        let double = one_voxel::<f64>(&model, shares, 20.0);
+        let (worst, at) = worst_relative(&small.values, &double.values);
+        eprintln!(
+            "{name}: single {} accepted, {} rejected; worst relative difference from double \
+             {worst:.3e} (value {at})",
+            small.accepted, small.rejected
+        );
+        assert_eq!(
+            (small.accepted, small.rejected),
+            (large.accepted, large.rejected),
+            "{name}"
+        );
+        assert!(worst <= 1e-3, "{name}: {worst:e} at value {at}");
+    }
+}
+
+#[test]
+fn a_bile_compartment_needs_a_bile_share_of_the_tissue() {
+    // The variant's bile compartment is the bile's share of the tissue: cells without bile are
+    // refused, and so are shares which leave the hepatocytes nothing.
+    let (problem, flow) = tissue_box(|_| 1.0);
+    let (spec, dir) = bile_cells();
+    let model = Arc::new(CellModel::load(&spec, &dir).unwrap());
+    for (bile, expected) in [
+        (
+            0.0,
+            "the cell model's bile compartment 'Vbi' (cells.volumes.bile)",
+        ),
+        (0.85, "leave the hepatocytes no share of the tissue"),
+        (1.0, "the bile's share of the tissue must be in [0, 1)"),
+        (f64::NAN, "the bile's share of the tissue must be in [0, 1)"),
+    ] {
+        let mut transport = closed(&problem, &flow, 0.5, 1);
+        let error = Cells::new(
+            Arc::clone(&model),
+            &mut transport,
+            bile,
+            1,
+            Precision::Double,
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        eprintln!("{bile}: {message}");
+        assert!(
+            matches!(error, VoxelError::Contract(_)) && message.contains(expected),
+            "{message}"
+        );
+    }
+    let mut transport = closed(&problem, &flow, 0.5, 1);
+    let mut cells = Cells::new(
+        Arc::clone(&model),
+        &mut transport,
+        0.005,
+        1,
+        Precision::Double,
+    )
+    .unwrap();
+    split_step(&mut transport, &mut cells, 0.0, SPLIT).unwrap();
 }

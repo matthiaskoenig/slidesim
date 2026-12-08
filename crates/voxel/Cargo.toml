@@ -21,6 +21,11 @@ rayon.workspace = true
 # the host for the CPU reference too, and the description of its states.
 sbmlsim-abi.workspace = true
 sbmlsim-c.workspace = true
+# The reader and the model representation of sbmlsim-core: a cell model's rates evaluated at
+# a point and at twice its volumes, the check that its concentrations do not depend on the
+# unit of its volumes.
+sbmlsim-ir.workspace = true
+sbmlsim-sbml.workspace = true
 # The solves' progress per iteration at the debug level, for whichever logger the caller installs.
 log = "0.4"
 serde_json = "1"

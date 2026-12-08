@@ -2527,6 +2527,8 @@ dependencies = [
  "sbmlsim-abi",
  "sbmlsim-c",
  "sbmlsim-engine",
+ "sbmlsim-ir",
+ "sbmlsim-sbml",
  "serde_json",
  "sha2",
  "thiserror",

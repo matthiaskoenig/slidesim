@@ -30,19 +30,41 @@ Each voxel \(v\) integrates its own initial value problem
 
 with the states \(\mathbf{y}_v\) of the model and the parameters \(\lambda_v\) of the
 voxel.
-The model's compartments take the voxel's shares, not its volumes, as the finite element study
-maps them: the plasma `Vext` is the voxel's blood share \(\phi\, \theta\), the liver `Vli` its
-cell share \((1 - \phi)\, \theta\). The model's amounts are thus per voxel volume \(H = h^3\):
-the voxel's blood volume is \(\phi\, \theta\, H\) and its cell volume \((1 - \phi)\, \theta\,
-H\). The species `ged_ext` of the model is the blood concentration of the field `ged`.
+The model's compartments are the voxel's phases in units of the voxel's volume \(H = h^3\): the
+plasma `Vext` is the voxel's blood share \(\phi\, \theta\), the liver `Vli` its hepatocytes'
+\((1 - \phi - \beta)\, \theta\) and, in the variant of the bile phase, the bile `Vbi` its bile
+share \(\beta\, \theta\) (\(\phi\) the porosity of the field, \(\beta\) the study's
+`bile.fraction`, 0 without bile, \(\theta\) the tissue fraction). In litres these are the
+voxel's \(\phi\, \theta\, H\), \((1 - \phi - \beta)\, \theta\, H\) and \(\beta\, \theta\, H\)
+times \(10^{-15}\) L per um^3 (`voxel::cells::LITRES_PER_UM3`, the one conversion). The shares
+give the concentrations of those litres because every rate of the model is homogeneous of degree
+1 in its compartments' sizes and amounts: scaling both by \(c\) scales the rate of each species
+by \(c\) and leaves its concentrations. The gadoxetate model is: each rate law is proportional to
+`Vli` (the uptake `GEDIM_OATP1B1` and `GEDIM_OATP1B3`, the export `GEDEX2PL` and the excretion
+`GEDEX`). The load of a cell model checks it, evaluating each reaction's rate at a point and at
+twice its compartments and amounts, and refuses a model whose rate does not double, naming the
+reaction. So the model's amounts are per voxel volume: times \(H \cdot 10^{-15}\) they are mmol,
+and an amount of the engine in mM um^3 times \(10^{-15}\) is one in mmol. The species `ged_ext`
+of the model is the blood concentration of the field `ged`.
 
-A species of any other compartment sits in a compartment of a fixed size, the model's default:
-gadoxetate's bile `ged_bi` in `Vbi` = 1 and its intestinal lumen `ged_lumen` in `Vlumen` = 0.1,
-beside the shares below 1 of the blood and the cells. These species stay internal states of the
-voxel, and they and their images `cells.ged_bi` and `cells.ged_lumen`
-([result/3](../../contracts.md#result3)) are model-internal amounts over that default size, not
-physical concentrations. A planned project, the biliary phase, gives the bile a share of the
-voxel of its own and makes the compartments physical volumes.
+A species of any other compartment sits in a compartment of a fixed size, the model's default in
+litres in every voxel, which the engine gives the model as that many litres over the voxel's,
+\(V / (H \cdot 10^{-15})\): the plain model's bile `ged_bi` in `Vbi` = 1 L and its intestinal
+lumen `ged_lumen` in `Vlumen` = 0.1 L. Their images `cells.ged_bi` and `cells.ged_lumen`
+([result/3](../../contracts.md#result3)) are concentrations in those litres. The model of the
+bile phase, `testdata/models/gdeobdtpa_liver_bile.xml` (generated from the plain model by
+`scripts/models/bile_variant.py`), drops the pass-through of the bile into the intestinal lumen
+(`GEDBIEX`, `ged_lumen`, `Vlumen`): its excreted gadoxetate stays in the bile, the voxel's
+\(\beta\, \theta\), and `ged_ext`, `ged` and `ged_bi` are one conservation law.
+
+**Tolerances.** `cells.atol` is a concentration in mM. The integrator's absolute tolerance, one
+number for every state of every voxel, is `cells.atol` times the smallest share of the tissue's
+phases (\(\phi\), \(\beta\) where above 0, \(1 - \phi - \beta\)), so the error control is that of
+the concentrations at a tolerance no looser than `cells.atol` in any phase, and does not depend
+on the voxel's size: a voxel of 100 um takes the same steps to the same concentrations as one of
+400 um, and in `float` one of 20 um (a blood of about \(10^{-12}\) L) the steps of one of 400 um
+(the tests `the_cells_take_the_same_steps_at_any_voxel_size` and
+`the_float_cells_hold_at_20_um`).
 
 ## Rodas3
 

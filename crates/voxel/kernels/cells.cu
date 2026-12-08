@@ -8,15 +8,22 @@
 // The program is the cell model's CUDA source (sbmlsim-core's `cuda` target, its per-point entry
 // CELL_POINT a `static inline __host__ __device__` function of this translation unit), the
 // model's constants the engine writes after it (the laws, the stored states, the parameters,
-// CELL_RTOL, CELL_ATOL; crates/voxel/src/cells/gpu.rs), reduce.cuh and this file; common.cuh
+// the fixed compartments' litres, CELL_RTOL, CELL_LITRES_PER_UM3; crates/voxel/src/cells/gpu.rs),
+// reduce.cuh and this file; common.cuh
 // before them all. The engine defines CELL_POINT, CELL_N (the states), CELL_LINK (the state of
 // the coupled species) and CELL_MAX_STEPS (the most step attempts of a voxel in a split step).
 //
 // The slots are the transport's (kernels/sweep.cu): a slot whose word has the NODE bit is a node
 // of the trees and holds no cell; a tissue cell's word is the bits of its tissue fraction, a
-// `float` above 0, and its storage `porosity * tissue * volume` in double. The stored states of
+// `float` above 0, and its storage `blood * tissue * volume` in double. The stored states of
 // the cells are `y[j * slots + s]` for the stored state j (the states but CELL_LINK, ascending)
 // and the slot s, each cell's step `h[s]`, in REAL.
+//
+// The model's point parameters are its compartments in units of the voxel's volume (the CPU's
+// `CellModel::point`): the blood `blood t`, the hepatocytes `(1 - blood - bile) t`, the bile
+// `bile t` (CELL_BILE), each fixed compartment its litres over the voxel's, `litres / (volume
+// CELL_LITRES_PER_UM3)`, then the study's parameters; the integrator's absolute tolerance is the
+// argument `atol` (`CellModel::integration_atol`).
 //
 // A split step of the cells (`couple`): per tissue cell its blood amount `A = S u + R` in double
 // (R the register, single precision alone), the coupled species `y[CELL_LINK] = REAL(A /
@@ -51,9 +58,11 @@ constexpr unsigned CELL_FAILURE = 0, CELL_ACCEPTED = 1, CELL_REJECTED = 2, CELL_
 // The arguments of the kernels: the Rust `cells::gpu::CellsArg`, field for field, 8 bytes each.
 struct Cells {
     u64 slots;         // the slots
-    double porosity;   // the field's porosity
+    double blood;      // the blood's share of the tissue, the field's porosity
+    double bile;       // the bile's share of the tissue, 0 without bile
     double volume;     // the volume of a voxel in um^3
     double span;       // the split step in the model's time, (t1 - t0) / time_unit_s
+    double atol;       // the integrator's absolute tolerance, in units of the voxel's volume
     REAL* u;           // per slot: the blood's concentration in mM
     double* reg;       // per slot: the register (single precision alone)
     const u32* word;   // per slot: its word
@@ -61,19 +70,22 @@ struct Cells {
     REAL* h;           // per slot: the cell's step in the model's time, 0 for an estimate
     u64* counts;       // the counts of the split step (above)
 };
-static_assert(sizeof(Cells) == 10 * 8, "the Rust CellsArg");
+static_assert(sizeof(Cells) == 12 * 8, "the Rust CellsArg");
 
-// The size of the compartment of the stored state j in a cell of the tissue fraction t: the
-// blood's share `porosity t`, the hepatocytes' `(1 - porosity) t`, a fixed size, or 1 for a state
-// which is no species (the CPU's `cells::cpu::size`).
+// The size of the compartment of the stored state j in a cell of the tissue fraction t, in units
+// of the voxel's volume: the blood's `blood t`, the hepatocytes' `(1 - blood - bile) t`, the
+// bile's `bile t`, a fixed compartment's litres over the voxel's, or 1 for a state which is no
+// species (the CPU's `cells::size`).
 __device__ __forceinline__ double cell_size(const Cells& a, int j, double t) {
     switch (CELL_COMPARTMENT[j]) {
         case 1:
-            return a.porosity * t;
+            return a.blood * t;
         case 2:
-            return (1.0 - a.porosity) * t;
+            return (1.0 - a.blood - a.bile) * t;
         case 3:
-            return CELL_FIXED[j];
+            return CELL_FIXED[j] / (a.volume * CELL_LITRES_PER_UM3);
+        case 4:
+            return a.bile * t;
         default:
             return 1.0;
     }
@@ -107,11 +119,16 @@ struct Counted {
 __device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
     Counted counted = {0, 0, 0.0};
     const double t = (double)t32;
-    const double storage = a.porosity * t * a.volume;
+    const double storage = a.blood * t * a.volume;
     REAL p[CELL_P];
-    p[0] = (REAL)(a.porosity * t);
-    p[1] = (REAL)((1.0 - a.porosity) * t);
-    for (int i = 2; i < CELL_P; i++) p[i] = (REAL)CELL_PARAMETER[i - 2];
+    p[0] = (REAL)(a.blood * t);
+    p[1] = (REAL)((1.0 - a.blood - a.bile) * t);
+    int next = 2;
+    if (CELL_BILE) p[next++] = (REAL)(a.bile * t);
+    for (int f = 0; f < CELL_FIXED_N; f++) {
+        p[next++] = (REAL)(CELL_FIXED_LITRES[f] / (a.volume * CELL_LITRES_PER_UM3));
+    }
+    for (int q = 0; next < CELL_P; next++, q++) p[next] = (REAL)CELL_PARAMETER[q];
     const double amount = storage * (double)a.u[s] + (CELL_SINGLE ? a.reg[s] : 0.0);
     REAL y[CELL_N];
     for (int k = 0; k < CELL_N; k++) y[k] = (REAL)0;
@@ -133,7 +150,7 @@ __device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
     int status = 0;
     int steps[2] = {0, 0};
     CELL_POINT(0, 1, (REAL)0, (REAL)a.span, y, p, &h, &status, steps, (REAL)CELL_RTOL,
-               (REAL)CELL_ATOL, CELL_MAX_STEPS);
+               (REAL)a.atol, CELL_MAX_STEPS);
     counted.accepted = (u64)steps[0];
     counted.rejected = (u64)steps[1];
     if (status != 0) {
@@ -160,7 +177,7 @@ __device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
             for (int i = CELL_LAW_START[l]; i < CELL_LAW_START[l + 1]; i++) {
                 weights += fabs(CELL_LAW_W[i]);
             }
-            const double least = CELL_ATOL * weights;
+            const double least = a.atol * weights;
             const double moved = fabs(totals[l] - sum) / fmax(totals[l], least);
             counted.projection = fmax(counted.projection, moved);
         }

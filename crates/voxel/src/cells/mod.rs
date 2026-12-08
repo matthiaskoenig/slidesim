@@ -10,6 +10,15 @@
 //! ([`Cells::step`]) is [`coupling::couple`] in every tissue voxel: on the CPU in blocks of
 //! cells on a pool of threads, in double ([`CpuCells`]); on a CUDA device one thread per cell,
 //! in the precision of the transport ([`DeviceCells`]), in double within 1e-10 of the CPU.
+//!
+//! The model's compartments are the voxel's phases in units of the voxel's volume `h^3`: the
+//! blood `phi t`, the hepatocytes `(1 - phi - beta) t` and the bile `beta t` of the tissue
+//! fraction `t` ([`PhaseShares`]), a compartment of a fixed size its litres over the voxel's
+//! (`h^3` [`LITRES_PER_UM3`]). Every rate of the model is homogeneous of degree 1 in its
+//! compartments' sizes and amounts ([`CellModel::load`] refuses another), so its concentrations
+//! are those of its compartments in litres, `phi t h^3 LITRES_PER_UM3` L and so on, and its
+//! amounts times `h^3 LITRES_PER_UM3` are mmol ([`physical`]). `cells.atol` is a concentration
+//! ([`CellModel::integration_atol`]), so the error control does not depend on the voxel's size.
 
 pub mod coupling;
 mod cpu;
@@ -28,8 +37,10 @@ pub(crate) use cpu::{coupled, coupled_terms};
 pub use gpu::DeviceCells;
 pub use model::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel};
 
-/// The amounts in the cells, in mM um^3, each a sum over the voxels per fixed brick of the grid
-/// ([`crate::reduce::grid_sum`] of [`crate::reduce::Neumaier`]) times the voxel volume `H`.
+/// The amounts in the cells, in mM um^3 (times [`LITRES_PER_UM3`] in mmol, [`physical`]), each a
+/// sum over the voxels per fixed brick of the grid ([`crate::reduce::grid_sum`] of
+/// [`crate::reduce::Neumaier`]) times the voxel volume `H`: the model's amounts are in units of
+/// the voxel's volume.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellAmounts {
     /// Per species state the cells store ([`CellModel::stored`], [`CellModel::species`]), in
@@ -77,20 +88,25 @@ fn invalid(message: String) -> VoxelError {
 impl Cells {
     /// The cells of the tissue cells of `transport` with the cell model `model` in `precision`,
     /// where the transport runs (on the CPU on `threads` threads, on a CUDA device in the
-    /// precision of its flows): each cell's stored states from [`CellModel::initial`] in its
-    /// voxel (a species' concentration times its compartment's share of the voxel), its step 0.
+    /// precision of its flows), the bile `bile` of the tissue (`bile.fraction` of the study, 0
+    /// without its `bile`) and the blood the porosity of the transport's field
+    /// ([`PhaseShares`]): each cell's stored states from [`CellModel::initial`] in its voxel (a
+    /// species' concentration times its compartment's size, [`size`]), its step 0.
     ///
-    /// Errors: [`VoxelError::Contract`] for a transport of another field than the model's, 0
-    /// threads on the CPU, single precision on the CPU (which runs the transport and the cells in
-    /// double) and on a CUDA device another precision than the flows'; [`VoxelError::Cells`]
-    /// where the host build of the model fails or a constant of the model is not finite (on a
-    /// device); [`VoxelError::Solver`] where the pool cannot be built; [`VoxelError::Memory`]
-    /// where the cells do not fit the device's free memory
-    /// ([`crate::cuda::memory::cells_bytes`]), checked before they allocate; [`VoxelError::Cuda`]
-    /// where NVRTC or the driver fail.
+    /// Errors: [`VoxelError::Contract`] for a transport of another field than the model's, a
+    /// bile share which is not finite or not in `[0, 1)`, a bile share above 0 which leaves the
+    /// hepatocytes nothing (`phi + beta >= 1`), a model with a bile compartment
+    /// (`cells.volumes.bile`) and a bile share of 0, 0 threads on the CPU, single precision on
+    /// the CPU (which runs the transport and the cells in double) and on a CUDA device another
+    /// precision than the flows'; [`VoxelError::Cells`] where the host build of the model fails
+    /// or a constant of the model is not finite (on a device); [`VoxelError::Solver`] where the
+    /// pool cannot be built; [`VoxelError::Memory`] where the cells do not fit the device's free
+    /// memory ([`crate::cuda::memory::cells_bytes`]), checked before they allocate;
+    /// [`VoxelError::Cuda`] where NVRTC or the driver fail.
     pub fn new(
         model: Arc<CellModel>,
         transport: &mut Transport,
+        bile: f64,
         threads: usize,
         precision: Precision,
     ) -> Result<Cells, VoxelError> {
@@ -101,8 +117,13 @@ impl Cells {
                 transport.field()
             )));
         }
+        let shares = |blood: f64| {
+            let shares = PhaseShares { blood, bile };
+            check_shares(&model, shares).map(|()| shares)
+        };
         match transport.blood() {
             Blood::Cpu { plan, .. } => {
+                let shares = shares(plan.porosity)?;
                 if threads == 0 {
                     return Err(invalid(
                         "the cells on the CPU need at least 1 thread, got 0 threads".into(),
@@ -114,9 +135,15 @@ impl Cells {
                          {precision:?}"
                     )));
                 }
-                Ok(Cells::Cpu(CpuCells::new(model, Arc::clone(plan), threads)?))
+                Ok(Cells::Cpu(CpuCells::new(
+                    model,
+                    Arc::clone(plan),
+                    shares,
+                    threads,
+                )?))
             }
             Blood::Cuda { blood, flows } => {
+                let shares = shares(blood.porosity)?;
                 let theirs = if blood.single {
                     Precision::Single
                 } else {
@@ -128,7 +155,7 @@ impl Cells {
                          {theirs:?}, got {precision:?}"
                     )));
                 }
-                Ok(Cells::Cuda(DeviceCells::new(model, &blood, flows)?))
+                Ok(Cells::Cuda(DeviceCells::new(model, &blood, flows, shares)?))
             }
         }
     }
@@ -175,8 +202,8 @@ impl Cells {
     }
 
     /// Per stored state ([`CellModel::stored`]) its concentration in its compartment per voxel
-    /// ([`crate::Grid::index`] order): a species' amount over its compartment's share of the
-    /// voxel (or its fixed size), another state's value; NaN in a voxel without a cell. Every
+    /// ([`crate::Grid::index`] order): a species' amount over its compartment's size ([`size`]),
+    /// another state's value; NaN in a voxel without a cell. Every
     /// state at once ([`Cells::each_state`] holds one at a time).
     ///
     /// Errors: none on the CPU; [`VoxelError::Cuda`] where a copy fails.
@@ -306,6 +333,34 @@ pub(crate) fn build(
     }
 }
 
+/// Checks the phases `shares` of the cells of `model`: a bile share finite and in `[0, 1)`, one
+/// above 0 leaving the hepatocytes a share above 0, and one above 0 where the model has a bile
+/// compartment, which it sizes.
+///
+/// Errors: [`VoxelError::Contract`] naming the shares.
+fn check_shares(model: &CellModel, shares: PhaseShares) -> Result<(), VoxelError> {
+    let PhaseShares { blood, bile } = shares;
+    if !(bile.is_finite() && (0.0..1.0).contains(&bile)) {
+        return Err(invalid(format!(
+            "the bile's share of the tissue must be in [0, 1), got {bile}"
+        )));
+    }
+    if bile > 0.0 && shares.cells() <= 0.0 {
+        return Err(invalid(format!(
+            "the blood's share {blood} and the bile's {bile} leave the hepatocytes no share of \
+             the tissue: their sum must be below 1"
+        )));
+    }
+    if model.bile && bile == 0.0 {
+        return Err(invalid(format!(
+            "the cell model's bile compartment '{}' (cells.volumes.bile) is the bile's share of \
+             the tissue, and the cells have none (a study without bile)",
+            model.source.parameter_ids[2]
+        )));
+    }
+    Ok(())
+}
+
 /// The error of a step with the blood of a transport other than the cells'.
 fn other_transport() -> VoxelError {
     invalid("the cells step with the blood of the transport they were made for".into())
@@ -340,14 +395,59 @@ pub(crate) fn failure(
     }
 }
 
-/// The size of the compartment of the state `k` of `model` in a voxel of the tissue fraction `t`
-/// of a field of the porosity `porosity`: the voxel's blood or hepatocytes as their share of the
-/// voxel, a fixed size, or 1 for a state which is no species.
-pub(crate) fn size(model: &CellModel, porosity: f64, k: usize, t: f64) -> f64 {
+/// Litres per um^3, the one conversion of the voxel's volumes (um^3) to the cell model's units
+/// (litres, and so mmol for its amounts in mM): a voxel of `h` um holds `h^3 LITRES_PER_UM3` L.
+pub const LITRES_PER_UM3: f64 = 1e-15;
+
+/// The shares of a voxel's tissue its phases take: the blood `phi` (the porosity of the cells'
+/// field), the bile `beta` (`bile.fraction` of the study, 0 without its `bile`) and the
+/// hepatocytes the rest, `1 - phi - beta`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhaseShares {
+    /// The blood's share `phi` of the tissue.
+    pub blood: f64,
+    /// The bile's share `beta` of the tissue, 0 without the study's `bile`.
+    pub bile: f64,
+}
+
+impl PhaseShares {
+    /// The hepatocytes' share of the tissue, `1 - phi - beta`.
+    pub fn cells(&self) -> f64 {
+        1.0 - self.blood - self.bile
+    }
+
+    /// The smallest share above 0 of the blood, the bile and the hepatocytes: the factor which
+    /// turns `cells.atol`, a concentration, into the integrator's absolute tolerance of an
+    /// amount in units of the voxel's volume ([`CellModel::integration_atol`]); 1 where none is
+    /// above 0.
+    pub fn least(&self) -> f64 {
+        [self.blood, self.bile, self.cells()]
+            .into_iter()
+            .filter(|&share| share > 0.0)
+            .fold(1.0, f64::min)
+    }
+}
+
+/// The size of the compartment of the state `k` of `model` in a voxel of the tissue fraction
+/// `tissue` and the phases `shares`, `volume_um3` um^3 in all, in units of the voxel's volume
+/// (the model's sizes, [`CellModel::point`]): the blood's `phi t`, the hepatocytes' `(1 - phi -
+/// beta) t`, the bile's `beta t`, a fixed compartment its litres over the voxel's litres, or 1
+/// for a state which is no species. The value of a state over it is its concentration; times
+/// the voxel's litres ([`physical`]) it is the compartment's size in litres.
+pub fn size(model: &CellModel, shares: PhaseShares, k: usize, tissue: f64, volume_um3: f64) -> f64 {
     match model.compartment[k] {
-        CellCompartment::Blood => porosity * t,
-        CellCompartment::Cells => (1.0 - porosity) * t,
-        CellCompartment::Fixed(size) => size,
+        CellCompartment::Blood => shares.blood * tissue,
+        CellCompartment::Cells => shares.cells() * tissue,
+        CellCompartment::Bile => shares.bile * tissue,
+        CellCompartment::Fixed(litres) => litres / (volume_um3 * LITRES_PER_UM3),
         CellCompartment::None => 1.0,
     }
+}
+
+/// A value of the cell model in units of the voxel's volume, `volume_um3` um^3, in the model's
+/// own units: a compartment's size ([`size`]) in litres, a species' amount in mmol (`value h^3
+/// LITRES_PER_UM3`). An amount of the engine in mM um^3 ([`CellAmounts`]) is
+/// `physical(amount, 1.0)` mmol.
+pub fn physical(value: f64, volume_um3: f64) -> f64 {
+    value * (volume_um3 * LITRES_PER_UM3)
 }

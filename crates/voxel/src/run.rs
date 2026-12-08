@@ -467,6 +467,7 @@ pub fn run_with(
                 let cells = Cells::new(
                     Arc::clone(model),
                     &mut fields[field].transport,
+                    study.bile.as_ref().map_or(0.0, |b| b.fraction),
                     threads.count,
                     on.precision_used(precision),
                 )?;

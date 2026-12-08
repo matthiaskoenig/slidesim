@@ -95,7 +95,9 @@ fn cell_images(model: &CellModel) -> Vec<(String, usize, ImageWeight)> {
         .map(|(j, &k)| {
             let weight = match model.compartment[k] {
                 CellCompartment::Blood => ImageWeight::Blood,
-                CellCompartment::Cells => ImageWeight::Cells,
+                // The bile's volume `beta t` is a constant multiple of the hepatocytes' `(1 - phi
+                // - beta) t`, so it weighs a block's mean as theirs does.
+                CellCompartment::Cells | CellCompartment::Bile => ImageWeight::Cells,
                 CellCompartment::Fixed(_) | CellCompartment::None => ImageWeight::Plain,
             };
             (format!("cells.{}", model.source.state_ids[k]), j, weight)
@@ -150,6 +152,7 @@ fn place(compartment: CellCompartment) -> &'static str {
     match compartment {
         CellCompartment::Blood => "the blood, cells.volumes.blood",
         CellCompartment::Cells => "the cells",
+        CellCompartment::Bile => "the bile, cells.volumes.bile",
         CellCompartment::Fixed(_) => "a compartment of a fixed size",
         CellCompartment::None => "no compartment",
     }

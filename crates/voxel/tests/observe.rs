@@ -77,7 +77,7 @@ impl Observed {
         let mut transport = Transport::new(plan, 1).unwrap();
         let model = cells.then(|| Arc::new(gadoxetate().0));
         let cells = (model.as_ref()).map(|model| {
-            Cells::new(Arc::clone(model), &mut transport, 1, Precision::Double).unwrap()
+            Cells::new(Arc::clone(model), &mut transport, 0.0, 1, Precision::Double).unwrap()
         });
         let observation = Observation::new(
             &problem,
@@ -753,7 +753,7 @@ fn a_cell_state_is_weighted_by_its_compartment() {
                     .position(|id| id == state)
                     .unwrap();
                 match model.compartment[k] {
-                    CellCompartment::Cells => ImageWeight::Cells,
+                    CellCompartment::Cells | CellCompartment::Bile => ImageWeight::Cells,
                     CellCompartment::Blood => ImageWeight::Blood,
                     CellCompartment::Fixed(_) => ImageWeight::Plain,
                     CellCompartment::None => panic!("{name} is no species"),

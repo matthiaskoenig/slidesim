@@ -554,10 +554,10 @@ agents of the blood phase alone.
 | `time_unit_s` | seconds per time unit of the model (> 0) |
 | `areas` | the area tags of the mesh which hold cells (default all) |
 | `species` | the model species exchanged with fields: `{"species": <model id>, "field": <field id>}`; the voxel engine takes one link to a field of the blood phase and at most one to a field of the bile phase, the field's phase deciding the compartment the species lives in |
-| `volumes` | the compartments of the model set per element: `blood` to the porosity, `cells` to one minus the porosity (only their ratio matters to the species of these two; a species of another compartment, such as the bile, keeps the model's default size of its compartment); `bile` (optional, the voxel engine alone, with the study's `bile`), the model's bile compartment, to `bile.fraction`, required where a species is linked to a field of the bile phase |
+| `volumes` | the compartments of the model set per element: `blood` to the porosity, `cells` to one minus the porosity (only their ratio matters to the species of these two; a species of another compartment, such as the bile, keeps the model's default size of its compartment); `bile` (optional, the voxel engine alone, with the study's `bile`), the model's bile compartment, to `bile.fraction`, required where a species is linked to a field of the bile phase. The voxel engine gives the model its compartments in units of the voxel's volume `h^3` (blood `phi t`, cells `(1 - phi - beta) t`, bile `beta t` of the tissue fraction `t`, another compartment its default litres over the voxel's `h^3 1e-15` L), which give the concentrations of the compartments in litres because it refuses a model whose rates are not homogeneous of degree 1 in its compartments' sizes and amounts |
 | `parameters` | model parameters set per element: `id` and `value` (a coefficient, averaged over the element's tissue); `replace` sets `value` of the replacement where the element mean of `map` is above `above` |
 | `split_step` | the split step of the coupling (s, > 0, at least `time.dt`) |
-| `rtol`, `atol` | tolerances of the cell solver, each above 0 (default 1e-6 and 1e-9) |
+| `rtol`, `atol` | tolerances of the cell solver, each above 0 (default 1e-6 and 1e-9); the finite elements take `atol` for the amounts per element, the voxel engine as a concentration in mM: its integrator's absolute tolerance is `atol` times the smallest of the tissue's shares `phi`, `beta` (where above 0) and `1 - phi - beta`, the same in every voxel, so the error control does not depend on the voxel's size |
 | `outputs` | extra targets of assignment rules written per cell to `cells_<index>.vtu` |
 
 The linked fields and the maps named by `parameters` must exist (checked with the study); the
@@ -997,8 +997,9 @@ The MRI signal is the spoiled gradient echo `m0 sin(a) (1 - E1) / (1 - cos(a) E1
 `E1 = exp(-tr R1)`, of the rates `R1 = 1 / t1 + sum r1 v C` and `R2* = 1 / t2s + sum r2s v C`
 over the agents and their compartments (fast water exchange), the attenuation `hu0 + sum k v C`;
 in double, the terms of each agent in the order blood, lumen, cells. The image `cells.<state>` of a
-state in a compartment of a fixed size (the bile and the intestinal lumen of the gadoxetate model)
-is a model-internal amount over the compartment's default size, not a physical concentration.
+state in a compartment of a fixed size (the bile and the intestinal lumen of the plain gadoxetate
+model) is its concentration in that compartment, the model's default size in litres in every
+voxel, which holds what the voxel's hepatocytes put there.
 
 `vessels` holds the pieces of the trees' graph, the part of a vessel segment inside one voxel or
 the part outside the box on the way from a root to the box (slivers merged), tree by tree, each
@@ -1103,12 +1104,14 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   and of the `law`, the conservation law holding the coupled species, the configured
   `split_step` (s) and the `split_steps` taken (an output time inside a split step ends it
   early, so they can be more than `time.end / split_step`), the integration's `rtol` and
-  `atol`, its `steps_accepted` and `steps_rejected` over the voxels and the split steps, the
-  largest `projection`, `|T - s| / max(T, atol sum_k |w_k|)` of a law's total `T` before and its
-  sum `s` after a split step (`w_k` the law's coefficients, `atol` the integration's) over the
-  voxels, the laws and the split steps: what the integration's error moved of a conserved pool,
-  which the projection puts back, relative to the pool, or to the law's absolute tolerance where
-  the pool is below it (a voxel the bolus has barely reached moves nothing that counts); and its
+  `atol` (`cells.atol`, a concentration), its `steps_accepted` and `steps_rejected` over the
+  voxels and the split steps, the largest `projection`, `|T - s| / max(T, atol sum_k |w_k|)` of
+  a law's total `T` before and its sum `s` after a split step (`w_k` the law's coefficients,
+  `atol` the integrator's, `cells.atol` times the smallest share of the tissue, in units of the
+  voxel's volume) over the voxels, the laws and the split steps: what the integration's error
+  moved of a conserved pool, which the projection puts back, relative to the pool, or to the
+  law's absolute tolerance where the pool is below it (a voxel the bolus has barely reached
+  moves nothing that counts); and its
   `timings` in s: `setup` (the model's code generated and compiled, the cells' states made) and
   `steps` (the split steps with their exchange and the cells' totals; on a CUDA device the time
   the device ran their kernels, from CUDA events around each launch, the transport's steps queued
