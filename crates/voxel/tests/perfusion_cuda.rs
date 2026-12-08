@@ -6,9 +6,10 @@
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
-use contracts::{MeshSource, Precision, Scene, Study};
+use contracts::{MeshSource, Phase, Precision, Scene, Study};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
 use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
@@ -21,10 +22,10 @@ mod common;
 
 use common::balls::overlapping_wells;
 use common::entries::{assert_three_entries_balance, three_entries_problem};
-use common::{beads_past_32_bit_indices, box_with_bead_faces, empty_graph, fnv1a, rough_box};
-
-/// The tolerance of every solve, that of the design.
-const RTOL: f64 = 1e-10;
+use common::{
+    RTOL, assert_matches, beads_past_32_bit_indices, box_with_bead_faces, empty_graph, fnv1a,
+    max_relative_difference, rough_box,
+};
 
 /// One CPU thread: the reference.
 const ONE: Device = Device::Cpu { threads: 1 };
@@ -69,60 +70,6 @@ fn solve(
         start.elapsed().as_secs_f64(),
     );
     solution
-}
-
-/// The largest difference between `actual` and `expected` relative to the largest magnitude of
-/// `expected`, both NaN at the same entries (a voxel that is no unknown).
-fn max_relative_difference(actual: &[f64], expected: &[f64], what: &str) -> f64 {
-    assert_eq!(actual.len(), expected.len(), "{what}: lengths");
-    let scale = (expected.iter())
-        .filter(|p| !p.is_nan())
-        .fold(0.0f64, |m, p| m.max(p.abs()));
-    let mut worst = 0.0f64;
-    for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
-        assert_eq!(a.is_nan(), e.is_nan(), "{what}: entry {i}, {a} against {e}");
-        if !e.is_nan() {
-            worst = worst.max((a - e).abs() / scale);
-        }
-    }
-    worst
-}
-
-/// Checks the GPU's solution `gpu` of a problem against the CPU's `cpu`: the tissue's and the
-/// nodes' pressures within `rel` of the largest pressure, the GPU's residual and imbalance within
-/// the tolerance; prints the differences under `what`.
-fn assert_matches(gpu: &PerfusionSolution, cpu: &PerfusionSolution, rel: f64, what: &str) {
-    let tissue = max_relative_difference(&gpu.tissue_pa, &cpu.tissue_pa, what);
-    let nodes = max_relative_difference(&gpu.node_pa, &cpu.node_pa, what);
-    eprintln!(
-        "{what}: tissue pressures differ by {tissue:.3e}, node pressures by {nodes:.3e} of the \
-         largest; {} iterations against the CPU's {}",
-        gpu.iterations, cpu.iterations
-    );
-    assert!(
-        tissue <= rel,
-        "{what}: tissue pressures differ by {tissue:e}"
-    );
-    assert!(nodes <= rel, "{what}: node pressures differ by {nodes:e}");
-    assert!(gpu.residual <= RTOL, "{what}: residual {:e}", gpu.residual);
-    // The imbalance's tolerance: at least the stated one, the rounding floor where that is
-    // larger (in the trees mode the trees' stiff rows weigh in it), as the CPU's.
-    let tolerance = gpu.imbalance_tolerance;
-    assert!(
-        tolerance >= RTOL,
-        "{what}: imbalance tolerance {tolerance:e}"
-    );
-    let relative = (tolerance / cpu.imbalance_tolerance - 1.0).abs();
-    assert!(
-        relative < 1e-6,
-        "{what}: imbalance tolerance {tolerance:e}, the CPU's {:e}",
-        cpu.imbalance_tolerance
-    );
-    assert!(
-        gpu.imbalance <= tolerance,
-        "{what}: imbalance {:e}",
-        gpu.imbalance
-    );
 }
 
 #[test]
@@ -423,10 +370,12 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Fractions {
+        fractions: Arc::new(Fractions {
             lumen: Vec::new(),
             tissue: Vec::new().into(),
-        },
+        }),
+        phase: Phase::Blood,
+        volume_source: None,
     };
     let gpu = Device::Cuda(dev);
     for precision in [Precision::Single, Precision::Double] {

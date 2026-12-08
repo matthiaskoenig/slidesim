@@ -360,8 +360,9 @@ fn voxels_without_tissue_hold_no_cell() {
             .find(|&v| tissue(v) && beside_artery(v))
             .unwrap();
         lumen = (0..grid.len()).rev().find(|&v| tissue(v)).unwrap();
-        std::sync::Arc::make_mut(&mut problem.fractions.tissue)[thin] = 1e-6;
-        std::sync::Arc::make_mut(&mut problem.fractions.tissue)[lumen] = 0.0;
+        let fractions = std::sync::Arc::make_mut(&mut problem.fractions);
+        std::sync::Arc::make_mut(&mut fractions.tissue)[thin] = 1e-6;
+        std::sync::Arc::make_mut(&mut fractions.tissue)[lumen] = 0.0;
     });
     let beads = problem.bead_tag.iter().filter(|&&b| b != 0).count();
     assert!(beads > 0);

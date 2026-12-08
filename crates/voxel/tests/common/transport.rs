@@ -3,9 +3,10 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use contracts::{
-    Coefficient, FieldSpec, MeshSource, Perfusion, Precision, Scene, Study, TerminalTree,
+    Coefficient, FieldSpec, MeshSource, Perfusion, Phase, Precision, Scene, Study, TerminalTree,
     VoxelOptions, VoxelSpec,
 };
 use rayon::ThreadPoolBuilder;
@@ -88,7 +89,7 @@ pub fn tube_in(r_um: f64, dp: f64, across: usize) -> PerfusionProblem {
         }],
         node_pressures_pa: HashMap::new(),
     };
-    let mut graph = VesselGraph::rasterize(&raw, &grid, MU, VesselGraph::BLOOD_TREES).unwrap();
+    let mut graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     assert_eq!(graph.nodes.len(), 40, "pieces of the tube");
     let end = graph.terminals[0].node;
     let g_max = graph
@@ -112,7 +113,9 @@ pub fn tube_in(r_um: f64, dp: f64, across: usize) -> PerfusionProblem {
         wells: Default::default(),
         graph,
         root_pa: vec![dp, 0.0],
-        fractions,
+        fractions: Arc::new(fractions),
+        phase: Phase::Blood,
+        volume_source: None,
     }
 }
 

@@ -1,4 +1,5 @@
-//! Reading the four vessel tree Arrow files and the terminal table beside them.
+//! Reading the vessel tree Arrow files (A, P and V, and B where the set has it) and the terminal
+//! table beside them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -105,6 +106,25 @@ fn reads_a_four_tree_set() {
         .map(|terminal| terminal.row)
         .collect();
     assert_eq!(rows, [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]);
+}
+
+#[test]
+fn a_set_without_a_biliary_tree_reads_its_blood_trees() {
+    // B.arrow is optional: a set of the blood alone has the trees A, P and V, and T.arrow's
+    // terminals of every tree as it lists them; a missing A, P or V is an error.
+    let dir = scratch("without-b");
+    write_fixture(&dir, 2, FixtureSchema::Regenerated).unwrap();
+    std::fs::remove_file(dir.join("graphs").join("B.arrow")).unwrap();
+    let trees = VesselTrees::load(&dir).unwrap();
+    let ids: Vec<TreeId> = trees.trees.iter().map(|tree| tree.id).collect();
+    assert_eq!(ids, vec![TreeId::A, TreeId::P, TreeId::V]);
+    assert_eq!(trees.terminals.len(), 8);
+
+    std::fs::remove_file(dir.join("graphs").join("V.arrow")).unwrap();
+    match VesselTrees::load(&dir) {
+        Err(VesselError::Io { path, .. }) => assert!(path.ends_with("V.arrow")),
+        other => panic!("expected an Io error naming V.arrow, got {other:?}"),
+    }
 }
 
 #[test]

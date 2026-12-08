@@ -547,10 +547,14 @@ fn totals(out: &Path) -> BTreeMap<String, Vec<f64>> {
 }
 
 /// The relative tolerance both runs of
-/// `a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double` solve their own perfusion to:
-/// two solves to the run's 1e-10 differ in their flows by up to that tolerance, which the root
-/// inflows then carry (1.3e-10 of `ged.inflow.P_root` with B's lumen carved), so the two runs
-/// would differ by their perfusions rather than by their transport and cells.
+/// `a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double` solve their own perfusion to.
+/// The conjugate gradient's path depends on its tolerance: the iteration it stops at, and the
+/// iteration at which the true residual `b - A x`, each device's own rounding of it, replaces
+/// the recurrence's in the search direction. At the run's 1e-10 the two devices may swap at an
+/// earlier iteration than they stop, which moved their root inflows apart by 1.3e-10 of
+/// `ged.inflow.P_root` with B's lumen carved; at 1e-12 both stop and swap at the same last
+/// iteration, so the two runs differ by their transport and cells rather than by their
+/// perfusions.
 const CELLS_PERFUSION_RTOL: f64 = 1e-12;
 
 #[test]
@@ -579,12 +583,12 @@ fn a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
             "{on} perfusion: {} iterations, residual {:.3e}, imbalance {:.3e} (tolerance {:.3e})",
             p.iterations, p.residual, p.imbalance, p.imbalance_tolerance
         );
-        assert!(
-            p.residual <= rtol,
-            "{on}: the perfusion's residual {:e}",
-            p.residual
-        );
     }
+    // The premise of the gate: both solves take the same path, to the same last iteration.
+    assert_eq!(
+        gpu.perfusion.iterations, cpu.perfusion.iterations,
+        "the perfusion's iterations on the GPU and on the CPU"
+    );
     assert_eq!(gpu.device.precision, Precision::Double);
     let (g, c) = (gpu.cells.unwrap(), cpu.cells.unwrap());
     eprintln!(

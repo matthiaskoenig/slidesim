@@ -4,11 +4,13 @@
 //! The unknowns are the pressures of the free tissue voxels and of every node of the graph. The
 //! voxels of the beads and the roots of the trees are Dirichlet points, eliminated into the
 //! right-hand side; a voxel without any conductance (no tissue, every face closed) is no unknown
-//! and has no pressure. The system is symmetric positive definite and solved by a preconditioned
-//! conjugate gradient in double precision whose preconditioner is a symmetric block Gauss-Seidel
-//! sweep over the two blocks: the exact tree solve ([`tree::TreeSolver`]) with the tissue held,
-//! a multigrid V-cycle on the tissue ([`multigrid::Multigrid`]) with the nodes held, and the tree
-//! solve again.
+//! and has no pressure. A volume source of the tissue ([`VolumeSource`], the bile's secretion and
+//! the blood's loss of its water) is a flow into each voxel that is an unknown, in the right-hand
+//! side, and a flow into the domain in its balance. The system is symmetric positive definite and
+//! solved by a preconditioned conjugate gradient in double precision whose preconditioner is a
+//! symmetric block Gauss-Seidel sweep over the two blocks: the exact tree solve
+//! ([`tree::TreeSolver`]) with the tissue held, a multigrid V-cycle on the tissue
+//! ([`multigrid::Multigrid`]) with the nodes held, and the tree solve again.
 
 pub(crate) mod balance;
 pub(crate) mod cpu;
@@ -26,6 +28,7 @@ use rayon::prelude::*;
 
 use contracts::Precision;
 
+use crate::reduce::{Accumulator, Neumaier, grid_sum};
 use crate::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
 /// The steady pressures and flows of a perfusion problem. Pressures in Pa, flows in um^3/s.
@@ -60,8 +63,9 @@ pub struct PerfusionSolution {
     pub iterations: u32,
     /// The relative residual `|b - A x| / |b|` of the solution, recomputed from it.
     pub residual: f64,
-    /// `|inflow - outflow| / inflow` over the roots and the beads, the flows into the domain
-    /// positive and those out of it negative; 0 where nothing flows.
+    /// `|inflow - outflow| / inflow` over the roots, the beads and the volume source (its total
+    /// over the voxels that are unknowns), the flows into the domain positive and those out of it
+    /// negative; 0 where nothing flows.
     pub imbalance: f64,
     /// The tolerance the imbalance was held to ([`Tolerances`]): `max(imbalance,
     /// rounding * eps * S / inflow)` with `S = sum_i (|A| |x| + |b|)_i` over the unknowns at the
@@ -70,9 +74,9 @@ pub struct PerfusionSolution {
     /// [`Tolerances`]. It is the stated `imbalance` where nothing flows in or the solve took no
     /// iteration.
     pub imbalance_tolerance: f64,
-    /// The volume source the flows balance ([`VolumeSource::at`]): a voxel's out-flows exceed its
-    /// in-flows by its source, to the solve's residual. `None` where the flows conserve volume
-    /// (every perfusion [`solve`] gives).
+    /// The volume source the flows balance ([`VolumeSource::at`]), the problem's
+    /// ([`PerfusionProblem::volume_source`]): a voxel's out-flows exceed its in-flows by its
+    /// source, to the solve's residual. `None` where the flows conserve volume.
     pub volume_source: Option<VolumeSource>,
 }
 
@@ -309,9 +313,13 @@ pub(crate) struct Tissue {
     /// voxel; empty where the problem has no wells, and after the multigrid's build, like
     /// `held`.
     pub well: Vec<f64>,
-    /// The flow the beads drive into the voxel with the free voxels at 0: each face to a bead
-    /// voxel's conductance times the bead's pressure.
+    /// The flow the beads drive into the voxel with the free voxels at 0, each face to a bead
+    /// voxel's conductance times the bead's pressure, and the volume source of a voxel that is
+    /// an unknown ([`VolumeSource::at`]).
     pub rhs: Vec<f64>,
+    /// The volume source's flow into the domain in um^3/s: its sum over the voxels that are
+    /// unknowns, per brick ([`crate::reduce::grid_sum`]); 0 without a source.
+    pub source: f64,
 }
 
 impl Tissue {
@@ -326,6 +334,10 @@ impl Tissue {
         let mut held = vec![0.0; n];
         let mut rhs = vec![0.0; n];
         let bead = |i: usize| problem.bead_tag.get(i).copied().unwrap_or(0);
+        let tissue = &problem.fractions.tissue;
+        let volume = grid.voxel_um.powi(3);
+        let source =
+            |i: usize| (problem.volume_source.as_ref()).map_or(0.0, |s| s.at(i, tissue[i], volume));
         (
             diag.par_chunks_mut(layer),
             held.par_chunks_mut(layer),
@@ -351,13 +363,25 @@ impl Tissue {
                     diag[n] = all + well.get(i).copied().unwrap_or(0.0);
                     held_out[n] = held;
                     rhs[n] = driven;
+                    if diag[n] > 0.0 {
+                        rhs[n] += source(i);
+                    }
                 }
             });
+        let source = match problem.volume_source {
+            Some(_) => grid_sum::<Neumaier>(grid.dims, |v| {
+                let v = v as usize;
+                (bead(v) == 0 && diag[v] > 0.0).then(|| source(v))
+            })
+            .value(),
+            None => 0.0,
+        };
         Tissue {
             diag,
             held,
             well,
             rhs,
+            source,
         }
     }
 }

@@ -7,6 +7,7 @@
 //!
 //! Units are those of the contracts: um, s, Pa, mM; flows um^3/s, amounts mM um^3.
 
+pub mod bile;
 pub mod cells;
 pub mod clip;
 pub mod cuda;

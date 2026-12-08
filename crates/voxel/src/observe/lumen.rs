@@ -23,6 +23,8 @@ use crate::{Grid, VesselGraph};
 /// blood's ([`crate::Fractions`]), while the blood's graph holds the pieces of A, P and V alone:
 /// a voxel of B's lumen holds none of its pieces, so it takes the group of the blood's pieces
 /// nearest it through voxels with lumen, or none where its lumen touches no voxel holding them.
+/// Its lumen therefore counts in the MRI's and the CT's lumen term at the concentration of the
+/// blood in those pieces, not at the bile's, until the map is built per phase.
 ///
 /// The default map is empty: no pieces, no voxel with lumen. The arrays, which a device takes as
 /// they are but for the voxels, by their positions inside its slab: the voxels holding pieces

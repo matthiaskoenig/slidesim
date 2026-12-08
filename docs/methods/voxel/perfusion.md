@@ -496,7 +496,8 @@ side. The equations above are
 with \(A_{tt}\) the face Laplacian of the tissue plus, on its diagonal, the well conductances of
 each voxel and its faces to bead voxels; \(A_{nn}\) the graph Laplacian of the trees plus, on its
 diagonal, the root and well conductances of each node; \(A_{tn} = A_{nt}^T\) the couplings
-\(-g_{ni}\) of the wells; \(\mathbf{b}_t\) the bead faces' conductances times the bead pressures
+\(-g_{ni}\) of the wells; \(\mathbf{b}_t\) the bead faces' conductances times the bead pressures,
+plus the volume source of each voxel where the problem has one ([The bile phase](#the-bile-phase)),
 and \(\mathbf{b}_n\) the root conductances times the root pressures. Every conductance couples
 two unknowns symmetrically, so the matrix is symmetric; its diagonal is the sum of the
 conductances of each row, so it is weakly diagonally dominant with a positive diagonal, and it is
@@ -524,6 +525,55 @@ perfusion phase of the run's summary, the median of three runs; the GPU on the p
 | beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 1e-10 | 1.6 s |
 | trees, 1000 um | 200,000 | 1,119 | 8 | 5.9e-14 | 6.5e-10 | 4.1e-9 | 0.05 s |
 
+## The bile phase
+
+A study with the bile phase (`bile`, [Gadoxetate](gadoxetate.md#the-bile-phase)) solves a second
+problem of the same form beside the blood's, the bile's, on the same grid with the same tissue
+fractions: the faces' conductances of the bile phase's conductivity \(\sigma_b = k / \mu_b\)
+(`bile.k`, `bile.viscosity`); the graph of the biliary tree B alone, with the bile's viscosity for
+its Poiseuille conductances ([Grid and geometry](geometry.md#the-vessel-trees-as-graphs-of-pieces));
+a well at each of B's terminals, of the ball `bile.terminal_ball_um` (the scene's
+`mesh.terminal_ball_um` where the study gives none) and the well conductance of the blood's wells
+with \(\sigma_b\) ([Trees mode: terminals as wells](#trees-mode-terminals-as-wells)), in series with
+B's share of `bile.terminal_conductance_total_um3_per_s_pa` where the study gives it (the total over
+B's terminals, by the rule of the blood's trees); and each root of B a Dirichlet point at `B_root`
+(`bile.root_pressure_pa`). A graph never mixes the phases: the blood's holds A, P and V, the bile's
+B. A vessel set without B (no `graphs/B.arrow`) is refused, naming it.
+
+**The secretion.** The hepatocytes secrete bile fluid at the rate \(s\) per volume of tissue
+(`bile.secretion_per_s`). A voxel secretes where its bile can leave: it is tissue, connected through
+open faces to a voxel of the ball of a terminal of B (a link of its well). The connected voxels
+are found front by front from the balls' voxels, a bit set the same on any number of threads.
+Each secreting voxel \(i\) adds \(Q_i = s\, \theta_i\, V\) to \(\mathbf{b}_t\) of the bile's
+problem, and the blood's problem takes \(-Q_i\) in the same voxel, the water the bile gains. A
+part of the tissue no ball reaches (tissue cut off by the lumen or by the box) secretes nothing:
+the bile's problem closes the faces of its voxels, which so are no unknowns, rather than a block
+of pure Neumann conditions without an outlet; their bile pressure is NaN, their blood loses no
+water, and the run sums their tissue volume per brick. A voxel that is no unknown of a problem
+takes no source there.
+
+**The balance.** The source is a flow into the domain: the imbalance of each solve counts the
+sum of its sources over the voxels that are unknowns (per brick, the same on the CPU and the GPU)
+with the roots' and the beads' flows. In the bile's problem the secretion enters and B's root
+drains it; in the blood's, A and P bring what V and the secretion take, so arterial and portal
+inflow equal venous and biliary outflow, `A + P = V + B`, to the two solves' tolerances.
+
+**The order.** The two solves are independent given \(s\) and run one after the other, the
+blood's first. On the CPU each frees its solver's buffers before the next. On a CUDA device the
+blood's transport flows are built from its pressures there before the bile's solve, which frees
+the blood's solve's arrays, so the peak of the solves does not grow.
+
+Set 10 in the trees mode at 1000 um (double precision, CPU, one thread), with the default
+secretion and a permeability of 1e-3 um^2 (a value of the tests, not calibrated):
+
+| Problem | Iterations | Residual | Imbalance | Its tolerance | Flow |
+| --- | --- | --- | --- | --- | --- |
+| bile | 9 | 5.3e-14 | 4.1e-11 | 1.0e-10 | 9.01e8 um^3/s out at `B_root` |
+| blood with the sink | 8 | 5.9e-14 | 6.4e-10 | 4.1e-9 | 3.02e12 um^3/s in at A and P |
+
+The secretion is 3.0e-4 of the blood's inflow, and `(A + P - V - B) / (A + P)` is -6.4e-10:
+the blood's own imbalance.
+
 ## Verification
 
 The tests of the crate pin each part against an exact solution:
@@ -540,7 +590,13 @@ The tests of the crate pin each part against an exact solution:
 - set 10 in the trees mode with the shipped study at 1000 um: the calibration's targets, a
   perfusion within 10 % of 1 mL/min/mL, an arterial share within 0.22 to 0.28, a mean tissue
   pressure within 5 to 7 mmHg, and every terminal flowing with its tree;
-- the same bits on 1 and on 4 threads, in both modes.
+- the same bits on 1 and on 4 threads, in both modes;
+- the bile of set 10 at 1000 um: B's root drains the secretion of the secreting tissue to 1e-9,
+  the bile pressures above the root double with the secretion to 1e-9 in every voxel and node,
+  `A + P - V - B` is within 1e-9 of `A + P`, a part of the tissue cut off from every ball of B
+  secretes nothing (its bile pressures NaN, its blood without sink) while the rest still
+  balances, and the secreting voxels are the same bits on 1 and on 4 threads; on a CUDA device
+  in double the bile's and the blood's solves with the secretion match the CPU to 1e-10.
 
 ## References
 

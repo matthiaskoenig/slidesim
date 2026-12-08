@@ -20,6 +20,9 @@ pub struct HostRun {
     /// cells' species where the study has cells, the regions' curves, the MRI and the CT where it
     /// has them.
     pub observation: bool,
+    /// Whether the study has the bile phase: the bile's problem beside the blood's, and the bit
+    /// set of the voxels that secrete ([`crate::bile`]).
+    pub bile: bool,
 }
 
 /// The least host memory in bytes per voxel each phase of a run takes at its peak; the run
@@ -74,12 +77,21 @@ pub struct HostPhases {
     /// fractions and adds its lumen map alone, at most 1.4 bytes per voxel measured (none
     /// without regions, MRI and CT): not counted.
     pub observation: u64,
+    /// What the bile phase adds to the perfusion's phase ([`HostRun::bile`]), counted from its
+    /// arrays, not yet measured. The bile's problem, assembled before the blood's solve, holds
+    /// its faces' conductances (24 bytes) through it. The bile's solve then holds the bile's
+    /// faces in place of the blood's, dropped after the blood's solve, and the blood's solution:
+    /// on the CPU its pressures and its faces' flows (32 bytes), the most the bile adds there; on
+    /// a CUDA device, which keeps the faces' flows, its pressures alone (8 bytes), below the
+    /// blood's solve's 24. The bit set of the voxels that secrete, an eighth of a byte, is below
+    /// the rounding.
+    pub bile: u64,
 }
 
 impl HostPhases {
-    /// The highest of the phases of `run` in bytes per voxel: the perfusion, the plan of the last
-    /// field with the transports of the fields before it, and the steps of every field's
-    /// transport with the cells and the observation, saturating.
+    /// The highest of the phases of `run` in bytes per voxel: the perfusion with the bile's
+    /// problem, the plan of the last field with the transports of the fields before it, and the
+    /// steps of every field's transport with the cells and the observation, saturating.
     pub const fn per_voxel(&self, run: &HostRun) -> u64 {
         let more = self
             .field
@@ -91,7 +103,8 @@ impl HostPhases {
             None => 0,
         };
         let observation = if run.observation { self.observation } else { 0 };
-        let perfusion = self.perfusion;
+        let bile = if run.bile { self.bile } else { 0 };
+        let perfusion = self.perfusion.saturating_add(bile);
         let plan = self.plan.saturating_add(more);
         let transport =
             (self.transport.saturating_add(more).saturating_add(cells)).saturating_add(observation);
@@ -152,6 +165,7 @@ pub const CPU_PHASES: HostPhases = HostPhases {
     cell_value: 8,
     cell_index: 4,
     observation: 3,
+    bile: 32,
 };
 
 /// The phases of a run on a CUDA device, whose solve, transport's plan and transport keep their
@@ -184,6 +198,7 @@ pub const CUDA_PHASES: HostPhases = HostPhases {
     cell_value: 0,
     cell_index: 0,
     observation: 6,
+    bile: 24,
 };
 
 /// The least host memory in bytes `run` takes on `device`: the peak of its phases
@@ -299,6 +314,7 @@ mod tests {
             fields,
             cells,
             observation: false,
+            bile: false,
         }
     }
 
@@ -368,6 +384,26 @@ mod tests {
                     assert!(phases.per_voxel(&observed) >= phases.per_voxel(&plain));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_bile_phase_adds_its_problem_to_the_perfusions_phase() {
+        // The bile's problem is assembled before the blood's solve and solved after it: it adds
+        // to the perfusion's phase alone, and raises the peak where that phase is the highest.
+        for phases in [CPU_PHASES, CUDA_PHASES] {
+            for plain in [run(1, 1, None), run(1, 2, Some(3))] {
+                let bile = HostRun {
+                    bile: true,
+                    ..plain
+                };
+                let rest = (phases.per_voxel(&plain)).max(phases.perfusion + phases.bile);
+                assert_eq!(phases.per_voxel(&bile), rest);
+            }
+        }
+        const {
+            assert!(CPU_PHASES.bile > 0 && CUDA_PHASES.bile > 0);
+            assert!(CUDA_PHASES.perfusion + CUDA_PHASES.bile > CUDA_PHASES.plan);
         }
     }
 

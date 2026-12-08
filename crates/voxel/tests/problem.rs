@@ -975,14 +975,18 @@ fn the_biliary_lumen_is_carved_from_the_tissue() {
     let carved = &problem.fractions;
 
     let blood = capsules_of(&raw, VesselGraph::BLOOD_TREES);
-    let bile = capsules_of(&raw, &[TreeId::B]);
+    let bile = capsules_of(&raw, VesselGraph::BILE_TREES);
     assert!(!bile.is_empty());
-    let (blood, bile) = on_threads(1, || {
+    let every = [blood.as_slice(), bile.as_slice()].concat();
+    let (blood, bile, every) = on_threads(1, || {
         (
             Fractions::new(&grid, &blood, true),
             Fractions::new(&grid, &bile, true),
+            Fractions::new(&grid, &every, true),
         )
     });
+    // The carved fractions are those of the lumen of the four trees together, bit for bit.
+    assert_eq!(**carved, every);
     let (total, blood_um3, bile_um3) = (
         lumen_um3(&grid, carved),
         lumen_um3(&grid, &blood),
@@ -998,13 +1002,12 @@ fn the_biliary_lumen_is_carved_from_the_tissue() {
     // holds only one of them, the carved lumen is that one's; where it holds both, at least the
     // larger and at most their sum, the samples inside both counted once (B crosses the portal
     // and venous vessels of set 10, so some of its lumen lies inside theirs).
-    let (mut apart, mut b_apart, mut shared) = (0.0, 0.0, 0usize);
+    let (mut b_apart, mut shared) = (0.0, 0usize);
     for v in 0..grid.len() {
         let (c, p, b) = (carved.lumen[v], blood.lumen[v], bile.lumen[v]);
         if p == 0.0 || b == 0.0 {
             assert_eq!(c, p + b, "voxel {v}");
             if p == 0.0 {
-                apart += f64::from(c);
                 b_apart += f64::from(b);
             }
         } else {
@@ -1016,15 +1019,7 @@ fn the_biliary_lumen_is_carved_from_the_tissue() {
         }
         assert_eq!(carved.tissue[v], 1.0 - c, "voxel {v}");
     }
-    assert!(b_apart > 0.0);
-    // The voxels without blood lumen gain B's sampled volume there, the sums exact (each value
-    // a multiple of 1/64).
-    assert_close(
-        apart,
-        b_apart,
-        1e-12,
-        "B's lumen carved away from the blood's",
-    );
+    assert!(b_apart > 0.0, "B's lumen carved away from the blood's");
     // The carved lumen exceeds the blood's by B's sampled volume less the samples inside both.
     assert!(shared > 0);
     assert!(total - blood_um3 <= bile_um3);

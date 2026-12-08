@@ -2,7 +2,9 @@
 //! sweep over the wavefronts of the upwind graph, the diffusion explicit, at steps up to 100
 //! times the explicit scheme's stable step within the diffusion bound.
 
-use contracts::{Coefficient, Condition, FieldSpec, Inflow, Precision, VoxelOptions};
+use std::sync::Arc;
+
+use contracts::{Coefficient, Condition, FieldSpec, Inflow, Phase, Precision, VoxelOptions};
 use vessels::TreeId;
 use voxel::perfusion::{self, PerfusionSolution, VolumeSource};
 use voxel::reduce::{
@@ -285,7 +287,7 @@ fn a_voxel_without_open_faces_keeps_its_value() {
     let stride = [1, nx, nx * ny];
     for d in 0..3 {
         for w in [centre - stride[d], centre + stride[d]] {
-            std::sync::Arc::make_mut(&mut problem.fractions.tissue)[w] = 0.0;
+            Arc::make_mut(&mut Arc::make_mut(&mut problem.fractions).tissue)[w] = 0.0;
             for e in 0..3 {
                 problem.face_g[e][w] = 0.0;
                 if grid.ijk(w)[e] > 0 {
@@ -503,7 +505,9 @@ fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
         wells: Default::default(),
         graph: common::empty_graph(),
         root_pa: Vec::new(),
-        fractions,
+        fractions: Arc::new(fractions),
+        phase: Phase::Blood,
+        volume_source: None,
     };
     let n = grid.len();
     let flow = PerfusionSolution {

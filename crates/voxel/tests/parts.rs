@@ -80,7 +80,7 @@ fn box_with_an_empty_part_and(source: Option<VolumeSource>) -> (TransportPlan, P
             *t = 0.0;
         }
     }
-    problem.fractions.tissue = tissue.into();
+    std::sync::Arc::make_mut(&mut problem.fractions).tissue = tissue.into();
     let device = Device::Cpu { threads: 1 };
     let flow = PerfusionSolution {
         volume_source: source,

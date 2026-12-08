@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use contracts::{Precision, Study, VoxelOptions};
+use contracts::{Phase, Precision, Study, VoxelOptions};
 use serde_json::Value;
 use vessels::TreeId;
 use voxel::perfusion::{self, PerfusionSolution};
@@ -147,7 +147,9 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Fractions::new(&grid, &[], false),
+        fractions: Arc::new(Fractions::new(&grid, &[], false)),
+        phase: Phase::Blood,
+        volume_source: None,
     };
     let flow = no_flow(&problem);
     let field = field(0.0, false, &[], 0.0);
@@ -217,7 +219,9 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions,
+        fractions: Arc::new(fractions),
+        phase: Phase::Blood,
+        volume_source: None,
     };
     let (g, s) = (1800.0, [37500.0, 150000.0]);
     let field = field(0.0, false, &[], 0.0);

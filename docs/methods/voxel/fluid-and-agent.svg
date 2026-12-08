@@ -1,4 +1,4 @@
-<svg class="vx-fig" viewBox="0 20 840 412" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Where fluid and agent enter and leave. Blood with the agent enters at the A root (arterial) and the P root (portal), flows through the A and P trees and their wells into the tissue blood, and leaves through the wells of the V tree at the V root (venous). The hepatocytes take the agent up from the blood by OATP1B1 and OATP1B3, return it by MRP3 and excrete it into the bile by MRP2. Agent-free water, s theta V, is secreted from the blood into the bile. The B tree is drawn as a graph of its own and its lumen is carved from the tissue. To come: the bile flows by Darcy's law through the wells of the B tree and by Poiseuille's law along it to the B root (biliary), where the agent leaves as the excreted amount. Fluid: arterial plus portal equals venous plus biliary.">
+<svg class="vx-fig" viewBox="0 20 840 412" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Where fluid and agent enter and leave. Blood with the agent enters at the A root (arterial) and the P root (portal), flows through the A and P trees and their wells into the tissue blood, and leaves through the wells of the V tree at the V root (venous). The hepatocytes take the agent up from the blood by OATP1B1 and OATP1B3, return it by MRP3 and excrete it into the bile by MRP2. Agent-free water, s theta V, is secreted from the blood into the bile. The B tree is drawn as a graph of its own and its lumen is carved from the tissue. The bile flows by Darcy's law through the wells of the B tree and by Poiseuille's law along it to the B root (biliary). To come: the agent in the bile, which leaves at the B root as the excreted amount. Fluid: arterial plus portal equals venous plus biliary.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
     .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
@@ -87,28 +87,28 @@
   <path class="acc" style="stroke-width:1.5" d="M455 260V300"/>
   <path class="f-acc" d="M455 308L451 300L459 300Z"/>
   <text class="s l c-acc" x="463" y="289">MRP2</text>
-  <rect class="vw t-w dash" style="stroke-width:1.5" x="340" y="310" width="170" height="80" rx="4"/>
+  <rect class="vw t-w" style="stroke-width:1.5" x="340" y="310" width="170" height="80" rx="4"/>
   <text class="k" x="425" y="338">bile</text>
   <text class="m" x="425" y="360">β θ V</text>
   <text class="s" x="425" y="379">Darcy</text>
   <rect class="vw t-w" style="stroke-width:1.5" x="570" y="320" width="110" height="60" rx="4"/>
   <text class="k" x="625" y="346">B tree</text>
   <text class="s" x="625" y="366">Poiseuille</text>
-  <path class="ink dash" style="stroke-width:1.5" d="M510 350H562"/>
+  <path class="ink" style="stroke-width:1.5" d="M510 350H562"/>
   <path class="f-ink" d="M568 350L560 346L560 354Z"/>
   <text class="s" x="539" y="342">wells</text>
-  <rect class="vw t-w dash" style="stroke-width:1.5" x="736" y="330" width="88" height="40" rx="4"/>
+  <rect class="vw t-w" style="stroke-width:1.5" x="736" y="330" width="88" height="40" rx="4"/>
   <text class="k" x="780" y="355">B root</text>
-  <path class="ink dash" style="stroke-width:1.5" d="M680 350H728"/>
+  <path class="ink" style="stroke-width:1.5" d="M680 350H728"/>
   <path class="f-ink" d="M734 350L726 346L726 354Z"/>
   <text class="s" x="707" y="342">biliary</text>
   <text class="s" x="780" y="390">excreted agent</text>
+  <text class="s" x="780" y="406">to come</text>
   <path class="soft dot" style="stroke-width:1.4" d="M340 125H312V355H330"/>
   <path class="f-soft" d="M338 355L330 351L330 359Z"/>
   <text class="s r" x="304" y="232">secreted</text>
   <text class="s r" x="304" y="248">water</text>
   <text class="m r" x="304" y="268">s θ V</text>
-  <text class="s r" x="304" y="286">to come</text>
   <path class="ink" style="stroke-width:1.5" d="M20 300H50"/>
   <path class="f-ink" d="M58 300L50 296L50 304Z"/>
   <text class="s l" x="68" y="304">blood or bile with the agent</text>
@@ -118,7 +118,5 @@
   <path class="soft dot" style="stroke-width:1.4" d="M20 348H50"/>
   <path class="f-soft" d="M58 348L50 344L50 352Z"/>
   <text class="s l" x="68" y="352">agent-free water</text>
-  <rect class="soft dash" style="stroke-width:1.2" x="20" y="364" width="38" height="16" rx="3"/>
-  <text class="s l" x="68" y="376">to come</text>
   <text class="k" x="425" y="418">fluid: arterial + portal = venous + biliary</text>
 </svg>

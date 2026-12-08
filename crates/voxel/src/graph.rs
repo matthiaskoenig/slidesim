@@ -12,6 +12,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::PI;
 
+use contracts::Phase;
 use vessels::{
     Capsule, RawSegment, RawTerminal, RawTree, TreeId, VesselError, VesselTrees, radius_um,
 };
@@ -145,12 +146,25 @@ impl VesselGraph {
     /// The trees of the blood's graph: the arterial, the portal and the venous tree.
     pub const BLOOD_TREES: &'static [TreeId] = &[TreeId::A, TreeId::P, TreeId::V];
 
-    /// The graph of pieces of the trees `trees` of `raw` over the voxels of `grid`, with the
-    /// viscosity `viscosity_pa_s` of what they carry for the conductances: its pieces, roots and
-    /// terminals are those of `trees` alone, tree by tree in the order of the set. The blood's
-    /// graph is that of the arterial, portal and venous trees with the blood's viscosity, the
-    /// bile's that of the biliary tree with the bile's. A tree of `trees` the set does not have
-    /// adds nothing.
+    /// The tree of the bile's graph: the biliary tree.
+    pub const BILE_TREES: &'static [TreeId] = &[TreeId::B];
+
+    /// The trees that carry `phase`: [`VesselGraph::BLOOD_TREES`] the blood,
+    /// [`VesselGraph::BILE_TREES`] the bile.
+    pub fn trees_of(phase: Phase) -> &'static [TreeId] {
+        match phase {
+            Phase::Blood => VesselGraph::BLOOD_TREES,
+            Phase::Bile => VesselGraph::BILE_TREES,
+        }
+    }
+
+    /// The graph of pieces of the trees that carry `phase` ([`VesselGraph::trees_of`]) of `raw`
+    /// over the voxels of `grid`, with the viscosity `viscosity_pa_s` of the phase for the
+    /// conductances: its pieces, roots and terminals are those of the phase's trees alone, tree
+    /// by tree in the order of the set, so a graph never mixes the blood's trees and the bile's.
+    /// The blood's graph is that of the arterial, portal and venous trees with the blood's
+    /// viscosity, the bile's that of the biliary tree with the bile's. A tree of the phase the set
+    /// does not have adds nothing.
     ///
     /// Each tree's topology comes from the segment ends, which meet where their positions in mm are
     /// equal to the bit, and is oriented from [`RawTree::root`]. A segment's radius is its
@@ -199,8 +213,9 @@ impl VesselGraph {
         raw: &VesselTrees,
         grid: &Grid,
         viscosity_pa_s: f64,
-        trees: &[TreeId],
+        phase: Phase,
     ) -> Result<VesselGraph, VoxelError> {
+        let trees = VesselGraph::trees_of(phase);
         let mut builder = Builder {
             raw,
             grid,
@@ -746,6 +761,7 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 mod tests {
     use std::collections::HashMap;
 
+    use contracts::Phase;
     use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 
     use super::{VesselGraph, terminal_points};
@@ -784,8 +800,7 @@ mod tests {
         let terminals = terminal_points(&raw, &grid).unwrap();
         assert_eq!(terminals.len(), 1);
         assert_eq!(terminals[0].radius_um, 10.0);
-        let error =
-            VesselGraph::rasterize(&raw, &grid, 0.0024, VesselGraph::BLOOD_TREES).unwrap_err();
+        let error = VesselGraph::rasterize(&raw, &grid, 0.0024, Phase::Blood).unwrap_err();
         assert!(matches!(error, VoxelError::Vessels(_)), "{error:?}");
         assert!(error.to_string().contains("segment 0"), "{error}");
     }

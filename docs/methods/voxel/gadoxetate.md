@@ -90,8 +90,8 @@ model.
 --8<-- "methods/voxel/voxel-compartments.svg"
 <figcaption>The compartments of one voxel. The voxel's volume V = h³ holds the lumen of the
 four trees, (1 − θ) V, and the tissue, θ V; the tissue splits into the blood φ θ V, the
-hepatocytes (1 − φ − β) θ V and the bile β θ V, which the model's Vext, Vli and Vbi are. The transporters
-(indigo) move the agent between them. The litres are those of a voxel of h = 100 µm with
+hepatocytes (1 − φ − β) θ V and the bile β θ V, which the model's Vext, Vli and Vbi are. The
+transporters (indigo) move the agent between them. The litres are those of a voxel of h = 100 µm with
 θ = 0.8 at φ = 0.15 and β = 0.005; the bile is drawn far wider than its share. Its field
 ged_bile is to come.</figcaption>
 </figure>
@@ -141,8 +141,8 @@ roots and reaches the tissue's blood through the wells of the terminals; it leav
 wells and the V root. The hepatocytes take the agent up (OATP1B1, OATP1B3), return some to the
 blood (MRP3) and excrete it into the bile (MRP2). They secrete agent-free water from the blood into
 the bile, which carries the agent through the B wells and the B tree to the B root, where it
-leaves as the excreted amount. The B tree is a graph of its own with its lumen carved; dashed,
-and the secretion: to come.</figcaption>
+leaves as the excreted amount. The B tree is a graph of its own with its lumen carved; the bile's
+flow and the secretion are solved, the agent in the bile is to come.</figcaption>
 </figure>
 
 The vessel sets hold four trees: the arterial A and the portal P bring the blood, the venous V takes
@@ -155,13 +155,13 @@ carved from the tissue (in set 10 at 400 um, B adds 9.7 mm^3 to the blood's 12.2
 fractions](geometry.md#volume-fractions)). Each tree meets the tissue at its terminals,
 through a well per terminal in the trees mode, and the outside at its root, a Dirichlet point at
 the root's pressure: `A_root` and `P_root` (from the vessel set unless the study gives them),
-`V_root` and, to come, `B_root` (`bile.root_pressure_pa`).
+`V_root` and `B_root` (`bile.root_pressure_pa`).
 
 | Tree | Phase | Fluid | Agent |
 | --- | --- | --- | --- |
 | A, P | blood | enters at the root, leaves at the terminals' wells | the inflow concentration at the root |
 | V | blood | enters at the wells, leaves at the root | the venous outflow |
-| B | bile (to come) | enters at the wells, leaves at the root | the excreted amount |
+| B | bile | enters at the wells, leaves at the root | the excreted amount (to come) |
 
 The agent passes from one phase to the other only through the hepatocytes: in from the blood by
 OATP1B1 and OATP1B3, back by MRP3, on into the bile by MRP2. Water passes from the blood into the
@@ -171,8 +171,10 @@ bile by secretion, without the agent.
 
 !!! info "To come"
 
-    The bile solve, the bile field and the blood's sink follow this design; the contract of
-    `study.bile` and the transport with volume sources they build on are implemented.
+    The bile's pressure solve with the secretion and the blood's sink are implemented, on the
+    contract of `study.bile` and the transport with volume sources; the bile field, the summary of
+    the bile and the cells' link to it follow this design. Until they come, a run refuses a study
+    with the bile phase.
 
 The hepatocytes secrete bile fluid into the canaliculi at a constant rate \(s\) per volume of
 tissue (`bile.secretion_per_s`). The bile flows through the bile phase by Darcy's law, with the
@@ -191,11 +193,15 @@ perfusion's problem ([Perfusion](perfusion.md#the-model)) with a volume source i
 side, solved by the same conjugate gradient and preconditioner ([Linear solver](solver.md)). The
 secreted water leaves the blood where it is secreted, so the blood's problem takes the matching
 sink, \(-\nabla \cdot (\sigma\, \theta\, \nabla p) = q - s\, \theta\). The two solves are
-independent given \(s\) and run one after the other.
+independent given \(s\) and run one after the other, the blood's first; on a CUDA device the
+blood's transport flows are built before the bile's solve, which frees the blood's solve's arrays
+for it ([Perfusion](perfusion.md#the-bile-phase)).
 
 A voxel secretes where the bile can leave: in every tissue voxel of a connected component of the
 tissue that holds the ball of a B terminal. A component without one secretes nothing, its bile
-problem would have no outlet; the summary reports the tissue volume left without secretion.
+problem would have no outlet: its voxels are no unknowns of the bile's solve (their bile pressure
+is NaN), and its blood loses no water. The run computes the tissue volume left without secretion,
+which the summary is to report.
 
 **Parameters.** The defaults and where they come from:
 

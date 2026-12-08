@@ -1414,7 +1414,7 @@ fn links(cells: usize, faces: &[Face], boundary_faces: &[BoundaryFace]) -> (Vec<
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use contracts::{FieldSpec, VoxelOptions};
+    use contracts::{FieldSpec, Phase, VoxelOptions};
     use vessels::TreeId;
 
     use super::*;
@@ -1463,7 +1463,9 @@ pub(crate) mod tests {
                 terminals: Vec::new(),
             },
             root_pa: Vec::new(),
-            fractions: Fractions::new(&grid, &[], false),
+            fractions: Arc::new(Fractions::new(&grid, &[], false)),
+            phase: Phase::Blood,
+            volume_source: None,
         };
         let flow = PerfusionSolution {
             tissue_pa: (0..n).map(pressure).collect(),
@@ -1531,7 +1533,9 @@ pub(crate) mod tests {
             wells: Arc::new(wells),
             graph,
             root_pa: vec![0.0],
-            fractions,
+            fractions: Arc::new(fractions),
+            phase: Phase::Blood,
+            volume_source: None,
         };
         let mut face_x = vec![x; n];
         face_x[n - 1] = 0.0;

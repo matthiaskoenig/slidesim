@@ -46,8 +46,9 @@ in parallel, the same on any number of threads. The lumen fraction is that of al
 B's bile ducts with the blood's vessels ([Volume fractions](geometry.md#volume-fractions)), while
 the map holds the blood's pieces of A, P and V: a voxel of B's lumen takes the group of the
 blood's pieces nearest it the same way, or none where its lumen touches no voxel holding them.
-The bile's own lumen in the signal is to come with the fields of the bile phase ([The gadoxetate
-model](gadoxetate.md#the-bile-phase)).
+So B's lumen counts in the MRI's and the CT's lumen term at the concentration of the blood nearest
+it, not at the bile's, until the map is built per phase with the fields of the bile phase ([The
+gadoxetate model](gadoxetate.md#the-bile-phase)).
 
 ## MRI: spoiled gradient echo
 

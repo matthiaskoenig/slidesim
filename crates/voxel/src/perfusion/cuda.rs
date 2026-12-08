@@ -666,6 +666,8 @@ struct Gpu<'a, R> {
     wells: Option<Wells>,
     /// The faces of the beads, whose flows the imbalance sums.
     faces: BeadFaces,
+    /// The volume source's flow into the domain, which the imbalance counts ([`Tissue::source`]).
+    source: f64,
     /// The free voxels of `faces` on the device.
     gathered: Option<Gathered>,
     /// The dot product's sums per brick of the grid ([`crate::reduce`]).
@@ -1024,6 +1026,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             n: std::array::from_fn(|_| vec![0.0; nodes_len]),
             wells,
             faces,
+            source: tissue.source,
             gathered,
             partial: Buffer::zeros(device, brick_count(problem.grid.dims).max(1))?,
             out: Buffer::zeros(device, 1)?,
@@ -1381,7 +1384,8 @@ impl<'a, R: Real> Gpu<'a, R> {
             Some(gathered) => gathered.gather(self.device, &self.k, &self.t[X])?,
             None => &[],
         };
-        let balance = balance::balance(self.problem, &self.faces, &self.n[X], pressures);
+        let source = self.source;
+        let balance = balance::balance(self.problem, &self.faces, source, &self.n[X], pressures);
         Ok((balance, self.magnitude()?))
     }
 
@@ -1598,6 +1602,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             t: [pressure, ..],
             n: [node_pa, ..],
             faces,
+            source,
             op,
             ..
         } = self;
@@ -1613,6 +1618,7 @@ impl<'a, R: Real> Gpu<'a, R> {
         let solution = cpu::solution_of(
             problem,
             &faces,
+            source,
             pressures,
             iterations,
             residual,

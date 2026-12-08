@@ -3,9 +3,14 @@
 
 #![allow(dead_code)]
 
+use std::sync::Arc;
+
+use contracts::Phase;
+use voxel::perfusion::PerfusionSolution;
 use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph};
 
 pub mod balls;
+pub mod bile;
 pub mod cells;
 pub mod entries;
 pub mod observe;
@@ -53,6 +58,63 @@ pub fn wells_of(problem: &PerfusionProblem) -> Vec<WellLinks> {
         .collect()
 }
 
+/// The tolerance of every solve, that of the design.
+pub const RTOL: f64 = 1e-10;
+
+/// The largest difference between `actual` and `expected` relative to the largest magnitude of
+/// `expected`, both NaN at the same entries (a voxel that is no unknown).
+pub fn max_relative_difference(actual: &[f64], expected: &[f64], what: &str) -> f64 {
+    assert_eq!(actual.len(), expected.len(), "{what}: lengths");
+    let scale = (expected.iter())
+        .filter(|p| !p.is_nan())
+        .fold(0.0f64, |m, p| m.max(p.abs()));
+    let mut worst = 0.0f64;
+    for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(a.is_nan(), e.is_nan(), "{what}: entry {i}, {a} against {e}");
+        if !e.is_nan() {
+            worst = worst.max((a - e).abs() / scale);
+        }
+    }
+    worst
+}
+
+/// Checks the GPU's solution `gpu` of a problem against the CPU's `cpu`: the tissue's and the
+/// nodes' pressures within `rel` of the largest pressure, the GPU's residual and imbalance within
+/// the tolerance; prints the differences under `what`.
+pub fn assert_matches(gpu: &PerfusionSolution, cpu: &PerfusionSolution, rel: f64, what: &str) {
+    let tissue = max_relative_difference(&gpu.tissue_pa, &cpu.tissue_pa, what);
+    let nodes = max_relative_difference(&gpu.node_pa, &cpu.node_pa, what);
+    eprintln!(
+        "{what}: tissue pressures differ by {tissue:.3e}, node pressures by {nodes:.3e} of the \
+         largest; {} iterations against the CPU's {}",
+        gpu.iterations, cpu.iterations
+    );
+    assert!(
+        tissue <= rel,
+        "{what}: tissue pressures differ by {tissue:e}"
+    );
+    assert!(nodes <= rel, "{what}: node pressures differ by {nodes:e}");
+    assert!(gpu.residual <= RTOL, "{what}: residual {:e}", gpu.residual);
+    // The imbalance's tolerance: at least the stated one, the rounding floor where that is
+    // larger (in the trees mode the trees' stiff rows weigh in it), as the CPU's.
+    let tolerance = gpu.imbalance_tolerance;
+    assert!(
+        tolerance >= RTOL,
+        "{what}: imbalance tolerance {tolerance:e}"
+    );
+    let relative = (tolerance / cpu.imbalance_tolerance - 1.0).abs();
+    assert!(
+        relative < 1e-6,
+        "{what}: imbalance tolerance {tolerance:e}, the CPU's {:e}",
+        cpu.imbalance_tolerance
+    );
+    assert!(
+        gpu.imbalance <= tolerance,
+        "{what}: imbalance {:e}",
+        gpu.imbalance
+    );
+}
+
 /// The viscosity of blood in Pa s, as the set 10 study.
 pub const MU: f64 = 0.0024;
 
@@ -92,7 +154,9 @@ pub fn box_with_bead_faces(
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Fractions::new(&grid, &[], false),
+        fractions: Arc::new(Fractions::new(&grid, &[], false)),
+        phase: Phase::Blood,
+        volume_source: None,
     }
 }
 
@@ -137,10 +201,12 @@ pub fn beads_past_32_bit_indices() -> PerfusionProblem {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Fractions {
+        fractions: Arc::new(Fractions {
             lumen: Vec::new(),
             tissue: Vec::new().into(),
-        },
+        }),
+        phase: Phase::Blood,
+        volume_source: None,
     }
 }
 

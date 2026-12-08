@@ -1,5 +1,6 @@
 //! The flows across the domain's boundary and their balance: the beads' flows from the free
-//! voxels beside their faces alone, the roots' flows from the nodes, and the imbalance
+//! voxels beside their faces alone, the roots' flows from the nodes, the volume source's total
+//! (a constant of the problem, [`super::Tissue::source`]), and the imbalance
 //! `|inflow - outflow| / inflow` in compensated sums.
 //!
 //! The solve checks the imbalance where its residual has converged, every iteration until it
@@ -209,17 +210,25 @@ pub(crate) fn balance_of(flows: impl Iterator<Item = f64>) -> Balance {
     Balance { imbalance, inflow }
 }
 
-/// The balance of the roots' flows with the nodes at `x_n` and the beads' with `pressures`,
-/// those of the bead faces' voxels ([`BeadFaces::voxels`]).
+/// The balance of the roots' flows with the nodes at `x_n`, the beads' with `pressures`, those
+/// of the bead faces' voxels ([`BeadFaces::voxels`]), and the volume source's flow `source` into
+/// the domain ([`super::Tissue::source`]).
 pub(crate) fn balance(
     problem: &PerfusionProblem,
     faces: &BeadFaces,
+    source: f64,
     x_n: &[f64],
     pressures: &[f64],
 ) -> Balance {
     let roots = root_flows(problem, x_n);
     let beads = faces.flows(pressures);
-    balance_of(roots.into_iter().chain(beads))
+    balance_of(boundary(roots.iter().chain(&beads).copied(), source))
+}
+
+/// The flows across the domain's boundary: `flows` (the roots' and the beads') and, where it is
+/// not 0, the volume source's flow `source` after them.
+pub(crate) fn boundary(flows: impl Iterator<Item = f64>, source: f64) -> impl Iterator<Item = f64> {
+    flows.chain((source != 0.0).then_some(source))
 }
 
 #[cfg(test)]
@@ -268,7 +277,9 @@ mod tests {
                 terminals: Vec::new(),
             },
             root_pa: Vec::new(),
-            fractions: Fractions::new(&grid, &[], false),
+            fractions: std::sync::Arc::new(Fractions::new(&grid, &[], false)),
+            phase: contracts::Phase::Blood,
+            volume_source: None,
         };
         (problem, x_t)
     }

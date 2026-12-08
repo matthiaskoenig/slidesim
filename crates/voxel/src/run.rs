@@ -276,6 +276,7 @@ fn run_solving_to(
         fields: study.fields.len(),
         cells: cell_model.as_ref().map(|model| model.stored.len()),
         observation: cell_model.is_some() || observe::observes(&options),
+        bile: study.bile.is_some(),
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
@@ -284,7 +285,15 @@ fn run_solving_to(
         .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
     let ran = pool.install(|| {
         let trees = raw.as_ref().expect("the trees are read");
-        let mut problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
+        // The blood's problem and, in a study with the bile phase, the bile's beside it, both
+        // with the secretion: the bile's source, the blood's sink.
+        let (mut problem, mut bile) = match &study.bile {
+            Some(bile) => {
+                let phases = crate::bile::assemble(spec, perfusion, bile, trees)?;
+                (phases.blood, Some((phases.bile, phases.secreting)))
+            }
+            None => (PerfusionProblem::assemble(spec, perfusion, trees)?, None),
+        };
         // Every field's step against its diffusion bound, which the tissue fractions and the
         // beads decide: a step too long for any field is refused now, before the solve and the
         // first field's steps.
@@ -345,6 +354,31 @@ fn run_solving_to(
         let solve = solving.elapsed().as_secs_f64();
         // The conductances are the solve's alone.
         problem.face_g = Default::default();
+        // The bile's solve after the blood's: on a CUDA device once the blood's flows are built
+        // there, which frees the blood's solve's arrays for the bile's.
+        let mut flows: Option<DeviceFlows> = None;
+        if let Some((bile, secreting)) = &mut bile {
+            let solving = Instant::now();
+            let solved = match &on {
+                Device::Cuda(gpu) => {
+                    if let Some(perfusion) = on_device.take() {
+                        flows = Some(device_flows(&problem, perfusion, gpu)?);
+                    }
+                    perfusion::solve_on_device(bile, gpu, precision, perfusion_rtol)?.0
+                }
+                Device::Cpu { .. } => perfusion::solve(bile, &on, precision, perfusion_rtol)?,
+            };
+            bile.face_g = Default::default();
+            log::info!(
+                "voxel run: the bile's solve in {:.3} s: {} iterations, residual {:e}, imbalance \
+                 {:e}; {:e} um^3 of tissue without secretion",
+                solving.elapsed().as_secs_f64(),
+                solved.iterations,
+                solved.residual,
+                solved.imbalance,
+                secreting.dry_tissue_um3
+            );
+        }
 
         log::info!("voxel run: properties");
         let writing = Instant::now();
@@ -382,10 +416,12 @@ fn run_solving_to(
         // The plans keep the voxels' pressures until the last is built: each builds its sweep
         // order from them, and in the trees mode its well links' flows. They need of the
         // fractions the tissue's alone.
-        property(
-            "lumen_fraction",
-            std::mem::take(&mut problem.fractions.lumen),
-        )?;
+        // The bile's problem shares the fractions: their lumen is copied while it is held.
+        let lumen = match Arc::get_mut(&mut problem.fractions) {
+            Some(fractions) => std::mem::take(&mut fractions.lumen),
+            None => problem.fractions.lumen.clone(),
+        };
+        property("lumen_fraction", lumen)?;
         property("tissue_fraction", problem.fractions.tissue.to_vec())?;
         if beads {
             property(
@@ -400,8 +436,7 @@ fn run_solving_to(
             // The pieces of the trees, which the beads do not simulate, for a viewer's tubes:
             // where the trees are no graph the run can rasterize, the store has none, and the
             // run goes on (the beads need only the terminals).
-            let blood = VesselGraph::BLOOD_TREES;
-            match VesselGraph::rasterize(trees, &grid, perfusion.viscosity, blood) {
+            match VesselGraph::rasterize(trees, &grid, perfusion.viscosity, Phase::Blood) {
                 Ok(graph) => {
                     let flows = vec![f64::NAN; graph.nodes.len()];
                     vessels(graph, flows)?;
@@ -432,7 +467,6 @@ fn run_solving_to(
         // field. Every field's transport is built before any steps, and they step together.
         let mut problem = Some(problem);
         let mut solution = Some(solution);
-        let mut flows: Option<DeviceFlows> = None;
         let mut fields = Vec::with_capacity(study.fields.len());
         for (i, field) in study.fields.iter().enumerate() {
             log::info!("voxel run: transport of {}: plan", field.id);
@@ -450,25 +484,9 @@ fn run_solving_to(
                 }
                 Device::Cuda(gpu) => {
                     if let Some(perfusion) = on_device.take() {
-                        // The build's peak on the device, from the perfusion's arrays it starts
-                        // with: what it held at once and what the driver gave up.
-                        let free = gpu.free_memory()? + perfusion.bytes();
-                        gpu.reset_peak_bytes();
-                        let built = DeviceFlows::build(assembled, perfusion, gpu)?;
-                        let given = free.saturating_sub(gpu.lowest_free_memory().unwrap_or(free));
-                        let per_voxel = |b: u64| b as f64 / assembled.grid.len() as f64;
-                        let peak = gpu.peak_bytes();
-                        log::info!(
-                            "voxel run: the transport's flows on the device in {:.3} s, {} \
-                             wavefronts; the build's peak {peak} bytes held, {:.1} per voxel, \
-                             {:.1} per voxel taken from the device",
-                            built.build_time(),
-                            built.depth(),
-                            per_voxel(peak),
-                            per_voxel(given)
-                        );
-                        flows = Some(built);
-                        solution = None;
+                        flows = Some(device_flows(assembled, perfusion, gpu)?);
+                    }
+                    if solution.take().is_some() {
                         // The steps' peak from here: the flows, every field's transport, the
                         // cells and what the steps allocate.
                         gpu.reset_peak_bytes();
@@ -595,6 +613,34 @@ fn run_solving_to(
         }
     }
     ran
+}
+
+/// The flows of the blood's transport on the CUDA device `gpu` ([`DeviceFlows::build`]) from the
+/// perfusion `perfusion` of `problem` solved there, whose arrays the build frees; logs the
+/// build's time and its peak on the device, from the perfusion's arrays it starts with: what it
+/// held at once and what the driver gave up.
+///
+/// Errors: those of [`DeviceFlows::build`] and of the device's memory queries.
+fn device_flows(
+    problem: &PerfusionProblem,
+    perfusion: perfusion::DevicePerfusion,
+    gpu: &CudaDevice,
+) -> Result<DeviceFlows, VoxelError> {
+    let free = gpu.free_memory()? + perfusion.bytes();
+    gpu.reset_peak_bytes();
+    let built = DeviceFlows::build(problem, perfusion, gpu)?;
+    let given = free.saturating_sub(gpu.lowest_free_memory().unwrap_or(free));
+    let per_voxel = |b: u64| b as f64 / problem.grid.len() as f64;
+    let peak = gpu.peak_bytes();
+    log::info!(
+        "voxel run: the transport's flows on the device in {:.3} s, {} wavefronts; the build's \
+         peak {peak} bytes held, {:.1} per voxel, {:.1} per voxel taken from the device",
+        built.build_time(),
+        built.depth(),
+        per_voxel(peak),
+        per_voxel(given)
+    );
+    Ok(built)
 }
 
 /// The threads of the store's writer of a run of `threads` threads on `on`: as many on a CUDA
@@ -754,14 +800,15 @@ fn perfusion_summary(
 }
 
 /// Refuses a study with the bile phase (`bile`, or a field of the bile phase), which the
-/// contracts take but the engine does not run yet: the bile solve, the bile field and the cells'
-/// bile link come with Task 10 of docs/superpowers/plans/2026-12-07-voxel-biliary.md, which
-/// removes this refusal. Until then every part of a run sees the blood phase alone.
+/// contracts take but the engine does not run whole yet: the bile's solve and the blood's sink
+/// are in the run, the bile field, its summary and the cells' bile link come with Task 10 of
+/// docs/superpowers/plans/2026-12-07-voxel-biliary.md, which removes this refusal. Until then
+/// every run sees the blood phase alone.
 fn refuse_bile(study: &Study) -> Result<(), VoxelError> {
     if study.bile.is_some() || study.fields.iter().any(|f| f.phase == Phase::Bile) {
         return Err(VoxelError::Contract(ContractError::Invalid(
-            "bile: the voxel engine does not run the bile phase yet: the bile's pressure \
-             solve, the fields of the bile phase and the cells' link to them are missing"
+            "bile: the voxel engine does not run the bile phase yet: the fields of the bile \
+             phase, the summary of the bile and the cells' link to them are missing"
                 .into(),
         )));
     }
@@ -846,9 +893,9 @@ mod tests {
 
     #[test]
     fn a_bile_study_is_refused_until_the_bile_solve() {
-        let message = "bile: the voxel engine does not run the bile phase yet: the bile's \
-                       pressure solve, the fields of the bile phase and the cells' link to them \
-                       are missing";
+        let message = "bile: the voxel engine does not run the bile phase yet: the fields of the \
+                       bile phase, the summary of the bile and the cells' link to them are \
+                       missing";
         let mut study = study();
         refuse_bile(&study).unwrap();
         let mut with_bile = study.clone();

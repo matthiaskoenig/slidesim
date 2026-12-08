@@ -480,14 +480,14 @@ run in single precision, on a CUDA device with `voxel.precision` single, `rtol` 
 which they can hold: the run checks it once it knows its device, so a study at the default `rtol` of
 1e-6 runs on the CPU, which computes in double, and is refused on a CUDA device in single. The cell
 model's coupled species sits in the blood compartment (`cells.volumes.blood`), which the run checks
-as it loads the model. The engine does not run the bile phase yet: a run refuses a study with `bile`
-or a field of the bile phase after these checks, naming what is missing (the bile's pressure solve,
-the fields of the bile phase and the cells' link to them). The voxel engine integrates the cells by
-Rodas3 and writes their totals (their amounts per species and the field's amount in them, the
-`totals` of [result/3](#result3)) and its species states per voxel at every output time (the images
-`cells.<state>`); the model's other outputs do not come. So `cells.solver` where it is `engine` and
-a non-empty `cells.outputs` are not run, as are `result.raster` and the finite elements' `solver`
-and `mesh` options: a run lists those its study names in one line on stderr.
+as it loads the model. The engine does not run the bile phase whole yet: a run refuses a study with
+`bile` or a field of the bile phase after these checks, naming what is missing (the fields of the
+bile phase, the summary of the bile and the cells' link to them). The voxel engine integrates the
+cells by Rodas3 and writes their totals (their amounts per species and the field's amount in them,
+the `totals` of [result/3](#result3)) and its species states per voxel at every output time (the
+images `cells.<state>`); the model's other outputs do not come. So `cells.solver` where it is
+`engine` and a non-empty `cells.outputs` are not run, as are `result.raster` and the finite
+elements' `solver` and `mesh` options: a run lists those its study names in one line on stderr.
 
 ### The bile phase
 
