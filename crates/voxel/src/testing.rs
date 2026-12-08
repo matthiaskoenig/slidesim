@@ -6,6 +6,7 @@ use contracts::Precision;
 
 use crate::cuda::memory::Buffer;
 use crate::partition::Partition;
+pub use crate::perfusion::cuda::WellLinks;
 use crate::perfusion::{PerfusionSolution, Tolerances, cpu, cuda};
 use crate::transport::device_plan::address;
 use crate::transport::plan::NONE;
@@ -304,8 +305,8 @@ pub struct PerfusionTimes {
 }
 
 /// The steady perfusion of `problem` on `device` in `precision` converged to `rtol`
-/// ([`crate::perfusion::solve`] on CUDA, without the faces' flows), with its wall times; with
-/// `from_balls` the voxels' well links found from the balls at each use, not stored.
+/// ([`crate::perfusion::solve`] on CUDA, without the faces' flows), with its wall times; the
+/// voxels' well links come by as `links` says.
 ///
 /// Errors: those of [`crate::perfusion::solve`].
 pub fn perfusion_timed(
@@ -313,11 +314,11 @@ pub fn perfusion_timed(
     device: &CudaDevice,
     precision: Precision,
     rtol: f64,
-    from_balls: bool,
+    links: WellLinks,
 ) -> Result<(PerfusionSolution, PerfusionTimes), VoxelError> {
     let tolerances = Tolerances::new(rtol);
     let (solution, kept, times) =
-        cuda::solve_timed(problem, device, precision, &tolerances, !from_balls)?;
+        cuda::solve_timed(problem, device, precision, &tolerances, links)?;
     drop(kept);
     device.synchronize()?;
     let times = PerfusionTimes {
@@ -468,7 +469,7 @@ pub fn ball_parts(
     let (flat, sums) = match device {
         Some(device) => cuda::ball_parts(problem, device, (x_t, x_n), term)?,
         None => {
-            let tissue = &problem.fractions.tissue;
+            let tissue = &problem.fractions;
             let mut flat = vec![f64::NAN; wells.sizes().segments as usize];
             for (w, well) in wells.wells().iter().enumerate() {
                 let node = x_n[well.node as usize];
@@ -508,6 +509,15 @@ pub fn ball_parts(
         })
         .collect();
     Ok(BallParts { segments, sums })
+}
+
+/// The tissue fraction of each voxel of the samples `lumen` in the lumen as the perfusion's
+/// kernels on `device` decode it, for the tests against the host's
+/// ([`crate::fractions::tissue_of`]).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub fn device_tissue_fractions(device: &CudaDevice, lumen: &[u8]) -> Result<Vec<f32>, VoxelError> {
+    cuda::tissue_fractions(device, lumen)
 }
 
 /// The dot product of `a` and `b`, a value per voxel of a grid of `dims` voxels, on `device` as

@@ -156,7 +156,7 @@ impl Observed {
         self.transport.set_state(&state).unwrap();
         if self.model.is_some() {
             let (p, ged) = (self.porosity(), self.stored("ged"));
-            let tissue = &self.problem.fractions.tissue;
+            let tissue = self.problem.fractions.tissue_values();
             let in_cells = self.cells.as_mut().expect("the cells of the model");
             let mut stored = in_cells.stored().unwrap();
             for (j, values) in stored.iter_mut().enumerate() {
@@ -301,13 +301,13 @@ fn a_uniform_field_gives_the_closed_form_signal() {
     let r1 = [6.4, 6.4, 14.6];
     let (p, tissue) = (
         observed.porosity(),
-        observed.problem.fractions.tissue.clone(),
+        observed.problem.fractions.tissue_values(),
     );
     let lumen = observed.observation.lumen(Phase::Blood);
     let (signal, _) = observed.signals();
     let mut tissue_voxels = 0;
     let fractions = &observed.problem.fractions;
-    assert!(!fractions.bile_lumen.is_empty(), "set 10 has B");
+    assert!(!fractions.bile_lumen_samples().is_empty(), "set 10 has B");
     for (v, &t) in tissue.iter().enumerate() {
         let t = f64::from(t);
         let reached = lumen.group_of(v as u64).is_some();
@@ -601,7 +601,7 @@ fn a_wide_vessel_lends_its_pieces_to_its_wall_voxels() {
         r: 300.0,
     };
     let fractions = Fractions::new(&grid, &[capsule], &[], true);
-    problem.fractions = Arc::new(fractions.clone());
+    problem.fractions = fractions.clone();
     let map = LumenMap::of(&problem);
     let graph = &problem.graph;
     let nodes: Vec<f64> = (0..graph.nodes.len()).map(|n| 1.0 + n as f64).collect();
@@ -614,7 +614,7 @@ fn a_wide_vessel_lends_its_pieces_to_its_wall_voxels() {
         })
         .collect();
     let mut lumen_voxels = 0;
-    for (v, &t) in fractions.tissue.iter().enumerate() {
+    for (v, &t) in fractions.tissue_values().iter().enumerate() {
         if t >= 1.0 {
             assert_eq!(map.group_of(v as u64), None, "{v}");
             continue;
@@ -804,7 +804,7 @@ fn a_coarse_cell_image_is_the_mean_weighted_by_the_hepatocytes() {
     let mut observed = Observed::set_10("trees", 1000.0, true, options(0, true, Vec::new()));
     observed.randomize(29);
     let p = observed.porosity();
-    let tissue = observed.problem.fractions.tissue.clone();
+    let tissue = observed.problem.fractions.tissue_values();
     let [nx, ny, nz] = observed.problem.grid.dims;
     let images = observed.images();
     let mut checked = 0;
@@ -878,7 +878,7 @@ fn the_mean_in_the_cells_is_the_hepatocytes_amount_over_their_volume() {
     let grid = observed.problem.grid;
     let volume = grid.voxel_volume_um3();
     let with_cells = observed.with_cells();
-    let tissue = &observed.problem.fractions.tissue;
+    let tissue = observed.problem.fractions.tissue_values();
     for (r, inside) in [
         (
             "all",
@@ -1232,7 +1232,7 @@ fn assert_bile_signal(protocol: MriProtocol, r1_bile: f64) {
     let with_bile = WithBile::tissue_box(0.0, 2.0, false, options);
     let c = MriConstants::of(&protocol);
     let (signal, _) = with_bile.signals();
-    let tissue = &with_bile.problem.fractions.tissue;
+    let tissue = &with_bile.problem.fractions.tissue_values();
     let beads = &with_bile.problem.bead_tag;
     let mut inner = 0;
     for v in 0..signal.len() {
@@ -1271,7 +1271,7 @@ fn the_hepatocytes_share_shrinks_by_the_bile() {
     let ged = (model.stored.iter())
         .position(|&k| model.source.state_ids[k] == "ged")
         .unwrap();
-    let tissue = with_bile.problem.fractions.tissue.clone();
+    let tissue = with_bile.problem.fractions.tissue_values();
     let share = |v: usize| (1.0 - POROSITY - BILE) * f64::from(tissue[v]);
     let cells = with_bile.cells.as_mut().unwrap();
     let mut stored = cells.stored().unwrap();
@@ -1343,7 +1343,7 @@ fn the_lumen_of_b_is_the_bile_phases_at_the_biles_concentration() {
     assert_eq!(of_bile, &LumenMap::of(&with_bile.bile));
     assert!(!of_bile.lumen_voxels().is_empty());
     assert_eq!(of_bile.unreached(), 0);
-    let tissue = &with_bile.problem.fractions.tissue;
+    let tissue = &with_bile.problem.fractions.tissue_values();
     let (mut with_b, mut both) = (0, 0);
     for (v, &t) in tissue.iter().enumerate() {
         let (a, b) = (blood.share_of(v as u64), of_bile.share_of(v as u64));
@@ -1423,7 +1423,7 @@ fn a_bile_field_has_region_curves_and_images() {
     assert_eq!(grid.dims, [nx, ny, nz]);
     let (_, _, of_bile, _) = bile::set_10_bile(1000.0);
     let phases = bile::set_10_phases(1000.0, of_bile.secretion_per_s);
-    let tissue = &phases.bile.fractions.tissue;
+    let tissue = &phases.bile.fractions.tissue_values();
     let [cx, cy] = [nx.div_ceil(2), ny.div_ceil(2)];
     let mut checked = 0;
     for k in 0..nz.div_ceil(2) {

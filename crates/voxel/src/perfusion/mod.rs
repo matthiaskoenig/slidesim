@@ -115,7 +115,7 @@ impl PerfusionSolution {
     pub fn well_flows(&self, problem: &PerfusionProblem, w: usize) -> (Vec<u64>, Vec<f64>) {
         let p = self.node_pa[problem.wells.wells()[w].node as usize];
         let (mut voxels, mut flows) = (Vec::new(), Vec::new());
-        let tissue = &problem.fractions.tissue;
+        let tissue = &problem.fractions;
         problem.wells.for_each_link(w, tissue, |v, g| {
             voxels.push(v as u64);
             flows.push(g * (p - self.tissue_pa[v]));
@@ -393,8 +393,8 @@ impl Row {
     /// Where a bead voxel, or a voxel that is no unknown, has a volume source.
     fn of(problem: &PerfusionProblem, well: &[f64], i: usize) -> Option<Row> {
         let volume = problem.grid.voxel_um.powi(3);
-        let tissue = &problem.fractions.tissue;
-        let q = (problem.volume_source.as_ref()).map_or(0.0, |s| s.at(i, tissue[i], volume));
+        let tissue = problem.fractions.tissue(i);
+        let q = (problem.volume_source.as_ref()).map_or(0.0, |s| s.at(i, tissue, volume));
         if problem.bead_tag.get(i).copied().unwrap_or(0) != 0 {
             assert!(q == 0.0, "voxel {i} of a bead has a volume source");
             return None;

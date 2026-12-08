@@ -6,16 +6,16 @@
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{MeshSource, Phase, Precision, Scene, Study};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
 use voxel::cuda::memory::{BYTES_PER_VOXEL_MAX, GRANULE, perfusion_bytes, solve_bytes};
+use voxel::fractions::{SAMPLES, tissue_of};
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
 use voxel::reduce::{Accumulator, Plain, grid_sum};
-use voxel::testing::{self, BallTerm, cuda_or_skip};
+use voxel::testing::{self, BallTerm, WellLinks, cuda_or_skip};
 use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
@@ -298,6 +298,16 @@ fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
     }
 }
 
+/// The way of the wells' links of a solve with the links found from the balls at each use where
+/// `from_balls`, else stored where a run stores them.
+fn way(from_balls: bool) -> WellLinks {
+    if from_balls {
+        WellLinks::FromBalls
+    } else {
+        WellLinks::WhereKept
+    }
+}
+
 /// The hash of the pressures of set 10 trees at 400 um solved on the GPU in double (the voxels',
 /// then the nodes'; [`fnv1a`]) on an RTX 4090 with the NVRTC of CUDA 12, every kernel compiled
 /// with `--fmad=false`: recorded with the wells' links found from the balls, before the voxels'
@@ -320,7 +330,7 @@ fn the_well_csr_matvec_keeps_the_bits() {
     for from_balls in [true, false] {
         let what = format!("set 10 trees at 400 um, GPU double, from the balls {from_balls}");
         let solution = on_one_thread(|| {
-            testing::perfusion_timed(&problem, &dev, Precision::Double, RTOL, from_balls)
+            testing::perfusion_timed(&problem, &dev, Precision::Double, RTOL, way(from_balls))
         })
         .unwrap()
         .0;
@@ -376,11 +386,7 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Arc::new(Fractions {
-            lumen: Vec::new(),
-            tissue: Vec::new().into(),
-            bile_lumen: Vec::new(),
-        }),
+        fractions: Fractions::from_lumen_samples(Vec::new()).unwrap(),
         phase: Phase::Blood,
         volume_source: None,
         bile: None,
@@ -516,6 +522,83 @@ fn the_perfusion_peaks_at_its_estimate_within_64_bytes_per_voxel_in_single() {
         assert!(
             estimate >= peak && estimate as f64 <= 1.02 * peak as f64,
             "{precision:?}: the estimate {estimate} against the peak {peak}"
+        );
+    }
+}
+
+#[test]
+fn the_stored_links_in_single_keep_the_bits_and_peak_at_their_estimate() {
+    // No run stores the links in single precision today: with them set 10 trees at 200 um would
+    // pass BYTES_PER_VOXEL_MAX bytes per voxel, and a run finds them from the balls. Stored all
+    // the same, the solve keeps every bit of the walking path, and the estimate with the links
+    // counts its buffers at most 2 % above the peak.
+    let Some(dev) = cuda_or_skip() else { return };
+    let pool = ThreadPoolBuilder::new()
+        .num_threads(THREADS)
+        .build()
+        .unwrap();
+    let problem = pool.install(|| set_10_problem_here("trees", 200.0));
+    assert!(problem.bead_tag.is_empty(), "trees have no beads");
+    let voxels = problem.grid.len() as f64;
+    let mut solved = Vec::new();
+    for links in [WellLinks::FromBalls, WellLinks::Stored] {
+        dev.reset_peak_bytes();
+        let (solution, times) = pool
+            .install(|| testing::perfusion_timed(&problem, &dev, Precision::Single, RTOL, links))
+            .unwrap();
+        let peak = dev.peak_bytes();
+        eprintln!(
+            "set 10 trees at 200 um, Single, links {links:?}: {} iterations, residual {:.3e}, \
+             imbalance {:.3e}, the iterations {:.3} s; the buffers {peak} bytes at the peak \
+             ({:.2} per voxel)",
+            solution.iterations,
+            solution.residual,
+            solution.imbalance,
+            times.iterations,
+            peak as f64 / voxels,
+        );
+        solved.push((solution, peak));
+    }
+    let [(walking, _), (stored, peak)] = <[_; 2]>::try_from(solved).unwrap();
+    assert_eq!(solution_bits(&stored), solution_bits(&walking));
+    let kept = solve_bytes(&problem, true, Precision::Single).unwrap();
+    let estimate = perfusion_bytes(
+        problem.grid.dims,
+        &problem.wells.sizes(),
+        None,
+        false,
+        Precision::Single,
+    );
+    eprintln!(
+        "the estimate with the links {estimate} ({:.2} per voxel, {:.4} of the peak), a run's \
+         without them {kept} ({:.2} per voxel)",
+        estimate as f64 / voxels,
+        estimate as f64 / peak as f64,
+        kept as f64 / voxels,
+    );
+    assert!(
+        kept < estimate,
+        "a run keeps the links: {kept} against {estimate}"
+    );
+    assert!(
+        estimate >= peak && estimate as f64 <= 1.02 * peak as f64,
+        "the estimate {estimate} against the peak {peak}"
+    );
+}
+
+#[test]
+fn the_device_decodes_each_count_of_samples_as_the_host() {
+    // A voxel's tissue fraction `1 - m / 64` of its `m` samples in the lumen: the kernels' float
+    // the host's (`tissue_of`) bit for bit, for each of the 65 counts.
+    let Some(dev) = cuda_or_skip() else { return };
+    let lumen: Vec<u8> = (0..=SAMPLES as u8).collect();
+    let device = testing::device_tissue_fractions(&dev, &lumen).unwrap();
+    assert_eq!(device.len(), 65);
+    for (&m, &t) in lumen.iter().zip(&device) {
+        assert_eq!(
+            t.to_bits(),
+            tissue_of(m).to_bits(),
+            "{m} samples: {t} on the device"
         );
     }
 }
@@ -789,7 +872,9 @@ fn gpu_perfusion_timings_on_set_10() {
                 .unwrap();
             let start = Instant::now();
             let (on_gpu, times) = pool
-                .install(|| testing::perfusion_timed(&problem, &dev, precision, RTOL, from_balls))
+                .install(|| {
+                    testing::perfusion_timed(&problem, &dev, precision, RTOL, way(from_balls))
+                })
                 .unwrap();
             let links = if from_balls {
                 "links from the balls"

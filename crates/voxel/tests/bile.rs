@@ -34,7 +34,7 @@ fn bit(bits: &[u64], v: usize) -> bool {
 /// order of the voxels.
 fn tissue_um3(problem: &PerfusionProblem, of: impl Fn(usize) -> bool) -> f64 {
     let volume = problem.grid.voxel_um.powi(3);
-    (problem.fractions.tissue.iter().enumerate())
+    (problem.fractions.tissue_values().iter().enumerate())
         .filter(|&(v, &t)| t > 0.0 && of(v))
         .map(|(_, &t)| f64::from(t) * volume)
         .sum()
@@ -56,7 +56,7 @@ fn the_bile_root_drains_what_the_tissue_secretes() {
     let phases = set_10_phases(1000.0, s);
     let problem = &phases.bile;
     assert_eq!(problem.phase, Phase::Bile);
-    assert!(Arc::ptr_eq(&problem.fractions, &phases.blood.fractions));
+    assert!(problem.fractions.shares_samples_with(&phases.blood.fractions));
     assert!(problem.graph.nodes.iter().all(|n| n.tree == TreeId::B));
     assert_eq!(problem.root_pa, vec![bile.root_pressure_pa]);
     let source = VolumeSource {
@@ -177,7 +177,7 @@ fn assert_fluid_balance(
 /// `layer` up where `above`, else of those below `layer`.
 fn plane_without_balls(problem: &PerfusionProblem) -> (usize, usize, bool) {
     let grid = &problem.grid;
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     let mut lowest = grid.dims;
     let mut highest = [0; 3];
     for w in 0..problem.wells.len() {
@@ -197,7 +197,7 @@ fn plane_without_balls(problem: &PerfusionProblem) -> (usize, usize, bool) {
             } else {
                 layer > 0
             };
-            beyond && (0..grid.len()).any(|v| tissue[v] > 0.0 && (grid.ijk(v)[d] >= layer) == above)
+            beyond && (0..grid.len()).any(|v| tissue.tissue(v) > 0.0 && (grid.ijk(v)[d] >= layer) == above)
         })
         .expect("a side of a plane without a voxel of a ball")
 }
@@ -230,7 +230,7 @@ fn a_tissue_component_without_a_biliary_ball_secretes_nothing() {
     close_plane(&mut problem, axis, layer);
     let beyond = |v: usize| (grid.ijk(v)[axis] >= layer) == above;
     let cut = secreting(&blood, &problem);
-    let tissue = Arc::clone(&problem.fractions.tissue);
+    let tissue = problem.fractions.tissue_values();
     for v in 0..grid.len() {
         let wet = tissue[v] > 0.0 && !beyond(v);
         assert_eq!(bit(&cut.voxels, v), wet, "voxel {v}");
@@ -274,7 +274,7 @@ fn a_tissue_component_without_a_biliary_ball_secretes_nothing() {
 fn links(problem: &PerfusionProblem) -> Vec<bool> {
     let mut linked = vec![false; problem.grid.len()];
     for w in 0..problem.wells.len() {
-        (problem.wells).for_each_link(w, &problem.fractions.tissue, |v, _| linked[v] = true);
+        (problem.wells).for_each_link(w, &problem.fractions, |v, _| linked[v] = true);
     }
     linked
 }
@@ -357,7 +357,7 @@ fn tissue_the_blood_does_not_reach_secretes_nothing() {
         (0..3).all(|d| lowest[d] <= ijk[d] && ijk[d] <= highest[d])
     };
     let cut = secreting(&blood, &problem);
-    let tissue = Arc::clone(&problem.fractions.tissue);
+    let tissue = problem.fractions.tissue_values();
     for v in 0..grid.len() {
         let wet = tissue[v] > 0.0 && !beyond(v);
         assert_eq!(bit(&cut.voxels, v), wet, "voxel {v}");
@@ -419,7 +419,7 @@ fn a_ball_voxel_without_open_faces_secretes_where_both_wells_reach_it() {
     let cut = secreting(&blood, &problem);
     assert!(bit(&cut.voxels, both));
     assert!(!bit(&cut.voxels, alone));
-    let tissue = &problem.fractions.tissue;
+    let tissue = problem.fractions.tissue_values();
     let volume = problem.grid.voxel_um.powi(3);
     assert_close(
         cut.dry_tissue_um3,
@@ -546,7 +546,7 @@ fn a_bile_field_leaves_through_the_biliary_root_and_balances() {
     assert_eq!(tags, ["B_root"]);
     let (_, _, bile, _) = set_10_bile(1000.0);
     let grid = phases.bile.grid;
-    let tissue = &phases.bile.fractions.tissue;
+    let tissue = phases.bile.fractions.tissue_values();
     let v = (0..grid.len()).find(|&v| tissue[v] > 0.0).unwrap();
     let c = plan.cell_of_voxel(v).unwrap();
     let expected = bile.fraction * f64::from(tissue[v]) * grid.voxel_um.powi(3);

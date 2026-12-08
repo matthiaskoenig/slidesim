@@ -973,7 +973,7 @@ impl Builder<'_> {
             )
         };
         let inputs = Inputs {
-            tissue: Buffer::from_host(device, &problem.fractions.tissue)?,
+            tissue: Buffer::from_host(device, &problem.fractions.tissue_values())?,
             bead,
             wells: DeviceWells::new(device, &problem.wells)?,
             well_p: Buffer::from_host(device, &well_p)?,

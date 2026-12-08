@@ -297,7 +297,7 @@ pub(crate) fn in_flow_segments(
     };
     let mut open: Option<InFlowSegment> = None;
     let mut k = 0;
-    wells.of_well_in_segments(w, &plan.tissue, |row, segment, link| {
+    wells.of_well_in_segments(w, &plan.fractions, |row, segment, link| {
         if link.q >= 0.0 || link.q.is_nan() {
             return;
         }
@@ -349,7 +349,7 @@ pub(crate) fn ball_chunk_sums(plan: &TransportPlan, next: &[f64]) -> super::Ball
             // The open segment and its sums.
             let mut open: Option<(usize, usize)> = None;
             let (mut sq, mut sadv) = (-0.0, -0.0);
-            wells.of_well_in_segments(w as usize, &plan.tissue, |row, segment, link| {
+            wells.of_well_in_segments(w as usize, &plan.fractions, |row, segment, link| {
                 if link.q < 0.0 {
                     if open != Some((row, segment)) {
                         if let Some((r, _)) = open {

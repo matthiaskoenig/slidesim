@@ -78,7 +78,7 @@ pub struct PerfusionProblem {
     /// The voxels' lumen and tissue fractions: the trees' lumen carved where the scene asks for
     /// it ([`VoxelSpec::carve_lumen`]), else tissue 1 everywhere. The bile's problem shares the
     /// blood's.
-    pub fractions: Arc<Fractions>,
+    pub fractions: Fractions,
     /// The phase whose pressures the problem solves: the blood, through the arterial, portal and
     /// venous trees, or the bile, through the biliary tree.
     pub phase: Phase,
@@ -150,8 +150,8 @@ impl PerfusionProblem {
         } else {
             (Vec::new(), Vec::new())
         };
-        let fractions = Arc::new(Fractions::new(&grid, &capsules, &bile, spec.carve_lumen));
-        let face_g = faces(&grid, &fractions.tissue, sigma);
+        let fractions = Fractions::new(&grid, &capsules, &bile, spec.carve_lumen);
+        let face_g = faces(&grid, &fractions, sigma);
 
         let problem = match spec.terminals {
             VoxelTerminals::Beads => {
@@ -180,14 +180,7 @@ impl PerfusionProblem {
                 let ball_um = (spec.terminal_ball_um)
                     .expect("a trees scene has a terminal ball, VoxelSpec::validate checks");
                 let terminal_g = terminal_conductances(&graph, perfusion)?;
-                let wells = Wells::new(
-                    &grid,
-                    &graph,
-                    &fractions.tissue,
-                    sigma,
-                    ball_um,
-                    &terminal_g,
-                )?;
+                let wells = Wells::new(&grid, &graph, &fractions, sigma, ball_um, &terminal_g)?;
                 let root_pa = root_pressures(&graph, perfusion)?;
                 PerfusionProblem {
                     grid,
@@ -262,14 +255,14 @@ impl PerfusionProblem {
             ));
         }
         let sigma = bile.k / bile.viscosity;
-        let fractions = Arc::clone(&blood.fractions);
-        let face_g = faces(&grid, &fractions.tissue, sigma);
+        let fractions = blood.fractions.clone();
+        let face_g = faces(&grid, &fractions, sigma);
         let ball_um = (bile.terminal_ball_um.or(spec.terminal_ball_um))
             .expect("a trees scene has a terminal ball, VoxelSpec::validate checks");
         let wells = Wells::new(
             &grid,
             &graph,
-            &fractions.tissue,
+            &fractions,
             sigma,
             ball_um,
             &terminal_g,
@@ -323,12 +316,12 @@ impl PerfusionProblem {
         let Some(source) = &self.volume_source else {
             return 0.0;
         };
-        let tissue = &self.fractions.tissue;
+        let fractions = &self.fractions;
         let volume = self.grid.voxel_um.powi(3);
         let bead = |v: usize| self.bead_tag.get(v).copied().unwrap_or(0);
         grid_sum::<Neumaier>(self.grid.dims, |v| {
             let v = v as usize;
-            (bead(v) == 0).then(|| source.at(v, tissue[v], volume))
+            (bead(v) == 0).then(|| source.at(v, fractions.tissue(v), volume))
         })
         .value()
     }
@@ -503,7 +496,7 @@ pub(crate) fn harmonic_mean(a: f64, b: f64) -> f64 {
 /// The conductances of the faces towards `+x`, `+y` and `+z` of each voxel
 /// ([`PerfusionProblem::face_g`]), one layer of voxels (one `k`) at a time on the threads of the
 /// rayon pool.
-fn faces(grid: &Grid, tissue: &[f32], sigma: f64) -> [Vec<f64>; 3] {
+fn faces(grid: &Grid, fractions: &Fractions, sigma: f64) -> [Vec<f64>; 3] {
     let [nx, ny, _] = grid.dims;
     let layer = nx * ny;
     let stride = [1, nx, layer];
@@ -517,7 +510,7 @@ fn faces(grid: &Grid, tissue: &[f32], sigma: f64) -> [Vec<f64>; 3] {
                 if grid.ijk(index)[d] + 1 == grid.dims[d] {
                     continue;
                 }
-                let (a, b) = (tissue[index], tissue[index + stride[d]]);
+                let (a, b) = (fractions.tissue(index), fractions.tissue(index + stride[d]));
                 *face = open * harmonic_mean(f64::from(a), f64::from(b));
             }
         });

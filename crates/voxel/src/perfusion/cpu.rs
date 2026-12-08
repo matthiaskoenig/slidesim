@@ -28,7 +28,7 @@ pub(crate) fn well_diagonal(problem: &PerfusionProblem) -> Vec<f64> {
     }
     let [nx, ny, _] = problem.grid.dims;
     let layer = nx * ny;
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     let mut g_sum = vec![0.0; problem.grid.len()];
     g_sum
         .par_chunks_mut(layer)
@@ -38,7 +38,7 @@ pub(crate) fn well_diagonal(problem: &PerfusionProblem) -> Vec<f64> {
                 let v = n + layer * k;
                 problem
                     .wells
-                    .for_each_covering(v, tissue[v], |_, g| *sum += g);
+                    .for_each_covering(v, tissue.tissue(v), |_, g| *sum += g);
             }
         });
     g_sum
@@ -48,7 +48,7 @@ pub(crate) fn well_diagonal(problem: &PerfusionProblem) -> Vec<f64> {
 /// the shape of every ball sum ([`crate::wells::ball_sum`]), into `sums` (a value per well), the
 /// wells on the threads of the rayon pool.
 pub(crate) fn well_sums(problem: &PerfusionProblem, x_t: &[f64], sums: &mut [f64]) {
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     (sums.par_iter_mut().enumerate()).for_each_init(BallSum::default, |scratch, (w, sum)| {
         *sum = (problem.wells).sum_links(w, tissue, scratch, |v, g| g * x_t[v]);
     });
@@ -218,7 +218,7 @@ pub(crate) fn well_magnitude(problem: &PerfusionProblem, x_n: &[f64], x_t: &[f64
 /// The magnitude of each well's couplings, `sum g (|x_n| + |x_t|)` over its links in the shape
 /// of every ball sum ([`crate::wells::ball_sum`]), the wells on the threads of the rayon pool.
 pub(crate) fn well_magnitudes(problem: &PerfusionProblem, x_n: &[f64], x_t: &[f64]) -> Vec<f64> {
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     let wells = problem.wells.wells();
     (0..wells.len())
         .into_par_iter()
@@ -266,12 +266,12 @@ impl<'a> System<'a> {
         if problem.wells.is_empty() {
             return;
         }
-        let tissue = &problem.fractions.tissue;
+        let tissue = &problem.fractions;
         let wells = problem.wells.wells();
         out.par_chunks_mut(BLOCK).enumerate().for_each(|(b, out)| {
             for (n, out) in out.iter_mut().enumerate() {
                 let v = b * BLOCK + n;
-                (problem.wells).for_each_covering(v, tissue[v], |w, g| {
+                (problem.wells).for_each_covering(v, tissue.tissue(v), |w, g| {
                     *out += g * x_n[wells[w].node as usize];
                 });
             }
@@ -326,7 +326,7 @@ impl<'a> System<'a> {
         let stride = [1, nx, layer];
         let face_g = &self.problem.face_g;
         let diag = &self.tissue.diag;
-        let (wells, tissue) = (&self.problem.wells, &self.problem.fractions.tissue);
+        let (wells, tissue) = (&self.problem.wells, &self.problem.fractions);
         y.t.par_chunks_mut(layer).enumerate().for_each(|(k, y)| {
             for j in 0..ny {
                 for i in 0..nx {
@@ -353,7 +353,7 @@ impl<'a> System<'a> {
                     }
                     // The wells' flows into the voxel, `-A_tn x_n`.
                     let mut from_wells = 0.0;
-                    wells.for_each_covering(at, tissue[at], |w, g| {
+                    wells.for_each_covering(at, tissue.tissue(at), |w, g| {
                         from_wells += g * x.n[wells.wells()[w].node as usize];
                     });
                     y[i + nx * j] = d * x.t[at] - off - from_wells;
@@ -881,7 +881,7 @@ pub(crate) fn well_flows_out(
     node_pa: &[f64],
     tissue_pa: &[f64],
 ) -> Vec<f64> {
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     let wells = problem.wells.wells();
     (0..wells.len())
         .into_par_iter()

@@ -96,7 +96,7 @@ impl<'a> View<'a> {
             return f64::NAN;
         }
         let of = self.of;
-        let t = f64::from(of.tissue[v]);
+        let t = f64::from(of.fractions.tissue(v));
         // The lumen of each phase, its share and its group: transported in the trees mode alone.
         let trees = of.beads.is_empty();
         let lumen = |phase: Phase| {
@@ -194,7 +194,7 @@ impl<'a> View<'a> {
             q += 4;
             if field.cells {
                 let of_cells = of.cells.as_ref().expect("the cells of the field");
-                let t = f64::from(of.tissue[vi]);
+                let t = f64::from(of.fractions.tissue(vi));
                 x[q] = cell.map(|y| coupled(&of_cells.in_cells, y));
                 let share = 1.0 - of_cells.porosity - of.bile_share;
                 x[q + 1] = cell.map(|_| share * t * volume);

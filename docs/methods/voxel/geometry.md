@@ -237,6 +237,10 @@ The tissue fraction is
 \theta_i = 1 - f_i .
 \]
 
+The engine keeps of each voxel its count \(m_i\) of samples in the lumen, a byte, and nothing
+else: \(f_i = m_i / 64\) and \(\theta_i = 1 - m_i / 64\), each a `float`, exact multiples of 1/64
+the CPU and the GPU take alike from the counts.
+
 The accuracy is that of 64 samples: a vessel of a radius of 3 voxels has its volume within
 2.1 % at worst and 0.37 % on average (over the axis shifted against the samples), and a vessel
 thinner than a voxel fills it by a coarser share. The fractions only carve the vessels' space out

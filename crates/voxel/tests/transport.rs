@@ -113,7 +113,7 @@ fn a_terminal_on_a_piece_without_a_voxel_passes_the_field_to_the_tissue_and_bala
     assert_eq!(well.terminal as usize, t);
     assert_eq!(well.node, problem.graph.terminals[t].node);
     assert_eq!(problem.graph.nodes[well.node as usize].voxel, None);
-    let (voxels, _) = problem.wells.links(t, &problem.fractions.tissue);
+    let (voxels, _) = problem.wells.links(t, &problem.fractions);
     let cells: Vec<usize> = (voxels.iter())
         .map(|&v| plan.cell_of_voxel(v as usize).unwrap())
         .collect();
@@ -147,7 +147,7 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Arc::new(Fractions::new(&grid, &[], &[], false)),
+        fractions: Fractions::new(&grid, &[], &[], false),
         phase: Phase::Blood,
         volume_source: None,
         bile: None,
@@ -210,8 +210,7 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
     // conductance is `d phi h hmean = 300 * 0.15 * 100 * 0.4 = 1800` um^3/s, and the storages
     // `phi theta h^3` are 37500 and 150000 um^3.
     let grid = Grid::new([[0.0; 3], [200.0, 100.0, 100.0]], 100.0).unwrap();
-    let mut fractions = Fractions::new(&grid, &[], &[], false);
-    fractions.tissue = vec![0.25, 1.0].into();
+    let fractions = Fractions::from_lumen_samples(vec![48, 0]).unwrap();
     let problem = PerfusionProblem {
         grid,
         face_g: std::array::from_fn(|_| vec![0.0; 2]),
@@ -220,7 +219,7 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Arc::new(fractions),
+        fractions,
         phase: Phase::Blood,
         volume_source: None,
         bile: None,

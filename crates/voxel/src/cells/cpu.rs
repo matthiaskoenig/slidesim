@@ -72,7 +72,7 @@ impl CpuCells {
         threads: usize,
     ) -> Result<CpuCells, VoxelError> {
         if let Some(bile) = &bile
-            && !(Arc::ptr_eq(&bile.tissue, &plan.tissue)
+            && !(bile.fractions.shares_samples_with(&plan.fractions)
                 && bile.dims == plan.dims
                 && bile.tissue_cells == plan.tissue_cells)
         {
@@ -96,7 +96,7 @@ impl CpuCells {
         let volume = plan.grid.voxel_volume_um3();
         let mut cells = vec![0.0; voxels.len() * width];
         for (cell, &v) in cells.chunks_mut(width).zip(&voxels) {
-            let t = f64::from(plan.tissue[v as usize]);
+            let t = f64::from(plan.fractions.tissue(v as usize));
             for (value, &k) in cell[1..].iter_mut().zip(&model.stored) {
                 *value = match model.initial[k] {
                     CellInitial::Concentration(c) => c * size(&model, shares, k, t, volume),
@@ -183,7 +183,7 @@ impl CpuCells {
                     for (i, (cell, u)) in cells.chunks_mut(width).zip(u).enumerate() {
                         let c = b * BLOCK + i;
                         let voxel = Voxel {
-                            tissue: plan.tissue[voxels[c] as usize],
+                            tissue: plan.fractions.tissue(voxels[c] as usize),
                             shares,
                             volume,
                             storage: plan.storage[c],
@@ -283,7 +283,7 @@ impl CpuCells {
                     .map(|v| match self.stored(v as u64) {
                         None => f32::NAN,
                         Some(y) => {
-                            let t = f64::from(plan.tissue[v]);
+                            let t = f64::from(plan.fractions.tissue(v));
                             as_value(y[j] / size(model, shares, k, t, volume))
                         }
                     })

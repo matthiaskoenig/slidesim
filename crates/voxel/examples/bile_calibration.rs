@@ -173,7 +173,7 @@ fn bile_problem(
 /// drop. And per terminal of B: its vessel's radius, its flow, its ball's mean, its node's
 /// pressure and its well's conductance.
 fn drop_split(problem: &PerfusionProblem, flow: &PerfusionSolution, root: f64) -> Value {
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     let mut terminals = Vec::new();
     for (w, well) in problem.wells.wells().iter().enumerate() {
         let (mut g_sum, mut gp_sum) = (0.0, 0.0);

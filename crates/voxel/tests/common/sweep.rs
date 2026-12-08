@@ -227,7 +227,7 @@ pub fn couplings(
     };
     let grid = &problem.grid;
     let open = constant(&field.diffusion) * constant(&field.porosity) * grid.voxel_um;
-    let tissue = &problem.fractions.tissue;
+    let tissue = problem.fractions.tissue_values();
     let hmean = |a: f32, b: f32| {
         let (a, b) = (f64::from(a), f64::from(b));
         if a > 0.0 && b > 0.0 {

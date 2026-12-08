@@ -335,15 +335,7 @@ fn run_solving_to(
         .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
     let ran = pool.install(|| {
         let trees = raw.as_ref().expect("the trees are read");
-        let mut problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
-        // The lumen fractions are the store's property alone: taken now, while the blood's
-        // problem holds its fractions alone, so that the bile's problem shares them without a
-        // copy.
-        let lumen = std::mem::take(
-            &mut Arc::get_mut(&mut problem.fractions)
-                .expect("the blood's problem holds its fractions alone")
-                .lumen,
-        );
+        let problem = PerfusionProblem::assemble(spec, perfusion, trees)?;
         // In a study with the bile phase the bile's problem beside the blood's, both with the
         // secretion: the bile's source, the blood's sink.
         let (mut problem, bile) = match &study.bile {
@@ -526,8 +518,8 @@ fn run_solving_to(
             "pressure",
             solution.tissue_pa.iter().map(|&p| p as f32).collect(),
         )?;
-        property("lumen_fraction", lumen)?;
-        property("tissue_fraction", problem.fractions.tissue.to_vec())?;
+        property("lumen_fraction", problem.fractions.lumen_values())?;
+        property("tissue_fraction", problem.fractions.tissue_values())?;
         if beads {
             property(
                 "bead_tag",

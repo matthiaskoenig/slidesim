@@ -24,19 +24,19 @@
 //!   grid's cells, in one buffer.
 //!
 //! So about 55.6 bytes per voxel in single and 71 in double; with wells the voxels' tissue
-//! fractions (their samples in tissue, a byte per voxel), the wells' balls, rows, surface sample
-//! counts and bins ([`crate::Wells`]), the diagonal where it is kept, and the voxels' links in
-//! compressed rows (4 bytes per voxel and per link, [`crate::WellSizes::links`]) where the solve
-//! keeps them (`keeps_links`): in single precision only where they keep it within
-//! [`BYTES_PER_VOXEL_MAX`] per voxel with the diagonal, and where a tenth of the card stays free
-//! with them. Set 10 trees at 200 um (2.5e7 voxels, 8.2e5 links) takes 60.9 bytes per voxel in
-//! single precision with the diagonal, and would take about 65 with the links too, so it finds them
-//! from the balls; set 1000 trees at 100 um (2e8 voxels, 6.7e8 links) 61.9 with the diagonal; set
-//! 10 beads at 100 um 56.5. In double precision set 10 trees at 200 um takes 76.5 with its links
-//! and set 1000 trees at 100 um 90.7. Measured on an RTX 4090, the solve's buffers peak at 60.5,
-//! 61.8, 56.4, 76.1 and 90.7 bytes per voxel, each estimate within 0.7 % above. Besides: the
-//! dot product's partial sums per brick and the magnitudes' sums per block of voxels. The trees'
-//! nodes stay on the host.
+//! fractions (their samples in the lumen, a byte per voxel, [`crate::Fractions`]), the wells'
+//! balls, rows, surface sample counts and bins ([`crate::Wells`]), the diagonal where it is kept,
+//! and the voxels' links in compressed rows (4 bytes per voxel and per link,
+//! [`crate::WellSizes::links`]) where the solve keeps them (`keeps_links`): in single precision
+//! only where they keep it within [`BYTES_PER_VOXEL_MAX`] per voxel with the diagonal, and where a
+//! tenth of the card stays free with them. Set 10 trees at 200 um (2.5e7 voxels, 8.2e5 links) takes
+//! 60.9 bytes per voxel in single precision with the diagonal, and would take about 65 with the
+//! links too, so it finds them from the balls; set 1000 trees at 100 um (2e8 voxels, 6.7e8 links)
+//! 61.9 with the diagonal; set 10 beads at 100 um 56.5. In double precision set 10 trees at 200 um
+//! takes 76.5 with its links and set 1000 trees at 100 um 90.7. Measured on an RTX 4090, the
+//! solve's buffers peak at 60.5, 61.8, 56.4, 76.1 and 90.7 bytes per voxel, each estimate within
+//! 0.7 % above. Besides: the dot product's partial sums per brick and the magnitudes' sums per
+//! block of voxels. The trees' nodes stay on the host.
 //!
 //! The transport, the implicit sweep ([`crate::transport`]), keeps on the device a slot per cell
 //! (the voxels without one take none), in the order of its wavefronts. The flows, built once and
@@ -223,8 +223,8 @@ fn perfusion_buffers_with(
     let coarse = (levels[1..].iter()).fold(0u64, |n, &level| n.saturating_add(cells(level)));
     buffers.push(coarse.saturating_mul(6).max(1).saturating_mul(real));
     // The wells' balls, rows, sample counts and bins, the voxels' tissue fractions their links'
-    // conductances follow from (their samples in tissue, a byte each), and a value per well each
-    // way.
+    // conductances follow from (their samples in the lumen, a byte each), and a value per well
+    // each way.
     if wells.wells > 0 {
         buffers.extend(wells_buffers(wells));
         buffers.push(voxels);
@@ -335,6 +335,11 @@ pub(crate) fn indexed(with: &WellSizes) -> bool {
 /// most [`BYTES_PER_VOXEL_MAX`] bytes per voxel. Else the links are found from the balls at each
 /// use, with the same bits. The solve stores the links it keeps only where the card has room for
 /// them ([`crate::perfusion::cuda`]'s headroom).
+///
+/// No case keeps them in single precision today (set 10 trees at 200 um takes some 65 bytes per
+/// voxel with them): that path, the stored links in single, is exercised only by the test that
+/// forces it (`the_stored_links_in_single_keep_the_bits_and_peak_at_their_estimate` in
+/// `tests/perfusion_cuda.rs`, [`crate::testing::WellLinks::Stored`]).
 pub(crate) fn keeps_links(
     dims: [usize; 3],
     with: &WellSizes,

@@ -65,6 +65,7 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use crate::cuda::download::Download;
+use crate::fractions::tissue_of;
 use crate::partition::Partition;
 use crate::store::multiscale;
 use crate::{PerfusionProblem, VoxelError};
@@ -788,8 +789,8 @@ impl Transport {
                 first,
                 pool.install(|| {
                     let values = voxel_values(state.u(), plan);
-                    let weights: Vec<f32> = (plan.tissue.par_iter())
-                        .map(|&t| (plan.porosity * f64::from(t)) as f32)
+                    let weights: Vec<f32> = (plan.fractions.lumen_samples().par_iter())
+                        .map(|&m| (plan.porosity * f64::from(tissue_of(m))) as f32)
                         .collect();
                     multiscale::levels_from(&dims, values, Some(&weights), first)
                 }),

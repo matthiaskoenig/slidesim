@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{MeshSource, Perfusion, Phase, Precision, Scene, Study, VoxelSpec};
@@ -252,7 +251,7 @@ fn tube(a_um: [f64; 3], b_um: [f64; 3], r_um: f64, dp: f64) -> PerfusionProblem 
         wells: Default::default(),
         graph,
         root_pa: vec![dp, 0.0],
-        fractions: Arc::new(Fractions::new(&grid, &[], &[], false)),
+        fractions: Fractions::new(&grid, &[], &[], false),
         phase: Phase::Blood,
         volume_source: None,
         bile: None,
@@ -591,7 +590,7 @@ fn a_terminal_on_a_piece_without_a_voxel_couples_through_its_well() {
     let node = problem.graph.terminals[t].node;
     assert_eq!(problem.graph.nodes[node as usize].voxel, None);
     assert_eq!(problem.wells.wells()[t].node, node);
-    let (voxels, g) = problem.wells.links(t, &problem.fractions.tissue);
+    let (voxels, g) = problem.wells.links(t, &problem.fractions);
     assert!(!voxels.is_empty() && g.iter().sum::<f64>() > 0.0);
     let solution = solve_and_report("a terminal at the face", &problem, &ONE);
     assert_three_entries_balance(&problem, &solution, "a terminal at the face, CPU");
@@ -635,7 +634,7 @@ fn set_10_trees_meets_the_calibration_targets() {
     let (problem, solution, [a, p, v]) = set_10_trees_flows();
     assert!(a > 0.0 && p > 0.0 && v < 0.0, "A {a:e}, P {p:e}, V {v:e}");
     let h = problem.grid.voxel_um;
-    let tissue: f64 = (problem.fractions.tissue.iter())
+    let tissue: f64 = (problem.fractions.tissue_values().iter())
         .map(|&t| f64::from(t) * h * h * h)
         .sum();
     let perfusion = (a + p) / tissue * 60.0;
@@ -643,7 +642,7 @@ fn set_10_trees_meets_the_calibration_targets() {
     let (mut weighted, mut weight) = (0.0, 0.0);
     for (&theta, &pa) in problem
         .fractions
-        .tissue
+        .tissue_values()
         .iter()
         .zip(solution.tissue_pa.iter())
     {

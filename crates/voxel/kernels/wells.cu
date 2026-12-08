@@ -41,7 +41,7 @@ __device__ __forceinline__ void for_each_voxel_link(const Wells& wells, const u3
 
 // The links of each voxel into `start` at the voxel, scanned after into the rows' starts.
 extern "C" __global__ void link_counts(u32 nx, u32 ny, u32 nz, Wells wells,
-                                       TissueSamples tissue, u32* start) {
+                                       LumenSamples tissue, u32* start) {
     const u64 i = row_thread();
     const u32 j = blockIdx.y, k = blockIdx.z;
     if (i >= nx) return;
@@ -55,7 +55,7 @@ extern "C" __global__ void link_counts(u32 nx, u32 ny, u32 nz, Wells wells,
 
 // The links of each voxel from its row's start on, in the order of the wells.
 extern "C" __global__ void link_fill(u32 nx, u32 ny, u32 nz, Wells wells,
-                                     TissueSamples tissue, const u32* start, u32* entry) {
+                                     LumenSamples tissue, const u32* start, u32* entry) {
     const u64 i = row_thread();
     const u32 j = blockIdx.y, k = blockIdx.z;
     if (i >= nx) return;
@@ -79,7 +79,7 @@ struct Fine {
     typedef double Face;
     const double* face[3];
     const unsigned char* tags;
-    TissueSamples tissue;
+    LumenSamples tissue;
     const u32* start;
     const u32* entry;
     const REAL* diagonal;
@@ -202,7 +202,7 @@ __device__ __forceinline__ double ball_term(u32 mode, const X* x, double n, u64 
 // `node[w]` its node's): the CPU's sums (crates/voxel/src/perfusion/cpu.rs) bit for bit. The
 // voxels' values of the type X: `ball_sums` takes them in double, `ball_sums_real` in REAL.
 template <typename X>
-__device__ __forceinline__ void ball_sums_t(const Wells& wells, TissueSamples tissue, const X* x,
+__device__ __forceinline__ void ball_sums_t(const Wells& wells, LumenSamples tissue, const X* x,
                                             const double* node, u32 mode, double* out) {
     const u64 w = ((u64)blockIdx.x * blockDim.x + threadIdx.x) / 32;
     const u32 lane = threadIdx.x % 32;
@@ -216,12 +216,12 @@ __device__ __forceinline__ void ball_sums_t(const Wells& wells, TissueSamples ti
     if (lane == 0) out[w] = sum;
 }
 
-extern "C" __global__ void ball_sums(Wells wells, TissueSamples tissue, const double* x,
+extern "C" __global__ void ball_sums(Wells wells, LumenSamples tissue, const double* x,
                                      const double* node, u32 mode, double* out) {
     ball_sums_t(wells, tissue, x, node, mode, out);
 }
 
-extern "C" __global__ void ball_sums_real(Wells wells, TissueSamples tissue, const REAL* x,
+extern "C" __global__ void ball_sums_real(Wells wells, LumenSamples tissue, const REAL* x,
                                           const double* node, u32 mode, double* out) {
     ball_sums_t(wells, tissue, x, node, mode, out);
 }
@@ -229,7 +229,7 @@ extern "C" __global__ void ball_sums_real(Wells wells, TissueSamples tissue, con
 // `ball_sums` with each segment's sum besides, into `segments` at the segment (the ball's first
 // `segment_first[w]`, its rows' segments row after row, each row's left to right; a segment
 // without a term untouched): the parts of the sums, which the tests compare with the CPU's.
-extern "C" __global__ void ball_parts(Wells wells, TissueSamples tissue, const double* x,
+extern "C" __global__ void ball_parts(Wells wells, LumenSamples tissue, const double* x,
                                       const double* node, u32 mode, const u64* segment_first,
                                       double* segments, double* out) {
     const u64 w = ((u64)blockIdx.x * blockDim.x + threadIdx.x) / 32;
@@ -246,4 +246,11 @@ extern "C" __global__ void ball_parts(Wells wells, TissueSamples tissue, const d
             }
         });
     if (lane == 0) out[w] = sum;
+}
+
+// The tissue fraction of each of `n` voxels of the samples `lumen` in the lumen into `out`, as
+// every kernel takes it (`fraction`): for the tests, against the host's.
+extern "C" __global__ void tissue_fractions(u64 n, LumenSamples lumen, float* out) {
+    const u64 v = (u64)blockIdx.x * blockDim.x + threadIdx.x;
+    if (v < n) out[v] = fraction(lumen, v);
 }

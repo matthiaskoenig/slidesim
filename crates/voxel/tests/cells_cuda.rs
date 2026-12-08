@@ -460,7 +460,7 @@ fn no_concentration_goes_negative_on_the_gpu() {
             // A tissue voxel off the beads has a cell, its states finite; the others NaN.
             let problem = &perfused.problem;
             let cell = |v: usize| {
-                problem.fractions.tissue[v] > 0.0 && problem.bead_tag.get(v).is_none_or(|&b| b == 0)
+                problem.fractions.tissue(v) > 0.0 && problem.bead_tag.get(v).is_none_or(|&b| b == 0)
             };
             let mut states = f64::INFINITY;
             for values in cells.stored().unwrap() {
@@ -511,7 +511,7 @@ fn pools(
     // The tissue cells in the order of their voxels: every inner voxel of the box.
     (inner(problem).into_iter().enumerate())
         .map(|(c, v)| {
-            let t = f64::from(problem.fractions.tissue[v]);
+            let t = f64::from(problem.fractions.tissue(v));
             let storage = POROSITY * t * volume;
             let rest: f64 = (model.law.iter())
                 .filter(|&&(k, _)| !model.is_linked(k))
@@ -972,7 +972,7 @@ fn two_links_in_float_drift_less_than_1e_6_per_hour() {
         let (u, registers) = (bile.state().unwrap(), bile.registers().unwrap());
         (inner(&problem).into_iter().enumerate())
             .map(|(c, v)| {
-                let t = f64::from(problem.fractions.tissue[v]);
+                let t = f64::from(problem.fractions.tissue(v));
                 let storage = BILE * t * volume;
                 in_blood[c] + model.bile_weight() * (storage * u[c] + registers[c])
             })

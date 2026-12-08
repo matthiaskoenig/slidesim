@@ -53,7 +53,7 @@ pub struct Secreting {
 /// the result is the same bit for bit on any number of threads.
 pub fn secreting(blood: &PerfusionProblem, bile: &PerfusionProblem) -> Secreting {
     let grid = &bile.grid;
-    let tissue = &bile.fractions.tissue;
+    let fractions = &bile.fractions;
     assert_eq!(blood.grid, bile.grid, "the blood's and the bile's grids");
     let mut within: Vec<u64> = vec![u64::MAX; grid.len().div_ceil(64)];
     loop {
@@ -71,7 +71,7 @@ pub fn secreting(blood: &PerfusionProblem, bile: &PerfusionProblem) -> Secreting
     let volume = grid.voxel_um.powi(3);
     let dry_tissue_um3 = grid_sum::<Neumaier>(grid.dims, |v| {
         let v = v as usize;
-        let t = tissue[v];
+        let t = fractions.tissue(v);
         (t > 0.0 && !bit(&voxels, v)).then(|| f64::from(t) * volume)
     })
     .value();
@@ -91,12 +91,12 @@ fn bit(bits: &[u64], v: usize) -> bool {
 /// threads of the rayon pool ([`secreting`]).
 fn reached(problem: &PerfusionProblem, within: &[u64]) -> Vec<u64> {
     let grid = &problem.grid;
-    let tissue = &problem.fractions.tissue;
+    let fractions = &problem.fractions;
     let bits: Vec<AtomicU64> = (0..within.len()).map(|_| AtomicU64::new(0)).collect();
     // Whether this call set the bit of voxel `v`, a tissue voxel of `within` whose bit was unset.
     let mark = |v: usize| {
         let mask = 1u64 << (v % 64);
-        tissue[v] > 0.0
+        fractions.tissue(v) > 0.0
             && bit(within, v)
             && bits[v / 64].fetch_or(mask, Ordering::Relaxed) & mask == 0
     };
@@ -105,7 +105,7 @@ fn reached(problem: &PerfusionProblem, within: &[u64]) -> Vec<u64> {
         .into_par_iter()
         .flat_map_iter(|w| {
             let mut voxels = Vec::new();
-            wells.for_each_link(w, tissue, |v, _| voxels.push(v));
+            wells.for_each_link(w, fractions, |v, _| voxels.push(v));
             voxels
         })
         .filter(|&v| mark(v))

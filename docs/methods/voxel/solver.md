@@ -270,8 +270,9 @@ GPU:
   segment of 16 voxels each, and add their terms in the shape of every ball sum
   ([Perfusion](perfusion.md#trees-mode-terminals-as-wells)), the CPU's sum bit for bit;
 - the voxels' tissue fractions, which the links' conductances take, are on the device as the
-  samples of each voxel in its tissue, a byte per voxel, from which each kernel takes the
-  fraction's `float` bit for bit;
+  host keeps them, the samples of each voxel in the lumen, a byte per voxel
+  ([Geometry](geometry.md#volume-fractions)), from which each kernel takes the fraction's `float`
+  \(1 - m / 64\) as the host does, bit for bit;
 - the voxels' well links are built once on the device from the balls, in compressed rows: per
   voxel a 32-bit start, per link a 32-bit entry of the ball and the voxel's samples inside it,
   from which the link's conductance \(G w / W\) follows as on the CPU, so the bits do not change

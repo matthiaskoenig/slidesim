@@ -87,18 +87,19 @@ __device__ __forceinline__ double well_weight(u32 inside, float tissue) {
     return (double)inside / (double)WELL_SAMPLES * (double)tissue;
 }
 
-// The voxels' tissue fractions as the samples of each voxel in its tissue, a byte per voxel of
-// WELL_SAMPLES samples (the perfusion's, the Rust `crate::perfusion::cuda::TissueSamples`): a
-// fraction the float `samples / WELL_SAMPLES`, the host's bit for bit.
-struct TissueSamples {
+// The voxels' fractions as the samples of each voxel in the lumen, a byte per voxel of
+// WELL_SAMPLES samples (the Rust `crate::Fractions`, whose `lumen_samples` they are): a voxel's
+// tissue fraction the float `1 - samples / WELL_SAMPLES`, the host's bit for bit
+// (`crate::fractions::tissue_of`).
+struct LumenSamples {
     const unsigned char* samples;
 };
 
 // The tissue fraction of the voxel `v` of the voxels' fractions `tissue`: a float per voxel, or
-// their samples in tissue.
+// their samples in the lumen.
 __device__ __forceinline__ float fraction(const float* tissue, u64 v) { return tissue[v]; }
-__device__ __forceinline__ float fraction(TissueSamples tissue, u64 v) {
-    return (float)tissue.samples[v] / (float)WELL_SAMPLES;
+__device__ __forceinline__ float fraction(LumenSamples tissue, u64 v) {
+    return 1.0f - (float)tissue.samples[v] / (float)WELL_SAMPLES;
 }
 
 // The bin of the voxel (i, j, k).

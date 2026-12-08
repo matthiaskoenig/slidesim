@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 
 use contracts::{
     Coefficient, FieldSpec, MeshSource, Perfusion, Phase, Precision, Scene, Study, TerminalTree,
@@ -103,8 +102,7 @@ pub fn tube_in(r_um: f64, dp: f64, across: usize) -> PerfusionProblem {
         pressure_pa: Some(0.0),
         conductance: 1e12 * g_max,
     });
-    let mut fractions = Fractions::new(&grid, &[], &[], false);
-    std::sync::Arc::make_mut(&mut fractions.tissue).fill(0.0);
+    let fractions = Fractions::from_lumen_samples(vec![64; grid.len()]).unwrap();
     PerfusionProblem {
         grid,
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
@@ -113,7 +111,7 @@ pub fn tube_in(r_um: f64, dp: f64, across: usize) -> PerfusionProblem {
         wells: Default::default(),
         graph,
         root_pa: vec![dp, 0.0],
-        fractions: Arc::new(fractions),
+        fractions,
         phase: Phase::Blood,
         volume_source: None,
         bile: None,

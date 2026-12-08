@@ -165,7 +165,7 @@ fn reference_weights(
     let grid = &problem.grid;
     let raw: Vec<(u64, f64)> = (0..grid.len())
         .map(|i| {
-            let w = ball_overlap(grid, i, centre_um, r_um) * f64::from(problem.fractions.tissue[i]);
+            let w = ball_overlap(grid, i, centre_um, r_um) * f64::from(problem.fractions.tissue(i));
             (i as u64, w)
         })
         .filter(|&(_, w)| w > 0.0)
@@ -254,7 +254,7 @@ fn ball_weights_sum_to_one_and_skip_lumen_voxels() {
     assert_close(well.g.iter().sum(), g, 1e-12, "the well's conductance");
 
     // The ball reaches wholly lumen voxels, and the well takes none of them.
-    let tissue = &problem.fractions.tissue;
+    let tissue = problem.fractions.tissue_values();
     let lumen_in_ball = (0..problem.grid.len())
         .filter(|&i| {
             tissue[i] == 0.0 && ball_overlap(&problem.grid, i, terminal.at_um, ball_um) > 0.0
@@ -388,7 +388,7 @@ fn bead_voxels_fill_the_bead_volume() {
     // Beads do not simulate the trees, nor carve their lumen.
     assert!(problem.graph.nodes.is_empty() && problem.graph.terminals.is_empty());
     assert!(problem.wells.is_empty() && problem.root_pa.is_empty());
-    assert!(problem.fractions.tissue.iter().all(|&t| t == 1.0));
+    assert!(problem.fractions.tissue_values().iter().all(|&t| t == 1.0));
 }
 
 #[test]
@@ -465,7 +465,7 @@ fn faces_into_full_lumen_voxels_are_closed() {
     let (spec, perfusion, raw) = thick_vessel(600.0);
     let problem = assemble(&spec, &perfusion, &raw).unwrap();
     let grid = &problem.grid;
-    let tissue = &problem.fractions.tissue;
+    let tissue = problem.fractions.tissue_values();
     let mut closed_by_lumen = 0;
     let mut open = 0;
     for d in 0..3 {
@@ -963,7 +963,7 @@ fn capsules_of(raw: &VesselTrees, trees: &[TreeId]) -> Vec<Capsule> {
 /// The lumen volume in um^3 of `fractions` on `grid`: the voxels' lumen fractions summed (each a
 /// multiple of 1/64, so the sum in double is exact) times the voxel volume.
 fn lumen_um3(grid: &Grid, fractions: &Fractions) -> f64 {
-    let sum: f64 = fractions.lumen.iter().map(|&f| f64::from(f)).sum();
+    let sum: f64 = (0..fractions.len()).map(|v| f64::from(fractions.lumen(v))).sum();
     sum * grid.voxel_um.powi(3)
 }
 
@@ -987,15 +987,15 @@ fn the_biliary_lumen_is_carved_from_the_tissue() {
     });
     // The carved fractions are those of the lumen of the four trees together, bit for bit, B's
     // share of each voxel that of its lumen alone where it has some.
-    assert_eq!(**carved, every);
-    let alone: Vec<(u64, f32)> = (bile.lumen.iter().enumerate())
-        .filter(|&(_, &f)| f > 0.0)
-        .map(|(v, &f)| (v as u64, f))
+    assert_eq!(*carved, every);
+    let alone: Vec<(u64, u8)> = (bile.lumen_samples().iter().enumerate())
+        .filter(|&(_, &m)| m > 0)
+        .map(|(v, &m)| (v as u64, m))
         .collect();
     assert!(!alone.is_empty());
-    assert_eq!(carved.bile_lumen, alone);
-    for &(v, b) in &carved.bile_lumen {
-        assert!(b <= carved.lumen[v as usize], "voxel {v}");
+    assert_eq!(carved.bile_lumen_samples(), alone);
+    for &(v, b) in carved.bile_lumen_samples() {
+        assert!(b <= carved.lumen_samples()[v as usize], "voxel {v}");
     }
     let (total, blood_um3, bile_um3) = (
         lumen_um3(&grid, carved),
@@ -1014,7 +1014,7 @@ fn the_biliary_lumen_is_carved_from_the_tissue() {
     // and venous vessels of set 10, so some of its lumen lies inside theirs).
     let (mut b_apart, mut shared) = (0.0, 0usize);
     for v in 0..grid.len() {
-        let (c, p, b) = (carved.lumen[v], blood.lumen[v], bile.lumen[v]);
+        let (c, p, b) = (carved.lumen(v), blood.lumen(v), bile.lumen(v));
         if p == 0.0 || b == 0.0 {
             assert_eq!(c, p + b, "voxel {v}");
             if p == 0.0 {
@@ -1027,7 +1027,7 @@ fn the_biliary_lumen_is_carved_from_the_tissue() {
             );
             shared += 1;
         }
-        assert_eq!(carved.tissue[v], 1.0 - c, "voxel {v}");
+        assert_eq!(carved.tissue(v), 1.0 - c, "voxel {v}");
     }
     assert!(b_apart > 0.0, "B's lumen carved away from the blood's");
     // The carved lumen exceeds the blood's by B's sampled volume less the samples inside both.

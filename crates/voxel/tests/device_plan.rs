@@ -243,7 +243,7 @@ fn widest_row(problem: &PerfusionProblem) -> usize {
     let nx = problem.grid.dims[0];
     let mut widest = 0;
     for w in 0..problem.wells.len() {
-        let (voxels, _) = problem.wells.links(w, &problem.fractions.tissue);
+        let (voxels, _) = problem.wells.links(w, &problem.fractions);
         for row in voxels.chunk_by(|a, b| *a as usize / nx == *b as usize / nx) {
             widest = widest.max(row.len());
         }
@@ -430,7 +430,7 @@ fn a_negative_conductance_is_refused_as_a_cycle() {
     let _shared = voxel::testing::device_shared();
     let (mut problem, flow, _, _) = perfused("trees", 1000.0);
     let [nx, ny, _] = problem.grid.dims;
-    let free = |v: usize| problem.fractions.tissue[v] > 0.0;
+    let free = |v: usize| problem.fractions.tissue(v) > 0.0;
     let v = (0..problem.grid.len() - 1)
         .find(|&v| {
             v % nx + 1 < nx
