@@ -10,7 +10,8 @@
 //!    read from the pressure of the cell sorted, none stored), each cell's depth in the upwind
 //!    graph (a pass over the sorted cells that waits for each upwind cell's depth, a ball's node a
 //!    warp over the voxels of its links into it, listed before the pass), and the cells by depth
-//!    (the same sort of the depths), the slots;
+//!    (the same sort of the depths, after one by the Morton keys of their voxels, the order of a
+//!    wavefront's cells), the slots;
 //! 2. the flows: per slot the flows of its tissue faces towards `+x`, `+y` and `+z`, `g (p_v -
 //!    p_w)` in double rounded to `REAL` once, and the bead links, numbered by their cell's voxel
 //!    and direction, with the records a cell finds its own from (`kernels/beads.cuh`); the
@@ -65,8 +66,8 @@ pub(crate) fn beads_source() -> String {
     format!("#define BEAD_GROUP {BEAD_GROUP}u\n{BEADS}")
 }
 
-/// The sorts of the build (`plan.cu`'s `BY_PRESSURE`, `BY_DEPTH`): the key a pass reads from a
-/// cell's id.
+/// The sorts of the build (`plan.cu`'s `BY_PRESSURE`, `BY_DEPTH`, `BY_MORTON`): the key a pass
+/// reads from a cell's id.
 #[derive(Debug, Clone, Copy)]
 #[repr(u32)]
 enum SortBy {
@@ -74,6 +75,21 @@ enum SortBy {
     Pressure = 0,
     /// The cell's depth, once known.
     Depth = 1,
+    /// The Morton key of the cell's voxel ([`super::order::morton`]), the nodes after the voxels.
+    Morton = 2,
+}
+
+/// The most voxels along an axis of a grid whose voxels have Morton keys
+/// ([`super::order::morton`]): 2^21, the indices of 21 bits.
+const MORTON_AXIS: u64 = 1 << 21;
+
+/// The passes of a byte of the radix sort by the Morton keys of the cells of a grid of `dims`
+/// (`plan.cu`'s `key_of`): the voxels' keys below 2^(3 bits) for the `bits` bits of the greatest
+/// index along an axis, the nodes' 2^(3 bits).
+fn morton_passes(dims: [usize; 3]) -> u32 {
+    let most = dims.into_iter().max().unwrap_or(1).max(1) - 1;
+    let bits = usize::BITS - most.leading_zeros();
+    (3 * bits + 1).div_ceil(8)
 }
 
 /// The threads of a block of the build's kernels (`plan.cu`'s `THREADS`): one per digit of a
@@ -923,6 +939,11 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
     if nodes as u64 >= u64::from(BALL) {
         return Err(too_many("transport nodes", nodes as u64, u64::from(BALL)));
     }
+    // The Morton keys of the voxels, which order each wavefront, take 21 bits of an index.
+    let most = grid.dims.into_iter().max().unwrap_or(0) as u64;
+    if most > MORTON_AXIS {
+        return Err(too_many("voxels along an axis", most, MORTON_AXIS));
+    }
     let sizes = PlanSizes {
         source: perfusion.volume_source.is_some(),
         ..PlanSizes::of(problem)
@@ -1162,9 +1183,10 @@ impl Builder<'_> {
 
     /// The order of the sweep of the cells of `a` (phase 1): the cells sorted by pressure
     /// descending, each cell's depth in the upwind graph by ticket in that order, the cells by
-    /// depth, the slots. The pressures `pressure` and `node_pa` and the grid's `dims` name the
-    /// cells of a flow against the pressures; `wells` and `segments` are the problem's wells and
-    /// the segments of their boxes' rows.
+    /// depth, each wavefront's by the Morton keys of their voxels and then the nodes ascending
+    /// (the host's [`super::SweepOrder`]), the slots. The pressures `pressure` and `node_pa` and
+    /// the grid's `dims` name the cells of a flow against the pressures; `wells` and `segments`
+    /// are the problem's wells and the segments of their boxes' rows.
     ///
     /// Errors: [`VoxelError::Cycle`] for a flow against the pressures; [`VoxelError::Cuda`]
     /// where an allocation, a launch or a copy fails.
@@ -1305,11 +1327,23 @@ impl Builder<'_> {
         let starts = Buffer::<u32>::zeros(device, depth + 1)?;
         let node_slot_d = Buffer::<u32>::zeros(device, nodes)?;
         a.node_slot = address(&node_slot_d, s);
-        // The cells in the order of their ids again: the order of the depths' sort's ties.
+        // The cells by the Morton keys of their voxels, the nodes after them ascending: the order
+        // of the depths' sort's ties (`super::order::spatial_order`).
         let values = [values, Buffer::zeros(device, cells)?];
         let v0 = address(&values[0], s);
         launch!(s, self.k.cell_ids, linear(ids, THREADS), &*a, &v0)?;
-        let at = self.sort(a, SortBy::Depth, [&values[0], &values[1]], n, passes)?;
+        let by_key = self.sort(
+            a,
+            SortBy::Morton,
+            [&values[0], &values[1]],
+            n,
+            morton_passes(dims),
+        )?;
+        let [keyed, scratch] = [&values[by_key], &values[1 - by_key]];
+        let at = match self.sort(a, SortBy::Depth, [keyed, scratch], n, passes)? {
+            0 => by_key,
+            _ => 1 - by_key,
+        };
         device.synchronize()?;
         device.note_free_memory()?;
         launch!(s, self.k.no_slots, linear(voxels, THREADS), &*a)?;

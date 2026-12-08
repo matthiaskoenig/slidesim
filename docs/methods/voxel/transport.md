@@ -114,13 +114,18 @@ double pressures the flows came from, on the CPU and on the GPU alike:
    those across its tissue faces and edges whose flow runs into it and across its well links with
    the flow into it (from the node into a voxel, from a voxel into the node); boundary faces add no
    edge;
-3. the cells of one depth form a wavefront, ascending by their index.
+3. the cells of one depth form a wavefront: its tissue cells in the Morton order of their voxels
+   (the bits of \(i\), \(j\) and \(k\) interleaved, bit \(b\) of \(i\) at \(3b\), of \(j\) at
+   \(3b + 1\), of \(k\) at \(3b + 2\)), then its nodes ascending by their index.
 
 The cells of a wavefront have no flow between them, and all their upwind cells lie in earlier
 wavefronts. A flow against its pressures (or a pressure that is not a number) would be a cycle: it
 is an error naming the two cells, their positions and their pressures. The order is a topological
 order, not a particular one: any other would give the same new values, and the depth order is the
-reference because its wavefronts are what a device runs at once.
+reference because its wavefronts are what a device runs at once. Within a wavefront the order
+changes no value either; the Morton order is for the device, whose warps take 32 consecutive cells
+of a wavefront: cells close in the grid share their neighbours' cache lines, their bins of the
+wells' balls and their nodes (see [The wavefront chain](#the-wavefront-chain)).
 
 The number \(N_w\) of wavefronts is the length of the chain of dependent steps of a sweep, which
 bounds how fast a device can run it. It is not the sum \(n_x + n_y + n_z\) of the grid, which the
@@ -166,10 +171,12 @@ copied to the device after the solve and freed as the build goes (`transport/dev
    their depths and an OR of their cycle flags through the warp's shuffles and votes. An upwind
    cell whose pressure is not above the cell's is a flow against the pressures: the first in the
    sorted order is kept by an integer minimum and named in the error as on the CPU;
-3. the same stable radix sort orders the cells by their depth, from the order of their ids, in as
-   many passes of 8 bits as the depth needs: a counting sort per pass, so each wavefront's cells
-   ascend by their index, as the CPU's do. The cells take their slots in that order, a wavefront one
-   range of slots;
+3. the same stable radix sort orders the cells by the Morton keys of their voxels, from the order
+   of their ids, every node's key \(2^{3b}\) above every voxel's for the \(b\) bits of the
+   largest index along an axis (\(\lceil (3b + 1)/8 \rceil\) passes, 4 at 100 um), then by their
+   depth in as many passes of 8 bits as the depth needs: a counting sort per pass, so each
+   wavefront's cells follow the Morton order and the nodes ascend after them, as the CPU's do. The
+   cells take their slots in that order, a wavefront one range of slots;
 4. the flows of the faces, \(g\,(p_a - p_b)\) in double rounded once to the precision's type, and
    the rows of the slots: the tissue cells' neighbours and residuals, the well links' table in
    compressed rows (**The wells** in [On the GPU](#on-the-gpu)) and the nodes' rows. A node's warp
@@ -610,6 +617,78 @@ the cells' sources. The build's own check counts both, and so does a run's check
 perfusion's solve, from its problem's source (the secretion of the bile phase). The least free
 memory of set 1000's run, the minimum of samples of `nvidia-smi` every 100 ms (the CUDA context of
 0.4 GB and the graph included), was about 3.3 GB of the card's 25.3 GB, 13 %.
+
+### The wavefront chain
+
+A step of the sweep is one kernel per wavefront in a CUDA graph, each after the one before. A trace
+of three steps of set 1000 with trees (Nsight Systems with the graph's kernels traced one by one,
+RTX 4090 GPU 1 of hu-gpu, single, measured on 2026-12-08 before the cells of a wavefront were put
+in memory order) gives, per wavefront \(d\) of \(c_d\) cells, its kernel's time \(t_d\) and the
+gap before it; a least squares fit \(t_d = a + b\, c_d\) splits the chain into a term per wavefront
+\(a\) (the launch within the graph, the ramp of the kernel and a cell's chain of dependent loads)
+and a term per cell \(b\). The 50 um row is one card's share of the goal's block: a slab of 400 x
+2000 x 400 voxels (3.2e8, x from 40 to 60 mm, the terminals there, 804 of 4004, their total
+conductance scaled to them), the well links walked as they must be there:
+
+| Case | \(N_w\) | Cells per front: mean, median, largest | Chain | Gaps | \(a\) | \(b\) | \(R^2\) | \(N_w a\) | Bytes held | Of 1008 GB/s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| set 1000, 100 um, links stored | 7346 | 24 767, 10 859, 93 370 | 221 ms | 0.3 ms | 12.2 us | 0.72 ns | 0.30 | 90 ms | 16.8 GB | 7.6 % |
+| set 1000, 100 um, links walked | 7346 | 24 767, 10 859, 93 370 | 372 ms | 0.3 ms | 10.2 us | 1.63 ns | 0.97 | 75 ms | 12.4 GB | 3.3 % |
+| slab of set 1000, 50 um, walked | 13 323 | 21 523, 13 990, 103 555 | 474 ms | 0.6 ms | 5.7 us | 1.39 ns | 0.96 | 77 ms | 19.3 GB | 4.0 % |
+
+The bytes held are the sweep's buffers, the least a step reads (the counters of the card are
+open to its administrators only, and Nsight Systems samples none of them on hu-gpu). By the size
+of their fronts:
+
+| Cells per front | 100 um stored: fronts, ms | 100 um walked: ms | 50 um slab walked: fronts, ms |
+| --- | --- | --- | --- |
+| below 256 | 1011, 2.8 | 3.5 | 3607, 11.5 |
+| 256 to 1023 | 757, 3.3 | 9.3 | 406, 5.7 |
+| 1024 to 4095 | 895, 7.0 | 15.9 | 761, 11.3 |
+| 4096 to 16 383 | 1410, 42.3 | 42.5 | 2425, 64.6 |
+| 16 384 to 65 535 | 2188, 96.3 | 147.0 | 5047, 237.9 |
+| 65 536 and more | 1085, 68.8 | 153.4 | 1077, 142.2 |
+
+What this says for the design of the chain (fewer or persistent launches, Ruling A10f):
+
+- **The launches are not the cost.** Within the graph a kernel starts 0.04 us after the one before
+  ends, 0.3 ms of a step. A front of fewer than 256 cells takes 2.7 to 3.5 us, the floor of a
+  front: some 20 ms of a step at 100 um, 43 ms in the 50 um slab, whose fronts are smaller.
+- **The fixed term is a sixth to two fifths.** \(N_w a\) is 75 to 90 ms at 100 um (20 % of the
+  walked chain, 41 % of the stored) and 77 ms at 50 um (16 %): a persistent sweep or fused small
+  fronts could save at most that, and not all of it, as the
+  persistent kernel measured before shows (below 2.2 % at 100 um, [On the GPU](#on-the-gpu)).
+- **Most of the time is per cell, at a low rate.** The fronts of 4096 to 65 535 cells take 63 %
+  of the walked step at 50 um at 1.4 to 2.5 ns a cell, a warp per block and a few warps per
+  multiprocessor, each cell a chain of dependent loads (its slot, its neighbours' slots, their
+  values, its links): latency within the kernel, not the memory's bandwidth.
+
+**The cells of a wavefront in memory order.** Before, a wavefront's cells were in the order of
+their voxels: consecutive in a front are cells of a surface across many rows, so a warp's 32 lanes
+read 32 rows' neighbours and walk up to 32 bins of the wells' balls, each its own trip count. In the
+Morton order of their voxels ([The upwind graph and its order](#the-upwind-graph-and-its-order))
+a warp's cells lie in a small box of the grid. The values and the amounts are the same bits (no
+value depends on the order within a front; the integer amounts commute), so no pin moved. The
+traced chain fell from 221 to 158 ms stored and from 372 to 315 ms walked, the term per cell from
+0.72 to 0.46 ns stored and from 1.63 to 1.33 ns walked, the term per front not at all (10.1 and
+9.8 us). The steps, alternating three rounds against the order of the voxels on GPU 1 (median of
+20 steps each, the build of the flows included in neither):
+
+| Case | Order of the voxels (3 rounds) | Morton order (3 rounds) | Median |
+| --- | --- | --- | --- |
+| set 1000 trees, 100 um, links stored | 230.9, 231.1, 231.1 ms | 164.8, 165.0, 164.8 ms | -28.7 % |
+| set 1000 trees, 100 um, links walked | 389.8, 390.6, 389.7 ms | 329.8, 330.4, 329.8 ms | -15.4 % |
+| set 10 beads, 100 um | 76.9, 76.8, 76.8 ms | 62.5, 62.4, 62.5 ms | -18.7 % |
+| set 10 trees, 200 um | 22.3, 22.3, 22.3 ms | 21.8, 21.8, 21.8 ms | -2.5 % |
+
+The slab of set 1000 at 50 um, links walked, takes 520.7 ms a step in the order of the voxels and
+446.1 ms in the Morton order (two alternating rounds each, -14.3 %): 625 and 535 s for 1200 steps of
+one pass on one card, before the passes across the cuts, the perfusion and the output.
+
+Warp-aggregated node atomics (`__match_any_sync` on the node's slot, the group's units summed in
+three 21-bit parts with `__reduce_add_sync`, one atomic per group) were tried on the walked step
+in Morton order and not kept: 345 ms without, 387 ms with (two rounds each), as the warp's
+collectives on every link cost more than the atomics they save.
 
 ## Precision, balance and determinism
 

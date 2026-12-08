@@ -12,6 +12,12 @@
 //! wavefront at a time. The flows' directions are read from the plan's flows, which the
 //! perfusion computed from the same stored pressures (in double) as the order compares; a flow
 //! whose direction disagrees with them is refused ([`VoxelError::Cycle`]).
+//!
+//! Within a wavefront the tissue cells follow the Morton order of their voxels (`morton`),
+//! then the nodes ascending: the cells a warp of the device's sweep takes together lie close in
+//! the grid, so their neighbours' values, their bins of the wells' balls and their nodes are
+//! shared (`docs/methods/voxel/transport.md`). No cell's value depends on the order within its
+//! wavefront.
 
 use std::cmp::Ordering::Greater;
 use std::time::Instant;
@@ -33,14 +39,14 @@ use contracts::ContractError;
 /// order (`f64::total_cmp`), on the threads of the rayon pool. Then, in that order, each cell's
 /// depth is one more than the greatest depth of the cells upwind of it (the cells of its faces
 /// and well links whose flow into it is above 0), 0 where there are none; an upwind cell whose
-/// pressure is not above the cell's is refused. The wavefront `d` holds the cells of depth `d`,
-/// ascending.
+/// pressure is not above the cell's is refused. The wavefront `d` holds the cells of depth `d`:
+/// the tissue cells by the Morton key of their voxel (`morton`), then the nodes ascending.
 #[derive(Debug, Clone)]
 pub struct SweepOrder {
     /// The depth of each cell.
     depth: Vec<u32>,
-    /// The cells by depth and then ascending: the wavefront `d` is
-    /// `cells[offsets[d]..offsets[d + 1]]`.
+    /// The cells by depth and then in the order of a wavefront ([`spatial_order`]): the
+    /// wavefront `d` is `cells[offsets[d]..offsets[d + 1]]`.
     cells: Vec<u32>,
     /// Where each wavefront starts in `cells`, and the end of the last.
     offsets: Vec<usize>,
@@ -82,7 +88,7 @@ impl SweepOrder {
         let depth = depths(plan, &visit, Some(&pressures), |_| true)?;
         drop(visit);
         drop(pressures);
-        let (cells, offsets) = wavefronts(&depth);
+        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan));
         let times = OrderTimes {
             sort,
             depth: deepening.elapsed().as_secs_f64(),
@@ -130,7 +136,7 @@ impl SweepOrder {
         let sort = sorting.elapsed().as_secs_f64();
         let deepening = Instant::now();
         let depth = depths(plan, &visit, Some(&pressures), member)?;
-        let (cells, offsets) = wavefronts(&depth);
+        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan));
         let times = OrderTimes {
             sort,
             depth: deepening.elapsed().as_secs_f64(),
@@ -158,7 +164,7 @@ impl SweepOrder {
             .collect();
         let depth = depths(plan, &visit, None, member)
             .expect("without the pressures no upwind cell is refused");
-        let (cells, offsets) = wavefronts(&depth);
+        let (cells, offsets) = wavefronts(&depth, &spatial_order(plan));
         SweepOrder {
             depth,
             cells,
@@ -189,7 +195,8 @@ impl SweepOrder {
         self.offsets.len() - 1
     }
 
-    /// The cells of depth `d`, ascending.
+    /// The cells of depth `d`, the tissue cells by the Morton key of their voxel (`morton`),
+    /// then the nodes ascending.
     ///
     /// # Panics
     ///
@@ -198,7 +205,8 @@ impl SweepOrder {
         &self.cells[self.offsets[d]..self.offsets[d + 1]]
     }
 
-    /// The cells by wavefront, each wavefront's ascending: the wavefronts one after the other.
+    /// The cells by wavefront, each wavefront's in the order of [`SweepOrder::wavefront`]: the
+    /// wavefronts one after the other.
     pub fn cells(&self) -> &[u32] {
         &self.cells
     }
@@ -322,9 +330,46 @@ fn depths(
     Ok(depth)
 }
 
-/// The cells by `depth` and then ascending, those of the depth [`NONE`] left out, and where each
-/// depth's start (and the end of the last): a counting sort.
-fn wavefronts(depth: &[u32]) -> (Vec<u32>, Vec<usize>) {
+/// The Morton key of the voxel `(i, j, k)`: the bits of `i`, `j` and `k` interleaved, bit `b` of
+/// `i` at `3 b`, of `j` at `3 b + 1`, of `k` at `3 b + 2` (up to 2^21 voxels along each axis):
+/// voxels close in the grid are close in the key (`plan.cu`'s `morton`).
+pub(crate) fn morton([i, j, k]: [usize; 3]) -> u64 {
+    /// The low 21 bits of `x`, each moved to three times its place.
+    fn spread(x: usize) -> u64 {
+        let mut x = x as u64 & 0x1f_ffff;
+        x = (x | x << 32) & 0x1f_0000_0000_ffff;
+        x = (x | x << 16) & 0x1f_0000_ff00_00ff;
+        x = (x | x << 8) & 0x100f_00f0_0f00_f00f;
+        x = (x | x << 4) & 0x10c3_0c30_c30c_30c3;
+        x = (x | x << 2) & 0x1249_2492_4924_9249;
+        x
+    }
+    spread(i) | spread(j) << 1 | spread(k) << 2
+}
+
+/// The cells of `plan` in the order of the cells of a wavefront: the tissue cells by the Morton
+/// key of their voxel ([`morton`]), then the nodes ascending; sorted on the threads of the rayon
+/// pool.
+fn spatial_order(plan: &TransportPlan) -> Vec<u32> {
+    let [nx, ny, _] = plan.dims;
+    let key = |v: usize| morton([v % nx, (v / nx) % ny, v / (nx * ny)]);
+    let mut voxels: Vec<usize> = (plan.voxel_cell.par_iter().enumerate())
+        .filter_map(|(v, &c)| (c != NONE).then_some(v))
+        .collect();
+    voxels.par_sort_unstable_by_key(|&v| key(v));
+    (voxels.par_iter().map(|&v| plan.voxel_cell[v]))
+        .chain(
+            (plan.tissue_cells..plan.cells())
+                .into_par_iter()
+                .map(|c| c as u32),
+        )
+        .collect()
+}
+
+/// The cells by `depth` and then in the order of `spatial` (every cell once, [`spatial_order`]),
+/// those of the depth [`NONE`] left out, and where each depth's start (and the end of the last):
+/// a counting sort.
+fn wavefronts(depth: &[u32], spatial: &[u32]) -> (Vec<u32>, Vec<usize>) {
     let kept = || depth.iter().filter(|&&d| d != NONE);
     let count = kept().max().map_or(0, |&d| d as usize + 1);
     let mut offsets = vec![0usize; count + 1];
@@ -336,10 +381,11 @@ fn wavefronts(depth: &[u32]) -> (Vec<u32>, Vec<usize>) {
     }
     let mut next = offsets.clone();
     let mut cells = vec![0u32; offsets[count]];
-    for (c, &d) in depth.iter().enumerate() {
+    for &c in spatial {
+        let d = depth[c as usize];
         if d != NONE {
             let at = &mut next[d as usize];
-            cells[*at] = c as u32;
+            cells[*at] = c;
             *at += 1;
         }
     }
@@ -369,4 +415,38 @@ fn name(plan: &TransportPlan, c: usize) -> String {
         .expect("a voxel per tissue cell");
     let [i, j, k] = crate::grid::ijk(plan.dims, v);
     format!("voxel [{i}, {j}, {k}]")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::morton;
+
+    #[test]
+    fn the_morton_key_interleaves_the_bits_of_the_three_indices() {
+        // Each bit `b` of i, j and k at 3 b, 3 b + 1 and 3 b + 2, up to 2^21 - 1 along each
+        // axis, the key a bit at a time.
+        let naive = |ijk: [usize; 3]| {
+            (0..21).fold(0u64, |key, b| {
+                (0..3).fold(key, |key, axis| {
+                    key | ((ijk[axis] as u64 >> b) & 1) << (3 * b + axis)
+                })
+            })
+        };
+        let top = (1 << 21) - 1;
+        for ijk in [
+            [0, 0, 0],
+            [1, 0, 0],
+            [0, 1, 0],
+            [0, 0, 1],
+            [5, 9, 3],
+            [top, 0, top],
+        ] {
+            assert_eq!(morton(ijk), naive(ijk), "{ijk:?}");
+        }
+        assert_eq!(morton([top, top, top]), (1 << 63) - 1);
+        for n in 0..4096usize {
+            let ijk = [n * 2_654_435_761 % top, n * 40_503 % top, n * 977 % top];
+            assert_eq!(morton(ijk), naive(ijk), "{ijk:?}");
+        }
+    }
 }

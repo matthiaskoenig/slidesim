@@ -309,12 +309,40 @@ __device__ __forceinline__ u64 descending_key(double p) {
     return ~ascending;
 }
 
-// The sorts: by the cells' pressures, descending, or by their depths (the Rust `SortBy`).
-constexpr u32 BY_PRESSURE = 0, BY_DEPTH = 1;
+// The sorts: by the cells' pressures, descending, by their depths, or by the Morton key of
+// their voxels, the nodes after the voxels (the Rust `SortBy`).
+constexpr u32 BY_PRESSURE = 0, BY_DEPTH = 1, BY_MORTON = 2;
 
-// The key of the cell `id` of the sort `kind`: its pressure descending (BY_PRESSURE) or its depth
-// (BY_DEPTH, the depths known).
+// The low 21 bits of `x`, each moved to three times its place.
+__device__ __forceinline__ u64 spread3(u64 x) {
+    x &= 0x1fffffull;
+    x = (x | x << 32) & 0x1f00000000ffffull;
+    x = (x | x << 16) & 0x1f0000ff0000ffull;
+    x = (x | x << 8) & 0x100f00f00f00f00full;
+    x = (x | x << 4) & 0x10c30c30c30c30c3ull;
+    x = (x | x << 2) & 0x1249249249249249ull;
+    return x;
+}
+
+// The Morton key of the voxel `(i, j, k)`, the host's `transport::order::morton`: bit `b` of `i`
+// at `3 b`, of `j` at `3 b + 1`, of `k` at `3 b + 2`.
+__device__ __forceinline__ u64 morton(u64 i, u64 j, u64 k) {
+    return spread3(i) | spread3(j) << 1 | spread3(k) << 2;
+}
+
+// The key of the cell `id` of the sort `kind`: its pressure descending (BY_PRESSURE), its depth
+// (BY_DEPTH, the depths known), or the Morton key of its voxel (BY_MORTON), every node's
+// 2^(3 bits) for the `bits` bits of the greatest index along an axis, above every voxel's (the
+// Rust `morton_passes` sorts by the bytes of 3 bits + 1 bits).
 __device__ __forceinline__ u64 key_of(const Plan& a, u32 kind, u64 id) {
+    if (kind == BY_MORTON) {
+        if (id >= a.voxels) {
+            const u64 most = max(max(a.nx, a.ny), a.nz) - 1;
+            const u32 bits = most == 0 ? 0 : 64 - __clzll((long long)most);
+            return 1ull << (3 * bits);
+        }
+        return morton(id % a.nx, (id / a.nx) % a.ny, id / (a.nx * a.ny));
+    }
     return kind == BY_PRESSURE ? descending_key(pressure_of(a, id)) : (u64)(a.level[id] - 1);
 }
 
