@@ -348,7 +348,9 @@ impl Tissue {
             .for_each(|(k, (diag, held_out, rhs))| {
                 for n in 0..diag.len() {
                     let i = n + layer * k;
+                    let q = source(i);
                     if bead(i) != 0 {
+                        assert!(q == 0.0, "voxel {i} of a bead has a volume source");
                         continue;
                     }
                     let (mut all, mut held, mut driven) = (0.0, 0.0, 0.0);
@@ -362,16 +364,19 @@ impl Tissue {
                     }
                     diag[n] = all + well.get(i).copied().unwrap_or(0.0);
                     held_out[n] = held;
-                    rhs[n] = driven;
-                    if diag[n] > 0.0 {
-                        rhs[n] += source(i);
-                    }
+                    // The source's voxels are unknowns ([`crate::bile::secreting`]): a source
+                    // dropped here would be one the flows do not carry.
+                    assert!(
+                        q == 0.0 || diag[n] > 0.0,
+                        "voxel {i} has a volume source but is no unknown"
+                    );
+                    rhs[n] = driven + q;
                 }
             });
         let source = match problem.volume_source {
             Some(_) => grid_sum::<Neumaier>(grid.dims, |v| {
                 let v = v as usize;
-                (bead(v) == 0 && diag[v] > 0.0).then(|| source(v))
+                (bead(v) == 0).then(|| source(v))
             })
             .value(),
             None => 0.0,

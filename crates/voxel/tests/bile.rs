@@ -1,6 +1,6 @@
 //! The bile's pressure solve on the CPU: the secretion of the tissue drained through the biliary
-//! tree B to its root, the blood losing the water the bile gains, and the tissue that reaches no
-//! ball of a terminal of B left out of both.
+//! tree B to its root, the blood losing the water the bile gains, and the tissue that does not
+//! reach both a ball of a terminal of B and one of A, P or V left out of both.
 
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use contracts::{Phase, Precision};
 use vessels::{TreeId, VesselTrees};
 use voxel::PerfusionProblem;
 use voxel::bile::{self, secreting};
-use voxel::perfusion::VolumeSource;
+use voxel::perfusion::{PerfusionSolution, VolumeSource};
 
 mod common;
 
@@ -108,14 +108,29 @@ fn arterial_and_portal_inflow_equal_venous_and_biliary_outflow() {
     );
     assert_eq!(blood.volume_source, Some(sink));
     let bile_flow = solve("bile", &phases.bile, &ONE, Precision::Double);
-    let a = root_flow(&phases.blood, &blood, "A");
-    let p = root_flow(&phases.blood, &blood, "P");
     let v = -root_flow(&phases.blood, &blood, "V");
     let b = -root_flow(&phases.bile, &bile_flow, "B");
-    let residual = (a + p - v - b) / (a + p);
-    eprintln!("A {a:e}, P {p:e}, V {v:e}, B {b:e} um^3/s: residual {residual:e}");
     assert!(b > 0.0 && v > 0.0);
-    assert!(residual.abs() <= 1e-9, "{residual:e}");
+    assert_fluid_balance(&phases.blood, &blood, &phases.bile, &bile_flow);
+}
+
+/// Asserts `A + P = V + B` of the blood's problem `blood` solved to `blood_flow` and the bile's
+/// `bile` solved to `bile_flow`: `|A + P - V - B| / (A + P)` within the sum of the two solves'
+/// imbalance tolerances, each relative to its own inflow (A + P, and the secretion, below it).
+fn assert_fluid_balance(
+    blood: &PerfusionProblem,
+    blood_flow: &PerfusionSolution,
+    bile: &PerfusionProblem,
+    bile_flow: &PerfusionSolution,
+) {
+    let a = root_flow(blood, blood_flow, "A");
+    let p = root_flow(blood, blood_flow, "P");
+    let v = -root_flow(blood, blood_flow, "V");
+    let b = -root_flow(bile, bile_flow, "B");
+    let residual = (a + p - v - b) / (a + p);
+    let bound = blood_flow.imbalance_tolerance + bile_flow.imbalance_tolerance;
+    eprintln!("A {a:e}, P {p:e}, V {v:e}, B {b:e} um^3/s: residual {residual:e}, bound {bound:e}");
+    assert!(residual.abs() <= bound, "{residual:e} against {bound:e}");
 }
 
 /// The axis and the side of a plane of faces of `problem` beyond which lies tissue but no voxel
@@ -166,7 +181,7 @@ fn a_tissue_component_without_a_biliary_ball_secretes_nothing() {
     let blood = PerfusionProblem::assemble(&spec, &perfusion, &raw).unwrap();
     let mut problem = PerfusionProblem::assemble_bile(&spec, &bile, &raw, &blood).unwrap();
     let grid = problem.grid;
-    let whole = secreting(&problem);
+    let whole = secreting(&blood, &problem);
     assert_eq!(
         whole.dry_tissue_um3, 0.0,
         "set 10 at 1000 um is one component"
@@ -176,7 +191,7 @@ fn a_tissue_component_without_a_biliary_ball_secretes_nothing() {
     let (axis, layer, above) = plane_without_balls(&problem);
     close_plane(&mut problem, axis, layer);
     let beyond = |v: usize| (grid.ijk(v)[axis] >= layer) == above;
-    let cut = secreting(&problem);
+    let cut = secreting(&blood, &problem);
     let tissue = Arc::clone(&problem.fractions.tissue);
     for v in 0..grid.len() {
         let wet = tissue[v] > 0.0 && !beyond(v);
@@ -214,6 +229,188 @@ fn a_tissue_component_without_a_biliary_ball_secretes_nothing() {
         1e-9 * (a + p) / secreted,
         "the blood's loss",
     );
+}
+
+/// Whether each voxel of `problem`'s grid is a link of a well of `problem` (a voxel of the ball
+/// of one of its terminals).
+fn links(problem: &PerfusionProblem) -> Vec<bool> {
+    let mut linked = vec![false; problem.grid.len()];
+    for w in 0..problem.wells.len() {
+        (problem.wells).for_each_link(w, &problem.fractions.tissue, |v, _| linked[v] = true);
+    }
+    linked
+}
+
+/// A box of voxels `(lowest, highest)` (inclusive) around a voxel of a ball of `bile`'s (a
+/// terminal of B) which is of no ball of `blood`'s (a terminal of A, P or V), grown a layer at a
+/// time while no voxel of a ball of `blood`'s enters it: it holds balls of B alone.
+fn box_with_biliary_balls_alone(
+    blood: &PerfusionProblem,
+    bile: &PerfusionProblem,
+) -> ([usize; 3], [usize; 3]) {
+    let grid = &blood.grid;
+    let (of_blood, of_bile) = (links(blood), links(bile));
+    let seed = (0..grid.len())
+        .find(|&v| of_bile[v] && !of_blood[v])
+        .expect("a voxel of a ball of B alone");
+    let (mut lowest, mut highest) = (grid.ijk(seed), grid.ijk(seed));
+    let clear = |lowest: [usize; 3], highest: [usize; 3]| {
+        (0..grid.len()).all(|v| {
+            let ijk = grid.ijk(v);
+            !(0..3).all(|d| lowest[d] <= ijk[d] && ijk[d] <= highest[d]) || !of_blood[v]
+        })
+    };
+    let mut grown = true;
+    while grown {
+        grown = false;
+        for d in 0..3 {
+            if lowest[d] > 0 {
+                let mut lower = lowest;
+                lower[d] -= 1;
+                if clear(lower, highest) {
+                    lowest = lower;
+                    grown = true;
+                }
+            }
+            if highest[d] + 1 < grid.dims[d] {
+                let mut higher = highest;
+                higher[d] += 1;
+                if clear(lowest, higher) {
+                    highest = higher;
+                    grown = true;
+                }
+            }
+        }
+    }
+    (lowest, highest)
+}
+
+/// Closes the faces of `problem` across the surface of the box `(lowest, highest)` of voxels.
+fn close_box(problem: &mut PerfusionProblem, (lowest, highest): ([usize; 3], [usize; 3])) {
+    let grid = problem.grid;
+    let inside = |ijk: [usize; 3]| (0..3).all(|d| lowest[d] <= ijk[d] && ijk[d] <= highest[d]);
+    for (d, faces) in problem.face_g.iter_mut().enumerate() {
+        for (v, g) in faces.iter_mut().enumerate() {
+            let ijk = grid.ijk(v);
+            if ijk[d] + 1 < grid.dims[d] {
+                let mut next = ijk;
+                next[d] += 1;
+                if inside(ijk) != inside(next) {
+                    *g = 0.0;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tissue_the_blood_does_not_reach_secretes_nothing() {
+    // Water is secreted where the blood brings it: tissue that reaches a ball of B but no ball
+    // of A, P or V through the blood's open faces is dry in both phases.
+    let (spec, perfusion, bile, raw) = set_10_bile(1000.0);
+    let s = bile.secretion_per_s;
+    let mut blood = PerfusionProblem::assemble(&spec, &perfusion, &raw).unwrap();
+    let problem = PerfusionProblem::assemble_bile(&spec, &bile, &raw, &blood).unwrap();
+    let grid = problem.grid;
+    let (lowest, highest) = box_with_biliary_balls_alone(&blood, &problem);
+    close_box(&mut blood, (lowest, highest));
+    let beyond = |v: usize| {
+        let ijk = grid.ijk(v);
+        (0..3).all(|d| lowest[d] <= ijk[d] && ijk[d] <= highest[d])
+    };
+    let cut = secreting(&blood, &problem);
+    let tissue = Arc::clone(&problem.fractions.tissue);
+    for v in 0..grid.len() {
+        let wet = tissue[v] > 0.0 && !beyond(v);
+        assert_eq!(bit(&cut.voxels, v), wet, "voxel {v}");
+    }
+    let dry = tissue_um3(&problem, beyond);
+    eprintln!("the blood cut around {lowest:?}..={highest:?}: {dry:e} um^3 of tissue dry");
+    assert!(dry > 0.0);
+    assert_close(cut.dry_tissue_um3, dry, 1e-12, "the dry tissue");
+
+    let bile_problem = problem.with_secretion(&cut, s);
+    let blood_problem = blood.with_secretion(&cut, s);
+    let blood_flow = solve("blood, cut", &blood_problem, &ONE, Precision::Double);
+    let bile_flow = solve("bile, blood cut", &bile_problem, &ONE, Precision::Double);
+    // Inside the box the bile's pressure is an unknown at B's balls alone, with no source.
+    let of_bile = links(&bile_problem);
+    for (v, p) in bile_flow.tissue_pa.iter().enumerate() {
+        let unknown = tissue[v] > 0.0 && (!beyond(v) || of_bile[v]);
+        assert_eq!(!p.is_nan(), unknown, "voxel {v}: {p}");
+    }
+    let secreted = s * tissue_um3(&bile_problem, |v| !beyond(v));
+    let drained = -root_flow(&bile_problem, &bile_flow, "B");
+    assert_close(drained, secreted, 1e-9, "the outflow at B's root");
+    assert_fluid_balance(&blood_problem, &blood_flow, &bile_problem, &bile_flow);
+}
+
+/// Closes the six faces of voxel `v` of `problem`.
+fn close_voxel(problem: &mut PerfusionProblem, v: usize) {
+    let grid = problem.grid;
+    let ijk = grid.ijk(v);
+    let stride = [1, grid.dims[0], grid.dims[0] * grid.dims[1]];
+    for (d, faces) in problem.face_g.iter_mut().enumerate() {
+        faces[v] = 0.0;
+        if ijk[d] > 0 {
+            faces[v - stride[d]] = 0.0;
+        }
+    }
+}
+
+#[test]
+fn a_ball_voxel_without_open_faces_secretes_where_both_wells_reach_it() {
+    // A voxel of tissue with every face closed reaches the trees through its wells alone: it
+    // secretes where it is a voxel of a ball of B and of a ball of A, P or V, and not where it
+    // is one of B's alone, which the blood would not reach.
+    let (spec, perfusion, bile, raw) = set_10_bile(1000.0);
+    let s = bile.secretion_per_s;
+    let mut blood = PerfusionProblem::assemble(&spec, &perfusion, &raw).unwrap();
+    let mut problem = PerfusionProblem::assemble_bile(&spec, &bile, &raw, &blood).unwrap();
+    let (of_blood, of_bile) = (links(&blood), links(&problem));
+    let both = (0..of_bile.len()).find(|&v| of_bile[v] && of_blood[v]);
+    let alone = (0..of_bile.len()).find(|&v| of_bile[v] && !of_blood[v]);
+    let (both, alone) = (
+        both.expect("a voxel of both"),
+        alone.expect("a voxel of B's alone"),
+    );
+    for v in [both, alone] {
+        close_voxel(&mut blood, v);
+        close_voxel(&mut problem, v);
+    }
+    let cut = secreting(&blood, &problem);
+    assert!(bit(&cut.voxels, both));
+    assert!(!bit(&cut.voxels, alone));
+    let tissue = &problem.fractions.tissue;
+    let volume = problem.grid.voxel_um.powi(3);
+    assert_close(
+        cut.dry_tissue_um3,
+        f64::from(tissue[alone]) * volume,
+        1e-12,
+        "the dry tissue",
+    );
+
+    let bile_problem = problem.with_secretion(&cut, s);
+    let blood_problem = blood.with_secretion(&cut, s);
+    let blood_flow = solve(
+        "blood, two voxels closed",
+        &blood_problem,
+        &ONE,
+        Precision::Double,
+    );
+    let bile_flow = solve(
+        "bile, two voxels closed",
+        &bile_problem,
+        &ONE,
+        Precision::Double,
+    );
+    assert!(blood_flow.tissue_pa[both].is_finite() && bile_flow.tissue_pa[both].is_finite());
+    assert!(blood_flow.tissue_pa[alone].is_nan());
+    assert!(bile_flow.tissue_pa[alone].is_finite());
+    let secreted = s * tissue_um3(&bile_problem, |v| bit(&cut.voxels, v));
+    let drained = -root_flow(&bile_problem, &bile_flow, "B");
+    assert_close(drained, secreted, 1e-9, "the outflow at B's root");
+    assert_fluid_balance(&blood_problem, &blood_flow, &bile_problem, &bile_flow);
 }
 
 #[test]
@@ -254,13 +451,16 @@ fn a_biliary_tree_without_terminals_is_refused() {
 fn secreting_is_the_same_on_one_and_four_threads() {
     let (spec, perfusion, bile, raw) = set_10_bile(400.0);
     let (one, four) = on_threads(1, || {
-        let blood = PerfusionProblem::assemble(&spec, &perfusion, &raw).unwrap();
+        let mut blood = PerfusionProblem::assemble(&spec, &perfusion, &raw).unwrap();
         let mut problem = PerfusionProblem::assemble_bile(&spec, &bile, &raw, &blood).unwrap();
-        // A plane of closed faces, so that the dry tissue is not 0.
+        // A plane of the bile's closed faces and a box of the blood's, so that the dry tissue is
+        // not 0 and each problem's search drops voxels.
         let (axis, layer, _) = plane_without_balls(&problem);
+        let cut = box_with_biliary_balls_alone(&blood, &problem);
         close_plane(&mut problem, axis, layer);
-        let one = secreting(&problem);
-        (one, on_threads(4, || secreting(&problem)))
+        close_box(&mut blood, cut);
+        let one = secreting(&blood, &problem);
+        (one, on_threads(4, || secreting(&blood, &problem)))
     });
     assert!(one.dry_tissue_um3 > 0.0);
     assert_eq!(one.voxels, four.voxels);

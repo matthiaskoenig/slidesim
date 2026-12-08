@@ -285,7 +285,7 @@ impl PerfusionProblem {
     /// (the study's `bile.secretion_per_s`, > 0) in the voxels of `secreting`
     /// ([`crate::bile::secreting`]), as its volume source ([`PerfusionProblem::volume_source`]):
     /// the bile's problem gains `rate_per_s` and closes the faces of its other voxels, so that
-    /// tissue which reaches no ball of a terminal of B holds no unknown (its bile pressure NaN)
+    /// the dry tissue holds no unknown but at the balls of B (elsewhere its bile pressure is NaN)
     /// rather than a block without an outlet; the blood's problem loses `rate_per_s` in the same
     /// voxels, the water the bile gains, and keeps its faces. The faces are closed one layer of
     /// voxels at a time on the threads of the rayon pool.
@@ -309,9 +309,14 @@ impl PerfusionProblem {
 /// Closes each face of `face_g` on `grid` that has a voxel without its bit in `bits` on either
 /// side (a bit per voxel, [`VolumeSource::voxels`]), one layer of voxels at a time on the
 /// threads of the rayon pool. A face already closed stays closed, the upper faces of the box
-/// among them.
+/// among them: their voxel past the box, outside `bits`, is never read.
 fn close_faces(grid: &Grid, face_g: &mut [Vec<f64>; 3], bits: &[u64]) {
     let [nx, ny, _] = grid.dims;
+    debug_assert!(
+        (face_g.iter().enumerate()).all(|(d, faces)| (0..grid.len())
+            .all(|v| grid.ijk(v)[d] + 1 < grid.dims[d] || faces[v] == 0.0)),
+        "a face on the upper boundary of the box is open"
+    );
     let layer = nx * ny;
     let stride = [1, nx, layer];
     let on = |v: usize| (bits[v / 64] >> (v % 64)) & 1 == 1;

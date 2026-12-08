@@ -541,22 +541,32 @@ B's terminals, by the rule of the blood's trees); and each root of B a Dirichlet
 B. A vessel set without B (no `graphs/B.arrow`) is refused, naming it.
 
 **The secretion.** The hepatocytes secrete bile fluid at the rate \(s\) per volume of tissue
-(`bile.secretion_per_s`). A voxel secretes where its bile can leave: it is tissue, connected through
-open faces to a voxel of the ball of a terminal of B (a link of its well). The connected voxels
-are found front by front from the balls' voxels, a bit set the same on any number of threads.
-Each secreting voxel \(i\) adds \(Q_i = s\, \theta_i\, V\) to \(\mathbf{b}_t\) of the bile's
-problem, and the blood's problem takes \(-Q_i\) in the same voxel, the water the bile gains. A
-part of the tissue no ball reaches (tissue cut off by the lumen or by the box) secretes nothing:
-the bile's problem closes the faces of its voxels, which so are no unknowns, rather than a block
-of pure Neumann conditions without an outlet; their bile pressure is NaN, their blood loses no
-water, and the run sums their tissue volume per brick. A voxel that is no unknown of a problem
-takes no source there.
+(`bile.secretion_per_s`). A voxel secretes where its bile can leave and its blood brings the
+water: it is tissue, connected through the bile's open faces to a voxel of the ball of a terminal
+of B (a link of its well) and through the blood's open faces to a voxel of the ball of a terminal
+of A, P or V, both within the secreting voxels. In each problem the connected voxels are found
+front by front from the balls' voxels, a bit set the same on any number of threads; the secreting
+voxels are those found in both, searched again within them until they stay the same (with the
+same tissue in both problems, their faces are open between the same voxels, and the second search
+confirms the first). Each secreting voxel is so an unknown of both problems, through a face or a
+well. Each secreting voxel \(i\) adds \(Q_i = s\, \theta_i\, V\) to \(\mathbf{b}_t\) of the
+bile's problem, and the blood's problem takes \(-Q_i\) in the same voxel, the water the bile
+gains. A part of the tissue that misses either kind of ball (tissue cut off by the lumen or by
+the box) secretes nothing, rather than leave a block of pure Neumann conditions with a source,
+which has no solution, in one of the problems: the bile's problem closes the faces of its voxels,
+which so are no unknowns but at the balls of B (elsewhere their bile pressure is NaN), their
+blood loses no water, and the run sums their tissue volume per brick. A study where no voxel
+secretes is refused, naming B. A source on a voxel that is no unknown of its problem stops the
+solve: it would be a source the flows do not carry.
 
 **The balance.** The source is a flow into the domain: the imbalance of each solve counts the
 sum of its sources over the voxels that are unknowns (per brick, the same on the CPU and the GPU)
 with the roots' and the beads' flows. In the bile's problem the secretion enters and B's root
 drains it; in the blood's, A and P bring what V and the secretion take, so arterial and portal
-inflow equal venous and biliary outflow, `A + P = V + B`, to the two solves' tolerances.
+inflow equal venous and biliary outflow, `A + P = V + B`, to the two solves' tolerances:
+`|A + P - V - B| / (A + P)` within the sum of the blood's and the bile's imbalance tolerances,
+each relative to its own inflow (the bile's, the secretion, is the smaller). The bound grows with
+the voxels with the blood's rounding floor (4.1e-9 at 1000 um), and is no fixed 1e-9.
 
 **The order.** The two solves are independent given \(s\) and run one after the other, the
 blood's first. On the CPU each frees its solver's buffers before the next. On a CUDA device the
@@ -593,9 +603,12 @@ The tests of the crate pin each part against an exact solution:
 - the same bits on 1 and on 4 threads, in both modes;
 - the bile of set 10 at 1000 um: B's root drains the secretion of the secreting tissue to 1e-9,
   the bile pressures above the root double with the secretion to 1e-9 in every voxel and node,
-  `A + P - V - B` is within 1e-9 of `A + P`, a part of the tissue cut off from every ball of B
-  secretes nothing (its bile pressures NaN, its blood without sink) while the rest still
-  balances, and the secreting voxels are the same bits on 1 and on 4 threads; on a CUDA device
+  `A + P - V - B` is within the sum of the two solves' imbalance tolerances of `A + P`, a part of
+  the tissue cut off from every ball of B in the bile's faces, or from every ball of A, P and V in
+  the blood's, secretes nothing (its bile pressures NaN but at B's balls, its blood without sink)
+  while the rest still balances, as does a voxel of a ball with every face closed (it secretes
+  where it is a voxel of balls of both phases), and the secreting voxels are the same bits on 1
+  and on 4 threads; on a CUDA device
   in double the bile's and the blood's solves with the secretion match the CPU to 1e-10.
 
 ## References

@@ -88,12 +88,12 @@ model.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/voxel-compartments.svg"
-<figcaption>The compartments of one voxel. The voxel's volume V = h³ holds the lumen of the
-four trees, (1 − θ) V, and the tissue, θ V; the tissue splits into the blood φ θ V, the
+<figcaption>The compartments of one voxel. The voxel's volume V = h³ holds the lumen of the four
+trees, (1 − θ) V, and the tissue, θ V; the tissue splits into the blood φ θ V, the
 hepatocytes (1 − φ − β) θ V and the bile β θ V, which the model's Vext, Vli and Vbi are. The
-transporters (indigo) move the agent between them. The litres are those of a voxel of h = 100 µm with
-θ = 0.8 at φ = 0.15 and β = 0.005; the bile is drawn far wider than its share. Its field
-ged_bile is to come.</figcaption>
+transporters (indigo) move the agent between them. The litres are those of a voxel of
+h = 100 µm with θ = 0.8 at φ = 0.15 and β = 0.005; the bile is drawn far wider than its share.
+Its field ged_bile is to come.</figcaption>
 </figure>
 
 A voxel of edge \(h\) has the volume \(V = h^3\). Its tissue fraction \(\theta\) is the share
@@ -197,11 +197,12 @@ independent given \(s\) and run one after the other, the blood's first; on a CUD
 blood's transport flows are built before the bile's solve, which frees the blood's solve's arrays
 for it ([Perfusion](perfusion.md#the-bile-phase)).
 
-A voxel secretes where the bile can leave: in every tissue voxel of a connected component of the
-tissue that holds the ball of a B terminal. A component without one secretes nothing, its bile
-problem would have no outlet: its voxels are no unknowns of the bile's solve (their bile pressure
-is NaN), and its blood loses no water. The run computes the tissue volume left without secretion,
-which the summary is to report.
+A voxel secretes where the bile can leave and the blood brings the water: in every tissue voxel
+of a connected component of the tissue that holds both the ball of a B terminal and the ball of a
+terminal of A, P or V. A component without both secretes nothing: its bile would have no outlet,
+or its blood's sink no inlet. Its voxels are no unknowns of the bile's solve but at the balls of B
+(elsewhere their bile pressure is NaN), and its blood loses no water. The run computes the tissue
+volume left without secretion, which the summary is to report.
 
 **Parameters.** The defaults and where they come from:
 
@@ -294,8 +295,11 @@ leaves at B:
 Q_A + Q_P = Q_V + Q_B, \qquad Q_B = \sum_v s\, \theta_v\, V,
 \]
 
-the sum over the secreting voxels. Both hold to the solves' tolerance, relative \(10^{-9}\); the
-summary reports the four root flows, the secretion and \((Q_A + Q_P - Q_V - Q_B) / (Q_A + Q_P)\).
+the sum over the secreting voxels. Both hold to the solves' tolerances: the first, relative to
+\(Q_A + Q_P\), within the sum of the blood's and the bile's imbalance tolerances (4.2e-9 in set 10
+at 1000 um, growing with the voxels by the rounding of the blood's), the second within the bile's.
+The summary reports the four root flows, the secretion and
+\((Q_A + Q_P - Q_V - Q_B) / (Q_A + Q_P)\).
 
 **Agent.** The agent that entered at A and P since the start is in the blood, in the lumen of A,
 P and V, in the hepatocytes, in the bile and in B's lumen, or has left at V or, as the excreted

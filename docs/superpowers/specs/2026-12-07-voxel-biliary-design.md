@@ -172,7 +172,10 @@ estimates; the build measures them and records them in the transport and usage p
 
 ### Balances and checks
 
-- Fluid: `A + P = V + B` within the solves' tolerance (relative 1e-9), reported.
+- Fluid: `A + P = V + B`, reported: `|A + P - V - B| / (A + P)` within the sum of the blood's
+  and the bile's imbalance tolerances, each relative to its own inflow (ruling R24, 2026-12-08:
+  the blood's tolerance has the rounding floor `eps * S / inflow`, 4.1e-9 at 1000 um and growing
+  with the voxels, so a fixed 1e-9 would hold by measurement, not by construction).
 - Agent: blood + lumen + hepatocytes + bile + B lumen + excreted + venous outflow = inflow, to
   1e-12 relative in double, as today's balance.
 - No negative concentration in any phase; double equals the CPU bit for bit; two runs give the
@@ -228,8 +231,10 @@ estimates; the build measures them and records them in the transport and usage p
   changes the tissue fraction, and so every result, by the B lumen's volume; the goldens and
   pinned values are re-recorded in the task that carves it.
 - **Where secretion happens.** In every tissue voxel of a connected tissue component that holds a
-  B terminal's ball. A component without one secretes nothing (its bile problem would have no
-  outlet); the summary reports the tissue volume left without secretion.
+  B terminal's ball and a ball of a terminal of A, P or V (reached through the bile's and the
+  blood's open faces, 2026-12-08: the water comes from the blood). A component without both
+  secretes nothing (its bile problem would have no outlet, or its blood's sink no inlet); the
+  summary reports the tissue volume left without secretion.
 - **One permeability for all sets.** `k` is a tissue property: calibrated once on set 10, used
   for every set; denser B trees then give lower bile pressures, which is the expected outcome.
   The terminal conductances are per-tree totals, divided by each set's terminal count (#57); set
