@@ -7,8 +7,10 @@
    crates/ which calls, itself or through a fn of its file (or of its tests/common/), one of
    test_support's `parallel*` and `on_threads*`, `Mpiexec::find`, `slidesim_parallel*`, `run_on`
    with more than one process, `Parallel::new` or `Threads::from_options` with more than one
-   thread, or (in tests/) runs the CLI on more than one thread (`--threads`, `SLIDESIM_THREADS`
-   other than 1 or unset), must be named in them;
+   thread, builds a rayon `ThreadPoolBuilder` of more than one thread (`num_threads` other than
+   1, or none: a thread per CPU), starts its own test binary again (`current_exe()`), or (in
+   tests/) runs the CLI on more than one thread (`--threads`, `SLIDESIM_THREADS` other than 1 or
+   unset), must be named in them;
 3. with `--list` (scripts/check.sh before its full suite, against the built tests): every test the
    lists name (`test(=name)`) and every binary (`binary_id(name)`) exists.
 
@@ -35,6 +37,11 @@ CALLS = [
     (re.compile(r"\bParallel::new\("), "1"),
     (re.compile(r"Threads::from_options\("), "Some(1)"),
 ]
+# A rayon pool: of more than one thread unless its `num_threads` is one (none: a thread per CPU).
+POOL = re.compile(r"\bThreadPoolBuilder::new\(\)")
+NUM_THREADS = re.compile(r"\s*\.num_threads\(")
+# A test which starts its own binary again, in a process beside its own.
+REEXEC = re.compile(r"\bcurrent_exe\(\)")
 # Arguments which are one thread: in a run of on_threads, `test_support::threads()` is its number
 # (the call of on_threads counts), else 1.
 ONE = {"1", "Some(1)", "test_support::threads()"}
@@ -127,6 +134,15 @@ def own_calls(fn: Fn, in_tests: bool) -> bool:
                 return True
             if args and fn.judge(args[0]):
                 return True
+    for m in POOL.finditer(fn.body):
+        threads = NUM_THREADS.match(fn.body, m.end())
+        if threads is None:
+            return True
+        args, _ = arguments(fn.body, threads.end())
+        if args and fn.judge(args[0]):
+            return True
+    if REEXEC.search(fn.body):
+        return True
     return in_tests and any(p.search(fn.body) for p in CLI_THREADS)
 
 

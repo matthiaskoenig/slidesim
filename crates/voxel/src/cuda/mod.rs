@@ -7,9 +7,9 @@
 //! compiled once per precision with `-DREAL=float` or `-DREAL=double` for the device's compute
 //! capability; the PTX is kept on disk under `$XDG_CACHE_HOME/slidesim/nvrtc` (else
 //! `~/.cache/slidesim/nvrtc`) by the SHA-256 of the source, the options and NVRTC's version, and
-//! in memory per device. Every NVRTC call runs on one thread of the engine's which lives until
-//! the process ends (`cuda::nvrtc`): a caller's thread which called NVRTC and ended while the
-//! process exited corrupted the heap.
+//! in memory per device. Every NVRTC call runs on one engine thread that lives until the process
+//! ends (`cuda::nvrtc`). NVRTC frees its per-thread state when a thread ends, and a thread that
+//! ended while the process was exiting corrupted the heap.
 
 pub(crate) mod download;
 pub mod memory;
@@ -20,7 +20,7 @@ pub(crate) mod wells;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use contracts::Precision;
 use cudarc::driver::{CudaContext, CudaFunction, CudaModule, CudaStream, LaunchConfig};
@@ -417,9 +417,11 @@ impl CudaDevice {
             Precision::Single => "float",
             Precision::Double => "double",
         };
-        let capability = self.inner.capability;
-        let ((major, minor), arch) =
-            nvrtc::call(move || Ok::<_, VoxelError>((nvrtc_version()?, nvrtc_arch(capability)?)))??;
+        let NvrtcFacts {
+            version: (major, minor),
+            archs,
+        } = nvrtc_facts()?;
+        let arch = nvrtc_arch(archs, self.inner.capability)?;
         let mut options = vec![format!("-DREAL={real}")];
         options.extend(FIXED_OPTIONS.iter().map(|option| option.to_string()));
         options.extend(defines());
@@ -506,33 +508,55 @@ impl Module {
     }
 }
 
-/// The version of NVRTC, major and minor: called on NVRTC's thread ([`nvrtc::call`]).
-fn nvrtc_version() -> Result<(i32, i32), VoxelError> {
-    let (mut major, mut minor) = (0, 0);
-    // SAFETY: NVRTC writes the two integers.
-    unsafe { cudarc::nvrtc::sys::nvrtcVersion(&mut major, &mut minor) }
-        .result()
-        .map_err(|e| cuda_error("NVRTC's version", e))?;
-    Ok((major, minor))
+/// What a compile needs of NVRTC, read once per process ([`nvrtc_facts`]).
+struct NvrtcFacts {
+    /// Its version, major and minor.
+    version: (i32, i32),
+    /// The virtual architectures it compiles for, as `52` for `compute_52`.
+    archs: Vec<i32>,
+}
+
+/// NVRTC's version and architectures, read on NVRTC's thread ([`nvrtc::call`]) on the first call
+/// that succeeds and kept for the process.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC fails or its thread cannot be started.
+fn nvrtc_facts() -> Result<&'static NvrtcFacts, VoxelError> {
+    static FACTS: OnceLock<NvrtcFacts> = OnceLock::new();
+    if let Some(facts) = FACTS.get() {
+        return Ok(facts);
+    }
+    let facts = nvrtc::call(|| -> Result<NvrtcFacts, VoxelError> {
+        let (mut major, mut minor) = (0, 0);
+        // SAFETY: NVRTC writes the two integers.
+        unsafe { cudarc::nvrtc::sys::nvrtcVersion(&mut major, &mut minor) }
+            .result()
+            .map_err(|e| cuda_error("NVRTC's version", e))?;
+        let mut count = 0;
+        // SAFETY: NVRTC writes the count, then as many architectures into a buffer that long.
+        unsafe { cudarc::nvrtc::sys::nvrtcGetNumSupportedArchs(&mut count) }
+            .result()
+            .map_err(|e| cuda_error("NVRTC's architectures", e))?;
+        let mut archs = vec![0; count.max(0) as usize];
+        // SAFETY: NVRTC writes `count` architectures, the length of `archs`, as it reported them
+        // above.
+        unsafe { cudarc::nvrtc::sys::nvrtcGetSupportedArchs(archs.as_mut_ptr()) }
+            .result()
+            .map_err(|e| cuda_error("NVRTC's architectures", e))?;
+        Ok(NvrtcFacts {
+            version: (major, minor),
+            archs,
+        })
+    })??;
+    Ok(FACTS.get_or_init(|| facts))
 }
 
 /// The virtual architecture to compile for on a device of compute capability `capability`: the
-/// newest NVRTC supports that is not newer than the device (PTX runs on later devices). Called
-/// on NVRTC's thread ([`nvrtc::call`]).
-fn nvrtc_arch(capability: (i32, i32)) -> Result<String, VoxelError> {
+/// newest of NVRTC's `archs` that is not newer than the device (PTX runs on later devices).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC supports none.
+fn nvrtc_arch(archs: &[i32], capability: (i32, i32)) -> Result<String, VoxelError> {
     let device = capability.0 * 10 + capability.1;
-    let mut count = 0;
-    // SAFETY: NVRTC writes the count, then as many architectures into a buffer that long.
-    unsafe { cudarc::nvrtc::sys::nvrtcGetNumSupportedArchs(&mut count) }
-        .result()
-        .map_err(|e| cuda_error("NVRTC's architectures", e))?;
-    let mut archs = vec![0; count.max(0) as usize];
-    // SAFETY: NVRTC writes `count` architectures, the length of `archs`, as it reported them
-    // above.
-    unsafe { cudarc::nvrtc::sys::nvrtcGetSupportedArchs(archs.as_mut_ptr()) }
-        .result()
-        .map_err(|e| cuda_error("NVRTC's architectures", e))?;
-    let arch = (archs.into_iter().filter(|&a| a <= device).max()).ok_or_else(|| {
+    let arch = (archs.iter().copied().filter(|&a| a <= device).max()).ok_or_else(|| {
         VoxelError::Cuda(format!(
             "NVRTC supports no architecture for compute capability {}.{}",
             capability.0, capability.1
