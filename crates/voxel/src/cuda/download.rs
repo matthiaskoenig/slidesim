@@ -98,8 +98,9 @@ impl Downloads {
     /// Queues a download of `len` values of `f32` into a page-locked host buffer lent to it,
     /// waiting while every buffer is lent: `fill` queues the kernels which make the values on
     /// `engine` (the engine's stream) and their copies into the buffer ([`Sink`]). A buffer too
-    /// small for `len` values is made anew, cached (not write-combined: the host reads it); a
-    /// buffer is lent once its last download has run.
+    /// small for `len` values is made anew, cached (not write-combined: the host reads it), once
+    /// the copies into the old one have run; a buffer reused is written by copies after them on
+    /// the same stream.
     ///
     /// Errors: those of `fill`; [`VoxelError::Cuda`] where the allocation, a copy or an event
     /// fails.
@@ -123,13 +124,16 @@ impl Downloads {
                 }
             }
         };
-        // A download dropped unread may still copy into the buffer: it is reused, or freed, once
-        // that has.
-        (self.done[slot].synchronize()).map_err(|e| cuda_error("a copy to the host", e))?;
+        // A buffer reused is written by copies after those of a download dropped unread on the
+        // same stream; one too small is freed once they have run.
         let mut buffer = match state.slots[slot].buffer.take() {
             Some(buffer) if buffer.len() >= len => buffer,
             old => {
-                drop(old);
+                if let Some(old) = old {
+                    (self.done[slot].synchronize())
+                        .map_err(|e| cuda_error("a copy to the host", e))?;
+                    drop(old);
+                }
                 // SAFETY: the values are written by the copies before the host reads any.
                 unsafe { self.ctx.alloc_pinned_with_flags::<f32>(len.max(1), 0) }
                     .map_err(|e| cuda_error(&format!("a pinned buffer of {len} values"), e))?

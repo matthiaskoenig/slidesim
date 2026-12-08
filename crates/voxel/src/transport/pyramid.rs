@@ -267,6 +267,8 @@ impl Pyramid {
         let record = format!("-DPYRAMID_RECORD={RECORD_FLOATS}");
         let flags = [threads.as_str(), aligned.as_str(), record.as_str()];
         let module = device.module("pyramid", SOURCE, precision, &flags)?;
+        // Level 0 first, then the staging, in the order of `output_buffers`.
+        let out = Buffer::zeros(device, voxels(&levels[0]))?;
         let stage = match stage_floats(&levels) {
             0 => None,
             floats => Some(Buffer::zeros(device, floats)?),
@@ -276,7 +278,7 @@ impl Pyramid {
             slot,
             word,
             downloads: device.downloads()?,
-            out: Buffer::zeros(device, voxels(&levels[0]))?,
+            out,
             stage,
             levels,
             level_zero: module.function("level_zero")?,

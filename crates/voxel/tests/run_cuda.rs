@@ -334,7 +334,7 @@ fn the_device_pyramid_equals_the_host_pyramid_bit_for_bit() {
     // made on the host.
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
-    for (dims, seed) in [([7, 5, 3], 1), ([37, 21, 13], 2)] {
+    for (dims, seed) in [([7, 5, 3], 1), ([37, 21, 13], 2), ([200, 180, 90], 3)] {
         let mut levels = vec![dims];
         while levels.last().unwrap().iter().any(|&n| n > 1) {
             levels.push(levels.last().unwrap().map(|n: usize| n.div_ceil(2)));
@@ -547,8 +547,11 @@ fn the_output_stays_within_64_bytes_per_voxel_with_the_sweep() {
         );
         assert!(
             peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
-            "source {sourced}: {:.2} bytes per voxel at the peak",
-            peak as f64 / voxels
+            "source {sourced}: {:.2} bytes per voxel at the peak, the engine's buffers {:.2} and \
+             the driver's graph {:.2}",
+            peak as f64 / voxels,
+            (peak - graph) as f64 / voxels,
+            graph as f64 / voxels
         );
         drop((transport, flows));
         assert_eq!(

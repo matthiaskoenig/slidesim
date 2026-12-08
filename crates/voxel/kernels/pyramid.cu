@@ -44,6 +44,7 @@ constexpr u32 NONE = 0xffffffffu;
 constexpr int SIDE = 1 << PYRAMID_LEVELS;
 constexpr int SIDE1 = SIDE / 2;
 constexpr int COARSE_THREADS = SIDE1 * SIDE1 * SIDE1;
+static_assert(COARSE_THREADS <= 1024, "a block of `coarse` within the threads of a CUDA block");
 
 // The voxels of level `l` (1 to PYRAMID_LEVELS) of a block of `coarse`, and where they start in
 // its shared memory (level 1 first).
@@ -61,8 +62,7 @@ constexpr int BLOCK_SHARED = block_start(PYRAMID_LEVELS + 1);
 // one before, then from the next even float level PYRAMID_LEVELS's mean and weight in double
 // (`transport::pyramid::record_floats`).
 constexpr int RECORD_DOUBLES = (BLOCK_SHARED + 1) / 2 * 2;
-static_assert(PYRAMID_RECORD % 2 == 0 && PYRAMID_RECORD >= RECORD_DOUBLES + 4,
-              "the Rust record_floats");
+static_assert(PYRAMID_RECORD == RECORD_DOUBLES + 4, "the Rust RECORD_FLOATS");
 
 // The NaN of the host's levels: `f32::NAN` and `f64::NAN`, the bits Rust writes, which a
 // conversion on the device does not keep (it gives the canonical 0x7fffffff).
