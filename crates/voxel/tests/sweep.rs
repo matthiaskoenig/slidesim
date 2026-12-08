@@ -4,7 +4,7 @@
 
 use contracts::{Coefficient, Condition, FieldSpec, Inflow, Precision, VoxelOptions};
 use vessels::TreeId;
-use voxel::perfusion::{self, PerfusionSolution};
+use voxel::perfusion::{self, PerfusionSolution, VolumeSource};
 use voxel::reduce::{
     Accumulator, Neumaier, brick_count, brick_sum, chunk_sum, chunks, tree_combine,
 };
@@ -14,12 +14,13 @@ use voxel::{Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
 
-use common::box_with_bead_faces;
-use common::reference::Case;
+use common::reference::{Case, DEFAULT_DT};
 use common::sweep::{
-    MULTIPLES, Other, at_multiple, couplings, cpu, explicit_limit, random_state, residual,
+    CHANNEL_UM, MULTIPLES, Other, at_multiple, couplings, cpu, explicit_limit, random_state,
+    residual, source_channel,
 };
 use common::transport::{ONE, balance, field, on_one_thread, set_10_flow, tube};
+use common::{box_with_bead_faces, fnv1a};
 
 /// The plan of `field` through `problem` with its perfusion `flow` and `options`, built on one
 /// thread.
@@ -514,6 +515,7 @@ fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
         residual: 0.0,
         imbalance: 0.0,
         imbalance_tolerance: 0.0,
+        volume_source: None,
     };
     let field = field(0.0, false, &[], 0.0);
     let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
@@ -653,4 +655,212 @@ fn the_continuity_is_brick_sums_over_the_steps() {
     let got = transport.boundary().unwrap().continuity;
     assert_ne!(want, 0.0, "set 10 trees has a continuity residual");
     assert_eq!(got.to_bits(), want.to_bits(), "{got} {want}");
+}
+
+/// The hashes ([`fnv1a`]) of the states of set 10 trees and beads at 1000 um after 40 steps of
+/// the bolus at [`DEFAULT_DT`] on one thread in double
+/// (`without_sources_the_sweep_keeps_its_bits`): recorded before the sweep took volume sources,
+/// which a perfusion without them must not change by a bit. The trees' re-pinned on main with
+/// #58 (`0x48b6_56b9_508d_7472` before), whose partition-independent sums move the trees' bits and
+/// keep the beads': main without the sources gives the same hashes.
+const SWEEP_TREES_1000_BITS: u64 = 0x7f24_4321_0af0_7f6e;
+/// See [`SWEEP_TREES_1000_BITS`].
+const SWEEP_BEADS_1000_BITS: u64 = 0x9ce3_bcaf_651c_f8fa;
+
+#[test]
+fn without_sources_the_sweep_keeps_its_bits() {
+    for (mode, pin) in [
+        ("trees", SWEEP_TREES_1000_BITS),
+        ("beads", SWEEP_BEADS_1000_BITS),
+    ] {
+        let (problem, flow, field) = set_10_flow(mode);
+        assert_eq!(
+            flow.volume_source, None,
+            "{mode}: a perfusion without sources"
+        );
+        let plan = plan_of(&problem, &flow, &field, &bolus(mode).options());
+        let plan = on_one_thread(|| plan.with_step(DEFAULT_DT)).unwrap();
+        let mut transport = cpu(plan);
+        transport.advance(40.0 * DEFAULT_DT).unwrap();
+        assert_eq!(transport.steps(), 40);
+        let hash = fnv1a(0xcbf2_9ce4_8422_2325, &transport.state().unwrap());
+        eprintln!("set 10 {mode} at 1000 um, 40 steps of the bolus: state hash {hash:#018x}");
+        assert_eq!(hash, pin, "{mode}: state hash {hash:#018x}");
+    }
+}
+
+/// The field of the channels ([`source_channel`]): the gadoxetate field (porosity 0.15) at 0 mM,
+/// advected, held at 1 mM at the arterial bead, with the diffusion coefficient `diffusion`
+/// um^2/s.
+fn channel_field(diffusion: f64) -> FieldSpec {
+    let mut field = field(0.0, true, &["A_terminal"], 1.0);
+    field.diffusion = Coefficient::Constant(diffusion);
+    field
+}
+
+/// The steady state of a channel of 20 voxels with the volume source `rate` per s on each voxel
+/// and the inflow at 1 mM, without diffusion: after 200 times the channel's transit `n S / q0`,
+/// in steps of a voxel's own `S / q0`, the voxel `i` holds `q0 / (q0 + (i + 1) rate h^3)` mM to
+/// 1e-12 relative, the in-flow's concentration over the out-flow's volume.
+fn assert_the_steady_channel(rate: f64) {
+    let (n, q0) = (20, 1e4);
+    let (problem, flow) = source_channel(n, q0, rate);
+    let plan = plan_of(
+        &problem,
+        &flow,
+        &channel_field(0.0),
+        &VoxelOptions::default(),
+    );
+    let dt = plan.storage()[0] / q0;
+    let mut transport = cpu(on_one_thread(|| plan.with_step(dt)).unwrap());
+    transport.advance((200 * n) as f64 * dt).unwrap();
+    assert_eq!(transport.steps(), 200 * n as u64);
+    let state = transport.state().unwrap();
+    let volume = CHANNEL_UM.powi(3);
+    let worst = (state.iter().enumerate())
+        .map(|(i, &u)| {
+            let expected = q0 / (q0 + (i + 1) as f64 * rate * volume);
+            ((u - expected) / expected).abs()
+        })
+        .fold(0.0, f64::max);
+    eprintln!(
+        "a channel of {n} voxels, the source {rate} per s: the last voxel {:.12} mM, the worst \
+         error {worst:.3e} relative",
+        state[n - 1]
+    );
+    assert!(worst <= 1e-12, "the source {rate} per s: error {worst:e}");
+}
+
+#[test]
+fn agent_free_water_dilutes_a_steady_channel_by_its_flow() {
+    assert_the_steady_channel(4.8e-6);
+}
+
+#[test]
+fn a_sink_concentrates_a_steady_channel_by_its_flow() {
+    assert_the_steady_channel(-4.8e-6);
+}
+
+#[test]
+fn mass_balance_closes_with_sources_to_1e_12_at_any_step() {
+    // A diffusing channel of 20 voxels whose flows carry a secretion or a sink of 2 % of a
+    // voxel's volume per s (the flow out of the last 1.4 or 0.6 times that into the first), from
+    // a random state: the balance closes, and the flows carry the sources, so the continuity
+    // residual and its amount are rounding.
+    for rate in [0.02, -0.02] {
+        let (problem, flow) = source_channel(20, 1e6, rate);
+        let plan = plan_of(
+            &problem,
+            &flow,
+            &channel_field(300.0),
+            &VoxelOptions::default(),
+        );
+        let drift = plan.continuity_rate();
+        assert!(
+            drift <= 1e-12,
+            "the source {rate} per s: continuity {drift:e} per s"
+        );
+        for k in MULTIPLES {
+            let mut transport = cpu(at_multiple(plan.clone(), k));
+            transport
+                .set_state(&random_state(plan.cells(), 13))
+                .unwrap();
+            let dt = transport.dt();
+            let start = transport.amounts().unwrap();
+            let start = start.blood + start.lumen;
+            transport.advance(50.0 * dt).unwrap();
+            let residual = balance(&transport, start);
+            let totals = transport.boundary().unwrap();
+            let inflow: f64 = totals.inflow.iter().sum();
+            let continuity = totals.continuity / (start + inflow);
+            eprintln!(
+                "a channel with the source {rate} per s, {k} x the explicit limit, 50 steps of \
+                 {dt:.4e} s: inflow {inflow:.6e}, outflow {:.6e} mM um^3, continuity \
+                 {continuity:.3e}, balance {residual:.3e}",
+                totals.outflow.iter().sum::<f64>()
+            );
+            assert!(
+                residual.abs() <= 1e-12,
+                "the source {rate} per s, {k} x: balance {residual:e}"
+            );
+            assert!(
+                continuity.abs() <= 1e-12,
+                "the source {rate} per s, {k} x: continuity {continuity:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_zero_source_keeps_the_bits_of_none() {
+    let (problem, zero) = source_channel(20, 1e4, 0.0);
+    let none = PerfusionSolution {
+        volume_source: None,
+        ..zero.clone()
+    };
+    let run = |flow: &PerfusionSolution| {
+        let plan = plan_of(
+            &problem,
+            flow,
+            &channel_field(300.0),
+            &VoxelOptions::default(),
+        );
+        let plan = on_one_thread(|| plan.with_step(5.0)).unwrap();
+        let mut transport = cpu(plan);
+        transport
+            .set_state(&random_state(transport.cells(), 17))
+            .unwrap();
+        transport.advance(100.0).unwrap();
+        let totals = transport.boundary().unwrap();
+        let mut bits: Vec<u64> = (transport.state().unwrap().iter())
+            .map(|u| u.to_bits())
+            .collect();
+        bits.extend((totals.inflow.iter().chain(&totals.outflow)).map(|x| x.to_bits()));
+        bits.push(totals.continuity.to_bits());
+        bits
+    };
+    assert!(
+        run(&zero) == run(&none),
+        "a source of 0 changes the bits of the sweep"
+    );
+}
+
+#[test]
+fn a_cell_whose_sink_exceeds_its_inflow_is_refused_naming_the_voxel() {
+    // No flow carries a sink of 0.2 of a voxel's volume per s, 2e5 um^3/s: at 1 s each cell's
+    // `S + dt q_out` is 1.5e5 - 2e5 um^3, below 0.
+    let (problem, mut flow) = source_channel(3, 0.0, 0.0);
+    flow.volume_source = Some(VolumeSource {
+        rate_per_s: -0.2,
+        voxels: None,
+    });
+    let plan = plan_of(
+        &problem,
+        &flow,
+        &channel_field(300.0),
+        &VoxelOptions::default(),
+    );
+    assert_eq!(plan.storage()[0], 1.5e5);
+    let error = on_one_thread(|| plan.clone().with_step(1.0)).unwrap_err();
+    let message = error.to_string();
+    eprintln!("{message}");
+    assert!(matches!(error, VoxelError::Contract(_)), "{message}");
+    assert!(
+        message.contains(
+            "the cell of voxel [1, 0, 0]: its in-flow 0 um^3/s cannot carry its sink -200000 \
+             um^3/s at the step 1 s"
+        ),
+        "{message}"
+    );
+    // At 0.5 s `S + dt q_out` is 5e4 um^3: the step is taken, the cells concentrate their agent
+    // and stay positive, and the balance closes with the sink the flows do not carry in the
+    // continuity's amount.
+    let mut transport = cpu(on_one_thread(|| plan.with_step(0.5)).unwrap());
+    transport.set_state(&[0.5; 3]).unwrap();
+    let start = transport.amounts().unwrap().blood;
+    transport.advance(2.0).unwrap();
+    let state = transport.state().unwrap();
+    assert!(state.iter().all(|&u| u > 0.5), "{state:?}");
+    let residual = balance(&transport, start);
+    assert!(residual.abs() <= 1e-12, "balance {residual:e}");
 }

@@ -14,6 +14,16 @@ pub mod studies;
 pub mod sweep;
 pub mod transport;
 
+/// The FNV-1a hash of the bits of `values` from the hash `hash` (`0xcbf2_9ce4_8422_2325` to
+/// start), each value's eight bytes from the lowest.
+pub fn fnv1a(hash: u64, values: &[f64]) -> u64 {
+    (values.iter())
+        .flat_map(|x| x.to_bits().to_le_bytes())
+        .fold(hash, |h, byte| {
+            (h ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
 /// A well of a problem with its links found ([`voxel::Wells::links`]): its terminal, its node,
 /// its voxels in their order and their conductances.
 #[derive(Debug, Clone, PartialEq)]

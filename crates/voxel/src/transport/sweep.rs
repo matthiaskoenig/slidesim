@@ -5,25 +5,30 @@
 //! A step of `dt` from `t` gives each cell `c` of storage `S_c` its value
 //!
 //! ```text
-//! u_c' = u_c + dt (adv + dif - q_in u_c) / (S_c + dt q_in),   0 where that is below 0
-//! q_in = sum over the in-flows of q_f
-//! adv  = sum over the in-flows of q_f v_f,    v_f = u_up' (a boundary's inflow at t + dt)
-//! dif  = sum over the diffusive faces of D_f (w_f - u_c),   w_f = u_nb (a bead's inflow at t)
+//! u_c' = u_c + dt (adv + dif - q_out u_c) / (S_c + dt q_out),   0 where that is below 0
+//! q_in  = sum over the in-flows of q_f
+//! q_out = q_in + Q_c   (q_in itself without a volume source)
+//! adv   = sum over the in-flows of q_f v_f,    v_f = u_up' (a boundary's inflow at t + dt)
+//! dif   = sum over the diffusive faces of D_f (w_f - u_c),   w_f = u_nb (a bead's inflow at t)
 //! ```
 //!
-//! the solution of `S_c (u_c' - u_c) = dt sum_in q_f (v_f - u_c') + dt dif`: the in-flows of a
-//! cell come from cells of earlier wavefronts, whose new values the sweep has, and the
-//! out-flows, which carry the cell's new value, are balanced by its in-flows and its continuity
-//! residual `d_c` (R19, [`TransportPlan::continuity`]), which the cell drops at `u_c'`: the
-//! amount `dt d_c u_c'` is added to the compensation's. The form of the update (an increment of
-//! the value) keeps a value whose cell exchanges nothing bit for bit, and a constant field
-//! constant. The sums run in the order of the cell's row: its tissue faces towards -z, -y, -x,
-//! +x, +y, +z and its edges ascending, its well links, its boundary faces. A voxel's well links
-//! are in the order of the wells; a node's over its wells in their order, each well's terms in
-//! the shape of every ball sum ([`crate::wells::ball_sum`]): per segment of each row of its
-//! ball's box between the grid's multiples of 16 along x, the segments' sums along the row and
-//! the rows' sums (along x, by y and then z) combined in the fixed tree of [`tree_combine`], the
-//! shape a device, or the cards holding parts of the ball, sum a node's ball in.
+//! the solution of `S_c (u_c' - u_c) = dt sum_in q_f v_f - dt q_out u_c' + dt dif`: the
+//! in-flows of a cell come from cells of earlier wavefronts, whose new values the sweep has, and
+//! the out-flows, which carry the cell's new value, are balanced by its in-flows, its volume
+//! source `Q_c` ([`TransportPlan::source`]: agent-free water, which dilutes the cell where it
+//! enters and concentrates it where it leaves) and its continuity residual `d_c` (R19,
+//! [`TransportPlan::continuity`], net of the source), which the cell drops at `u_c'`: the amount
+//! `dt d_c u_c'` is added to the compensation's. Without a source the step computes `q_in` where
+//! it has `q_out`, the same operations and bits. The form of the update (an increment of the
+//! value) keeps a value whose cell exchanges nothing bit for bit, and a constant field constant
+//! where nothing has a source. The sums run in the order of the cell's row: its tissue faces
+//! towards -z, -y, -x, +x, +y, +z and its edges ascending, its well links, its boundary faces. A
+//! voxel's well links are in the order of the wells; a node's over its wells in their order, each
+//! well's terms in the shape of every ball sum ([`crate::wells::ball_sum`]): per segment of each
+//! row of its ball's box between the grid's multiples of 16 along x, the segments' sums along the
+//! row and the rows' sums (along x, by y and then z) combined in the fixed tree of
+//! [`tree_combine`], the shape a device, or the cards holding parts of the ball, sum a node's ball
+//! in.
 //! In single precision a device carries the rounding of each new value as a remainder (R26),
 //! `(S_c + dt q_in) (u_c'' - u_c')` of its value `u_c''` in double, into the cell's next step; in
 //! double there is none.
@@ -160,12 +165,14 @@ pub(crate) struct Rows {
     adv: BallSum,
 }
 
-/// The sums of the step of a cell: its in-flows `q_in`, their advected amounts `adv` and its
-/// diffusion `dif`, each per second.
+/// The sums of the step of a cell: its out-flows `q_out` (its in-flows and its volume source),
+/// the in-flows' advected amounts `adv` and its diffusion `dif`, each per second.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Sums {
-    /// The in-flows, `sum q_f`.
-    pub(crate) q_in: f64,
+    /// The out-flows, `q_out = sum q_f + Q_c`: the in-flows and the cell's volume source
+    /// ([`TransportPlan::source`]); without a source the in-flows alone, the same operations
+    /// and bits.
+    pub(crate) q_out: f64,
     /// The in-flows times their upwind values, `sum q_f v_f`.
     pub(crate) adv: f64,
     /// The diffusion, `sum D_f (w_f - u_c)`.
@@ -262,7 +269,12 @@ pub(crate) fn sums_in(
             dif += coefficient(face.diffusive) * (start[b] - uc);
         }
     }
-    Sums { q_in, adv, dif }
+    // The out-flows carry the in-flows and the cell's volume source, read as the flows are.
+    let q_out = match plan.source.get(c) {
+        Some(&source) => q_in + coefficient(source),
+        None => q_in,
+    };
+    Sums { q_out, adv, dif }
 }
 
 /// Calls `each` with each segment of the rows of the well `w`'s ball ([`crate::wells::segments`])
@@ -370,9 +382,9 @@ pub(crate) fn ball_chunk_sums(plan: &TransportPlan, next: &[f64]) -> super::Ball
 }
 
 /// The new value in double of a cell of the value `uc` and the storage `storage` after the step
-/// `h` with the sums `s`: `uc + h (adv + dif - q_in uc) / (S + h q_in)`, 0 below 0.
+/// `h` with the sums `s`: `uc + h (adv + dif - q_out uc) / (S + h q_out)`, 0 below 0.
 pub(crate) fn new_value(uc: f64, storage: f64, s: Sums, h: f64) -> f64 {
-    let value = uc + h * (s.adv + s.dif - s.q_in * uc) / (storage + h * s.q_in);
+    let value = uc + h * (s.adv + s.dif - s.q_out * uc) / (storage + h * s.q_out);
     // Within the diffusion bound the new value is a convex combination of values at least
     // 0, which only the rounding of a value of exactly 0 takes below it, by a few ulp of the
     // cell's value (a sum of many terms up to 5 to 8): the floor removes that rounding, and a

@@ -3,22 +3,26 @@
 //! with the steady flows of the perfusion.
 //!
 //! The scheme is first-order upwind backward Euler in flux form over the faces of each cell `c`
-//! with its storage `S_c` ([`TransportPlan`]): `S_c (u_c' - u_c) = dt sum_in Q_f (u_up' -
-//! u_c') + dt sum_f D_f (u_nb - u_c)`, the blood entering at a boundary at its inflow
-//! concentration at the step's end. Each face's flux is taken from one cell and added to the
-//! other, so the amount changes only through the boundary. The advection is implicit and solved
-//! exactly by one sweep over the wavefronts of the plan's order ([`SweepOrder`]), each cell after
-//! the cells upwind of it: it takes any step. The diffusion is explicit and bounds the step
-//! ([`TransportPlan::bound_dt`]): within the bound no concentration goes negative or leaves the
-//! range of the initial and the inflow values.
+//! with its storage `S_c` ([`TransportPlan`]): `S_c (u_c' - u_c) = dt sum_in Q_f u_up' - dt
+//! q_out u_c' + dt sum_f D_f (u_nb - u_c)` with `q_out = sum_in Q_f + Q_c`, the blood entering at
+//! a boundary at its inflow concentration at the step's end. The cell's volume source `Q_c`
+//! ([`TransportPlan::source`], 0 without one) is agent-free water its out-flows carry beyond its
+//! in-flows: the bile's secretion, which dilutes it, or the blood's loss of that water, which
+//! concentrates it. Each face's flux is taken from one cell and added to the other, so the amount
+//! changes only through the boundary. The advection is implicit and solved exactly by one sweep
+//! over the wavefronts of the plan's order ([`SweepOrder`]), each cell after the cells upwind of
+//! it: it takes any step. The diffusion is explicit and bounds the step
+//! ([`TransportPlan::bound_dt`]): within the bound no concentration goes negative, and without
+//! sources none leaves the range of the initial and the inflow values. A sink its cell's in-flow
+//! cannot carry bounds the step too ([`TransportPlan::with_step`]).
 //!
-//! The perfusion's flows conserve volume per cell only to its residual: a cell's net outflow,
-//! its continuity residual `d_c` ([`TransportPlan::continuity`]), is small but not 0, and in
-//! flux form a constant field would drift by `u d_c / S_c`. As finite volume codes do with an
-//! imperfectly continuous flux field (OpenFOAM's `- Sp(div(phi), T)`), the scheme compensates
-//! it: the cell drops its continuity residual's term at its new value, a constant field stays
-//! constant to rounding, and the amount changes through the boundary and by the compensation's
-//! integral, which the transport accounts for ([`BoundaryTotals::continuity`]).
+//! The perfusion's flows carry the source per cell only to its residual: a cell's net outflow
+//! less its source, its continuity residual `d_c` ([`TransportPlan::continuity`]), is small but
+//! not 0, and in flux form a constant field would drift by `u d_c / S_c`. As finite volume codes
+//! do with an imperfectly continuous flux field (OpenFOAM's `- Sp(div(phi), T)`), the scheme
+//! compensates it: the cell drops its continuity residual's term at its new value, a constant
+//! field stays constant to rounding, and the amount changes through the boundary and by the
+//! compensation's integral, which the transport accounts for ([`BoundaryTotals::continuity`]).
 //!
 //! The CPU runs the sweep in double precision, the reference. A CUDA device runs it a launch per
 //! wavefront, the launches of a step captured once into a CUDA graph, its concentrations in

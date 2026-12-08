@@ -813,6 +813,7 @@ pub(crate) fn solution_of(
         residual,
         imbalance,
         imbalance_tolerance,
+        volume_source: None,
     }
 }
 

@@ -192,41 +192,59 @@ S_c\, (u_c' - u_c) = \Delta t \sum_{f\ \text{into}\ c} Q_f\, (v_f - u_c') + \Del
 \]
 
 with \(w_f\) the value at \(t\) of the other cell of a diffusive face (the inflow concentration at
-\(t\) at an A or P bead link). With the compensation of the continuity residual the cell's out-flows
-drop out: the flux form loses \(\text{out}_c\, u_c'\) to them and gains \(d_c u_c'\) from the
-compensation, and \(\text{out}_c - d_c = q_{\text{in}}\) is the sum of the cell's in-flows, so its
-advective loss is \(q_{\text{in}}\, u_c'\), the term above. A cell depends on the cells of its
-in-flows only, which the earlier wavefronts hold: the system is lower triangular in the order of the
-graph and one sweep solves it exactly, with no iteration and no limit on \(\Delta t\) from the
-advection. With \(q_{\text{in}} = \sum_{\text{in}} Q_f\), \(\text{adv} = \sum_{\text{in}} Q_f v_f\)
-and \(\text{dif} = \sum_f D_f (w_f - u_c)\) the cell takes
+\(t\) at an A or P bead link) and \(q_{\text{out}} = q_{\text{in}} + Q_c\) the volume the cell's
+out-flows carry: its in-flows \(q_{\text{in}} = \sum_{\text{in}} Q_f\) and its volume source
+\(Q_c\). The source is the agent-free water a phase gains or loses in the tissue: the bile's
+secretion adds it (\(Q_c > 0\)), the blood loses the same water (\(Q_c < 0\)) and leaves its agent
+behind; it is 0 in a study without bile, where the out-flows carry the in-flows. The flows balance
+it: a cell's out-flows exceed its in-flows by \(Q_c\), to the perfusion's residual. With the
+compensation of the continuity residual \(d_c\), the net outflow less the source, the cell's
+out-flows drop out: the flux form loses \(\text{out}_c\, u_c'\) to them and gains \(d_c u_c'\) from
+the compensation, and \(\text{out}_c - d_c = q_{\text{in}} + Q_c = q_{\text{out}}\), so its
+advective loss is \(q_{\text{out}}\, u_c'\), the term above. The source carries no agent: the agent
+the cell takes in leaves with \(q_{\text{out}}\). A cell depends on the cells of its in-flows only,
+which the earlier wavefronts hold: the system is lower triangular in the order of the graph and one
+sweep solves it exactly, with no iteration and no limit on \(\Delta t\) from the advection. With
+\(\text{adv} = \sum_{\text{in}} Q_f v_f\) and \(\text{dif} = \sum_f D_f (w_f - u_c)\) the cell takes
 
 \[
-u_c' = u_c + \frac{\Delta t\, (\text{adv} + \text{dif} - q_{\text{in}}\, u_c)}{S_c + \Delta t\, q_{\text{in}}},
+u_c' = u_c + \frac{\Delta t\, (\text{adv} + \text{dif} - q_{\text{out}}\, u_c)}{S_c + \Delta t\, q_{\text{out}}},
 \]
 
 the increment form of
 
 \[
-u_c' = \frac{(S_c - \Delta t \sum_f D_f)\, u_c + \Delta t \sum_f D_f\, w_f + \Delta t \sum_{\text{in}} Q_f\, v_f}{S_c + \Delta t\, q_{\text{in}}},
+u_c' = \frac{(S_c - \Delta t \sum_f D_f)\, u_c + \Delta t \sum_f D_f\, w_f + \Delta t \sum_{\text{in}} Q_f\, v_f}{S_c + \Delta t\, q_{\text{out}}},
 \]
 
 floored at 0 (which only the rounding of a value of exactly 0 reaches). The increment form keeps a
 cell that exchanges nothing at its value to the bit, which the weighted form does not (\((S u) / S
-\neq u\) for about 12 % of the doubles).
+\neq u\) for about 12 % of the doubles). Without a source the step computes \(q_{\text{in}}\) where
+it has \(q_{\text{out}}\), the same operations and bits as before sources existed.
 
-**A convex combination.** The numerator's weights add up to the denominator: the new value is a
-weighted mean of \(u_c\), the neighbours' values \(w_f\) and the in-flows' values \(v_f\), with the
-weights \(S_c - \Delta t \sum_f D_f\), \(\Delta t D_f\) and \(\Delta t Q_f\). They are not negative
-where \(\Delta t \sum_f D_f \le S_c\), which the diffusion bound below keeps, and then, for any step
-and any flow:
+**A convex combination.** The numerator's weights add up to \(S_c + \Delta t\, q_{\text{in}}\),
+the denominator without a source: the new value is a weighted mean of \(u_c\), the neighbours'
+values \(w_f\) and the in-flows' values \(v_f\), with the weights \(S_c - \Delta t \sum_f D_f\),
+\(\Delta t D_f\) and \(\Delta t Q_f\). They are not negative where \(\Delta t \sum_f D_f \le S_c\),
+which the diffusion bound below keeps, and then, for any step and any flow:
 
 - **Positivity.** A cell is not negative if its values are not.
-- **The maximum principle.** A new value lies between the least and the greatest of the old values
-  of the cell and its diffusive neighbours, the new values of its upwind cells and the inflow
-  concentrations; a pulse stays below its inflow concentration.
-- **Constants.** A field at the inflow concentration stays there, the continuity residual
-  included, since only the in-flows enter the denominator and the weights add up to 1.
+- **The maximum principle.** Without a source, a new value lies between the least and the greatest
+  of the old values of the cell and its diffusive neighbours, the new values of its upwind cells and
+  the inflow concentrations; a pulse stays below its inflow concentration.
+- **Constants.** Without a source, a field at the inflow concentration stays there, the continuity
+  residual included, since only the in-flows enter the denominator and the weights add up to 1.
+
+**Dilution and concentration.** A source scales the weighted mean by \((S_c + \Delta t\,
+q_{\text{in}}) / (S_c + \Delta t\, q_{\text{out}})\): below 1 where water enters (\(Q_c > 0\), the
+bile dilutes its agent) and above 1 where it leaves (\(Q_c < 0\), the blood concentrates its
+agent). In the steady state of a channel whose in-flow \(q_0\) at a concentration \(c\) gains
+\(Q\) in each cell, the cell \(i\) (from 0) holds \(c\, q_0 / (q_0 + (i + 1) Q)\): the in-flow's
+agent in the out-flow's volume, with a sink (\(Q < 0\)) as with a source. A sink bounds the step
+where it exceeds the cell's in-flow (\(q_{\text{out}} < 0\): a stagnant voxel, or one of little
+flow where the perfusion's residual is the larger): the step stays exact in balance and positive
+while \(S_c + \Delta t\, q_{\text{out}} > 0\), and a plan refuses a step at which a tissue cell
+breaks that, the error naming the cell's voxel, its in-flow and its source.
 
 ## Time step and the diffusion bound
 
@@ -263,29 +281,30 @@ The amounts of a step are booked at the new values. The boundary faces take each
 t)\), blood leaving \(\Delta t\, |Q|\, u_c'\) and the diffusion of an arterial or portal bead link
 \(\Delta t\, D\, (c_{\text{in}}(t) - u_c)\) in or out by its sign, summed per face over the steps in
 a compensated sum. The continuity amount is the sum of \(\Delta t\, d_c u_c'\) over the cells and
-the steps. Every sum over the cells has a shape that does not depend on how the grid is cut
-between cards: the tissue cells are summed per fixed brick of \(16^3\) voxels of the grid (a
-brick's voxels dealt to 32 lanes, lane \(j\) adding every 32nd from \(j\), the lanes merged in
-order), the nodes per chunk of 4096 in the same lanes, and the bricks' and chunks' compensated sums
-are combined in a fixed tree (aligned pairs, level by level). The continuity amount is such a sum
-per brick and chunk over the steps; a boundary's totals add its faces in the order of their keys
-(a bead link's cell's voxel, then the direction to the bead; the roots after the bead links).
-Summing the step's equation over all cells, the fluxes between cells cancel (a cell's in-flow
-\(Q_f v_f\) is its upwind cell's out-flow \(Q_f u'\)), the in-flows' loss \(q_{\text{in}}
-u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains is the boundaries' amounts and the
-continuity amount:
+the steps, with \(d_c\) the residual net of the source (the net outflow less \(Q_c\)). The source
+itself books no amount: its water carries no agent. Every sum over the cells has a shape that does
+not depend on how the grid is cut between cards: the tissue cells are summed per fixed brick of
+\(16^3\) voxels of the grid (a brick's voxels dealt to 32 lanes, lane \(j\) adding every 32nd from
+\(j\), the lanes merged in order), the nodes per chunk of 4096 in the same lanes, and the bricks'
+and chunks' compensated sums are combined in a fixed tree (aligned pairs, level by level). The
+continuity amount is such a sum per brick and chunk over the steps; a boundary's totals add its
+faces in the order of their keys (a bead link's cell's voxel, then the direction to the bead; the
+roots after the bead links). Summing the step's equation over all cells, the fluxes between cells
+cancel (a cell's in-flow \(Q_f v_f\) is its upwind cell's out-flow \(Q_f u'\)), the loss
+\(q_{\text{out}} u_c'\) is the out-flows' loss less \(d_c u_c'\), and what remains is the
+boundaries' amounts and the continuity amount:
 
 \[
 \sum_c S_c u_c(t) - \sum_c S_c u_c(0) = \text{inflow} - \text{outflow} + \text{continuity},
 \]
 
-for any step. Booking the continuity term at \(u_c\) of the step's start, as an explicit scheme
-does, would leave the balance open by \(\Delta t \sum_c d_c (u_c' - u_c)\), which grows with the
-step, which is why it is booked at \(u_c'\). The continuity amount is at most \(t \max_c |d_c| /
-S_c\) of the amount and is small; it is reported in the totals so that the balance
-\(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
-\text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\) closes to rounding: 1e-12
-in double and 1e-6 in single in the tests, 1e-16 as measured.
+for any step and with or without sources, the balance unchanged. Booking the continuity term at
+\(u_c\) of the step's start, as an explicit scheme does, would leave the balance open by \(\Delta t
+\sum_c d_c (u_c' - u_c)\), which grows with the step, which is why it is booked at \(u_c'\). The
+continuity amount is at most \(t \max_c |d_c| / S_c\) of the amount and is small; it is reported in
+the totals so that the balance \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} +
+\text{outflow} - \text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\) closes to
+rounding: 1e-12 in double and 1e-6 in single in the tests, 1e-16 as measured.
 
 ## Accuracy and the default step
 
