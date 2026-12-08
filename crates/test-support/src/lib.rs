@@ -299,6 +299,11 @@ impl Mpiexec {
         }
         cmd.args(["-n", &ranks.to_string()])
             .arg(program)
+            // An isolated singleton of Open MPI (`OMPI_MCA_ess_singleton_isolated`, set for the
+            // tests in .cargo/config.toml) puts `OMPI_MCA_pmix=isolated` in the environment of
+            // its process, where it stays after MPI_Finalize: the processes of an mpiexec this
+            // process starts would select no PMIx server and crash in MPI_Init.
+            .env_remove("OMPI_MCA_pmix")
             .process_group(0);
         cmd
     }
