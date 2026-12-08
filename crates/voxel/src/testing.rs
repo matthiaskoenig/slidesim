@@ -1,5 +1,7 @@
 //! Helpers of the engine's tests that need a CUDA device, or the crate's inner orders.
 
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+
 use contracts::Precision;
 
 use crate::cuda::memory::Buffer;
@@ -21,20 +23,47 @@ pub fn trim_pool(device: &CudaDevice) -> Result<(), VoxelError> {
     device.release_memory()
 }
 
+/// The CUDA devices of a test process, which its tests share or take alone ([`device_shared`],
+/// [`device_alone`]).
+static DEVICES: RwLock<()> = RwLock::new(());
+
+/// A test's use of the CUDA devices of its process beside the other tests which share them: a
+/// test which neither measures the devices' free memory nor changes what the engine does for
+/// every test of its process holds it, so that no test which does runs at the same time. Tests
+/// run as threads of one process under `cargo test`, as processes of their own under nextest,
+/// where the guard waits for nothing.
+pub fn device_shared() -> RwLockReadGuard<'static, ()> {
+    DEVICES.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A test's use of the CUDA devices of its process alone, while no other test of its process
+/// uses them ([`device_shared`]): a test which measures the devices' free memory, whose fall
+/// another test's buffers would add to, holds it.
+pub fn device_alone() -> RwLockWriteGuard<'static, ()> {
+    DEVICES.write().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Makes every snapshot of an observation taking the curves on a CUDA device fail with a
 /// [`VoxelError::Cuda`] in this process while the guard it returns lives: a run fails in its
-/// observation at its first stop, after it has created its store. Dropped, the guard lets the
-/// snapshots be again, so a test cannot leave the failure to the tests after it in its process.
+/// observation at its first stop, after it has created its store. The guard holds the devices
+/// alone ([`device_alone`]), so no test sharing them sees its snapshots fail; dropped, it lets
+/// the snapshots be again, so a test cannot leave the failure to the tests after it in its
+/// process.
 #[must_use = "the snapshots fail only while the guard lives"]
 pub fn fail_device_snapshots() -> FailingSnapshots {
+    let alone = device_alone();
     crate::observe::gpu::FAIL_SNAPSHOTS.store(true, std::sync::atomic::Ordering::Relaxed);
-    FailingSnapshots(())
+    FailingSnapshots { _alone: alone }
 }
 
 /// The guard of [`fail_device_snapshots`]: while it lives, every snapshot of an observation on a
-/// CUDA device fails; dropped, none does.
+/// CUDA device fails and no other test of the process uses the devices; dropped, no snapshot
+/// fails.
 #[derive(Debug)]
-pub struct FailingSnapshots(());
+pub struct FailingSnapshots {
+    /// The devices alone while the snapshots fail.
+    _alone: RwLockWriteGuard<'static, ()>,
+}
 
 impl Drop for FailingSnapshots {
     fn drop(&mut self) {

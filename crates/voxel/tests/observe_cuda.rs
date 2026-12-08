@@ -251,6 +251,7 @@ fn gpu_region_amounts_equal_the_cpu_bit_for_bit_in_double() {
     // bricks are combined in the CPU's order; every region's amounts and means and the CT's
     // means are the CPU's bits, the MRI's means within 1e-13 of the CPU's.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in cases() {
         let name = case.name();
         let perfused = Perfused::on(&dev, &case, false);
@@ -362,6 +363,7 @@ fn gpu_region_sums_of_two_and_three_fields_equal_the_cpu_bit_for_bit_in_double()
     // (`observe.cu`'s `OBS_PARTS`, a field's each) and their bricks are combined in the CPU's
     // order whatever the fields.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in cases() {
         let name = case.name();
         let perfused = Perfused::on(&dev, &case, false);
@@ -470,6 +472,7 @@ fn gpu_mri_within_1e_13_of_the_cpu_in_double() {
     // signal within 1e-13 of the CPU's (the device's `exp` is not the host's), NaN at the same
     // voxels.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in cases() {
         let name = case.name();
         let perfused = Perfused::on(&dev, &case, false);
@@ -506,6 +509,7 @@ fn gpu_ct_equals_the_cpu_bit_for_bit_in_double() {
     // The same random blood and lumen on the CPU and the device in double: each voxel's CT
     // attenuation is the CPU's bits, NaN at the same voxels.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     for case in cases() {
         let name = case.name();
         let perfused = Perfused::on(&dev, &case, false);
@@ -567,6 +571,7 @@ fn the_device_images_equal_the_host_images_bit_for_bit() {
     // host's state as written (`Cells::states`), and the MRI's and the CT's the signals per
     // voxel as `float`.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let model = Arc::new(gadoxetate().0);
     let perfused = Perfused::on(&dev, &trees_400(), true);
     let (transport, cells) = with_cells(&dev, &perfused, &model, Precision::Double, 10.0);
@@ -647,6 +652,7 @@ fn a_blood_image_on_the_device_averages_a_block_by_the_porosity_times_the_tissue
     // NaN without blood where the plain mean is 3.5; at porosity 1 the cells have no volume and
     // their image is NaN in every coarse voxel. From level 0 and from level 1 alike.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let levels = [[66, 1, 1], [33, 1, 1]];
     let mut tissue = vec![1.0f32; 66];
     tissue[1] = 0.5;
@@ -693,6 +699,7 @@ fn two_gpu_observations_give_the_same_bits() {
     // precision: two observations of the same states, and two snapshots of one, give the same
     // bits in every curve, signal and image.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let model = Arc::new(gadoxetate().0);
     for case in cases().filter(|c| c.voxel_um == 400.0) {
         let name = case.name();
@@ -832,6 +839,7 @@ fn observation_with_cells_follows_the_cpu_to_1e_10() {
     // CPU's, relative to the largest magnitude of its time course (each run solves its own
     // perfusion to 1e-10); the images `mri`, `ct` and the cells' within a `float`'s rounding.
     let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let dir = scratch("observe_cuda", "follows");
     let regions = serde_json::to_value(four_regions()).unwrap();
     let study = observed_study(&dir, "trees", regions, 1);
@@ -883,6 +891,7 @@ fn a_cuda_run_observes_the_regions_the_mri_and_the_ct() {
     // alone): the store has the cells', the MRI's and the CT's images at every output time, the
     // region curves within 1e-10 of the CPU's run, and the summary the observation.
     let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let dir = scratch("observe_cuda", "run");
     let regions = json!([{"id": "left", "min_um": [0, 0, 0], "max_um": [50000, 100000, 20000]}]);
     let study = observed_study(&dir, "beads", regions, 1);
@@ -932,6 +941,7 @@ fn the_observation_kernels_take_no_local_memory() {
     // device holds at once, so the observation takes of the device what `observe_bytes` counts
     // whatever its regions and its fields; its program compiles with the most regions.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let model = gadoxetate().0;
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"), true);
     let most = (0..contracts::REGIONS_LIMIT)
@@ -983,6 +993,8 @@ fn the_observation_takes_of_the_driver_what_it_counts() {
     // the curves and the images (no local memory, no buffer): every cost the observation causes
     // the driver is counted.
     let Some(dev) = cuda_or_skip() else { return };
+    // It measures the device's free memory: no other test of the process allocates.
+    let _alone = voxel::testing::device_alone();
     let perfused = Perfused::on(&dev, &trees_400(), false);
     let observation = perfused.host_observation(None);
     let sizes = observation.device_sizes();
@@ -1031,6 +1043,8 @@ fn at_100_um_the_observation_takes_of_the_driver_no_more_than_it_counts() {
     // free memory is the device's: the test runs alone (.config/nextest.toml) and needs an idle
     // GPU, which no other process allocates on meanwhile (`CUDA_VISIBLE_DEVICES`).
     let Some(dev) = cuda_or_skip() else { return };
+    // It measures the device's free memory: no other test of the process allocates.
+    let _alone = voxel::testing::device_alone();
     let model = gadoxetate().0;
     let shipped = |mode: &str| -> Vec<VoxelRegion> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
@@ -1088,6 +1102,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     // the CPU, and a transport on the CPU with cells on the device, are refused; all on the
     // device are observed.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let model = Arc::new(gadoxetate().0);
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"), true);
     let (mut cpu, mut gpu) = (perfused.cpu(), perfused.gpu(&dev, Precision::Double));
@@ -1127,6 +1142,7 @@ fn a_second_live_snapshot_on_the_device_is_refused() {
     // Set 10 trees at 1000 um in double: while a snapshot on the device lives, a second is
     // refused; once it is dropped, the next is taken.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_1000um_bolus"), false);
     let gpu = perfused.gpu(&dev, Precision::Double);
     let observation = perfused.observation(&dev, None, Precision::Double);
@@ -1161,6 +1177,7 @@ fn a_failed_observation_on_the_device_leaves_no_store() {
     })
     .unwrap_err();
     drop(failing);
+    let _shared = voxel::testing::device_shared();
     eprintln!("{error}");
     assert!(
         matches!(&error, VoxelError::Cuda(m) if m.contains("as the tests asked")),
