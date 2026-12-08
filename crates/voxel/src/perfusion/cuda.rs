@@ -51,7 +51,7 @@ use crate::cuda::memory::{
     keeps_links, perfusion_beads, solve_bytes_with, solve_part,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
-use crate::cuda::wells::{DeviceWells, WellCsr, WellsArg, wells_source};
+use crate::cuda::wells::{DeviceWells, WellCsr, WellLinks, WellsArg, wells_source};
 use crate::cuda::{
     COARSEST_THREADS, CudaDevice, Module, REDUCE, Real, check_launch_dims, cuda_error, grid3,
     linear,
@@ -519,20 +519,6 @@ const LINKS_HEADROOM: u64 = 10;
 /// launches, other processes) for the balls' path, which needs less.
 fn stores_links(with: &WellSizes, needed: u64, free: u64, total: u64) -> bool {
     with.links > 0 && indexed(with) && needed.saturating_add(total / LINKS_HEADROOM) <= free
-}
-
-/// How a perfusion solve on CUDA comes by the voxels' well links (`WellCsr`,
-/// [`crate::WellSizes::links`]), each way with the same bits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WellLinks {
-    /// Found from the balls at each use.
-    FromBalls,
-    /// Stored where the solve keeps them (`keeps_links`) and the card has room for them
-    /// (`stores_links`), else found from the balls: a run's way.
-    WhereKept,
-    /// Stored wherever they fit 32 bits and the solve with them fits the card, whether or not
-    /// the solve keeps them: for the tests of the paths no run takes yet.
-    Stored,
 }
 
 /// Whether the solve of `problem` with the beads `beads` in `precision` on `device` stores the

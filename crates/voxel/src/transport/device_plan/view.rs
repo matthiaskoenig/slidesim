@@ -1,9 +1,10 @@
 //! The flows of the transport on the device read back in the order of the cells
 //! ([`DeviceFlows::view`]), to compare with the host's plan.
 
-use super::{BALL, BEAD, DeviceFlows, FACES, Flows, FlowsIn, NODE, download};
+use super::{BALL, DeviceFlows, FACES, FlowLinks, Flows, FlowsIn, NODE, StoredLinks, download};
 use crate::VoxelError;
 use crate::cuda::Real;
+use crate::cuda::memory::BEAD_GROUP;
 use crate::reduce;
 use crate::transport::plan::NONE;
 
@@ -61,6 +62,30 @@ impl DeviceFlows {
     }
 }
 
+/// The directions of the bead links of the voxel `v` of the records `records` (bit k for the
+/// direction k) and its first bead link: `kernels/beads.cuh`'s `bead_links_of` on the host.
+fn bead_links_of(records: &[u32], v: usize) -> (u32, u32) {
+    let group = BEAD_GROUP as usize;
+    let (g, r) = (v / group, v % group);
+    let record = &records[8 * g..8 * g + 8];
+    let bytes = |i: usize| (record[1 + i / 4] >> (8 * (i % 4))) & 0xff;
+    let before: u32 = (0..r).map(|i| bytes(i).count_ones()).sum();
+    (bytes(r) & 0x3f, record[0] + before)
+}
+
+/// The neighbour of the voxel `v` of a grid of `dims` voxels across the face `k` of its row
+/// (towards -z, -y, -x, +x, +y, +z), where the grid has one.
+fn neighbour(dims: [usize; 3], v: usize, k: usize) -> Option<usize> {
+    let ijk = crate::grid::ijk(dims, v);
+    let axis = if k < 3 { 2 - k } else { k - 3 };
+    let stride = [1, dims[0], dims[0] * dims[1]][axis];
+    if k < 3 {
+        (ijk[axis] > 0).then(|| v - stride)
+    } else {
+        (ijk[axis] + 1 < dims[axis]).then(|| v + stride)
+    }
+}
+
 impl<R: Real> Flows<R> {
     /// The cell of each slot: the tissue cells in the order of their voxels, then the nodes.
     fn slot_cells(&self) -> Vec<u32> {
@@ -87,7 +112,11 @@ impl<R: Real> Flows<R> {
         let what = "the flows from the device";
         let c = self.cells;
         let word = download(d, &self.word, 0..c, what)?;
-        let nb = download(d, &self.nb, 0..FACES * c, what)?;
+        let voxel = download(d, &self.voxel, 0..c, what)?;
+        let records = match &self.bead_links {
+            Some(records) => download(d, records, 0..records.slice.len(), what)?,
+            None => Vec::new(),
+        };
         let flow = download(d, &self.flow, 0..3 * c, what)?;
         let residual = download(d, &self.residual, 0..c, what)?;
         let held_source = match &self.source {
@@ -104,13 +133,21 @@ impl<R: Real> Flows<R> {
         let node_flow = download(d, &self.node_flow, 0..entries, what)?;
         let links = match &self.wells {
             Some(w) => {
-                let segments = w.segment_start.slice.len();
-                let segment_start = download(d, &w.segment_start, 0..segments, what)?;
+                let walked;
+                let stored: &StoredLinks<R> = match &w.links {
+                    FlowLinks::Stored(stored) => stored,
+                    FlowLinks::Walked(links) => {
+                        walked = self.walked_as_stored(links, w.count)?;
+                        &walked
+                    }
+                };
+                let segments = stored.segment_start.slice.len();
+                let segment_start = download(d, &stored.segment_start, 0..segments, what)?;
                 let total = *segment_start.last().unwrap_or(&0) as usize;
                 Some((
-                    download(d, &w.csr.start, 0..c + 1, what)?,
-                    download(d, &w.csr.index, 0..total, what)?,
-                    download(d, &w.flow, 0..total, what)?,
+                    download(d, &stored.csr.start, 0..c + 1, what)?,
+                    download(d, &stored.csr.index, 0..total, what)?,
+                    download(d, &stored.flow, 0..total, what)?,
                     segment_start,
                     download(d, &w.rows, 0..w.count, what)?,
                     download(d, &w.node_start, 0..n + 1, what)?,
@@ -149,9 +186,10 @@ impl<R: Real> Flows<R> {
             let w = word[s];
             let into = &mut in_flows[cell];
             if w & NODE == 0 {
+                let v = voxel[s] as usize;
                 for k in 0..FACES {
-                    let other = nb[k * c + s];
-                    if other >= BEAD {
+                    let other = neighbour(dims, v, k).map_or(NONE, |w| self.voxel_slot[w]);
+                    if other == NONE {
                         continue;
                     }
                     let axis = if k < 3 { 2 - k } else { k - 3 };
@@ -169,12 +207,16 @@ impl<R: Real> Flows<R> {
                         into.push((Upwind::Cell(slot_cell[index[e] as usize]), q[e].to_f64()));
                     }
                 }
+                let (mask, first) = if records.is_empty() {
+                    (0, 0)
+                } else {
+                    bead_links_of(&records, v)
+                };
                 for k in 0..FACES {
-                    let other = nb[k * c + s];
-                    if other == NONE || other < BEAD {
+                    if mask >> k & 1 == 0 {
                         continue;
                     }
-                    let f = (other & !BEAD) as usize;
+                    let f = (first + (mask & ((1 << k) - 1)).count_ones()) as usize;
                     let q = bound_flow[f].to_f64();
                     if q > 0.0 {
                         into.push((Upwind::Boundary(self.bound_of_host[f]), q));

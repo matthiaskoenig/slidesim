@@ -82,7 +82,6 @@ pub(super) fn ensure_fields_fit(
     let need = |problem: &PerfusionProblem, fields| -> Result<PhaseNeed, VoxelError> {
         Ok(PhaseNeed {
             sizes: PlanSizes::of(problem),
-            beads: !problem.bead_tag.is_empty(),
             solve: solve_bytes(problem, false, precision)?,
             fields,
         })
@@ -553,37 +552,12 @@ mod tests {
     use crate::bile::Phases;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, GRANULE, LumenSizes, ObserveSizes, POOL_CHUNK, PhaseNeed, cells_bytes,
-        early_depth, ensure_run_fits, flows_bytes, observe_bytes, output_bytes, plan_build_bytes,
-        solve_bytes, sweep_budget_bytes, sweep_bytes, transport_bytes, voxel_map_bytes,
+        FlowCounts, LumenSizes, ObserveSizes, POOL_CHUNK, PhaseNeed, cells_bytes, early_depth,
+        ensure_run_fits, flows_bytes, observe_bytes, output_bytes, plan_build_bytes, solve_bytes,
+        sweep_bytes, transport_bytes,
     };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
-
-    #[test]
-    fn the_sweeps_budget_counts_the_voxels_map_aside() {
-        // The budget's figure of the sweep is the sweep's bytes less the run's map of the voxels'
-        // slots, which takes 4 bytes per voxel (and one past the last) in the pool's granules
-        // on a grid whose flows are above the pool's minimum, in either precision.
-        let (problem, _) = block();
-        let sizes = PlanSizes::of(&problem);
-        let large = PlanSizes {
-            voxels: 1 << 24,
-            cells: 1 << 23,
-            ..sizes
-        };
-        for precision in [Precision::Single, Precision::Double] {
-            let map = voxel_map_bytes(&large, precision);
-            assert_eq!(map, (4 * ((1u64 << 24) + 1)).next_multiple_of(GRANULE));
-            for (sizes, depth) in [(sizes, 7), (large, 7)] {
-                assert_eq!(
-                    sweep_budget_bytes(&sizes, depth, precision)
-                        + voxel_map_bytes(&sizes, precision),
-                    sweep_bytes(&sizes, depth, precision)
-                );
-            }
-        }
-    }
 
     #[test]
     fn a_transport_beyond_the_free_memory_is_refused_before_the_solve_from_its_arrays() {
@@ -629,7 +603,7 @@ mod tests {
                 ..sizes
             };
             assert_eq!(early_depth(&many), 8 * span);
-            let room = FlowCounts::room(&sizes);
+            let room = FlowCounts::room(&sizes, precision);
             let flows = flows_bytes(&sizes, &room, precision);
             let output = output_bytes(&sizes);
             let one = sweep_bytes(&sizes, depth, precision);
@@ -695,7 +669,7 @@ mod tests {
                 }
                 // The build of the flows with the observation's arrays, which the run makes
                 // before the perfusion; the cells make theirs after the build.
-                let build = plan_build_bytes(&sizes, false, precision)
+                let build = plan_build_bytes(&sizes, &room, precision)
                     + observe.map_or(0, |o| observe_bytes(&o));
                 // The greater in the pool's steps, as the pool rounds the sum of its buffers.
                 let bound = build.max(arrays).next_multiple_of(POOL_CHUNK);
@@ -749,7 +723,6 @@ mod tests {
     fn blood<'a>(sizes: &PlanSizes, fields: &'a [&'a str]) -> PhaseNeed<'a> {
         PhaseNeed {
             sizes: *sizes,
-            beads: false,
             solve: 0,
             fields,
         }
@@ -831,10 +804,10 @@ mod tests {
         };
         for precision in [Precision::Single, Precision::Double] {
             let held = |sizes: &PlanSizes| {
-                flows_bytes(sizes, &FlowCounts::room(sizes), precision) + output_bytes(sizes)
+                flows_bytes(sizes, &FlowCounts::room(sizes, precision), precision) + output_bytes(sizes)
             };
             let transport = |sizes: &PlanSizes| {
-                let room = FlowCounts::room(sizes);
+                let room = FlowCounts::room(sizes, precision);
                 transport_bytes(sizes, &room, early_depth(sizes), precision)
             };
             let (blood_solve, bile_solve) = (
@@ -847,7 +820,7 @@ mod tests {
                 // The blood's field alone: its flows are held through the bile's solve.
                 let solves = [blood_solve, held(&blood) + bile_solve];
                 let steps = held(&blood) + transport(&blood);
-                let build = plan_build_bytes(&blood, false, precision);
+                let build = plan_build_bytes(&blood, &FlowCounts::room(&blood, precision), precision);
                 let need = pool(*solves.iter().max().unwrap());
                 assert!(
                     need > pool(build.max(steps)) && need > pool(blood_solve),
@@ -883,7 +856,7 @@ mod tests {
                 // as the transport of both phases' fields.
                 let fields = [ged.clone(), ged_bile.clone()];
                 let steps = steps + held(&bile) + transport(&bile);
-                let builds = build.max(held(&blood) + plan_build_bytes(&bile, false, precision));
+                let builds = build.max(held(&blood) + plan_build_bytes(&bile, &FlowCounts::room(&bile, precision), precision));
                 let need = pool(builds.max(steps));
                 assert!(
                     need > pool(*solves.iter().max().unwrap()),
@@ -943,7 +916,7 @@ mod tests {
             beads: false,
         };
         for precision in [Precision::Single, Precision::Double] {
-            let build = plan_build_bytes(&sizes, false, precision);
+            let build = plan_build_bytes(&sizes, &FlowCounts::room(&sizes, precision), precision);
             // At least the pool's step, which the driver takes for the observation at the least.
             let observe = observe_bytes(&observed);
             assert!(observe >= POOL_CHUNK, "{observe}");

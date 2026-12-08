@@ -7,15 +7,17 @@
 //!
 //! The sweep reads the flows built on the device ([`super::DeviceFlows`]), which the fields of a
 //! run share: the cells in their slots (by wavefront, the empty voxels in none), per slot its
-//! word, its six neighbours, the signed flows of its tissue faces towards `+x`, `+y` and `+z`,
-//! its continuity residual and, where the perfusion has one, its volume source in `REAL`, in the
-//! trees mode its well links; per node its storage and its in-flowing edges and roots; per
-//! boundary face its cell's slot, boundary and flow; the wavefronts as ranges of slots, and the
-//! nodes whose balls flow into them as tasks of 32 rows of their boxes. Of its own the sweep holds
-//! the field's diffusive conductances of the same faces and of the boundary faces in `REAL`,
-//! computed on the device from the slots' tissue fractions, and the values at a step's start and
-//! at its end, two buffers that swap at each step, read back in the order of the cells. A field
-//! that is not advected steps every slot in one launch, its flows (and its source) unread.
+//! word, its voxel (whose neighbours' slots, through the voxels' map, are the cell's neighbours),
+//! the signed flows of its tissue faces towards `+x`, `+y` and `+z`, its continuity residual and,
+//! where the perfusion has one, its volume source in `REAL`, with beads the records of the bead links, in the trees mode its well links, stored or
+//! walked from the wells' balls at each use with the same bits; per node its storage and
+//! its in-flowing edges and roots; per boundary face its cell's slot, boundary and flow; the
+//! wavefronts as ranges of slots, and the nodes whose balls flow into them as tasks of 32 rows of
+//! their boxes. Of its own the sweep holds the field's diffusive conductances of the same faces
+//! and of the boundary faces in `REAL`, computed on the device from the slots' tissue fractions,
+//! and the values at a step's start and at its end, two buffers that swap at each step, read back
+//! in the order of the cells. A field that is not advected steps every slot in one launch, its
+//! flows (and its source) unread.
 //!
 //! A step is one launch per wavefront, then the boundary faces' amounts and the compensation's
 //! amount per brick of the grid and per chunk of the nodes, captured once into a CUDA graph: the
@@ -34,12 +36,13 @@ use cudarc::driver::{
 };
 use rayon::prelude::*;
 
-use super::device_plan::{Flows, Wavefront, address, download};
+use super::device_plan::{FlowLinks, Flows, Wavefront, address, beads_source, download};
 use super::plan::{Boundary, NONE, TissueCoefficients};
 use super::sweep::boundary_totals;
 use super::{BallChunkSums, DeviceBlood, PendingLevels};
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, Released, transport_bytes, transport_part};
+use crate::cuda::wells::wells_source;
 use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
 use crate::reduce::{Accumulator, LANES, Neumaier, brick_count, chunks, tree_combine};
 
@@ -184,7 +187,11 @@ struct ArraysArg {
     advect: u64,
     step: u64,
     word: u64,
-    nb: u64,
+    voxel: u64,
+    voxel_slot: u64,
+    dims: [u32; 4],
+    bead_links: u64,
+    walk: u64,
     flow: u64,
     diffusive: u64,
     reg: u64,
@@ -215,8 +222,8 @@ struct ArraysArg {
     continuity: u64,
 }
 
-// The kernels' `Arrays` holds 38 fields of 8 bytes.
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 38 * 8);
+// The kernels' `Arrays` holds 43 fields of 8 bytes, the grid's dims two.
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 43 * 8);
 
 // SAFETY: plain old data of the kernels' `Arrays`, field for field.
 unsafe impl DeviceRepr for ArraysArg {}
@@ -401,7 +408,7 @@ impl<R: Real> Sweep<R> {
             transport_bytes(&flows.sizes, &flows.counts, launches, R::PRECISION),
         )?;
         let wt = format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}");
-        let source = format!("{REDUCE}\n{SOURCE}");
+        let source = format!("{REDUCE}\n{}\n{}\n{SOURCE}", wells_source(), beads_source());
         let module = device.module("sweep", &source, R::PRECISION, &[wt.as_str()])?;
         let k = Kernels {
             wavefront: module.function("wavefront")?,
@@ -468,6 +475,14 @@ impl<R: Real> Sweep<R> {
         let stream = device.stream();
         let f = &sweep.flows;
         let w = f.wells.as_ref();
+        let stored = w.and_then(|w| match &w.links {
+            FlowLinks::Stored(stored) => Some(stored),
+            FlowLinks::Walked(_) => None,
+        });
+        let walked = w.and_then(|w| match &w.links {
+            FlowLinks::Stored(_) => None,
+            FlowLinks::Walked(walked) => Some(walked),
+        });
         let b = sweep.balls.as_ref();
         sweep.arrays = ArraysArg {
             cells: cells as u64,
@@ -479,7 +494,11 @@ impl<R: Real> Sweep<R> {
             advect: u64::from(advect),
             step: address(&sweep.step, stream),
             word: address(&f.word, stream),
-            nb: address(&f.nb, stream),
+            voxel: address(&f.voxel, stream),
+            voxel_slot: address(&f.voxel_slots, stream),
+            dims: [dims[0] as u32, dims[1] as u32, dims[2] as u32, 0],
+            bead_links: f.bead_links.as_ref().map_or(0, |b| address(b, stream)),
+            walk: walked.map_or(0, |w| address(&w.walk, stream)),
             flow: address(&f.flow, stream),
             diffusive: address(&sweep.diffusive, stream),
             reg: if single {
@@ -494,11 +513,11 @@ impl<R: Real> Sweep<R> {
                 _ => 0,
             },
             node_storage: address(&f.node_storage, stream),
-            link_start: w.map_or(0, |w| address(&w.csr.start, stream)),
-            link_index: w.map_or(0, |w| address(&w.csr.index, stream)),
-            link_flow: w.map_or(0, |w| address(&w.flow, stream)),
+            link_start: stored.map_or(0, |w| address(&w.csr.start, stream)),
+            link_index: stored.map_or(0, |w| address(&w.csr.index, stream)),
+            link_flow: stored.map_or(0, |w| address(&w.flow, stream)),
             well_rows: w.map_or(0, |w| address(&w.rows, stream)),
-            segment_start: w.map_or(0, |w| address(&w.segment_start, stream)),
+            segment_start: stored.map_or(0, |w| address(&w.segment_start, stream)),
             node_well_start: w.map_or(0, |w| address(&w.node_start, stream)),
             node_wells: w.map_or(0, |w| address(&w.node_wells, stream)),
             tasks: w.map_or(0, |w| address(&w.tasks, stream)),

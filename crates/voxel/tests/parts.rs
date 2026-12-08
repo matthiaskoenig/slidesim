@@ -76,7 +76,7 @@ fn box_with_an_empty_part_and(source: Option<VolumeSource>) -> (TransportPlan, P
     let mut problem = box_with_bead_faces(dims, 100.0, 0.0, 1.0);
     for v in 0..problem.grid.len() {
         if problem.grid.ijk(v)[0] < 16 {
-            problem.fractions.set_lumen_samples(v, 64);
+            voxel::testing::set_lumen_samples(&mut problem.fractions, v, 64);
         }
     }
     let device = Device::Cpu { threads: 1 };

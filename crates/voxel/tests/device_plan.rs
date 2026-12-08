@@ -3,21 +3,22 @@
 //! wavefront the host's bits (in single the host's flows rounded once, and with balls whose
 //! rows hold more than 32 links, more than a warp's), a flow against the
 //! pressures refused as a cycle naming its voxels, a run on the device's plan and one of a field
-//! not advected the CPU's bits, and the device memory from the build through a transport within
-//! 100 bytes per voxel, its buffers' bytes those counted.
+//! not advected the CPU's bits, the well links walked from the balls the stored ones' bits, and
+//! the build within 64 bytes per voxel in single at its estimate, its buffers' bytes those
+//! counted.
 //!
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use contracts::{FieldSpec, Precision, VoxelOptions};
 use voxel::cuda::memory::{
-    early_depth, flows_buffers, flows_bytes, output_buffers, output_bytes, plan_build_bytes,
-    sweep_bytes, transport_buffers, transport_bytes,
+    BYTES_PER_VOXEL_MAX, FlowCounts, flows_buffers, keeps_well_links, output_buffers,
+    plan_build_bytes,
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::{
-    BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_ball_chunks,
-    sweep_rates,
+    self, BoundaryKey, WellLinks, cuda_or_skip, device_boundary_order, plan_boundary_order,
+    sweep_ball_chunks, sweep_rates,
 };
 use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan, Upwind};
 use voxel::wells::segments;
@@ -26,7 +27,7 @@ use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 mod common;
 
 use common::reference::{Case, DEFAULT_DT};
-use common::sweep::{SWEEP_BUDGET_PER_VOXEL, on_cuda};
+use common::sweep::on_cuda;
 use common::transport::set_10;
 
 /// The threads of the host's work: the problems, the perfusions, the plans.
@@ -127,7 +128,6 @@ fn the_device_flows_equal_the_host_plan_bit_for_bit() {
     // flow the host's rounded to `float` once, each residual (summed from the rounded flows)
     // within their rounding of the host's.
     let Some(dev) = cuda_or_skip() else { return };
-    let _shared = voxel::testing::device_shared();
     for mode in ["trees", "beads"] {
         for voxel_um in [1000.0, 400.0] {
             let name = format!("set 10 {mode} at {voxel_um} um");
@@ -258,7 +258,6 @@ fn a_ball_row_wider_than_a_warp_gives_the_host_residuals_bit_for_bit() {
     // than once. In double the device's depths, the cells by wavefront, the flows into each cell
     // and each continuity residual are the host plan's bits.
     let Some(dev) = cuda_or_skip() else { return };
-    let _shared = voxel::testing::device_shared();
     let name = "set 10 trees at 400 um with balls of 8000 um";
     let (problem, flow, field, options) = perfused_with("trees", 400.0, Some(8000.0));
     let widest = widest_row(&problem);
@@ -338,7 +337,6 @@ fn a_ball_of_rows_of_several_segments_steps_as_the_cpu_bit_for_bit() {
     // rate of every cell (the parts of the Courant number), the concentrations after each of three
     // steps and the sums of the balls' tasks of each step are the CPU's bits.
     let Some(dev) = cuda_or_skip() else { return };
-    let _shared = voxel::testing::device_shared();
     let name = "set 10 trees at 400 um with balls of 8000 um";
     let (problem, flow, field, options) = perfused_with("trees", 400.0, Some(8000.0));
     let plan = on_threads(THREADS, || {
@@ -427,7 +425,6 @@ fn a_negative_conductance_is_refused_as_a_cycle() {
     // makes its flow run against the pressures, from the lower voxel's pressure to the higher;
     // the build refuses it as a cycle naming both voxels and their pressures.
     let Some(dev) = cuda_or_skip() else { return };
-    let _shared = voxel::testing::device_shared();
     let (mut problem, flow, _, _) = perfused("trees", 1000.0);
     let [nx, ny, _] = problem.grid.dims;
     let free = |v: usize| problem.fractions.tissue(v) > 0.0;
@@ -473,7 +470,6 @@ fn a_run_on_the_device_plan_equals_the_cpu_bit_for_bit() {
     // concentrations, the amounts, the boundaries' totals and the compensation's amount of the
     // sweep on the device's plan are the CPU's bits.
     let Some(dev) = cuda_or_skip() else { return };
-    let _shared = voxel::testing::device_shared();
     let (problem, flow, field, options) = perfused("trees", 400.0);
     let plan = on_threads(THREADS, || {
         TransportPlan::new(&problem, &flow, &field, &options)
@@ -524,7 +520,6 @@ fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
     // diffusion bound (the beads' links among its faces), the depth (one wavefront) and the
     // Courant number (0).
     let Some(dev) = cuda_or_skip() else { return };
-    let _shared = voxel::testing::device_shared();
     let (problem, flow, mut field, options) = perfused("beads", 1000.0);
     field.advection = false;
     let plan = on_threads(THREADS, || {
@@ -560,105 +555,130 @@ fn a_still_field_on_the_device_equals_the_cpu_bit_for_bit() {
 }
 
 #[test]
-fn the_device_plan_peaks_within_100_bytes_per_voxel() {
-    // Set 10 trees at 200 um in single precision, the perfusion solved on the device: from the
-    // build of the flows (the perfusion's pressures and conductances on the device) through a
-    // transport's first steps (its output's buffers allocated with it), the device memory the
-    // driver gave up at its peak is at most SWEEP_BUDGET_PER_VOXEL per voxel. The free memory
-    // is the device's: the test runs alone (.config/nextest.toml, and `device_alone` among the
-    // tests of a process) on a GPU no other process allocates on meanwhile.
+fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
+    // Set 10 trees at 200 um in single precision (2.5e7 voxels, 33 wells, 8.2e5 links), the
+    // perfusion solved on the device: over the build of the flows (the perfusion's pressures and
+    // conductances on the device, freed by the build) the engine's buffers take at most
+    // BYTES_PER_VOXEL_MAX bytes per voxel at the build's peak, the estimate the build checks
+    // against the free memory counts them, at most 2 % above, and the flows hold the bytes of
+    // the buffers counted with the build's counts. The well links are stored here: within the
+    // limit with them (`keeps_well_links`).
     let Some(dev) = cuda_or_skip() else { return };
-    let _alone = voxel::testing::device_alone();
-    let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
-    let options = Case::named("set10_trees_400um_bolus").options();
-    dev.ensure_fits("a test's first reading of the free memory", 0)
-        .unwrap();
-    let free = dev.free_memory().unwrap();
+    let (spec, perfusion_spec, _, raw) = set_10("trees", 200.0);
     let (problem, perfusion) = on_threads(THREADS, || {
         let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
         let (_, perfusion) =
             perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10).unwrap();
         (problem, perfusion)
     });
-    // The solve's own peak is the perfusion's: the build's starts here. The build takes the
-    // perfusion's buffers, four of 8 bytes per voxel, and frees them.
-    dev.reset_peak_bytes();
     let sizes = PlanSizes::of(&problem);
+    let voxels = sizes.voxels as f64;
+    assert!(keeps_well_links(&sizes, Precision::Single));
+    // The solve's own peak is the perfusion's: the build's starts here, with the perfusion's
+    // buffers held, four of 8 bytes per voxel, which the build takes and frees.
     let before = dev.live_bytes() - 32 * sizes.voxels;
+    dev.reset_peak_bytes();
     let flows = on_threads(THREADS, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
-    let mut transport = Transport::on_device(
-        &flows,
-        &problem,
-        &field,
-        &options,
-        DEFAULT_DT,
-        Precision::Single,
-    )
-    .unwrap();
-    // The bytes the buffers of the flows with the run's output, and the transport hold are those
-    // counted, with the counts of the build.
-    let held = dev.live_bytes() - before;
+    let peak = dev.peak_bytes() - before;
+    assert!(flows.stores_well_links(), "the links stored");
     let counts = flows.counts();
+    let held = dev.live_bytes() - before;
     let exact: u64 = (flows_buffers(&sizes, &counts, Precision::Single).iter())
-        .chain(&transport_buffers(&sizes, &counts, Precision::Single))
         .chain(&output_buffers(&sizes))
         .sum();
     assert_eq!(
         held, exact,
         "the bytes held and those of the buffers counted"
     );
-    let mut lowest = dev.free_memory().unwrap();
-    for k in 1..=2 {
-        transport.advance(k as f64 * DEFAULT_DT).unwrap();
-        lowest = lowest.min(dev.free_memory().unwrap());
-    }
-    let lowest = lowest.min(dev.lowest_free_memory().unwrap_or(u64::MAX));
-    let peak = free - lowest;
-    let per_voxel = peak as f64 / sizes.voxels as f64;
-    let build = plan_build_bytes(&sizes, false, Precision::Single);
-    let sweep = sweep_bytes(&sizes, flows.depth() as u64, Precision::Single) + output_bytes(&sizes);
+    let room = FlowCounts::room(&sizes, Precision::Single);
+    let estimate = plan_build_bytes(&sizes, &room, Precision::Single);
     eprintln!(
-        "set 10 trees at 200 um: {} voxels, {} cells, {} well links, D {}: the driver gave up \
-         {peak} bytes at the peak ({per_voxel:.1} per voxel), the tracked buffers {} at theirs \
-         ({:.1} per voxel); estimated: the build {build} ({:.1} per voxel), the sweep and its \
-         output {sweep} ({:.1} per voxel)",
+        "set 10 trees at 200 um: {} voxels, {} cells, {} well links stored: the build's buffers \
+         {peak} bytes at the peak ({:.2} per voxel), the estimate {estimate} ({:.2} per voxel, \
+         {:.4} of the peak); the flows hold {held} ({:.2} per voxel), built in {:.3} s",
         sizes.voxels,
         sizes.cells,
-        sizes.well_links,
-        flows.depth(),
-        dev.peak_bytes(),
-        dev.peak_bytes() as f64 / sizes.voxels as f64,
-        build as f64 / sizes.voxels as f64,
-        sweep as f64 / sizes.voxels as f64,
+        counts.well_links,
+        peak as f64 / voxels,
+        estimate as f64 / voxels,
+        estimate as f64 / peak as f64,
+        held as f64 / voxels,
+        flows.build_time(),
     );
     assert!(
-        per_voxel <= SWEEP_BUDGET_PER_VOXEL as f64,
-        "{per_voxel} bytes per voxel"
+        peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+        "{:.2} bytes per voxel at the build's peak",
+        peak as f64 / voxels
     );
     assert!(
-        dev.peak_bytes() <= build.max(sweep),
-        "the tracked peak {} above the estimates {build} and {sweep}",
-        dev.peak_bytes()
+        estimate >= peak && estimate as f64 <= 1.02 * peak as f64,
+        "the estimate {estimate} against the peak {peak}"
     );
-    // The run's early check, before the depth is known, holds what the transport's own check
-    // asks with the build's counts and depth.
-    let depth = flows.depth() as u64;
-    assert!(
-        depth <= early_depth(&sizes),
-        "the depth {depth} above the early one"
-    );
-    let early = sweep_bytes(&sizes, early_depth(&sizes), Precision::Single) + output_bytes(&sizes);
-    let late = flows_bytes(&sizes, &counts, Precision::Single)
-        + output_bytes(&sizes)
-        + transport_bytes(&sizes, &counts, depth, Precision::Single);
-    assert!(
-        early >= late,
-        "the early check's {early} below the transport's {late}"
-    );
-    drop((transport, flows));
-    assert_eq!(
-        dev.live_bytes(),
-        before,
-        "the flows and the transport freed all"
-    );
+    drop(flows);
+    assert_eq!(dev.live_bytes(), before, "the flows freed all");
+}
+
+#[test]
+fn walked_well_links_step_as_the_stored_bit_for_bit() {
+    // Set 10 trees at 400 um, its balls' rows split at the grid's multiples of 16: the flows
+    // whose sweep walks the wells' balls are those that store the well links, bit for bit, in
+    // double and in single: every flow into each cell, each residual, the links into the nodes
+    // per segment, the order, and a transport's diffusion bound, Courant number, rates, states
+    // and sums over a minute. Each way the flows hold the bytes of the buffers counted.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (problem, flow, field, options) = perfused("trees", 400.0);
+    let sizes = PlanSizes::of(&problem);
+    for precision in [Precision::Double, Precision::Single] {
+        let mut runs = Vec::new();
+        for links in [WellLinks::Stored, WellLinks::FromBalls] {
+            let before = dev.live_bytes();
+            let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
+                .unwrap()
+                .with_precision(precision);
+            let flows = on_threads(THREADS, || {
+                testing::device_flows(&problem, perfusion, &dev, links)
+            })
+            .unwrap();
+            assert_eq!(
+                flows.stores_well_links(),
+                links == WellLinks::Stored,
+                "{precision:?}, {links:?}"
+            );
+            let exact: u64 = (flows_buffers(&sizes, &flows.counts(), precision).iter())
+                .chain(&output_buffers(&sizes))
+                .sum();
+            assert_eq!(
+                dev.live_bytes() - before,
+                exact,
+                "{precision:?}, {links:?}: the bytes held and those of the buffers counted"
+            );
+            let view = flows.view().unwrap();
+            let in_flows: Vec<_> = (view.in_flows.iter()).map(|f| rounded(f, |q| q)).collect();
+            let mut transport =
+                Transport::on_device(&flows, &problem, &field, &options, DEFAULT_DT, precision)
+                    .unwrap();
+            let mut run = vec![
+                bits(&[transport.bound_dt(), transport.courant()]),
+                bits(&sweep_rates(&transport).unwrap()),
+            ];
+            for t in [5.0, 20.0, 60.0] {
+                transport.advance(t).unwrap();
+                run.push(bits(&transport.state().unwrap()));
+                run.push(sums(&transport));
+            }
+            runs.push((
+                view.cells,
+                view.offsets,
+                in_flows,
+                bits(&view.continuity),
+                view.segment_links,
+                run,
+            ));
+        }
+        let [stored, walked] = <[_; 2]>::try_from(runs).ok().unwrap();
+        assert!(
+            stored == walked,
+            "{precision:?}: the walked links' flows and steps"
+        );
+    }
 }

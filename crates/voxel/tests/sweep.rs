@@ -286,7 +286,7 @@ fn a_voxel_without_open_faces_keeps_its_value() {
     let stride = [1, nx, nx * ny];
     for d in 0..3 {
         for w in [centre - stride[d], centre + stride[d]] {
-            problem.fractions.set_lumen_samples(w, 64);
+            voxel::testing::set_lumen_samples(&mut problem.fractions, w, 64);
             for e in 0..3 {
                 problem.face_g[e][w] = 0.0;
                 if grid.ijk(w)[e] > 0 {
@@ -494,7 +494,7 @@ fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
     let h = 100.0;
     let grid = Grid::new([[0.0; 3], [3.0 * h; 3]], h).unwrap();
     let mut fractions = Fractions::new(&grid, &[], &[], false);
-    fractions.set_lumen_samples(grid.index([1, 1, 1]), 63);
+    voxel::testing::set_lumen_samples(&mut fractions, grid.index([1, 1, 1]), 63);
     let problem = PerfusionProblem {
         grid,
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),

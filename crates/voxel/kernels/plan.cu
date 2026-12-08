@@ -13,7 +13,7 @@
 //
 // - keys: the cells by pressure descending, then by cell ascending: a 64-bit key per cell that
 //   sorts ascending as the pressure's total order descends, the cell's id the value, the cells in
-//   the order of their ids;
+//   the order of their ids; no key is stored, each pass reads it from the pressure of its id;
 // - sort: least significant digit first, 8 passes of 8 bits, stable: per tile its digits counted
 //   (integer atomics on its shared counters, a histogram), the counts scanned digit by digit and
 //   tile by tile, and each tile's values written in their order to their digit's place, ranked
@@ -26,7 +26,7 @@
 //   kept by an integer atomicMin of its position. A cell's flag is its depth plus one, one word,
 //   0 until written;
 // - lists: the cells by depth (a stable sort of the cells in the order of their ids by their
-//   depth's digits), the wavefronts' starts where the depth changes.
+//   depth's digits, each read from the depths), the wavefronts' starts where the depth changes.
 //
 // The flows of a tissue face, a well link, an edge and a root are those of the host's plan: `g
 // (p_v - p_w)` from the conductance and the pressures in double, each rounded to REAL once where
@@ -60,7 +60,7 @@ struct Plan {
     const double* g0;   // per voxel: the conductance of its face towards +x
     const double* g1;   // ... +y
     const double* g2;   // ... +z
-    const float* tissue;         // per voxel: its tissue fraction
+    const unsigned char* lumen;  // per voxel: its samples in the lumen (its tissue fraction)
     const unsigned char* bead;   // per voxel: its bead's tag, 0 none; 0 without beads
     const double* node_p;        // per node: its pressure
     const double* well_p;        // per well: its node's pressure
@@ -75,9 +75,9 @@ struct Plan {
     u32* level;        // per id: its depth plus one once known, 0 before
     u32* cycle;        // the first sorted position of a flow against the pressures, NONE for none
     u32* node_slot;    // per node: its slot
-    u32* bead_start;   // per voxel and one more: its bead links' (it the lower voxel) start
+    u32* bead_links;   // per group of BEAD_GROUP voxels: the record of its bead links (beads.cuh)
     u32* word;         // per slot: a tissue cell's fraction's bits, a node's NODE | n (| BALL)
-    u32* nb;           // per face of a row and slot: its neighbour (sweep.cu)
+    u32* voxel;        // per slot: a tissue cell's voxel, NONE for a node
     REAL* flow;        // per axis and slot: the signed flow of its face towards +axis
     REAL* residual;    // per slot: the continuity residual
     u32* bound_cell;   // per bead link: its cell's slot
@@ -112,9 +112,15 @@ __device__ __forceinline__ double hmean(float a, float b) {
     return 0.0;
 }
 
+// The voxels' tissue fractions, as the samples of each in the lumen (wells.cuh).
+__device__ __forceinline__ LumenSamples tissue(const Plan& a) { return LumenSamples{a.lumen}; }
+
+// The tissue fraction of the voxel `v`.
+__device__ __forceinline__ float tissue_of(const Plan& a, u64 v) { return fraction(tissue(a), v); }
+
 // Whether the voxel `v` is a cell: some tissue and no bead.
 __device__ __forceinline__ bool is_free(const Plan& a, u64 v) {
-    return a.tissue[v] > 0.0f && (a.bead == nullptr || a.bead[v] == 0);
+    return tissue_of(a, v) > 0.0f && (a.bead == nullptr || a.bead[v] == 0);
 }
 
 // The bead tag of the voxel `v`, 0 without beads.
@@ -186,8 +192,8 @@ __device__ __forceinline__ void for_each_own_upwind(const Plan& a, u64 id, F f) 
         }
         const double pv = a.p[v];
         const auto every = [](u32) { return true; };
-        for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], a.tissue[v], every,
-                          [&](u32 w, double g) {
+        for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], tissue_of(a, v),
+                          every, [&](u32 w, double g) {
                               const double q = g * (a.well_p[w] - pv);
                               if (q > 0.0) {
                                   const u64 n = a.wells.balls[w].node;
@@ -211,7 +217,7 @@ template <typename F>
 __device__ __forceinline__ void for_each_upwind_link(const Plan& a, u32 w, const Ball& b, u64 at,
                                                      F f) {
     const double pn = a.well_p[w];
-    for_each_link_of_row(a.wells, b, at, a.tissue, [](u64) { return true; },
+    for_each_link_of_row(a.wells, b, at, tissue(a), [](u64) { return true; },
                          [&](u64 v, double g) {
                              if (g * (pn - a.p[v]) < 0.0) f(v, a.p[v]);
                          });
@@ -251,33 +257,52 @@ extern "C" __global__ void __launch_bounds__(THREADS)
     if (i < n) data[i] += base[0];
 }
 
-// --- The radix sort: 64-bit keys and 32-bit values, tiles of THREADS * RADIX_ITEMS. ---
+// --- The radix sort: 32-bit values (the cells' ids) by 64-bit keys read from the ids, tiles of
+// THREADS * RADIX_ITEMS. ---
+
+// The key of the pressure `p` that sorts ascending as `p` descends in its total order (the
+// host's `f64::total_cmp`).
+__device__ __forceinline__ u64 descending_key(double p) {
+    const u64 bits = (u64)__double_as_longlong(p);
+    const u64 ascending = (bits >> 63) ? ~bits : bits | 0x8000000000000000ull;
+    return ~ascending;
+}
+
+// The sorts: by the cells' pressures, descending, or by their depths (the Rust `SortBy`).
+constexpr u32 BY_PRESSURE = 0, BY_DEPTH = 1;
+
+// The key of the cell `id` of the sort `kind`: its pressure descending (BY_PRESSURE) or its depth
+// (BY_DEPTH, the depths known).
+__device__ __forceinline__ u64 key_of(const Plan& a, u32 kind, u64 id) {
+    return kind == BY_PRESSURE ? descending_key(pressure_of(a, id)) : (u64)(a.level[id] - 1);
+}
 
 // The digit of the key `key` at `shift`.
 __device__ __forceinline__ u32 digit_of(u64 key, u32 shift) { return (u32)(key >> shift) & 0xff; }
 
-// The counts of each digit at `shift` of each tile's keys, digit by digit: `counts[d * tiles +
-// tile]`.
+// The counts of each digit at `shift` of the keys of each tile's values, digit by digit:
+// `counts[d * tiles + tile]`.
 extern "C" __global__ void __launch_bounds__(THREADS)
-    radix_counts(const u64* keys, u64 n, u32 shift, u32 tiles, u32* counts) {
+    radix_counts(const Plan a, u32 kind, const u32* values, u64 n, u32 shift, u32 tiles,
+                 u32* counts) {
     __shared__ u32 histogram[256];
     histogram[threadIdx.x] = 0;
     __syncthreads();
     const u64 first = (u64)blockIdx.x * THREADS * RADIX_ITEMS;
     for (int i = 0; i < RADIX_ITEMS; ++i) {
         const u64 at = first + (u64)i * THREADS + threadIdx.x;
-        if (at < n) atomicAdd(&histogram[digit_of(keys[at], shift)], 1u);
+        if (at < n) atomicAdd(&histogram[digit_of(key_of(a, kind, values[at]), shift)], 1u);
     }
     __syncthreads();
     counts[(u64)threadIdx.x * tiles + blockIdx.x] = histogram[threadIdx.x];
 }
 
-// The keys and values of each tile written to their places `offsets[d * tiles + tile]` (the
-// counts scanned) by their digit at `shift`, each digit's in the order of the tile: the value
-// `i * THREADS + t` of a tile after every one before it.
+// The values of each tile written to their places `offsets[d * tiles + tile]` (the counts
+// scanned) by the digit at `shift` of their keys, each digit's in the order of the tile: the
+// value `i * THREADS + t` of a tile after every one before it.
 extern "C" __global__ void __launch_bounds__(THREADS)
-    radix_scatter(const u64* keys, const u32* values, u64 n, u32 shift, u32 tiles,
-                  const u32* offsets, u64* keys_out, u32* values_out) {
+    radix_scatter(const Plan a, u32 kind, const u32* values, u64 n, u32 shift, u32 tiles,
+                  const u32* offsets, u32* values_out) {
     constexpr u32 WARPS = THREADS / 32;
     __shared__ u32 base[256];
     __shared__ u32 warp_counts[WARPS][256];
@@ -289,8 +314,8 @@ extern "C" __global__ void __launch_bounds__(THREADS)
     for (int i = 0; i < RADIX_ITEMS; ++i) {
         const u64 at = first + (u64)i * THREADS + threadIdx.x;
         const bool valid = at < n;
-        const u64 key = valid ? keys[at] : 0;
-        const u32 d = digit_of(key, shift);
+        const u32 value = valid ? values[at] : 0;
+        const u32 d = valid ? digit_of(key_of(a, kind, value), shift) : 0;
         // A lane past the end matches no other.
         const u32 peers = __match_any_sync(FULL, valid ? d : 256 + lane);
         const u32 rank = __popc(peers & ((1u << lane) - 1));
@@ -299,8 +324,7 @@ extern "C" __global__ void __launch_bounds__(THREADS)
         if (valid) {
             u32 place = base[d] + rank;
             for (u32 w = 0; w < warp; ++w) place += warp_counts[w][d];
-            keys_out[place] = key;
-            values_out[place] = values[at];
+            values_out[place] = value;
         }
         __syncthreads();
         u32 all = 0;
@@ -322,28 +346,14 @@ extern "C" __global__ void __launch_bounds__(THREADS) cell_flags(const Plan a) {
     if (v == a.voxels) a.index[v] = 0;
 }
 
-// The key of the pressure `p` that sorts ascending as `p` descends in its total order (the
-// host's `f64::total_cmp`).
-__device__ __forceinline__ u64 descending_key(double p) {
-    const u64 bits = (u64)__double_as_longlong(p);
-    const u64 ascending = (bits >> 63) ? ~bits : bits | 0x8000000000000000ull;
-    return ~ascending;
-}
-
-// Each cell's key (its pressure, descending) and value (its id) at the cell's index (`index`
-// scanned): a thread per voxel, then per node.
-extern "C" __global__ void __launch_bounds__(THREADS)
-    order_keys(const Plan a, u64* keys, u32* values) {
+// Each cell's id at the cell's index (`index` scanned): a thread per voxel, then per node.
+extern "C" __global__ void __launch_bounds__(THREADS) cell_ids(const Plan a, u32* values) {
     const u64 t = thread_index();
     if (t < a.voxels) {
         if (!is_free(a, t)) return;
-        const u32 c = a.index[t];
-        keys[c] = descending_key(a.p[t]);
-        values[c] = (u32)t;
+        values[a.index[t]] = (u32)t;
     } else if (t < a.voxels + a.nodes) {
-        const u64 n = t - a.voxels, c = a.tissue_cells + n;
-        keys[c] = descending_key(a.node_p[n]);
-        values[c] = (u32)t;
+        values[a.tissue_cells + (t - a.voxels)] = (u32)t;
     }
 }
 
@@ -495,22 +505,6 @@ extern "C" __global__ void __launch_bounds__(THREADS)
     if (threadIdx.x == 0) partial[blockIdx.x] = most[0];
 }
 
-// Each cell's key (its depth) and value (its id) at the cell's index, as `order_keys`.
-extern "C" __global__ void __launch_bounds__(THREADS)
-    depth_keys(const Plan a, u64* keys, u32* values) {
-    const u64 t = thread_index();
-    if (t < a.voxels) {
-        if (!is_free(a, t)) return;
-        const u32 c = a.index[t];
-        keys[c] = a.level[t] - 1;
-        values[c] = (u32)t;
-    } else if (t < a.voxels + a.nodes) {
-        const u64 c = a.tissue_cells + (t - a.voxels);
-        keys[c] = a.level[t] - 1;
-        values[c] = (u32)t;
-    }
-}
-
 // NONE in `index` for each voxel that is no cell: `index` becomes the slot of each voxel.
 extern "C" __global__ void __launch_bounds__(THREADS) no_slots(const Plan a) {
     const u64 v = thread_index();
@@ -519,9 +513,9 @@ extern "C" __global__ void __launch_bounds__(THREADS) no_slots(const Plan a) {
 
 // The slot of each cell of `sorted[0..n]` (the cells by wavefront): a voxel's into `index`, a
 // node's into `node_slot`; and the start of each wavefront `starts[d]`, its first slot, from the
-// depths `depth` (the sorted keys).
+// cells' depths.
 extern "C" __global__ void __launch_bounds__(THREADS)
-    slots_of(const Plan a, const u32* sorted, const u64* depth, u64 n, u32* starts) {
+    slots_of(const Plan a, const u32* sorted, u64 n, u32* starts) {
     const u64 s = thread_index();
     if (s >= n) return;
     const u64 id = sorted[s];
@@ -530,78 +524,96 @@ extern "C" __global__ void __launch_bounds__(THREADS)
     } else {
         a.node_slot[id - a.voxels] = (u32)s;
     }
-    if (s == 0 || depth[s] != depth[s - 1]) starts[depth[s]] = (u32)s;
+    const u32 depth = a.level[id] - 1;
+    if (s == 0 || depth != a.level[sorted[s - 1]] - 1) starts[depth] = (u32)s;
 }
 
 // --- The arrays of the slots. ---
 
-// Whether the voxel `v` and its neighbour `v + stride` along `axis` (in the grid) are joined by
-// a bead link: one of them a cell, the other a bead voxel.
-__device__ __forceinline__ bool bead_link(const Plan& a, u64 v, u64 w) {
-    const bool fv = is_free(a, v), fw = is_free(a, w);
-    if (fv == fw) return false;
-    return (fv ? bead_of(a, w) : bead_of(a, v)) != 0;
+// Whether the voxel `w` beside the cell `v` is a bead's voxel, joined to it by a bead link.
+__device__ __forceinline__ bool bead_beside(const Plan& a, u64 w) {
+    return !is_free(a, w) && bead_of(a, w) != 0;
 }
 
-// The bead links of the voxel `v` as their lower voxel, before the axis `axis`.
-__device__ __forceinline__ u32 bead_links_before(const Plan& a, u64 v, const u64 ijk[3],
-                                                 int axis) {
-    const u64 n[3] = {a.nx, a.ny, a.nz};
-    const u64 stride[3] = {1, a.nx, a.nx * a.ny};
-    u32 count = 0;
-    for (int d = 0; d < axis; ++d) {
-        if (ijk[d] + 1 < n[d] && bead_link(a, v, v + stride[d])) ++count;
-    }
-    return count;
-}
-
-// The bead links of each voxel as their lower voxel into `bead_start` (scanned after).
-extern "C" __global__ void __launch_bounds__(THREADS) bead_counts(const Plan a) {
-    const u64 v = thread_index();
-    if (v > a.voxels) return;
-    if (v == a.voxels) {
-        a.bead_start[v] = 0;
+// The record of each group of BEAD_GROUP voxels of the bead links (beads.cuh) but its first
+// bead link, a thread per group: per voxel the directions of its bead links (the voxel a cell,
+// its neighbour a bead's voxel), and the group's bead links into `counts` (scanned after, the
+// one past the last group 0).
+extern "C" __global__ void __launch_bounds__(THREADS) bead_masks(const Plan a, u32* counts) {
+    const u64 g = thread_index();
+    const u64 groups = (a.voxels + BEAD_GROUP - 1) / BEAD_GROUP;
+    if (g > groups) return;
+    if (g == groups) {
+        counts[g] = 0;
         return;
     }
-    u64 ijk[3];
-    ijk_of(a, v, ijk);
-    a.bead_start[v] = bead_links_before(a, v, ijk, 3);
+    u32 words[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    u32 count = 0;
+    for (u32 r = 0; r < BEAD_GROUP; ++r) {
+        const u64 v = g * BEAD_GROUP + r;
+        if (v >= a.voxels || !is_free(a, v)) continue;
+        u64 ijk[3];
+        ijk_of(a, v, ijk);
+        u32 mask = 0;
+        for (int k = 0; k < 6; ++k) {
+            u64 w, stride;
+            int axis;
+            if (neighbour(a, v, ijk, k, w, axis, stride) && bead_beside(a, w)) mask |= 1u << k;
+        }
+        words[1 + r / 4] |= mask << (8 * (r % 4));
+        count += __popc(mask);
+    }
+    u32* record = a.bead_links + 8 * g;
+    for (int i = 1; i < 8; ++i) record[i] = words[i];
+    counts[g] = count;
 }
 
-// Per voxel: a cell's flows of its tissue faces towards +x, +y, +z at its slot (the faces to a
-// cell; 0 at the others), and the bead links whose lower voxel it is, in the order of their
-// axes: their cell's slot, boundary, flow into the cell, the harmonic mean of the tissue
-// fractions (0 for a venous bead) and the key the totals sum them in, `6 v + k` of the cell's
-// voxel `v` and the direction `k` from it to the bead in the order of a row (-z, -y, -x, +x, +y,
-// +z: `3 + d` where the cell is the lower voxel, `2 - d` where it is the upper). The host's
+// The first bead link of each group, `counts` scanned, into its record: a thread per group.
+extern "C" __global__ void __launch_bounds__(THREADS)
+    bead_firsts(const Plan a, const u32* counts, u64 groups) {
+    const u64 g = thread_index();
+    if (g < groups) a.bead_links[8 * g] = counts[g];
+}
+
+// Per voxel that is a cell: the flows of its tissue faces towards +x, +y, +z at its slot (the
+// faces to a cell; 0 at the others), and its bead links in the order of their directions: their
+// cell's slot, boundary, flow into the cell, the harmonic mean of the tissue fractions (0 for a
+// venous bead) and the key the totals sum them in, `6 v + k` of the cell's voxel `v` and the
+// direction `k` from it to the bead in the order of a row (-z, -y, -x, +x, +y, +z). The host's
 // `tissue_faces`, `Slots::faces` and `bead_link_key`.
 extern "C" __global__ void __launch_bounds__(THREADS) tissue_flows(const Plan a) {
     const u64 v = thread_index();
-    if (v >= a.voxels) return;
+    if (v >= a.voxels || !is_free(a, v)) return;
     u64 ijk[3];
     ijk_of(a, v, ijk);
     const u64 n[3] = {a.nx, a.ny, a.nz};
-    const u64 stride[3] = {1, a.nx, a.nx * a.ny};
-    const bool fv = is_free(a, v);
-    u32 f = a.bead_start != nullptr ? a.bead_start[v] : 0;
+    const u64 strides[3] = {1, a.nx, a.nx * a.ny};
+    const u32 s = a.index[v];
     for (int d = 0; d < 3; ++d) {
-        if (ijk[d] + 1 >= n[d]) continue;
-        const u64 w = v + stride[d];
-        const bool fw = is_free(a, w);
-        if (fv && fw) {
-            const double q = flux(a, d, v, stride[d]);
-            a.flow[(u64)d * a.cells + a.index[v]] = (REAL)(q == 0.0 ? 0.0 : q);
-        } else if (fv != fw && a.bead != nullptr) {
-            const unsigned char tag = fv ? a.bead[w] : a.bead[v];
-            if (tag == 0) continue;
-            const double q = flux(a, d, v, stride[d]);
-            a.bound_cell[f] = a.index[fv ? v : w];
-            a.bound_of[f] = tag - 1;
-            a.bound_flow[f] = (REAL)(fv ? -q : q);
-            a.bound_hmean[f] = tag == VENOUS_BEAD ? 0.0 : hmean(a.tissue[v], a.tissue[w]);
-            a.bound_key[f] = fv ? 6 * v + 3 + d : 6 * w + 2 - d;
-            ++f;
-        }
+        if (ijk[d] + 1 >= n[d] || !is_free(a, v + strides[d])) continue;
+        const double q = flux(a, d, v, strides[d]);
+        a.flow[(u64)d * a.cells + s] = (REAL)(q == 0.0 ? 0.0 : q);
+    }
+    if (a.bead_links == nullptr) return;
+    u32 f;
+    const u32 mask = bead_links_of(a.bead_links, v, f);
+    for (int k = 0; k < 6; ++k) {
+        if (!(mask >> k & 1u)) continue;
+        u64 w, stride;
+        int axis;
+        neighbour(a, v, ijk, k, w, axis, stride);
+        // The face's flow is the lower voxel's, towards the upper.
+        const bool below = k < 3;
+        const u64 lower = below ? w : v;
+        const double q = flux(a, axis, lower, stride);
+        const unsigned char tag = a.bead[w];
+        a.bound_cell[f] = s;
+        a.bound_of[f] = tag - 1;
+        a.bound_flow[f] = (REAL)(below ? q : -q);
+        a.bound_hmean[f] =
+            tag == VENOUS_BEAD ? 0.0 : hmean(tissue_of(a, lower), tissue_of(a, lower + stride));
+        a.bound_key[f] = 6 * v + k;
+        ++f;
     }
 }
 
@@ -610,56 +622,47 @@ __device__ __forceinline__ double link_flow_of(double q) {
     return q > 0.0 || q < 0.0 ? q : 0.0;
 }
 
-// Per tissue cell (a thread per voxel): its word, its six neighbours and its continuity residual
-// from the flows as the slots hold them (in REAL), summed in the order of its row: its tissue
-// faces, its well links, its bead links, less its volume source as the slot holds it (in REAL)
-// where the perfusion has one (the host's `net_outflows_of`). The source is the host's
-// `VolumeSource::at`: `rate tissue volume` where the voxel's bit is set (every voxel without
-// bits), else 0.
+// Per tissue cell (a thread per voxel): its word, its voxel and its continuity residual from the
+// flows as the slots hold them (in REAL), summed in the order of its row: its tissue faces, its
+// well links, its bead links, less its volume source as the slot holds it (in REAL) where the
+// perfusion has one (the host's `net_outflows_of`). The source is the host's `VolumeSource::at`:
+// `rate tissue volume` where the voxel's bit is set (every voxel without bits), else 0.
 extern "C" __global__ void __launch_bounds__(THREADS) tissue_rows(const Plan a) {
     const u64 v = thread_index();
     if (v >= a.voxels || !is_free(a, v)) return;
     const u64 s = a.index[v], C = a.cells;
     u64 ijk[3];
     ijk_of(a, v, ijk);
-    a.word[s] = __float_as_uint(a.tissue[v]);
+    a.word[s] = __float_as_uint(tissue_of(a, v));
+    a.voxel[s] = (u32)v;
     double inflow = 0.0;
-    u32 nb[6];
     for (int k = 0; k < 6; ++k) {
         u64 w, stride;
         int axis;
-        nb[k] = NONE;
-        const bool below = k < 3;
-        if (!neighbour(a, v, ijk, k, w, axis, stride)) {
-            // Outside the grid: no face.
-        } else if (is_free(a, w)) {
-            nb[k] = a.index[w];
-            // The face's flow is kept at its lower cell, from it to the upper one.
-            inflow += below ? (double)a.flow[(u64)axis * C + a.index[w]]
-                            : -(double)a.flow[(u64)axis * C + s];
-        } else if (bead_of(a, w) != 0) {
-            const u64 lower = below ? w : v;
-            u64 lijk[3];
-            ijk_of(a, lower, lijk);
-            nb[k] = BEAD | (a.bead_start[lower] + bead_links_before(a, lower, lijk, axis));
-        }
-        a.nb[(u64)k * C + s] = nb[k];
+        if (!neighbour(a, v, ijk, k, w, axis, stride) || !is_free(a, w)) continue;
+        // The face's flow is kept at its lower cell, from it to the upper one.
+        inflow += k < 3 ? (double)a.flow[(u64)axis * C + a.index[w]]
+                        : -(double)a.flow[(u64)axis * C + s];
     }
     const double pv = a.p[v];
     const auto every = [](u32) { return true; };
-    for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], a.tissue[v], every,
+    for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], tissue_of(a, v), every,
                       [&](u32 w, double g) {
                           inflow += (double)(REAL)link_flow_of(g * (a.well_p[w] - pv));
                       });
-    for (int k = 0; k < 6; ++k) {
-        if (nb[k] != NONE && nb[k] >= BEAD) inflow += (double)a.bound_flow[nb[k] & ~BEAD];
+    if (a.bead_links != nullptr) {
+        u32 first;
+        const u32 mask = bead_links_of(a.bead_links, v, first);
+        for (int k = 0; k < 6; ++k) {
+            if (mask >> k & 1u) inflow += (double)a.bound_flow[bead_link_at(mask, first, k)];
+        }
     }
     if (a.source == nullptr) {
         a.residual[s] = (REAL)(-inflow);
         return;
     }
     const bool on = a.source_voxels == nullptr || ((a.source_voxels[v / 64] >> (v % 64)) & 1);
-    const REAL source = (REAL)(on ? a.rate * (double)a.tissue[v] * a.volume : 0.0);
+    const REAL source = (REAL)(on ? a.rate * (double)tissue_of(a, v) * a.volume : 0.0);
     a.source[s] = source;
     a.residual[s] = (REAL)(-inflow - (double)source);
 }
@@ -677,7 +680,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) link_counts(const Plan a) 
     const double pv = a.p[v];
     u32 count = 0;
     const auto every = [](u32) { return true; };
-    for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], a.tissue[v], every,
+    for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], tissue_of(a, v), every,
                       [&](u32 w, double g) {
                           if (g * (a.well_p[w] - pv) > 0.0) ++count;
                       });
@@ -694,7 +697,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) link_fill(const Plan a) {
     const double pv = a.p[v];
     u32 at = a.link_start[a.index[v]];
     const auto every = [](u32) { return true; };
-    for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], a.tissue[v], every,
+    for_each_covering(a.wells, (u32)ijk[0], (u32)ijk[1], (u32)ijk[2], tissue_of(a, v), every,
                       [&](u32 w, double g) {
                           const double q = g * (a.well_p[w] - pv);
                           if (q > 0.0) {
@@ -725,7 +728,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) row_counts(const Plan a, u
     for (u64 at = threadIdx.x; at < rows; at += THREADS) {
         u32* count = counts + a.segment_first[w] + at * segments;
         for (u32 s = 0; s < segments; ++s) count[s] = 0;
-        for_each_link_of_row(a.wells, b, at, a.tissue, [](u64) { return true; },
+        for_each_link_of_row(a.wells, b, at, tissue(a), [](u64) { return true; },
                              [&](u64 v, double g) {
                                  if (g * (pn - a.p[v]) < 0.0) {
                                      ++count[segment_in_row(a, b, v)];
@@ -750,7 +753,7 @@ extern "C" __global__ void __launch_bounds__(THREADS)
     const u32 segments = row_segments(b);
     for (u64 at = threadIdx.x; at < rows; at += THREADS) {
         u32 e = start[a.segment_first[w] + at * segments];
-        for_each_link_of_row(a.wells, b, at, a.tissue, [](u64) { return true; },
+        for_each_link_of_row(a.wells, b, at, tissue(a), [](u64) { return true; },
                              [&](u64 v, double g) {
                                  if (g * (pn - a.p[v]) < 0.0) voxels[e++] = (u32)v;
                              });
@@ -768,7 +771,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) row_fill(const Plan a) {
     const u32 segments = row_segments(b);
     for (u64 at = threadIdx.x; at < rows; at += THREADS) {
         u32 e = a.segment_start[a.segment_first[w] + at * segments];
-        for_each_link_of_row(a.wells, b, at, a.tissue, [](u64) { return true; },
+        for_each_link_of_row(a.wells, b, at, tissue(a), [](u64) { return true; },
                              [&](u64 v, double g) {
                                  const double q = g * (pn - a.p[v]);
                                  if (q < 0.0) {
@@ -781,7 +784,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) row_fill(const Plan a) {
 }
 
 // Per node, a warp per node: its word (with BALL where a link of one of its wells flows into
-// it), no neighbours, and its continuity residual from the flows as the slots hold them (in
+// it), no voxel, and its continuity residual from the flows as the slots hold them (in
 // REAL), summed in the order of its row: its edges, each of its wells' links in the shape of
 // every ball sum (`ball_warp_sum`), its roots.
 extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a) {
@@ -801,7 +804,7 @@ extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a) {
             ball |= a.into_node[w] != 0;
             const double pn = a.well_p[w];
             inflow += ball_warp_sum(
-                a.wells, a.wells.balls[w], a.tissue,
+                a.wells, a.wells.balls[w], tissue(a),
                 [&](u64 v, double g) { return -(double)(REAL)link_flow_of(g * (pn - a.p[v])); },
                 [](u64, u32, double) {});
         }
@@ -811,8 +814,8 @@ extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a) {
     }
     if (lane != 0) return;
     a.word[s] = NODE | (u32)n | (ball ? BALL : 0u);
+    a.voxel[s] = NONE;
     a.residual[s] = (REAL)(-inflow);
-    for (int k = 0; k < 6; ++k) a.nb[(u64)k * a.cells + s] = NONE;
 }
 
 // The continuity residuals of the slots `residual` in the order of the bricks into `out`, for the

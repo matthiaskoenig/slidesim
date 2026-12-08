@@ -5,8 +5,8 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use contracts::Precision;
 
 use crate::cuda::memory::Buffer;
+pub use crate::cuda::wells::WellLinks;
 use crate::partition::Partition;
-pub use crate::perfusion::cuda::WellLinks;
 use crate::perfusion::{PerfusionSolution, Tolerances, cpu, cuda};
 use crate::transport::device_plan::address;
 use crate::transport::plan::NONE;
@@ -15,6 +15,16 @@ use crate::transport::{
     BallChunkSums, DeviceFlows, SumParts, SweepOrder, Transport, TransportPlan,
 };
 use crate::{CudaDevice, PerfusionProblem, VoxelError};
+
+/// Voxel `v` of `fractions` of `samples` samples in the lumen: a test's lumen in a voxel of a
+/// problem it assembled.
+///
+/// # Panics
+///
+/// Where `v` is no voxel or `samples` passes [`crate::fractions::SAMPLES`].
+pub fn set_lumen_samples(fractions: &mut crate::Fractions, v: usize, samples: u8) {
+    fractions.set_lumen_samples(v, samples);
+}
 
 /// Gives the driver back the device memory `device`'s pool holds beyond its buffers, as a run's
 /// parts do before they allocate ([`CudaDevice::free_memory`] then counts it).
@@ -423,6 +433,19 @@ pub fn plan_boundary_order(plan: &TransportPlan) -> Vec<BoundaryKey> {
 pub fn device_boundary_order(flows: &DeviceFlows) -> Vec<BoundaryKey> {
     let (order, keys) = flows.boundary_order();
     keyed(order, keys)
+}
+
+/// The flows of the transport through `problem` with the perfusion `perfusion` on `device`
+/// ([`DeviceFlows::build`]), the well links stored or walked from the balls as `links` says.
+///
+/// Errors: those of [`DeviceFlows::build`].
+pub fn device_flows(
+    problem: &PerfusionProblem,
+    perfusion: crate::perfusion::DevicePerfusion,
+    device: &CudaDevice,
+    links: WellLinks,
+) -> Result<DeviceFlows, VoxelError> {
+    DeviceFlows::build_with(problem, perfusion, device, links)
 }
 
 /// The faces `order` as [`BoundaryKey`]s, `keys` the bead links' keys, the faces before the

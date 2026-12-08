@@ -399,11 +399,16 @@ beads at 100 um on an RTX 4090 (single, no booking):
 
 A face is kept once, at its lower cell (its flow signed from the lower to the upper cell and its
 diffusive conductance), and a cell reads those of its faces towards \(-x\), \(-y\) and \(-z\) at its
-neighbours'. A slot holds a word (its tissue fraction, or the node's index), the slots of its six
-neighbours (or the boundary face of a bead link), the flow and conductance of its three faces
-towards \(+x\), \(+y\), \(+z\) and its value, its new value and, in single, a register. The face of
-a bead link is the boundary face's. Recomputing the conductances from the tissue fractions instead
-of storing them took 43 % more time.
+neighbours'. A slot holds a word (its tissue fraction, or the node's index), its voxel, the flow
+and conductance of its three faces towards \(+x\), \(+y\), \(+z\) and its value, its new value
+and, in single, a register. A cell's neighbours are the slots of its voxel's neighbours in the
+run's map of the voxels' slots, 8 bytes per cell in place of the 24 of six slots stored, for a step
+11 % longer with beads and 5 % with trees (set 10 at 200 um: the gather of the map's slots, a few
+scattered loads more per cell). The bead links are numbered by
+their cell's voxel and direction, and a record of 32 bytes per 28 voxels (the first bead link of the
+28, then per voxel a byte of the directions of its bead links) gives a cell its own from its voxel
+in one load; the face of a bead link is the boundary face's. Recomputing the conductances from the
+tissue fractions instead of storing them took 43 % more time.
 
 **The kernel.** One thread takes a cell, in blocks of one warp, one launch per wavefront; a tissue
 cell issues the loads of all its faces first, whether they exist or not, which took 24.6 ms of a
@@ -422,7 +427,12 @@ values at once, took the step's extra time over the booking per block of slots i
 length, the parity of the value buffers and the inflows at its start and end are read from a device
 buffer, so one graph serves every step.
 
-**The wells.** A well link of the trees mode is stored once, in a table of 8 bytes per link (an
+**The wells.** A well link of the trees mode is stored once where the sweep with it keeps within
+64 bytes per voxel in `float` and a tenth of the card free (set 10 at 200 um), else walked from the
+wells' balls at each use, the voxels' pressures and fractions kept (9 bytes per voxel, set 1000 at
+100 um, whose 6.7e8 links would take 22 more): each flow \(g\,(p_n - p_v)\) in double rounded once,
+as the build rounds a stored one, so either way gives the same bits. Stored, it is a table of 8
+bytes per link (an
 index and the flow) in the order the wells give: each voxel's links whose flow runs from the node
 into it, in the wells' order, and each ball row's links whose flow runs from a voxel into its node,
 per segment of the row (its voxels between two of the grid's multiples of 16 along \(x\)).
@@ -462,9 +472,8 @@ cell's **remainder register** of the next step, \(R_c = (S_c + \Delta t\, q_{\te
 (u_c'' - u_c')\) for the value \(u_c''\) in double and its rounding \(u_c'\), so that the cell does
 not lose the same increment in every step (the balance drifted to some 6e-6 in a minute without
 it). The continuity residual of a cell is held in `float`, which moves the balance by about 1e-14
-of the amount (4 bytes a cell less: set 1000 with trees at 100 um fits the card, its sweep 98.2
-bytes per voxel held during the steps), and so is its volume source. In double the GPU equals the
-CPU to the bit, and two runs give the same bits in either precision.
+of the amount (4 bytes a cell less), and so is its volume source. In double the GPU equals the CPU
+to the bit, and two runs give the same bits in either precision.
 
 **Measured.** Runs of the release build of the command line tool on 2026-12-06 on one RTX 4090
 (single, 32 host threads, 300 s in 1200 steps of 0.25 s with seven output times; the steps' time
@@ -610,11 +619,14 @@ region curves ([Observation](observation.md#region-curves)), and at an output ti
 images of the cells' species, the MRI and the CT and hands them to the writer before the fields'
 levels.
 
-The sweep holds 72.0 bytes per voxel in `float` for set 10 at 200 um in the trees mode, at 100 um
-71.8 for set 10 with beads and 98.2 for set 1000 with trees (measured during the steps, [On the
-GPU](#on-the-gpu)); with the output's levels set 1000 left about 13 % of the card free. In double
+The sweep holds 59.4 bytes per voxel in `float` for set 10 at 200 um in the trees mode (measured
+from the build of the flows through ten steps, [On the GPU](#on-the-gpu)); estimated from the sizes
+of its buffers, 57.1 at 100 um for set 10 with beads and 62.5 for set 1000 with trees, its well
+links walked, within the 64 of the run's limit; with the output's levels set 1000 leaves about 48 %
+of the card free. The build of the flows peaks at 48.9 bytes per voxel for set 10 at 200 um in the
+trees mode (measured), 61.6 estimated for set 1000 at 100 um. In double
 the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers, not a
-measurement). The output's levels take some 9 bytes per voxel more ([Result
+measurement). The output's levels take some 5 bytes per voxel more ([Result
 store](store.md#writing-while-the-transport-steps)). The perfusion's arrays are released when its
 solve ends, all but the pressures and the faces' conductances (32 bytes per voxel), which the build
 of the flows takes and frees, so the transport has the card to itself. The run checks its need

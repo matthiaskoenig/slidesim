@@ -123,12 +123,13 @@ impl Fractions {
         }
     }
 
-    /// Voxel `v` of `samples` samples in the lumen.
+    /// Voxel `v` of `samples` samples in the lumen: for the tests
+    /// ([`crate::testing::set_lumen_samples`]).
     ///
     /// # Panics
     ///
     /// Where `v` is no voxel or `samples` passes [`SAMPLES`].
-    pub fn set_lumen_samples(&mut self, v: usize, samples: u8) {
+    pub(crate) fn set_lumen_samples(&mut self, v: usize, samples: u8) {
         assert!(
             usize::from(samples) <= SAMPLES,
             "{samples} of {SAMPLES} samples"

@@ -70,7 +70,7 @@ pub fn tissue_box_at(
             tissue(i),
             "a multiple of 1/64"
         );
-        problem.fractions.set_lumen_samples(v, samples);
+        voxel::testing::set_lumen_samples(&mut problem.fractions, v, samples);
     }
     let device = Device::Cpu { threads: 1 };
     let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();

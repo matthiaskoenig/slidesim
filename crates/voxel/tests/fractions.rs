@@ -245,7 +245,7 @@ fn a_voxels_fractions_are_its_samples_in_the_lumen() {
     }
     let mut fractions = Fractions::from_lumen_samples(vec![0, 16, 64]).unwrap();
     assert_eq!(fractions.tissue_values(), [1.0, 0.75, 0.0]);
-    fractions.set_lumen_samples(0, 63);
+    voxel::testing::set_lumen_samples(&mut fractions, 0, 63);
     assert_eq!(fractions.tissue(0), 1.0 / 64.0);
     // More samples than a voxel has are refused, naming the voxel.
     let error = Fractions::from_lumen_samples(vec![0, 0, 65]).unwrap_err();
@@ -259,5 +259,5 @@ fn a_voxels_fractions_are_its_samples_in_the_lumen() {
 #[should_panic(expected = "65 of 64 samples")]
 fn a_voxel_of_more_samples_than_it_has_is_refused() {
     let mut fractions = Fractions::from_lumen_samples(vec![0]).unwrap();
-    fractions.set_lumen_samples(0, 65);
+    voxel::testing::set_lumen_samples(&mut fractions, 0, 65);
 }

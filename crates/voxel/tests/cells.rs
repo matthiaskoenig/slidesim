@@ -381,8 +381,8 @@ fn voxels_without_tissue_hold_no_cell() {
             .unwrap();
         lumen = (0..grid.len()).rev().find(|&v| tissue(v)).unwrap();
         // The least tissue a voxel holds, a sample of its 64, and none.
-        problem.fractions.set_lumen_samples(thin, 63);
-        problem.fractions.set_lumen_samples(lumen, 64);
+        voxel::testing::set_lumen_samples(&mut problem.fractions, thin, 63);
+        voxel::testing::set_lumen_samples(&mut problem.fractions, lumen, 64);
     });
     let beads = problem.bead_tag.iter().filter(|&&b| b != 0).count();
     assert!(beads > 0);

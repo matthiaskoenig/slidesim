@@ -327,6 +327,8 @@ pub struct PlanSizes {
     /// [`PlanSizes::of`] takes the problem's ([`PerfusionProblem::volume_source`]), which its
     /// solve carries into the solution.
     pub source: bool,
+    /// Whether the problem has beads (the beads mode, [`contracts::VoxelTerminals::Beads`]).
+    pub beads: bool,
 }
 
 impl PlanSizes {
@@ -383,6 +385,7 @@ impl PlanSizes {
             well_links: problem.wells.links_total(&problem.fractions),
             wells: problem.wells.sizes(),
             source: problem.volume_source.is_some(),
+            beads: !problem.bead_tag.is_empty(),
         }
     }
 }
@@ -989,6 +992,9 @@ impl TransportPlan {
             well_links,
             wells,
             source: !self.source.is_empty(),
+            // The beads' boundaries come first where the problem has beads (`boundaries_of`).
+            beads: (self.boundaries.first())
+                .is_some_and(|b| VoxelTerminals::Beads.tags().contains(&b.tag.as_str())),
         }
     }
 

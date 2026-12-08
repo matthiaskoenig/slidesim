@@ -12,13 +12,6 @@ use voxel::{CudaDevice, PerfusionProblem};
 use super::box_with_bead_faces;
 use super::transport::{field, on_one_thread};
 
-/// The most device memory the implicit sweep may take per voxel in single precision, in bytes:
-/// the speed plan's budget of its flows and a field's transport without the run's map of the
-/// voxels' slots, which counts with the output ([`voxel::cuda::memory::sweep_budget_bytes`]); above
-/// the run's [`voxel::cuda::memory::BYTES_PER_VOXEL_MAX`], which the perfusion keeps and the sweep
-/// does not yet. Until the sweep is within that.
-pub const SWEEP_BUDGET_PER_VOXEL: u64 = 100;
-
 /// The steps of the property tests, in multiples of the explicit scheme's stable step
 /// ([`explicit_limit`]).
 pub const MULTIPLES: [f64; 3] = [1.0, 10.0, 100.0];

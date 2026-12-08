@@ -1070,7 +1070,6 @@ fn the_bile_phase_counts_what_it_adds() {
         // whole run's, which the check refuses below.
         let need = |problem: &PerfusionProblem, fields| PhaseNeed {
             sizes: PlanSizes::of(problem),
-            beads: false,
             solve: solve_bytes(problem, false, precision).unwrap(),
             fields,
         };
@@ -1099,7 +1098,7 @@ fn the_bile_phase_counts_what_it_adds() {
             100.0 * (counted as f64 / added as f64 - 1.0),
             build as f64 / voxels,
             early as f64 / voxels,
-            FlowCounts::room(&bile),
+            FlowCounts::room(&bile, precision),
         );
         assert!(
             counted >= added && counted as f64 <= 1.02 * added as f64,

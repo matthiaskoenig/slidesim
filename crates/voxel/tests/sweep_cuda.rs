@@ -13,8 +13,9 @@ use std::time::Instant;
 
 use contracts::{FieldSpec, Precision, VoxelOptions, voxel_field};
 use voxel::cuda::memory::{
-    FlowCounts, flows_bytes, output_bytes, plan_build_bytes, sweep_budget_bytes, sweep_bytes,
-    voxel_map_bytes, well_link_buffers,
+    BYTES_PER_VOXEL_MAX, FlowCounts, early_depth, flows_bytes, keeps_well_links, output_buffers,
+    output_bytes, plan_build_bytes, sweep_bytes, sweep_graph_bytes, transport_buffers,
+    transport_bytes,
 };
 use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
@@ -31,7 +32,7 @@ use common::reference::{
     CURVE_DT_S, Case, Cells, DEFAULT_DT, END_S, Extract, Regions, compare, outputs_to,
     region_amounts,
 };
-use common::sweep::{SWEEP_BUDGET_PER_VOXEL, channel_field, on_cuda, random_state, source_channel};
+use common::sweep::{channel_field, on_cuda, random_state, source_channel};
 use common::transport::{balance, set_10};
 
 /// The times in s the runs are compared at: the bolus rising, at its end, washing out, and the
@@ -827,7 +828,7 @@ fn the_counted_sweep_bytes_include_the_source() {
         ..without
     };
     for (precision, real) in [(Precision::Single, 4u64), (Precision::Double, 8)] {
-        let room = FlowCounts::room(&without);
+        let room = FlowCounts::room(&without, precision);
         let flows = flows_bytes(&with, &room, precision) - flows_bytes(&without, &room, precision);
         let sweep = sweep_bytes(&with, 100, precision) - sweep_bytes(&without, 100, precision);
         eprintln!(
@@ -1165,16 +1166,115 @@ fn the_default_step_at_100_um() {
 }
 
 #[test]
+fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
+    // Set 10 trees at 200 um in single precision (2.5e7 voxels, 33 wells, 8.2e5 links), the
+    // perfusion solved on the device: from the flows built through ten steps of a transport, the
+    // flows and the transport (its buffers and its graph) take at most BYTES_PER_VOXEL_MAX bytes
+    // per voxel at their peak, beside the run's output (its images, which the flows hold). Their
+    // estimate (`flows_bytes` and `transport_bytes` at the flows' depth) counts their buffers at
+    // most 2 % above, and its graph's (`sweep_graph_bytes`, with its spare for another driver)
+    // the graph's; the transport holds the bytes of its buffers counted.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
+    let options = Case::named("set10_trees_400um_bolus").options();
+    let (problem, perfusion) = on_threads(THREADS, || {
+        let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
+        let (_, perfusion) =
+            perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10).unwrap();
+        (problem, perfusion)
+    });
+    let sizes = PlanSizes::of(&problem);
+    let voxels = sizes.voxels as f64;
+    let before = dev.live_bytes() - 32 * sizes.voxels;
+    let flows = on_threads(THREADS, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
+    let counts = flows.counts();
+    let output: u64 = output_buffers(&sizes).iter().sum();
+    dev.reset_peak_bytes();
+    let held = dev.live_bytes();
+    let mut transport = Transport::on_device(
+        &flows,
+        &problem,
+        &field,
+        &options,
+        DEFAULT_DT,
+        Precision::Single,
+    )
+    .unwrap();
+    let buffers: u64 = transport_buffers(&sizes, &counts, Precision::Single)
+        .iter()
+        .sum();
+    assert_eq!(
+        dev.live_bytes() - held,
+        buffers,
+        "the bytes the transport holds and those of its buffers counted"
+    );
+    for k in 1..=10 {
+        transport.advance(k as f64 * DEFAULT_DT).unwrap();
+    }
+    let graph = transport.graph_memory().unwrap();
+    let buffers = dev.peak_bytes() - before - output;
+    let peak = buffers + graph;
+    let depth = flows.depth() as u64;
+    let estimate = flows_bytes(&sizes, &counts, Precision::Single)
+        + transport_bytes(&sizes, &counts, depth, Precision::Single);
+    let graph_estimate = sweep_graph_bytes(depth);
+    let buffers_estimate = estimate - graph_estimate;
+    eprintln!(
+        "set 10 trees at 200 um: {} voxels, {} cells, {} well links (stored {}), D {depth}: the \
+         flows and the transport {peak} bytes at the peak with the graph's {graph} ({:.2} per \
+         voxel), the output's {output} beside; the estimate {estimate} ({:.2} per voxel), of the \
+         buffers {buffers_estimate} ({:.4} of theirs, {buffers}), of the graph {graph_estimate}",
+        sizes.voxels,
+        sizes.cells,
+        counts.well_links,
+        flows.stores_well_links(),
+        peak as f64 / voxels,
+        estimate as f64 / voxels,
+        buffers_estimate as f64 / buffers as f64,
+    );
+    assert!(
+        peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+        "{:.2} bytes per voxel at the peak",
+        peak as f64 / voxels
+    );
+    assert!(
+        buffers_estimate >= buffers && buffers_estimate as f64 <= 1.02 * buffers as f64,
+        "the buffers' estimate {buffers_estimate} against their peak {buffers}"
+    );
+    assert!(
+        graph_estimate >= graph,
+        "the graph's estimate {graph_estimate} below its {graph}"
+    );
+    // The run's early check, before the depth is known, holds what the transport's own check
+    // asks with the build's counts and depth.
+    assert!(
+        depth <= early_depth(&sizes),
+        "the depth {depth} above the early one"
+    );
+    let early = sweep_bytes(&sizes, early_depth(&sizes), Precision::Single);
+    assert!(
+        early >= estimate,
+        "the early check's {early} below the transport's {estimate}"
+    );
+    drop((transport, flows));
+    assert_eq!(
+        dev.live_bytes(),
+        before,
+        "the flows and the transport freed all"
+    );
+}
+
+#[test]
 #[ignore = "heavy: a study named by SLIDESIM_SWEEP_STUDY"]
 fn the_sweep_of_a_study_fits_its_estimate() {
     // The estimate of the sweep of the study SLIDESIM_SWEEP_STUDY (its scene's voxels at
-    // SLIDESIM_SWEEP_UM um where given) in single precision with the well links' compressed rows,
-    // from its problem's sizes alone (no perfusion, no order: the graph at the depth
-    // SLIDESIM_SWEEP_DEPTH, 0 by default), and of the build of its flows on the device at its
-    // peak: the bytes per voxel and what is left of 24 GB (the design: at most 100 bytes per
-    // voxel for the sweep and 10 % of the card free for set 1000 trees at 100 um, at the sweep
-    // with its output and at the build). The run's map of the voxels' slots, held by the flows
-    // once per run, counts with the output, as when the budget was set (sweep_budget_bytes).
+    // SLIDESIM_SWEEP_UM um where given) in single precision, from its problem's sizes alone (no
+    // perfusion, no order: the graph at the depth SLIDESIM_SWEEP_DEPTH, 0 by default), with the
+    // well links stored and walked from the balls (the run's choice, `keeps_well_links`, the
+    // one within BYTES_PER_VOXEL_MAX), and of the build of its flows on the device at its peak:
+    // the bytes per voxel and what is left of 24 GB with the output (the design: at most
+    // BYTES_PER_VOXEL_MAX per voxel for the sweep and the build, and 10 % of the card free for
+    // set 1000 trees at 100 um).
     let Ok(path) = std::env::var("SLIDESIM_SWEEP_STUDY") else {
         eprintln!("SKIP: SLIDESIM_SWEEP_STUDY is not set");
         return;
@@ -1189,45 +1289,64 @@ fn the_sweep_of_a_study_fits_its_estimate() {
     }
     let depth: u64 = std::env::var("SLIDESIM_SWEEP_DEPTH").map_or(0, |d| d.parse().unwrap());
     let raw = vessels::VesselTrees::load(&spec.path).unwrap();
-    let (sizes, beads) = on_threads(32, || {
+    let sizes = on_threads(32, || {
         let problem = PerfusionProblem::assemble(&spec, &study.perfusion.unwrap(), &raw).unwrap();
-        (PlanSizes::of(&problem), !problem.bead_tag.is_empty())
+        PlanSizes::of(&problem)
     });
     // An RTX 4090's memory, 24564 MiB.
     let card = 24564u64 << 20;
-    let bytes = sweep_budget_bytes(&sizes, depth, Precision::Single);
-    let map = voxel_map_bytes(&sizes, Precision::Single);
-    assert_eq!(bytes + map, sweep_bytes(&sizes, depth, Precision::Single));
-    let build = plan_build_bytes(&sizes, beads, Precision::Single);
-    // The links' rows: the starts of the voxels' and of the boxes' rows, the indices, the flows.
-    let links: u64 = if sizes.wells.wells > 0 {
-        well_link_buffers(&sizes, sizes.well_links, 4).iter().sum()
-    } else {
-        0
+    let single = Precision::Single;
+    let need = |stored: bool| {
+        let room = FlowCounts::room_with(&sizes, stored);
+        let sweep =
+            flows_bytes(&sizes, &room, single) + transport_bytes(&sizes, &room, depth, single);
+        (sweep, plan_build_bytes(&sizes, &room, single))
     };
-    let output = output_bytes(&sizes) + map;
-    let per_voxel = bytes as f64 / sizes.voxels as f64;
+    let per_voxel = |bytes: u64| bytes as f64 / sizes.voxels as f64;
+    let ((with, build_with), (without, build_without)) = (need(true), need(false));
+    let kept = keeps_well_links(&sizes, single);
+    let (bytes, build) = if kept {
+        (with, build_with)
+    } else {
+        (without, build_without)
+    };
+    assert_eq!(bytes, sweep_bytes(&sizes, depth, single));
+    let output = output_bytes(&sizes);
     let free = 1.0 - (bytes + output) as f64 / card as f64;
     let build_free = 1.0 - build as f64 / card as f64;
     eprintln!(
         "{path} at {} um: {} voxels, {} cells, {} wells, {} well links ({:.2} per voxel): the \
-         sweep {bytes} bytes ({per_voxel:.1} per voxel, the links' rows {links} bytes), its \
-         output with the voxels' slots {output} ({:.1} per voxel), {:.1} % of 24564 MiB free; \
-         the build of its flows {build} bytes at its peak ({:.1} per voxel), {:.1} % free",
+         sweep with the links stored {with} bytes ({:.2} per voxel, the build {:.2}), walked \
+         {without} ({:.2} per voxel, the build {:.2}): {} kept; the sweep {bytes} with its \
+         output {output} ({:.2} per voxel), {:.1} % of 24564 MiB free; the build {build} at its \
+         peak, {:.1} % free",
         spec.voxel_um,
         sizes.voxels,
         sizes.cells,
         sizes.wells.wells,
         sizes.well_links,
-        sizes.well_links as f64 / sizes.voxels as f64,
-        output as f64 / sizes.voxels as f64,
+        per_voxel(sizes.well_links),
+        per_voxel(with),
+        per_voxel(build_with),
+        per_voxel(without),
+        per_voxel(build_without),
+        match (sizes.wells.wells, kept) {
+            (0, _) => "no links",
+            (_, true) => "stored",
+            (_, false) => "walked",
+        },
+        per_voxel(output),
         100.0 * free,
-        build as f64 / sizes.voxels as f64,
         100.0 * build_free
     );
     assert!(
-        per_voxel <= SWEEP_BUDGET_PER_VOXEL as f64 && free >= 0.1 && build_free >= 0.1,
-        "{per_voxel} bytes per voxel, {:.1} % free, {:.1} % free at the build's peak",
+        per_voxel(bytes) <= BYTES_PER_VOXEL_MAX as f64
+            && per_voxel(build) <= BYTES_PER_VOXEL_MAX as f64
+            && free >= 0.1
+            && build_free >= 0.1,
+        "{:.2} bytes per voxel, the build {:.2}, {:.1} % free, {:.1} % free at the build's peak",
+        per_voxel(bytes),
+        per_voxel(build),
         100.0 * free,
         100.0 * build_free
     );
