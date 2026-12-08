@@ -230,32 +230,38 @@ __device__ __forceinline__ u32 row_segments(const Ball& b) {
 static_assert(PARTITION_ALIGN <= 32 && 32 % PARTITION_ALIGN == 0,
               "a warp's lanes are whole groups of PARTITION_ALIGN");
 
-// The sum over the links of the ball `b`, the voxels' tissue fractions `tissue`, of the term
-// `term(v, g, inside)` of each link's voxel `v`, conductance `g` and samples inside the ball, in
-// the shape of every ball sum (the Rust `wells::ball_sum`), by a whole warp into every lane. The
-// warp takes 32 / PARTITION_ALIGN rows of the box at a time, a group of PARTITION_ALIGN lanes each,
-// and a group takes its row a segment at a time (its voxels from a multiple of PARTITION_ALIGN of
-// the grid's x), each lane its voxel's link's term: the group's lanes add the segment's terms in
-// the voxels' order (from -0.0) and the segment's sum, where it has a term, into the row's (from
-// -0.0), the groups' additions side by side in the same instructions. Each row's sum is kept by the
-// lane of its place in its block of 32 rows, a block's 32 sums combined in the tree of
-// `tree_combine` by shuffles (the rows past the box's last -0.0, the identity of the addition) and
-// the blocks' in a `WarpTreeStack`. Each segment with a term is handed to `segment_sum(at, s, sum)`
-// (the box's row, the grid's x over PARTITION_ALIGN, its sum) as it is added to its row, by every
+// The sums over the links of the ball `b`, the voxels' tissue fractions `tissue`, of the `N` terms
+// `term(v, g, inside, t)` of each link's voxel `v`, conductance `g` and samples inside the ball
+// (written to `t[0..N]`) into `out[0..N]`, each in the shape of every ball sum (the Rust
+// `wells::ball_sum`), by a whole warp into every lane, the ball walked once for all: each sum's
+// operations are those of the sum alone (`ball_warp_sum`), so its bits. The warp takes 32 /
+// PARTITION_ALIGN rows of the box at a time, a group of PARTITION_ALIGN lanes each, and a group
+// takes its row a segment at a time (its voxels from a multiple of PARTITION_ALIGN of the grid's
+// x), each lane its voxel's link's terms: the group's lanes add the segment's terms in the voxels'
+// order (from -0.0) and the segment's sum, where it has a term, into the row's (from -0.0), the
+// groups' additions side by side in the same instructions. Each row's sum is kept by the lane of
+// its place in its block of 32 rows, a block's 32 sums combined in the tree of `tree_combine` by
+// shuffles (the rows past the box's last -0.0, the identity of the addition) and the blocks' in a
+// `WarpTreeStack`. Each segment with a term is handed to `segment_sum(at, s, sum)` (the box's row,
+// the grid's x over PARTITION_ALIGN, the first term's sum) as it is added to its row, by every
 // lane of its group: the parts, which the tests read back (`ball_parts`).
-template <typename T, typename F, typename S>
-__device__ __forceinline__ double ball_warp_sum(const Wells& wells, const Ball& b, T tissue,
-                                                F term, S segment_sum) {
+template <int N, typename T, typename F, typename S>
+__device__ __forceinline__ void ball_warp_sums(const Wells& wells, const Ball& b, T tissue, F term,
+                                               S segment_sum, double (&out)[N]) {
     constexpr u32 GROUP = PARTITION_ALIGN, GROUPS = 32 / PARTITION_ALIGN;
     constexpr u32 GROUP_LANES = GROUP == 32 ? 0xffffffffu : (1u << GROUP) - 1u;
     const u32 lane = threadIdx.x % 32, group = lane / GROUP, in_group = lane % GROUP;
-    WarpTreeStack tree;
+    WarpTreeStack tree[N];
     const u64 rows = (u64)b.size[1] * b.size[2];
-    // The sum of the row of this lane's place in the current block of 32 rows.
-    double mine = -0.0;
+    // The sums of the row of this lane's place in the current block of 32 rows.
+    double mine[N];
+#pragma unroll
+    for (int n = 0; n < N; ++n) mine[n] = -0.0;
     for (u64 first_row = 0; first_row < rows; first_row += GROUPS) {
         const u64 at = first_row + group;
-        double row = -0.0;
+        double row[N];
+#pragma unroll
+        for (int n = 0; n < N; ++n) row[n] = -0.0;
         // The group's segment (the grid's x over PARTITION_ALIGN), its first voxel along the
         // box's row (before the box where it is negative: no link) and the row's end.
         u32 s = 0;
@@ -270,12 +276,14 @@ __device__ __forceinline__ double ball_warp_sum(const Wells& wells, const Ball& 
         }
         while (__any_sync(0xffffffffu, x0 < end)) {
             u64 v = 0;
-            double g = 0.0, t = 0.0;
+            double g = 0.0, t[N];
+#pragma unroll
+            for (int n = 0; n < N; ++n) t[n] = 0.0;
             u32 inside = 0;
             bool link = false;
             if (x0 < end) {
                 link = link_of_row_at(wells, b, at, (u32)(x0 + in_group), tissue, v, g, inside);
-                if (link) t = term(v, g, inside);
+                if (link) term(v, g, inside, t);
             }
             u32 links = (__ballot_sync(0xffffffffu, link) >> (group * GROUP)) & GROUP_LANES;
             const bool terms = links != 0;
@@ -284,37 +292,67 @@ __device__ __forceinline__ double ball_warp_sum(const Wells& wells, const Ball& 
             for (u32 off = GROUP; off < 32; off <<= 1) {
                 steps = max(steps, __shfl_xor_sync(0xffffffffu, steps, off));
             }
-            double segment = -0.0;
+            double segment[N];
+#pragma unroll
+            for (int n = 0; n < N; ++n) segment[n] = -0.0;
             for (u32 i = 0; i < steps; ++i) {
                 const u32 k = links != 0 ? __ffs(links) - 1 : 0;
-                const double tk = __shfl_sync(0xffffffffu, t, group * GROUP + k);
+                double tk[N];
+#pragma unroll
+                for (int n = 0; n < N; ++n) {
+                    tk[n] = __shfl_sync(0xffffffffu, t[n], group * GROUP + k);
+                }
                 if (links != 0) {
-                    segment += tk;
+#pragma unroll
+                    for (int n = 0; n < N; ++n) segment[n] += tk[n];
                     links &= links - 1;
                 }
             }
             if (terms) {
-                segment_sum(at, s, segment);
-                row += segment;
+                segment_sum(at, s, segment[0]);
+#pragma unroll
+                for (int n = 0; n < N; ++n) row[n] += segment[n];
             }
             x0 += GROUP;
             ++s;
         }
         // Each group's row to the lane of its place in the block.
         for (u32 j = 0; j < GROUPS; ++j) {
-            const double sum = __shfl_sync(0xffffffffu, row, j * GROUP);
-            if (lane == (first_row + j) % 32) mine = sum;
+#pragma unroll
+            for (int n = 0; n < N; ++n) {
+                const double sum = __shfl_sync(0xffffffffu, row[n], j * GROUP);
+                if (lane == (first_row + j) % 32) mine[n] = sum;
+            }
         }
         if ((first_row + GROUPS) % 32 == 0 || first_row + GROUPS >= rows) {
-            for (u32 off = 1; off < 32; off <<= 1) {
-                const double other = __shfl_down_sync(0xffffffffu, mine, off);
-                if ((lane & (2 * off - 1)) == 0) mine = mine + other;
+#pragma unroll
+            for (int n = 0; n < N; ++n) {
+                for (u32 off = 1; off < 32; off <<= 1) {
+                    const double other = __shfl_down_sync(0xffffffffu, mine[n], off);
+                    if ((lane & (2 * off - 1)) == 0) mine[n] = mine[n] + other;
+                }
+                tree[n].push(__shfl_sync(0xffffffffu, mine[n], 0));
+                mine[n] = -0.0;
             }
-            tree.push(__shfl_sync(0xffffffffu, mine, 0));
-            mine = -0.0;
         }
     }
-    return tree.sum();
+#pragma unroll
+    for (int n = 0; n < N; ++n) out[n] = tree[n].sum();
+}
+
+// The sum over the links of the ball `b`, the voxels' tissue fractions `tissue`, of the term
+// `term(v, g, inside)` of each link's voxel `v`, conductance `g` and samples inside the ball, in
+// the shape of every ball sum, by a whole warp into every lane (`ball_warp_sums` of one term);
+// each segment with a term handed to `segment_sum(at, s, sum)`.
+template <typename T, typename F, typename S>
+__device__ __forceinline__ double ball_warp_sum(const Wells& wells, const Ball& b, T tissue,
+                                                F term, S segment_sum) {
+    double out[1];
+    ball_warp_sums<1>(
+        wells, b, tissue,
+        [&](u64 v, double g, u32 inside, double (&t)[1]) { t[0] = term(v, g, inside); },
+        segment_sum, out);
+    return out[0];
 }
 
 // A pressure in single precision as a pair of floats `(hi, lo)`: `hi` the double `p` rounded to

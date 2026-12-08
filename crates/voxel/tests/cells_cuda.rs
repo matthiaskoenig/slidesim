@@ -770,7 +770,7 @@ fn the_cells_program_is_cached_per_model() {
 fn the_cells_on_the_gpu_take_the_blood_of_their_transport_in_its_precision() {
     // Cells in another precision than the transport's are refused; cells step with the blood of
     // the transport they were made for alone: not another transport's on other flows, nor one on
-    // the CPU.
+    // the CPU. The transport refused stays as it was, so its own cells then step on it.
     let Some(dev) = cuda_or_skip() else { return };
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
@@ -813,6 +813,17 @@ fn the_cells_on_the_gpu_take_the_blood_of_their_transport_in_its_precision() {
         );
     }
     cells.step(&mut transport, None, 0.0, BOX_SPLIT).unwrap();
+    // A transport refused stays as it was: its own cells step with its blood.
+    let mut theirs = Cells::new(
+        Arc::clone(&model),
+        &mut other,
+        None,
+        0.0,
+        1,
+        Precision::Double,
+    )
+    .unwrap();
+    theirs.step(&mut other, None, 0.0, BOX_SPLIT).unwrap();
 }
 
 #[test]

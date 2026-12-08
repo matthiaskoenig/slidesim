@@ -10,15 +10,15 @@
 //! Each test needs a CUDA device: without one it prints `SKIP: no CUDA device` and passes, and
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
-use contracts::{FieldSpec, Precision, VoxelOptions};
+use contracts::{FieldSpec, Precision, VoxelOptions, VoxelWellLinks};
 use voxel::cuda::memory::{
-    BYTES_PER_VOXEL_MAX, FlowCounts, build_stores_well_links, flows_buffers, output_buffers,
-    plan_build_bytes,
+    BYTES_PER_VOXEL_MAX, FlowCounts, early_need, flows_buffers, output_buffers, plan_build_bytes,
+    stores_well_links,
 };
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution};
 use voxel::testing::{
-    self, BoundaryKey, WellLinks, cuda_or_skip, device_boundary_order, plan_boundary_order,
-    sweep_ball_chunks, sweep_rates,
+    BoundaryKey, cuda_or_skip, device_boundary_order, plan_boundary_order, sweep_ball_chunks,
+    sweep_rates,
 };
 use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan, Upwind};
 use voxel::wells::segments;
@@ -80,7 +80,9 @@ fn flows_in(
     precision: Precision,
 ) -> Result<DeviceFlows, VoxelError> {
     let perfusion = DevicePerfusion::upload(problem, flow, dev)?.with_precision(precision);
-    on_threads(THREADS, || DeviceFlows::build(problem, perfusion, dev))
+    on_threads(THREADS, || {
+        DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Stored)
+    })
 }
 
 /// The flows of `problem` with its perfusion `flow` built on `dev` in double.
@@ -569,9 +571,11 @@ fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
             ..PlanSizes::of(&problem)
         };
         let voxels = sizes.voxels as f64;
-        assert!(build_stores_well_links(
+        let need = |stored| early_need(&sizes, 1, None, None, Precision::Single, stored);
+        assert!(stores_well_links(
             &sizes,
-            Precision::Single,
+            need(true),
+            need(false),
             0,
             24 << 30
         ));
@@ -580,7 +584,7 @@ fn the_plan_build_peaks_within_64_bytes_per_voxel_in_single() {
         let before = dev.live_bytes() - 32 * sizes.voxels;
         dev.reset_peak_bytes();
         let flows = on_threads(THREADS, || {
-            testing::device_flows(&problem, perfusion, &dev, WellLinks::Stored)
+            DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored)
         })
         .unwrap();
         let peak = dev.peak_bytes() - before;
@@ -636,24 +640,24 @@ fn walked_well_links_step_as_the_stored_bit_for_bit() {
     let sizes = PlanSizes::of(&problem);
     for precision in [Precision::Double, Precision::Single] {
         let mut runs = Vec::new();
-        for links in [WellLinks::Stored, WellLinks::FromBalls] {
+        for links in [VoxelWellLinks::Stored, VoxelWellLinks::Walked] {
             let before = dev.live_bytes();
             let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
                 .unwrap()
                 .with_precision(precision);
             dev.reset_peak_bytes();
             let flows = on_threads(THREADS, || {
-                testing::device_flows(&problem, perfusion, &dev, links)
+                DeviceFlows::build(&problem, perfusion, &dev, links)
             })
             .unwrap();
             let peak = dev.peak_bytes() - before;
             assert_eq!(
                 flows.stores_well_links(),
-                links == WellLinks::Stored,
+                links == VoxelWellLinks::Stored,
                 "{precision:?}, {links:?}"
             );
             // The build's estimate of either way counts its peak.
-            let room = FlowCounts::room_with(&sizes, links == WellLinks::Stored);
+            let room = FlowCounts::room_with(&sizes, links == VoxelWellLinks::Stored);
             let estimate = plan_build_bytes(&sizes, &room, precision);
             eprintln!(
                 "{precision:?}, {links:?}: the build's peak {peak} bytes, the estimate {estimate} \
@@ -735,7 +739,10 @@ fn the_flows_of_beads_hold_the_bytes_counted() {
             .unwrap()
             .with_precision(precision);
         dev.reset_peak_bytes();
-        let flows = on_threads(THREADS, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
+        let flows = on_threads(THREADS, || {
+            DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored)
+        })
+        .unwrap();
         let peak = dev.peak_bytes() - before;
         let exact: u64 = (flows_buffers(&sizes, &flows.counts(), precision).iter())
             .chain(&output_buffers(&sizes))

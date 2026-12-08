@@ -719,31 +719,6 @@ pub fn stores_well_links(
         && (stored.saturating_add(total / LINKS_HEADROOM) <= free || stored <= walked)
 }
 
-/// Whether the build of the flows of a plan of `sizes` in `precision` on a card of `total` bytes,
-/// of which `free` are free once the perfusion's arrays are given back, stores the well links
-/// where it is not told ([`stores_well_links`] of the flows, a field's transport with its graph at
-/// the [`early_depth`] and the output): a run tells it what its early check chose
-/// ([`ensure_run_fits`]).
-pub fn build_stores_well_links(
-    sizes: &PlanSizes,
-    precision: Precision,
-    free: u64,
-    total: u64,
-) -> bool {
-    let need = |stored: bool| {
-        let counts = FlowCounts::room_with(sizes, stored);
-        (flows_bytes(sizes, &counts, precision))
-            .saturating_add(transport_bytes(
-                sizes,
-                &counts,
-                early_depth(sizes),
-                precision,
-            ))
-            .saturating_add(output_bytes(sizes))
-    };
-    stores_well_links(sizes, need(true), need(false), free, total)
-}
-
 /// The device memory in bytes of the perfusion on the device of a grid of `voxels` voxels
 /// ([`crate::perfusion::DevicePerfusion`]): per voxel its pressure and the conductances of its
 /// three faces in double, 32 bytes.

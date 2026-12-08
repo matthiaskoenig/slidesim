@@ -3,7 +3,7 @@
 //! between transports, random states, and the couplings of each cell found from the perfusion's
 //! own arrays, of which a test computes what the sweep must give.
 
-use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions};
+use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions, VoxelWellLinks};
 use std::sync::Arc;
 use voxel::partition::{Axis, Partition, layer_weights};
 
@@ -170,7 +170,7 @@ pub fn on_cuda(
     let perfusion = DevicePerfusion::upload(problem, flow, dev)
         .unwrap()
         .with_precision(precision);
-    let flows = DeviceFlows::build(problem, perfusion, dev).unwrap();
+    let flows = DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Stored).unwrap();
     Transport::on_device(&flows, problem, field, options, dt, precision).unwrap()
 }
 
@@ -188,7 +188,7 @@ pub fn fields_on_cuda(
     let perfusion = DevicePerfusion::upload(problem, flow, dev)
         .unwrap()
         .with_precision(precision);
-    let flows = DeviceFlows::build(problem, perfusion, dev).unwrap();
+    let flows = DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Stored).unwrap();
     (fields.iter())
         .map(|field| Transport::on_device(&flows, problem, field, options, dt, precision).unwrap())
         .collect()

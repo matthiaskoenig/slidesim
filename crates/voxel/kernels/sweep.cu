@@ -774,25 +774,38 @@ __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 
     }
 }
 
-// Books the amounts of a link of the flow `flow` (positive) from a tissue cell of the new value
-// `value` into the node `n` in slot `slot` of the value `un` at the step's start in single
-// precision: its units `rint(k flow value)` added to the node's amount and returned (the cell
-// takes them from its own), and the units the flow would carry at the node's value, `rint(k
-// flow un)`, added to the node's even amount (integer atomics, whose sums have no order).
+// The units an in-flow of the flow `q` (positive) from the value `w` upwind brings a node of the
+// value `un` at the step's start in single precision: `moved`, `rint(k q w)`, which its amount
+// takes, and `even`, `rint(k q un)`, which the flow would carry at the node's own value (its
+// share of the node's even amount, `node_fixed`). Every in-flow of a node books this pair, its
+// edges' and roots' (`node_inflows_fixed`), its links' stored (`ball_task_fixed`) or walked
+// (`book_link_out`): one definition, so walked and stored links book the same integers.
+struct InUnits {
+    long long moved, even;
+};
+__device__ __forceinline__ InUnits in_units(const Fixed& x, float q, float w, float un) {
+    return {units(q * w, x.k), units(q * un, x.k)};
+}
+
+// Books a link of the flow `flow` (positive) from a tissue cell of the new value `value` into the
+// node `n` in slot `slot` of the value `un` at the step's start in single precision (`in_units`):
+// its units added to the node's amount and returned (the cell takes them from its own), and their
+// even part added to the node's even amount (integer atomics, whose sums have no order).
 __device__ __forceinline__ long long book_link_out(const Arrays& a, const Fixed& x, float flow,
                                                    float value, u32 n, u32 slot, float un) {
-    const long long moved = units(flow * value, x.k);
-    atomicAdd((unsigned long long*)&a.amount[slot], (unsigned long long)moved);
-    atomicAdd((unsigned long long*)&a.node_even[n], (unsigned long long)units(flow * un, x.k));
-    return moved;
+    const InUnits in = in_units(x, flow, value, un);
+    atomicAdd((unsigned long long*)&a.amount[slot], (unsigned long long)in.moved);
+    atomicAdd((unsigned long long*)&a.node_even[n], (unsigned long long)in.even);
+    return in.moved;
 }
 
 // The new value and amount of the tissue cell in slot `s` of the voxel `v` and the tissue
 // fraction `ts` in single precision, its flows taken where `ADVECT` (above): its value to `next`,
 // its amount to `amount`; returns its continuity's amount. Its loads as `tissue_cell`'s. Walking
-// the wells' balls (`WALKED`, its own kernel, `wavefront_walked`: the walk's code and registers
-// cost the stored links' step 15 % on set 10 trees at 200 um), the cell books its links into their
-// nodes (`book_link_out`), each node's amounts the cells' sum (no node walks its balls).
+// the wells' balls (`WALKED`, its own kernel, `wavefront_walked`: in one kernel with the stored
+// links the walk's code and registers took their step on set 10 trees at 200 um from 22.2 ms to
+// 26.1), the cell books its links into their nodes (`book_link_out`), each node's amounts the
+// cells' sum (no node walks its balls).
 template <bool ADVECT, bool WALKED = false>
 __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v, float ts,
                                   const Around& around, const float* u, float* next) {
@@ -949,11 +962,10 @@ __device__ __forceinline__ void node_inflows_fixed(const Arrays& a, const Fixed&
     for (u32 e = from; e < to; ++e) {
         const float q = a.node_flow[e];
         const u32 other = a.node_from[e];
-        const float f = q * (roots ? inflow_end_f(a, other) : next[other]);
-        const long long moved = units(f, x.k);
-        num += moved;
-        even += units(q * uc, x.k);
-        if (!roots) take_from(a, other, moved);
+        const InUnits in = in_units(x, q, roots ? inflow_end_f(a, other) : next[other], uc);
+        num += in.moved;
+        even += in.even;
+        if (!roots) take_from(a, other, in.moved);
     }
 }
 
@@ -1012,12 +1024,11 @@ __device__ long long ball_task_fixed(const Arrays& a, const Fixed& x, u32 t, u32
             const u32 first = rows.first + r * rows.segments;
             const u32 end = a.segment_start[first + rows.segments];
             for (u32 e = a.segment_start[first]; e < end; ++e) {
-                const float q = a.link_flow[e];
                 const u32 from = a.link_index[e];
-                const long long m = units(q * next[from], x.k);
-                moved += m;
-                even += units(q * un, x.k);
-                take_from(a, from, m);
+                const InUnits in = in_units(x, a.link_flow[e], next[from], un);
+                moved += in.moved;
+                even += in.even;
+                take_from(a, from, in.moved);
             }
         }
         for (u32 off = 16; off > 0; off >>= 1) {
@@ -1097,6 +1108,9 @@ extern "C" __global__ void __launch_bounds__(WAVEFRONT_THREADS)
     __shared__ u32 blocks[WARPS][32];
     const u32 t = blockIdx.x * WAVEFRONT_THREADS + threadIdx.x;
     if constexpr (SINGLE) {
+        // Single precision walks the wells' balls in `wavefront_walked` alone: this kernel would
+        // leave the walked links out and the balance would still close, so it refuses them.
+        if (a.walk != nullptr) __trap();
         const u32 task_threads = (cells + 31) / 32 * 32 + 32 * tasks;
         wavefront_fixed<false>(a, start, cells, task_first, stage_in, stage_out, stage_stride,
                                next_start, next_cells, t, task_threads);

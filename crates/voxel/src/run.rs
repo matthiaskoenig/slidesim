@@ -14,7 +14,7 @@ use contracts::{
     RESULT_3_CONTRACT, Result3Meta, Scene, SolverOptions, Study, TagFlow, TerminalFlow,
     ThreadsSource, ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice,
     VoxelFluidBalance, VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary,
-    VoxelPhases, VoxelSummary, VoxelTerminals, check_cells_precision, check_voxels,
+    VoxelPhases, VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision, check_voxels,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
@@ -24,7 +24,6 @@ use self::steps::{CellRun, FieldRun, Steps, VesselRows, blood_and_bile, steps};
 use self::transport::{check_steps, ensure_fields_fit, plan_field, stops};
 use crate::bile::Secreting;
 use crate::cells::{CellModel, Cells};
-use crate::cuda::wells::WellLinks;
 use crate::host::HostRun;
 use crate::observe::{self, Observation};
 use crate::perfusion::{self, PerfusionSolution};
@@ -814,14 +813,14 @@ struct BilePhase<'a> {
     secreting: &'a Secreting,
 }
 
-/// The flows of the transport of `phase` on the CUDA device `gpu` ([`DeviceFlows::build_with`])
+/// The flows of the transport of `phase` on the CUDA device `gpu` ([`DeviceFlows::build`])
 /// from the solve `perfusion` of `problem`, the phase's, there, whose arrays the build frees, the
 /// well links stored where `stores_links` (the run's early check's choice,
 /// [`crate::cuda::memory::ensure_run_fits`]) and the plan can store them, else walked; logs the
 /// build's time and its peak on the device, from the solve's arrays it starts with: what it held
 /// at once and what the driver gave up.
 ///
-/// Errors: those of [`DeviceFlows::build_with`] and of the device's memory queries.
+/// Errors: those of [`DeviceFlows::build`] and of the device's memory queries.
 fn device_flows(
     problem: &PerfusionProblem,
     perfusion: perfusion::DevicePerfusion,
@@ -832,10 +831,10 @@ fn device_flows(
     let free = gpu.free_memory()? + perfusion.bytes();
     gpu.reset_peak_bytes();
     let links = match stores_links {
-        true => WellLinks::Stored,
-        false => WellLinks::FromBalls,
+        true => VoxelWellLinks::Stored,
+        false => VoxelWellLinks::Walked,
     };
-    let built = DeviceFlows::build_with(problem, perfusion, gpu, links)?;
+    let built = DeviceFlows::build(problem, perfusion, gpu, links)?;
     let given = free.saturating_sub(gpu.lowest_free_memory().unwrap_or(free));
     let per_voxel = |b: u64| b as f64 / problem.grid.len() as f64;
     let peak = gpu.peak_bytes();

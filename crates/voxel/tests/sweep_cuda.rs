@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use contracts::{FieldSpec, Precision, VoxelOptions, voxel_field};
+use contracts::{FieldSpec, Precision, VoxelOptions, VoxelWellLinks, voxel_field};
 use voxel::cuda::memory::{
     BYTES_PER_VOXEL_MAX, FlowCounts, PhaseNeed, can_store_well_links, early_depth, early_need,
     ensure_run_fits, flows_bytes, output_buffers, output_bytes, plan_build_bytes,
@@ -21,7 +21,7 @@ use voxel::partition::Partition;
 use voxel::partition::emulate::PartedSweep;
 use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution, VolumeSource};
 use voxel::reduce::{Neumaier, brick_count, brick_sum, chunk_sum, chunks};
-use voxel::testing::{self, WellLinks, cuda_or_skip, sweep_parts};
+use voxel::testing::{self, cuda_or_skip, sweep_parts};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport, TransportPlan};
 use voxel::{CudaDevice, Device, PerfusionProblem, VoxelError};
 
@@ -671,7 +671,7 @@ fn the_device_refuses_a_step_exactly_where_the_sweeps_denominator_is_not_above_0
     let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
         .unwrap()
         .with_precision(Precision::Single);
-    let flows = DeviceFlows::build(&problem, perfusion, &dev).unwrap();
+    let flows = DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored).unwrap();
     let edge = 1.5e5 / 1.9e5;
     let (mut accepted, mut refused) = (0, 0);
     for k in -64..=64 {
@@ -701,15 +701,15 @@ fn a_cell_that_walks_its_balls_again_books_as_the_stored_links() {
     let Some(dev) = cuda_or_skip() else { return };
     let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
     let p = &perfused;
-    let run = |links: WellLinks| {
+    let run = |links: VoxelWellLinks| {
         let perfusion = DevicePerfusion::upload(&p.problem, &p.flow, &dev)
             .unwrap()
             .with_precision(Precision::Single);
         let flows = on_threads(THREADS, || {
-            testing::device_flows(&p.problem, perfusion, &dev, links)
+            DeviceFlows::build(&p.problem, perfusion, &dev, links)
         })
         .unwrap();
-        assert_eq!(flows.stores_well_links(), links == WellLinks::Stored);
+        assert_eq!(flows.stores_well_links(), links == VoxelWellLinks::Stored);
         let mut transport = Transport::on_device(
             &flows,
             &p.problem,
@@ -732,10 +732,10 @@ fn a_cell_that_walks_its_balls_again_books_as_the_stored_links() {
         }
         steps
     };
-    let stored = run(WellLinks::Stored);
+    let stored = run(VoxelWellLinks::Stored);
     let walked = {
         let _rewalk = testing::rewalk_every_out_link();
-        run(WellLinks::FromBalls)
+        run(VoxelWellLinks::Walked)
     };
     for (k, (s, w)) in stored.iter().zip(&walked).enumerate() {
         assert!(s.0 == w.0, "step {}: the values", k + 1);
@@ -756,19 +756,19 @@ fn walked_nodes_take_their_amounts_from_the_cells() {
     let p = &perfused;
     for precision in [Precision::Single, Precision::Double] {
         let single = precision == Precision::Single;
-        let run = |links: WellLinks| {
+        let run = |links: VoxelWellLinks| {
             let perfusion = DevicePerfusion::upload(&p.problem, &p.flow, &dev)
                 .unwrap()
                 .with_precision(precision);
             let flows = on_threads(THREADS, || {
-                testing::device_flows(&p.problem, perfusion, &dev, links)
+                DeviceFlows::build(&p.problem, perfusion, &dev, links)
             })
             .unwrap();
-            assert_eq!(flows.stores_well_links(), links == WellLinks::Stored);
+            assert_eq!(flows.stores_well_links(), links == VoxelWellLinks::Stored);
             let tasks = flows.counts().tasks;
             assert_eq!(
                 tasks > 0,
-                links == WellLinks::Stored || !single,
+                links == VoxelWellLinks::Stored || !single,
                 "{precision:?}, {links:?}: {tasks} ball tasks"
             );
             let mut transport = Transport::on_device(
@@ -776,8 +776,8 @@ fn walked_nodes_take_their_amounts_from_the_cells() {
             )
             .unwrap();
             let named = match links {
-                WellLinks::Stored => contracts::VoxelWellLinks::Stored,
-                _ => contracts::VoxelWellLinks::Walked,
+                VoxelWellLinks::Stored => VoxelWellLinks::Stored,
+                _ => VoxelWellLinks::Walked,
             };
             assert_eq!(
                 transport.well_links(),
@@ -798,8 +798,8 @@ fn walked_nodes_take_their_amounts_from_the_cells() {
             }
             steps
         };
-        let stored = run(WellLinks::Stored);
-        let walked = run(WellLinks::FromBalls);
+        let stored = run(VoxelWellLinks::Stored);
+        let walked = run(VoxelWellLinks::Walked);
         for (k, (s, w)) in stored.iter().zip(&walked).enumerate() {
             assert!(s.0 == w.0, "{precision:?}, step {}: the values", k + 1);
             assert!(s.1 == w.1, "{precision:?}, step {}: the amounts", k + 1);
@@ -1102,7 +1102,7 @@ fn a_sink_its_in_flow_cannot_carry_is_refused_on_the_device_as_on_the_cpu() {
         let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
             .unwrap()
             .with_precision(precision);
-        let flows = DeviceFlows::build(&problem, perfusion, &dev).unwrap();
+        let flows = DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored).unwrap();
         let on = |dt: f64| Transport::on_device(&flows, &problem, &field, &options, dt, precision);
         // The step of 0.5 s is taken; a longer one on the same flows is checked again.
         let mut transport = on(0.5).unwrap();
@@ -1141,7 +1141,7 @@ fn the_flows_hold_the_cpu_source_by_its_bits() {
         let perfusion = DevicePerfusion::upload(&problem, flow, &dev)
             .unwrap()
             .with_precision(precision);
-        let flows = DeviceFlows::build(&problem, perfusion, &dev).unwrap();
+        let flows = DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored).unwrap();
         (dev.live_bytes() - before, flows)
     };
     for precision in [Precision::Double, Precision::Single] {
@@ -1185,7 +1185,7 @@ fn a_device_volume_source_whose_bits_do_not_cover_the_voxels_is_refused() {
         voxels: Some(Arc::new([u64::MAX])),
     });
     let perfusion = DevicePerfusion::upload(&problem, &flow, &dev).unwrap();
-    let error = DeviceFlows::build(&problem, perfusion, &dev).unwrap_err();
+    let error = DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored).unwrap_err();
     assert!(
         error.to_string().contains(
             "has bits for 64 voxels in its words of 64, the problem's 70 voxels need 2 words"
@@ -1473,13 +1473,12 @@ fn gpu_sweep_timings_on_set_10() {
     // SLIDESIM_TIMINGS_STEPS steps (20) after one that warms. SLIDESIM_TIMINGS_CASES (`beads:100`
     // or a study's `path.study.json:100`, say) runs other cases (set 10's perfusion on the CPU's
     // 32 threads below 200 um, on CUDA from 200 um; a study's on CUDA). SLIDESIM_TIMINGS_LINKS
-    // `stored` or `walked` takes the well links so, else where the card has room for them.
+    // `walked` walks the well links, else they are stored.
     let Some(dev) = cuda_or_skip() else { return };
     let steps: u32 = std::env::var("SLIDESIM_TIMINGS_STEPS").map_or(20, |s| s.parse().unwrap());
     let links = match std::env::var("SLIDESIM_TIMINGS_LINKS").as_deref() {
-        Ok("stored") => WellLinks::Stored,
-        Ok("walked") => WellLinks::FromBalls,
-        _ => WellLinks::WhereKept,
+        Ok("walked") => VoxelWellLinks::Walked,
+        _ => VoxelWellLinks::Stored,
     };
     for (mode, voxel_um) in timing_cases() {
         let start = Instant::now();
@@ -1501,10 +1500,8 @@ fn gpu_sweep_timings_on_set_10() {
         });
         let setup = start.elapsed().as_secs_f64();
         let built = Instant::now();
-        let flows = on_threads(32, || {
-            testing::device_flows(&problem, perfusion, &dev, links)
-        })
-        .unwrap();
+        let flows =
+            on_threads(32, || DeviceFlows::build(&problem, perfusion, &dev, links)).unwrap();
         let plan = built.elapsed().as_secs_f64();
         let (cells, depth, stored) = (flows.cells(), flows.depth(), flows.stores_well_links());
         let mut transport = Transport::on_device(
@@ -1582,7 +1579,10 @@ fn gpu_output_timings_on_set_10() {
             };
             (problem, perfusion)
         });
-        let flows = on_threads(32, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
+        let flows = on_threads(32, || {
+            DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored)
+        })
+        .unwrap();
         let mut transport = Transport::on_device(
             &flows,
             &problem,
@@ -1764,7 +1764,10 @@ fn the_sweep_takes_at_most_64_bytes_per_voxel_in_single() {
         };
         let voxels = sizes.voxels as f64;
         let before = dev.live_bytes() - 32 * sizes.voxels;
-        let flows = on_threads(THREADS, || DeviceFlows::build(&problem, perfusion, &dev)).unwrap();
+        let flows = on_threads(THREADS, || {
+            DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored)
+        })
+        .unwrap();
         let counts = flows.counts();
         let output: u64 = output_buffers(&sizes).iter().sum();
         dev.reset_peak_bytes();

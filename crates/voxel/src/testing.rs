@@ -211,6 +211,26 @@ impl Drop for StageGuard {
     }
 }
 
+/// Caps the free memory every CUDA device reports in this process at `bytes` while the guard it
+/// returns lives ([`CudaDevice::free_memory`]): a run then counts its need against no more, as
+/// on a card with less room. One test at a time in a process.
+#[must_use = "the free memory is capped only while the guard lives"]
+pub fn cap_free_memory(bytes: u64) -> FreeMemoryCap {
+    crate::cuda::FREE_MEMORY_CAP.store(bytes, std::sync::atomic::Ordering::Relaxed);
+    FreeMemoryCap(())
+}
+
+/// The guard of [`cap_free_memory`]: while it lives, the devices report at most the bytes capped
+/// free; dropped, what the driver tells.
+#[derive(Debug)]
+pub struct FreeMemoryCap(());
+
+impl Drop for FreeMemoryCap {
+    fn drop(&mut self) {
+        crate::cuda::FREE_MEMORY_CAP.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The environment variable which, set to `1`, makes a test that needs a CUDA device fail where
 /// none opens instead of skipping: set on the machines with a GPU (hu-gpu).
 pub const REQUIRE_CUDA_ENV: &str = "SLIDESIM_REQUIRE_CUDA";
@@ -500,19 +520,6 @@ pub fn plan_boundary_order(plan: &TransportPlan) -> Vec<BoundaryKey> {
 pub fn device_boundary_order(flows: &DeviceFlows) -> Vec<BoundaryKey> {
     let (order, keys) = flows.boundary_order();
     keyed(order, keys)
-}
-
-/// The flows of the transport through `problem` with the perfusion `perfusion` on `device`
-/// ([`DeviceFlows::build`]), the well links stored or walked from the balls as `links` says.
-///
-/// Errors: those of [`DeviceFlows::build`].
-pub fn device_flows(
-    problem: &PerfusionProblem,
-    perfusion: crate::perfusion::DevicePerfusion,
-    device: &CudaDevice,
-    links: WellLinks,
-) -> Result<DeviceFlows, VoxelError> {
-    DeviceFlows::build_with(problem, perfusion, device, links)
 }
 
 /// The faces `order` as [`BoundaryKey`]s, `keys` the bead links' keys, the faces before the

@@ -17,21 +17,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLockWriteGuard};
 
-use contracts::{Precision, Study, VoxelPhases, VoxelSummary, voxel_field};
+use contracts::{Precision, Study, VoxelPhases, VoxelSummary, VoxelWellLinks, voxel_field};
 use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
     BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, POOL_CHUNK, PhaseNeed, cells_bytes,
-    ensure_run_fits, flows_buffers, observe_buffers, observe_bytes, output_buffers, solve_bytes,
-    transport_buffers,
+    early_need, ensure_run_fits, flows_buffers, observe_buffers, observe_bytes, output_buffers,
+    solve_bytes, transport_buffers,
 };
 use voxel::observe::Observation;
 use voxel::run::{
     DeviceChoice, SUMMARY_FILE, run, run_with, run_with_flows_hook, run_with_perfusion_rtol,
 };
 use voxel::store::{RESULT_STORE, multiscale};
-use voxel::testing::{cuda_or_skip, device_pyramid};
+use voxel::testing::{self, cuda_or_skip, device_pyramid};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport};
 use voxel::{PerfusionProblem, VoxelError, perfusion};
 use zarrs::array::Array;
@@ -106,7 +106,7 @@ fn a_single_precision_run_is_the_same_on_every_run() {
             assert_eq!(summary.device.precision, contracts::Precision::Single);
             for transport in &summary.transport {
                 // The trees' well links stored: walking them would take more.
-                let stored = (mode == "trees").then_some(contracts::VoxelWellLinks::Stored);
+                let stored = (mode == "trees").then_some(VoxelWellLinks::Stored);
                 assert_eq!(transport.well_links, stored, "{mode}: the well links");
                 assert!(
                     transport.residual <= 1e-6,
@@ -152,6 +152,69 @@ fn a_single_precision_run_is_the_same_on_every_run() {
     }
 }
 
+#[test]
+fn a_run_short_of_room_for_the_stored_links_walks_them() {
+    // Set 10 trees at 200 um with balls of 20000 um, some 3 links per voxel, so that walking them
+    // takes fewer bytes than storing them, by more than the pool's step the early check counts
+    // in. On the whole card the run stores the well links; with the device's free memory capped
+    // a byte below the stored need and a tenth of the card (the early check's own count) it
+    // walks them, its balance closed and its summary naming `walked`, and its store and numbers
+    // are the stored run's bit for bit.
+    let Some(dev) = cuda_or_skip() else { return };
+    let dir = scratch("walked");
+    let path = study(&dir, "trees", 200.0);
+    let scene_path = dir.join("vessels_10_ged_trees.scene.json");
+    let mut scene: Value =
+        serde_json::from_str(&std::fs::read_to_string(&scene_path).unwrap()).unwrap();
+    scene["mesh"]["terminal_ball_um"] = Value::from(20000.0);
+    std::fs::write(&scene_path, scene.to_string()).unwrap();
+    // The early check's needs, from the problem's sizes (its one field, no cells, no curves).
+    let study_spec = Study::load(&path).unwrap();
+    let contracts::MeshSource::Voxels(spec) = contracts::Scene::load(&scene_path).unwrap().mesh
+    else {
+        panic!("not a voxels scene");
+    };
+    let raw = vessels::VesselTrees::load(&spec.path).unwrap();
+    let problem = rayon::ThreadPoolBuilder::new()
+        .num_threads(THREADS)
+        .build()
+        .unwrap()
+        .install(|| PerfusionProblem::assemble(&spec, &study_spec.perfusion.unwrap(), &raw))
+        .unwrap();
+    let sizes = PlanSizes::of(&problem);
+    assert!(
+        study_spec
+            .voxel
+            .as_ref()
+            .is_none_or(|v| v.regions.is_empty() && v.mri.is_none())
+    );
+    let need = |stored| early_need(&sizes, 1, None, None, Precision::Single, stored);
+    let (stored, walked) = (need(true), need(false));
+    eprintln!(
+        "{:.2} links per voxel: stored {stored} bytes, walked {walked}",
+        sizes.well_links as f64 / sizes.voxels as f64
+    );
+    assert!(walked < stored, "walking takes fewer bytes");
+    let summaries = [(false, "stored"), (true, "walked")].map(|(capped, name)| {
+        let _cap = capped.then(|| testing::cap_free_memory(stored + dev.total_memory() / 10 - 1));
+        run(&path, &dir.join(name), DeviceChoice::Cuda, Some(1)).unwrap()
+    });
+    let [on_the_card, short] = summaries;
+    assert_eq!(
+        on_the_card.transport[0].well_links,
+        Some(VoxelWellLinks::Stored)
+    );
+    assert_eq!(short.transport[0].well_links, Some(VoxelWellLinks::Walked));
+    let residual = short.transport[0].residual;
+    assert!(residual <= 1e-12, "the balance residual {residual:e}");
+    let [first, second] =
+        ["stored", "walked"].map(|name| files(&dir.join(name).join(RESULT_STORE)));
+    assert_eq!(first, second, "the stores");
+    let mut walked_numbers = numbers(&dir.join("walked"));
+    walked_numbers["transport"][0]["well_links"] = Value::from("stored");
+    assert_eq!(numbers(&dir.join("stored")), walked_numbers, "the numbers");
+}
+
 /// A run on a CUDA device steps with the study's `time.dt` as the CPU does: the same step, steps,
 /// diffusion bound and sweep depth, the Courant number to 1e-6; a step above a field's diffusion
 /// bound is refused on the device as on the CPU, before the perfusion (no store).
@@ -176,7 +239,7 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
         (c.dt, c.steps, c.bound_dt, c.depth)
     );
     // The well links named on the device alone.
-    let stored = Some(contracts::VoxelWellLinks::Stored);
+    let stored = Some(VoxelWellLinks::Stored);
     assert_eq!((g.well_links, c.well_links), (stored, None));
     // The device's Courant number is of its flows in single precision, rounded once from the
     // host's.
@@ -433,7 +496,8 @@ fn a_cuda_run_writes_what_its_fields_read() {
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
             let (_, on_device) =
                 perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10).unwrap();
-            let flows = DeviceFlows::build(&problem, on_device, &dev).unwrap();
+            let flows =
+                DeviceFlows::build(&problem, on_device, &dev, VoxelWellLinks::Stored).unwrap();
             (problem, flows)
         });
         let mut transport = Transport::on_device(
@@ -513,7 +577,7 @@ fn the_output_stays_within_64_bytes_per_voxel_with_the_sweep() {
         // The perfusion's pressures and conductances (32 bytes per voxel), which the build frees.
         let before = dev.live_bytes() - 32 * problem.grid.len() as u64;
         let flows = pool
-            .install(|| DeviceFlows::build(&problem, perfusion, &dev))
+            .install(|| DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored))
             .unwrap();
         let sizes = PlanSizes {
             source: sourced,
@@ -1139,11 +1203,12 @@ fn the_bile_phase_counts_what_it_adds() {
         let added = (with.checked_sub(without)).unwrap_or_else(|| {
             panic!("{precision:?}: the steps' peak with the bile {with} below without {without}")
         });
-        // The counts of the bile's flows, as the run builds them.
+        // The counts of the bile's flows, as the run builds them: its well links stored, as a
+        // run of this grid chooses on an idle card (`ensure_run_fits`).
         let counts = common::bile::on_threads(THREADS, || {
             let (_, on_device) =
                 perfusion::solve_on_device(&phases.bile, &dev, precision, 1e-10).unwrap();
-            DeviceFlows::build(&phases.bile, on_device, &dev)
+            DeviceFlows::build(&phases.bile, on_device, &dev, VoxelWellLinks::Stored)
                 .unwrap()
                 .counts()
         });

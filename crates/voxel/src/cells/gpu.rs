@@ -123,6 +123,12 @@ pub struct DeviceCells {
 
 /// The cells on a device in either precision.
 trait OnDevice: std::fmt::Debug + Send + Sync {
+    /// [`DeviceCells::takes`].
+    fn takes(&self, blood: &DeviceBlood, flows: &FlowsIn) -> bool;
+
+    /// [`DeviceCells::takes_bile`].
+    fn takes_bile(&self, bile: Option<(&DeviceBlood, &FlowsIn)>) -> bool;
+
     /// [`DeviceCells::step`].
     fn step(
         &mut self,
@@ -203,6 +209,18 @@ impl DeviceCells {
             )?),
         };
         Ok(DeviceCells { inner })
+    }
+
+    /// Whether the blood `blood` on `flows` is that of the transport the cells were made for: its
+    /// flows and its amounts.
+    pub(crate) fn takes(&self, blood: &DeviceBlood, flows: &FlowsIn) -> bool {
+        self.inner.takes(blood, flows)
+    }
+
+    /// Whether the bile `bile` on its flows is that of the bile's transport the cells were made
+    /// for, none where they have no bile link: its flows and its amounts.
+    pub(crate) fn takes_bile(&self, bile: Option<(&DeviceBlood, &FlowsIn)>) -> bool {
+        self.inner.takes_bile(bile)
     }
 
     /// The split step of every cell from `t0` s to `t1` s with the blood `blood` on `flows` and,
@@ -593,6 +611,23 @@ impl<R: CellsReal> GpuCells<R> {
 }
 
 impl<R: CellsReal> OnDevice for GpuCells<R> {
+    fn takes(&self, blood: &DeviceBlood, flows: &FlowsIn) -> bool {
+        let ours = R::flows_of(flows).is_some_and(|f| Arc::ptr_eq(f, &self.flows));
+        ours && blood.amount == self.amount && on_flows(blood, &self.flows)
+    }
+
+    fn takes_bile(&self, bile: Option<(&DeviceBlood, &FlowsIn)>) -> bool {
+        match (bile, &self.bile) {
+            (None, None) => true,
+            (Some((b, f)), Some(theirs)) => {
+                R::flows_of(f).is_some_and(|f| Arc::ptr_eq(f, &theirs.flows))
+                    && b.amount == theirs.amount
+                    && on_flows(b, &theirs.flows)
+            }
+            _ => false,
+        }
+    }
+
     fn step(
         &mut self,
         blood: &DeviceBlood,
@@ -601,21 +636,14 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
         t0: f64,
         t1: f64,
     ) -> Result<(), VoxelError> {
-        let ours = R::flows_of(flows).is_some_and(|f| Arc::ptr_eq(f, &self.flows));
-        if !(ours && blood.amount == self.amount && on_flows(blood, &self.flows)) {
+        if !self.takes(blood, flows) {
             return Err(other_blood());
         }
-        let bile = match (&bile, &self.bile) {
-            (None, None) => None,
-            (Some((b, f)), Some(theirs))
-                if R::flows_of(f).is_some_and(|f| Arc::ptr_eq(f, &theirs.flows))
-                    && b.amount == theirs.amount
-                    && on_flows(b, &theirs.flows) =>
-            {
-                Some(b)
-            }
-            _ => return Err(super::other_bile()),
-        };
+        let bile = bile.as_ref().map(|(b, f)| (b, *f));
+        if !self.takes_bile(bile) {
+            return Err(super::other_bile());
+        }
+        let bile = bile.map(|(b, _)| b);
         let stream = self.device.stream().clone();
         let start = [u64::MAX, 0, 0, 0];
         (stream.memcpy_htod(&start, &mut self.counts.slice))

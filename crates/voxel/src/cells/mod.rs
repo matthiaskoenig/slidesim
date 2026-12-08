@@ -253,21 +253,15 @@ impl Cells {
                 "a split step of the cells runs from a time to a later one, got {t0} s to {t1} s"
             )));
         }
-        let mut bile = bile;
-        if matches!(self, Cells::Cuda(_)) {
-            // Once per step of each transport, which folds what the cells exchange.
-            transport.open_exchange()?;
-            if let Some(bile) = bile.as_mut() {
-                bile.open_exchange()?;
-            }
-        }
-        let bile_blood = bile.as_mut().map(|b| b.blood());
-        match (self, transport.blood(), bile_blood) {
-            (Cells::Cpu(cells), Blood::Cpu { u, plan }, bile) => {
+        match self {
+            Cells::Cpu(cells) => {
+                let Blood::Cpu { u, plan } = transport.blood() else {
+                    return Err(other_transport());
+                };
                 if !Arc::ptr_eq(plan, cells.plan()) {
                     return Err(other_transport());
                 }
-                let bile_u = match (bile, cells.bile_plan()) {
+                let bile_u = match (bile.map(|b| b.blood()), cells.bile_plan()) {
                     (None, None) => None,
                     (Some(Blood::Cpu { u, plan }), Some(ours)) if Arc::ptr_eq(plan, ours) => {
                         Some(u)
@@ -276,15 +270,31 @@ impl Cells {
                 };
                 cells.step(u, bile_u, t0, t1)
             }
-            (Cells::Cuda(cells), Blood::Cuda { blood, flows }, bile) => {
-                let bile = match bile {
+            Cells::Cuda(cells) => {
+                let (blood, flows) = match transport.blood() {
+                    Blood::Cuda { blood, flows } if cells.takes(&blood, flows) => {
+                        (blood, flows.clone())
+                    }
+                    _ => return Err(other_transport()),
+                };
+                let mut bile = bile;
+                let theirs = match bile.as_mut().map(|b| b.blood()) {
                     None => None,
-                    Some(Blood::Cuda { blood, flows }) => Some((blood, flows)),
+                    Some(Blood::Cuda { blood, flows }) => Some((blood, flows.clone())),
                     Some(Blood::Cpu { .. }) => return Err(other_bile()),
                 };
-                cells.step(&blood, flows, bile, t0, t1)
+                if !cells.takes_bile(theirs.as_ref().map(|(b, f)| (b, f))) {
+                    return Err(other_bile());
+                }
+                // Once per step of each transport, which folds what the cells exchange; a
+                // transport refused above stays as it was.
+                transport.open_exchange()?;
+                if let Some(bile) = bile {
+                    bile.open_exchange()?;
+                }
+                let theirs = theirs.as_ref().map(|(b, f)| (*b, f));
+                cells.step(&blood, &flows, theirs, t0, t1)
             }
-            _ => Err(other_transport()),
         }
     }
 

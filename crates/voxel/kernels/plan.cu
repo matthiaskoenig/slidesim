@@ -829,20 +829,26 @@ extern "C" __global__ void __launch_bounds__(THREADS) node_rows(const Plan a, fl
             const u32 w = a.node_wells[i];
             ball |= a.into_node[w] != 0;
             const Ball b = a.wells.balls[w];
-            // A link's term in the node's row: the flow into the node.
+            // A link's term in the node's row: the flow into the node; with the in-flows' sum
+            // (single) that flow where it is positive too, the ball walked once for both.
             const auto term = [&](u64 v, double, u32 inside) {
                 const double q = link_q(a, w, b, inside, tissue_of(a, v), v);
                 return -(double)(REAL)link_flow_of(q);
             };
-            inflow += ball_warp_sum(a.wells, b, tissue(a), term, [](u64, u32, double) {});
+            const auto none = [](u64, u32, double) {};
             if (in_flow != nullptr) {
-                into += ball_warp_sum(
+                double sums[2];
+                ball_warp_sums<2>(
                     a.wells, b, tissue(a),
-                    [&](u64 v, double g, u32 inside) {
-                        const double q = term(v, g, inside);
-                        return q > 0.0 ? q : 0.0;
+                    [&](u64 v, double g, u32 inside, double (&t)[2]) {
+                        t[0] = term(v, g, inside);
+                        t[1] = t[0] > 0.0 ? t[0] : 0.0;
                     },
-                    [](u64, u32, double) {});
+                    none, sums);
+                inflow += sums[0];
+                into += sums[1];
+            } else {
+                inflow += ball_warp_sum(a.wells, b, tissue(a), term, none);
             }
         }
     }

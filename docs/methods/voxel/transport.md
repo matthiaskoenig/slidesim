@@ -736,8 +736,8 @@ levels.
 The sweep holds 59.7 bytes per voxel in `float` for set 10 at 200 um in the trees mode (measured
 from the build of the flows through ten steps, [On the GPU](#on-the-gpu)); estimated from the sizes
 of its buffers, 57.2 at 100 um for set 10 with beads and 62.0 for set 1000 with trees, its well
-links walked, within the 64 of the run's limit (with the output's 4.0 above it), 84.2 stored, which a
-run takes on one RTX 4090 (the card's tenth stays free). The build of the flows peaks at 48.9 bytes per voxel for set 10 at 200 um in the
+links walked, which with the output's 4.0 makes 66.0, above the run's limit of 64; stored, 84.2,
+which a run takes on one RTX 4090 (the card's tenth stays free). The build of the flows peaks at 48.9 bytes per voxel for set 10 at 200 um in the
 trees mode (measured), 61.6 estimated for set 1000 at 100 um. In double
 the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers, not a
 measurement). The output's levels take some 5 bytes per voxel more ([Result

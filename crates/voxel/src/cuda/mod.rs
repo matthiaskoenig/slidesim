@@ -112,6 +112,10 @@ impl Real for f64 {
     }
 }
 
+/// The most free memory a device reports in this process ([`CudaDevice::free_memory`]),
+/// [`u64::MAX`] for no cap: a test's ([`crate::testing::cap_free_memory`]).
+pub(crate) static FREE_MEMORY_CAP: AtomicU64 = AtomicU64::new(u64::MAX);
+
 /// A GPU the engine runs on: the primary context of a CUDA device and a stream of it, the
 /// kernels compiled for it, and the bytes the engine's buffers hold on it. Clones share them.
 #[derive(Clone)]
@@ -262,13 +266,14 @@ impl CudaDevice {
         ))
     }
 
-    /// The bytes free on the device now, for every process using it.
+    /// The bytes free on the device now, for every process using it (at most what a test caps
+    /// them to, [`crate::testing::cap_free_memory`]).
     ///
     /// Errors: [`VoxelError::Cuda`] where the driver cannot tell.
     pub fn free_memory(&self) -> Result<u64, VoxelError> {
         let (free, _) = (self.inner.ctx.mem_get_info())
             .map_err(|e| cuda_error("the device's free memory", e))?;
-        Ok(free as u64)
+        Ok((free as u64).min(FREE_MEMORY_CAP.load(Ordering::Relaxed)))
     }
 
     /// Checks that the `needed` bytes of `part` (`the perfusion solve`, say) fit in the device's

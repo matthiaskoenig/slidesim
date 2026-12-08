@@ -29,7 +29,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use contracts::{ContractError, Precision, VoxelTerminals};
+use contracts::{ContractError, Precision, VoxelTerminals, VoxelWellLinks};
 use cudarc::driver::{
     CudaFunction, CudaStream, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg,
 };
@@ -38,11 +38,11 @@ use rayon::prelude::*;
 use super::plan::{NONE, PlanSizes, boundary_order};
 use super::pyramid::Pyramid;
 use crate::cuda::memory::{
-    BEAD_GROUP, Buffer, FlowCounts, OUTPUT_PART, Released, WALK_BYTES, build_stores_well_links,
-    can_store_well_links, output_bytes, plan_build_bytes,
+    BEAD_GROUP, Buffer, FlowCounts, OUTPUT_PART, Released, WALK_BYTES, can_store_well_links,
+    output_bytes, plan_build_bytes,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
-use crate::cuda::wells::{DeviceWells, WellCsr, WellLinks, WellsArg, wells_source};
+use crate::cuda::wells::{DeviceWells, WellCsr, WellsArg, wells_source};
 use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
 use crate::partition::{ONE_CARD, one_card_slab};
 use crate::perfusion::{DevicePerfusion, VolumeSource};
@@ -643,11 +643,11 @@ pub(crate) struct FlowArrays {
 
 impl FlowsIn {
     /// How the flows hold the well links; `None` without wells.
-    pub(crate) fn well_links(&self) -> Option<contracts::VoxelWellLinks> {
-        fn of<R: Real>(f: &Flows<R>) -> Option<contracts::VoxelWellLinks> {
+    pub(crate) fn well_links(&self) -> Option<VoxelWellLinks> {
+        fn of<R: Real>(f: &Flows<R>) -> Option<VoxelWellLinks> {
             f.wells.as_ref().map(|w| match w.links {
-                FlowLinks::Stored(_) => contracts::VoxelWellLinks::Stored,
-                FlowLinks::Walked(_) => contracts::VoxelWellLinks::Walked,
+                FlowLinks::Stored(_) => VoxelWellLinks::Stored,
+                FlowLinks::Walked(_) => VoxelWellLinks::Walked,
             })
         }
         match self {
@@ -714,11 +714,12 @@ impl DeviceFlows {
     /// pressure, their depths in the upwind graph, the wavefronts and the slots, and per slot the
     /// flows `g (p_v - p_w)` of its faces in double rounded to `REAL` once, its well links and bead
     /// links, its continuity residual net of its volume source, and the source where the perfusion
-    /// has one ([`DevicePerfusion::upload`]); per node its in-flows. The conductances are freed
-    /// once the flows are built, the pressures once the rows are: of the perfusion the flows keep
-    /// nothing, but where the sweep walks the wells' balls (in place of the well links stored,
-    /// where the card has no room for them, [`crate::cuda::memory::stores_well_links`]), the
-    /// voxels' pressures.
+    /// has one ([`DevicePerfusion::upload`]); per node its in-flows. The well links are stored
+    /// or walked from the balls as `links` says (stored wherever the plan has wells), each way
+    /// with the same bits; a run takes the layout its early check chose
+    /// ([`crate::cuda::memory::ensure_transport_fits`]). The conductances are freed once the
+    /// flows are built, the pressures once the rows are: of the perfusion the flows keep nothing,
+    /// but where the sweep walks the wells' balls, the voxels' pressures.
     ///
     /// Errors: [`VoxelError::Contract`] for a perfusion that is not that of `problem` (its
     /// arrays' lengths, its volume source's bits), wells beside beads and a node without a finite
@@ -732,19 +733,7 @@ impl DeviceFlows {
         problem: &PerfusionProblem,
         perfusion: DevicePerfusion,
         device: &CudaDevice,
-    ) -> Result<DeviceFlows, VoxelError> {
-        DeviceFlows::build_with(problem, perfusion, device, WellLinks::WhereKept)
-    }
-
-    /// [`DeviceFlows::build`] with the well links stored or walked as `links` says (stored
-    /// wherever the plan has wells for [`WellLinks::Stored`]), each way with the same bits.
-    ///
-    /// Errors: those of [`DeviceFlows::build`].
-    pub(crate) fn build_with(
-        problem: &PerfusionProblem,
-        perfusion: DevicePerfusion,
-        device: &CudaDevice,
-        links: WellLinks,
+        links: VoxelWellLinks,
     ) -> Result<DeviceFlows, VoxelError> {
         let start = Instant::now();
         let inner = match perfusion.precision {
@@ -1697,21 +1686,13 @@ impl<R: Real> Flows<R> {
         problem: &PerfusionProblem,
         perfusion: DevicePerfusion,
         device: &CudaDevice,
-        links: WellLinks,
+        links: VoxelWellLinks,
     ) -> Result<Flows<R>, VoxelError> {
         let sizes = check(problem, &perfusion)?;
         // The perfusion's pressures and conductances are on the device already.
         let held = perfusion.bytes();
-        let stored = match links {
-            WellLinks::FromBalls => false,
-            WellLinks::Stored => can_store_well_links(&sizes),
-            WellLinks::WhereKept => {
-                // The flows are made once the perfusion's arrays are given back.
-                device.release_memory()?;
-                let free = device.free_memory()?.saturating_add(held);
-                build_stores_well_links(&sizes, R::PRECISION, free, device.total_memory())
-            }
-        };
+        // Stored where the run chose it and the plan can store them.
+        let stored = links == VoxelWellLinks::Stored && can_store_well_links(&sizes);
         let room = FlowCounts::room_with(&sizes, stored);
         device.ensure_fits(
             "the transport's plan",

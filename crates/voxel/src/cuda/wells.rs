@@ -31,16 +31,15 @@ pub(crate) fn wells_source() -> String {
     format!("#define WELL_SAMPLES {SAMPLES}u\n{WELLS}")
 }
 
-/// How a solve on CUDA comes by the wells' links, the perfusion's (the voxels' links in
-/// `WellCsr`, [`crate::WellSizes::links`]) and the transport's sweep's (the links whose flow
-/// runs, [`crate::transport::DeviceFlows::stores_well_links`]), each way with the same bits.
+/// How the perfusion's solve on CUDA comes by the wells' links (the voxels' links in `WellCsr`,
+/// [`crate::WellSizes::links`]), each way with the same bits. The transport's sweep takes its
+/// own layout ([`contracts::VoxelWellLinks`], [`crate::transport::DeviceFlows::build`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WellLinks {
     /// Found from the balls at each use.
     FromBalls,
-    /// Stored where the card has room for them (the transport's wherever it has, with a tenth
-    /// of it free, [`crate::cuda::memory::stores_well_links`]; the perfusion's within its bytes
-    /// per voxel too), else found from the balls: a run's way.
+    /// Stored where the solve keeps them (within its bytes per voxel) and the card has room for
+    /// them with a tenth of it free, else found from the balls: a run's way.
     WhereKept,
     /// Stored wherever they fit 32 bits and the solve with them fits the card, whether or not
     /// the solve keeps them: for the tests of the paths no run takes.
