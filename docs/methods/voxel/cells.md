@@ -61,7 +61,10 @@ assignment rules, would start the voxel elsewhere than the model at the voxel's 
 of the hepatocytes set to twice the plasma's volume, a parameter or a compartment set from a
 volume), so the load refuses it, naming the start and what it reads. Allowed are a species'
 initial concentration, or an initial assignment of one from numbers and parameters, times its own
-compartment, and the start of a parameter of `cells.parameters`, which takes the study's value.
+compartment, and an assignment rule, which the model evaluates at the voxel's sizes (its degree
+checked as the rates' are). A parameter of `cells.parameters` takes the study's value in the
+start too: the model's start is evaluated with it, its own start in the model replaced, so a
+species whose initial concentration is such a parameter starts at the study's value.
 
 A species of any other compartment sits in a compartment of a fixed size, the model's default in
 litres in every voxel, which the engine gives the model as that many litres over the voxel's,

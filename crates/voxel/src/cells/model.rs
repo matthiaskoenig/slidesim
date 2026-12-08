@@ -164,13 +164,14 @@ impl CellModel {
             })
             .collect::<Result<Vec<f64>, VoxelError>>()?;
         let document = sbmlsim_sbml::read(&sbml).map_err(|e| refused(e.to_string()))?;
-        let ir = sbmlsim_ir::build(&document).map_err(|e| refused(e.to_string()))?;
+        let mut ir = sbmlsim_ir::build(&document).map_err(|e| refused(e.to_string()))?;
+        with_study_values(&mut ir, &spec.parameters, &parameters);
         let (blood, cells) = (&spec.volumes.blood, &spec.volumes.cells);
         let bile = spec.volumes.bile.as_ref();
         let phases: Vec<&String> = [blood, cells].into_iter().chain(bile).collect();
         let fixed_ids = fixed_compartments(&ir, &phases, &spec.parameters)?;
         let volumes: Vec<&String> = phases.iter().copied().chain(&fixed_ids).collect();
-        start_at_any_scale(&ir, &volumes, &spec.parameters)?;
+        start_at_any_scale(&ir, &volumes)?;
         let point_parameters: Vec<String> = (phases.iter().copied())
             .chain(&fixed_ids)
             .chain(spec.parameters.iter().map(|p| &p.id))
@@ -540,14 +541,24 @@ fn laws(
             holder[k] = Some(i);
         }
     }
-    if let Some(bile) = links.get(1)
-        && holder[bile.state] != Some(j)
-    {
-        return Err(refused(format!(
-            "the cells' bile species '{}' and blood species '{}' are in different conservation \
-             laws: the voxel closes through one law",
-            ids[bile.state], ids[link]
-        )));
+    if let Some(bile) = links.get(1) {
+        match holder[bile.state] {
+            Some(h) if h == j => {}
+            Some(_) => {
+                return Err(refused(format!(
+                    "the cells' bile species '{}' and blood species '{}' are in different \
+                     conservation laws: the voxel closes through one law",
+                    ids[bile.state], ids[link]
+                )));
+            }
+            None => {
+                return Err(refused(format!(
+                    "the cells' bile species '{}' is in no conservation law of the model: the \
+                     voxel closes through the law of the blood species '{}'",
+                    ids[bile.state], ids[link]
+                )));
+            }
+        }
     }
     let other = laws
         .iter()
@@ -634,6 +645,22 @@ fn fixed_compartments(
     Ok(fixed)
 }
 
+/// Sets each parameter of the study's `parameters` (`cells.parameters`, of the values `values`)
+/// in the model `ir` to the study's value and drops its own start (an initial assignment): the
+/// model's start is then evaluated with the study's values, so a start which reads such a
+/// parameter (an initial concentration `c` set by the study, say) starts the voxels where the
+/// study's model starts, not at the model's default. The parameters are the CUDA source's point
+/// parameters, which take the study's value per point anyway; an id which is no parameter of the
+/// model is left to the source's generation to refuse.
+fn with_study_values(ir: &mut Model, parameters: &[CellParameter], values: &[f64]) {
+    for (p, &value) in parameters.iter().zip(values) {
+        if let Some(Symbol::Param(i)) = ir.symbol(&p.id) {
+            ir.parameters[i as usize].default = value;
+            ir.initial.retain(|a| a.target != Symbol::Param(i));
+        }
+    }
+}
+
 /// Checks that the start of the model `ir` is the same at every scale of its compartments' sizes
 /// and amounts: the engine starts each voxel from the model's start at its default sizes, each
 /// species at that concentration in its compartment of the voxel and every other state at that
@@ -644,16 +671,13 @@ fn fixed_compartments(
 /// = 2 Vb` of a species in `Vc`), a parameter or a state which is no species set from one, or a
 /// compartment the engine sizes set from another. Allowed is the one form which is a
 /// concentration, a species' amount as a value which reads none of them times the species' own
-/// compartment (an initial concentration, or an initial assignment of one); a parameter of the
-/// study's `parameters` takes the study's value whatever its start, and an assignment rule
-/// is evaluated at the voxel's sizes ([`homogeneous`] checks its degree).
+/// compartment (an initial concentration, or an initial assignment of one), and an assignment
+/// rule, which is evaluated at the voxel's sizes ([`homogeneous`] checks its degree). A
+/// parameter of the study's `cells.parameters` has no start of its own here: the study's value
+/// replaced it ([`with_study_values`]).
 ///
 /// Errors: [`VoxelError::Cells`] naming the start and what it reads.
-fn start_at_any_scale(
-    ir: &Model,
-    volumes: &[&String],
-    parameters: &[CellParameter],
-) -> Result<(), VoxelError> {
+fn start_at_any_scale(ir: &Model, volumes: &[&String]) -> Result<(), VoxelError> {
     let mut params = vec![false; ir.parameters.len()];
     let mut states = vec![false; ir.states.len()];
     for volume in volumes {
@@ -692,8 +716,6 @@ fn start_at_any_scale(
         };
         let target = start.target;
         let rule = (ir.assignment_rules.iter()).any(|r| r.target == target);
-        let study = matches!(target, Symbol::Param(i)
-            if parameters.iter().any(|p| p.id == ir.parameters[i as usize].id));
         // A species' amount as a concentration times its own compartment.
         let concentration = match (target, &start.expr) {
             (
@@ -716,7 +738,7 @@ fn start_at_any_scale(
             _ => false,
         };
         match target {
-            _ if concentration || study => {}
+            _ if concentration => {}
             _ if rule => match target {
                 Symbol::Param(i) => params[i as usize] = true,
                 Symbol::State(i) => states[i as usize] = true,

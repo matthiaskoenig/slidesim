@@ -226,8 +226,8 @@ pub(super) enum Balance {
     /// the links over both fields and the cells ([`Curves::take`]).
     WithBile(String),
     /// None of its own: the field is the bile's field of the cells, whose balance the blood's
-    /// field of this id closes.
-    InBlood(String),
+    /// field closes.
+    InBlood,
 }
 
 /// What a field holds at a curve time, as its balance counts it: its amount (in the tissue's
@@ -367,7 +367,7 @@ impl Curves {
                 left: held.left + bile.left,
                 continuity: held.continuity + bile.continuity,
             }),
-            (Balance::InBlood(_), None) => None,
+            (Balance::InBlood, None) => None,
             _ => panic!("the bile's field's amounts are taken with the blood's field's alone"),
         };
         if let Some(Held {
@@ -477,24 +477,29 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
         ),
         curves.continuity,
     ));
-    let held = match (&curves.balance, curves.cells.is_some()) {
-        (Balance::WithBile(bile), _) => Some(format!(
-            "the {phase}, the lumen and the cells and of the field {bile} in the bile and B's \
-             lumen, in the units of {id} by the cell model's law of the two, and the inflow, \
-             the outflow and the continuity are those of both fields"
-        )),
-        (Balance::Own, true) => Some(format!("the {phase}, the lumen and the cells")),
-        (Balance::Own, false) => Some(format!("the {phase} and the lumen")),
-        (Balance::InBlood(_), _) => None,
+    let own = |held: &str| {
+        format!(
+            "the balance of {id}, amount - amount(0) - inflow + outflow - continuity, relative to \
+             amount(0) + inflow; the amount is that in {held}"
+        )
     };
-    if let Some(held) = held {
+    let description = match (&curves.balance, curves.cells.is_some()) {
+        (Balance::WithBile(bile), _) => Some(format!(
+            "the balance of {id} and {bile}, which the cells link: amount - amount(0) - inflow + \
+             outflow - continuity, relative to amount(0) + inflow, the amount that of {id} in \
+             the {phase}, the lumen and the cells and that of {bile} in the bile and B's lumen \
+             (counted in units of {id} by the cell model's law), the inflow, the outflow and the \
+             continuity those of both fields"
+        )),
+        (Balance::Own, true) => Some(own(&format!("the {phase}, the lumen and the cells"))),
+        (Balance::Own, false) => Some(own(&format!("the {phase} and the lumen"))),
+        (Balance::InBlood, _) => None,
+    };
+    if let Some(description) = description {
         totals.push(total(
             format!("{id}.residual"),
             "1",
-            format!(
-                "the balance of {id}, amount - amount(0) - inflow + outflow - continuity, \
-                 relative to amount(0) + inflow; the amount is that in {held}"
-            ),
+            description,
             curves.residual,
         ));
     }

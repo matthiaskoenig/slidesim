@@ -437,8 +437,25 @@ impl<R: CellsReal> GpuCells<R> {
         let bile_flows = match &bile {
             None => None,
             Some((bile_blood, bile_flows)) => match R::flows_of(bile_flows) {
+                // The kernel reads the bile's buffers in the blood's context.
+                Some(f) if f.device.ordinal() != device.ordinal() => {
+                    return Err(super::other_device());
+                }
                 Some(f) if on_flows(bile_blood, f) => Some((Arc::clone(f), bile_blood.register)),
-                _ => return Err(super::other_bile()),
+                Some(_) => {
+                    return Err(super::invalid(
+                        "the cells link the bile of a transport on its own flows, got the bile \
+                         of other flows"
+                            .into(),
+                    ));
+                }
+                None => {
+                    return Err(super::invalid(format!(
+                        "the cells link the bile of a transport in the precision of the blood's, \
+                         {:?}, got the bile in another",
+                        R::PRECISION
+                    )));
+                }
             },
         };
         let stored = model.stored.len();

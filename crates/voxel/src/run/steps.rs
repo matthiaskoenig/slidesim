@@ -264,7 +264,7 @@ pub(super) fn steps(
                 .map(|cells| CellCurves::new(&cells.model));
             let balance = match (coupled, linked) {
                 (Some(blood), Some(bile)) if blood == i => Balance::WithBile(ids[bile].clone()),
-                (Some(blood), Some(bile)) if bile == i => Balance::InBlood(ids[blood].clone()),
+                (Some(_), Some(bile)) if bile == i => Balance::InBlood,
                 _ => Balance::Own,
             };
             Field {
@@ -518,6 +518,8 @@ fn cells_summary(cells: &CellRun, coupled: &FieldRun<'_>) -> VoxelCellsSummary {
         model: cells.spec.model.display().to_string(),
         field: coupled.spec.id.clone(),
         species: ids[model.blood_link().state].clone(),
+        bile_field: model.bile_link().map(|l| l.field.clone()),
+        bile_species: model.bile_link().map(|l| ids[l.state].clone()),
         states: model.stored.iter().map(|&k| ids[k].clone()).collect(),
         law: model.law.iter().map(|&(k, _)| ids[k].clone()).collect(),
         split_step: cells.spec.split_step,

@@ -313,6 +313,12 @@ pub struct VoxelCellsSummary {
     pub field: String,
     /// The species of the model that is the field in the voxel's blood.
     pub species: String,
+    /// The field of the bile the cells exchange with, the bile of each voxel; `None` (`null`)
+    /// without a link to a field of the bile phase.
+    pub bile_field: Option<String>,
+    /// The species of the model that is `bile_field` in the voxel's bile; `None` (`null`) without
+    /// a link to a field of the bile phase.
+    pub bile_species: Option<String>,
     /// The ids of the states each tissue voxel stores, every state of the model but the linked
     /// species (`species`, and the bile's species with a link to a field of the bile phase, which
     /// the fields hold), in the order of the model's states.

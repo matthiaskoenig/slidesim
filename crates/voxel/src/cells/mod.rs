@@ -456,11 +456,12 @@ fn other_transport() -> VoxelError {
 
 /// The error of a step with the bile of a transport other than the cells', or with a bile
 /// without a bile link or without one with it.
-pub(crate) fn other_bile() -> VoxelError {
+fn other_bile() -> VoxelError {
     invalid("the cells step with the bile of the transport they were made for".into())
 }
 
-/// The error of a bile's transport on another device than the blood's.
+/// The error of a bile's transport on another device than the blood's: the CPU and a CUDA
+/// device, or two CUDA devices.
 fn other_device() -> VoxelError {
     invalid("the cells link the blood and the bile of transports on one device".into())
 }

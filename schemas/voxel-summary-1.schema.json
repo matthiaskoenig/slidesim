@@ -327,6 +327,20 @@
           "format": "double",
           "type": "number"
         },
+        "bile_field": {
+          "description": "The field of the bile the cells exchange with, the bile of each voxel; `None` (`null`)\nwithout a link to a field of the bile phase.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bile_species": {
+          "description": "The species of the model that is `bile_field` in the voxel's bile; `None` (`null`) without\na link to a field of the bile phase.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "field": {
           "description": "The field of the blood the cells exchange with, the blood of each voxel.",
           "type": "string"

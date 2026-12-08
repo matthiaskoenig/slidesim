@@ -361,6 +361,8 @@ fn the_voxel_summary_schema_has_the_cells() {
         model: "../../models/gdeobdtpa_liver.xml".into(),
         field: "ged".into(),
         species: "ged_ext".into(),
+        bile_field: None,
+        bile_species: None,
         states: vec!["ged".into(), "ged_lumen".into(), "ged_bi".into()],
         law: vec!["ged_ext".into(), "ged".into(), "ged_lumen".into()],
         split_step: 5.0,

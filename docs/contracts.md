@@ -1111,9 +1111,11 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   there, and they and its lumen concentrations handed to the store's writer, which writes them on
   threads of its own while the steps go on).
 - `cells`: `null` for a study without cells; else the SBML `model` as the study names it, the
-  `field` the cells exchange with and the model's coupled `species`, the ids of the `states` each
-  tissue voxel stores (every state of the model but the coupled species, which the field holds)
-  and of the `law`, the conservation law holding the coupled species, the configured
+  `field` of the blood the cells exchange with and the model's coupled `species`, the
+  `bile_field` and `bile_species` of a link to a field of the bile phase (`null` without one),
+  the ids of the `states` each tissue voxel stores (every state of the model but the linked
+  species, which the fields hold) and of the `law`, the conservation law holding the linked
+  species, the configured
   `split_step` (s) and the `split_steps` taken (an output time inside a split step ends it
   early, so they can be more than `time.end / split_step`), the integration's `rtol` and
   `atol` (`cells.atol`, a concentration), its `steps_accepted` and `steps_rejected` over the

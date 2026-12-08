@@ -113,6 +113,7 @@ fn a_coupled_run_closes_its_balance_to_1e_12() {
         assert_eq!(summary_cells.split_steps, 12, "{mode}");
         assert_eq!(summary_cells.field, "ged");
         assert_eq!(summary_cells.species, "ged_ext");
+        assert_eq!(summary_cells.bile_field, None, "{mode}");
         assert!(summary_cells.steps_accepted > 0, "{mode}");
         assert!(summary.phases.cells > 0.0, "{mode}");
     }
@@ -571,6 +572,10 @@ fn a_bile_study_with_cells_balances_to_1e_12() {
     assert_eq!(
         (cells.field.as_str(), cells.species.as_str()),
         ("ged", "ged_ext")
+    );
+    assert_eq!(
+        (cells.bile_field.as_deref(), cells.bile_species.as_deref()),
+        (Some("ged_bile"), Some("ged_bi"))
     );
     assert_eq!(cells.states, ["tsim", "ged"]);
     for name in [

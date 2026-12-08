@@ -37,7 +37,7 @@ use zarrs::filesystem::FilesystemStore;
 mod common;
 
 use common::bile::bile_study;
-use common::cells::{bolus, cells_section, cubic};
+use common::cells::{bolus, cells_section, cubic, two_links};
 use common::reference::{Case, DEFAULT_DT};
 use common::studies;
 use common::sweep::{on_cuda, random_state};
@@ -1125,6 +1125,135 @@ fn a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double() {
             "ged.residual" | "ged_bile.residual" => 1.0,
             "ged.continuity" => scale_of("ged", "blood"),
             "ged_bile.continuity" => scale_of("ged_bile", "bile"),
+            _ => expected.iter().fold(0.0f64, |m, e| m.max(e.abs())),
+        };
+        let relative = match (difference, scale) {
+            (0.0, _) => 0.0,
+            (_, 0.0) => f64::INFINITY,
+            _ => difference / scale,
+        };
+        eprintln!("{name}: largest {scale:.6e}, relative difference {relative:.3e}");
+        if relative >= worst.0 {
+            worst = (relative, name.clone());
+        }
+    }
+    eprintln!(
+        "the largest relative difference of a total: {:.3e} ({})",
+        worst.0, worst.1
+    );
+    assert!(worst.0 <= 1e-10, "{worst:?}");
+}
+
+#[test]
+fn a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
+    // Set 10 trees at 1000 um with the bile phase and the variant of the gadoxetate model linked
+    // to the blood's field ged and the bile's field ged_bile, the bolus over 60 s in double, on
+    // the device and on the CPU, each solving its own perfusions to CELLS_PERFUSION_RTOL: the
+    // same split steps and step attempts; the balance of the law over both fields and the cells,
+    // the blood field's residual, within 1e-12 on both; and every total of the store within
+    // 1e-10 of the CPU's, relative to the largest magnitude of its time course (the residual
+    // absolute, each field's continuity on the balance's scale, the amount at time 0 of both
+    // fields and the cells and what entered since), as with one link.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let dir = scratch("bile-cells-double");
+    let (spec, study_dir) = two_links();
+    let model = study_dir.join(&spec.model).canonicalize().unwrap();
+    let study = bile_study(&dir, 1000.0, 0.0, &[0.0, 30.0, 60.0], |study| {
+        let mut cells = cells_section();
+        cells["model"] = Value::from(model.display().to_string());
+        cells["species"] = serde_json::to_value(&spec.species).unwrap();
+        cells["volumes"]["bile"] = Value::from("Vbi");
+        cells["split_step"] = Value::from(5.0);
+        study["cells"] = cells;
+        study["voxel"] = json!({
+            "precision": "double",
+            "inflow": bolus("trees"),
+            "curve_dt": 10.0,
+        });
+    });
+    let (gpu_out, cpu_out) = (dir.join("cuda"), dir.join("cpu"));
+    let rtol = CELLS_PERFUSION_RTOL;
+    let gpu =
+        run_with_perfusion_rtol(&study, &gpu_out, DeviceChoice::Cuda, Some(THREADS), rtol).unwrap();
+    let cpu =
+        run_with_perfusion_rtol(&study, &cpu_out, DeviceChoice::Cpu, Some(THREADS), rtol).unwrap();
+    assert_eq!(gpu.device.precision, Precision::Double);
+    let (gp, cp) = (&gpu.perfusion, &cpu.perfusion);
+    let (gb, cb) = (gp.bile.as_ref().unwrap(), cp.bile.as_ref().unwrap());
+    assert_eq!(
+        (gp.iterations, gb.iterations),
+        (cp.iterations, cb.iterations),
+        "the solves' iterations"
+    );
+    let (g, c) = (gpu.cells.as_ref().unwrap(), cpu.cells.as_ref().unwrap());
+    eprintln!(
+        "split steps {} / {}, step attempts accepted {} / {}, rejected {} / {}, projection \
+         {:.3e} / {:.3e} (GPU / CPU)",
+        g.split_steps,
+        c.split_steps,
+        g.steps_accepted,
+        c.steps_accepted,
+        g.steps_rejected,
+        c.steps_rejected,
+        g.projection,
+        c.projection
+    );
+    assert_eq!(
+        (g.split_steps, g.steps_accepted, g.steps_rejected),
+        (c.split_steps, c.steps_accepted, c.steps_rejected),
+        "the split steps and the step attempts accepted and rejected"
+    );
+    assert_eq!(g.bile_field.as_deref(), Some("ged_bile"));
+    for (on, summary) in [("GPU", &gpu), ("CPU", &cpu)] {
+        let residuals: Vec<f64> = summary.transport.iter().map(|t| t.residual).collect();
+        eprintln!("{on}: the residuals of ged and ged_bile {residuals:?}");
+        assert_eq!(
+            residuals[0], residuals[1],
+            "{on}: the bile's is the blood's"
+        );
+        assert!(residuals[0] <= 1e-12, "{on}: {residuals:?}");
+    }
+
+    let (on_gpu, on_cpu) = (totals(&gpu_out), totals(&cpu_out));
+    assert_eq!(
+        on_gpu.keys().collect::<Vec<_>>(),
+        on_cpu.keys().collect::<Vec<_>>()
+    );
+    assert!(!on_cpu.contains_key("ged_bile.residual"));
+    assert!(
+        *on_cpu["ged_bile.amount.bile"].last().unwrap() > 0.0,
+        "nothing excreted"
+    );
+    // The balance's scale: the amount at time 0 of both fields and the cells, and what entered
+    // since, at its largest.
+    let start: f64 = [
+        "ged.amount.blood",
+        "ged.amount.lumen",
+        "ged.amount.cells",
+        "ged_bile.amount.bile",
+        "ged_bile.amount.lumen",
+    ]
+    .map(|name| on_cpu[name][0])
+    .iter()
+    .sum();
+    let inflows: Vec<&Vec<f64>> = (on_cpu.iter())
+        .filter(|(name, _)| name.starts_with("ged.inflow.") || name.starts_with("ged_bile.inflow."))
+        .map(|(_, values)| values)
+        .collect();
+    let balance = (0..on_cpu["time"].len())
+        .map(|i| start + inflows.iter().map(|v| v[i]).sum::<f64>())
+        .fold(0.0f64, f64::max);
+    let mut worst = (0.0f64, String::new());
+    for (name, expected) in &on_cpu {
+        let actual = &on_gpu[name];
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        let difference = (actual.iter().zip(expected))
+            .map(|(a, e)| (a - e).abs())
+            .fold(0.0f64, f64::max);
+        let scale = match name.as_str() {
+            "ged.residual" => 1.0,
+            "ged.continuity" | "ged_bile.continuity" => balance,
             _ => expected.iter().fold(0.0f64, |m, e| m.max(e.abs())),
         };
         let relative = match (difference, scale) {

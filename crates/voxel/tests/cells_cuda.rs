@@ -1000,3 +1000,49 @@ fn two_links_in_float_drift_less_than_1e_6_per_hour() {
         "{drift:e} per hour, above the rounding of double"
     );
 }
+
+#[test]
+fn the_cells_refuse_a_bile_on_another_card() {
+    // The blood's transport on the first card and the bile's on a second: the cells' kernel
+    // would read the bile's buffers in the blood's context, so the cells are refused. Needs two
+    // cards (`CUDA_VISIBLE_DEVICES` showing two); with one it says so and passes.
+    let Some(dev) = cuda_or_skip() else { return };
+    let other = match CudaDevice::open(1) {
+        Ok(other) => other,
+        Err(e) => {
+            eprintln!("SKIP: no second CUDA device ({e})");
+            return;
+        }
+    };
+    let (spec, dir) = two_links();
+    let model = Arc::new(CellModel::load(&spec, &fields(), &dir).unwrap());
+    let fractions = tissue_fractions();
+    let (problem, flow) = tissue_box(|i| fractions[i]);
+    let options = VoxelOptions::default();
+    let single = Precision::Single;
+    let mut blood = on_cuda(
+        &problem,
+        &flow,
+        &still_field(0.5),
+        &options,
+        BOX_SPLIT,
+        &dev,
+        single,
+    );
+    let mut bile = on_cuda(
+        &bile_of(&problem),
+        &flow,
+        &still_bile(0.1),
+        &options,
+        BOX_SPLIT,
+        &other,
+        single,
+    );
+    let error = Cells::new(model, &mut blood, Some(&mut bile), BILE, 1, single).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the cells link the blood and the bile of transports on one device"),
+        "{error}"
+    );
+}

@@ -863,6 +863,21 @@ fn links_in_different_laws_are_refused() {
         ),
         "{message}"
     );
+    // B degraded, in no law at all.
+    let lost = inline_model(
+        &compartments,
+        &species,
+        &[(&["S"], &["P"]), (&["B"], &[])],
+        "",
+    );
+    let message = refusal(load_two_links("bile_in_no_law", &lost));
+    assert!(
+        message.contains(
+            "the cells' bile species 'B' is in no conservation law of the model: the voxel \
+             closes through the law of the blood species 'S'"
+        ),
+        "{message}"
+    );
     let one = inline_model(
         &compartments,
         &species,
@@ -1000,5 +1015,27 @@ fn a_start_which_reads_a_volume_or_an_amount_is_refused() {
         if name == "state_from_parameter" {
             assert_eq!(model.initial[state("y")], CellInitial::Value(0.25));
         }
+    }
+}
+
+#[test]
+fn a_start_reading_a_study_parameter_starts_at_the_study_value() {
+    // P's initial concentration and y's start are the parameter c (0.25 in the model): with c
+    // set to 0.5 by the study, the voxels start where the study's model starts, at 0.5, not at
+    // the model's default; c's own start in the model (from Vb) gives way to the study's value.
+    let ci = |id: &str| format!("<ci>{id}</ci>");
+    let starts = [("P", ci("c")), ("y", ci("c")), ("c", ci("Vb"))];
+    let assignments: Vec<(&str, &str)> = starts.iter().map(|(s, m)| (*s, m.as_str())).collect();
+    let sbml = with_starts(&initial_assignments(&assignments));
+    let c = |value: f64| CellParameter {
+        id: "c".into(),
+        value: Coefficient::Constant(value),
+        replace: None,
+    };
+    for (value, name) in [(0.5, "study_start_half"), (0.25, "study_start_quarter")] {
+        let model = load_inline(name, &sbml, vec![c(value)]).unwrap();
+        let state = |id: &str| model.source.state_ids.iter().position(|s| s == id).unwrap();
+        assert_eq!(model.initial[state("P")], CellInitial::Concentration(value));
+        assert_eq!(model.initial[state("y")], CellInitial::Value(value));
     }
 }
