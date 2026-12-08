@@ -4,6 +4,8 @@ on:
   push:
     # feature branches are built through their pull request
     branches: [main]
+    # a release: the job release puts the browser bundle of the lobule on it
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -83,6 +85,51 @@ jobs:
           # the page's folder: the site's build puts docs/viewer/page.js and page.css in place
           path: bundle/demo/lobule
           retention-days: 7
+
+  release:
+    # The browser bundle of the lobule demo, on the release of the tag.
+    #
+    # Other projects draw the lobule with the viewer of this one: they hold `<slidesim-viewer>`
+    # and the wasm behind it, and they cannot build either, because that needs a Rust
+    # toolchain, wasi-sdk and the native dependencies of this repository. So the bundle the job
+    # bundle already builds travels with a release, as one archive: the viewer and the wasm are
+    # built together and a mixture of two builds is not a thing that runs.
+    #
+    # One archive rather than several, and a sha256 beside it, because what takes it checks the
+    # archive against that sum before unpacking anything.
+    name: release
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write  # put the archive on the release of the tag
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: lobule-demo
+          path: lobule
+      - name: Pack the bundle
+        # Under `slidesim/`, which is the folder the application unpacks it into: what takes it
+        # runs one `tar -x` into its public folder and moves nothing afterwards.
+        run: |
+          mkdir -p pack/slidesim
+          cp -R lobule/. pack/slidesim/
+          archive="slidesim-lobule-${{ github.ref_name }}.tar.gz"
+          tar -czf "$archive" -C pack slidesim
+          sha256sum "$archive" > "$archive.sha256"
+          ls -l "$archive" "$archive.sha256"
+      - name: Say what is in it
+        # The files another project asks for by name. A bundle which lost one of them is a
+        # release which installs and then draws nothing, so it is listed here where a release
+        # can be read rather than discovered at a table.
+        run: tar -tzf "slidesim-lobule-${{ github.ref_name }}.tar.gz" | sort | head -40
+      - name: Put it on the release
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3  # v3.0.4
+        with:
+          files: |
+            slidesim-lobule-${{ github.ref_name }}.tar.gz
+            slidesim-lobule-${{ github.ref_name }}.tar.gz.sha256
 
   example:
     # The viewer's pages (docs/viewer/app, docs/viewer/app3d and docs/viewer/vessels) with their
