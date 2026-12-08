@@ -10,19 +10,35 @@ pub enum VoxelError {
     /// The vessel set cannot be read.
     #[error("vessel set: {0}")]
     Vessels(#[from] vessels::VesselError),
-    /// A count past what the engine holds: past its 32-bit indices (the voxels of a grid that
-    /// carries a vessel graph, the vessel pieces of the graph, the cells and faces of the
-    /// transport).
+    /// A count past what the engine holds: past its 32-bit indices (the voxels of a card's slab
+    /// with its halo, the vessel pieces of the graph, the cells and faces of the transport).
     #[error("at least {count} {what}, more than the {limit} {within}")]
     Capacity {
-        /// What is counted.
-        what: &'static str,
+        /// What is counted, naming the card whose slab holds it where the limit is a card's:
+        /// "voxels of card 0's slab with its halo".
+        what: String,
         /// The count reached.
         count: u64,
         /// The most there may be.
         limit: u64,
         /// What sets the limit, after the limit: "a 32-bit index holds".
         within: &'static str,
+    },
+    /// The grid cannot be cut into the parts asked for along an axis: every part is a run of
+    /// whole groups of [`crate::partition::ALIGN`] layers, and the axis has fewer groups than
+    /// parts ([`crate::partition::Partition::new`]).
+    #[error(
+        "cannot cut the {voxels} voxels along {axis} into {parts} parts at multiples of {align} \
+         voxels: each part needs at least {align}",
+        align = crate::partition::ALIGN
+    )]
+    Partition {
+        /// The axis, `x`, `y` or `z`.
+        axis: char,
+        /// The voxels along the axis that are cut.
+        voxels: usize,
+        /// The parts asked for.
+        parts: usize,
     },
     /// A tree's graph is not a tree the engine can simulate; the message names the nodes or
     /// segments.
@@ -197,6 +213,19 @@ pub enum VoxelError {
         /// The magnitudes `S` in um^3/s.
         magnitude: f64,
     },
+    /// The sweep cut into the parts of a partition still changed a value across a cut after the
+    /// most passes a step may take.
+    #[error("the sweep of field '{field}' did not settle after {passes} passes across the cuts")]
+    Passes {
+        /// The id of the field.
+        field: String,
+        /// The passes taken.
+        passes: u32,
+    },
+    /// The exchange between cards failed or was aborted by a rank that failed
+    /// ([`crate::partition::Exchange`]).
+    #[error("the exchange between cards: {0}")]
+    Exchange(String),
     /// The study or the scene is invalid.
     #[error(transparent)]
     Contract(#[from] contracts::ContractError),

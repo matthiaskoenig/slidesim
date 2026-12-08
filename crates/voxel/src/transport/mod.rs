@@ -41,9 +41,16 @@
 pub(crate) mod device_plan;
 pub(crate) mod gpu;
 pub mod order;
+pub(crate) mod parts;
+pub(crate) mod pass_loop;
 pub(crate) mod plan;
 pub(crate) mod pyramid;
-mod sweep;
+pub(crate) mod sweep;
+
+/// The sums of the in-flows into a ball's node from one of its wells and of their terms `q u'`
+/// per 32 rows of the well's box, by (well, chunk) ascending: `[q, q u']` each
+/// ([`crate::testing::sweep_ball_chunks`]).
+pub type BallChunkSums = Vec<((u32, u32), [f64; 2])>;
 mod wells;
 
 use std::sync::Arc;
@@ -53,6 +60,7 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use crate::cuda::download::Download;
+use crate::partition::Partition;
 use crate::store::{FieldLevels, multiscale};
 use crate::{PerfusionProblem, VoxelError};
 
@@ -61,7 +69,7 @@ pub use order::{OrderTimes, SweepOrder};
 pub use plan::{Boundary, DIFFUSION_SAFETY, InflowTable, PlanSizes, TransportPlan, check_step};
 
 use device_plan::FlowsIn;
-use plan::{NONE, TissueCoefficients};
+use plan::{NO_VOXEL, NONE, TissueCoefficients};
 
 /// The amounts of the field in the two compartments the blood carries it in, in mM um^3.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,6 +78,18 @@ pub struct Amounts {
     pub blood: f64,
     /// In the lumen of the trees: `sum S_n u_n` over the vessel nodes.
     pub lumen: f64,
+}
+
+/// The sums of a transport's sweep per part, before they are combined in the fixed tree
+/// ([`crate::reduce`]): the parts are the bricks of the grid (their tissue cells), then the chunks
+/// of 4096 nodes. For the tests, which compare a device's parts with the CPU's bit for bit.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct SumParts {
+    /// The amount `sum S u` of each part at the current state.
+    pub amounts: Vec<crate::reduce::Neumaier>,
+    /// The compensation's amount of each part since time 0.
+    pub continuity: Vec<crate::reduce::Neumaier>,
 }
 
 /// The amounts of the field that crossed each boundary since time 0, in mM um^3, in the order of
@@ -152,15 +172,110 @@ impl PendingLevels {
     }
 }
 
+/// The passes of the steps of a transport so far ([`Transport::passes`]): those of a sweep cut
+/// into the parts of a partition ([`Transport::on_parts`]), each 0 before its first step; 1 each
+/// of a sweep of the whole grid.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PassStats {
+    /// The fewest passes of a step.
+    pub min: u32,
+    /// The mean passes of a step.
+    pub mean: f64,
+    /// The most passes of a step.
+    pub max: u32,
+}
+
+/// The state of a sweep on the CPU: of the whole grid, or cut into the parts of a partition.
+#[derive(Debug)]
+enum CpuState {
+    /// The sweep of the whole grid.
+    Whole(Box<sweep::Sweep>),
+    /// The sweep cut into parts, one rank per card.
+    Parts(Box<parts::Parts>),
+}
+
+impl CpuState {
+    /// The concentration of each cell in mM, in the order of [`Transport::state`].
+    fn u(&self) -> &[f64] {
+        match self {
+            CpuState::Whole(sweep) => &sweep.u,
+            CpuState::Parts(parts) => &parts.u,
+        }
+    }
+
+    /// The concentrations to set, in the order of [`Transport::state`]: cut into parts, they reach
+    /// the parts before the next step.
+    fn u_mut(&mut self) -> &mut [f64] {
+        match self {
+            CpuState::Whole(sweep) => &mut sweep.u,
+            CpuState::Parts(parts) => parts.values_mut(),
+        }
+    }
+
+    /// One step of `plan` of `h` s from `t` on the threads of `pool`. A partitioned step runs its
+    /// ranks on threads of their own, which install their sweeps into `pool`; it runs on the
+    /// caller's thread, since a worker of `pool` waiting for the ranks would leave them one
+    /// thread fewer, none on a pool of one.
+    ///
+    /// Errors: those of a partitioned step ([`pass_loop::step_on_rank`]).
+    fn step(
+        &mut self,
+        pool: &ThreadPool,
+        plan: &TransportPlan,
+        t: f64,
+        h: f64,
+    ) -> Result<(), VoxelError> {
+        match self {
+            CpuState::Whole(sweep) => {
+                pool.install(|| sweep.step(plan, t, h));
+                Ok(())
+            }
+            CpuState::Parts(parts) => parts.step(t, h),
+        }
+    }
+
+    /// The amounts that entered and left through each boundary since time 0.
+    fn totals(&self, plan: &TransportPlan) -> (Vec<f64>, Vec<f64>) {
+        match self {
+            CpuState::Whole(sweep) => sweep.totals(plan),
+            CpuState::Parts(parts) => parts.totals(),
+        }
+    }
+
+    /// The compensation's amount of each brick of the grid, then of each chunk of the nodes,
+    /// since time 0.
+    fn continuity_parts(&self) -> Vec<crate::reduce::Neumaier> {
+        match self {
+            CpuState::Whole(sweep) => sweep.continuity_parts().to_vec(),
+            CpuState::Parts(parts) => parts.continuity_parts(),
+        }
+    }
+
+    /// The passes of the steps so far.
+    fn passes(&self) -> PassStats {
+        match self {
+            CpuState::Whole(_) => ONE_PASS,
+            CpuState::Parts(parts) => parts.passes(),
+        }
+    }
+}
+
+/// The passes of every step of a sweep of the whole grid.
+const ONE_PASS: PassStats = PassStats {
+    min: 1,
+    mean: 1.0,
+    max: 1,
+};
+
 /// Where a transport runs and its state there.
 #[derive(Debug)]
 enum Backend {
     /// The CPU, on a rayon pool of its threads.
     Cpu {
-        /// The pool.
-        pool: ThreadPool,
+        /// The pool, shared with the parts of a partitioned sweep.
+        pool: Arc<ThreadPool>,
         /// The state.
-        state: Box<sweep::Sweep>,
+        state: CpuState,
         /// The finite volumes and the step, shared with the cells coupled to the transport
         /// ([`crate::cells::Cells`]).
         plan: Arc<TransportPlan>,
@@ -268,6 +383,26 @@ fn invalid(message: String) -> VoxelError {
     VoxelError::Contract(ContractError::Invalid(message))
 }
 
+/// The rayon pool of `threads` threads of a transport of `plan` on the CPU.
+///
+/// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_step`]) and
+/// 0 threads; [`VoxelError::Solver`] where the pool cannot be built.
+fn cpu_pool(plan: &TransportPlan, threads: usize) -> Result<ThreadPool, VoxelError> {
+    if plan.dt.is_nan() {
+        return Err(invalid(
+            "the transport's plan has no step yet: give it one with TransportPlan::with_step"
+                .into(),
+        ));
+    }
+    if threads == 0 {
+        return Err(invalid(
+            "a CPU device needs at least 1 thread, got 0 threads".into(),
+        ));
+    }
+    (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
+        .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))
+}
+
 impl Transport {
     /// The transport of `plan` on the CPU at time 0 on a rayon pool of `threads` threads, every
     /// cell at the field's initial concentration, in double precision: the reference.
@@ -275,21 +410,45 @@ impl Transport {
     /// Errors: [`VoxelError::Contract`] for a plan without a step ([`TransportPlan::with_step`])
     /// and 0 threads; [`VoxelError::Solver`] where the pool cannot be built.
     pub fn new(plan: TransportPlan, threads: usize) -> Result<Transport, VoxelError> {
-        if plan.dt.is_nan() {
-            return Err(invalid(
-                "the transport's plan has no step yet: give it one with TransportPlan::with_step"
-                    .into(),
-            ));
+        let pool = cpu_pool(&plan, threads)?;
+        let state = CpuState::Whole(Box::new(sweep::Sweep::new(&plan)));
+        Ok(Transport::on_cpu_with(Arc::new(plan), pool, state))
+    }
+
+    /// The transport of `plan` on the CPU at time 0 as [`Transport::new`], its sweep cut into the
+    /// parts of `partition`: one rank per card on a host thread of its own, the ranks exchanging
+    /// what crosses the cuts on a [`crate::partition::HostExchange`], each rank's blocks on it,
+    /// their sweeps on a rayon pool of `threads` threads. Every result equals
+    /// [`Transport::new`]'s bit for bit; [`Transport::passes`] counts the passes of its steps.
+    ///
+    /// Errors: those of [`Transport::new`]; [`VoxelError::Contract`] for a partition of another
+    /// grid.
+    pub fn on_parts(
+        plan: TransportPlan,
+        partition: &Partition,
+        threads: usize,
+    ) -> Result<Transport, VoxelError> {
+        if partition.dims() != plan.dims {
+            return Err(invalid(format!(
+                "a partition of a grid of {:?} voxels for a plan of {:?}",
+                partition.dims(),
+                plan.dims
+            )));
         }
-        if threads == 0 {
-            return Err(invalid(
-                "a CPU device needs at least 1 thread, got 0 threads".into(),
-            ));
-        }
-        let pool = (rayon::ThreadPoolBuilder::new().num_threads(threads).build())
-            .map_err(|e| VoxelError::Solver(format!("a pool of {threads} threads: {e}")))?;
-        let state = Box::new(sweep::Sweep::new(&plan));
-        Ok(Transport {
+        let pool = Arc::new(cpu_pool(&plan, threads)?);
+        let plan = Arc::new(plan);
+        let parts = pool.install(|| parts::Parts::new(&plan, partition, &pool));
+        let state = CpuState::Parts(Box::new(parts));
+        Ok(Transport::on_cpu_with(plan, pool, state))
+    }
+
+    /// The transport of `plan` on the CPU at time 0 with the pool `pool` and the state `state`.
+    fn on_cpu_with(
+        plan: Arc<TransportPlan>,
+        pool: impl Into<Arc<ThreadPool>>,
+        state: CpuState,
+    ) -> Transport {
+        Transport {
             field: plan.field.clone(),
             dt: plan.dt,
             bound: plan.bound,
@@ -299,14 +458,14 @@ impl Transport {
             dims: plan.dims,
             boundaries: plan.boundaries.clone(),
             backend: Backend::Cpu {
-                pool,
+                pool: pool.into(),
                 state,
-                plan: Arc::new(plan),
+                plan,
             },
             time: 0.0,
             steps: 0,
             longest: 0.0,
-        })
+        }
     }
 
     /// The transport of `field` through `problem` with `options` on the flows `flows` built on a
@@ -351,7 +510,7 @@ impl Transport {
             )));
         }
         let dims = problem.grid.dims;
-        plan::step_within(&field.id, dt, f64::INFINITY, NONE, dims)?;
+        plan::step_within(&field.id, dt, f64::INFINITY, NO_VOXEL, dims)?;
         let (advect, initial) = (field.advection, field.initial);
         let state: Box<dyn gpu::DeviceTransport> = match &flows.inner {
             FlowsIn::Single(f) => {
@@ -367,7 +526,7 @@ impl Transport {
         if dt > bound {
             // The host names the voxel of the worst cell, the bound its own.
             check_step(problem, field, dt)?;
-            plan::step_within(&field.id, dt, bound, NONE, dims)?;
+            plan::step_within(&field.id, dt, bound, NO_VOXEL, dims)?;
         }
         let depth = match (advect, cells) {
             (_, 0) => 0,
@@ -398,8 +557,9 @@ impl Transport {
     /// sliver of a step, and no step above its step).
     ///
     /// Errors: [`VoxelError::Contract`] for a `t_end` that is not finite or before the time;
-    /// [`VoxelError::Cuda`] where a copy or a launch on a CUDA device fails (the time then stays
-    /// where it was, the state is undefined).
+    /// [`VoxelError::Cuda`] where a copy or a launch on a CUDA device fails, and
+    /// [`VoxelError::Passes`] where a step of a partitioned sweep does not settle (the time then
+    /// stays where it was, the state is undefined).
     pub fn advance(&mut self, t_end: f64) -> Result<(), VoxelError> {
         self.advance_with(t_end, |_, _, _| Ok(()))
     }
@@ -431,11 +591,9 @@ impl Transport {
             each(t + h, *steps, wait)
         };
         match &mut self.backend {
-            Backend::Cpu { pool, state, plan } => pool.install(|| {
-                steps_to(start, t_end, dt, |t, h| {
-                    state.step(plan, t, h);
-                    count(t, h, &|| Ok(()))
-                })
+            Backend::Cpu { pool, state, plan } => steps_to(start, t_end, dt, |t, h| {
+                state.step(pool, plan, t, h)?;
+                count(t, h, &|| Ok(()))
             })?,
             Backend::Cuda { state, .. } => steps_to(start, t_end, dt, |t, h| {
                 state.step(boundaries, t, h)?;
@@ -481,6 +639,17 @@ impl Transport {
         self.longest
     }
 
+    /// The passes of the steps so far: of a sweep cut into the parts of a partition
+    /// ([`Transport::on_parts`]), the fewest, the mean and the most of a step until no value
+    /// received across a cut changed; 1 each for a sweep of the whole grid, on the CPU or a CUDA
+    /// device.
+    pub fn passes(&self) -> PassStats {
+        match &self.backend {
+            Backend::Cpu { state, .. } => state.passes(),
+            Backend::Cuda { .. } => ONE_PASS,
+        }
+    }
+
     /// The plan on the CPU, `None` on a CUDA device, whose flows are on the device.
     pub fn plan(&self) -> Option<&TransportPlan> {
         match &self.backend {
@@ -493,7 +662,7 @@ impl Transport {
     /// the plan; `None` on a CUDA device.
     pub(crate) fn on_cpu(&self) -> Option<(&[f64], &TransportPlan)> {
         match &self.backend {
-            Backend::Cpu { state, plan, .. } => Some((&state.u, plan)),
+            Backend::Cpu { state, plan, .. } => Some((state.u(), plan)),
             Backend::Cuda { .. } => None,
         }
     }
@@ -503,7 +672,7 @@ impl Transport {
     pub(crate) fn blood(&mut self) -> Blood<'_> {
         match &mut self.backend {
             Backend::Cpu { state, plan, .. } => Blood::Cpu {
-                u: &mut state.u[..plan.tissue_cells],
+                u: &mut state.u_mut()[..plan.tissue_cells],
                 plan,
             },
             Backend::Cuda { state, flows } => Blood::Cuda {
@@ -569,7 +738,9 @@ impl Transport {
     /// Errors: those of [`Transport::state`].
     pub fn tissue(&self) -> Result<Vec<f32>, VoxelError> {
         match &self.backend {
-            Backend::Cpu { state, plan, pool } => Ok(pool.install(|| voxel_values(state, plan))),
+            Backend::Cpu { state, plan, pool } => {
+                Ok(pool.install(|| voxel_values(state.u(), plan)))
+            }
             Backend::Cuda { state, .. } => state.tissue(),
         }
     }
@@ -594,7 +765,7 @@ impl Transport {
             Backend::Cpu { pool, state, plan } => Ok(PendingLevels::ready(
                 first,
                 pool.install(|| {
-                    let values = voxel_values(state, plan);
+                    let values = voxel_values(state.u(), plan);
                     let weights: Vec<f32> = (plan.tissue.par_iter())
                         .map(|&t| (plan.porosity * f64::from(t)) as f32)
                         .collect();
@@ -610,7 +781,7 @@ impl Transport {
     /// Errors: those of [`Transport::state`].
     pub fn nodes(&self) -> Result<Vec<f32>, VoxelError> {
         match &self.backend {
-            Backend::Cpu { state, plan, .. } => Ok((state.u[plan.tissue_cells..].iter())
+            Backend::Cpu { state, plan, .. } => Ok((state.u()[plan.tissue_cells..].iter())
                 .map(|&u| u as f32)
                 .collect()),
             Backend::Cuda { state, .. } => state.nodes(),
@@ -624,7 +795,7 @@ impl Transport {
     /// Errors: [`VoxelError::Cuda`] where the copy from a CUDA device fails.
     pub fn state(&self) -> Result<Vec<f64>, VoxelError> {
         match &self.backend {
-            Backend::Cpu { state, .. } => Ok(state.u.clone()),
+            Backend::Cpu { state, .. } => Ok(state.u().to_vec()),
             Backend::Cuda { state, .. } => state.state(),
         }
     }
@@ -641,7 +812,7 @@ impl Transport {
     #[doc(hidden)]
     pub fn registers(&self) -> Result<Vec<f64>, VoxelError> {
         match &self.backend {
-            Backend::Cpu { state, .. } => Ok(vec![0.0; state.u.len()]),
+            Backend::Cpu { state, .. } => Ok(vec![0.0; state.u().len()]),
             Backend::Cuda { state, .. } => state.registers(),
         }
     }
@@ -667,7 +838,7 @@ impl Transport {
             )));
         }
         match &mut self.backend {
-            Backend::Cpu { state, .. } => state.u.copy_from_slice(values),
+            Backend::Cpu { state, .. } => state.u_mut().copy_from_slice(values),
             Backend::Cuda { state, .. } => state.set_state(values)?,
         }
         Ok(())
@@ -678,10 +849,60 @@ impl Transport {
     /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
     pub fn amounts(&self) -> Result<Amounts, VoxelError> {
         let (blood, lumen) = match &self.backend {
-            Backend::Cpu { pool, state, plan } => pool.install(|| state.amounts(plan)),
+            Backend::Cpu { pool, state, plan } => pool.install(|| sweep::amounts(plan, state.u())),
             Backend::Cuda { state, .. } => state.amounts()?,
         };
         Ok(Amounts { blood, lumen })
+    }
+
+    /// The rate `q_in / S` of each cell in 1/s, whose greatest times the step is the Courant
+    /// number ([`Transport::courant`]), for the tests ([`crate::testing::sweep_rates`]): on the
+    /// CPU from the plan's in-flows ([`TransportPlan::in_flows`]), which are 0 where the field is
+    /// not advected (its plan carries no flows, [`TransportPlan::new`]); on a CUDA device 0
+    /// there too, as its kernel does not read the flows of a field that is not advected.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
+    pub(crate) fn rates(&self) -> Result<Vec<f64>, VoxelError> {
+        match &self.backend {
+            Backend::Cpu { pool, plan, .. } => Ok(pool.install(|| {
+                let in_flows = plan.in_flows();
+                (in_flows.iter().zip(plan.storage()))
+                    .map(|(q, s)| q / s)
+                    .collect()
+            })),
+            Backend::Cuda { state, .. } => state.rates(),
+        }
+    }
+
+    /// The sums of the in-flows into each ball's node from one of its wells and of their terms
+    /// `q u'` per 32 rows of the well's box in the last step, by well and chunk, for the tests
+    /// ([`crate::testing::sweep_ball_chunks`]): a CUDA device's tasks' sums as it holds them, on
+    /// the CPU from the cells' values ([`sweep::ball_chunk_sums`]); of the nodes some ball's link
+    /// flows into.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails.
+    pub(crate) fn ball_chunk_sums(&self) -> Result<BallChunkSums, VoxelError> {
+        match &self.backend {
+            Backend::Cpu { pool, plan, .. } => {
+                let next = self.state()?;
+                Ok(pool.install(|| sweep::ball_chunk_sums(plan, &next)))
+            }
+            Backend::Cuda { state, .. } => state.ball_chunk_sums(),
+        }
+    }
+
+    /// The sweep's sums per part before they are combined, for the tests
+    /// ([`crate::testing::sweep_parts`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
+    pub(crate) fn sum_parts(&self) -> Result<SumParts, VoxelError> {
+        match &self.backend {
+            Backend::Cpu { pool, state, plan } => Ok(SumParts {
+                amounts: pool.install(|| sweep::amount_parts(plan, state.u())),
+                continuity: state.continuity_parts(),
+            }),
+            Backend::Cuda { state, .. } => state.sum_parts(),
+        }
     }
 
     /// The amounts that entered and left through each boundary since time 0, and the amount
@@ -702,7 +923,11 @@ impl Transport {
         let (inflow, outflow, continuity) = match &self.backend {
             Backend::Cpu { state, plan, .. } => {
                 let (inflow, outflow) = state.totals(plan);
-                (inflow, outflow, state.continuity())
+                (
+                    inflow,
+                    outflow,
+                    sweep::continuity(&state.continuity_parts()),
+                )
             }
             Backend::Cuda { state, .. } => state.totals()?,
         };
@@ -714,11 +939,10 @@ impl Transport {
     }
 }
 
-/// The concentration of each voxel's blood of the CPU's sweep `state` over `plan`, `f32::NAN`
+/// The concentration of each voxel's blood of the CPU's values `u` of `plan`'s cells, `f32::NAN`
 /// where the voxel is no cell or its value is NaN ([`as_value`]), on the threads of the rayon
 /// pool it is called in.
-fn voxel_values(state: &sweep::Sweep, plan: &TransportPlan) -> Vec<f32> {
-    let u = &state.u;
+fn voxel_values(u: &[f64], plan: &TransportPlan) -> Vec<f32> {
     (plan.voxel_cell.par_iter())
         .map(|&c| {
             if c == NONE {

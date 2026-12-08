@@ -4,6 +4,7 @@
 use super::{BALL, BEAD, DeviceFlows, FACES, Flows, FlowsIn, NODE, download};
 use crate::VoxelError;
 use crate::cuda::Real;
+use crate::reduce;
 use crate::transport::plan::NONE;
 
 /// Where a flow into a cell comes from ([`FlowsView::in_flows`]).
@@ -29,6 +30,11 @@ pub struct FlowsView {
     pub in_flows: Vec<Vec<(Upwind, f64)>>,
     /// The continuity residual of each cell as the device holds it.
     pub continuity: Vec<f64>,
+    /// The number of the links into each node whose balls flow into it, per segment of its
+    /// wells' boxes' rows ([`crate::wells::segments`]): its wells in their order, each box's
+    /// segments row after row, each row's left to right; none for another cell
+    /// ([`crate::transport::TransportPlan::ball_segment_links`]).
+    pub segment_links: Vec<Vec<u32>>,
 }
 
 impl DeviceFlows {
@@ -39,6 +45,15 @@ impl DeviceFlows {
         match &self.inner {
             FlowsIn::Single(f) => f.view(),
             FlowsIn::Double(f) => f.view(),
+        }
+    }
+
+    /// The boundary faces in the order the totals sum them in and the bead links' keys, as the
+    /// build read them back ([`Flows::bound_order`], [`Flows::bound_keys`]).
+    pub(crate) fn boundary_order(&self) -> (&[u32], &[u64]) {
+        match &self.inner {
+            FlowsIn::Single(f) => (&f.bound_order, &f.bound_keys),
+            FlowsIn::Double(f) => (&f.bound_order, &f.bound_keys),
         }
     }
 }
@@ -82,14 +97,14 @@ impl<R: Real> Flows<R> {
         let node_flow = download(d, &self.node_flow, 0..entries, what)?;
         let links = match &self.wells {
             Some(w) => {
-                let rows = w.row_start.slice.len();
-                let row_start = download(d, &w.row_start, 0..rows, what)?;
-                let total = *row_start.last().unwrap_or(&0) as usize;
+                let segments = w.segment_start.slice.len();
+                let segment_start = download(d, &w.segment_start, 0..segments, what)?;
+                let total = *segment_start.last().unwrap_or(&0) as usize;
                 Some((
                     download(d, &w.csr.start, 0..c + 1, what)?,
                     download(d, &w.csr.index, 0..total, what)?,
                     download(d, &w.flow, 0..total, what)?,
-                    row_start,
+                    segment_start,
                     download(d, &w.rows, 0..w.count, what)?,
                     download(d, &w.node_start, 0..n + 1, what)?,
                     download(d, &w.node_wells, 0..w.count, what)?,
@@ -98,11 +113,20 @@ impl<R: Real> Flows<R> {
             None => None,
         };
         let slot_cell = self.slot_cells();
-        let mut in_flows = vec![Vec::new(); c];
+        // The residuals are in the order of the bricks ([`Flows::residual`]): each brick's
+        // tissue cells by their position in it, then the nodes.
         let mut continuity = vec![0.0; c];
+        let dims = self.sizes.dims;
+        let bricks = reduce::brick_count(dims) as u64;
+        let tissue = (0..bricks).flat_map(|b| reduce::brick_voxels(dims, b));
+        let slots = (tissue.map(|v| self.voxel_slot[v as usize])).filter(|&s| s != NONE);
+        for (at, s) in slots.chain(self.node_slot.iter().copied()).enumerate() {
+            continuity[slot_cell[s as usize] as usize] = residual[at].to_f64();
+        }
+        let mut in_flows = vec![Vec::new(); c];
+        let mut segment_links = vec![Vec::new(); c];
         for s in 0..c {
             let cell = slot_cell[s] as usize;
-            continuity[cell] = residual[s].to_f64();
             let w = word[s];
             let into = &mut in_flows[cell];
             if w & NODE == 0 {
@@ -143,17 +167,22 @@ impl<R: Real> Flows<R> {
                     let from = Upwind::Cell(slot_cell[node_from[e] as usize]);
                     into.push((from, node_flow[e].to_f64()));
                 }
-                if let (true, Some((_, index, q, row_start, rows, node_well_start, node_wells))) =
-                    (w & BALL != 0, &links)
+                if let (
+                    true,
+                    Some((_, index, q, segment_start, rows, node_well_start, node_wells)),
+                ) = (w & BALL != 0, &links)
                 {
                     for &well in &node_wells
                         [node_well_start[node] as usize..node_well_start[node + 1] as usize]
                     {
                         let r = rows[well as usize];
-                        let (first, end) = (r.first as usize, (r.first + r.count) as usize);
-                        for e in row_start[first] as usize..row_start[end] as usize {
+                        let first = r.first as usize;
+                        let end = first + r.count as usize * r.segments as usize;
+                        for e in segment_start[first] as usize..segment_start[end] as usize {
                             into.push((Upwind::Cell(slot_cell[index[e] as usize]), q[e].to_f64()));
                         }
+                        segment_links[cell]
+                            .extend((first..end).map(|g| segment_start[g + 1] - segment_start[g]));
                     }
                 }
                 for e in node_split[node] as usize..node_start[node + 1] as usize {
@@ -168,6 +197,7 @@ impl<R: Real> Flows<R> {
             offsets,
             in_flows,
             continuity,
+            segment_links,
         })
     }
 }

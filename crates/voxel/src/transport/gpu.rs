@@ -18,13 +18,14 @@
 //! flows unread.
 //!
 //! A step is one launch per wavefront, then the boundary faces' amounts and the compensation's
-//! amount per block of slots, captured once into a CUDA graph: the step, the buffers of the
-//! values and the boundaries' inflow at the step's start and end are read from a buffer written
-//! before each launch of the graph, so one graph serves every step. The boundary faces' amounts
-//! (R27) and the compensation's per block stay on the device as compensated sums, merged on the
-//! host in the CPU's order when asked for; the amounts are summed per block of slots on the
-//! device and merged so too (in the order of the slots, not the CPU's cells: the CPU's bits in
-//! the values, not in the amounts).
+//! amount per brick of the grid and per chunk of the nodes, captured once into a CUDA graph: the
+//! step, the buffers of the values and the boundaries' inflow at the step's start and end are
+//! read from a buffer written before each launch of the graph, so one graph serves every step.
+//! The boundary faces' amounts (R27) and the compensation's per brick and chunk stay on the
+//! device as compensated sums, combined on the host in the CPU's order when asked for; the
+//! amounts are summed per brick and chunk on the device and combined so too. Every sum over the
+//! cells has the shape of [`crate::reduce`], through the voxels' slots ([`Flows::voxel_slots`])
+//! and the nodes': in double the CPU's bits in the values and in the amounts alike.
 
 use std::sync::{Arc, Mutex};
 
@@ -35,13 +36,12 @@ use rayon::prelude::*;
 
 use super::device_plan::{Flows, Wavefront, address, download};
 use super::plan::{Boundary, NONE, TissueCoefficients};
-use super::sweep::{CONTINUITY_LANES, merged};
-use super::{DeviceBlood, PendingLevels};
+use super::sweep::boundary_totals;
+use super::{BallChunkSums, DeviceBlood, PendingLevels};
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, Released, transport_bytes, transport_part};
-use crate::cuda::{CudaDevice, DOT_BLOCKS, Real, cuda_error, linear};
-use crate::perfusion::BLOCK;
-use crate::reduce::{Accumulator, Neumaier};
+use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
+use crate::reduce::{Accumulator, LANES, Neumaier, brick_count, chunks, tree_combine};
 
 /// The source of the sweep's kernels, compiled per precision.
 const SOURCE: &str = include_str!("../../kernels/sweep.cu");
@@ -62,10 +62,10 @@ macro_rules! launch {
         let mut builder = $stream.launch_builder(&$f);
         $(builder.arg($arg);)+
         // SAFETY: the arguments match the kernel's parameters in number, type and order (the
-        // struct [`ArraysArg`] that of the kernels, field for field, its size asserted on both
-        // sides), and its buffers hold every value it reads and writes: the counts passed are
-        // within the buffers allocated from the same flows, and the pointers are of the sweep's
-        // buffers and its flows', alive while it is.
+        // structs [`ArraysArg`] and [`PartsArg`] those of the kernels, field for field, their
+        // sizes asserted on both sides), and its buffers hold every value it reads and writes:
+        // the counts passed are within the buffers allocated from the same flows, and the
+        // pointers are of the sweep's buffers and its flows', alive while it is.
         unsafe { builder.launch($cfg) }
             .map(|_| ())
             .map_err(|e| cuda_error(concat!("the kernel ", stringify!($f)), e))
@@ -128,6 +128,12 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// Errors: [`VoxelError::Cuda`] where a copy fails.
     fn totals(&self) -> Result<(Vec<f64>, Vec<f64>, f64), VoxelError>;
 
+    /// The amounts of each part (the bricks of the grid, then the chunks of the nodes) and the
+    /// compensation's amount of each since time 0, as compensated sums ([`super::SumParts`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy fails.
+    fn sum_parts(&self) -> Result<super::SumParts, VoxelError>;
+
     /// The free device memory in bytes the capture of the graph took from the driver.
     fn graph_memory(&self) -> u64;
 
@@ -135,6 +141,19 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// (infinite where nothing diffuses), and the greatest rate `q_in / S` over the cells in 1/s
     /// (0 where the field is not advected), each a fixed-order extremum on the device.
     fn bounds(&self) -> (f64, f64);
+
+    /// The sums of the in-flows into the balls' nodes and of their terms of each task of the
+    /// last step (32 rows of a well's box), by the task's well and chunk
+    /// ([`super::Transport::ball_chunk_sums`]); none without wells.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a copy fails.
+    fn ball_chunk_sums(&self) -> Result<BallChunkSums, VoxelError>;
+
+    /// The rate `q_in / S` of each cell in 1/s in the order of [`DeviceTransport::state`] (0
+    /// where the field is not advected), whose greatest is [`DeviceTransport::bounds`]'s.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy fails.
+    fn rates(&self) -> Result<Vec<f64>, VoxelError>;
 
     /// The blood of the tissue cells after the steps queued, for the cells to exchange with: the
     /// buffer of the current values, the registers and the flows' words and voxels' slots.
@@ -150,7 +169,6 @@ struct ArraysArg {
     cells: u64,
     boundaries: u64,
     bound_n: u64,
-    blocks: u64,
     porosity: f64,
     volume: f64,
     open: f64,
@@ -167,7 +185,7 @@ struct ArraysArg {
     link_index: u64,
     link_flow: u64,
     well_rows: u64,
-    row_start: u64,
+    segment_start: u64,
     node_well_start: u64,
     node_wells: u64,
     tasks: u64,
@@ -187,11 +205,42 @@ struct ArraysArg {
     continuity: u64,
 }
 
-// The kernels' `Arrays` holds 38 fields of 8 bytes.
-const _: () = assert!(std::mem::size_of::<ArraysArg>() == 38 * 8);
+// The kernels' `Arrays` holds 37 fields of 8 bytes.
+const _: () = assert!(std::mem::size_of::<ArraysArg>() == 37 * 8);
 
 // SAFETY: plain old data of the kernels' `Arrays`, field for field.
 unsafe impl DeviceRepr for ArraysArg {}
+
+/// The parts of the sums over the cells as the kernels that take them do: `sweep.cu`'s `Parts`,
+/// field for field, apart from [`ArraysArg`] so that the wavefronts' launches keep their smaller
+/// arguments (with these fields among them a wavefront took 3 % longer on set 10 beads at
+/// 200 um).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct PartsArg {
+    /// The bricks of the grid ([`crate::reduce`]).
+    bricks: u64,
+    /// The nodes, the last cells: their chunks follow the bricks.
+    nodes: u64,
+    /// The grid's voxels along x.
+    nx: u64,
+    /// ... along y.
+    ny: u64,
+    /// ... along z.
+    nz: u64,
+    /// The address of the slot of each voxel ([`Flows::voxel_slots`]).
+    voxel_slot: u64,
+    /// The address of the slot of each node ([`Flows::node_slots`]).
+    node_slots: u64,
+    /// The address of each brick's first cell in the residuals ([`Flows::brick_first`]).
+    brick_first: u64,
+}
+
+// The kernels' `Parts` holds 8 fields of 8 bytes.
+const _: () = assert!(std::mem::size_of::<PartsArg>() == 8 * 8);
+
+// SAFETY: plain old data of the kernels' `Parts`, field for field.
+unsafe impl DeviceRepr for PartsArg {}
 
 /// The launch of the wavefront `w`: a thread per slot, rounded up to a whole warp, and a warp
 /// per task.
@@ -208,16 +257,18 @@ struct Kernels {
     still: CudaFunction,
     /// The boundary faces' amounts of a step.
     book_faces: CudaFunction,
-    /// The compensation's amounts of a step per block.
+    /// The compensation's amounts of a step per brick and chunk.
     book_continuity: CudaFunction,
-    /// The amounts of each block of slots.
-    amount_blocks: CudaFunction,
+    /// The amounts of each brick and chunk.
+    amount_bricks: CudaFunction,
     /// The values of some slots.
     gather: CudaFunction,
     /// The field's diffusive conductances.
     field_faces: CudaFunction,
     /// The field's diffusion bound and greatest rate per block.
     field_bounds: CudaFunction,
+    /// The rate of each cell, for the tests.
+    cell_rates: CudaFunction,
 }
 
 /// The CUDA graph of a step.
@@ -249,8 +300,11 @@ pub(crate) struct Sweep<R: Real> {
     flows: Arc<Flows<R>>,
     /// Whether the field is advected: a field that is not steps every slot in one launch.
     advect: bool,
-    /// The blocks of [`BLOCK`] slots of the compensation's sums and the amounts.
-    blocks: usize,
+    /// The bricks of the grid, the first parts of the compensation's sums and the amounts.
+    bricks: usize,
+    /// The parts of the compensation's sums and the amounts: the bricks of the grid, then the
+    /// chunks of the nodes ([`crate::reduce`]), a warp each.
+    parts: usize,
     /// The values at the start and at the end of a step, the current at `current`, per slot.
     u: [Buffer<R>; 2],
     /// Which of `u` holds the values now.
@@ -269,10 +323,9 @@ pub(crate) struct Sweep<R: Real> {
     inflow: Buffer<f64>,
     /// The amount that left through each boundary face, a compensated sum.
     outflow: Buffer<f64>,
-    /// The compensation's amount of each block of slots, a compensated sum.
+    /// The compensation's amount of each brick and chunk, a compensated sum over the steps.
     continuity: Buffer<f64>,
-    /// The amounts' partial sums: per block of slots a compensated sum of its tissue cells' and
-    /// one of its nodes'.
+    /// The amounts' partial sums: per brick and chunk a compensated sum.
     sums: Mutex<Buffer<f64>>,
     /// The values of the nodes, gathered from their slots.
     node_values: Mutex<Buffer<R>>,
@@ -283,6 +336,8 @@ pub(crate) struct Sweep<R: Real> {
     step_host: Vec<u64>,
     /// The addresses of the buffers and the constants, as the kernels take them.
     arrays: ArraysArg,
+    /// The parts of the sums over the cells, as the kernels take them.
+    parts_arg: PartsArg,
     /// The graph of a step, `None` for flows without cells.
     graph: Option<Graph>,
     /// The free device memory the capture of the graph took, its instantiation and upload
@@ -331,26 +386,27 @@ impl<R: Real> Sweep<R> {
             &transport_part(field),
             transport_bytes(&flows.sizes, &flows.counts, launches, R::PRECISION),
         )?;
-        let block = format!("-DCELL_BLOCK={BLOCK}");
-        let lanes = format!("-DCONTINUITY_LANES={CONTINUITY_LANES}");
         let wt = format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}");
-        let flags = [block.as_str(), lanes.as_str(), wt.as_str()];
-        let module = device.module("sweep", SOURCE, R::PRECISION, &flags)?;
+        let source = format!("{REDUCE}\n{SOURCE}");
+        let module = device.module("sweep", &source, R::PRECISION, &[wt.as_str()])?;
         let k = Kernels {
             wavefront: module.function("wavefront")?,
             still: module.function("still")?,
             book_faces: module.function("book_faces")?,
             book_continuity: module.function("book_continuity")?,
-            amount_blocks: module.function("amount_blocks")?,
+            amount_bricks: module.function("amount_bricks")?,
             gather: module.function("gather")?,
             field_faces: module.function("field_faces")?,
             field_bounds: module.function("field_bounds")?,
+            cell_rates: module.function("cell_rates")?,
         };
         let single = R::PRECISION == contracts::Precision::Single;
         let (cells, nodes) = (flows.cells, flows.nodes);
         let bound_n = flows.bound_of_host.len();
         let boundaries = flows.boundaries;
-        let blocks = cells.div_ceil(BLOCK);
+        let dims = flows.sizes.dims;
+        let grid_bricks = brick_count(dims);
+        let parts = grid_bricks + chunks(nodes);
         // The buffers in the order of `transport_buffers`.
         let u = [
             Buffer::from_host(&device, &vec![R::from_f64(initial); cells])?,
@@ -369,7 +425,8 @@ impl<R: Real> Sweep<R> {
             device: device.clone(),
             k,
             advect,
-            blocks,
+            bricks: grid_bricks,
+            parts,
             u,
             current: 0,
             register,
@@ -378,12 +435,13 @@ impl<R: Real> Sweep<R> {
             balls,
             inflow: Buffer::zeros(&device, 2 * bound_n)?,
             outflow: Buffer::zeros(&device, 2 * bound_n)?,
-            continuity: Buffer::zeros(&device, 2 * blocks)?,
-            sums: Mutex::new(Buffer::zeros(&device, 4 * blocks)?),
+            continuity: Buffer::zeros(&device, 2 * parts)?,
+            sums: Mutex::new(Buffer::zeros(&device, 2 * parts)?),
             node_values: Mutex::new(Buffer::zeros(&device, nodes)?),
             step: Buffer::zeros(&device, 3 + 2 * boundaries)?,
             step_host: vec![0; 3 + 2 * boundaries],
             arrays: ArraysArg::default(),
+            parts_arg: PartsArg::default(),
             graph: None,
             graph_memory: 0,
             bound: f64::INFINITY,
@@ -399,7 +457,6 @@ impl<R: Real> Sweep<R> {
             cells: cells as u64,
             boundaries: boundaries as u64,
             bound_n: bound_n as u64,
-            blocks: blocks as u64,
             porosity: coefficients.porosity,
             volume: coefficients.volume,
             open: coefficients.open,
@@ -420,7 +477,7 @@ impl<R: Real> Sweep<R> {
             link_index: w.map_or(0, |w| address(&w.csr.index, stream)),
             link_flow: w.map_or(0, |w| address(&w.flow, stream)),
             well_rows: w.map_or(0, |w| address(&w.rows, stream)),
-            row_start: w.map_or(0, |w| address(&w.row_start, stream)),
+            segment_start: w.map_or(0, |w| address(&w.segment_start, stream)),
             node_well_start: w.map_or(0, |w| address(&w.node_start, stream)),
             node_wells: w.map_or(0, |w| address(&w.node_wells, stream)),
             tasks: w.map_or(0, |w| address(&w.tasks, stream)),
@@ -438,6 +495,16 @@ impl<R: Real> Sweep<R> {
             inflow: address(&sweep.inflow, stream),
             outflow: address(&sweep.outflow, stream),
             continuity: address(&sweep.continuity, stream),
+        };
+        sweep.parts_arg = PartsArg {
+            bricks: grid_bricks as u64,
+            nodes: nodes as u64,
+            nx: dims[0] as u64,
+            ny: dims[1] as u64,
+            nz: dims[2] as u64,
+            voxel_slot: address(&f.voxel_slots, stream),
+            node_slots: address(&f.node_slots, stream),
+            brick_first: address(&f.brick_first, stream),
         };
         sweep.coefficients()?;
         // The sweep holds all its buffers now: what the driver has left.
@@ -467,9 +534,9 @@ impl<R: Real> Sweep<R> {
             &d,
             &bd
         )?;
-        let partial = Buffer::<f64>::zeros(&self.device, 2 * DOT_BLOCKS as usize)?;
+        let partial = Buffer::<f64>::zeros(&self.device, 2 * EXTREMUM_BLOCKS as usize)?;
         let cfg = LaunchConfig {
-            grid_dim: (DOT_BLOCKS, 1, 1),
+            grid_dim: (EXTREMUM_BLOCKS, 1, 1),
             block_dim: (SWEEP_THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
@@ -478,13 +545,52 @@ impl<R: Real> Sweep<R> {
         let parts = download(
             &self.device,
             &partial,
-            0..2 * DOT_BLOCKS as usize,
+            0..2 * EXTREMUM_BLOCKS as usize,
             "the bounds",
         )?;
         let pairs = parts.as_chunks::<2>().0;
         self.bound = pairs.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
         self.rate = pairs.iter().map(|p| p[1]).fold(0.0, f64::max);
         Ok(())
+    }
+
+    /// The amounts of each part: the bricks of the grid, then the chunks of the nodes, as
+    /// compensated sums.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the launch or the copy fails.
+    fn amount_parts(&self) -> Result<Vec<Neumaier>, VoxelError> {
+        if self.parts == 0 {
+            return Ok(Vec::new());
+        }
+        let sums = (self.sums.lock()).unwrap_or_else(|e| e.into_inner());
+        let stream = self.device.stream();
+        let u = address(&self.u[self.current], stream);
+        let out = address(&sums, stream);
+        launch!(
+            stream,
+            self.k.amount_bricks,
+            linear(LANES * self.parts, SWEEP_THREADS),
+            &self.arrays,
+            &self.parts_arg,
+            &u,
+            &out
+        )?;
+        let parts = download(
+            &self.device,
+            &sums,
+            0..2 * self.parts,
+            "the amounts from the device",
+        )?;
+        Ok(compensated(&parts))
+    }
+
+    /// The compensation's amount of each part since time 0, as compensated sums.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    fn continuity_parts(&self) -> Result<Vec<Neumaier>, VoxelError> {
+        let what = "the compensation's amounts";
+        let sums = download(&self.device, &self.continuity, 0..2 * self.parts, what)?;
+        Ok(compensated(&sums))
     }
 
     /// Captures the launches of a step into the graph.
@@ -547,12 +653,13 @@ impl<R: Real> Sweep<R> {
                 arrays
             )?;
         }
-        if self.blocks > 0 {
+        if self.parts > 0 {
             launch!(
                 stream,
                 self.k.book_continuity,
-                linear(32 * self.blocks, SWEEP_THREADS),
-                arrays
+                linear(LANES * self.parts, SWEEP_THREADS),
+                arrays,
+                &self.parts_arg
             )?;
         }
         Ok(())
@@ -676,31 +783,19 @@ impl<R: Real> DeviceTransport for Sweep<R> {
     }
 
     fn amounts(&self) -> Result<(f64, f64), VoxelError> {
-        if self.blocks == 0 {
+        if self.parts == 0 {
             return Ok((0.0, 0.0));
         }
-        let sums = (self.sums.lock()).unwrap_or_else(|e| e.into_inner());
-        let stream = self.device.stream();
-        let u = address(&self.u[self.current], stream);
-        let out = address(&sums, stream);
-        launch!(
-            stream,
-            self.k.amount_blocks,
-            linear(self.blocks, SWEEP_THREADS),
-            &self.arrays,
-            &u,
-            &out
-        )?;
-        let parts = download(
-            &self.device,
-            &sums,
-            0..4 * self.blocks,
-            "the amounts from the device",
-        )?;
-        let blocks = parts.as_chunks::<4>().0;
-        let blood = merged(blocks.iter().map(|b| Neumaier::from_parts(b[0], b[1])));
-        let lumen = merged(blocks.iter().map(|b| Neumaier::from_parts(b[2], b[3])));
-        Ok((blood, lumen))
+        let parts = self.amount_parts()?;
+        let (bricks, chunks) = parts.split_at(self.bricks);
+        Ok((tree_combine(bricks).value(), tree_combine(chunks).value()))
+    }
+
+    fn sum_parts(&self) -> Result<super::SumParts, VoxelError> {
+        Ok(super::SumParts {
+            amounts: self.amount_parts()?,
+            continuity: self.continuity_parts()?,
+        })
     }
 
     fn graph_memory(&self) -> u64 {
@@ -709,6 +804,33 @@ impl<R: Real> DeviceTransport for Sweep<R> {
 
     fn bounds(&self) -> (f64, f64) {
         (self.bound, self.rate)
+    }
+
+    fn ball_chunk_sums(&self) -> Result<BallChunkSums, VoxelError> {
+        let (Some(w), Some(b)) = (&self.flows.wells, &self.balls) else {
+            return Ok(Vec::new());
+        };
+        let what = "the sums of the balls' tasks from the device";
+        let tasks = download(&self.device, &w.tasks, 0..w.task_count, what)?;
+        let sums = download(&self.device, &b.task_sums, 0..2 * w.task_count, what)?;
+        let mut all: Vec<_> = (tasks.iter().zip(sums.as_chunks::<2>().0))
+            .map(|(t, s)| ((t.well, t.chunk), *s))
+            .collect();
+        all.sort_unstable_by_key(|(key, _)| *key);
+        Ok(all)
+    }
+
+    fn rates(&self) -> Result<Vec<f64>, VoxelError> {
+        let stream = self.device.stream();
+        let cells = self.flows.cells;
+        let rates = Buffer::<f64>::zeros(&self.device, cells.max(1))?;
+        let r = address(&rates, stream);
+        let cfg = linear(cells, SWEEP_THREADS);
+        launch!(stream, self.k.cell_rates, cfg, &self.arrays, &r)?;
+        let rates = download(&self.device, &rates, 0..cells, "the cells' rates")?;
+        Ok((self.flows.cell_slots().par_iter())
+            .map(|&s| rates[s as usize])
+            .collect())
     }
 
     fn blood(&self) -> DeviceBlood {
@@ -728,26 +850,21 @@ impl<R: Real> DeviceTransport for Sweep<R> {
     fn totals(&self) -> Result<(Vec<f64>, Vec<f64>, f64), VoxelError> {
         let faces = self.flows.bound_of_host.len();
         let what = "the boundary's amounts from the device";
-        let inflow = download(&self.device, &self.inflow, 0..2 * faces, what)?;
-        let outflow = download(&self.device, &self.outflow, 0..2 * faces, what)?;
-        // As the CPU: per boundary, a compensated sum over its faces in the plan's order.
-        let n = self.flows.boundaries;
-        let mut inflow_of = vec![Neumaier::default(); n];
-        let mut outflow_of = vec![Neumaier::default(); n];
-        let value = |sums: &[f64], f: usize| Neumaier::from_parts(sums[2 * f], sums[2 * f + 1]);
-        for (f, &boundary) in self.flows.bound_of_host.iter().enumerate() {
-            inflow_of[boundary as usize].add(value(&inflow, f).value());
-            outflow_of[boundary as usize].add(value(&outflow, f).value());
-        }
-        let values = |sums: Vec<Neumaier>| sums.into_iter().map(Neumaier::value).collect();
-        let sums = download(
-            &self.device,
-            &self.continuity,
-            0..2 * self.blocks,
-            "the compensation's amounts",
-        )?;
-        let continuity =
-            merged((sums.as_chunks::<2>().0.iter()).map(|&[sum, c]| Neumaier::from_parts(sum, c)));
-        Ok((values(inflow_of), values(outflow_of), continuity))
+        let inflow = compensated(&download(&self.device, &self.inflow, 0..2 * faces, what)?);
+        let outflow = compensated(&download(&self.device, &self.outflow, 0..2 * faces, what)?);
+        // As the CPU: per boundary, a compensated sum over its faces in the order of their keys.
+        let (n, order) = (self.flows.boundaries, &self.flows.bound_order);
+        let of = |f: usize| self.flows.bound_of_host[f] as usize;
+        let inflow = boundary_totals(n, order, of, |f| inflow[f].value());
+        let outflow = boundary_totals(n, order, of, |f| outflow[f].value());
+        let continuity = tree_combine(&self.continuity_parts()?).value();
+        Ok((inflow, outflow, continuity))
     }
+}
+
+/// The compensated sums a device keeps as pairs of doubles, a running sum and its compensation.
+fn compensated(pairs: &[f64]) -> Vec<Neumaier> {
+    (pairs.as_chunks::<2>().0.iter())
+        .map(|&[sum, c]| Neumaier::from_parts(sum, c))
+        .collect()
 }

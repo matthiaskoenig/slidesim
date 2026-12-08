@@ -28,10 +28,15 @@ use super::order::SweepOrder;
 pub(crate) use super::wells::{PlanWells, WellLink};
 use crate::perfusion::PerfusionSolution;
 use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
+use crate::wells::BallSum;
 use crate::{Grid, PerfusionProblem, VoxelError, WellSizes};
 
 /// The index of no cell: a voxel that is no cell, a face without a second upwind cell.
 pub(crate) const NONE: u32 = u32::MAX;
+
+/// The position of no voxel in the whole grid (positions are 64-bit): a root's boundary face's
+/// outside, the worst cell's voxel where nothing diffuses.
+pub(crate) const NO_VOXEL: u64 = u64::MAX;
 
 /// The share of a cell's diffusive time `S_c / sum_f D_f` the implicit sweep's step may take at
 /// most ([`TransportPlan::bound_dt`]): its explicit diffusion keeps every value within its
@@ -159,9 +164,27 @@ pub(crate) struct BoundaryFace {
     /// face for an arterial or portal bead link, 0 for a venous bead link (an outflow) and a
     /// root.
     pub(crate) diffusive: f64,
-    /// The voxel on the other side of a bead link, the bead's (its linear index); [`NONE`] for a
-    /// root.
-    pub(crate) outside: u32,
+    /// The voxel on the other side of a bead link, the bead's (its position in the whole grid,
+    /// 64-bit); [`NO_VOXEL`] for a root.
+    pub(crate) outside: u64,
+}
+
+/// The key of a bead link whose cell is the voxel of global index `voxel` and whose bead lies in
+/// the `direction` of it, in the order of a cell's row (0 to 5: `-z, -y, -x, +x, +y, +z`):
+/// `6 voxel + direction`. A boundary's totals sum its bead links in the order of their keys
+/// ([`TransportPlan::boundary_order`]; `kernels/plan.cu`'s `tissue_flows` writes the same).
+pub(crate) fn bead_link_key(voxel: u64, direction: u64) -> u64 {
+    6 * voxel + direction
+}
+
+/// The boundary faces in the order their totals sum them in, of the keys `keys` of the first
+/// faces, the bead links ([`bead_link_key`]), and `faces` faces in all: the bead links by their
+/// keys, then the other faces, the roots, in their order.
+pub(crate) fn boundary_order(keys: &[u64], faces: usize) -> Vec<u32> {
+    let mut order: Vec<u32> = (0..keys.len() as u32).collect();
+    order.par_sort_unstable_by_key(|&f| keys[f as usize]);
+    order.extend(keys.len() as u32..faces as u32);
+    order
 }
 
 /// What a tissue cell's storage and its tissue faces' diffusive conductances are of the tissue
@@ -257,9 +280,9 @@ pub struct TransportPlan {
     pub(crate) initial: f64,
     /// The diffusion bound in s ([`TransportPlan::bound_dt`]).
     pub(crate) bound: f64,
-    /// The voxel of the worst cell of the diffusion bound, the first of the least bound
-    /// ([`NONE`] where nothing diffuses).
-    pub(crate) bound_voxel: u32,
+    /// The voxel of the worst cell of the diffusion bound (its position in the whole grid), the
+    /// first of the least bound ([`NO_VOXEL`] where nothing diffuses).
+    pub(crate) bound_voxel: u64,
     /// The step in s, NaN until [`TransportPlan::with_step`] sets it.
     pub(crate) dt: f64,
     /// The cells in the wavefronts of the upwind graph of the flows, the order of the implicit
@@ -440,7 +463,7 @@ pub fn check_step(
 }
 
 /// Checks the step `dt` s of the field `field` against its diffusion bound `bound`, the bound of
-/// the voxel `voxel` of a grid of `dims` voxels.
+/// the voxel at the position `voxel` of a grid of `dims` voxels.
 ///
 /// Errors: [`VoxelError::Contract`] for a step that is not finite and positive;
 /// [`VoxelError::Step`] for a step above the bound.
@@ -448,7 +471,7 @@ pub(crate) fn step_within(
     field: &str,
     dt: f64,
     bound: f64,
-    voxel: u32,
+    voxel: u64,
     dims: [usize; 3],
 ) -> Result<(), VoxelError> {
     if !(dt.is_finite() && dt > 0.0) {
@@ -469,11 +492,11 @@ pub(crate) fn step_within(
 
 /// The diffusion bound of `problem` for the tissue coefficients `coefficients`, `DIFFUSION_SAFETY
 /// S_c / sum_f D_f` least over the tissue cells, and the voxel of its cell, the first of the least
-/// bound (infinite and [`NONE`] where nothing diffuses), on the threads of the rayon pool. Each
+/// bound (infinite and [`NO_VOXEL`] where nothing diffuses), on the threads of the rayon pool. Each
 /// cell's sum runs in the order of its row in the plan, which
 /// [`TransportPlan::diffusive_conductances`] sums: its tissue faces towards -z, -y, -x, +x, +y,
 /// +z, then its bead links in the same order, a venous one adding 0. The nodes do not diffuse.
-fn diffusion_bound(problem: &PerfusionProblem, coefficients: &TissueCoefficients) -> (f64, u32) {
+fn diffusion_bound(problem: &PerfusionProblem, coefficients: &TissueCoefficients) -> (f64, u64) {
     let grid = &problem.grid;
     let [nx, ny, nz] = grid.dims;
     let layer = nx * ny;
@@ -498,7 +521,7 @@ fn diffusion_bound(problem: &PerfusionProblem, coefficients: &TissueCoefficients
     (0..nz)
         .into_par_iter()
         .map(|k| {
-            let mut least = (f64::INFINITY, NONE);
+            let mut least = (f64::INFINITY, NO_VOXEL);
             for v in (k * layer..(k + 1) * layer).filter(|&v| free(v)) {
                 let ijk = grid.ijk(v);
                 // The faces of the cell in the order of its row: below along z, y, x, then above
@@ -530,14 +553,14 @@ fn diffusion_bound(problem: &PerfusionProblem, coefficients: &TissueCoefficients
                 if sum > 0.0 {
                     let bound = DIFFUSION_SAFETY * coefficients.storage(tissue[v]) / sum;
                     if bound < least.0 {
-                        least = (bound, v as u32);
+                        least = (bound, v as u64);
                     }
                 }
             }
             least
         })
         .reduce(
-            || (f64::INFINITY, NONE),
+            || (f64::INFINITY, NO_VOXEL),
             |a, b| {
                 if b.0 < a.0 || (b.0 == a.0 && b.1 < a.1) {
                     b
@@ -589,7 +612,7 @@ impl TransportPlan {
         let cells = tissue_cells as u64 + nodes as u64;
         if cells >= u64::from(NONE) {
             return Err(VoxelError::Capacity {
-                what: "transport cells",
+                what: "transport cells".into(),
                 count: cells,
                 limit: u64::from(NONE),
                 within: "a 32-bit index holds",
@@ -631,13 +654,13 @@ impl TransportPlan {
                     0.0
                 },
                 diffusive: 0.0,
-                outside: NONE,
+                outside: NO_VOXEL,
             });
         }
         let all = faces.len() as u64 + boundary_faces.len() as u64;
         if all >= u64::from(NONE) {
             return Err(VoxelError::Capacity {
-                what: "transport faces",
+                what: "transport faces".into(),
                 count: all,
                 limit: u64::from(NONE),
                 within: "a 32-bit index holds",
@@ -710,12 +733,13 @@ impl TransportPlan {
     }
 
     /// The sum of the flows into each cell in um^3/s over its faces, its well links and its
-    /// boundary faces, each in the order of the cell's row.
+    /// boundary faces, each in the order of the cell's row, a node's links of each of its wells
+    /// in the shape of every ball sum ([`crate::wells::ball_sum`]).
     pub fn in_flows(&self) -> Vec<f64> {
         let n_faces = self.faces.len();
         (0..self.cells())
             .into_par_iter()
-            .map(|c| {
+            .map_init(BallSum::default, |scratch, c| {
                 let mut q_in = 0.0;
                 let (faces, bounds) = self.row(c);
                 for &f in faces {
@@ -724,11 +748,25 @@ impl TransportPlan {
                         q_in += face.flow;
                     }
                 }
-                self.well_links_of(c, |link, node| {
-                    if (node && link.q < 0.0) || (!node && link.q > 0.0) {
-                        q_in += link.flow();
+                match &self.wells {
+                    Some(wells) if c >= self.tissue_cells => {
+                        for &w in wells.wells_of_node(c - self.tissue_cells) {
+                            let w = w as usize;
+                            scratch.start(wells.box_rows(w));
+                            wells.of_well_in_segments(w, &self.tissue, |row, segment, link| {
+                                if link.q < 0.0 {
+                                    scratch.add(row, segment, link.flow());
+                                }
+                            });
+                            q_in += scratch.finish();
+                        }
                     }
-                });
+                    _ => self.well_links_of(c, |link, _| {
+                        if link.q > 0.0 {
+                            q_in += link.flow();
+                        }
+                    }),
+                }
                 for &f in bounds {
                     q_in += self.boundary_faces[f as usize - n_faces].flow.max(0.0);
                 }
@@ -788,6 +826,43 @@ impl TransportPlan {
                     }
                 }
                 into
+            })
+            .collect()
+    }
+
+    /// The number of the links into each node whose balls flow into it (a link of its wells
+    /// whose flow runs into it), per segment of its wells' boxes' rows
+    /// ([`crate::wells::segments`]), as the device's flows have them
+    /// ([`crate::transport::FlowsView::segment_links`]): its wells in their order, each box's
+    /// segments row after row, each row's left to right; none for another cell.
+    pub fn ball_segment_links(&self) -> Vec<Vec<u32>> {
+        let Some(wells) = &self.wells else {
+            return vec![Vec::new(); self.cells()];
+        };
+        (0..self.cells())
+            .into_par_iter()
+            .map(|c| {
+                let mut counts = Vec::new();
+                if c < self.tissue_cells {
+                    return counts;
+                }
+                for &w in wells.wells_of_node(c - self.tissue_cells) {
+                    let w = w as usize;
+                    let well = &wells.wells.wells()[w];
+                    let first = counts.len();
+                    let per_row = (well.box_segments() as usize) / wells.box_rows(w);
+                    let leftmost = well.origin[0] as usize / crate::partition::ALIGN;
+                    counts.resize(first + well.box_segments() as usize, 0);
+                    wells.of_well_in_segments(w, &self.tissue, |row, segment, link| {
+                        if link.q < 0.0 {
+                            counts[first + row * per_row + segment - leftmost] += 1;
+                        }
+                    });
+                }
+                if counts.iter().all(|&n| n == 0) {
+                    counts.clear();
+                }
+                counts
             })
             .collect()
     }
@@ -873,6 +948,42 @@ impl TransportPlan {
         (cell != NONE).then_some(cell as usize)
     }
 
+    /// The boundary faces in the order their totals sum them in: the bead links by their keys
+    /// ([`bead_link_key`]: the global voxel of the face's cell, then the direction to the bead),
+    /// then the roots by their index. The order depends on the grid alone, not on how a
+    /// partition cuts it.
+    pub(crate) fn boundary_order(&self) -> Vec<u32> {
+        boundary_order(&self.bead_link_keys(), self.boundary_faces.len())
+    }
+
+    /// The key of each bead link, the first boundary faces ([`bead_link_key`]).
+    pub(crate) fn bead_link_keys(&self) -> Vec<u64> {
+        let links = (self.boundary_faces.iter())
+            .take_while(|face| face.outside != NO_VOXEL)
+            .count();
+        (self.boundary_faces[..links].par_iter())
+            .map(|face| self.bead_link_key(face))
+            .collect()
+    }
+
+    /// The key of the bead link `face` ([`bead_link_key`]), from its cell and its bead voxel.
+    fn bead_link_key(&self, face: &BoundaryFace) -> u64 {
+        let dims = self.dims;
+        let bead = face.outside as usize;
+        let ijk = self.grid.ijk(bead);
+        let stride = [1, dims[0], dims[0] * dims[1]];
+        for (d, &step) in stride.iter().enumerate() {
+            // The cell below the bead along axis `d`: the bead lies towards `+d` of it.
+            if ijk[d] > 0 && self.voxel_cell[bead - step] == face.cell {
+                return bead_link_key((bead - step) as u64, 3 + d as u64);
+            }
+            if ijk[d] + 1 < dims[d] && self.voxel_cell[bead + step] == face.cell {
+                return bead_link_key((bead + step) as u64, 2 - d as u64);
+            }
+        }
+        unreachable!("a bead link's cell lies beside its bead")
+    }
+
     /// The storage of each cell in um^3: a tissue voxel's blood volume `phi * tissue * h^3`, a
     /// node's lumen volume.
     pub fn storage(&self) -> &[f64] {
@@ -912,14 +1023,15 @@ impl TransportPlan {
 
     /// The net volumetric outflow of each cell of the flows `held(q)` of its faces (the flows
     /// as a device holds them: the plan's in double, each rounded to float in single), summed
-    /// in double in the order of each cell's row: the one definition of the continuity residual
-    /// (R19) of every device, so a constant field stays constant to the sums' rounding with the
-    /// flows the device steps with.
+    /// in double in the order of each cell's row, a node's links of each of its wells in the
+    /// shape of every ball sum ([`crate::wells::ball_sum`]): the one definition of the
+    /// continuity residual (R19) of every device, so a constant field stays constant to the
+    /// sums' rounding with the flows the device steps with.
     pub(crate) fn net_outflows_of(&self, held: impl Fn(f64) -> f64 + Sync) -> Vec<f64> {
         let n_faces = self.faces.len();
         (0..self.cells())
             .into_par_iter()
-            .map(|c| {
+            .map_init(BallSum::default, |scratch, c| {
                 let mut inflow = 0.0;
                 let (faces, bounds) = self.row(c);
                 for &f in faces {
@@ -930,9 +1042,21 @@ impl TransportPlan {
                         -held(face.flow)
                     };
                 }
-                self.well_links_of(c, |link, node| {
-                    inflow += link.flux_into(node, held(link.flow()))
-                });
+                match &self.wells {
+                    Some(wells) if c >= self.tissue_cells => {
+                        for &w in wells.wells_of_node(c - self.tissue_cells) {
+                            let w = w as usize;
+                            scratch.start(wells.box_rows(w));
+                            wells.of_well_in_segments(w, &self.tissue, |row, segment, link| {
+                                scratch.add(row, segment, link.flux_into(true, held(link.flow())));
+                            });
+                            inflow += scratch.finish();
+                        }
+                    }
+                    _ => self.well_links_of(c, |link, node| {
+                        inflow += link.flux_into(node, held(link.flow()))
+                    }),
+                }
                 for &f in bounds {
                     inflow += held(self.boundary_faces[f as usize - n_faces].flow);
                 }
@@ -964,14 +1088,14 @@ fn check_flow(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Result<()
 }
 
 /// Whether the voxel `v` of `problem` is a cell: free, some tissue and no bead.
-fn free(problem: &PerfusionProblem, v: usize) -> bool {
+pub(crate) fn free(problem: &PerfusionProblem, v: usize) -> bool {
     problem.fractions.tissue[v] > 0.0 && problem.bead_tag.get(v).is_none_or(|&t| t == 0)
 }
 
 /// The cell of each voxel of `problem` ([`NONE`] for a bead voxel or a voxel without tissue)
 /// and the number of tissue cells, counted one layer of voxels at a time on the threads of the
 /// rayon pool.
-fn cells_of_voxels(problem: &PerfusionProblem) -> (Vec<u32>, usize) {
+pub(crate) fn cells_of_voxels(problem: &PerfusionProblem) -> (Vec<u32>, usize) {
     let grid = &problem.grid;
     let layer = grid.dims[0] * grid.dims[1];
     let free = |v: usize| free(problem, v);
@@ -1107,7 +1231,7 @@ fn tissue_faces(
                         boundary: bead_boundary(tag),
                         flow: into,
                         diffusive,
-                        outside: outside as u32,
+                        outside: outside as u64,
                     });
                 }
             }
@@ -1248,7 +1372,7 @@ pub(crate) mod tests {
     /// voxels, every flow running down the pressures.
     pub(crate) fn plan(x: f64, e: f64) -> TransportPlan {
         let grid = Grid::new([[0.0; 3], [500.0, 100.0, 100.0]], 100.0).unwrap();
-        let node = |voxel: u32| Node {
+        let node = |voxel: u64| Node {
             tree: TreeId::A,
             voxel: Some(voxel),
             centre_um: [0.0; 3],
@@ -1367,5 +1491,53 @@ pub(crate) mod tests {
         // The root is a boundary face of node 0.
         let root = plan(1.0, 1.0).boundary_faces;
         assert_eq!((root.len(), root[0].cell, root[0].flow), (1, 5, 1.0));
+    }
+
+    #[test]
+    fn the_bead_links_sum_in_the_order_of_their_cells_voxels_then_directions() {
+        // An arterial bead inside the block beside six cells, below and above it along every
+        // axis, and a venous bead at its last corner beside three: the plan lists the links by
+        // their lower voxels, the totals sum them by their cells' voxels, then by the direction
+        // to the bead in the order of a row (-z, -y, -x, +x, +y, +z).
+        let (mut problem, flow) = block();
+        let n = problem.grid.len();
+        let [nx, ny, _] = problem.grid.dims;
+        let mut tags = vec![0; n];
+        tags[1 + nx * (1 + ny)] = crate::problem::ARTERIAL_BEAD;
+        tags[n - 1] = crate::problem::VENOUS_BEAD;
+        problem.bead_tag = tags;
+        let field: FieldSpec = serde_json::from_str(
+            r#"{"id": "u", "diffusion": 0.0, "porosity": 0.5, "advection": false}"#,
+        )
+        .unwrap();
+        let plan = TransportPlan::new(&problem, &flow, &field, &VoxelOptions::default()).unwrap();
+        let faces = &plan.boundary_faces;
+        assert_eq!(faces.len(), 9);
+        let steps = [
+            -((nx * ny) as i64),
+            -(nx as i64),
+            -1,
+            1,
+            nx as i64,
+            (nx * ny) as i64,
+        ];
+        let voxel_of = |cell: u32| plan.voxel_cell.iter().position(|&c| c == cell).unwrap();
+        let keys: Vec<(usize, usize)> = (plan.boundary_order().iter())
+            .map(|&f| {
+                let face = &faces[f as usize];
+                let voxel = voxel_of(face.cell);
+                let step = face.outside as i64 - voxel as i64;
+                (voxel, steps.iter().position(|&s| s == step).unwrap())
+            })
+            .collect();
+        assert!(keys.is_sorted(), "{keys:?}");
+        let mut sorted = keys.clone();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 9);
+        // The plan's own order differs: it lists the arterial bead's link to its cell above it
+        // along z (voxel 29) at the bead's voxel (17), before the venous bead's link to the cell
+        // below it along z (voxel 23).
+        let plain: Vec<u32> = (0..9).collect();
+        assert_ne!(plan.boundary_order(), plain);
     }
 }

@@ -4,12 +4,12 @@
 // REAL is the floating point type of a precision's fields, `float` or `double`, given by the
 // compile options (`-DREAL=float` or `-DREAL=double`). The engine's other constants come as
 // options too, from the Rust constants they must agree with (crates/voxel/src/cuda/mod.rs):
-// DOT_THREADS and DOT_BLOCKS, the shape of the dot product; COARSEST, the most cells along each
-// axis of the multigrid's coarsest level; COARSEST_THREADS, the threads of its block.
+// EXTREMUM_BLOCKS, the blocks of a fixed-order extremum's first pass; COARSEST, the most cells
+// along each axis of the multigrid's coarsest level; COARSEST_THREADS, the threads of its block;
+// BRICK and LANES, the shape of the sums per brick (reduce.cuh).
 
-#if !defined(REAL) || !defined(DOT_THREADS) || !defined(DOT_BLOCKS) || !defined(COARSEST) || \
-    !defined(COARSEST_THREADS)
-#error "REAL, DOT_THREADS, DOT_BLOCKS, COARSEST, COARSEST_THREADS: undefined"
+#if !defined(REAL) || !defined(EXTREMUM_BLOCKS) || !defined(COARSEST) || !defined(COARSEST_THREADS)
+#error "REAL, EXTREMUM_BLOCKS, COARSEST, COARSEST_THREADS: undefined"
 #endif
 
 static_assert(COARSEST * COARSEST * COARSEST <= COARSEST_THREADS,

@@ -74,14 +74,14 @@ pub struct PerfusionSolution {
 
 impl PerfusionSolution {
     /// The flows of the well `w` of `problem` (the problem solved), from its node into each of its
-    /// voxels: the voxels in their order and the flows `g (p_node - p_voxel)` of their links
-    /// ([`crate::Wells::for_each_link`]).
-    pub fn well_flows(&self, problem: &PerfusionProblem, w: usize) -> (Vec<u32>, Vec<f64>) {
+    /// voxels: the voxels in their order (their positions in the whole grid) and the flows
+    /// `g (p_node - p_voxel)` of their links ([`crate::Wells::for_each_link`]).
+    pub fn well_flows(&self, problem: &PerfusionProblem, w: usize) -> (Vec<u64>, Vec<f64>) {
         let p = self.node_pa[problem.wells.wells()[w].node as usize];
         let (mut voxels, mut flows) = (Vec::new(), Vec::new());
         let tissue = &problem.fractions.tissue;
         problem.wells.for_each_link(w, tissue, |v, g| {
-            voxels.push(v as u32);
+            voxels.push(v as u64);
             flows.push(g * (p - self.tissue_pa[v]));
         });
         (voxels, flows)
@@ -159,8 +159,9 @@ pub const IMBALANCE_CEILING: f64 = 1e-6;
 /// number of them.
 ///
 /// Errors: [`VoxelError::Contract`] for a CPU of 0 threads or an `rtol` that is not finite and
-/// positive; [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
-/// holds, before the solve allocates; [`VoxelError::Topology`] for a graph that is no forest or
+/// positive; on a CUDA device [`VoxelError::Capacity`] naming card 0 for a grid (the one card's
+/// slab) past the 32-bit positions inside a slab ([`crate::partition::SLAB_VOXELS_MAX`]), before
+/// the solve allocates; [`VoxelError::Topology`] for a graph that is no forest or
 /// a part of it that neither a root nor a well holds ([`tree::TreeSolver::new`]);
 /// [`VoxelError::Solver`] where
 /// the conjugate gradient does not converge within its iterations, naming the residual and the

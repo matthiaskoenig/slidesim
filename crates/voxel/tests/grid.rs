@@ -70,3 +70,21 @@ fn a_voxel_size_that_is_not_positive_or_an_empty_box_is_refused() {
     };
     assert!(message.contains('y'), "{message}");
 }
+
+#[test]
+fn grid_indices_pass_32_bits() {
+    // 200000 x 200000 x 1 voxels of 20 um, 4e10 in all, and no array of them.
+    let grid = Grid::new([[0.0, 0.0, 0.0], [4e6, 4e6, 20.0]], 20.0).unwrap();
+    assert_eq!(grid.dims, [200_000, 200_000, 1]);
+    assert_eq!(grid.len(), 40_000_000_000);
+    let last = 40_000_000_000 - 1;
+    assert!(last as u64 > u64::from(u32::MAX));
+    assert_eq!(grid.ijk(last), [199_999, 199_999, 0]);
+    assert_eq!(grid.index(grid.ijk(last)), last);
+    // A voxel past 2^32 away from the corners.
+    let ijk = [12_345, 30_000, 0];
+    let index = grid.index(ijk);
+    assert_eq!(index, 12_345 + 200_000 * 30_000);
+    assert!(index as u64 > u64::from(u32::MAX));
+    assert_eq!(grid.ijk(index), ijk);
+}

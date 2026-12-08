@@ -13,7 +13,8 @@ use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
 use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
-use voxel::testing::{self, cuda_or_skip};
+use voxel::reduce::{Accumulator, Plain, grid_sum};
+use voxel::testing::{self, BallTerm, cuda_or_skip};
 use voxel::{Device, Fractions, Grid, PerfusionProblem, VoxelError};
 
 mod common;
@@ -259,6 +260,84 @@ fn the_device_imbalance_equals_the_host_imbalance() {
     }
 }
 
+#[test]
+fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
+    // Set 10's balls at 400 um, with values of either sign over 16 decades at the voxels and the
+    // nodes, so that a sum in another order has other bits: each well's flow in, magnitude and
+    // flow out on the device, and the sum of each segment of its box's rows it is combined from
+    // (the parts a card holding part of the ball sums), have the bits of the CPU's, so that a
+    // device summing a segment, a row or the rows' tree in another order fails here even where
+    // the wells' sums agree. With -0.0 at every voxel and node, too: every flow in is a sum of
+    // -0.0 terms, -0.0 on the CPU, which a device padding a row or a block of rows with +0.0
+    // (rather than -0.0, the identity of the addition) would make +0.0.
+    let Some(dev) = cuda_or_skip() else { return };
+    let problem = set_10_problem("trees", 400.0);
+    let spread = (
+        common::spread_values(problem.grid.len(), 3),
+        common::spread_values(problem.graph.nodes.len(), 5),
+    );
+    let zeros = (
+        vec![-0.0; problem.grid.len()],
+        vec![-0.0; problem.graph.nodes.len()],
+    );
+    // Each segment's sum by its well, its row and its place in the row, with its bits.
+    let segments = |parts: &testing::BallParts| -> Vec<((usize, usize, usize), u64)> {
+        let mut all = Vec::new();
+        for (w, rows) in parts.segments.iter().enumerate() {
+            for (r, row) in rows.iter().enumerate() {
+                all.extend(
+                    row.iter()
+                        .enumerate()
+                        .map(|(k, s)| ((w, r, k), s.to_bits())),
+                );
+            }
+        }
+        all
+    };
+    let cases = [("spread", &spread), ("-0.0", &zeros)];
+    for (term, (name, (x_t, x_n))) in [BallTerm::Flow, BallTerm::Magnitude, BallTerm::Terminal]
+        .into_iter()
+        .flat_map(|term| cases.map(|case| (term, case)))
+    {
+        let x = (x_t.as_slice(), x_n.as_slice());
+        let host = on_one_thread(|| testing::ball_parts(&problem, x, term, None)).unwrap();
+        let device = testing::ball_parts(&problem, x, term, Some(&dev)).unwrap();
+        let several = (host.segments.iter().flatten())
+            .filter(|row| row.iter().filter(|s| !s.is_nan()).count() > 1)
+            .count();
+        eprintln!(
+            "{term:?} of {name}: {} wells, {several} rows of several segments",
+            host.sums.len()
+        );
+        assert!(several > 0, "{term:?}: no row of several segments");
+        if name == "-0.0" && term == BallTerm::Flow {
+            assert!(
+                (host.sums.iter()).all(|s| s.to_bits() == (-0.0f64).to_bits()),
+                "{term:?} of -0.0: the CPU's sums are not all -0.0"
+            );
+        }
+        let (h, d) = (segments(&host), segments(&device));
+        assert_eq!(d.len(), h.len(), "{term:?}: the segments");
+        let differing: Vec<_> = (h.iter().zip(&d)).filter(|(h, d)| h != d).collect();
+        assert!(
+            differing.is_empty(),
+            "{term:?} of {name}: {} segments' sums differ, the first (well, row, segment) and \
+             bits on the CPU and the device: {:?}",
+            differing.len(),
+            differing.first()
+        );
+        let wells: Vec<usize> = (0..host.sums.len())
+            .filter(|&w| host.sums[w].to_bits() != device.sums[w].to_bits())
+            .collect();
+        assert!(
+            wells.is_empty(),
+            "{term:?} of {name}: {} wells' sums differ, the first {:?}",
+            wells.len(),
+            wells.first().map(|&w| (w, host.sums[w], device.sums[w]))
+        );
+    }
+}
+
 /// The FNV-1a hash of the bits of `values`, each value's eight bytes from the lowest.
 fn fnv1a(hash: u64, values: &[f64]) -> u64 {
     (values.iter())
@@ -271,10 +350,13 @@ fn fnv1a(hash: u64, values: &[f64]) -> u64 {
 /// The hash of the pressures of set 10 trees at 400 um solved on the GPU in double (the voxels',
 /// then the nodes'; [`fnv1a`]) on an RTX 4090 with the NVRTC of CUDA 12, every kernel compiled
 /// with `--fmad=false`: recorded with the wells' links found from the balls, before the voxels'
-/// links were stored, which must keep the bits. Another device or NVRTC may round the V-cycle's
-/// `float` or `double` operations otherwise: re-pin it there from the hash the test prints, with
-/// the links from the balls, after a change that is meant to change the bits.
-const TREES_400_PRESSURES: u64 = 0x77eb_36fe_d70e_cc69;
+/// links were stored, which must keep the bits; re-pinned when the dot products became sums per
+/// fixed brick of the grid (`0x77eb_36fe_d70e_cc69` before) and when the sums over a ball became
+/// sums of its rows' segments in a tree (`0x24ab_bab1_845e_0b1d` before). Another device or NVRTC
+/// may round the V-cycle's `float` or `double` operations otherwise: re-pin it there from the hash
+/// the test prints, with the links from the balls, after a change that is meant to change the
+/// bits.
+const TREES_400_PRESSURES: u64 = 0xf0c4_ad35_58c1_4605;
 
 #[test]
 fn the_well_csr_matvec_keeps_the_bits() {
@@ -308,8 +390,11 @@ fn the_well_csr_matvec_keeps_the_bits() {
 #[test]
 fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
     let Some(dev) = cuda_or_skip() else { return };
-    // 4000^3 voxels of 1 um: some 6.4e10 voxels, far beyond any GPU, from the grid's dims alone.
-    let grid = Grid::new([[0.0; 3], [4000.0; 3]], 1.0).unwrap();
+    // 1600^3 voxels of 1 um: some 4.1e9 voxels, far beyond any GPU's memory, from the grid's
+    // dims alone, yet within the 32-bit positions of one card's slab (a grid past them is refused
+    // as such first: `a_beads_grid_past_32_bit_indices_is_refused_on_the_gpu_before_allocating`).
+    let grid = Grid::new([[0.0; 3], [1600.0; 3]], 1.0).unwrap();
+    assert!(grid.len() as u64 <= voxel::partition::SLAB_VOXELS_MAX);
     let free = dev.free_memory().unwrap();
     for precision in [Precision::Single, Precision::Double] {
         let needed = perfusion_bytes(grid.dims, &Default::default(), 0, precision);
@@ -722,15 +807,51 @@ fn a_beads_grid_past_32_bit_indices_is_refused_on_the_gpu_before_allocating() {
         })
         .unwrap_err();
         assert!(
-            matches!(error, VoxelError::Capacity { count, .. } if count == 1 << 33),
+            matches!(error, VoxelError::Capacity { count, limit, .. }
+                if (count, limit) == (1 << 33, u64::from(u32::MAX))),
             "{precision:?}: {error}"
         );
+        // The one card holds the grid as its slab, in 32-bit positions inside it.
+        assert!(error.to_string().contains("card 0's slab"), "{error}");
         assert!(
             matches!(
                 perfusion_bytes_of(&problem, precision),
                 Err(VoxelError::Capacity { .. })
             ),
             "{precision:?}"
+        );
+    }
+}
+
+/// A value in [-1, 1) of index `i` and seed `seed`, fixed (a splitmix64 of them).
+fn mixed(i: u64, seed: u64) -> f64 {
+    let mut z = i.wrapping_add(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+}
+
+#[test]
+fn a_device_dot_is_the_plain_grid_sum_of_its_bricks_bit_for_bit() {
+    // The device perfusion's dot product over the voxels (`brick_dot`, then `dot_tree`) against
+    // the CPU's plain sum per fixed brick combined in the fixed tree, on a grid whose last bricks
+    // are cut short and on one of more bricks than the tree's block has threads (1683 > 1024),
+    // with values of many magnitudes, so that another order of the additions shows in the bits.
+    let Some(dev) = cuda_or_skip() else { return };
+    for dims in [[83, 47, 37], [520, 260, 40]] {
+        let n = dims.iter().product::<usize>() as u64;
+        let scale = |i: u64| 10f64.powi((i % 13) as i32 - 6);
+        let a: Vec<f64> = (0..n).map(|i| mixed(i, 1) * scale(i)).collect();
+        let b: Vec<f64> = (0..n).map(|i| mixed(i, 2)).collect();
+        let want = (ThreadPoolBuilder::new().num_threads(4).build().unwrap())
+            .install(|| grid_sum::<Plain>(dims, |v| Some(a[v as usize] * b[v as usize])));
+        let got = testing::device_grid_dot(&dev, dims, &a, &b).unwrap();
+        assert_eq!(
+            got.to_bits(),
+            want.value().to_bits(),
+            "{dims:?}: {got} {}",
+            want.value()
         );
     }
 }

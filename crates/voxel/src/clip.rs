@@ -15,8 +15,8 @@ pub const MIN_PIECE_OVER_VOXEL: f64 = 0.25;
 /// to `t1`, so its length is `(t1 - t0) |b - a|`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Piece {
-    /// The voxel, by its linear index ([`Grid::index`]).
-    pub voxel: u32,
+    /// The voxel, by its linear index in the whole grid ([`Grid::index`]), 64-bit.
+    pub voxel: u64,
     /// Where the piece starts along the segment, from 0 at `a` to 1 at `b`.
     pub t0: f64,
     /// Where the piece ends along the segment, from 0 at `a` to 1 at `b`.
@@ -34,14 +34,8 @@ pub struct Piece {
 /// the last ends at 1 when `b` is. A crossing through an edge or a corner of a voxel, where the
 /// centerline leaves along two or three axes at once, yields no piece of length zero. A segment of
 /// length zero inside the box is one piece from 0 to 1.
-///
-/// # Panics
-///
-/// If the grid has more voxels than a `u32` indexes; [`crate::VesselGraph::rasterize`] refuses
-/// such a grid first.
 pub fn clip_segment(grid: &Grid, a_um: [f64; 3], b_um: [f64; 3]) -> Vec<Piece> {
-    let voxel =
-        |ijk: [usize; 3]| u32::try_from(grid.index(ijk)).expect("a grid of at most 2^32 voxels");
+    let voxel = |ijk: [usize; 3]| grid.index(ijk) as u64;
     let d: [f64; 3] = std::array::from_fn(|axis| b_um[axis] - a_um[axis]);
     if d == [0.0; 3] {
         return (grid.voxel_of(a_um).into_iter())

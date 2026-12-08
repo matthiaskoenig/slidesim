@@ -28,15 +28,17 @@ use cudarc::driver::{
 };
 use rayon::prelude::*;
 
-use super::plan::{NONE, PlanSizes};
+use super::plan::{NONE, PlanSizes, boundary_order};
 use super::pyramid::Pyramid;
 use crate::cuda::memory::{
     Buffer, FlowCounts, OUTPUT_PART, Released, output_bytes, plan_build_bytes,
 };
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, WellsArg, wells_source};
-use crate::cuda::{CudaDevice, DOT_BLOCKS, Real, cuda_error, linear};
+use crate::cuda::{CudaDevice, EXTREMUM_BLOCKS, REDUCE, Real, cuda_error, linear};
+use crate::partition::{ONE_CARD, one_card_slab};
 use crate::perfusion::DevicePerfusion;
+use crate::reduce::{self, LANES};
 use crate::{PerfusionProblem, VoxelError};
 
 mod view;
@@ -125,13 +127,18 @@ unsafe impl cudarc::driver::ValidAsZeroBits for BallTaskArg {}
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct WellRowsArg {
-    /// The box's first row among the wells' rows.
+    /// The box's first segment among the segments of the wells' boxes' rows
+    /// ([`crate::Well`]'s `segments`).
     pub(crate) first: u32,
     /// The box's rows ([`crate::Wells::box_rows`]).
     pub(crate) count: u32,
+    /// The segments of each of its rows ([`crate::wells::segments`]).
+    pub(crate) segments: u32,
+    /// Nothing: the kernels' layout of 16 bytes.
+    pub(crate) unused: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<WellRowsArg>() == 8);
+const _: () = assert!(std::mem::size_of::<WellRowsArg>() == 16);
 
 // SAFETY: plain old data of the kernels' `WellRows`.
 unsafe impl DeviceRepr for WellRowsArg {}
@@ -176,16 +183,18 @@ struct PlanArg {
     bound_of: u64,
     bound_flow: u64,
     bound_hmean: u64,
+    bound_key: u64,
     link_start: u64,
     link_index: u64,
     link_flow: u64,
-    row_start: u64,
+    segment_start: u64,
+    segment_first: u64,
     into_node: u64,
     wells: WellsArg,
 }
 
-// The kernels' `Plan`: 40 fields of 8 bytes and the wells.
-const _: () = assert!(std::mem::size_of::<PlanArg>() == 40 * 8 + 72);
+// The kernels' `Plan`: 42 fields of 8 bytes and the wells.
+const _: () = assert!(std::mem::size_of::<PlanArg>() == 42 * 8 + 72);
 
 // SAFETY: plain old data of the kernels' `Plan`, field for field.
 unsafe impl DeviceRepr for PlanArg {}
@@ -196,14 +205,14 @@ pub(crate) fn address<T>(buffer: &Buffer<T>, stream: &CudaStream) -> u64 {
     buffer.slice.device_ptr(stream).0
 }
 
-/// A capacity error of `count` of `what`, beyond `limit`, what a 32-bit index (less the bits a
-/// slot's word or a neighbour keeps) holds.
-pub(crate) fn too_many(what: &'static str, count: u64, limit: u64) -> VoxelError {
+/// A capacity error of `count` of `what` in the slab of the card [`ONE_CARD`], beyond `limit`,
+/// what a 32-bit index inside a slab (less the bits a slot's word or a neighbour keeps) holds.
+pub(crate) fn too_many(what: &str, count: u64, limit: u64) -> VoxelError {
     VoxelError::Capacity {
-        what,
+        what: format!("{what} of card {ONE_CARD}'s slab"),
         count,
         limit,
-        within: "a 32-bit index holds",
+        within: "a 32-bit index inside a slab holds",
     }
 }
 
@@ -260,6 +269,7 @@ struct Kernels {
     row_fill: CudaFunction,
     node_rows: CudaFunction,
     row_voxels: CudaFunction,
+    brick_residual: CudaFunction,
 }
 
 /// The scans and sorts of the build on its device.
@@ -368,8 +378,14 @@ pub(crate) struct Flows<R: Real> {
     /// The signed flow of each slot's tissue face towards `+x`, `+y`, `+z` (an axis after the
     /// other), from the cell to its neighbour, in um^3/s; 0 where there is no face.
     pub(crate) flow: Buffer<R>,
-    /// The continuity residual of each slot of the flows in `REAL`, held in `REAL`.
+    /// The continuity residual of each cell in `REAL`, held in `REAL`, in the order of the
+    /// bricks of the grid ([`crate::reduce`]): each brick's tissue cells in ascending in-brick
+    /// position from [`Flows::brick_first`] on, then the nodes in their order. The sweeps'
+    /// compensation reads it side by side.
     pub(crate) residual: Buffer<R>,
+    /// The first of each brick's tissue cells in [`Flows::residual`], and after the last the
+    /// tissue cells: the first node's.
+    pub(crate) brick_first: Buffer<u32>,
     /// The storage of each node in um^3.
     pub(crate) node_storage: Buffer<f64>,
     /// The wells in the trees mode.
@@ -395,6 +411,12 @@ pub(crate) struct Flows<R: Real> {
     pub(crate) bound_hmean: Buffer<f64>,
     /// The boundary of each boundary face, on the host: the totals sum the faces per boundary.
     pub(crate) bound_of_host: Vec<u32>,
+    /// The boundary faces in the order the totals sum them in, on the host: the bead links by
+    /// their keys, then the roots ([`super::plan::boundary_order`]).
+    pub(crate) bound_order: Vec<u32>,
+    /// The key of each bead link, the first boundary faces, on the host
+    /// ([`super::plan::bead_link_key`]): what [`Flows::bound_order`] sorts them by.
+    pub(crate) bound_keys: Vec<u64>,
     /// The slot of each voxel, [`NONE`] where it is no cell (and a value past the last voxel's,
     /// the build's, which no kernel reads): the one map of a run, which every field's image and
     /// the cells read the voxels' slots through.
@@ -425,22 +447,23 @@ struct Links<R: Real> {
     csr: WellCsr,
     /// [`FlowWells::flow`].
     flow: Buffer<R>,
-    /// [`FlowWells::row_start`].
-    row_start: Buffer<u32>,
+    /// [`FlowWells::segment_start`].
+    segment_start: Buffer<u32>,
 }
 
 /// The well links of the flows in the trees mode, and the wells' rows and tasks.
 pub(crate) struct FlowWells<R: Real> {
-    /// The links: per slot those into its tissue cell, then per row of the wells' boxes those
-    /// into the ball's node, each the slot of the cell it flows from.
+    /// The links: per slot those into its tissue cell, then per segment of the rows of the
+    /// wells' boxes ([`crate::wells::segments`]) those into the ball's node, each the slot of the
+    /// cell it flows from.
     pub(crate) csr: WellCsr,
     /// The flow of each link along it in um^3/s, positive, in `REAL`: 8 bytes per link with its
     /// entry in single precision.
     pub(crate) flow: Buffer<R>,
-    /// Where each box row's links start among the links (after every slot's), by the box rows'
-    /// index in [`crate::Wells`], and the end of the last.
-    pub(crate) row_start: Buffer<u32>,
-    /// The rows of each well's box.
+    /// Where each segment's links start among the links (after every slot's), by the segments'
+    /// index (a box's from its well's first, row after row), and the end of the last.
+    pub(crate) segment_start: Buffer<u32>,
+    /// The rows and segments of each well's box.
     pub(crate) rows: Buffer<WellRowsArg>,
     /// Where each node's wells start, and the end of the last.
     pub(crate) node_start: Buffer<u32>,
@@ -564,8 +587,10 @@ impl DeviceFlows {
     ///
     /// Errors: [`VoxelError::Contract`] for a perfusion that is not that of `problem` (its
     /// arrays' lengths), wells beside beads and a node without a finite positive volume;
-    /// [`VoxelError::Capacity`] for more cells, nodes, boundary faces or well links than the
-    /// device's 32-bit indices hold; [`VoxelError::Memory`] where the build does not fit the
+    /// [`VoxelError::Capacity`] naming the card for more voxels, cells, nodes, boundary faces,
+    /// well links or segments of the wells' boxes' rows in its slab (the whole grid on one card)
+    /// than the device's 32-bit indices inside a slab hold, before anything is built;
+    /// [`VoxelError::Memory`] where the build does not fit the
     /// device's free memory; [`VoxelError::Cycle`] for a flow against the pressures, naming its
     /// cells as the host's order does; [`VoxelError::Cuda`] where NVRTC or the driver fail.
     pub fn build(
@@ -734,6 +759,7 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
             )));
         }
     }
+    one_card_slab(grid.dims)?;
     // An id per voxel and node, below the sorted positions' NONE.
     let ids = voxels as u64 + nodes as u64;
     if ids >= u64::from(NONE) {
@@ -757,6 +783,16 @@ fn check(problem: &PerfusionProblem, perfusion: &DevicePerfusion) -> Result<Plan
             u64::from(u32::MAX),
         ));
     }
+    // The sweep indexes the segments of the wells' boxes' rows, up to the last box's end, in
+    // 32 bits.
+    let segments = problem.wells.sizes().segments;
+    if segments > u64::from(u32::MAX) {
+        return Err(too_many(
+            "segments of the wells' boxes' rows",
+            segments,
+            u64::from(u32::MAX),
+        ));
+    }
     Ok(sizes)
 }
 
@@ -768,7 +804,7 @@ impl<'a> Builder<'a> {
         let scan_items = scan_items();
         let radix_items = format!("-DRADIX_ITEMS={RADIX_ITEMS}");
         let flags = [scan_items.as_str(), radix_items.as_str()];
-        let source = format!("{}\n{SCAN}\n{SOURCE}", wells_source());
+        let source = format!("{REDUCE}\n{}\n{SCAN}\n{SOURCE}", wells_source());
         let module = device.module("plan", &source, precision, &flags)?;
         let function = |name: &str| module.function(name);
         let k = Kernels {
@@ -792,6 +828,7 @@ impl<'a> Builder<'a> {
             row_counts: function("row_counts")?,
             row_fill: function("row_fill")?,
             node_rows: function("node_rows")?,
+            brick_residual: function("brick_residual")?,
             row_voxels: function("row_voxels")?,
         };
         Ok(Builder { device, k })
@@ -813,6 +850,8 @@ struct Inputs {
     root_flow: Buffer<f64>,
     node_well_start: Option<Buffer<u32>>,
     node_wells: Option<Buffer<u32>>,
+    /// The first segment of each well's box ([`crate::Well`]'s `segments`).
+    segment_first: Option<Buffer<u64>>,
 }
 
 /// The order of the sweep: the slot of each voxel (in `index`, [`NONE`] for no cell) and of each
@@ -839,6 +878,10 @@ struct Faces<R: Real> {
     bound_hmean: Buffer<f64>,
     /// Where each voxel's bead links start, for the rows (beads alone).
     bead_start: Option<Buffer<u32>>,
+    /// The boundary faces in the order the totals sum them in.
+    order: Vec<u32>,
+    /// The key of each bead link ([`super::plan::bead_link_key`]).
+    keys: Vec<u64>,
     /// The boundary faces: the bead links, then the roots.
     count: usize,
     /// The first boundary of the roots, after the beads'.
@@ -874,13 +917,15 @@ impl Builder<'_> {
         let well_p: Vec<f64> = (problem.wells.wells().iter())
             .map(|w| node_pa[w.node as usize])
             .collect();
-        let (node_well_start, node_wells) = if problem.wells.is_empty() {
-            (None, None)
+        let (node_well_start, node_wells, segment_first) = if problem.wells.is_empty() {
+            (None, None, None)
         } else {
             let (start, wells) = problem.wells.by_node(nodes);
+            let first: Vec<u64> = (problem.wells.wells().iter()).map(|w| w.segments).collect();
             (
                 Some(Buffer::from_host(device, &start)?),
                 Some(Buffer::from_host(device, &wells)?),
+                Some(Buffer::from_host(device, &first)?),
             )
         };
         let inputs = Inputs {
@@ -896,6 +941,7 @@ impl Builder<'_> {
             root_flow: Buffer::from_host(device, &rows.root_flow)?,
             node_well_start,
             node_wells,
+            segment_first,
         };
         let opt = |buffer: &Option<Buffer<u32>>| buffer.as_ref().map_or(0, |b| address(b, s));
         a.tissue = address(&inputs.tissue, s);
@@ -909,6 +955,7 @@ impl Builder<'_> {
         a.root_flow = address(&inputs.root_flow, s);
         a.node_well_start = opt(&inputs.node_well_start);
         a.node_wells = opt(&inputs.node_wells);
+        a.segment_first = (inputs.segment_first.as_ref()).map_or(0, |b| address(b, s));
         a.wells = (inputs.wells.as_ref()).map_or_else(WellsArg::default, |w| w.arg(s));
         Ok(inputs)
     }
@@ -916,8 +963,8 @@ impl Builder<'_> {
     /// The order of the sweep of the cells of `a` (phase 1): the cells sorted by pressure
     /// descending, each cell's depth in the upwind graph by ticket in that order, the cells by
     /// depth, the slots. The pressures `pressure` and `node_pa` and the grid's `dims` name the
-    /// cells of a flow against the pressures; `wells` and `box_rows` are the problem's wells and
-    /// the rows of their boxes.
+    /// cells of a flow against the pressures; `wells` and `segments` are the problem's wells and
+    /// the segments of their boxes' rows.
     ///
     /// Errors: [`VoxelError::Cycle`] for a flow against the pressures; [`VoxelError::Cuda`]
     /// where an allocation, a launch or a copy fails.
@@ -927,7 +974,7 @@ impl Builder<'_> {
         pressure: &Buffer<f64>,
         node_pa: &[f64],
         dims: [usize; 3],
-        (wells, box_rows): (usize, usize),
+        (wells, segments): (usize, usize),
     ) -> Result<Order, VoxelError> {
         let (device, s) = (self.device, &self.stream().clone());
         let (voxels, nodes) = (a.voxels as usize, a.nodes as usize);
@@ -966,7 +1013,7 @@ impl Builder<'_> {
         // flow runs into its node.
         let deepening = Instant::now();
         let (ball_start, ball_voxels) = if wells > 0 {
-            let start = Buffer::<u32>::zeros(device, box_rows + 1)?;
+            let start = Buffer::<u32>::zeros(device, segments + 1)?;
             let cfg = LaunchConfig {
                 grid_dim: (wells as u32, 1, 1),
                 block_dim: (THREADS, 1, 1),
@@ -974,8 +1021,8 @@ impl Builder<'_> {
             };
             let st = address(&start, s);
             launch!(s, self.k.row_counts, cfg, &*a, &st)?;
-            self.scan(st, box_rows as u64 + 1)?;
-            let links = self.read(&start, box_rows, "the links into the balls' nodes")?;
+            self.scan(st, segments as u64 + 1)?;
+            let links = self.read(&start, segments, "the links into the balls' nodes")?;
             let voxels = Buffer::<u32>::zeros(device, links as usize)?;
             let vo = address(&voxels, s);
             launch!(s, self.k.row_voxels, cfg, &*a, &st, &vo)?;
@@ -1025,15 +1072,15 @@ impl Builder<'_> {
                 down_pa: pa(down)?,
             });
         }
-        let partial = Buffer::<u32>::zeros(device, DOT_BLOCKS as usize)?;
+        let partial = Buffer::<u32>::zeros(device, EXTREMUM_BLOCKS as usize)?;
         let cfg = LaunchConfig {
-            grid_dim: (DOT_BLOCKS, 1, 1),
+            grid_dim: (EXTREMUM_BLOCKS, 1, 1),
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
         let (l, all, pa) = (a.level, ids as u64, address(&partial, s));
         launch!(s, self.k.level_max, cfg, &l, &all, &pa)?;
-        let depth = (download(device, &partial, 0..DOT_BLOCKS as usize, "the depth")?)
+        let depth = (download(device, &partial, 0..EXTREMUM_BLOCKS as usize, "the depth")?)
             .into_iter()
             .max()
             .unwrap_or(0) as usize;
@@ -1128,17 +1175,26 @@ impl Builder<'_> {
             bound_flow: Buffer::zeros(device, count)?,
             bound_hmean: Buffer::zeros(device, count)?,
             bead_start,
+            order: Vec::new(),
+            keys: Vec::new(),
             count,
             first_root,
         };
+        // The bead links' keys, read back for their order and given back with the phase.
+        let keys = Buffer::<u64>::zeros(device, bead_links.max(1))?;
         a.bound_cell = address(&faces.bound_cell, s);
         a.bound_of = address(&faces.bound_of, s);
         a.bound_flow = address(&faces.bound_flow, s);
         a.bound_hmean = address(&faces.bound_hmean, s);
+        a.bound_key = address(&keys, s);
         a.flow = address(&faces.flow, s);
         launch!(s, self.k.tissue_flows, linear(voxels, THREADS), &*a)?;
         device.synchronize()?;
         device.note_free_memory()?;
+        let keys = download(device, &keys, 0..bead_links, "the bead links' keys")?;
+        a.bound_key = 0;
+        faces.order = boundary_order(&keys, count);
+        faces.keys = keys;
         // The roots after the bead links, from the host.
         if roots > 0 {
             let cell: Vec<u32> = (problem.graph.roots.iter())
@@ -1156,6 +1212,44 @@ impl Builder<'_> {
             s.memcpy_htod(&q, flow).map_err(copy)?;
         }
         Ok(faces)
+    }
+
+    /// The residuals of the slots `residual` in the order of the bricks of a grid of `dims`
+    /// voxels with `nodes` nodes ([`Flows::residual`]): `slots` the voxels' slots, the nodes'
+    /// and each brick's first cell ([`Flows::brick_first`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where an allocation or the launch fails.
+    fn brick_residual<R: Real>(
+        &self,
+        dims: [usize; 3],
+        nodes: usize,
+        slots: [&Buffer<u32>; 3],
+        residual: &Buffer<R>,
+    ) -> Result<Buffer<R>, VoxelError> {
+        let (device, s) = (self.device, self.stream());
+        let out = Buffer::<R>::zeros(device, residual.slice.len())?;
+        let bricks = reduce::brick_count(dims);
+        let [voxel_slot, node_slot, brick_first] = slots.map(|b| address(b, s));
+        let [nx, ny, nz] = dims.map(|n| n as u64);
+        let counts = [bricks as u64, nodes as u64];
+        let (from, to) = (address(residual, s), address(&out, s));
+        // A warp per brick, then a warp per LANES nodes.
+        launch!(
+            s,
+            self.k.brick_residual,
+            linear(LANES * (bricks + nodes.div_ceil(LANES)), THREADS),
+            &nx,
+            &ny,
+            &nz,
+            &counts[0],
+            &counts[1],
+            &voxel_slot,
+            &node_slot,
+            &brick_first,
+            &from,
+            &to
+        )?;
+        Ok(out)
     }
 
     /// The rows of the tissue cells of `a` (phase 3): each slot's word, neighbours and residual.
@@ -1182,8 +1276,8 @@ impl Builder<'_> {
     }
 
     /// The well links of `a` with the wells of `problem` (phase 3): per slot those into its
-    /// tissue cell, then per row of the boxes those into the node; their count; and whether some
-    /// link of each node's wells flows into it.
+    /// tissue cell, then per segment of the boxes' rows those into the node; their count; and
+    /// whether some link of each node's wells flows into it.
     ///
     /// Errors: [`VoxelError::Cuda`] where an allocation, a launch or a copy fails.
     fn wells<R: Real>(
@@ -1194,12 +1288,12 @@ impl Builder<'_> {
         let (device, s) = (self.device, &self.stream().clone());
         let (voxels, cells) = (a.voxels as usize, a.cells as usize);
         let well_count = problem.wells.len();
-        let box_rows = problem.wells.sizes().rows as usize;
+        let segments = problem.wells.sizes().segments as usize;
         let start = Buffer::<u32>::zeros(device, cells + 1)?;
-        let row_start = Buffer::<u32>::zeros(device, box_rows + 1)?;
+        let segment_start = Buffer::<u32>::zeros(device, segments + 1)?;
         let into_node = Buffer::<u32>::zeros(device, well_count)?;
         a.link_start = address(&start, s);
-        a.row_start = address(&row_start, s);
+        a.segment_start = address(&segment_start, s);
         a.into_node = address(&into_node, s);
         launch!(s, self.k.link_counts, linear(voxels, THREADS), &*a)?;
         self.scan(a.link_start, cells as u64 + 1)?;
@@ -1208,15 +1302,15 @@ impl Builder<'_> {
             block_dim: (THREADS, 1, 1),
             shared_mem_bytes: 0,
         };
-        let r = a.row_start;
+        let r = a.segment_start;
         launch!(s, self.k.row_counts, cfg, &*a, &r)?;
-        self.scan(a.row_start, box_rows as u64 + 1)?;
-        // The rows' links after the slots'.
+        self.scan(r, segments as u64 + 1)?;
+        // The segments' links after the slots'.
         let base = a.link_start + 4 * cells as u64;
-        let rows_n = box_rows as u64 + 1;
-        let add = linear(box_rows + 1, THREADS);
-        launch!(s, self.k.add_base, add, &r, &rows_n, &base)?;
-        let links = self.read(&row_start, box_rows, "the well links")? as usize;
+        let segments_n = segments as u64 + 1;
+        let add = linear(segments + 1, THREADS);
+        launch!(s, self.k.add_base, add, &r, &segments_n, &base)?;
+        let links = self.read(&segment_start, segments, "the well links")? as usize;
         let index = Buffer::<u32>::zeros(device, links)?;
         let flow = Buffer::<R>::zeros(device, links)?;
         a.link_index = address(&index, s);
@@ -1232,10 +1326,34 @@ impl Builder<'_> {
         let links_of = Links {
             csr: WellCsr { start, index },
             flow,
-            row_start,
+            segment_start,
         };
         Ok((links_of, links as u64, balls))
     }
+}
+
+/// The first of each brick's tissue cells in the order of the bricks of a grid of `dims` voxels
+/// ([`Flows::brick_first`]), the voxels' slots `voxel_slot` ([`NONE`] for no cell), and after the
+/// last brick the tissue cells: the bricks' cells counted on the threads of the rayon pool.
+fn brick_firsts(dims: [usize; 3], voxel_slot: &[u32]) -> Vec<u32> {
+    let bricks = reduce::brick_count(dims) as u64;
+    let counts: Vec<u32> = (0..bricks)
+        .into_par_iter()
+        .map(|brick| {
+            let cells =
+                reduce::brick_voxels(dims, brick).filter(|&v| voxel_slot[v as usize] != NONE);
+            // The slots are 32-bit: the cells number fewer than 2^32.
+            cells.count() as u32
+        })
+        .collect();
+    let mut first = Vec::with_capacity(counts.len() + 1);
+    let mut at = 0u32;
+    first.push(at);
+    for count in counts {
+        at += count;
+        first.push(at);
+    }
+    first
 }
 
 /// The wavefronts of the slots by wavefront `offsets`, and the tasks of the nodes `balls` whose
@@ -1365,7 +1483,7 @@ impl<R: Real> Flows<R> {
         let inputs = b.inputs(&mut a, problem, &node_rows, &node_pa)?;
 
         // 1. The order.
-        let wells = (problem.wells.len(), problem.wells.sizes().rows as usize);
+        let wells = (problem.wells.len(), problem.wells.sizes().segments as usize);
         let order = b.order(&mut a, &pressure, &node_pa, grid.dims, wells)?;
         let cells = order.cells;
 
@@ -1409,6 +1527,24 @@ impl<R: Real> Flows<R> {
         // Of the problem's arrays the flows keep none; of the order the voxels' slots.
         drop((pressure, inputs));
 
+        // 4. The residuals in the order of the bricks, which the sweeps' compensation reads.
+        let brick_first = brick_firsts(grid.dims, &voxel_slot);
+        let bricked = brick_first.last().copied().unwrap_or(0) as u64;
+        if bricked != a.tissue_cells {
+            return Err(VoxelError::Cuda(format!(
+                "the bricks of the grid hold {bricked} tissue cells, the device's slots {}",
+                a.tissue_cells
+            )));
+        }
+        let brick_first = Buffer::from_host(device, &brick_first)?;
+        let residual = b.brick_residual(
+            grid.dims,
+            nodes,
+            [&order.index, &order.node_slot_d, &brick_first],
+            &rows.residual,
+        )?;
+        drop(rows.residual);
+
         // The wavefronts and the balls' tasks, the nodes' in-flows, on the host.
         let (wavefronts, tasks) = wavefronts(problem, &order.offsets, &balls, &order.node_slot);
         let task_count = tasks.len() as u64;
@@ -1417,24 +1553,24 @@ impl<R: Real> Flows<R> {
                 let well_count = problem.wells.len();
                 let mut rows = Vec::with_capacity(well_count);
                 for (i, well) in problem.wells.wells().iter().enumerate() {
-                    let first = u32::try_from(well.rows).map_err(|_| {
-                        too_many("rows of the wells' boxes", well.rows, u32::MAX.into())
-                    })?;
+                    let count = problem.wells.box_rows(i) as u32;
                     rows.push(WellRowsArg {
-                        first,
-                        count: problem.wells.box_rows(i) as u32,
+                        first: well.segments as u32,
+                        count,
+                        segments: (well.box_segments() / u64::from(count)) as u32,
+                        unused: 0,
                     });
                 }
                 let (node_well_start, node_wells) = problem.wells.by_node(nodes);
                 let Links {
                     csr,
                     flow,
-                    row_start,
+                    segment_start,
                 } = well_links;
                 Some(FlowWells {
                     csr,
                     flow,
-                    row_start,
+                    segment_start,
                     rows: Buffer::from_host(device, &rows)?,
                     node_start: Buffer::from_host(device, &node_well_start)?,
                     node_wells: Buffer::from_host(device, &node_wells)?,
@@ -1472,7 +1608,8 @@ impl<R: Real> Flows<R> {
             word: rows.word,
             nb: rows.nb,
             flow: faces.flow,
-            residual: rows.residual,
+            residual,
+            brick_first,
             node_storage: Buffer::from_host(device, &storage)?,
             wells,
             node_start: Buffer::from_host(device, &node_start)?,
@@ -1485,6 +1622,8 @@ impl<R: Real> Flows<R> {
             bound_flow: faces.bound_flow,
             bound_hmean: faces.bound_hmean,
             bound_of_host,
+            bound_order: faces.order,
+            bound_keys: faces.keys,
             voxel_slots: order.index,
             voxel_slot,
             node_slot: order.node_slot,

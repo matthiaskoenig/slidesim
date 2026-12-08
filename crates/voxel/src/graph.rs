@@ -22,7 +22,7 @@ use crate::{Grid, VoxelError};
 /// Micrometres per millimetre: the vessel sets state their positions in mm.
 const UM_PER_MM: f64 = 1000.0;
 
-/// The most voxels and the most vessel pieces the graph's `u32` indices hold, 2^32.
+/// The most vessel pieces the graph's `u32` indices hold, 2^32.
 pub(crate) const INDEX_LIMIT: u64 = 1 << 32;
 
 /// The vessel trees of a set as one graph of pieces: the nodes of the arterial tree first, then
@@ -60,10 +60,11 @@ pub struct VesselGraph {
 pub struct Node {
     /// The tree the piece belongs to.
     pub tree: TreeId,
-    /// The voxel the piece lies in, by its linear index ([`Grid::index`]): that of its midpoint
+    /// The voxel the piece lies in, by its linear index in the whole grid ([`Grid::index`],
+    /// 64-bit): that of its midpoint
     /// (for merged parts too), `None` where the midpoint lies outside the box. A midpoint on an
     /// upper face of the box, which holds no voxel, lies in the voxel of the part holding it.
-    pub voxel: Option<u32>,
+    pub voxel: Option<u64>,
     /// The midpoint of the piece along the centerline, in um.
     pub centre_um: [f64; 3],
     /// The end of the piece towards the root, on the centerline, in um: the end of the piece
@@ -183,21 +184,14 @@ impl VesselGraph {
     /// not reached from the root; [`VoxelError::Terminal`] naming the tree and the point for a
     /// terminal at a position that is not finite, outside the box, at no node of its tree or on
     /// its root; [`VoxelError::Vessels`] naming the tree and the segment for an end that is not
-    /// finite or a radius that is not finite and positive; [`VoxelError::Capacity`] for a grid of
-    /// more than 2^32 voxels or a graph of more than 2^32 pieces, what its 32-bit indices hold.
+    /// finite or a radius that is not finite and positive; [`VoxelError::Capacity`] for a graph of
+    /// more than 2^32 pieces, what its 32-bit node indices hold (the pieces' voxels are 64-bit:
+    /// any grid).
     pub fn rasterize(
         raw: &VesselTrees,
         grid: &Grid,
         viscosity_pa_s: f64,
     ) -> Result<VesselGraph, VoxelError> {
-        if grid.len() as u64 > INDEX_LIMIT {
-            return Err(VoxelError::Capacity {
-                what: "voxels",
-                count: grid.len() as u64,
-                limit: INDEX_LIMIT,
-                within: "a 32-bit index holds",
-            });
-        }
         let mut builder = Builder {
             raw,
             grid,
@@ -513,7 +507,7 @@ impl Builder<'_> {
             let count = (self.graph.nodes.len() + parts.len()) as u64;
             if count > INDEX_LIMIT {
                 return Err(VoxelError::Capacity {
-                    what: "vessel pieces",
+                    what: "vessel pieces".into(),
                     count,
                     limit: INDEX_LIMIT,
                     within: "a 32-bit index holds",
@@ -534,7 +528,7 @@ impl Builder<'_> {
                 // The voxel of the midpoint by the grid's convention; on an upper face of the
                 // box, which holds no voxel, that of the part holding it; outside the box none.
                 let voxel = (self.grid.voxel_of(centre_um))
-                    .map_or(part.voxel, |ijk| Some(self.grid.index(ijk) as u32));
+                    .map_or(part.voxel, |ijk| Some(self.grid.index(ijk) as u64));
                 self.graph.nodes.push(Node {
                     tree: tree.id,
                     voxel,
@@ -642,7 +636,7 @@ fn segment_radius_um(
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Part {
     /// The voxel, by its linear index ([`Grid::index`]); `None` outside the box.
-    voxel: Option<u32>,
+    voxel: Option<u64>,
     /// Where the part starts along the segment, from 0 at its first point to 1 at its last.
     t0: f64,
     /// Where the part ends along the segment.

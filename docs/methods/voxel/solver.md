@@ -239,8 +239,10 @@ the new values of one colour from the other's into a scratch array. No reduction
 ## On the GPU
 
 The kernels are plain CUDA C, compiled at run time by NVRTC once per precision with
-`--fmad=false` (no product and sum fused into one rounding, as on the CPU), with the floating
-type `REAL` as a macro (`float` or `double`), and cached on disk by the SHA-256 of the source,
+`--fmad=false` (no product and sum fused into one rounding, as on the CPU), subnormal floats kept
+in single precision (a flush to zero, `--ftz=true`, was tried and removed: [the
+transport](transport.md#across-several-cards)), with the floating type `REAL` as a macro (`float`
+or `double`), and cached on disk by the SHA-256 of the source,
 the options and NVRTC's version; the host drives them through `cudarc` and loads the CUDA driver
 when a device is opened, so no CUDA toolkit is needed to build slidesim. Every NVRTC call runs on
 one engine thread that lives until the process ends. NVRTC frees its per-thread state when a
@@ -256,8 +258,9 @@ GPU:
 - the tree solve stays on the host in double precision; each application of the operator or of
   the preconditioner moves a value per well between the device and the host: the pressure of the
   well's node to the device, where each voxel gathers its links, and the sum of the well's links
-  over its ball to the host, a warp per ball whose lanes take 32 voxels of a row of its box at a
-  time and add their terms in the order of the voxels, the CPU's serial sum;
+  over its ball to the host, a warp per ball whose lanes take two rows of its box at a time, a
+  segment of 16 voxels each, and add their terms in the shape of every ball sum
+  ([Perfusion](perfusion.md#trees-mode-terminals-as-wells)), the CPU's sum bit for bit;
 - the voxels' well links are built once on the device from the balls, in compressed rows: per
   voxel a 32-bit start, per link a 32-bit entry of the ball and the voxel's samples inside it,
   from which the link's conductance \(G w / W\) follows as on the CPU, so the bits do not change
@@ -275,8 +278,10 @@ GPU:
   wells summed in the CPU's order; the solution's pressures (NaN outside the unknowns, the beads'
   at their voxels) and the terminals' flows are computed there too, and the pressures downloaded
   through page-locked buffers;
-- every reduction has a fixed shape (a first pass of 1024 blocks of 256 threads, then one
-  block), so a run gives the same bits on the same build and device;
+- every reduction has a fixed shape, so a run gives the same bits on the same build and device:
+  a dot product sums each fixed brick of \(16^3\) voxels of the grid in a warp (lane \(j\)
+  adding every 32nd voxel from \(j\), the lanes merged in order) and combines the bricks in a
+  fixed tree, a shape that does not depend on how the grid is cut between cards;
 - the memory a solve needs is computed from the grid before anything is allocated, about 92
   bytes per voxel in single precision and 103 in double (the measured peaks below, less the CUDA
   context of about 0.4 GiB, give 91 and 103 at 100 um), with wells their arrays and their links

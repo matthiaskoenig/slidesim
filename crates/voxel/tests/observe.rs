@@ -274,7 +274,7 @@ fn a_uniform_field_gives_the_closed_form_signal() {
     let mut tissue_voxels = 0;
     for (v, &t) in tissue.iter().enumerate() {
         let t = f64::from(t);
-        let reached = lumen.group_of(v as u32).is_some();
+        let reached = lumen.group_of(v as u64).is_some();
         let shares = [p * t, 1.0 - t, (1.0 - p) * t];
         let c = [cb, if reached { cl } else { 0.0 }, cc];
         let (mut rate1, mut rate2) = (1.0 / protocol.t1_s, 1.0 / protocol.t2s_s);
@@ -549,7 +549,7 @@ fn a_wide_vessel_lends_its_pieces_to_its_wall_voxels() {
     let nodes: Vec<f64> = (0..graph.nodes.len()).map(|n| 1.0 + n as f64).collect();
     let middle: Vec<usize> = (0..grid.dims[0])
         .map(|i| {
-            let piece = grid.index([i.clamp(1, 40), 4, 4]) as u32;
+            let piece = grid.index([i.clamp(1, 40), 4, 4]) as u64;
             (graph.nodes.iter())
                 .position(|n| n.voxel == Some(piece))
                 .unwrap()
@@ -558,13 +558,13 @@ fn a_wide_vessel_lends_its_pieces_to_its_wall_voxels() {
     let mut lumen_voxels = 0;
     for (v, &t) in fractions.tissue.iter().enumerate() {
         if t >= 1.0 {
-            assert_eq!(map.group_of(v as u32), None, "{v}");
+            assert_eq!(map.group_of(v as u64), None, "{v}");
             continue;
         }
         lumen_voxels += 1;
         let [i, j, k] = grid.ijk(v);
         let group = map
-            .group_of(v as u32)
+            .group_of(v as u64)
             .unwrap_or_else(|| panic!("[{i}, {j}, {k}] is not reached"));
         let c = map.concentration(group, &nodes);
         // The storage-weighted mean of one piece: its concentration, to rounding.
@@ -629,7 +629,7 @@ fn a_fully_lumen_voxel_shows_its_lumen() {
     let lumen = observed.observation.lumen();
     assert_eq!(lumen.unreached(), 0);
     for v in 0..observed.problem.grid.len() {
-        let group = lumen.group_of(v as u32).expect("every voxel is lumen");
+        let group = lumen.group_of(v as u64).expect("every voxel is lumen");
         let c = lumen.concentration(group, &nodes);
         assert!(c > 0.0);
         let expected = spgr(

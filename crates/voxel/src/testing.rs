@@ -1,12 +1,16 @@
-//! Helpers of the engine's tests that need a CUDA device.
+//! Helpers of the engine's tests that need a CUDA device, or the crate's inner orders.
 
 use contracts::Precision;
 
 use crate::cuda::memory::Buffer;
+use crate::partition::Partition;
 use crate::perfusion::{PerfusionSolution, Tolerances, cpu, cuda};
 use crate::transport::device_plan::address;
 use crate::transport::plan::NONE;
 use crate::transport::pyramid::Pyramid;
+use crate::transport::{
+    BallChunkSums, DeviceFlows, SumParts, SweepOrder, Transport, TransportPlan,
+};
 use crate::{CudaDevice, PerfusionProblem, VoxelError};
 
 /// Gives the driver back the device memory `device`'s pool holds beyond its buffers, as a run's
@@ -182,8 +186,7 @@ pub fn perfusion_timed(
 /// pressures of `solution` of `problem` (those of its unknowns, 0 at the other voxels): as the
 /// solve on the CUDA `device` checks them, in double, or with `None` as the CPU's solve does.
 ///
-/// Errors: [`VoxelError::Capacity`] for a grid with beads of more voxels than a 32-bit index
-/// holds; on a device, those of [`crate::perfusion::solve`] before its iterations.
+/// Errors: on a device, those of [`crate::perfusion::solve`] before its iterations.
 pub fn perfusion_check(
     problem: &PerfusionProblem,
     solution: &PerfusionSolution,
@@ -192,6 +195,184 @@ pub fn perfusion_check(
     let x = cpu::iterate_of(problem, solution);
     match device {
         Some(device) => cuda::check_at(problem, device, x),
-        None => cpu::check_at(problem, &x),
+        None => Ok(cpu::check_at(problem, &x)),
     }
+}
+
+/// The sums of `transport`'s sweep per part before they are combined: the amounts at its state
+/// and the compensation's amounts since time 0, per brick of the grid and then per chunk of
+/// 4096 nodes ([`SumParts`]), on the CPU or the device it runs on.
+///
+/// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
+pub fn sweep_parts(transport: &Transport) -> Result<SumParts, VoxelError> {
+    transport.sum_parts()
+}
+
+/// The rate `q_in / S` of each cell of `transport` in 1/s (0 where its field is not advected), the
+/// parts of the greatest rate its Courant number is taken from, on the CPU or the device it runs
+/// on.
+///
+/// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
+pub fn sweep_rates(transport: &Transport) -> Result<Vec<f64>, VoxelError> {
+    transport.rates()
+}
+
+/// The sums of the in-flows into each ball's node from one of its wells and of their terms
+/// `q u'` per 32 rows of the well's box in the last step of `transport` in double, by well and
+/// chunk: on a CUDA device the sums of its tasks of the balls, on the CPU those of its sweep's
+/// rows in the device's chunks, the parts of the nodes' sums.
+///
+/// Errors: [`VoxelError::Cuda`] where a copy on a CUDA device fails.
+pub fn sweep_ball_chunks(transport: &Transport) -> Result<BallChunkSums, VoxelError> {
+    transport.ball_chunk_sums()
+}
+
+/// The order the CPU's sweep cut by `partition` ([`Transport::on_parts`]) sweeps the part `part`
+/// in, built from `plan`'s own order without the pressures: the wavefronts of
+/// [`SweepOrder::of_part`].
+pub fn part_order_in_plan(plan: &TransportPlan, partition: &Partition, part: usize) -> SweepOrder {
+    let tissue_part = crate::transport::order::tissue_parts(plan, partition);
+    SweepOrder::of_part_in_plan(plan, &tissue_part, part)
+}
+
+/// Applies `f` to the blood of the tissue cells of `transport` on the CPU, as the cells exchange
+/// with it (the concentrations of its tissue cells in mM); nothing on a CUDA device.
+pub fn change_blood(transport: &mut Transport, f: impl FnOnce(&mut [f64])) {
+    if let crate::transport::Blood::Cpu { u, .. } = transport.blood() {
+        f(u);
+    }
+}
+
+/// Whether each node of `plan` feeds no tissue (the venous tree), which the parts of a CPU sweep
+/// cut by a partition ([`Transport::on_parts`]) sweep once after the last pass.
+pub fn venous_nodes(plan: &TransportPlan) -> Vec<bool> {
+    crate::transport::parts::venous_nodes(plan)
+}
+
+/// A boundary face as the totals order it: a bead link by the global voxel of its cell and the
+/// direction from it to the bead (0 to 5: -z, -y, -x, +x, +y, +z), or a root by its index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundaryKey {
+    /// A bead link.
+    BeadLink {
+        /// The global index of the voxel of the face's cell.
+        voxel: u64,
+        /// The direction from the cell to the bead.
+        direction: u8,
+    },
+    /// A root of the trees, by its index among the roots.
+    Root(usize),
+}
+
+/// The boundary faces of the CPU's `plan` in the order their totals sum them in: the bead links
+/// by their keys, then the roots.
+pub fn plan_boundary_order(plan: &TransportPlan) -> Vec<BoundaryKey> {
+    keyed(&plan.boundary_order(), &plan.bead_link_keys())
+}
+
+/// The boundary faces of the device's `flows` in the order their totals sum them in, from the
+/// keys the device wrote ([`crate::transport::DeviceFlows`]).
+pub fn device_boundary_order(flows: &DeviceFlows) -> Vec<BoundaryKey> {
+    let (order, keys) = flows.boundary_order();
+    keyed(order, keys)
+}
+
+/// The faces `order` as [`BoundaryKey`]s, `keys` the bead links' keys, the faces before the
+/// roots.
+fn keyed(order: &[u32], keys: &[u64]) -> Vec<BoundaryKey> {
+    (order.iter())
+        .map(|&f| match keys.get(f as usize) {
+            Some(&key) => BoundaryKey::BeadLink {
+                voxel: key / 6,
+                direction: (key % 6) as u8,
+            },
+            None => BoundaryKey::Root(f as usize - keys.len()),
+        })
+        .collect()
+}
+
+pub use crate::perfusion::cuda::BallTerm;
+
+/// The wells' sums of a [`BallTerm`] with the voxels at `x_t` and the nodes at `x_n` and the
+/// sums of the segments of their boxes' rows they are combined from ([`crate::wells::ball_sum`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BallParts {
+    /// Per well, per row of its box (along x, by y then z), the sum of each of the row's
+    /// segments left to right ([`crate::wells::segments`]), NaN for a segment without a link.
+    pub segments: Vec<Vec<Vec<f64>>>,
+    /// The sum of each well.
+    pub sums: Vec<f64>,
+}
+
+/// The [`BallParts`] of the `term` of the wells of `problem` with the voxels at `x_t` and the
+/// nodes at `x_n` on the CUDA `device` in double, or with `None` on the CPU: the wells' sums the
+/// perfusion's solve takes there ([`crate::perfusion`]), the CPU's segments' sums each its links'
+/// terms in the order of the voxels from `-0.0`.
+///
+/// Errors: on a device, [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy
+/// fails.
+pub fn ball_parts(
+    problem: &PerfusionProblem,
+    (x_t, x_n): (&[f64], &[f64]),
+    term: BallTerm,
+    device: Option<&CudaDevice>,
+) -> Result<BallParts, VoxelError> {
+    let wells = &problem.wells;
+    let (flat, sums) = match device {
+        Some(device) => cuda::ball_parts(problem, device, (x_t, x_n), term)?,
+        None => {
+            let tissue = &problem.fractions.tissue;
+            let mut flat = vec![f64::NAN; wells.sizes().segments as usize];
+            for (w, well) in wells.wells().iter().enumerate() {
+                let node = x_n[well.node as usize];
+                let per_row = (well.box_segments() / wells.box_rows(w) as u64) as usize;
+                let leftmost = well.origin[0] as usize / crate::partition::ALIGN;
+                wells.for_each_link_in_segments(w, tissue, |row, segment, v, g| {
+                    let x = match term {
+                        BallTerm::Flow => g * x_t[v],
+                        BallTerm::Magnitude => g * (node.abs() + x_t[v].abs()),
+                        BallTerm::Terminal => g * (node - x_t[v]),
+                    };
+                    let part =
+                        &mut flat[well.segments as usize + row * per_row + segment - leftmost];
+                    *part = if part.is_nan() { -0.0 + x } else { *part + x };
+                });
+            }
+            let sums = match term {
+                BallTerm::Flow => {
+                    let mut sums = vec![0.0; wells.len()];
+                    cpu::well_sums(problem, x_t, &mut sums);
+                    sums
+                }
+                BallTerm::Magnitude => cpu::well_magnitudes(problem, x_n, x_t),
+                BallTerm::Terminal => cpu::well_flows_out(problem, x_n, x_t),
+            };
+            (flat, sums)
+        }
+    };
+    let segments = (wells.wells().iter().enumerate())
+        .map(|(w, well)| {
+            let rows = wells.box_rows(w);
+            let per_row = (well.box_segments() / rows as u64) as usize;
+            let first = well.segments as usize;
+            (flat[first..first + rows * per_row].chunks(per_row))
+                .map(<[f64]>::to_vec)
+                .collect()
+        })
+        .collect();
+    Ok(BallParts { segments, sums })
+}
+
+/// The dot product of `a` and `b`, a value per voxel of a grid of `dims` voxels, on `device` as
+/// the device perfusion's conjugate gradient takes it over the tissue: a plain sum per brick
+/// combined in the fixed tree on the device.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub fn device_grid_dot(
+    device: &CudaDevice,
+    dims: [usize; 3],
+    a: &[f64],
+    b: &[f64],
+) -> Result<f64, VoxelError> {
+    cuda::tissue_dot(device, dims, a, b)
 }

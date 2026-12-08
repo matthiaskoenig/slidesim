@@ -124,8 +124,8 @@ fn a_diagonal_segment_keeps_its_true_length() {
     let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
 
     let length = distance(a, b);
-    let voxels: Vec<Option<u32>> = graph.nodes.iter().map(|n| n.voxel).collect();
-    let diagonal: Vec<Option<u32>> = (0..4).map(|k| Some(grid.index([k; 3]) as u32)).collect();
+    let voxels: Vec<Option<u64>> = graph.nodes.iter().map(|n| n.voxel).collect();
+    let diagonal: Vec<Option<u64>> = (0..4).map(|k| Some(grid.index([k; 3]) as u64)).collect();
     assert_eq!(voxels, diagonal, "one node per voxel of the diagonal");
     let total: f64 = graph.nodes.iter().map(|n| n.length_um).sum();
     assert!(
@@ -157,7 +157,7 @@ fn clipping_steps_through_the_voxels_from_a_to_b() {
     let grid = cube(4);
     let length = 300.0;
     let pieces = clip_segment(&grid, [350.0, 50.0, 50.0], [50.0, 50.0, 50.0]);
-    let voxels: Vec<u32> = pieces.iter().map(|p| p.voxel).collect();
+    let voxels: Vec<u64> = pieces.iter().map(|p| p.voxel).collect();
     assert_eq!(
         voxels,
         [3, 2, 1, 0],
@@ -195,7 +195,7 @@ fn slivers_merge_into_their_neighbour() {
         assert!(node.length_um >= floor, "{} < {floor}", node.length_um);
         // Each node sits in the voxel of its midpoint along the segment.
         let at = grid.voxel_of(node.centre_um).unwrap();
-        assert_eq!(node.voxel, Some(grid.index(at) as u32));
+        assert_eq!(node.voxel, Some(grid.index(at) as u64));
     }
     // The sliver went to the longer of its neighbours, the first piece.
     assert_eq!(graph.nodes[0].voxel, Some(pieces[0].voxel));
@@ -213,7 +213,7 @@ fn slivers_merge_into_their_neighbour() {
     assert!((graph.nodes[0].length_um - 10.0).abs() < 1e-12);
     assert!(graph.edges.is_empty());
     // Its midpoint lies on the face x = 100, which belongs to the voxel above it.
-    assert_eq!(graph.nodes[0].voxel, Some(grid.index([1, 0, 0]) as u32));
+    assert_eq!(graph.nodes[0].voxel, Some(grid.index([1, 0, 0]) as u64));
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn consecutive_slivers_merge_in_a_chain() {
     for node in &graph.nodes {
         assert!(node.length_um >= floor);
         let at = grid.voxel_of(node.centre_um).unwrap();
-        assert_eq!(node.voxel, Some(grid.index(at) as u32));
+        assert_eq!(node.voxel, Some(grid.index(at) as u64));
     }
     let total: f64 = graph.nodes.iter().map(|n| n.length_um).sum();
     assert!((total - length).abs() <= 1e-12 * length);
@@ -279,7 +279,7 @@ fn consecutive_slivers_merge_in_a_chain() {
     assert_eq!(graph.nodes.len(), 1);
     assert!((graph.nodes[0].length_um - length).abs() <= 1e-12 * length);
     let at = grid.voxel_of(graph.nodes[0].centre_um).unwrap();
-    assert_eq!(graph.nodes[0].voxel, Some(grid.index(at) as u32));
+    assert_eq!(graph.nodes[0].voxel, Some(grid.index(at) as u64));
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn segments_meeting_on_an_upper_face_link_and_a_terminal_there_is_in_the_box() {
     let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
     let node = graph.terminals[0].node as usize;
     assert_eq!(node, graph.nodes.len() - 1);
-    assert_eq!(graph.nodes[node].voxel, Some(grid.index([3, 0, 0]) as u32));
+    assert_eq!(graph.nodes[node].voxel, Some(grid.index([3, 0, 0]) as u64));
     // Just beyond the face it is outside.
     let past = [400.5, 50.0, 50.0];
     let raw = arterial(root, vec![segment(root, past, 10.0)], &[past]);
@@ -457,7 +457,7 @@ fn bifurcations_link_parent_to_children() {
 
     // The parent's last piece ends at the hub: in voxel (3, 2, 0), of the parent's radius.
     let last = (graph.nodes.iter())
-        .position(|n| n.radius_um == 20.0 && n.voxel == Some(grid.index([3, 2, 0]) as u32))
+        .position(|n| n.radius_um == 20.0 && n.voxel == Some(grid.index([3, 2, 0]) as u64))
         .expect("the parent's last piece");
     assert_eq!(degree[last], 3);
     let children: Vec<f64> = (graph.edges.iter())
@@ -499,7 +499,7 @@ fn bifurcations_link_parent_to_children() {
     assert_eq!(graph.roots.len(), 1);
     assert_eq!(
         graph.nodes[graph.roots[0].node as usize].voxel,
-        Some(grid.index([0, 2, 0]) as u32)
+        Some(grid.index([0, 2, 0]) as u64)
     );
 
     // The child segment given from its far end is turned to run from the hub: its terminal
@@ -509,7 +509,7 @@ fn bifurcations_link_parent_to_children() {
         assert_eq!(degree[terminal.node as usize], 1);
         assert_eq!(
             node.voxel,
-            grid.voxel_of(terminal.at_um).map(|v| grid.index(v) as u32)
+            grid.voxel_of(terminal.at_um).map(|v| grid.index(v) as u64)
         );
     }
 }
@@ -681,14 +681,14 @@ fn a_segment_leaving_the_box_is_clipped() {
 
     // Out through the upper face along x: the part beyond x = 400 is dropped.
     let pieces = clip_segment(&grid, [50.0, 50.0, 50.0], [550.0, 50.0, 50.0]);
-    let voxels: Vec<u32> = pieces.iter().map(|p| p.voxel).collect();
+    let voxels: Vec<u64> = pieces.iter().map(|p| p.voxel).collect();
     assert_eq!(voxels, [0, 1, 2, 3]);
     assert_eq!(pieces[0].t0, 0.0);
     assert!((pieces[3].t1 - 0.7).abs() < 1e-12, "{}", pieces[3].t1);
 
     // In through the lower face: the part before x = 0 is dropped.
     let pieces = clip_segment(&grid, [-150.0, 50.0, 50.0], [250.0, 50.0, 50.0]);
-    let voxels: Vec<u32> = pieces.iter().map(|p| p.voxel).collect();
+    let voxels: Vec<u64> = pieces.iter().map(|p| p.voxel).collect();
     assert_eq!(voxels, [0, 1, 2]);
     assert!((pieces[0].t0 - 0.375).abs() < 1e-12);
     assert_eq!(pieces[2].t1, 1.0);
@@ -1192,7 +1192,7 @@ fn a_tree_branching_outside_the_box_enters_it_three_times_through_nodes_without_
     // A node has the voxel of its midpoint, or none where the midpoint lies outside the box; its
     // volume is its lumen's either way.
     for node in &graph.nodes {
-        let voxel = (grid.voxel_of(node.centre_um)).map(|ijk| grid.index(ijk) as u32);
+        let voxel = (grid.voxel_of(node.centre_um)).map(|ijk| grid.index(ijk) as u64);
         assert_eq!(node.voxel, voxel, "{node:?}");
         let volume = PI * node.radius_um.powi(2) * node.length_um;
         assert!(
@@ -1246,4 +1246,26 @@ fn a_tree_branching_outside_the_box_enters_it_three_times_through_nodes_without_
             "{path:?}: {resistance} != {want}"
         );
     }
+}
+
+#[test]
+fn a_graph_on_a_grid_past_32_bits_places_its_pieces_by_64_bit_voxels() {
+    // 200000 x 200000 x 1 voxels of 20 um, 4e10 in all, and no array of them: a segment along x
+    // near the far corner, its voxels past 2^32.
+    let grid = Grid::new([[0.0; 3], [4e6, 4e6, 20.0]], 20.0).unwrap();
+    let (a, b) = (
+        [3_999_910.0, 3_999_990.0, 10.0],
+        [3_999_990.0, 3_999_990.0, 10.0],
+    );
+    let graph =
+        VesselGraph::rasterize(&arterial(a, vec![segment(a, b, 5.0)], &[]), &grid, MU).unwrap();
+    assert_eq!(graph.nodes.len(), 5, "voxels 199995 to 199999 along x");
+    for node in &graph.nodes {
+        let at = grid.voxel_of(node.centre_um).unwrap();
+        assert_eq!(node.voxel, Some(grid.index(at) as u64));
+        assert!(node.voxel.unwrap() > u64::from(u32::MAX), "{node:?}");
+    }
+    let pieces = clip_segment(&grid, a, b);
+    let last = grid.index([199_999, 199_999, 0]) as u64;
+    assert_eq!(pieces.last().map(|p| p.voxel), Some(last));
 }

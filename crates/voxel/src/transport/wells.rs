@@ -22,8 +22,8 @@ use crate::Wells;
 pub(crate) struct WellLink {
     /// The well, by its index in [`crate::Wells::wells`].
     pub(crate) well: u32,
-    /// The voxel (its linear index).
-    pub(crate) voxel: u32,
+    /// The voxel (its position in the whole grid, 64-bit).
+    pub(crate) voxel: u64,
     /// The well's node, by its index in the graph's nodes.
     pub(crate) node: u32,
     /// The flow from the node into the voxel in um^3/s, 0 where the field is not advected.
@@ -69,8 +69,8 @@ pub(crate) struct PlanWells {
     pub(crate) tissue_pa: Arc<[f64]>,
     /// The number of tissue cells, the first cells: a node `n`'s cell is `tissue_cells + n`.
     pub(crate) tissue_cells: usize,
-    /// The voxel of each tissue cell.
-    pub(crate) voxel_of: Vec<u32>,
+    /// The voxel of each tissue cell, its position in the whole grid.
+    pub(crate) voxel_of: Vec<u64>,
     /// Where each node's wells start in `node_wells`, and their end.
     pub(crate) node_offsets: Vec<u32>,
     /// The wells of each node, in their order.
@@ -88,9 +88,9 @@ impl PlanWells {
         nodes: usize,
         pressures: Option<(&[f64], &Arc<[f64]>)>,
     ) -> PlanWells {
-        let voxel_of: Vec<u32> = (voxel_cell.par_iter().enumerate())
+        let voxel_of: Vec<u64> = (voxel_cell.par_iter().enumerate())
             .filter(|&(_, &c)| c != NONE)
-            .map(|(v, _)| v as u32)
+            .map(|(v, _)| v as u64)
             .collect();
         assert_eq!(voxel_of.len(), tissue_cells, "a voxel per tissue cell");
         let (node_offsets, node_wells) = wells.by_node(nodes);
@@ -133,7 +133,7 @@ impl PlanWells {
         self.wells.for_each_covering(v, tissue, |w, g| {
             f(WellLink {
                 well: w as u32,
-                voxel: v as u32,
+                voxel: v as u64,
                 node: wells[w].node,
                 q: self.q(w, v, g),
             })
@@ -147,7 +147,7 @@ impl PlanWells {
         self.wells.for_each_link(w, tissue, |v, g| {
             f(WellLink {
                 well: w as u32,
-                voxel: v as u32,
+                voxel: v as u64,
                 node,
                 q: self.q(w, v, g),
             })
@@ -160,25 +160,28 @@ impl PlanWells {
     }
 
     /// [`PlanWells::of_well`], calling `f` with the row of each link's voxel in the box of the
-    /// ball besides (below [`PlanWells::box_rows`]).
-    pub(crate) fn of_well_in_rows(
+    /// ball (below [`PlanWells::box_rows`]) and its segment besides
+    /// ([`Wells::for_each_link_in_segments`]).
+    pub(crate) fn of_well_in_segments(
         &self,
         w: usize,
         tissue: &[f32],
-        mut f: impl FnMut(usize, WellLink),
+        mut f: impl FnMut(usize, usize, WellLink),
     ) {
         let node = self.wells.wells()[w].node;
-        self.wells.for_each_link_in_rows(w, tissue, |row, v, g| {
-            f(
-                row,
-                WellLink {
-                    well: w as u32,
-                    voxel: v as u32,
-                    node,
-                    q: self.q(w, v, g),
-                },
-            )
-        });
+        self.wells
+            .for_each_link_in_segments(w, tissue, |row, segment, v, g| {
+                f(
+                    row,
+                    segment,
+                    WellLink {
+                        well: w as u32,
+                        voxel: v as u64,
+                        node,
+                        q: self.q(w, v, g),
+                    },
+                )
+            });
     }
 
     /// The wells of the node `n`, in their order.
@@ -203,72 +206,5 @@ impl PlanWells {
         } else {
             self.of_node(c - self.tissue_cells, tissue, |link| f(link, true));
         }
-    }
-}
-
-/// The sum of `rows` in the shape of a tree, the shape in which a node sums its well links' terms
-/// over the rows of its ball ([`crate::transport::sweep`]), and which a device repeats: while
-/// more than one value is left, the values are added in pairs, the first and the second, the
-/// third and the fourth and so on, an odd last carried up unchanged; 0 for no rows.
-///
-/// The pairs of each round join aligned blocks of `2^k` rows, so the tree is that of a split at
-/// the largest power of two below the count, its two sides summed alike.
-pub(crate) fn row_tree_sum(rows: &[f64]) -> f64 {
-    match rows.len() {
-        0 => 0.0,
-        1 => rows[0],
-        n => {
-            let half = 1 << (usize::BITS - 1 - (n - 1).leading_zeros());
-            row_tree_sum(&rows[..half]) + row_tree_sum(&rows[half..])
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::row_tree_sum;
-
-    /// The sum of `rows` by its definition: rounds of pairs, an odd last carried up.
-    fn by_rounds(rows: &[f64]) -> f64 {
-        let mut values = rows.to_vec();
-        if values.is_empty() {
-            return 0.0;
-        }
-        while values.len() > 1 {
-            values = values
-                .chunks(2)
-                .map(|pair| {
-                    if pair.len() == 2 {
-                        pair[0] + pair[1]
-                    } else {
-                        pair[0]
-                    }
-                })
-                .collect();
-        }
-        values[0]
-    }
-
-    #[test]
-    fn the_row_tree_sum_adds_pairs_round_by_round_bit_for_bit() {
-        // Values over many decades, so that a different grouping rounds differently.
-        let values: Vec<f64> = (0..300u32)
-            .map(|i| {
-                let x = f64::from(i.wrapping_mul(2_654_435_761) % 1000) + 0.1;
-                x * 10f64.powi((i % 17) as i32 - 8)
-            })
-            .collect();
-        for n in 0..values.len() {
-            let rows = &values[..n];
-            assert_eq!(
-                row_tree_sum(rows).to_bits(),
-                by_rounds(rows).to_bits(),
-                "{n} rows"
-            );
-        }
-        assert_eq!(
-            row_tree_sum(&[1.0, 2.0, 3.0, 4.0, 5.0]),
-            ((1.0 + 2.0) + (3.0 + 4.0)) + 5.0
-        );
     }
 }

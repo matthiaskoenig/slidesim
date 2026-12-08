@@ -33,18 +33,15 @@ use super::{
 };
 use crate::VoxelError;
 use crate::cuda::memory::{Buffer, CELL_COUNTS, Released, cells_bytes, cells_part};
-use crate::cuda::{CudaDevice, Module, Real, array, cuda_error, linear, literal};
+use crate::cuda::{CudaDevice, Module, REDUCE, Real, array, cuda_error, linear, literal};
 use crate::observe::ImageWeight;
-use crate::reduce::{Accumulator, LANES, Neumaier, bricks, tree_combine};
+use crate::reduce::{self, Accumulator, LANES, Neumaier, tree_combine};
 use crate::transport::device_plan::{Flows, FlowsIn, address, download};
 use crate::transport::plan::NONE;
 use crate::transport::{DeviceBlood, PendingLevels, as_value};
 
 /// The kernels of the cells, after the model's source and constants.
 const SOURCE: &str = include_str!("../../kernels/cells.cu");
-
-/// The fixed-brick sums the kernels of the cells include.
-const REDUCE: &str = include_str!("../../kernels/reduce.cuh");
 
 /// The threads of a block of the kernels `start` and `couple`, whole warps (`couple` reduces its
 /// counts across a warp's lanes).
@@ -406,7 +403,7 @@ impl<R: CellsReal> GpuCells<R> {
             state_level: module.function("state_level")?,
         };
         let slots = flows.cells;
-        let brick_count = bricks(flows.sizes.dims).iter().product::<usize>();
+        let brick_count = reduce::brick_count(flows.sizes.dims);
         // The buffers in the order of `cells_buffers`.
         let y = Buffer::zeros(&device, slots * stored)?;
         let h = Buffer::zeros(&device, slots)?;
@@ -550,7 +547,7 @@ impl<R: CellsReal> OnDevice for GpuCells<R> {
     fn amounts(&self) -> Result<CellAmounts, VoxelError> {
         let partials = (self.partials.lock()).unwrap_or_else(|e| e.into_inner());
         let dims = self.flows.sizes.dims;
-        let brick_count = bricks(dims).iter().product::<usize>();
+        let brick_count = reduce::brick_count(dims);
         let count = self.model.amount_count();
         let stream = self.device.stream();
         let arg = self.arg(0, 0, 0.0);

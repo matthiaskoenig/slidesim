@@ -12,7 +12,8 @@ use crate::fractions::SAMPLES;
 use crate::wells::{BallRow, WellSizes, Wells};
 
 /// The kernels' sources of the wells' helpers, prepended to every source that takes the wells'
-/// links (after `common.cuh`, by [`wells_source`]).
+/// links (after `common.cuh` and [`super::REDUCE`], whose `TreeStack` its ball sums combine the
+/// rows with, by [`wells_source`]).
 const WELLS: &str = include_str!("../../kernels/wells.cuh");
 
 // A voxel's sample count is a byte on the device as on the host.
@@ -192,10 +193,10 @@ impl DeviceWells {
 /// - The transport's ([`crate::transport::DeviceFlows::build`]), built from the perfusion's
 ///   pressures: per slot of the sweep the links whose flow runs from the node into the slot's
 ///   tissue cell, in the order of the wells, each the slot of the node; then, after every slot's,
-///   per row of each ball's box the links whose flow runs from the voxel into the node, in the
-///   order of the voxels, each the slot of the voxel, which the box rows' own starts find
-///   (`FlowWells::row_start`). A link of no flow is in neither; the flows are beside the links
-///   (`FlowWells::flow`).
+///   per segment of each row of each ball's box ([`crate::wells::segments`]) the links whose
+///   flow runs from the voxel into the node, in the order of the voxels, each the slot of the
+///   voxel, which the segments' own starts find (`FlowWells::segment_start`). A link of no
+///   flow is in neither; the flows are beside the links (`FlowWells::flow`).
 pub(crate) struct WellCsr {
     /// Where each row's links start among the links, and the end of the last.
     pub(crate) start: Buffer<u32>,

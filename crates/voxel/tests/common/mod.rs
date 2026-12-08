@@ -22,8 +22,8 @@ pub struct WellLinks {
     pub terminal: u32,
     /// The terminal's node.
     pub node: u32,
-    /// The voxels of its links, ascending.
-    pub voxels: Vec<u32>,
+    /// The voxels of its links (their positions in the whole grid), ascending.
+    pub voxels: Vec<u64>,
     /// The conductance of each link.
     pub g: Vec<f64>,
 }
@@ -132,4 +132,13 @@ pub fn beads_past_32_bit_indices() -> PerfusionProblem {
             tissue: Vec::new().into(),
         },
     }
+}
+
+/// `n` values of either sign over 16 decades from the seed `seed` (from
+/// [`sweep::random_state`]'s draws): terms whose sum in another order has other bits.
+pub fn spread_values(n: usize, seed: u64) -> Vec<f64> {
+    let draws = sweep::random_state(2 * n, seed);
+    (draws.chunks(2))
+        .map(|d| (d[0] - 0.5) * 10f64.powi((d[1] * 16.0) as i32 - 8))
+        .collect()
 }

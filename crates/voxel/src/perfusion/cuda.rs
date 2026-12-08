@@ -26,7 +26,8 @@ use std::time::Instant;
 
 use contracts::Precision;
 use cudarc::driver::{
-    CudaFunction, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits, result,
+    CudaFunction, CudaSlice, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, ValidAsZeroBits,
+    result,
 };
 use rayon::prelude::*;
 
@@ -44,10 +45,12 @@ use crate::cuda::memory::{
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, wells_source};
 use crate::cuda::{
-    COARSEST_THREADS, CudaDevice, DOT_BLOCKS, DOT_THREADS, Module, Real, check_launch_dims,
-    cuda_error, grid3, linear,
+    COARSEST_THREADS, CudaDevice, Module, REDUCE, Real, check_launch_dims, cuda_error, grid3,
+    linear,
 };
 use crate::fractions::SAMPLES;
+use crate::partition::{Slab, one_card_slab};
+use crate::reduce::{LANES, brick_count};
 use crate::{PerfusionProblem, VoxelError, WellSizes};
 
 /// The source of the conjugate gradient's double precision vectors and operator.
@@ -58,6 +61,9 @@ const MULTIGRID: &str = include_str!("../../kernels/multigrid.cu");
 
 /// The threads of a block of the kernels over a vector.
 const BLOCK: u32 = 256;
+
+/// The threads of the block that combines the dot product's bricks in the fixed tree.
+const TREE_THREADS: u32 = 1024;
 
 /// The threads of a block of the magnitudes' sums, a lane per [`SUM_BLOCK`] voxels (`vector.cu`'s
 /// `MAGNITUDE_THREADS`): few, so the sums spread over the device's multiprocessors.
@@ -116,10 +122,10 @@ struct Kernels {
     axpy: CudaFunction,
     /// `y = x + b y`.
     xpby: CudaFunction,
-    /// The dot product's first pass.
-    dot_partial: CudaFunction,
-    /// The dot product's second pass.
-    dot_final: CudaFunction,
+    /// The dot product's sums per brick of the grid.
+    brick_dot: CudaFunction,
+    /// The dot product's bricks combined in the fixed tree.
+    dot_tree: CudaFunction,
     /// The magnitudes of the tissue's rows of the residual, summed per block of voxels.
     magnitude_blocks: CudaFunction,
     /// A sum of values one after the other.
@@ -151,7 +157,7 @@ struct Kernels {
 impl Kernels {
     /// The kernels on `device`, the multigrid's in `precision`.
     fn load(device: &CudaDevice, precision: Precision) -> Result<Kernels, VoxelError> {
-        let vector = device.module("vector", VECTOR, Precision::Double, &[])?;
+        let vector = vector_module(device)?;
         let multigrid = device.module("multigrid", MULTIGRID, precision, &[])?;
         let variants = |name: &str| -> Result<Variants, VoxelError> {
             Ok(Variants {
@@ -163,8 +169,8 @@ impl Kernels {
             apply: vector.function("apply")?,
             axpy: vector.function("axpy")?,
             xpby: vector.function("xpby")?,
-            dot_partial: vector.function("dot_partial")?,
-            dot_final: vector.function("dot_final")?,
+            brick_dot: vector.function("brick_dot")?,
+            dot_tree: vector.function("dot_tree")?,
             magnitude_blocks: vector.function("magnitude_blocks")?,
             sum_in_order: vector.function("sum_in_order")?,
             pressures: vector.function("pressures")?,
@@ -291,6 +297,8 @@ struct Wells {
     to_voxels: CudaFunction,
     /// The sums over each ball (`ball_sums`).
     ball_sums: CudaFunction,
+    /// The sums over each ball with their segments' sums, for the tests (`ball_parts`).
+    ball_parts: CudaFunction,
 }
 
 impl Wells {
@@ -305,7 +313,7 @@ impl Wells {
         let Some(on_device) = DeviceWells::new(device, &problem.wells)? else {
             return Ok(None);
         };
-        let source = format!("{}\n{SCAN}\n{WELLS_KERNELS}", wells_source());
+        let source = format!("{REDUCE}\n{}\n{SCAN}\n{WELLS_KERNELS}", wells_source());
         let items = scan_items();
         let module = device.module("wells", &source, precision, &[items.as_str()])?;
         let n = problem.wells.len();
@@ -324,6 +332,7 @@ impl Wells {
             host_sums: vec![0.0; n],
             to_voxels: module.function("to_voxels")?,
             ball_sums: module.function("ball_sums")?,
+            ball_parts: module.function("ball_parts")?,
         }))
     }
 
@@ -382,7 +391,8 @@ impl Wells {
     }
 
     /// Each well's sum of the `mode` over its links of the voxels' values at the device address
-    /// `x` into `sums` on the device, in the order of its voxels, with the nodes' values
+    /// `x` into `sums` on the device, in the shape of every ball sum
+    /// ([`crate::wells::ball_sum`]), with the nodes' values
     /// uploaded ([`Wells::upload_nodes`]): the CPU's sums ([`cpu::well_sums`],
     /// [`cpu::well_magnitude`], [`cpu::terminal_flows`]).
     fn sums_on_device(&mut self, device: &CudaDevice, x: u64, mode: u32) -> Result<(), VoxelError> {
@@ -538,7 +548,7 @@ fn address<T>(buffer: &Buffer<T>, device: &CudaDevice) -> u64 {
 /// The free voxels beside the beads' faces on the device, whose pressures the imbalance reads:
 /// gathered there and downloaded alone.
 struct Gathered {
-    /// The voxels' linear indices, those of [`BeadFaces::voxels`].
+    /// The voxels' positions inside the card's slab, those of [`BeadFaces::voxels`].
     cells: Buffer<u32>,
     /// A pressure per cell of `cells`.
     values: Buffer<f64>,
@@ -547,13 +557,29 @@ struct Gathered {
 }
 
 impl Gathered {
-    /// The voxels `voxels` on `device`, `None` where there are none.
-    fn new(device: &CudaDevice, voxels: &[u32]) -> Result<Option<Gathered>, VoxelError> {
+    /// The voxels `voxels` (their positions in the whole grid) of the card's slab `slab` on
+    /// `device`, by their positions inside the slab; `None` where there are none.
+    ///
+    /// # Panics
+    ///
+    /// Where a voxel lies outside the slab, or the slab passes 32-bit positions
+    /// ([`Slab::fits_32_bits`], checked before the solve).
+    fn new(
+        device: &CudaDevice,
+        slab: &Slab,
+        voxels: &[u64],
+    ) -> Result<Option<Gathered>, VoxelError> {
         if voxels.is_empty() {
             return Ok(None);
         }
+        let local: Vec<u32> = (voxels.par_iter())
+            .map(|&v| {
+                slab.local(v)
+                    .expect("a bead face's voxel of the card's slab")
+            })
+            .collect();
         let mut cells = Buffer::zeros(device, voxels.len())?;
-        (device.stream().memcpy_htod(voxels, &mut cells.slice))
+        (device.stream().memcpy_htod(&local, &mut cells.slice))
             .map_err(|e| cuda_error("the bead faces' voxels", e))?;
         Ok(Some(Gathered {
             cells,
@@ -642,7 +668,7 @@ struct Gpu<'a, R> {
     faces: BeadFaces,
     /// The free voxels of `faces` on the device.
     gathered: Option<Gathered>,
-    /// The dot product's partial sums.
+    /// The dot product's sums per brick of the grid ([`crate::reduce`]).
     partial: Buffer<f64>,
     /// The dot product.
     out: Buffer<f64>,
@@ -715,9 +741,11 @@ pub(crate) struct Times {
 /// The device memory the solve needs ([`perfusion_bytes`]) is checked against the free memory
 /// before anything is read or allocated.
 ///
-/// Errors: [`VoxelError::Memory`] where the solve does not fit the device; [`VoxelError::Cuda`]
-/// where the grid is too large for the kernels' launches or the driver or NVRTC fail; and the
-/// errors of the CPU's solve.
+/// Errors: [`VoxelError::Capacity`] naming card 0 where the grid, the one card's slab, passes the
+/// 32-bit positions inside a slab ([`crate::partition::SLAB_VOXELS_MAX`]), before anything is
+/// read or allocated; [`VoxelError::Memory`] where the solve does not fit the device;
+/// [`VoxelError::Cuda`] where the grid is too large for the kernels' launches or the driver or
+/// NVRTC fail; and the errors of the CPU's solve.
 pub(crate) fn solve(
     problem: &PerfusionProblem,
     device: &CudaDevice,
@@ -742,21 +770,26 @@ pub(crate) fn solve_timed(
     tolerances: &Tolerances,
     links: bool,
 ) -> Result<(PerfusionSolution, Kept, Times), VoxelError> {
-    let faces = BeadFaces::new(problem)?;
+    let slab = one_card_slab(problem.grid.dims)?;
+    let faces = BeadFaces::new(problem);
     let beads = faces.voxels.len();
     let links = fitting_wells(problem, device, beads, precision, links)?;
     check_launch_dims(problem.grid.dims)?;
     let start = Instant::now();
     let mut times = Times::default();
     let solved = match precision {
-        Precision::Single => Gpu::<f32>::new(problem, device, faces, links).and_then(|gpu| {
-            times.setup = start.elapsed().as_secs_f64();
-            gpu.solve(tolerances, &mut times)
-        }),
-        Precision::Double => Gpu::<f64>::new(problem, device, faces, links).and_then(|gpu| {
-            times.setup = start.elapsed().as_secs_f64();
-            gpu.solve(tolerances, &mut times)
-        }),
+        Precision::Single => {
+            Gpu::<f32>::new(problem, device, &slab, faces, links).and_then(|gpu| {
+                times.setup = start.elapsed().as_secs_f64();
+                gpu.solve(tolerances, &mut times)
+            })
+        }
+        Precision::Double => {
+            Gpu::<f64>::new(problem, device, &slab, faces, links).and_then(|gpu| {
+                times.setup = start.elapsed().as_secs_f64();
+                gpu.solve(tolerances, &mut times)
+            })
+        }
     };
     // The buffers are freed into the driver's stream-ordered pool, which gives the memory back to
     // the device at the next synchronization: now, so the memory is free again once the solve
@@ -779,11 +812,12 @@ pub(crate) fn check_at(
     device: &CudaDevice,
     x: Pair,
 ) -> Result<(f64, f64), VoxelError> {
-    let faces = BeadFaces::new(problem)?;
+    let slab = one_card_slab(problem.grid.dims)?;
+    let faces = BeadFaces::new(problem);
     let beads = faces.voxels.len();
     let links = fitting_wells(problem, device, beads, Precision::Double, true)?;
     check_launch_dims(problem.grid.dims)?;
-    let checked = Gpu::<f64>::new(problem, device, faces, links).and_then(|mut gpu| {
+    let checked = Gpu::<f64>::new(problem, device, &slab, faces, links).and_then(|mut gpu| {
         upload(device, &x.t, &mut gpu.t[X])?;
         gpu.n[X] = x.n;
         gpu.check()
@@ -942,11 +976,13 @@ fn upload(device: &CudaDevice, values: &[f64], buffer: &mut Buffer<f64>) -> Resu
 }
 
 impl<'a, R: Real> Gpu<'a, R> {
-    /// The system of `problem` on `device`, the voxels' well links stored with `links`: the
-    /// levels built, the vectors at 0.
+    /// The system of `problem` on `device`, whose card holds the grid as its slab `slab`
+    /// ([`one_card_slab`]), the voxels' well links stored with `links`: the levels built, the
+    /// vectors at 0.
     fn new(
         problem: &'a PerfusionProblem,
         device: &'a CudaDevice,
+        slab: &Slab,
         faces: BeadFaces,
         links: bool,
     ) -> Result<Self, VoxelError> {
@@ -967,7 +1003,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             .map(|d| Coefficients::zeros(device, d.iter().product()))
             .collect::<Result<Vec<_>, _>>()?;
         let wells = Wells::new(problem, device, R::PRECISION, links)?;
-        let gathered = Gathered::new(device, &faces.voxels)?;
+        let gathered = Gathered::new(device, slab, &faces.voxels)?;
         let nodes_len = problem.graph.nodes.len();
         let mut gpu = Gpu {
             problem,
@@ -983,7 +1019,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             wells,
             faces,
             gathered,
-            partial: Buffer::zeros(device, DOT_BLOCKS as usize)?,
+            partial: Buffer::zeros(device, brick_count(problem.grid.dims).max(1))?,
             out: Buffer::zeros(device, 1)?,
             blocks: Buffer::zeros(device, voxels.div_ceil(SUM_BLOCK).max(1))?,
             magnitudes: Buffer::zeros(device, 2)?,
@@ -1124,43 +1160,16 @@ impl<'a, R: Real> Gpu<'a, R> {
         upload(device, &tissue.rhs, &mut self.t[B])
     }
 
-    /// The dot product of the vectors in slots `a` and `b`: the tissue's part on the device,
-    /// then the nodes' on the host.
+    /// The dot product of the vectors in slots `a` and `b`: the tissue's part on the device, a
+    /// plain sum per brick of the grid combined in the fixed tree ([`crate::reduce`]), then the
+    /// nodes' on the host.
     fn dot(&mut self, a: usize, b: usize) -> Result<f64, VoxelError> {
-        let device = self.device;
-        let n = self.t[a].slice.len() as u64;
-        let first = LaunchConfig {
-            grid_dim: (DOT_BLOCKS, 1, 1),
-            block_dim: (DOT_THREADS, 1, 1),
-            shared_mem_bytes: 0,
-        };
+        let kernels = [&self.k.brick_dot, &self.k.dot_tree];
         let (ta, tb) = (&self.t[a].slice, &self.t[b].slice);
-        launch!(
-            device,
-            self.k.dot_partial,
-            first,
-            &n,
-            ta,
-            tb,
-            &mut self.partial.slice
-        )?;
-        let last = LaunchConfig {
-            grid_dim: (1, 1, 1),
-            block_dim: (DOT_BLOCKS, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        launch!(
-            device,
-            self.k.dot_final,
-            last,
-            &self.partial.slice,
-            &mut self.out.slice
-        )?;
-        let mut tissue = [0.0];
-        (device.stream().memcpy_dtoh(&self.out.slice, &mut tissue))
-            .map_err(|e| cuda_error("a dot product from the device", e))?;
-        device.synchronize()?;
-        Ok(tissue[0] + cpu::dot(&self.n[a], &self.n[b]))
+        let dims = self.problem.grid.dims;
+        let scratch = (&mut self.partial, &mut self.out);
+        let tissue = grid_dot(self.device, kernels, dims, [ta, tb], scratch)?;
+        Ok(tissue + cpu::dot(&self.n[a], &self.n[b]))
     }
 
     /// `slot y += alpha slot x`.
@@ -1711,6 +1720,155 @@ fn cycle<R: Real>(
         half_sweep(device, k, coeffs, level, 0)?;
     }
     Ok(())
+}
+
+/// The module of the solver's vector kernels on `device`, in double whatever the multigrid's
+/// precision.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC or the driver fail.
+fn vector_module(device: &CudaDevice) -> Result<Arc<Module>, VoxelError> {
+    device.module(
+        "vector",
+        &format!("{REDUCE}\n{VECTOR}"),
+        Precision::Double,
+        &[],
+    )
+}
+
+/// The dot product of the vectors `a` and `b` over the voxels of a grid of `dims` voxels on
+/// `device`: a plain sum per brick of the grid (`kernels`: `brick_dot`) combined in the fixed
+/// tree on the device (`dot_tree`), the scratch `partial` (a value per brick) and `out`.
+///
+/// Errors: [`VoxelError::Cuda`] where a launch or the copy fails.
+fn grid_dot(
+    device: &CudaDevice,
+    kernels: [&CudaFunction; 2],
+    dims: [usize; 3],
+    [a, b]: [&CudaSlice<f64>; 2],
+    (partial, out): (&mut Buffer<f64>, &mut Buffer<f64>),
+) -> Result<f64, VoxelError> {
+    let [brick_dot, dot_tree] = kernels;
+    let bricks = brick_count(dims);
+    let [nx, ny, nz] = dims.map(|n| n as u64);
+    launch!(
+        device,
+        brick_dot,
+        linear(LANES * bricks, BLOCK),
+        &nx,
+        &ny,
+        &nz,
+        a,
+        b,
+        &mut partial.slice
+    )?;
+    let tree = LaunchConfig {
+        grid_dim: (1, 1, 1),
+        block_dim: (TREE_THREADS, 1, 1),
+        shared_mem_bytes: 0,
+    };
+    let n = bricks as u64;
+    launch!(
+        device,
+        dot_tree,
+        tree,
+        &mut partial.slice,
+        &n,
+        &mut out.slice
+    )?;
+    let mut value = [0.0];
+    (device.stream().memcpy_dtoh(&out.slice, &mut value))
+        .map_err(|e| cuda_error("a dot product from the device", e))?;
+    device.synchronize()?;
+    Ok(value[0])
+}
+
+/// The dot product of `a` and `b`, a value per voxel of a grid of `dims` voxels, on `device` as
+/// the solver's conjugate gradient takes it over the tissue ([`grid_dot`]), for the tests.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub(crate) fn tissue_dot(
+    device: &CudaDevice,
+    dims: [usize; 3],
+    a: &[f64],
+    b: &[f64],
+) -> Result<f64, VoxelError> {
+    let vector = vector_module(device)?;
+    let kernels = [vector.function("brick_dot")?, vector.function("dot_tree")?];
+    let (a, b) = (Buffer::from_host(device, a)?, Buffer::from_host(device, b)?);
+    let mut partial = Buffer::zeros(device, brick_count(dims).max(1))?;
+    let mut out = Buffer::zeros(device, 1)?;
+    let scratch = (&mut partial, &mut out);
+    grid_dot(
+        device,
+        [&kernels[0], &kernels[1]],
+        dims,
+        [&a.slice, &b.slice],
+        scratch,
+    )
+}
+
+/// The terms of the wells' sums on the device (`ball_sums`'s modes), for the tests' readback of
+/// their parts ([`crate::testing::ball_parts`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BallTerm {
+    /// The flow into a node from the voxels, `g x_t` (the CPU's `well_sums`).
+    Flow,
+    /// The magnitude of a coupling, `g (|x_n| + |x_t|)` (the CPU's `well_magnitudes`).
+    Magnitude,
+    /// The flow out of a node into the voxels, `g (x_n - x_t)` (the CPU's `well_flows_out`).
+    Terminal,
+}
+
+/// Each well's sum of the `term` over its links with the voxels at `x_t` and the nodes at `x_n`
+/// on `device` in double (`ball_sums`), and the sum of each segment of its box's rows it is
+/// combined from ([`crate::Well`]'s `segments` on; NaN for a segment without a link): the
+/// segments' sums, then the wells'.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails (the
+/// kernel is the module's of the wells, [`Wells::new`]).
+pub(crate) fn ball_parts(
+    problem: &PerfusionProblem,
+    device: &CudaDevice,
+    (x_t, x_n): (&[f64], &[f64]),
+    term: BallTerm,
+) -> Result<(Vec<f64>, Vec<f64>), VoxelError> {
+    let Some(mut wells) = Wells::new(problem, device, Precision::Double, false)? else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let mode = match term {
+        BallTerm::Flow => FLOW,
+        BallTerm::Magnitude => MAGNITUDE,
+        BallTerm::Terminal => TERMINAL,
+    };
+    wells.upload_nodes(device, problem, x_n, term == BallTerm::Magnitude)?;
+    let x = Buffer::from_host(device, x_t)?;
+    let first: Vec<u64> = problem.wells.wells().iter().map(|w| w.segments).collect();
+    let first = Buffer::from_host(device, &first)?;
+    let count = problem.wells.sizes().segments as usize;
+    let mut segments = Buffer::from_host(device, &vec![f64::NAN; count.max(1)])?;
+    let arg = wells.device.arg(device.stream());
+    let cfg = linear(wells.host_sums.len() * 32, BALL_THREADS);
+    launch!(
+        device,
+        wells.ball_parts,
+        cfg,
+        &arg,
+        &wells.tissue.slice,
+        &x.slice,
+        &wells.node.slice,
+        &mode,
+        &first.slice,
+        &mut segments.slice,
+        &mut wells.sums.slice
+    )?;
+    let what = "the wells' sums and their segments' from the device";
+    let mut parts = vec![0.0; count.max(1)];
+    (device.stream().memcpy_dtoh(&segments.slice, &mut parts)).map_err(|e| cuda_error(what, e))?;
+    parts.truncate(count);
+    let mut sums = vec![0.0; wells.host_sums.len()];
+    (device.stream().memcpy_dtoh(&wells.sums.slice, &mut sums)).map_err(|e| cuda_error(what, e))?;
+    device.synchronize()?;
+    Ok((parts, sums))
 }
 
 #[cfg(test)]

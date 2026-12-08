@@ -234,10 +234,9 @@ extern "C" __global__ void amounts(const Cells a, const u32* voxel_slot, u64 nx,
               bz = (nz + BRICK - 1) / BRICK;
     // A warp's threads leave together: the launch is of whole warps, a warp per brick.
     if (brick >= bx * by * bz) return;
-    const unsigned int origin[3] = {(unsigned)((brick % bx) * BRICK),
-                                    (unsigned)((brick / bx % by) * BRICK),
-                                    (unsigned)((brick / (bx * by)) * BRICK)};
     const unsigned long long dims[3] = {nx, ny, nz};
+    unsigned int origin[3];
+    brick_origin(brick, dims, origin);
     for (int q = 0; q < CELL_AMOUNTS; q++) {
         const Neumaier sum = brick_lane_sum(origin, dims, lane, [&](u64 v, bool* present) {
             const u32 s = voxel_slot[v];

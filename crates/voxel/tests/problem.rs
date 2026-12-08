@@ -161,12 +161,12 @@ fn reference_weights(
     problem: &PerfusionProblem,
     centre_um: [f64; 3],
     r_um: f64,
-) -> Vec<(u32, f64)> {
+) -> Vec<(u64, f64)> {
     let grid = &problem.grid;
-    let raw: Vec<(u32, f64)> = (0..grid.len())
+    let raw: Vec<(u64, f64)> = (0..grid.len())
         .map(|i| {
             let w = ball_overlap(grid, i, centre_um, r_um) * f64::from(problem.fractions.tissue[i]);
-            (i as u32, w)
+            (i as u64, w)
         })
         .filter(|&(_, w)| w > 0.0)
         .collect();
@@ -303,7 +303,7 @@ fn a_ball_reaching_the_box_face_renormalises_its_weights() {
 
     let face_grid = Grid::new(face.bounds_um, 100.0).unwrap();
     let inner_grid = Grid::new(inner.bounds_um, 100.0).unwrap();
-    let in_whole: HashMap<u32, f64> = whole
+    let in_whole: HashMap<u64, f64> = whole
         .voxels
         .iter()
         .copied()
@@ -311,7 +311,7 @@ fn a_ball_reaching_the_box_face_renormalises_its_weights() {
         .collect();
     for (&v, &g_v) in clipped.voxels.iter().zip(&clipped.g) {
         let [i, j, k] = face_grid.ijk(v as usize);
-        let mirror = inner_grid.index([i + 10, j, k]) as u32;
+        let mirror = inner_grid.index([i + 10, j, k]) as u64;
         assert_close(g_v, 2.0 * in_whole[&mirror], 1e-12, &format!("voxel {v}"));
     }
 }
@@ -522,13 +522,13 @@ fn overlapping_balls_both_couple() {
     assert_eq!(problem.wells.len(), 2);
     let g = well_conductance(SIGMA, 20.0, ball_um).unwrap();
     let wells = wells_of(&problem);
-    let sets: Vec<BTreeSet<u32>> = (wells.iter())
+    let sets: Vec<BTreeSet<u64>> = (wells.iter())
         .map(|w: &WellLinks| w.voxels.iter().copied().collect())
         .collect();
     for (n, (well, at)) in wells.iter().zip([left, right]).enumerate() {
         assert_eq!(well.terminal, n as u32);
         assert_close(well.g.iter().sum(), g, 1e-12, "a well");
-        let expected: Vec<u32> = (reference_weights(&problem, at, ball_um).into_iter())
+        let expected: Vec<u64> = (reference_weights(&problem, at, ball_um).into_iter())
             .map(|(v, _)| v)
             .collect();
         assert_eq!(well.voxels, expected);

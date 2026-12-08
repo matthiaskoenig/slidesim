@@ -11,15 +11,34 @@
 //! balls whose boxes meet it in their order. So a well's links run over its ball in the order of
 //! the voxels, and a voxel's over its balls in the order of the terminals: the orders the
 //! explicit links had, whose sums therefore keep their bits.
+//!
+//! Every sum over a ball's links (the perfusion's flows into the nodes and the magnitudes of the
+//! couplings, the transport's in-flows of a node) has one shape, which does not depend on how a
+//! partition of the grid cuts the ball ([`ball_sum`]):
+//!
+//! ```text
+//! segment: its terms left to right, its first term first
+//! row:     its segments' sums left to right, its first segment's first
+//! ball:    the rows' sums by tree_combine (the rows along x of its box, by y then z)
+//! ```
+//!
+//! A segment is the part of a row of the box between two multiples of [`partition::ALIGN`] of
+//! the grid along x ([`segments`]), where a cut of a partition may fall: a card holding part of
+//! a ball sums whole segments, and the rows and the tree are combined from every card's segment
+//! sums. A segment without terms, a row without segments, adds nothing (`-0.0`, the identity of
+//! the addition).
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use contracts::TerminalTree;
 use rayon::prelude::*;
 use vessels::Capsule;
 
 use crate::fractions::{SAMPLES, samples_inside, voxel_ranges};
+use crate::partition;
 use crate::problem::{terminal_tree, well_conductance};
+use crate::reduce::{Plain, tree_combine};
 use crate::{GraphTerminal, Grid, VesselGraph, VoxelError};
 
 /// The coupling of one terminal node of a tree to the tissue voxels of the ball around its
@@ -65,8 +84,19 @@ pub struct Well {
     pub size: [u32; 3],
     /// The first row of the box in [`Wells`]' rows, its rows along x ordered by y, then z.
     pub(crate) rows: u64,
+    /// The first segment of the box among the segments of the boxes' rows ([`segments`]), its
+    /// rows' segments row after row, each row's left to right.
+    pub(crate) segments: u64,
     /// The first sample count of the box in [`Wells`]' sample counts.
     pub(crate) samples: u64,
+}
+
+impl Well {
+    /// The segments of its box's rows ([`segments`]): as many in each row.
+    pub(crate) fn box_segments(&self) -> u64 {
+        let [sx, sy, sz] = self.size.map(u64::from);
+        segment_count(self.origin[0] as usize, sx as usize) as u64 * sy * sz
+    }
 }
 
 /// A row of a ball's box along x: of its voxels (counted from the box's first), those from
@@ -111,6 +141,91 @@ impl BallRow {
     }
 }
 
+/// The voxels of a row of `len` voxels along x whose first voxel is the grid's `origin_x`, split
+/// at the grid's multiples of [`partition::ALIGN`]: the segments of the row, as ranges of its
+/// voxels counted from its first, left to right (none for no voxel).
+pub fn segments(origin_x: usize, len: usize) -> impl Iterator<Item = Range<usize>> {
+    let end = origin_x + len;
+    let mut at = origin_x;
+    std::iter::from_fn(move || {
+        if at >= end {
+            return None;
+        }
+        let next = ((at / partition::ALIGN + 1) * partition::ALIGN).min(end);
+        let segment = at - origin_x..next - origin_x;
+        at = next;
+        Some(segment)
+    })
+}
+
+/// The number of [`segments`] of a row of `len` voxels from the grid's `origin_x` along x.
+pub(crate) fn segment_count(origin_x: usize, len: usize) -> usize {
+    if len == 0 {
+        0
+    } else {
+        (origin_x + len - 1) / partition::ALIGN - origin_x / partition::ALIGN + 1
+    }
+}
+
+/// The sum of a ball in the shape of every ball sum (the module's): `rows[r]` the sums of the
+/// segments of the box's row `r` left to right (each its terms left to right from `-0.0`), the
+/// rows in their order (along x, by y then z). Each row's segments' sums are added left to right
+/// from `-0.0` and the rows' sums combined by [`tree_combine`].
+pub fn ball_sum(rows: &[Vec<f64>]) -> f64 {
+    let rows: Vec<Plain> = (rows.iter())
+        .map(|segments| Plain(segments.iter().fold(-0.0, |row, s| row + s)))
+        .collect();
+    tree_combine(&rows).0
+}
+
+/// A ball sum ([`ball_sum`]) taken term by term in the order of the box's voxels, each term with
+/// its row and its segment: the scratch of the sums over a ball's links, reused from ball to
+/// ball.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BallSum {
+    /// The sum of each row of the box's segments closed so far.
+    rows: Vec<Plain>,
+    /// The row and the segment (the grid's x over [`partition::ALIGN`]) of the open segment.
+    at: (usize, usize),
+    /// The sum of the open segment's terms.
+    open: f64,
+}
+
+impl BallSum {
+    /// Starts the sum of a ball whose box has `rows` rows.
+    pub(crate) fn start(&mut self, rows: usize) {
+        self.rows.clear();
+        self.rows.resize(rows, Plain(-0.0));
+        self.at = (0, 0);
+        self.open = -0.0;
+    }
+
+    /// Adds the term `x` of a voxel of the box's row `row` in the segment `segment` (the grid's x
+    /// over [`partition::ALIGN`]); the terms come in the order of the box's voxels.
+    pub(crate) fn add(&mut self, row: usize, segment: usize, x: f64) {
+        if (row, segment) != self.at {
+            self.close();
+            self.at = (row, segment);
+        }
+        self.open += x;
+    }
+
+    /// Adds the open segment's sum to its row's.
+    fn close(&mut self) {
+        let (row, _) = self.at;
+        self.rows[row].0 += self.open;
+        self.open = -0.0;
+    }
+
+    /// The ball's sum: the rows' sums combined by [`tree_combine`] (0 for a box of no rows).
+    pub(crate) fn finish(&mut self) -> f64 {
+        if !self.rows.is_empty() {
+            self.close();
+        }
+        tree_combine(&self.rows).0
+    }
+}
+
 /// The bins of the wells: a coarse grid of cubes of `edge` voxels over the box, each listing the
 /// wells whose boxes meet it, in their order.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -132,6 +247,8 @@ pub struct WellSizes {
     pub wells: u64,
     /// The rows of their boxes.
     pub rows: u64,
+    /// The segments of their boxes' rows ([`segments`]).
+    pub segments: u64,
     /// The sample counts of the voxels on the balls' surfaces.
     pub samples: u64,
     /// The bins.
@@ -203,9 +320,12 @@ impl Wells {
             .collect();
         let mut wells = Vec::with_capacity(balls.len());
         let (mut rows, mut samples, mut links) = (Vec::new(), Vec::new(), 0);
+        let mut segment_count = 0;
         for ball in balls {
             let mut ball = ball?;
             ball.well.rows = rows.len() as u64;
+            ball.well.segments = segment_count;
+            segment_count += ball.well.box_segments();
             ball.well.samples = samples.len() as u64;
             rows.extend(ball.rows);
             samples.extend(ball.samples);
@@ -255,6 +375,10 @@ impl Wells {
         WellSizes {
             wells: count(self.wells.len()),
             rows: count(self.rows.len()),
+            segments: self
+                .wells
+                .last()
+                .map_or(0, |w| w.segments + w.box_segments()),
             samples: count(self.samples.len()),
             bins: count(self.bins.offsets.len().saturating_sub(1)),
             binned: count(self.bins.wells.len()),
@@ -289,7 +413,7 @@ impl Wells {
     /// link of the well `w` with the voxels' tissue fractions `tissue`, in the order of the
     /// voxels: those of its ball of a weight above 0.
     pub fn for_each_link(&self, w: usize, tissue: &[f32], mut f: impl FnMut(usize, f64)) {
-        self.for_each_link_in_rows(w, tissue, |_, v, g| f(v, g));
+        self.for_each_link_in_segments(w, tissue, |_, _, v, g| f(v, g));
     }
 
     /// The number of rows along x of the box of the well `w`'s ball, `size[1] * size[2]`.
@@ -298,13 +422,31 @@ impl Wells {
         sy as usize * sz as usize
     }
 
-    /// [`Wells::for_each_link`], calling `f` with the row of each link's voxel in the box of the
-    /// ball besides (`y + size[1] z` of its place in the box, below [`Wells::box_rows`]).
-    pub(crate) fn for_each_link_in_rows(
+    /// The sum over the links of the well `w` with the voxels' tissue fractions `tissue` of the
+    /// term `term(v, g)` of each link's voxel `v` and conductance `g`, in the shape of every ball
+    /// sum ([`ball_sum`]), `sum` its scratch.
+    pub(crate) fn sum_links(
         &self,
         w: usize,
         tissue: &[f32],
-        mut f: impl FnMut(usize, usize, f64),
+        sum: &mut BallSum,
+        mut term: impl FnMut(usize, f64) -> f64,
+    ) -> f64 {
+        sum.start(self.box_rows(w));
+        self.for_each_link_in_segments(w, tissue, |row, segment, v, g| {
+            sum.add(row, segment, term(v, g));
+        });
+        sum.finish()
+    }
+
+    /// [`Wells::for_each_link`], calling `f` with the row of each link's voxel in the box of the
+    /// ball (`y + size[1] z` of its place in the box, below [`Wells::box_rows`]) and its segment
+    /// (the grid's x over [`partition::ALIGN`], [`segments`]) besides.
+    pub(crate) fn for_each_link_in_segments(
+        &self,
+        w: usize,
+        tissue: &[f32],
+        mut f: impl FnMut(usize, usize, usize, f64),
     ) {
         let well = &self.wells[w];
         let [_, sy, sz] = well.size.map(|n| n as usize);
@@ -320,7 +462,8 @@ impl Wells {
                     let v = base + x;
                     let w_v = weight(row.inside(x, samples), tissue[v]);
                     if w_v > 0.0 {
-                        f(at, v, well.conductance * w_v / well.weight);
+                        let segment = (ox + x) / partition::ALIGN;
+                        f(at, segment, v, well.conductance * w_v / well.weight);
                     }
                 }
             }
@@ -328,11 +471,12 @@ impl Wells {
     }
 
     /// The links of the well `w` with the voxels' tissue fractions `tissue`
-    /// ([`Wells::for_each_link`]): its voxels and their conductances, in the order of the voxels.
-    pub fn links(&self, w: usize, tissue: &[f32]) -> (Vec<u32>, Vec<f64>) {
+    /// ([`Wells::for_each_link`]): its voxels (their positions in the whole grid) and their
+    /// conductances, in the order of the voxels.
+    pub fn links(&self, w: usize, tissue: &[f32]) -> (Vec<u64>, Vec<f64>) {
         let (mut voxels, mut g) = (Vec::new(), Vec::new());
         self.for_each_link(w, tissue, |v, g_v| {
-            voxels.push(v as u32);
+            voxels.push(v as u64);
             g.push(g_v);
         });
         (voxels, g)
@@ -415,10 +559,13 @@ impl Wells {
         let error = |message: String| VoxelError::Cuda(message);
         let mut wells = Vec::new();
         let (mut rows, mut samples, mut links) = (Vec::new(), Vec::new(), 0);
+        let mut segment_count = 0;
         for (t, &(node, at_um, g)) in balls.iter().enumerate() {
             let mut ball = ball_of(grid, (t as u32, node, at_um), g, tissue, ball_um, &error)
                 .expect("a ball with tissue");
             ball.well.rows = rows.len() as u64;
+            ball.well.segments = segment_count;
+            segment_count += ball.well.box_segments();
             ball.well.samples = samples.len() as u64;
             rows.extend(ball.rows);
             samples.extend(ball.samples);
@@ -508,7 +655,7 @@ fn ball_of(
     let size = ranges.map(|r| r.end() - r.start() + 1);
     if let Some(&wide) = size.iter().find(|&&n| n > usize::from(u16::MAX)) {
         return Err(VoxelError::Capacity {
-            what: "voxels along an axis of a terminal's ball",
+            what: "voxels along an axis of a terminal's ball".into(),
             count: wide as u64,
             limit: u64::from(u16::MAX),
             within: "a row of a ball holds",
@@ -551,7 +698,7 @@ fn ball_of(
     let total = weights.iter().map(|w| conductance * w / weight).sum();
     if samples.len() as u64 > u64::from(u32::MAX) {
         return Err(VoxelError::Capacity {
-            what: "sample counts of a terminal's ball",
+            what: "sample counts of a terminal's ball".into(),
             count: samples.len() as u64,
             limit: u64::from(u32::MAX),
             within: "a 32-bit offset holds",
@@ -567,6 +714,7 @@ fn ball_of(
             origin: origin.map(|n| n as u32),
             size: size.map(|n| n as u32),
             rows: 0,
+            segments: 0,
             samples: 0,
         },
         rows,
@@ -686,7 +834,7 @@ fn bins(dims: [usize; 3], wells: &[Well]) -> Result<Bins, VoxelError> {
 fn ensure_binned_fits(entries: u64) -> Result<(), VoxelError> {
     if entries > u64::from(u32::MAX) {
         return Err(VoxelError::Capacity {
-            what: "wells listed in the bins of the balls",
+            what: "wells listed in the bins of the balls".into(),
             count: entries,
             limit: u64::from(u32::MAX),
             within: "a 32-bit offset holds",
@@ -734,6 +882,7 @@ mod tests {
                         origin: [i as u32, j as u32, k as u32],
                         size,
                         rows: 0,
+                        segments: 0,
                         samples: 0,
                     });
                 }
@@ -760,6 +909,89 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_sum_over_a_balls_links_is_the_ball_sum_of_its_rows_segments() {
+        // A ball of 130 um on voxels of 10 um, its box from x 2 to 28 of the grid: its rows run
+        // across the grid's x 16, so its links' sum taken link by link (`sum_links`) is the
+        // ball sum of each row's two segments, and neither the ball sum of its rows each summed
+        // whole nor the serial sum of its terms (terms of one magnitude, whose sums in another
+        // order round otherwise).
+        let grid = Grid::new([[0.0; 3], [400.0, 300.0, 300.0]], 10.0).unwrap();
+        let tissue: Vec<f32> = (0..grid.len())
+            .map(|v| 0.25 + (v % 7) as f32 / 8.0)
+            .collect();
+        let wells = Wells::of_balls(&grid, &tissue, 130.0, &[(0, [155.0, 150.0, 150.0], 3.0)]);
+        let well = &wells.wells()[0];
+        let [ox, sx] = [well.origin[0] as usize, well.size[0] as usize];
+        assert!(ox < 16 && ox + sx > 16, "the box from x {ox}, {sx} voxels");
+        let term = |v: usize, g: f64| {
+            // A hash of the voxel: a sign, a mantissa and a binary exponent from -20 to 19.
+            let h = (v as u64 ^ 0x9e37_79b9).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let unit = (h >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+            g * unit * 2f64.powi((h % 40) as i32 - 20)
+        };
+        let got = wells.sum_links(0, &tissue, &mut BallSum::default(), term);
+
+        let mut rows = vec![Vec::new(); wells.box_rows(0)];
+        let mut terms = Vec::new();
+        wells.for_each_link_in_segments(0, &tissue, |row, segment, v, g| {
+            let x = grid.ijk(v)[0];
+            assert_eq!(segment, x / partition::ALIGN, "voxel {v}");
+            let at = (segments(ox, sx).position(|r| r.contains(&(x - ox)))).unwrap();
+            let sums: &mut Vec<f64> = &mut rows[row];
+            sums.resize(sums.len().max(at + 1), -0.0);
+            sums[at] += term(v, g);
+            terms.push(term(v, g));
+        });
+        assert!(
+            rows.iter().any(|row| row.len() == 2),
+            "no row of two segments"
+        );
+        assert_eq!(got.to_bits(), ball_sum(&rows).to_bits());
+        let mut empty = BallSum::default();
+        empty.start(0);
+        assert_eq!(
+            empty.finish().to_bits(),
+            ball_sum(&[]).to_bits(),
+            "a box of no rows"
+        );
+        // Terms of -0.0 sum to -0.0: the rows and the segments start at -0.0, the identity.
+        let negative_zero = wells.sum_links(0, &tissue, &mut BallSum::default(), |_, _| -0.0);
+        assert_eq!(
+            negative_zero.to_bits(),
+            (-0.0f64).to_bits(),
+            "terms of -0.0"
+        );
+        assert_eq!(
+            ball_sum(&[vec![-0.0, -0.0], vec![], vec![-0.0]]).to_bits(),
+            (-0.0f64).to_bits(),
+            "rows of -0.0"
+        );
+        let serial = terms.iter().fold(-0.0, |sum, t| sum + t);
+        assert_ne!(
+            got.to_bits(),
+            serial.to_bits(),
+            "the terms do not tell the shapes apart"
+        );
+        let mut whole = vec![Vec::new(); rows.len()];
+        wells.for_each_link_in_segments(0, &tissue, |row, _, v, g| {
+            let sums: &mut Vec<f64> = &mut whole[row];
+            sums.resize(1, -0.0);
+            sums[0] += term(v, g);
+        });
+        assert_ne!(
+            got.to_bits(),
+            ball_sum(&whole).to_bits(),
+            "the terms do not tell a row's segments from the row"
+        );
+        assert_eq!(
+            wells.sizes().segments,
+            well.box_segments(),
+            "the segments counted"
+        );
+        assert_eq!(well.box_segments(), 2 * wells.box_rows(0) as u64);
     }
 
     #[test]

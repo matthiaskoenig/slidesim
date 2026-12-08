@@ -5,7 +5,7 @@
    order;
 2. every test which starts more than one process or thread is in those lists: a `#[test]` fn of
    crates/ which calls, itself or through a fn of its file (or of its tests/common/), one of
-   test_support's `parallel*` and `on_threads*`, `Mpiexec::find`, `slidesim_parallel*`, `run_on`
+   test_support's `parallel*` and `on_threads*`, `Mpiexec::find`, `slidesim_parallel*`, `on_ranks`, `run_on`
    with more than one process, `Parallel::new` or `Threads::from_options` with more than one
    thread, builds a rayon `ThreadPoolBuilder` of more than one thread (`num_threads` other than
    1, or none: a thread per CPU), starts its own test binary again (`current_exe()`), or (in
@@ -35,6 +35,7 @@ CALLS = [
     (re.compile(r"\bslidesim_parallel(?:_with_env)?\("), "1"),
     (re.compile(r"\brun_on\("), "1"),
     (re.compile(r"\bParallel::new\("), "1"),
+    (re.compile(r"\bon_ranks(?:::<[^>(]*>)?\("), None),
     (re.compile(r"Threads::from_options\("), "Some(1)"),
 ]
 # A rayon pool: of more than one thread unless its `num_threads` is one (none: a thread per CPU).

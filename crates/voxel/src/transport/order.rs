@@ -13,12 +13,14 @@
 //! perfusion computed from the same stored pressures (in double) as the order compares; a flow
 //! whose direction disagrees with them is refused ([`VoxelError::Cycle`]).
 
+use std::cmp::Ordering::Greater;
 use std::time::Instant;
 
 use rayon::prelude::*;
 
 use super::plan::{NONE, TransportPlan};
 use crate::VoxelError;
+use crate::partition::Partition;
 use crate::perfusion::PerfusionSolution;
 use contracts::ContractError;
 
@@ -77,7 +79,7 @@ impl SweepOrder {
         let visit = visit_order(&pressures);
         let sort = sorting.elapsed().as_secs_f64();
         let deepening = Instant::now();
-        let depth = depths(plan, &pressures, &visit)?;
+        let depth = depths(plan, &visit, Some(&pressures), |_| true)?;
         drop(visit);
         drop(pressures);
         let (cells, offsets) = wavefronts(&depth);
@@ -91,6 +93,81 @@ impl SweepOrder {
             offsets,
             times,
         })
+    }
+
+    /// The sweep order of the part `part` of `partition` for the flows of `plan`, which `flow`
+    /// drives: the part's tissue cells (those of its layers along the partition's axis) and every
+    /// node, each cell's depth the longest upwind path into it through cells of the part alone.
+    /// The cells are visited as the plan's own order visits them, by the pressures of `flow`; an
+    /// upwind cell of another part counts for no depth, its value arriving across a cut
+    /// ([`crate::transport::Transport::on_parts`]). A cell of no wavefront has the depth
+    /// `u32::MAX` ([`SweepOrder::depth_of`]).
+    ///
+    /// Errors: [`VoxelError::Cycle`] for a flow against the pressures of `flow`, as the plan's own
+    /// order refuses it; [`VoxelError::Contract`] for pressures of `flow` that are not those of
+    /// the plan's problem, a partition of another grid or a part not below its parts.
+    pub fn of_part(
+        plan: &TransportPlan,
+        flow: &PerfusionSolution,
+        partition: &Partition,
+        part: usize,
+    ) -> Result<SweepOrder, VoxelError> {
+        if partition.dims() != plan.dims || part >= partition.parts() {
+            return Err(VoxelError::Contract(ContractError::Invalid(format!(
+                "part {part} of a partition of {} parts of a grid of {:?} voxels for a plan of \
+                 {:?}",
+                partition.parts(),
+                partition.dims(),
+                plan.dims
+            ))));
+        }
+        let sorting = Instant::now();
+        let tissue_part = tissue_parts(plan, partition);
+        let member = |c: usize| c >= plan.tissue_cells || tissue_part[c] as usize == part;
+        let pressures = pressures(plan, flow)?;
+        let mut visit = visit_order(&pressures);
+        visit.retain(|&c| member(c as usize));
+        let sort = sorting.elapsed().as_secs_f64();
+        let deepening = Instant::now();
+        let depth = depths(plan, &visit, Some(&pressures), member)?;
+        let (cells, offsets) = wavefronts(&depth);
+        let times = OrderTimes {
+            sort,
+            depth: deepening.elapsed().as_secs_f64(),
+        };
+        Ok(SweepOrder {
+            depth,
+            cells,
+            offsets,
+            times,
+        })
+    }
+
+    /// [`SweepOrder::of_part`] of the part `part` whose tissue cells are those of `tissue_part`
+    /// (the part of each tissue cell, [`tissue_parts`]), its cells visited in the order of
+    /// `plan`'s own ([`TransportPlan::order`]), each after the cells upwind of it, without the
+    /// pressures: the same wavefronts.
+    pub(crate) fn of_part_in_plan(
+        plan: &TransportPlan,
+        tissue_part: &[u32],
+        part: usize,
+    ) -> SweepOrder {
+        let member = |c: usize| c >= plan.tissue_cells || tissue_part[c] as usize == part;
+        let visit: Vec<u32> = (plan.order.cells().iter().copied())
+            .filter(|&c| member(c as usize))
+            .collect();
+        let depth = depths(plan, &visit, None, member)
+            .expect("without the pressures no upwind cell is refused");
+        let (cells, offsets) = wavefronts(&depth);
+        SweepOrder {
+            depth,
+            cells,
+            offsets,
+            times: OrderTimes {
+                sort: 0.0,
+                depth: 0.0,
+            },
+        }
     }
 
     /// The order of no cells, which a plan holds until it has built its own.
@@ -126,7 +203,8 @@ impl SweepOrder {
         &self.cells
     }
 
-    /// The depth of the cell `c`: the length of the longest upwind path into it.
+    /// The depth of the cell `c`: the length of the longest upwind path into it; `u32::MAX` for a
+    /// cell of another part ([`SweepOrder::of_part`]).
     ///
     /// # Panics
     ///
@@ -181,7 +259,7 @@ fn pressures(plan: &TransportPlan, flow: &PerfusionSolution) -> Result<Vec<f64>,
 
 /// The cells by `pressures` descending and then by the cell ascending, sorted on the threads of
 /// the rayon pool.
-fn visit_order(pressures: &[f64]) -> Vec<u32> {
+pub(crate) fn visit_order(pressures: &[f64]) -> Vec<u32> {
     let mut keys: Vec<(f64, u32)> = (pressures.par_iter().enumerate())
         .map(|(c, &p)| (p, c as u32))
         .collect();
@@ -189,22 +267,32 @@ fn visit_order(pressures: &[f64]) -> Vec<u32> {
     keys.into_par_iter().map(|(_, c)| c).collect()
 }
 
-/// The depth of each cell of `plan`, the cells visited in the order `visit` of falling
-/// `pressures`: one more than the greatest depth of its upwind cells, 0 without one.
-fn depths(plan: &TransportPlan, pressures: &[f64], visit: &[u32]) -> Result<Vec<u32>, VoxelError> {
-    let mut depth = vec![0u32; plan.cells()];
+/// The depth of each cell of `plan` that `member` keeps, the cells visited in the order `visit`,
+/// each after the cells upwind of it: one more than the greatest depth of its upwind cells that
+/// `member` keeps, 0 without one; [`NONE`] for a cell `member` leaves out. With the `pressures`,
+/// `visit` falls by them and an upwind cell whose pressure is not above the cell's is refused.
+fn depths(
+    plan: &TransportPlan,
+    visit: &[u32],
+    pressures: Option<&[f64]>,
+    member: impl Fn(usize) -> bool,
+) -> Result<Vec<u32>, VoxelError> {
+    let mut depth = vec![NONE; plan.cells()];
     for &c in visit {
         let c = c as usize;
-        let p_c = pressures[c];
         let mut deepest: Option<u32> = None;
         // The first upwind cell whose pressure is not above the cell's.
         let mut against: Option<u32> = None;
         let mut upwind = |u: u32| {
-            if pressures[u as usize] > p_c {
+            // Not above: below, equal or no number.
+            let above = |p: &[f64]| p[u as usize].partial_cmp(&p[c]) == Some(Greater);
+            if pressures.is_some_and(|p| !above(p)) {
+                if against.is_none() {
+                    against = Some(u);
+                }
+            } else if member(u as usize) {
                 let d = depth[u as usize];
                 deepest = Some(deepest.map_or(d, |e| e.max(d)));
-            } else if against.is_none() {
-                against = Some(u);
             }
         };
         let (faces, _) = plan.row(c);
@@ -221,12 +309,12 @@ fn depths(plan: &TransportPlan, pressures: &[f64], visit: &[u32]) -> Result<Vec<
                 upwind(plan.other_cell(&link, node));
             }
         });
-        if let Some(u) = against {
+        if let (Some(u), Some(p)) = (against, pressures) {
             return Err(VoxelError::Cycle {
                 up: name(plan, u as usize),
                 down: name(plan, c),
-                up_pa: pressures[u as usize],
-                down_pa: p_c,
+                up_pa: p[u as usize],
+                down_pa: p[c],
             });
         }
         depth[c] = deepest.map_or(0, |d| d + 1);
@@ -234,25 +322,41 @@ fn depths(plan: &TransportPlan, pressures: &[f64], visit: &[u32]) -> Result<Vec<
     Ok(depth)
 }
 
-/// The cells by `depth` and then ascending, and where each depth's start (and the end of the
-/// last): a counting sort.
+/// The cells by `depth` and then ascending, those of the depth [`NONE`] left out, and where each
+/// depth's start (and the end of the last): a counting sort.
 fn wavefronts(depth: &[u32]) -> (Vec<u32>, Vec<usize>) {
-    let count = depth.iter().max().map_or(0, |&d| d as usize + 1);
+    let kept = || depth.iter().filter(|&&d| d != NONE);
+    let count = kept().max().map_or(0, |&d| d as usize + 1);
     let mut offsets = vec![0usize; count + 1];
-    for &d in depth {
+    for &d in kept() {
         offsets[d as usize + 1] += 1;
     }
     for d in 0..count {
         offsets[d + 1] += offsets[d];
     }
     let mut next = offsets.clone();
-    let mut cells = vec![0u32; depth.len()];
+    let mut cells = vec![0u32; offsets[count]];
     for (c, &d) in depth.iter().enumerate() {
-        let at = &mut next[d as usize];
-        cells[*at] = c as u32;
-        *at += 1;
+        if d != NONE {
+            let at = &mut next[d as usize];
+            cells[*at] = c as u32;
+            *at += 1;
+        }
     }
     (cells, offsets)
+}
+
+/// The part of `partition` of each tissue cell of `plan`, that of its voxel's layer along the
+/// partition's axis, on the threads of the rayon pool.
+pub(crate) fn tissue_parts(plan: &TransportPlan, partition: &Partition) -> Vec<u32> {
+    let [nx, ny, _] = plan.dims;
+    let a = partition.axis().index();
+    let (stride, layers) = ([1, nx, nx * ny][a], plan.dims[a]);
+    let layer_parts = partition.layer_parts();
+    (plan.voxel_cell.par_iter().enumerate())
+        .filter(|&(_, &c)| c != NONE)
+        .map(|(v, _)| layer_parts[v / stride % layers] as u32)
+        .collect()
 }
 
 /// The name of the cell `c` of `plan`: `voxel [i, j, k]` for a tissue cell, `node n` for a node.

@@ -97,7 +97,7 @@ impl<'a> View<'a> {
         // The lumen is transported in the trees mode alone.
         let lumen = if of.beads.is_empty() { 1.0 - t } else { 0.0 };
         let group = if lumen > 0.0 {
-            of.lumen.group_of(v as u32)
+            of.lumen.group_of(v as u64)
         } else {
             None
         };
@@ -158,7 +158,7 @@ impl<'a> View<'a> {
         let of = self.of;
         let vi = v as usize;
         let volume = of.grid.voxel_volume_um3();
-        let pieces = of.lumen.piece_group(v as u32);
+        let pieces = of.lumen.piece_group(v);
         let cell = self.cells.and_then(|cells| cells.stored(v));
         let mut q = 0;
         for (f, field) in of.fields.iter().enumerate() {
