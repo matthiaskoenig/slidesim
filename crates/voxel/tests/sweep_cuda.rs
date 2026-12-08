@@ -533,13 +533,13 @@ fn ptx_functions(ptx: &str) -> std::collections::HashMap<String, Vec<String>> {
             depth += line.matches('{').count() as i32;
             depth -= line.matches('}').count() as i32;
             body.push(line.to_string());
-            j += 1;
             if depth == 0 && line.contains('}') {
                 break;
             }
         }
+        // The next function's header follows the body's last line.
+        i += body.len();
         functions.insert(name, body);
-        i = j;
     }
     functions
 }
@@ -576,34 +576,167 @@ fn double_lines(ptx: &str, entry: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_single_wavefront_kernel_has_no_double_instruction() {
-    // The PTX of sweep.cu with REAL float: the wavefront kernel and the device functions it
-    // calls have no operand of type .f64. In double they have, which shows the search finds the
-    // kernel's body.
+fn the_single_step_kernels_have_no_double_instruction() {
+    // The PTX of sweep.cu with REAL float: the kernels of every step, the wavefronts', the booking
+    // of the boundary faces' and that of a field not advected (`still`), and the device functions
+    // they call have no operand of type .f64. In double they have, which shows the search finds
+    // their bodies.
     let Some(dev) = cuda_or_skip() else { return };
-    let single = double_lines(
-        &testing::sweep_ptx(&dev, Precision::Single).unwrap(),
-        "wavefront",
-    );
-    let double = double_lines(
-        &testing::sweep_ptx(&dev, Precision::Double).unwrap(),
-        "wavefront",
-    );
-    eprintln!(
-        "the wavefront kernel's lines with .f64: {} in single, {} in double",
-        single.len(),
-        double.len()
-    );
-    assert!(
-        !double.is_empty(),
-        "double's wavefront kernel computes in double"
-    );
-    assert!(
-        single.is_empty(),
-        "{} lines in single, the first {:?}",
-        single.len(),
-        &single[..single.len().min(8)]
-    );
+    let single = testing::sweep_ptx(&dev, Precision::Single).unwrap();
+    let double = testing::sweep_ptx(&dev, Precision::Double).unwrap();
+    for kernel in ["wavefront", "book_faces", "still"] {
+        let (single, double) = (double_lines(&single, kernel), double_lines(&double, kernel));
+        eprintln!(
+            "the kernel {kernel}'s lines with .f64: {} in single, {} in double",
+            single.len(),
+            double.len()
+        );
+        assert!(!double.is_empty(), "double's {kernel} computes in double");
+        assert!(
+            single.is_empty(),
+            "{kernel}: {} lines in single, the first {:?}",
+            single.len(),
+            &single[..single.len().min(8)]
+        );
+    }
+}
+
+#[test]
+fn the_continuity_of_a_long_run_does_not_wrap() {
+    // The channel whose source on its even voxels the flows do not carry books it as continuity,
+    // a long run's worth of it first in every slot's total of the continuity (near the largest and
+    // the least i64 each, 2^73 in all): 40 steps on, the fixed-point balance is 0 after every
+    // step, and the continuity less what was put in first is the run's from nothing, to the
+    // rounding of its conversion. (With i64 slots that held the whole run, the first step
+    // wrapped: the balance 2^64.)
+    let Some(dev) = cuda_or_skip() else { return };
+    let case = (Sourced::cases(&dev).into_iter())
+        .find(|c| c.name.contains("even voxels"))
+        .unwrap();
+    let continuity = |preload: Option<i64>| {
+        let mut transport = case.gpu(&dev, Precision::Single);
+        let (e, _) = testing::fixed_amounts(&transport).unwrap().unwrap();
+        if let Some(units) = preload {
+            testing::preload_continuity(&mut transport, units).unwrap();
+        }
+        assert_eq!(
+            transport.fixed_balance().unwrap(),
+            Some(0),
+            "{preload:?} at 0 s"
+        );
+        for k in 1..=40 {
+            transport.advance(f64::from(k) * transport.dt()).unwrap();
+            let fixed = transport.fixed_balance().unwrap();
+            assert_eq!(fixed, Some(0), "{preload:?} after step {k}");
+        }
+        let put = preload.map_or(0.0, |u| 1024.0 * u as f64 * 2f64.powi(-e));
+        transport.boundary().unwrap().continuity - put
+    };
+    let plain = continuity(None);
+    for units in [i64::MAX - (1 << 20), i64::MIN + (1 << 20)] {
+        let long = continuity(Some(units));
+        eprintln!("the continuity from {units:#x} in every slot: {long:.6e} against {plain:.6e}");
+        assert!(
+            (long - plain).abs() <= 1e-6 * plain.abs(),
+            "{units:#x}: {long:e} against {plain:e}"
+        );
+    }
+}
+
+#[test]
+fn the_device_refuses_a_step_exactly_where_the_sweeps_denominator_is_not_above_0() {
+    // The channel of 5 voxels with a sink on its voxels 2 and 4 that its flows of 1e4 um^3/s do
+    // not carry: near the longest step its cells take, `S / -(q_in + Q)` of voxel 2, a device in
+    // single precision accepts a step exactly where every tissue cell's denominator `S + h q_out`
+    // in float, as its sweep computes it (the emulation's), is above 0, and a step it accepts
+    // gives finite values.
+    let Some(dev) = cuda_or_skip() else { return };
+    let (problem, mut flow) = source_channel(5, 1e4, 0.0);
+    flow.volume_source = Some(VolumeSource {
+        rate_per_s: -0.2,
+        voxels: Some(Arc::new([0b1_0100])),
+    });
+    let field = channel_field(300.0);
+    let options = VoxelOptions::default();
+    let plan = TransportPlan::new(&problem, &flow, &field, &options)
+        .unwrap()
+        .with_step(0.5)
+        .unwrap();
+    let whole = Partition::whole(problem.grid.dims);
+    let emulation = PartedSweep::new(&plan, &whole, Precision::Single).unwrap();
+    let perfusion = DevicePerfusion::upload(&problem, &flow, &dev)
+        .unwrap()
+        .with_precision(Precision::Single);
+    let flows = DeviceFlows::build(&problem, perfusion, &dev).unwrap();
+    let edge = 1.5e5 / 1.9e5;
+    let (mut accepted, mut refused) = (0, 0);
+    for k in -64..=64 {
+        let dt = edge * (1.0 + f64::from(k) * 2f64.powi(-26));
+        let carried = emulation.least_denominator(dt).unwrap() > 0.0;
+        let on = Transport::on_device(&flows, &problem, &field, &options, dt, Precision::Single);
+        assert_eq!(on.is_ok(), carried, "the step {dt:e} s ({k})");
+        if let Ok(mut transport) = on {
+            transport.advance(dt).unwrap();
+            let state = transport.state().unwrap();
+            assert!(state.iter().all(|u| u.is_finite()), "{dt:e} s: {state:?}");
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    eprintln!("near the longest step {edge:.9e} s: {accepted} steps taken, {refused} refused");
+    assert!(accepted > 0 && refused > 0);
+}
+
+#[test]
+fn a_cell_that_walks_its_balls_again_books_as_the_stored_links() {
+    // Set 10 trees at 400 um in single, the well links stored, and walked with no link out of a
+    // tissue cell kept (every cell with one walks its balls again once its value is known, the
+    // branch of a cell with more than the kept): the same values and fixed-point amounts bit for
+    // bit after each of 20 steps, and the balance 0.
+    let Some(dev) = cuda_or_skip() else { return };
+    let perfused = Perfused::on(&dev, &Case::named("set10_trees_400um_bolus"));
+    let p = &perfused;
+    let run = |links: WellLinks| {
+        let perfusion = DevicePerfusion::upload(&p.problem, &p.flow, &dev)
+            .unwrap()
+            .with_precision(Precision::Single);
+        let flows = on_threads(THREADS, || {
+            testing::device_flows(&p.problem, perfusion, &dev, links)
+        })
+        .unwrap();
+        assert_eq!(flows.stores_well_links(), links == WellLinks::Stored);
+        let mut transport = Transport::on_device(
+            &flows,
+            &p.problem,
+            &p.field,
+            &p.options,
+            DEFAULT_DT,
+            Precision::Single,
+        )
+        .unwrap();
+        let mut steps = Vec::new();
+        for k in 1..=20 {
+            transport.advance(f64::from(k) * DEFAULT_DT).unwrap();
+            assert_eq!(
+                transport.fixed_balance().unwrap(),
+                Some(0),
+                "{links:?}, step {k}"
+            );
+            let amounts = testing::fixed_amounts(&transport).unwrap().unwrap().1;
+            steps.push((bits(&transport.state().unwrap()), amounts));
+        }
+        steps
+    };
+    let stored = run(WellLinks::Stored);
+    let walked = {
+        let _rewalk = testing::rewalk_every_out_link();
+        run(WellLinks::FromBalls)
+    };
+    for (k, (s, w)) in stored.iter().zip(&walked).enumerate() {
+        assert!(s.0 == w.0, "step {}: the values", k + 1);
+        assert!(s.1 == w.1, "step {}: the amounts", k + 1);
+    }
 }
 
 #[test]

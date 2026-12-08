@@ -397,6 +397,34 @@ pub fn fixed_amounts(transport: &Transport) -> Result<Option<(i32, Vec<i64>)>, V
     transport.fixed_amounts()
 }
 
+/// In single precision on a CUDA device the total of every slot of the continuity's fixed-point
+/// amounts of `transport` set to `units` (where a long run's continuity is kept) and its balance's
+/// base moved with them, as if a long run had booked so much continuity; nothing in double and on
+/// the CPU.
+///
+/// Errors: [`VoxelError::Cuda`] where the copy fails.
+pub fn preload_continuity(transport: &mut Transport, units: i64) -> Result<(), VoxelError> {
+    transport.preload_continuity(units)
+}
+
+/// While the guard lives, the sweeps compiled in single precision keep no link out of a tissue
+/// cell walked from the balls (`sweep.cu`'s `WALKED_OUT` 0): every cell with one walks its balls
+/// again once its value is known, the branch of a cell with more such links than kept.
+pub fn rewalk_every_out_link() -> RewalkGuard {
+    crate::transport::gpu::REWALK.store(true, std::sync::atomic::Ordering::Relaxed);
+    RewalkGuard(())
+}
+
+/// The guard of [`rewalk_every_out_link`].
+#[derive(Debug)]
+pub struct RewalkGuard(());
+
+impl Drop for RewalkGuard {
+    fn drop(&mut self) {
+        crate::transport::gpu::REWALK.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The PTX of the sweep's kernels (`kernels/sweep.cu`) on `device` in `precision`, as a sweep
 /// compiles them.
 ///

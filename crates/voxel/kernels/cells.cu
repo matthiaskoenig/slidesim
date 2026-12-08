@@ -55,7 +55,8 @@
 // Whether the values are in single precision, with a fixed-point amount per slot.
 constexpr bool CELL_SINGLE = sizeof(REAL) == 4;
 
-// The slots of the transport's exchange with the cells (`transport::gpu::CONTINUITY_SLOTS`).
+// The slots of the transport's exchange with the cells (`transport::gpu::CONTINUITY_SLOTS`), which
+// the transport's next step folds into their totals.
 constexpr unsigned CELL_EXCHANGE_SLOTS = 1024;
 
 // A slot's word: a node's bit (`transport::device_plan::NODE`); no slot (`transport::plan::NONE`).

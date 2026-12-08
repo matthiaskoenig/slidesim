@@ -231,6 +231,24 @@ impl Fixed {
         Sums { q_out, adv, dif }
     }
 
+    /// The least denominator `S + h q_out` in float of the tissue cells after the step `h`, as
+    /// the sweep computes it (`new_value_fixed`): the sweep's update divides by it, so it must be
+    /// above 0 (infinite without tissue cells).
+    pub(crate) fn least_denominator(&self, plan: &TransportPlan, h: f32) -> f32 {
+        let zero = |_: usize| 0.0f32;
+        let (start, end) = (
+            vec![0.0f32; plan.boundaries.len()],
+            vec![0.0; plan.boundaries.len()],
+        );
+        (0..plan.tissue_cells)
+            .into_par_iter()
+            .map(|c| {
+                let s = self.sums(plan, c, &zero, &zero, &start, &end, 0.0, &mut |_, _| {});
+                self.storage(plan, c) + h * s.q_out
+            })
+            .reduce(|| f32::INFINITY, f32::min)
+    }
+
     /// The new value of the cell `c` of the value `uc` and the amount `amount` at the step's start
     /// after the step `h` ([`Fixed::sums`]'s arguments): `sweep.cu`'s `new_value_fixed`.
     #[allow(clippy::too_many_arguments)]

@@ -183,7 +183,8 @@ impl PassScratch {
 impl<'a> PartedSweep<'a> {
     /// The sweep of `plan` cut by `partition` in `precision` (single or double).
     ///
-    /// Errors: [`VoxelError::Contract`] for a partition of another grid.
+    /// Errors: [`VoxelError::Contract`] for a partition of another grid and, in single precision,
+    /// a plan whose fixed point is refused (`transport::gpu::fixed_scale`).
     pub fn new(
         plan: &'a TransportPlan,
         partition: &Partition,
@@ -231,7 +232,10 @@ impl<'a> PartedSweep<'a> {
             is_cut[u as usize] = true;
         }
         let single = precision == Precision::Single;
-        let fixed = single.then(|| Fixed::new(plan, fixed_scale(&bounds_of(plan))));
+        let fixed = match single {
+            true => Some(Fixed::new(plan, fixed_scale(&bounds_of(plan))?)),
+            false => None,
+        };
         Ok(PartedSweep {
             plan,
             single,
@@ -247,6 +251,14 @@ impl<'a> PartedSweep<'a> {
     /// device's for the plan's flows (`transport::gpu::fixed_scale`); `None` in double.
     pub fn scale(&self) -> Option<i32> {
         self.fixed.as_ref().map(|f| f.e)
+    }
+
+    /// In single precision the least denominator `S + h q_out` in float of the tissue cells at the
+    /// step `h` as a device's sweep computes it, which must be above 0 (a device refuses the step
+    /// where it is not); `None` in double.
+    pub fn least_denominator(&self, h: f64) -> Option<f64> {
+        let fixed = self.fixed.as_ref()?;
+        Some(f64::from(fixed.least_denominator(self.plan, h as f32)))
     }
 
     /// The state at the plan's initial value, rounded to `float` in single precision, with its

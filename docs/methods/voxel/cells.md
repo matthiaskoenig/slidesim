@@ -184,13 +184,16 @@ with \(T\) and \(w_k\) the total and the coefficients of that law. The voxel's e
 cells over the split step is \(A - A'\), and its total of the law is exact by construction to the
 rounding of double. In single precision on a device the blood's amount is written back as
 \(\text{rint}(2^e A')\) in the transport's fixed point and the exchange booked in its units, so
-the transport's balance in fixed point stays exactly 0 with the cells.
+the transport's balance in fixed point stays exactly 0 with the cells. An amount a few units below 0
+(the rounding of a voxel's diffusion where its value is 0) is read as 0: the exchange is still
+booked from the amount as it was, old less new, so the transport's balance stays exact, and the
+blood and the cells together gain those few units, some \(2^{-61}\) of the total amount each time.
 
 **A second link, to the bile.** With a link of the bile species \(b\) to a field of the bile
 phase, the bile of the voxel's storage \(S_b = \beta\, \theta\, H\) and concentration \(u_b\)
 holds \(B = S_b\, u_b\) (in single precision on a device the bile transport's amount in its own
-fixed point), and \(b\) starts at \(y_b = B /
-H\), its term of \(T\) from \(B\) in double. After the integration and the projection, which
+fixed point, a few units below 0 read as 0 as the blood's), and \(b\) starts at \(y_b = B / H\),
+its term of \(T\) from \(B\) in double. After the integration and the projection, which
 leaves both linked species alone, the bile takes the model's bile species exactly,
 
 \[

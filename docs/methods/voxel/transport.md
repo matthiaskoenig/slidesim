@@ -454,7 +454,17 @@ W\) rounded to `float` once (4 bytes a well), the voxel's weight, and the differ
 pressures each held as a pair of floats (`hi` the pressure rounded to `float`, `lo` the rest
 rounded, 8 bytes a voxel, the double's), \((\text{hi}_n - \text{hi}_v) + (\text{lo}_n -
 \text{lo}_v)\), which has the sign of the exact difference or is 0 and its rounding, a few `float`
-ulps of the flow. Walking costs a step 41 % more (set 10 trees at 200 um: 37.6 ms against 26.7 ms
+ulps of the flow. The sign never turns: rounding to nearest is monotone, so \(\text{hi}_n >
+\text{hi}_v\) gives \(p_n > p_v\); where the two `hi` are equal, \(\text{lo}_n - \text{lo}_v\) is
+the rounding of \(p_n - p_v\), of its sign or 0; where they differ, each `lo` is at most half the
+rounding interval of its `hi`, so \(|\text{lo}_n - \text{lo}_v|\) does not pass the gap
+\(|\text{hi}_n - \text{hi}_v|\) (both would have to sit on rounding ties to adjacent floats, which
+ties to even excludes), and the float sum of the two rounded differences keeps the sign of the gap or
+gives 0. So every link of single precision runs with the double pressures, and with the faces'
+flows it forms no cycle: the order built from the pressures holds. A link of pressures that agree
+to about \(2^{-48}\) of themselves rounds to 0 in single (82 of 20 736 pairs of adjacent and
+nearly adjacent pressures in the host's test); the residuals in single are summed from the same
+flows, so the continuity books it. Walking costs a step 41 % more (set 10 trees at 200 um: 37.6 ms against 26.7 ms
 stored, some 1.5 us more per wavefront, the dependent loads through the bins and the balls). On set
 1000 at 100 um, whose balls are 80 voxels wide (a voxel passes some 9 boxes of its bin to find its
 3.4 links, a ball's row some 80 voxels), walking takes most of the step. In single with the amounts
@@ -493,7 +503,9 @@ operations, so the same bits. The sweep takes \(q_{\text{out}} = q_{\text{in}} +
 flows hold a source and \(q_{\text{in}}\) where they hold none, the CPU's operations either way; a
 field that is not advected reads no source. A transport on the device refuses a step at which a
 tissue cell's sink exceeds what its in-flow carries, \(S_c + \Delta t\, q_{\text{out}} \le 0\),
-with the CPU's error naming the first such cell's voxel: the flows are checked once per field's
+with the CPU's error naming the first such cell's voxel (in single precision on the sweep's own
+denominator in `float`, so exactly where its update would divide by a value not above 0): the flows
+are checked once per field's
 storage and step longer than the last one carried, the first voxel found by an integer minimum
 over the voxels. In double the GPU equals the CPU to the bit with sources too (tests on channels
 whose flows carry a secretion or a sink, a channel with the source on half its voxels, and set 10
@@ -606,9 +618,14 @@ keeps its amount \(A_c\) as an `i64` of the unit \(2^{-e}\) mM um^3. The exponen
 field: the largest with \(\sum_c S_c\, c_{\max}\, 2^e \le 2^{61}\) and \(2\, \Delta t\,
 Q\, c_{\max}\, 2^e \le 2^{61}\), with \(c_{\max}\) the largest of the initial and the inflow
 concentrations and \(Q\) the flows into the cells across the boundaries and from the volume
-sources, of which every face's flow is a part (the upwind graph has no cycle); every amount and every
-sum of them keeps two bits of room below \(2^{63}\) (a state set from outside above \(c_{\max}\)
-lowers \(e\), the totals so far shifted with it). Every amount a step moves is the integer
+sources, of which every face's flow is a part (the upwind graph has no cycle). Each cell's amount,
+their sum and what one step moves keep two bits of room below \(2^{63}\); a transport whose bounds
+are not finite or whose \(e\) would leave \([-60, 100]\) (the floats \(2^e\) and \(\Delta t\, 2^e\)
+of the kernels) is refused, naming them. The totals over a run grow with its steps and are `i128`:
+a boundary face's, and the continuity's and the cells' exchange's, whose `i64` slots take one step's
+amounts and are folded into their totals at the step's end, so no run is long enough to wrap them
+(a test puts a long run's continuity into the slots first). A state set from outside above
+\(c_{\max}\) lowers \(e\), the totals so far shifted with it. Every amount a step moves is the integer
 \(\text{rint}(k\, x)\) of its float term \(x\) and \(k = \Delta t\, 2^e\), and the two cells it
 moves between compute it from the same float operands:
 

@@ -29,7 +29,7 @@
 //! cells has the shape of [`crate::reduce`], through the voxels' slots ([`Flows::voxel_slots`])
 //! and the nodes': in double the CPU's bits in the values and in the amounts alike.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cudarc::driver::{
@@ -116,6 +116,13 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
     fn fixed_amounts(&self) -> Result<Option<(i32, Vec<i64>)>, VoxelError>;
+
+    /// In single precision the total of every slot of the continuity's amounts set to `units` and
+    /// the base of the balance moved with them, as if a long run had booked so much continuity,
+    /// for the tests ([`crate::testing::preload_continuity`]); nothing in double.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    fn preload_continuity(&mut self, units: i64) -> Result<(), VoxelError>;
 
     /// The concentration of each voxel in mM, NaN where it is no cell.
     ///
@@ -318,14 +325,19 @@ fn stage_scratch(
     Buffer::from_host(device, &host)
 }
 
+/// Whether the sweeps compiled now keep no walked link out of a tissue cell, for the tests
+/// ([`crate::testing::rewalk_every_out_link`]).
+pub(crate) static REWALK: AtomicBool = AtomicBool::new(false);
+
 /// The source of the sweep's kernels, the files it takes before `sweep.cu` included, and its
 /// NVRTC options.
 fn sweep_source() -> (String, Vec<String>) {
     let source = format!("{REDUCE}\n{}\n{}\n{SOURCE}", wells_source(), beads_source());
-    (
-        source,
-        vec![format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}")],
-    )
+    let mut options = vec![format!("-DWAVEFRONT_THREADS={WAVEFRONT_THREADS}")];
+    if REWALK.load(Ordering::Relaxed) {
+        options.push("-DWALKED_OUT_KEPT=0".into());
+    }
+    (source, options)
 }
 
 /// The PTX of the sweep's kernels on `device` in `precision`, as a sweep compiles them, for the
@@ -345,6 +357,11 @@ pub(crate) fn sweep_ptx(
 /// precision (`sweep.cu`'s `CONTINUITY_SLOTS`), an i64 each: a warp adds its sum to one of them,
 /// so the warps' integer atomics do not wait on each other.
 pub(crate) const CONTINUITY_SLOTS: usize = 1024;
+
+/// The words of the continuity's and of the exchange's buffer in single precision: the slots, an
+/// i64 each that the step's warps add to, then each slot's total, an i128 of two words, that the
+/// end of each step folds the slot into (`sweep.cu`'s `fold_slots`).
+const SLOT_WORDS: usize = 3 * CONTINUITY_SLOTS;
 
 /// The words of the step's buffer before the boundaries' inflows (`sweep.cu`'s `STEP_HEAD`): the
 /// step and the addresses of the values at its start and end, in single precision also `2^e` and
@@ -403,27 +420,52 @@ impl FixedBounds {
     }
 }
 
+/// The least and the greatest exponent of the fixed point: the floats `2^e`, `2^-e` and `h 2^e`
+/// of the kernels stay normal.
+pub(crate) const FIXED_EXPONENTS: std::ops::RangeInclusive<i32> = -60..=100;
+
 /// The exponent `e` of the scale of a field's fixed-point amounts in single precision, a unit
 /// `2^-e` mM um^3: the largest with `storage c_max 2^e <= 2^61` (every cell's amount, and their
 /// sum) and `2 dt flow c_max 2^e <= 2^61` (an amount a face moves in a step, twice the step for a
-/// rest of a step taken whole), so the amounts and their sums keep 2 bits of room below `2^63`; a
-/// concentration of 0 everywhere is taken as 1 mM, and `e` stays within `[-60, 100]` (the floats
-/// `2^e` and `h 2^e` of the kernels normal).
-pub(crate) fn fixed_scale(bounds: &FixedBounds) -> i32 {
+/// rest of a step taken whole), so the amounts, their sums and a step's amounts keep 2 bits of
+/// room below `2^63`; a concentration of 0 everywhere is taken as 1 mM, and nothing to hold at all
+/// (no storage, no flow) takes 0.
+///
+/// Errors: [`VoxelError::Contract`] for bounds that are not finite or below 0, and for an `e`
+/// outside [`FIXED_EXPONENTS`], naming the bounds.
+pub(crate) fn fixed_scale(bounds: &FixedBounds) -> Result<i32, VoxelError> {
     let c = if bounds.c_max > 0.0 {
         bounds.c_max
     } else {
         1.0
     };
     let largest = (bounds.storage * c).max(2.0 * bounds.dt * bounds.flow * c);
-    if !(largest > 0.0 && largest.is_finite()) {
-        return 0;
+    let refused = |why: &str| {
+        VoxelError::Contract(contracts::ContractError::Invalid(format!(
+            "the fixed point of single precision: {why} (the storage {:e} um^3, the flow {:e} \
+             um^3/s, the step {:e} s, the largest concentration {:e} mM)",
+            bounds.storage, bounds.flow, bounds.dt, bounds.c_max
+        )))
+    };
+    let finite = [bounds.storage, bounds.flow, bounds.dt, bounds.c_max];
+    if !finite.iter().all(|x| x.is_finite() && *x >= 0.0) || !largest.is_finite() {
+        return Err(refused("its bounds are not finite and at least 0"));
+    }
+    if largest == 0.0 {
+        return Ok(0);
     }
     let mut e = (61.0 - largest.log2()).floor() as i32;
-    while e > -60 && largest * 2f64.powi(e) > 2f64.powi(61) {
+    while largest * 2f64.powi(e) > 2f64.powi(61) {
         e -= 1;
     }
-    e.clamp(-60, 100)
+    if !FIXED_EXPONENTS.contains(&e) {
+        return Err(refused(&format!(
+            "its scale 2^-{e} lies outside 2^-{} to 2^{}",
+            FIXED_EXPONENTS.end(),
+            -FIXED_EXPONENTS.start()
+        )));
+    }
+    Ok(e)
 }
 
 /// The fixed point of a field's amounts in single precision.
@@ -458,6 +500,8 @@ struct Kernels {
     book_faces: CudaFunction,
     /// The compensation's amounts of a step per brick and chunk.
     book_continuity: CudaFunction,
+    /// The continuity's or the exchange's slots folded into their totals, in single precision.
+    fold_slots: CudaFunction,
     /// The amounts of each brick and chunk.
     amount_bricks: CudaFunction,
     /// The fixed-point amounts from the values, in single precision.
@@ -531,10 +575,12 @@ pub(crate) struct Sweep<R: Real> {
     /// The amount that left through each boundary face, alike.
     outflow: Buffer<f64>,
     /// The compensation's amount of each brick and chunk, a compensated sum over the steps; in
-    /// single precision [`CONTINUITY_SLOTS`] i64 of fixed point, the bits of each word.
+    /// single precision [`CONTINUITY_SLOTS`] i64 of fixed point and their totals ([`SLOT_WORDS`]),
+    /// the bits of each word.
     continuity: Buffer<f64>,
     /// In single precision the amounts the cells took from the blood (`kernels/cells.cu`),
-    /// [`CONTINUITY_SLOTS`] i64 of fixed point; a single value in double.
+    /// [`CONTINUITY_SLOTS`] i64 of fixed point and their totals ([`SLOT_WORDS`]); a single value
+    /// in double.
     exchanged: Buffer<f64>,
     /// The fixed point of the amounts in single precision, `None` in double.
     fixed: Option<FixedPoint>,
@@ -616,6 +662,7 @@ impl<R: Real> Sweep<R> {
             book_continuity: module.function("book_continuity")?,
             amount_bricks: module.function("amount_bricks")?,
             set_amounts: module.function("set_amounts")?,
+            fold_slots: module.function("fold_slots")?,
             gather: module.function("gather")?,
             field_faces: module.function("field_faces")?,
             field_bounds: module.function("field_bounds")?,
@@ -646,12 +693,15 @@ impl<R: Real> Sweep<R> {
         };
         let stage_guard = STAGE_GUARD.load(Ordering::Relaxed);
         let head = step_head(R::PRECISION);
-        let fixed = single.then(|| FixedPoint {
-            bounds,
-            e: fixed_scale(&bounds),
-            base: 0,
-        });
-        let continuity_words = if single { CONTINUITY_SLOTS } else { 2 * parts };
+        let fixed = match single {
+            true => Some(FixedPoint {
+                bounds,
+                e: fixed_scale(&bounds)?,
+                base: 0,
+            }),
+            false => None,
+        };
+        let continuity_words = if single { SLOT_WORDS } else { 2 * parts };
         let mut sweep = Sweep {
             device: device.clone(),
             k,
@@ -667,7 +717,7 @@ impl<R: Real> Sweep<R> {
             inflow: Buffer::zeros(&device, 2 * bound_n)?,
             outflow: Buffer::zeros(&device, 2 * bound_n)?,
             continuity: Buffer::zeros(&device, continuity_words)?,
-            exchanged: Buffer::zeros(&device, if single { CONTINUITY_SLOTS } else { 1 })?,
+            exchanged: Buffer::zeros(&device, if single { SLOT_WORDS } else { 1 })?,
             fixed,
             sums: Mutex::new(Buffer::zeros(&device, 2 * parts)?),
             node_values: Mutex::new(Buffer::zeros(&device, nodes)?),
@@ -900,8 +950,13 @@ impl<R: Real> Sweep<R> {
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
     fn fixed_slots(&self, buffer: &Buffer<f64>, what: &str) -> Result<i128, VoxelError> {
-        let words = download(&self.device, buffer, 0..CONTINUITY_SLOTS, what)?;
-        Ok(words.iter().map(|w| i128::from(w.to_bits() as i64)).sum())
+        let words = download(&self.device, buffer, 0..SLOT_WORDS, what)?;
+        let (slots, totals) = words.split_at(CONTINUITY_SLOTS);
+        let slots: i128 = slots.iter().map(|w| i128::from(w.to_bits() as i64)).sum();
+        let totals: i128 = (totals.as_chunks::<2>().0.iter())
+            .map(|w| i128_of(w[0], w[1]))
+            .sum();
+        Ok(slots + totals)
     }
 
     /// What the steps moved since time 0 in fixed point (single precision): the amounts entered
@@ -939,7 +994,7 @@ impl<R: Real> Sweep<R> {
             c_max,
             ..fixed.bounds
         };
-        let e = fixed_scale(&bounds);
+        let e = fixed_scale(&bounds)?;
         let shift = (fixed.e - e).max(0) as u32;
         if shift > 0 {
             let (inflow, outflow) = self.fixed_faces()?;
@@ -951,10 +1006,15 @@ impl<R: Real> Sweep<R> {
             }
             for buffer in [&mut self.continuity, &mut self.exchanged] {
                 let what = "the fixed point's slots";
-                let words = download(&self.device, buffer, 0..CONTINUITY_SLOTS, what)?;
-                let shifted: Vec<f64> = (words.iter())
+                let words = download(&self.device, buffer, 0..SLOT_WORDS, what)?;
+                let (slots, totals) = words.split_at(CONTINUITY_SLOTS);
+                let mut shifted: Vec<f64> = (slots.iter())
                     .map(|w| f64::from_bits(((w.to_bits() as i64) >> shift) as u64))
                     .collect();
+                shifted.extend(
+                    (totals.as_chunks::<2>().0.iter())
+                        .flat_map(|w| words_of(i128_of(w[0], w[1]) >> shift)),
+                );
                 (stream.memcpy_htod(&shifted, &mut buffer.slice))
                     .map_err(|e| cuda_error("the fixed point's slots to the device", e))?;
             }
@@ -1103,7 +1163,9 @@ impl<R: Real> Sweep<R> {
                 arrays
             )?;
         }
-        // In single precision each cell books its continuity's amount itself.
+        // In single precision each cell books its continuity's amount itself; the step's slots,
+        // the continuity's and the cells' exchange's since the step before, fold into their
+        // totals.
         if self.parts > 0 && self.fixed.is_none() {
             launch!(
                 stream,
@@ -1112,6 +1174,16 @@ impl<R: Real> Sweep<R> {
                 arrays,
                 &self.parts_arg
             )?;
+        }
+        if self.fixed.is_some() {
+            for slots in [arrays.continuity, address(&self.exchanged, stream)] {
+                launch!(
+                    stream,
+                    self.k.fold_slots,
+                    linear(CONTINUITY_SLOTS, SWEEP_THREADS),
+                    &slots
+                )?;
+            }
         }
         Ok(())
     }
@@ -1252,6 +1324,24 @@ impl<R: Real> DeviceTransport for Sweep<R> {
             fixed.e,
             slots.par_iter().map(|&s| amount[s as usize]).collect(),
         )))
+    }
+
+    fn preload_continuity(&mut self, units: i64) -> Result<(), VoxelError> {
+        let Some(fixed) = &mut self.fixed else {
+            return Ok(());
+        };
+        // A long run's continuity is in the slots' totals: each slot's i128 set to `units`.
+        let words: Vec<f64> = (0..CONTINUITY_SLOTS)
+            .flat_map(|_| words_of(i128::from(units)))
+            .collect();
+        let totals = &mut self
+            .continuity
+            .slice
+            .slice_mut(CONTINUITY_SLOTS..SLOT_WORDS);
+        (self.device.stream().memcpy_htod(&words, totals))
+            .map_err(|e| cuda_error("the continuity's totals to the device", e))?;
+        fixed.base -= CONTINUITY_SLOTS as i128 * i128::from(units);
+        self.device.synchronize()
     }
 
     fn fixed_balance(&self) -> Result<Option<i128>, VoxelError> {
@@ -1482,4 +1572,55 @@ fn compensated(pairs: &[f64]) -> Vec<Neumaier> {
     (pairs.as_chunks::<2>().0.iter())
         .map(|&[sum, c]| Neumaier::from_parts(sum, c))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bounds of a field of `storage` um^3 and `flow` um^3/s at a step of 0.25 s up to 1 mM.
+    fn bounds(storage: f64, flow: f64) -> FixedBounds {
+        FixedBounds {
+            storage,
+            flow,
+            dt: 0.25,
+            c_max: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_fixed_scale_takes_the_largest_exponent_within_its_bounds() {
+        // Set 1000 at 100 um holds some 2^44 um^3 of blood: e = 17; a tube of 1e6 um^3 a larger
+        // one; nothing to hold takes 0.
+        for (storage, flow) in [(2f64.powi(44), 1e9), (1e6, 1e4), (2.0, 0.0)] {
+            let e = fixed_scale(&bounds(storage, flow)).unwrap();
+            let largest = storage.max(2.0 * 0.25 * flow);
+            assert!(largest * 2f64.powi(e) <= 2f64.powi(61), "{storage:e}: {e}");
+            assert!(
+                largest * 2f64.powi(e + 1) > 2f64.powi(61),
+                "{storage:e}: {e}"
+            );
+        }
+        assert_eq!(fixed_scale(&bounds(0.0, 0.0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_fixed_scale_out_of_its_range_or_of_bounds_not_finite_is_refused() {
+        // An exponent past 100 (a tiny storage) or below -60 (a huge one), and bounds not finite
+        // or below 0, are refused naming the bounds, not clamped.
+        let cases = [
+            (bounds(1e-30, 0.0), "outside"),
+            (bounds(1e40, 0.0), "outside"),
+            (bounds(f64::NAN, 1.0), "not finite"),
+            (bounds(1.0, f64::INFINITY), "not finite"),
+            (bounds(-1.0, 1.0), "not finite"),
+        ];
+        for (b, what) in cases {
+            let error = fixed_scale(&b).unwrap_err().to_string();
+            assert!(
+                error.contains(what) && error.contains("the storage"),
+                "{b:?}: {error}"
+            );
+        }
+    }
 }

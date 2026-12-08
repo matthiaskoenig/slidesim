@@ -912,6 +912,57 @@ mod tests {
 
     use super::*;
 
+    /// The sign of `x`: -1, 0 or 1.
+    fn sign(x: f64) -> i32 {
+        if x > 0.0 {
+            1
+        } else if x < 0.0 {
+            -1
+        } else {
+            0
+        }
+    }
+
+    #[test]
+    fn a_single_precision_link_never_flows_against_the_pressures() {
+        // The flow of a link in single precision from the pressures split into pairs of floats
+        // has the sign of the difference of the double pressures or is 0, never the other sign:
+        // at adjacent doubles, adjacent floats and the doubles around them, across a binade's
+        // boundary, with equal high parts, at negative pressures and about 0.
+        let flows = |pn: f64, pv: f64| {
+            let q = link_flow_single(
+                1.0,
+                SAMPLES as u32,
+                1.0,
+                split_pressure(pn),
+                split_pressure(pv),
+            );
+            (sign(f64::from(q)), sign(pn - pv))
+        };
+        let mut pressures = Vec::new();
+        for base in [540.4f64, 1024.0, 1000.0, 1e-3, 0.0, -540.4, -1024.0, 3.0e5] {
+            let float = base as f32;
+            for f in [float, float.next_up(), float.next_down()] {
+                let f = f64::from(f);
+                pressures.extend([f, f.next_up(), f.next_down(), f + f * 2f64.powi(-25)]);
+                pressures.extend([f - f * 2f64.powi(-25), f + f * 2f64.powi(-24)]);
+            }
+        }
+        let (mut zeros, mut pairs) = (0, 0);
+        for &pn in &pressures {
+            for &pv in &pressures {
+                let (single, double) = flows(pn, pv);
+                assert!(
+                    single == double || single == 0,
+                    "the pressures {pn:e} and {pv:e}: the double's sign {double}, single's {single}"
+                );
+                zeros += usize::from(single == 0 && double != 0);
+                pairs += 1;
+            }
+        }
+        eprintln!("{pairs} pairs of pressures, {zeros} links of single precision 0 against double");
+    }
+
     #[test]
     fn bins_refuse_more_wells_listed_than_a_32_bit_offset_holds() {
         assert!(ensure_binned_fits(u64::from(u32::MAX)).is_ok());

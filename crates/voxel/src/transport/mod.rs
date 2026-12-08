@@ -958,6 +958,18 @@ impl Transport {
         }
     }
 
+    /// In single precision on a CUDA device the total of every slot of the continuity's amounts set
+    /// to `units` and the base of the balance moved with them, as if a long run had booked so much,
+    /// for the tests of long runs ([`crate::testing::preload_continuity`]); nothing otherwise.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    pub(crate) fn preload_continuity(&mut self, units: i64) -> Result<(), VoxelError> {
+        match &mut self.backend {
+            Backend::Cpu { .. } => Ok(()),
+            Backend::Cuda { state, .. } => state.preload_continuity(units),
+        }
+    }
+
     /// In single precision on a CUDA device the exponent `e` of the fixed point and each cell's
     /// amount in it, in the order of [`Transport::state`], for the tests
     /// ([`crate::testing::fixed_amounts`]); `None` in double and on the CPU.

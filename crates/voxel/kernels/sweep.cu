@@ -631,7 +631,10 @@ __device__ void ball_task(const Arrays& a, u32 t, u32 lane, double h, const REAL
 constexpr u32 STEP_HEAD = SINGLE ? 5 : 3;
 
 // The slots of the continuity's amounts in single precision, each an i64 that a warp's sum is
-// added to (`book_warp`): spread so the warps' integer atomics do not wait on each other.
+// added to (`book_warp`): spread so the warps' integer atomics do not wait on each other. A slot
+// holds a step's amounts (at most 2^61 units in all, the scale's bound), and the end of each step
+// folds it into its total, an i128 after the slots (`fold_slots`), so no run is long enough to
+// wrap it. The cells' exchange keeps its slots and totals alike.
 constexpr u32 CONTINUITY_SLOTS = 1024;
 
 // The constants of a step in single precision, from the step's buffer.
@@ -708,7 +711,11 @@ __device__ __forceinline__ float new_value_fixed(const Fixed& x, float uc, long 
 
 // The most out-flows of a tissue cell into its balls' nodes that the walk keeps while it walks
 // them; a cell with more walks them again once its value is known.
+#ifdef WALKED_OUT_KEPT
+constexpr int WALKED_OUT = WALKED_OUT_KEPT;  // the tests' (`testing::rewalk_every_out_link`)
+#else
 constexpr int WALKED_OUT = 4;
+#endif
 
 // The wells of a bin, and the voxels of a ball's row, that the single precision walk takes at a
 // time: their loads issued side by side, a round of loads for each of them rather than one after
@@ -819,7 +826,7 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
         take_from(a, from, moved);
     }
     // Walked: the links into the cell as the stored ones, those out of it kept for its amount.
-    float out_flow[WALKED_OUT];
+    float out_flow[WALKED_OUT > 0 ? WALKED_OUT : 1];
     int outs = 0;
     float2 pv = make_float2(0.0f, 0.0f);
     u32 ijk[3] = {0, 0, 0};
@@ -1426,6 +1433,18 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     out[2 * w + 1] = sum.compensation;
 }
 
+// The slots `slots[0..CONTINUITY_SLOTS]` of the continuity's or the exchange's amounts folded into
+// their totals, the i128 after them (two words each, `add_i128`), and set to 0: a thread per slot,
+// at the end of each step in single precision.
+extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) fold_slots(u64* slots) {
+    const u32 j = blockIdx.x * SWEEP_THREADS + threadIdx.x;
+    if (j >= CONTINUITY_SLOTS) return;
+    const long long x = (long long)slots[j];
+    if (x == 0) return;
+    add_i128(slots + CONTINUITY_SLOTS + 2 * j, x);
+    slots[j] = 0;
+}
+
 // The amount in fixed point of each slot from its value in `u` in single precision, `rint(2^e S
 // u)`: a thread per slot (a sweep's start, and a state set from outside).
 extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) set_amounts(const Arrays a,
@@ -1619,17 +1638,65 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
 
 // --- The sinks a step can carry (the host's `TransportPlan::with_step`). ---
 
+// The denominator `S + h q_out` in float of the tissue cell in slot `s` of the voxel `v` at the
+// step `h` as `tissue_fixed` computes it, its in-flow (summed in its order) and its volume source
+// into `q_in` and `source`.
+__device__ __forceinline__ float sink_fixed(const Arrays& a, u64 s, u32 v, float h, float& q_in,
+                                            float& source) {
+    const Fixed x = fixed_of(a);
+    const u64 C = a.cells;
+    const float ts = slot_tissue(a.word[s]);
+    const Around around = around_of(a, v, a.word[s]);
+    q_in = 0.0f;
+#pragma unroll
+    for (int k = 0; k < 6; ++k) {
+        if (around.nb[k] == NONE) continue;
+        const bool below = k < 3;
+        const int axis = below ? 2 - k : k - 3;
+        const float q = a.flow[axis * C + (below ? (u64)around.nb[k] : s)];
+        const float into = below ? q : -q;
+        if (into > 0.0f) q_in += into;
+    }
+    if (a.link_start != nullptr) {
+        for (u32 e = a.link_start[s]; e < a.link_start[s + 1]; ++e) q_in += a.link_flow[e];
+    }
+    if (a.walk != nullptr) {
+        u32 ijk[3];
+        voxel_ijk(a, v, ijk);
+        const float2 pv = ((const float2*)a.walk->p)[v];
+        walk_covering(*a.walk, ijk[0], ijk[1], ijk[2], ts, pv, [&](u32, u32, u32, float ql) {
+            if (ql > 0.0f) q_in += ql;
+        });
+    }
+#pragma unroll
+    for (int k = 0; k < 6; ++k) {
+        if (!(around.beads >> k & 1u)) continue;
+        const float qf = a.bound_flow[bead_link_at(around.beads, around.first, k)];
+        if (qf > 0.0f) q_in += qf;
+    }
+    source = volume_source_f(a.source_voxels, x.src, v, ts);
+    return x.sv * ts + h * (q_in + source);
+}
+
 // The first voxel, by its index, of a tissue cell whose denominator `S + h (q_in + Q)` at the step
 // `h` is not above 0 (its sink exceeds what its in-flow and storage carry), into `first` by a
 // 64-bit integer atomicMin (the voxels' positions are 64-bit; all ones where there is none): a
 // thread per voxel of the `voxels`, its slot in `voxel_slot` (NONE for no cell), on flows with a
 // volume source (`a.source_voxels` set).
+//
+// In single precision the sweep's own denominator in float (`sink_fixed`): the check refuses a step
+// exactly where the sweep's update would divide by a value not above 0.
 extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     sinks(const Arrays a, const u32* voxel_slot, u64 voxels, double h, u64* first) {
     const u64 v = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
     if (v >= voxels) return;
     const u32 s = voxel_slot[v];
     if (s == NONE) return;
+    if constexpr (SINGLE) {
+        float q_in, source;
+        if (!(sink_fixed(a, s, (u32)v, (float)h, q_in, source) > 0.0f)) atomicMin(first, v);
+        return;
+    }
     const float t = slot_tissue(a.word[s]);
     const REAL source = volume_source(a.source_voxels, a.source_rate, a.volume, v, t);
     const double q_out = tissue_in_flow(a, s, t) + (double)source;
@@ -1637,8 +1704,16 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     if (!(room > 0.0)) atomicMin(first, v);
 }
 
-// The in-flow and the volume source of the tissue cell in slot `s` into `out`: one thread.
+// The in-flow and the volume source of the tissue cell in slot `s` into `out`: one thread; in
+// single precision the sweep's own, in float.
 extern "C" __global__ void sink_of(const Arrays a, u64 s, double* out) {
+    if constexpr (SINGLE) {
+        float q_in, source;
+        sink_fixed(a, s, a.voxel[s], 0.0f, q_in, source);
+        out[0] = (double)q_in;
+        out[1] = (double)source;
+        return;
+    }
     const float t = slot_tissue(a.word[s]);
     out[0] = tissue_in_flow(a, s, t);
     out[1] = (double)volume_source(a.source_voxels, a.source_rate, a.volume, a.voxel[s], t);
