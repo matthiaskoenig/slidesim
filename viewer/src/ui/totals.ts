@@ -28,10 +28,11 @@ export function totalStyle(n: number): Record<string, string> {
 
 /**
  * What follows the mol of a total of `units`: `''` (an amount in 3D), `/µm` (in 2D), `/s` and
- * `/(µm·s)` (their rates); undefined for units which are no amount of substance.
+ * `/(µm·s)` (their rates); undefined for units which are no amount of substance. The factors as
+ * the mesh engine writes them (`mM*um^3`) or as the voxel engine does (`mM um^3`).
  */
 export function amountSuffix(units: string): string | undefined {
-  const m = /^mM\*um\^([23])(\/s)?$/.exec(units)
+  const m = /^mM[* ]um\^([23])(\/s)?$/.exec(units)
   if (!m) return undefined
   const per = m[1] === '2'
   if (m[2]) return per ? '/(µm·s)' : '/s'

@@ -264,6 +264,39 @@ describe('voxel store', () => {
     }
   })
 
+  test('a_store_opened_with_the_meta_of_another_opening_reads_only_the_arrays_it_reads', async () => {
+    // the decoding workers open the store with the meta the page read: none of the root's, the
+    // images' or their levels' metadata again, only the array of a chunk they read
+    const opened = await openVoxelStore(url)
+    const asked: string[] = []
+    const counting: typeof fetch = (input, init) => {
+      asked.push(new URL(input instanceof Request ? input.url : String(input)).pathname)
+      return fetch(input, init)
+    }
+    const store = await openVoxelStore(url, { fetch: counting, meta: opened.meta })
+    expect(store.meta).toEqual(opened.meta)
+    expect(asked).toEqual([])
+    const data = await store.chunk('ged', 1, 2, [0, 0, 0])
+    expect(data).toEqual(await opened.chunk('ged', 1, 2, [0, 0, 0]))
+    expect(asked.filter((path) => path.endsWith('zarr.json'))).toEqual([
+      '/result.zarr/fields/ged/1/zarr.json',
+    ])
+  })
+
+  test('a_chunk_read_into_a_brick_given_fills_that_brick', async () => {
+    // the decoding workers read into the buffers the page gave back: no new brick a chunk
+    const store = await openVoxelStore(url)
+    const into = new Float32Array(64 ** 3).fill(12345)
+    const data = await store.chunk('ged', 1, 2, [0, 0, 0], undefined, into)
+    expect(data === into, 'the brick given').toBe(true)
+    const want = await store.chunk('ged', 1, 2, [0, 0, 0])
+    if (!(want instanceof Float32Array)) throw new Error('no data')
+    // one comparison of the whole brick (a diff of 64^3 values takes minutes)
+    expect(into.findIndex((v, i) => !Object.is(v, want[i]))).toBe(-1)
+    // an absent chunk leaves it to be used again
+    expect((await store.chunk('ged', 0, 1, [1, 0, 0], undefined, into)) === 'absent').toBe(true)
+  })
+
   test('an_absent_chunk_reads_absent', async () => {
     const store = await openVoxelStore(url)
     expect(await store.chunk('ged', 0, 1, [1, 0, 0])).toBe('absent')

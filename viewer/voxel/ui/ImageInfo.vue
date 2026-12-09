@@ -170,7 +170,7 @@ onBeforeUnmount(() => {
         <span v-if="info.units" class="chip units">{{ displayUnits(info.units) }}</span>
         <span v-else class="chip units soft">no units</span>
         <span class="chip kind">{{ KINDS[info.kind] ?? info.kind }}</span>
-        <code class="image-name">{{ name }}</code>
+        <span class="image-name">{{ name }}</span>
       </header>
       <p class="description">
         <template v-for="(part, k) in linked(info.description)" :key="k">
@@ -192,7 +192,10 @@ onBeforeUnmount(() => {
         <h4>Inputs</h4>
         <ul class="inputs">
           <li v-for="(input, k) in info.derivation.inputs" :key="k" data-input>
-            <code>{{ input.name }}</code><span v-if="input.compartment" class="compartment">
+            <span class="name">{{ input.name }}</span><span
+              v-if="input.compartment"
+              class="compartment"
+            >
               in {{ input.compartment }}</span
             ><span class="role">: {{ input.role }}</span>
           </li>
@@ -241,7 +244,7 @@ onBeforeUnmount(() => {
     </template>
     <p v-else class="not-recorded">
       Not recorded: this store was written before the engine described its images, so
-      <code>{{ name }}</code> has no description.
+      <span class="name">{{ name }}</span> has no description.
     </p>
   </div>
 </template>
@@ -312,9 +315,9 @@ onBeforeUnmount(() => {
   margin-left: auto;
   color: var(--_fg-soft);
 }
-code {
-  font-family: var(--_font-mono);
-  font-size: 11.5px;
+/* an image's name, in the text's font as everywhere in the viewer (its menus, the descriptions) */
+.name {
+  font-weight: 600;
 }
 p {
   margin: 0 0 8px;

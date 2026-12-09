@@ -60,8 +60,8 @@ export interface VoxelFixture {
   fields: FieldFixture[]
   properties?: PropertyFixture[]
   vessels?: VesselsFixture
-  /** `time` and the time courses by name. */
-  totals?: { time: number[]; series: Record<string, number[]> }
+  /** `time` and the time courses by name, each with its units where `units` names them. */
+  totals?: { time: number[]; series: Record<string, number[]>; units?: Record<string, string> }
   /** The edge of a chunk (default 64). */
   chunk?: number
   /** The contract in the root's attributes (default `result/3`). */
@@ -315,10 +315,7 @@ async function writeVessels(root: Root, fixture: VoxelFixture): Promise<void> {
   }
 }
 
-async function writeTotals(
-  root: Root,
-  totals: { time: number[]; series: Record<string, number[]> },
-): Promise<void> {
+async function writeTotals(root: Root, totals: NonNullable<VoxelFixture['totals']>): Promise<void> {
   const names = Object.keys(totals.series)
   await zarr.create(root.resolve('totals'), { attributes: { names } })
   const n = totals.time.length
@@ -330,6 +327,7 @@ async function writeTotals(
       'float64',
       [n],
       Float64Array.from(totals.series[name] ?? []),
+      ...(totals.units?.[name] !== undefined ? [{ units: totals.units[name] }] : []),
     )
   }
 }

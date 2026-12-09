@@ -3,11 +3,29 @@
 // a log scale where the typical output time's positive values span more than three decades (a few
 // early times of tiny values, a bolus arriving, do not decide it), its low end at most six decades
 // below the high end.
-import { imageOf, type VoxelMeta } from '../store/meta'
+import { displayUnits, molePrefix } from '../../src/ui/format'
+import { amountSuffix } from '../../src/ui/totals'
+import { imageOf, type VoxelGrid, type VoxelMeta } from '../store/meta'
 
 export interface RangeChoice {
   range: [number, number]
   log: boolean
+}
+
+/**
+ * The optical depth of the volume at the top of its range across the grid's mean edge (the cube
+ * root of its volume): a ray through that much of the grid lets e^-3, 5 %, of what lies behind
+ * through. Tied to the grid's extent, not to its voxels: a grid as fine as 200 um looks as the
+ * same box at 1000 um, with the vessels' tubes showing through (an opacity per voxel of path
+ * hid them behind a 5 times longer count of voxels); at 1000 um of the docs' run (100 x 100 x
+ * 20 mm) its voxel is 5 % opaque, as the viewer had it.
+ */
+export const VOLUME_DEPTH = 3
+
+/** The volume's default extinction at the top of the range, per um of path (`VOLUME_DEPTH`). */
+export function defaultExtinction(grid: VoxelGrid): number {
+  const meanEdgeUm = Math.cbrt(grid.dims.reduce((p, d) => p * Math.max(d, 1) * grid.voxelUm, 1))
+  return VOLUME_DEPTH / meanEdgeUm
 }
 
 /** The default ranges worked out, per store and image: the frames ask for them many times. */
@@ -83,6 +101,21 @@ export function formatNumber(v: number): string {
   if (a >= 1e-3 && a < 1e5) return String(Number(v.toPrecision(3)))
   const [m, e] = v.toExponential(2).split('e')
   return `${String(Number(m))}e${String(Number(e))}`
+}
+
+/**
+ * The range of a time course of the totals in words: an amount of substance (`mM um^3`, which is
+ * amol, and its rate per s) in mol with the SI prefix of the larger end, as the 2D viewer's totals
+ * (`0 to 20.3 µmol`, not `0 to 2.03e13 mM µm³`); other units as they are, a share (`1`) without.
+ */
+export function formatTotalRange(lo: number, hi: number, units: string): string {
+  const suffix = amountSuffix(units)
+  if (suffix !== undefined) {
+    const { prefix, scale } = molePrefix(Math.max(Math.abs(lo), Math.abs(hi)))
+    return `${formatNumber(lo / scale)} to ${formatNumber(hi / scale)} ${prefix}mol${suffix}`
+  }
+  const shown = units === '1' ? '' : displayUnits(units)
+  return `${formatNumber(lo)} to ${formatNumber(hi)}${shown ? ` ${shown}` : ''}`
 }
 
 export function formatRange(range: [number, number], log: boolean): string {

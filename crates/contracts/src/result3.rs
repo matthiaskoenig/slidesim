@@ -445,7 +445,8 @@ pub struct InfrastructureRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceRecord {
-    /// The index of the device.
+    /// The index of the device in the run's process: its ordinal among the devices
+    /// `CUDA_VISIBLE_DEVICES` shows, not the physical card (`pci_bus_id` and `uuid` name that).
     pub index: usize,
     /// The name of the device.
     pub name: String,
@@ -460,6 +461,13 @@ pub struct DeviceRecord {
     pub cuda_runtime: Option<String>,
     /// The version of NVRTC, which compiles the engine's kernels; `None` where unknown.
     pub nvrtc: Option<String>,
+    /// The PCI bus id of the card, `domain:bus:device.function` in hex as the driver gives it
+    /// (`0000:41:00.0`): the physical card, whatever ordinal `CUDA_VISIBLE_DEVICES` gives it;
+    /// `None` where the driver cannot tell it.
+    pub pci_bus_id: Option<String>,
+    /// The UUID of the card as `nvidia-smi` names it, `GPU-` and its 16 bytes in hex grouped
+    /// 4-2-2-2-6; `None` where the driver cannot tell it.
+    pub uuid: Option<String>,
 }
 
 /// What an image of the store shows.

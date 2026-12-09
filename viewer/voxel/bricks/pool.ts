@@ -1,6 +1,7 @@
 // The pool of decoding workers (decode.worker.ts): each brick to the worker with the fewest loads
 // in flight; an aborted load is cancelled in its worker too.
 import type { BrickKey } from './key'
+import type { VoxelMeta } from '../store/meta'
 import type { WorkerReply, WorkerRequest } from './decode.worker'
 import DecodeWorker from './decode.worker?worker'
 
@@ -15,8 +16,13 @@ export class DecodePool {
   readonly #busy: number[]
   readonly #pending = new Map<number, Pending>()
   /** The stores the workers know, for a worker that replaces a crashed one. */
-  readonly #sources = new Map<number, string | FileSystemDirectoryHandle>()
+  readonly #sources = new Map<
+    number,
+    { source: string | FileSystemDirectoryHandle; meta: VoxelMeta }
+  >()
   #next = 1
+  /** The buffers given back so far: the next goes to the next worker. */
+  #recycled = 0
 
   constructor(size = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1))) {
     this.#workers = Array.from({ length: size }, (_, w) => this.#make(w))
@@ -39,8 +45,8 @@ export class DecodePool {
       }
       this.#busy[w] = 0
       const next = this.#make(w)
-      for (const [index, source] of this.#sources) {
-        next.postMessage({ type: 'open', store: index, source } satisfies WorkerRequest)
+      for (const [index, { source, meta }] of this.#sources) {
+        next.postMessage({ type: 'open', store: index, source, meta } satisfies WorkerRequest)
       }
       this.#workers[w] = next
     }
@@ -51,10 +57,13 @@ export class DecodePool {
     return this.#workers.length
   }
 
-  /** Makes store `index` (a URL or a local folder) known to every worker. */
-  register(index: number, source: string | FileSystemDirectoryHandle): void {
-    this.#sources.set(index, source)
-    const request: WorkerRequest = { type: 'open', store: index, source }
+  /**
+   * Makes store `index` (a URL or a local folder) known to every worker, with the metadata the
+   * page read of it (`meta`): no worker reads them again.
+   */
+  register(index: number, source: string | FileSystemDirectoryHandle, meta: VoxelMeta): void {
+    this.#sources.set(index, { source, meta })
+    const request: WorkerRequest = { type: 'open', store: index, source, meta }
     for (const worker of this.#workers) worker.postMessage(request)
   }
 
@@ -86,6 +95,16 @@ export class DecodePool {
       }
       worker.postMessage(request)
     })
+  }
+
+  /**
+   * Gives `brick`'s buffer back to a worker, to read a brick into again, once the page is done
+   * with it (uploaded, or no longer wanted): moved, not copied; `brick` is empty after.
+   */
+  recycle(brick: Float32Array): void {
+    if (brick.byteLength === 0) return
+    const worker = this.#workers[this.#recycled++ % this.#workers.length]
+    worker?.postMessage({ type: 'recycle', brick } satisfies WorkerRequest, [brick.buffer])
   }
 
   destroy(): void {

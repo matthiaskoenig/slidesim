@@ -263,7 +263,10 @@ export function memoryFacts(r: RuntimesRecord): Fact[] {
   return facts
 }
 
-/** The machine: its host, system, CPU and memory, and each GPU the run used with its software. */
+/**
+ * The machine: its host, system, CPU and memory, and each GPU the run used, by its index in the
+ * run's process and the physical card's PCI bus id and UUID, with its software.
+ */
 export function infrastructureFacts(m: InfrastructureRecord): Fact[] {
   return [
     { label: 'Host', value: m.host },
@@ -278,6 +281,9 @@ export function infrastructureFacts(m: InfrastructureRecord): Fact[] {
           `${d.name}, ${formatBytes(d.memory_bytes)}, ` +
           `compute capability ${d.compute_capability.join('.')}`,
       },
+      // the physical card: the index is the process's (CUDA_VISIBLE_DEVICES renumbers the cards)
+      ...(d.pci_bus_id ? [{ label: 'PCI bus', value: d.pci_bus_id }] : []),
+      ...(d.uuid ? [{ label: 'UUID', value: d.uuid }] : []),
       {
         label: 'Driver',
         value:

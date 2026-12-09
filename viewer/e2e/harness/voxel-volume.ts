@@ -14,6 +14,8 @@ import { VolumePass } from '../../voxel/gpu/volume-pass'
 
 type Vec3 = [number, number, number]
 const DIMS: Vec3 = [128, 64, 8]
+/** The extinction per um of an opacity `a` per voxel of the grid's 1 um. */
+const extinctionOf = (a: number): number => -Math.log(1 - a)
 const W = 128
 const H = 64
 
@@ -23,6 +25,7 @@ export interface VoxelVolumeHarness {
   /** RGBA bytes per pixel, row 0 at y = 0. */
   colours(options: {
     mode: 'composite' | 'mip'
+    /** The opacity of a voxel (1 um) of path at the top of the range. */
     opacity: number
     clip?: { min: Vec3; max: Vec3 }
   }): Promise<number[]>
@@ -138,7 +141,7 @@ window.voxelVolume = {
         range: [0, 1],
         log: false,
         colormap: 'grey',
-        opacity: options.opacity,
+        extinction: extinctionOf(options.opacity),
         mode: options.mode,
         ...(options.clip ? { clip: options.clip } : {}),
         moving: false,
@@ -160,7 +163,7 @@ window.voxelVolume = {
         range: [0, 1],
         log: false,
         colormap: 'grey',
-        opacity: 1,
+        extinction: 1,
         mode: 'mip',
         moving: false,
       })
@@ -238,7 +241,7 @@ window.voxelVolume = {
         range: [0, 1],
         log: false,
         colormap: 'grey',
-        opacity: 0.3,
+        extinction: extinctionOf(0.3),
         mode: 'composite',
         moving: false,
         depth,

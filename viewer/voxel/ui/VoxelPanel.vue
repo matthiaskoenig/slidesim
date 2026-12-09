@@ -189,147 +189,173 @@ onBeforeUnmount(() => {
 <template>
   <section class="panel">
     <header>
-      <select
-        v-if="storeNames.length > 1"
-        :value="panel.store"
-        aria-label="store"
-        @change="change({ store: Number(($event.target as HTMLSelectElement).value) })"
-      >
-        <option v-for="(name, i) in storeNames" :key="i" :value="i">{{ name }}</option>
-      </select>
-      <select :value="panel.image" aria-label="image" @change="onImage">
-        <option v-for="name in images" :key="name" :value="name">{{ name }}</option>
-      </select>
-      <ImageInfo :name="panel.image" :info="image?.info" />
-      <select
-        :value="panel.view"
-        aria-label="view"
-        @change="change({ view: ($event.target as HTMLSelectElement).value as PanelViewMode })"
-      >
-        <option value="volume">volume</option>
-        <option value="iso">iso-surfaces</option>
-        <option value="slice">slice</option>
-      </select>
-      <select
-        :value="panel.axis"
-        aria-label="axis"
-        @change="change({ axis: Number(($event.target as HTMLSelectElement).value) as 0 | 1 | 2 })"
-      >
-        <option :value="0">x</option>
-        <option :value="1">y</option>
-        <option :value="2">z</option>
-      </select>
-      <input
-        class="plane"
-        type="range"
-        aria-label="plane position"
-        :title="`the ${['x', 'y', 'z'][panel.axis]} plane at ${formatNumber(plane)} um: the slice, the cut, the flow's seeds`"
-        :min="axisRange.min"
-        :max="axisRange.max"
-        :step="axisRange.step"
-        :value="plane"
-        @input="emit('plane', Number(($event.target as HTMLInputElement).value))"
-      />
-      <select
-        v-if="panel.view === 'slice' && pressures.length > 0"
-        :value="panel.lines ?? ''"
-        aria-label="lines"
-        title="iso-lines of a pressure on the slice"
-        @change="onLines"
-      >
-        <option value="">no lines</option>
-        <option v-for="name in pressures" :key="name" :value="name">{{ name }} lines</option>
-      </select>
-      <input
-        v-if="panel.view === 'iso'"
-        class="iso"
-        :value="isoLevels.map((v) => formatNumber(v)).join(', ')"
-        aria-label="iso values"
-        title="the values of the iso-surfaces, up to four"
-        @change="onIso"
-      />
-      <select
-        :value="panel.colormap"
-        aria-label="colormap"
-        @change="change({ colormap: ($event.target as HTMLSelectElement).value as ColormapName })"
-      >
-        <option v-for="name in COLORMAP_NAMES" :key="name" :value="name">{{ name }}</option>
-      </select>
-      <label
-        :title="hasVelocity ? 'flow lines through the slice plane' : 'no velocity in this store'"
-      >
-        <input
-          type="checkbox"
-          aria-label="flow lines"
-          :disabled="!hasVelocity"
-          :checked="hasVelocity && panel.flow?.lines === true"
-          @change="onFlow('lines', ($event.target as HTMLInputElement).checked)"
-        />
-        flow
-      </label>
-      <label
-        v-if="panel.view === 'slice'"
-        :title="hasVelocity ? 'arrows of the velocity' : 'no velocity in this store'"
-      >
-        <input
-          type="checkbox"
-          aria-label="arrows"
-          :disabled="!hasVelocity"
-          :checked="hasVelocity && panel.flow?.arrows === true"
-          @change="onFlow('arrows', ($event.target as HTMLInputElement).checked)"
-        />
-        arrows
-      </label>
-      <label v-if="panel.view !== 'slice'" title="cut away what lies before the slice plane">
-        <input
-          type="checkbox"
-          aria-label="cut"
-          :checked="panel.cut === true"
-          @change="change({ cut: ($event.target as HTMLInputElement).checked })"
-        />
-        cut
-      </label>
-      <select
-        v-if="panel.view !== 'slice'"
-        :value="vesselStyle"
-        aria-label="vessels"
-        :disabled="vesselPieces === 0"
-        :title="
-          vesselPieces === 0
-            ? 'no vessels in this store'
-            : 'the vessels: tubes of their radii, lines, or none'
-        "
-        @change="change({ vessels: ($event.target as HTMLSelectElement).value as VesselStyle })"
-      >
-        <option value="tubes">tubes</option>
-        <option value="lines">lines</option>
-        <option value="none">no vessels</option>
-      </select>
-      <select
-        v-if="vesselsDrawn"
-        :value="panel.vesselColour ?? 'lumen'"
-        aria-label="vessel colour"
-        title="the vessels' colour: their lumen concentration of the image (where the store has it), or their tree"
-        @change="
-          change({ vesselColour: ($event.target as HTMLSelectElement).value as VesselColour })
-        "
-      >
-        <option value="lumen">by lumen</option>
-        <option value="tree">by tree</option>
-      </select>
-      <label class="log">
-        <input
-          type="checkbox"
-          :checked="range.log"
-          @change="
-            change({
-              range: { range: range.range, log: ($event.target as HTMLInputElement).checked },
-            })
-          "
-        />
-        log
-      </label>
-      <button type="button" aria-label="remove panel" @click="emit('remove')">×</button>
+      <div class="controls">
+        <div class="group" role="group" aria-label="view">
+          <select
+            v-if="storeNames.length > 1"
+            :value="panel.store"
+            aria-label="store"
+            @change="change({ store: Number(($event.target as HTMLSelectElement).value) })"
+          >
+            <option v-for="(name, i) in storeNames" :key="i" :value="i">{{ name }}</option>
+          </select>
+          <span class="together">
+            <select :value="panel.image" aria-label="image" @change="onImage">
+              <option v-for="name in images" :key="name" :value="name">{{ name }}</option>
+            </select>
+            <ImageInfo :name="panel.image" :info="image?.info" />
+          </span>
+          <select
+            :value="panel.view"
+            aria-label="view"
+            @change="change({ view: ($event.target as HTMLSelectElement).value as PanelViewMode })"
+          >
+            <option value="volume">volume</option>
+            <option value="iso">iso-surfaces</option>
+            <option value="slice">slice</option>
+          </select>
+          <span class="together">
+            <select
+              :value="panel.axis"
+              aria-label="axis"
+              @change="
+                change({ axis: Number(($event.target as HTMLSelectElement).value) as 0 | 1 | 2 })
+              "
+            >
+              <option :value="0">x</option>
+              <option :value="1">y</option>
+              <option :value="2">z</option>
+            </select>
+            <input
+              class="plane"
+              type="range"
+              aria-label="plane position"
+              :title="`the ${['x', 'y', 'z'][panel.axis]} plane at ${formatNumber(plane)} um: the slice, the cut, the flow's seeds`"
+              :min="axisRange.min"
+              :max="axisRange.max"
+              :step="axisRange.step"
+              :value="plane"
+              @input="emit('plane', Number(($event.target as HTMLInputElement).value))"
+            />
+          </span>
+        </div>
+        <div class="group" role="group" aria-label="colour">
+          <select
+            :value="panel.colormap"
+            aria-label="colormap"
+            @change="
+              change({ colormap: ($event.target as HTMLSelectElement).value as ColormapName })
+            "
+          >
+            <option v-for="name in COLORMAP_NAMES" :key="name" :value="name">{{ name }}</option>
+          </select>
+          <label class="log">
+            <input
+              type="checkbox"
+              :checked="range.log"
+              @change="
+                change({
+                  range: { range: range.range, log: ($event.target as HTMLInputElement).checked },
+                })
+              "
+            />
+            log
+          </label>
+          <input
+            v-if="panel.view === 'iso'"
+            class="iso"
+            :value="isoLevels.map((v) => formatNumber(v)).join(', ')"
+            aria-label="iso values"
+            title="the values of the iso-surfaces, up to four"
+            @change="onIso"
+          />
+        </div>
+        <div class="group" role="group" aria-label="layers">
+          <select
+            v-if="panel.view === 'slice' && pressures.length > 0"
+            :value="panel.lines ?? ''"
+            aria-label="lines"
+            title="iso-lines of a pressure on the slice"
+            @change="onLines"
+          >
+            <option value="">no lines</option>
+            <option v-for="name in pressures" :key="name" :value="name">{{ name }} lines</option>
+          </select>
+          <span class="together">
+            <label
+              :title="
+                hasVelocity ? 'flow lines through the slice plane' : 'no velocity in this store'
+              "
+            >
+              <input
+                type="checkbox"
+                aria-label="flow lines"
+                :disabled="!hasVelocity"
+                :checked="hasVelocity && panel.flow?.lines === true"
+                @change="onFlow('lines', ($event.target as HTMLInputElement).checked)"
+              />
+              flow
+            </label>
+            <label
+              v-if="panel.view === 'slice'"
+              :title="hasVelocity ? 'arrows of the velocity' : 'no velocity in this store'"
+            >
+              <input
+                type="checkbox"
+                aria-label="arrows"
+                :disabled="!hasVelocity"
+                :checked="hasVelocity && panel.flow?.arrows === true"
+                @change="onFlow('arrows', ($event.target as HTMLInputElement).checked)"
+              />
+              arrows
+            </label>
+          </span>
+          <label v-if="panel.view !== 'slice'" title="cut away what lies before the slice plane">
+            <input
+              type="checkbox"
+              aria-label="cut"
+              :checked="panel.cut === true"
+              @change="change({ cut: ($event.target as HTMLInputElement).checked })"
+            />
+            cut
+          </label>
+          <span class="together">
+            <select
+              v-if="panel.view !== 'slice'"
+              :value="vesselStyle"
+              aria-label="vessels"
+              :disabled="vesselPieces === 0"
+              :title="
+                vesselPieces === 0
+                  ? 'no vessels in this store'
+                  : 'the vessels: tubes of their radii, lines, or none'
+              "
+              @change="
+                change({ vessels: ($event.target as HTMLSelectElement).value as VesselStyle })
+              "
+            >
+              <option value="tubes">tubes</option>
+              <option value="lines">lines</option>
+              <option value="none">no vessels</option>
+            </select>
+            <select
+              v-if="vesselsDrawn"
+              :value="panel.vesselColour ?? 'lumen'"
+              aria-label="vessel colour"
+              title="the vessels' colour: their lumen concentration of the image (where the store has it), or their tree"
+              @change="
+                change({ vesselColour: ($event.target as HTMLSelectElement).value as VesselColour })
+              "
+            >
+              <option value="lumen">by lumen</option>
+              <option value="tree">by tree</option>
+            </select>
+          </span>
+        </div>
+      </div>
+      <button type="button" class="remove" aria-label="remove panel" @click="emit('remove')">
+        ×
+      </button>
     </header>
     <canvas
       ref="canvas"
@@ -351,8 +377,10 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .panel {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: 0;
   min-width: 0;
   min-height: 0;
   border: 1px solid var(--_line);
@@ -370,18 +398,60 @@ footer {
   font-size: 12px;
   color: var(--_fg-soft);
 }
-header button {
-  margin-left: auto;
+/*
+ * The header: its controls, and the panel's remove button at its top right. The controls in groups
+ * (the view, the colour, the layers): a group wraps whole to the next row; one wider than its
+ * panel wraps within itself, never inside a `.together` (an image and its information, the axis
+ * and its plane, flow and arrows, the vessels' two menus).
+ */
+header {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.controls {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+}
+.group,
+.together {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.group {
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.together {
+  flex-wrap: nowrap;
+}
+/* a menu as wide as its choice, not its widest option: the groups fit a narrow panel's row */
+header select {
+  field-sizing: content;
+}
+header label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+header input[type='checkbox'] {
+  margin: 0;
 }
 .iso {
   width: 12em;
 }
 .plane {
-  width: 7em;
+  width: 5.5em;
+  margin: 0;
 }
 canvas {
-  flex: 1;
   width: 100%;
+  height: 100%;
   min-height: 160px;
   touch-action: none;
   background: var(--_bg-soft);

@@ -1816,7 +1816,9 @@ fn a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
 }
 
 /// A device's record names the card, its compute capability and memory, the driver as
-/// `major.minor` and the NVRTC the engine compiles its kernels with.
+/// `major.minor` and the NVRTC the engine compiles its kernels with; and the physical card, by its
+/// PCI bus id and UUID, those `nvidia-smi` gives the card (its ordinal is the process's, which
+/// `CUDA_VISIBLE_DEVICES` renumbers).
 #[test]
 fn a_device_record_names_its_card_and_versions() {
     let Some(dev) = cuda_or_skip() else { return };
@@ -1848,4 +1850,34 @@ fn a_device_record_names_its_card_and_versions() {
         .as_deref()
         .expect("the NVRTC the device compiles with");
     assert!(major_minor(nvrtc), "{nvrtc}");
+
+    let uuid = card.uuid.as_deref().expect("the card's UUID");
+    assert_eq!(uuid, dev.uuid().unwrap());
+    let bus = card.pci_bus_id.as_deref().expect("the card's PCI bus id");
+    let numbers = pci_numbers(bus).unwrap_or_else(|| panic!("not a PCI bus id: {bus}"));
+    // nvidia-smi's id of the card of that UUID (`00000000:41:00.0`, a longer domain): the same
+    match std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=pci.bus_id",
+            "--format=csv,noheader",
+            "-i",
+            uuid,
+        ])
+        .output()
+    {
+        Ok(out) if out.status.success() => {
+            let smi = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            assert_eq!(pci_numbers(&smi), Some(numbers), "{smi} vs {bus}");
+        }
+        other => eprintln!("nvidia-smi does not tell the card's bus id: {other:?}"),
+    }
+}
+
+/// The domain, bus, device and function of a PCI bus id `domain:bus:device.function` in hex.
+fn pci_numbers(id: &str) -> Option<[u32; 4]> {
+    let (domain, rest) = id.split_once(':')?;
+    let (bus, rest) = rest.split_once(':')?;
+    let (device, function) = rest.split_once('.')?;
+    let hex = |p: &str| (!p.is_empty()).then(|| u32::from_str_radix(p, 16).ok())?;
+    Some([hex(domain)?, hex(bus)?, hex(device)?, hex(function)?])
 }

@@ -178,13 +178,20 @@ limits the speed; the GPU only draws, and the integrated one of the timing gates
 reference runs at every speed. A view whose URL names no time, and the first store opened into an
 empty viewer, open at the time the first panel's image shows the most (its largest value, from
 the ranges the store records): a dose's first time shows nothing but the vessels.
+A panel's header groups its controls: the view (the image and its `i`, the view, the axis and the
+plane), the colour (the colormap, **log**, an iso view's values) and the layers (the pressure
+lines, **flow** and **arrows**, the cutaway, the vessels); a narrow panel wraps them a group at a
+time, and the panels of a row line up their pictures. The volume's opacity is per um of path, a
+ray across the grid's mean edge at the top of the range letting 5 % through: a grid of 200 um
+looks as the same box at 1000 um, the vessels' tubes showing through.
 Each panel's legend states its colour range and scale: by default over all output times, from the
 value ranges the store records per level (no voxel read), on a log scale where the typical output
 time spans more than three decades; the **log** box switches it. A pointer over a slice reads the
 value under it and the level it is drawn from. A volume or iso panel draws the vessel trees as
 tubes of their radii (or as lines, or not: the panel's menu), coloured by the lumen concentration
 of its field or by tree. Below the panels a plot shows the time courses
-of `totals/` (the excreted amount at the biliary root first where the store has it).
+of `totals/` (the excreted amount at the biliary root first where the store has it), its range
+an amount in mol with an SI prefix (the engine's mM um^3 is amol: `0 to 20.3 µmol`).
 
 A store says how it came about
 ([The record of a run](methods/voxel/store.md#the-record-of-a-run)). **About this run** opens its
@@ -193,7 +200,8 @@ its size and SHA-256; each one the store keeps under `inputs/` downloads), the v
 levels, the composition (the tissue's, the blood's and the bile's volumes, each vessel tree's
 pieces, terminals, roots and lumen), the run (when, how long, the command line, threads,
 processes, the device and the precision asked for and used), its runtimes (the wall time of each
-phase and field, the memory at its peak), the engine (version, commit, build), the machine and the
+phase and field, the memory at its peak), the engine (version, commit, build), the machine (each
+GPU by its index in the run's process and the physical card's PCI bus id and UUID) and the
 settings, the study as the run loaded it (`study.resolved.json`, also downloadable); with several
 stores, a menu picks one. The `i` beside a panel's image opens the image's description
 ([The description of an image](methods/voxel/store.md#the-description-of-an-image)): its name,
@@ -235,21 +243,28 @@ Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the h
 set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
 machine's integrated Intel GPU (gen-12lp, Alder Lake). A new time is gated on the best of three
 new times: the bricks are fetched and decoded on the CPU, which other processes share. The table
-gives the median of three runs of the gates (2026-12-09, the machine at a load of about 10): at 200
+gives the median of three runs of the gates (2026-12-10, the machine at a load of about 10): at 200
 um on the [reference run](#the-reference-runs) `bile-200um`, at 100 um on the run of the bile study
 of 2026-12-08 (written before the stores held their record and velocities, the same grid, levels,
 images and times):
 
 | Gate                           | Budget | 200 um  | 100 um  |
 | ------------------------------ | ------ | ------- | ------- |
-| First picture                  | 1 s    | 0.68 s  | 0.46 s  |
-| Frame while turning            | 16 ms  | 12 ms   | 10 ms   |
-| New time, coarse               | 100 ms | 45 ms   | 51 ms   |
-| New time, every brick wanted   | 1 s    | 0.26 s  | 0.75 s  |
-| Slice move, first frame        | 50 ms  | 13 ms   | 13 ms   |
-| Slice move, every brick wanted | 0.5 s  | 29 ms   | 28 ms   |
-| Iso values changed (best of 3) | 200 ms | 27 ms   | 82 ms   |
-| Playback at 2/s, worst step    | 50 ms  | 0.2 ms  | 0.3 ms  |
+| First picture                  | 1 s    | 0.46 s  | 0.43 s  |
+| Frame while turning            | 16 ms  | 12 ms   | 12 ms   |
+| New time, coarse               | 100 ms | 29 ms   | 31 ms   |
+| New time, every brick wanted   | 1 s    | 0.24 s  | 0.66 s  |
+| Slice move, first frame        | 50 ms  | 8 ms    | 10 ms   |
+| Slice move, every brick wanted | 0.5 s  | 23 ms   | 26 ms   |
+| Iso values changed (best of 3) | 200 ms | 26 ms   | 79 ms   |
+| Playback at 2/s, worst step    | 50 ms  | 0.4 ms  | 0.3 ms  |
+
+The decoding workers take the store's metadata from the page instead of each reading it again
+(a store with the velocities' images had twice the requests before its first picture, 0.58 s
+against 0.43 s), and give each brick's buffer back to a worker once it is uploaded, so the page
+makes no garbage of 1 MiB a brick (which ran its collector every few frames while playing). A
+volume as transparent per um at 100 um as at 1000 um takes every sample of its rays: at rest it
+draws again for arriving bricks at most every 100 ms, at once when the last has arrived.
 
 Playback is gated over 20 steps at 2 output times a second after a warm-up (until a step finds
 the times ahead loaded): each step's interval within 10 % of 500 ms, off by the worst step's
@@ -258,9 +273,10 @@ level. Both runs play at 2/s at the level at rest, and keep 10/s at two levels c
 slowing (the brick rate 130 to 220 a second). At 10/s the frame of a step comes about 23 ms after
 the one before it on this GPU (four slices alike), the others at 16.7 ms: the gate allows one frame
 over 25 ms a step, none over 50 ms, the steps' frames 30 ms at the median and two late frames
-between steps in the 3 s watched (0 to 3 measured).
+between steps in the 3 s watched (0 to 1 measured; 0 to 3 before the bricks' buffers went back
+to the workers, when a major collection of the page's heap came every few frames).
 
-Flow lines from 256 seeds of 256 steps take 15 ms on the same GPU (the harness's channel, best of
+Flow lines from 256 seeds of 256 steps take 17 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s).
 
 ### The reference runs

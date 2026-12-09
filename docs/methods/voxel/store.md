@@ -102,7 +102,9 @@ record with it.
   once.
 - **The machine** (`infrastructure`): the host's name, operating system, kernel, CPU, all its
   logical CPUs and its memory, and each CUDA device of the run with the versions of its driver,
-  its CUDA runtime and NVRTC.
+  its CUDA runtime and NVRTC. A device's index is its ordinal in the run's process, among the
+  devices `CUDA_VISIBLE_DEVICES` shows (card 1 of the host is device 0 with
+  `CUDA_VISIBLE_DEVICES=1`); its PCI bus id and UUID name the physical card.
 
 The record and the copies of the inputs name no path of the machine: the inputs are named by their
 files, the copies' paths and the command line's arguments are cut as above. The record's `run`,

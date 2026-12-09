@@ -17,9 +17,16 @@ import {
 import { imageOf, type VoxelMeta } from '../store/meta'
 import type { VoxelTotals } from '../store/open'
 import { planeAxes } from '../gpu/plane'
-import { displayUnits } from '../../src/ui/format'
 import { aheadAt, nextTime, PlaybackClock, timesAhead } from './playback'
-import { defaultRange, defaultTime, formatNumber, levelsIn, type RangeChoice } from './ranges'
+import {
+  defaultExtinction,
+  defaultRange,
+  defaultTime,
+  formatNumber,
+  formatTotalRange,
+  levelsIn,
+  type RangeChoice,
+} from './ranges'
 import {
   decodeState,
   DEFAULT_SPEED,
@@ -132,6 +139,7 @@ function rangeOf(panel: PanelState): RangeChoice {
 
 function viewOf(panel: PanelState): PanelView {
   const r = rangeOf(panel)
+  const m = metas.value[panel.store]
   const zoom = zoomOf(panel.axis)
   return {
     store: panel.store,
@@ -146,7 +154,7 @@ function viewOf(panel: PanelState): PanelView {
     range: r.range,
     log: r.log,
     colormap: panel.colormap,
-    opacity: 0.05,
+    extinction: m ? defaultExtinction(m.grid) : 0,
     ...(panel.view === 'slice' && panel.lines ? linesOf(panel, panel.lines) : {}),
     ...flowOf(panel),
     ...clipOf(panel),
@@ -848,8 +856,7 @@ onBeforeUnmount(() => {
         />
       </svg>
       <span v-if="course" class="course-range">
-        {{ formatNumber(course.lo) }} to {{ formatNumber(course.hi) }}
-        {{ displayUnits(course.units) }}
+        {{ formatTotalRange(course.lo, course.hi, course.units) }}
       </span>
     </section>
   </div>
@@ -964,6 +971,9 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 8px;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  /* a row of panels: their headers, canvases and footers (each panel a subgrid of three rows), so
+     the headers of a row are of one height and their canvases line up */
+  grid-auto-rows: auto minmax(0, 1fr) auto;
   min-height: 0;
 }
 .error {

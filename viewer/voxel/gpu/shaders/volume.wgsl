@@ -1,7 +1,8 @@
 // The volume of the voxel grid, ray marched through the atlas (atlas.wgsl, prepended): per pixel a
 // ray from the near to the far plane (the inverse view-projection), clipped to the grid and the clip
-// box, sampled at the step of the finest level drawn. Composite: front to back, each sample's
-// opacity `opacity * t` per level-0 voxel of path; maximum intensity: the largest value. NaN
+// box, sampled at the step of the finest level drawn. Composite: front to back, each sample of
+// normalized value t over a path of l um `1 - exp(-extinction t l)` opaque (per um, not per voxel:
+// a finer grid of the same box looks the same); maximum intensity: the largest value. NaN
 // (no data) adds nothing. The last step of a ray, cut short by where it ends, is sampled in its
 // middle and adds its opacity for its length: a ray's opacity grows smoothly with its length, with
 // no bands where its count of steps changes. With a depth (`depthMode`: the multisampled depth of
@@ -18,7 +19,7 @@ struct Volume {
   hi: vec3f,
   voxelUm: f32,
   clipLo: vec3f,
-  opacity: f32,
+  extinction: f32,
   clipHi: vec3f,
   logMode: u32,
   range: vec2f,
@@ -80,7 +81,6 @@ struct Gathered {
 fn gather(near: vec3f, dir: vec3f, a: f32, b: f32, g: ptr<function, Gathered>) {
   let step = volume.step;
   let n = min(u32(max(ceil((b - a) / step - 1e-4), 0.0)), 4096u);
-  let perVoxel = step / volume.voxelUm;
   for (var i = 0u; i < n; i++) {
     if ((*g).alpha > 0.995) {
       return;
@@ -100,7 +100,7 @@ fn gather(near: vec3f, dir: vec3f, a: f32, b: f32, g: ptr<function, Gathered>) {
       continue;
     }
     let t = normalized(s.x);
-    let alpha = 1.0 - pow(max(1.0 - volume.opacity * t, 0.0), perVoxel * (last - first) / step);
+    let alpha = 1.0 - exp(-volume.extinction * t * (last - first));
     (*g).colour += (1.0 - (*g).alpha) * alpha * colourOf(t);
     (*g).alpha += (1.0 - (*g).alpha) * alpha;
   }

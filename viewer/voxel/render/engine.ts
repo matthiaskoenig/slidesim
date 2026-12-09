@@ -46,7 +46,8 @@ export interface PanelView {
   range: [number, number]
   log: boolean
   colormap: ColormapName
-  opacity: number
+  /** The volume's extinction at the top of the range, per um of path (`defaultExtinction`). */
+  extinction: number
   /** A slice's iso-lines of an image of the same store (the pressure lines) at `levels`. */
   lines?: { image: string; levels: number[] }
   /** The iso view's levels of the image. */
@@ -172,6 +173,9 @@ interface PanelGpu {
   level: number
   /** The camera of the last frame: a change starts a move. */
   cameraKey: string
+  /** When the panel drew last (`performance.now`), ms, and whether it showed a brick then. */
+  drawnAt: number
+  drewBricks: boolean
   /** While the camera moves (until this time, ms), the volume draws coarser and faster. */
   movingUntil: number
   /** The iso-surfaces, made at the panel's first iso view. */
@@ -214,6 +218,14 @@ const TABLE_FRAMES_KEPT = 120
 
 /** How long after the camera's last change it counts as moving, ms. */
 const MOVING_MS = 250
+/**
+ * A volume at rest that shows bricks of its view draws again for what arrived (more bricks, its
+ * tubes) at most this often while bricks still arrive, and at once when the last has: its ray march is the frame's costliest part,
+ * and a ray through a fine grid as transparent as a coarse one (`defaultExtinction`) takes all its
+ * samples. Drawn every frame, it held the uploads and the decoding back (a new time's every brick
+ * at 100 um about 0.3 s later).
+ */
+const REFINE_MS = 100
 /** The views' wanted bricks kept (`VoxelEngine.#wanted`): the views of a frame and of its times ahead. */
 const WANTED_KEPT = 256
 
@@ -352,6 +364,9 @@ export class VoxelEngine {
         this.#failed++
         this.#lastFailure = error.message
       },
+      release: (data) => {
+        this.#pool.recycle(data)
+      },
     })
   }
 
@@ -387,7 +402,7 @@ export class VoxelEngine {
     this.stores.push(store)
     this.#sources.push(source)
     // a URL as the store resolved it: a relative one would resolve against the workers' module
-    this.#pool.register(index, typeof source === 'string' ? store.meta.href : source)
+    this.#pool.register(index, typeof source === 'string' ? store.meta.href : source, store.meta)
     this.#dirty = true
     return index
   }
@@ -421,17 +436,19 @@ export class VoxelEngine {
   }
 
   /** The bricks of image `image` of store `store` at `time` on the GPU (resident). */
-  residentAt(store: number, image: string, time: number): number {
+  residentAt(store: number, image: string, time: number, most = Infinity): number {
     const s = this.stores[store]
     const t = s && imageOf(s.meta, image)?.kind === 'property' ? 0 : time
     const table = this.#tables.get(this.#tableKey(store, image, t))
     if (!table) return 0
     let n = 0
-    table.levels.forEach((l, level) => {
+    for (const [level, l] of table.levels.entries())
       for (let z = 0; z < l.bricks[2]; z++)
         for (let y = 0; y < l.bricks[1]; y++)
-          for (let x = 0; x < l.bricks[0]; x++) if (this.atlas.has(table, level, [x, y, z])) n++
-    })
+          for (let x = 0; x < l.bricks[0]; x++) {
+            if (this.atlas.has(table, level, [x, y, z])) n++
+            if (n >= most) return n
+          }
     return n
   }
 
@@ -475,6 +492,8 @@ export class VoxelEngine {
       vesselsKey: '',
       vesselsPending: '',
       stale: false,
+      drawnAt: 0,
+      drewBricks: false,
       linesWithin: 0,
       drawn: { pieces: 0, tubes: 0 },
       last: '',
@@ -1087,17 +1106,21 @@ export class VoxelEngine {
       if (table) this.atlas.touch(table, k.level, [k.x, k.y, k.z], this.#frames)
     })
     // uploads within about 6 ms while a camera moves or playback plays (the frame stays smooth),
-    // 14 ms at rest; an
-    // arrival no longer wanted is dropped
+    // 14 ms at rest; an arrival no longer wanted is dropped; the buffer of one uploaded (the
+    // queue copies it) or dropped goes back to the decoding workers
     const start = performance.now()
     const uploadMs = this.#moving || playing ? 6 : 14
     while (this.#arrived.length > 0 && performance.now() - start < uploadMs) {
       const next = this.#arrived.shift()
       if (!next) break
       this.#arrivedIds.delete(brickId(next.k))
-      if (!fitIds.has(brickId(next.k))) continue
-      const table = this.table(next.k.store, next.k.image, next.k.time)
-      if (!table) continue
+      const table = fitIds.has(brickId(next.k))
+        ? this.table(next.k.store, next.k.image, next.k.time)
+        : undefined
+      if (!table) {
+        if (next.data !== 'absent') this.#pool.recycle(next.data)
+        continue
+      }
       if (
         !this.atlas.upload(
           table,
@@ -1111,6 +1134,7 @@ export class VoxelEngine {
         this.#arrivedIds.add(brickId(next.k))
         break
       }
+      if (next.data !== 'absent') this.#pool.recycle(next.data)
       // the panels draw again for a brick of what they show, not for one of a time ahead
       if (now.has(table.key)) this.#dirty = true
     }
@@ -1128,6 +1152,8 @@ export class VoxelEngine {
         this.#tableFrame.delete(key)
       }
     }
+    const arriving = this.#scheduler.loading > 0 || this.#arrived.length > 0
+    let held = false
     for (const [id, view] of views) {
       const p = this.#panels.get(id)
       if (!p) continue
@@ -1143,13 +1169,27 @@ export class VoxelEngine {
       const moving = now < p.movingUntil
       if (moving) anyMoving = true
       const key = JSON.stringify([view, p.canvas.width, p.canvas.height, finest, moving, playing])
-      if (!this.#dirty && !p.stale && key === p.last) continue
+      const unchanged = !p.stale && key === p.last
+      if (!this.#dirty && unchanged) continue
+      // a refinement only: the first bricks of a view are drawn at once
+      if (
+        unchanged &&
+        p.drewBricks &&
+        view.view === 'volume' &&
+        arriving &&
+        now - p.drawnAt < REFINE_MS
+      ) {
+        held = true
+        continue
+      }
       p.stale = false
       p.last = key
+      p.drawnAt = now
+      p.drewBricks = this.residentAt(view.store, view.image, view.time, 1) > 0
       this.#draw(p, view, finest, moving, playing)
       drew = true
     }
-    this.#dirty = anyMoving
+    this.#dirty = anyMoving || held
     this.#moving = anyMoving
     if (drew) {
       const resident = this.atlas.used > 0
@@ -1199,7 +1239,7 @@ export class VoxelEngine {
       range: view.range,
       log: view.log,
       colormap: view.colormap,
-      opacity: view.opacity,
+      extinction: view.extinction,
       mode: 'composite',
       moving: moving || playing,
       ...(view.clip ? { clip: view.clip } : {}),
