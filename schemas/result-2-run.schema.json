@@ -34,14 +34,15 @@
           "type": "number"
         },
         "k": {
-          "description": "The permeability of the bile phase in um^2, finite and > 0: calibrated so the highest bile\npressure in set 10 stays near the canalicular secretory pressure (about 2 kPa, 20 cmH2O)\nat the default secretion, one value for every set. Required until the calibration gives\nit a default.",
+          "default": 0.0609,
+          "description": "The permeability of the bile phase in um^2, finite and > 0, default [`BILE_K_UM2`]\n(0.0609): calibrated so the highest bile pressure in set 10 is the canalicular secretory\npressure (about 2 kPa, 20 cmH2O) at the default secretion and root pressure, one value for\nevery set.",
           "exclusiveMinimum": 0,
           "format": "double",
           "type": "number"
         },
         "root_pressure_pa": {
-          "default": 1000.0,
-          "description": "The pressure in Pa at B's root, `B_root`, finite, default 1000 (about 10 cmH2O).",
+          "default": 400.0,
+          "description": "The pressure in Pa at B's root, `B_root`, finite, default 400 (3.0 mmHg, about 4 cmH2O):\nthe common bile duct's in healthy volunteers by endoscopic manometry (Carr-Locke and Gregg\n1981).",
           "format": "double",
           "type": "number"
         },
@@ -78,9 +79,6 @@
           "type": "number"
         }
       },
-      "required": [
-        "k"
-      ],
       "type": "object"
     },
     "BoundarySpec": {
@@ -1087,7 +1085,7 @@
         "r1": {
           "$ref": "#/$defs/Shares",
           "default": {},
-          "description": "The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`\nfor a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each\nother one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile the table's\nat `field_t` ([`MriProtocol::blood_r1`]), lumen the blood's or the bile's."
+          "description": "The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`\nfor a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each\nother one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile each the\nblood table's at `field_t` ([`MriProtocol::blood_r1`]; the bile's never an agent's own\n`r1.blood`, which a field of the bile phase does not take), lumen the blood's or the\nbile's."
         },
         "r2s": {
           "$ref": "#/$defs/Shares",
@@ -1531,7 +1529,7 @@
       "description": "A value per compartment of a voxel: the blood of its tissue, the lumen of its vessels, its\ncells and the bile of its tissue; each absent one takes its default.",
       "properties": {
         "bile": {
-          "description": "In the bile of the tissue, for a field of the bile phase; default the blood table's r1 at\n`field_t` ([`MriProtocol::blood_r1`]) for `r1`, 0 for `r2s`.",
+          "description": "In the bile of the tissue, for a field of the bile phase; default for `r1` the blood\ntable's r1 at `field_t` ([`MriProtocol::blood_r1`]), never an agent's own `r1.blood`, and\n0 for `r2s`.",
           "format": "double",
           "type": [
             "number",

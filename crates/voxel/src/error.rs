@@ -112,7 +112,7 @@ pub enum VoxelError {
         gigabytes(*free)
     )]
     Memory {
-        /// The part: `the perfusion solve`, `the transport of field 'ged'`.
+        /// The part: `the perfusion solve of the bile`, `the transport of field 'ged'`.
         part: String,
         /// The bytes the part needs.
         needed: u64,

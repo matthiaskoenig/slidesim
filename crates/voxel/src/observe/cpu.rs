@@ -3,8 +3,10 @@
 
 use rayon::prelude::*;
 
+use contracts::Phase;
+
 use super::signal::{hounsfield, rate, spgr};
-use super::{Agent, Observation, RegionSums, Regions, invalid};
+use super::{Agent, Observation, RegionSums, Regions, invalid, phase_index};
 use crate::cells::{Cells, CpuCells, coupled};
 use crate::reduce::{Accumulator, BRICK, LANES, Neumaier, bricks, tree_combine};
 use crate::transport::plan::NONE;
@@ -18,7 +20,8 @@ pub(super) struct View<'a> {
     fields: Vec<(&'a [f64], &'a TransportPlan)>,
     /// The cells, where the study has them.
     cells: Option<&'a CpuCells>,
-    /// Per field and group of the lumen map the amount and the volume of the group's pieces.
+    /// Per field and group of its phase's lumen map the amount and the volume of the group's
+    /// pieces.
     groups: Vec<Vec<(f64, f64)>>,
 }
 
@@ -56,9 +59,9 @@ impl<'a> View<'a> {
             (Some(_), None) => return Err(invalid("the observation needs the cells".into())),
             (Some(_), Some(cells)) => Some(cells.on_cpu().ok_or_else(on_device)?),
         };
-        let lumen = &of.lumen;
-        let groups = (fields.iter())
-            .map(|&(u, plan)| {
+        let groups = (fields.iter().zip(&of.fields))
+            .map(|(&(u, plan), field)| {
+                let lumen = of.lumen(field.phase);
                 let nodes = &u[plan.tissue_cells..];
                 (0..lumen.groups() as u32)
                     .into_par_iter()
@@ -94,45 +97,58 @@ impl<'a> View<'a> {
         }
         let of = self.of;
         let t = f64::from(of.tissue[v]);
-        // The lumen is transported in the trees mode alone.
-        let lumen = if of.beads.is_empty() { 1.0 - t } else { 0.0 };
-        let group = if lumen > 0.0 {
-            of.lumen.group_of(v as u64)
-        } else {
-            None
+        // The lumen of each phase, its share and its group: transported in the trees mode alone.
+        let trees = of.beads.is_empty();
+        let lumen = |phase: Phase| {
+            (of.lumen(phase).lumen_of(v as u64))
+                .filter(|_| trees)
+                .unwrap_or((0.0, None))
         };
-        let terms = |a: &Agent, k: &[f64; 3]| -> [(f64, f64, f64); 3] {
+        let lumen = [lumen(Phase::Blood), lumen(Phase::Bile)];
+        // The terms of the agent `a` with the coefficients `k` in the compartments of its field's
+        // phase, in their order, and their count: of the blood its blood, its lumen and its
+        // cells, of the bile its bile and its lumen.
+        let terms = |a: &Agent, k: &[f64; 3]| -> ([(f64, f64, f64); 3], usize) {
+            let field = &of.fields[a.field];
             let (u, plan) = self.fields[a.field];
-            let p = of.fields[a.field].porosity;
+            let p = field.porosity;
             let c = plan.voxel_cell[v];
-            let blood = if c == NONE { 0.0 } else { u[c as usize] };
+            let own = if c == NONE { 0.0 } else { u[c as usize] };
+            let (share, group) = lumen[phase_index(field.phase)];
             let in_lumen = group.map_or(0.0, |g| {
                 let (amount, volume) = self.groups[a.field][g as usize];
                 amount / volume
             });
-            // Only the agent of the cells' field has a cell species (the study's check), so the
-            // cells' share is that of its field's porosity.
+            let mut terms = [(k[0], p * t, own), (k[1], share, in_lumen), (0.0, 0.0, 0.0)];
+            if field.phase == Phase::Bile {
+                return (terms, 2);
+            }
+            // Only the agent of the cells' field has a cell species (the study's check): the
+            // hepatocytes' share is that of its field's porosity and the bile's.
+            let cells = (1.0 - p - of.bile_share) * t;
             let in_cells = match (a.cell, self.cells.and_then(|cells| cells.stored(v as u64))) {
-                (Some(j), Some(y)) => y[j] / ((1.0 - p) * t),
+                (Some(j), Some(y)) => y[j] / cells,
                 _ => 0.0,
             };
-            [
-                (k[0], p * t, blood),
-                (k[1], lumen, in_lumen),
-                (k[2], (1.0 - p) * t, in_cells),
-            ]
+            terms[2] = (k[2], cells, in_cells);
+            (terms, 3)
         };
         if mri {
             let (constants, agents) = of.mri.as_ref().expect("an MRI protocol");
             let (mut r1, mut r2s) = (constants.r1_0, constants.r2s_0);
             for a in agents {
-                r1 = rate(r1, &terms(a, &a.first));
-                r2s = rate(r2s, &terms(a, &a.second));
+                let (first, n) = terms(a, &a.first);
+                r1 = rate(r1, &first[..n]);
+                let (second, n) = terms(a, &a.second);
+                r2s = rate(r2s, &second[..n]);
             }
             spgr(constants, r1, r2s)
         } else {
             let (hu0, agents) = of.ct.as_ref().expect("a CT protocol");
-            (agents.iter()).fold(*hu0, |hu, a| hounsfield(hu, &terms(a, &a.first)))
+            (agents.iter()).fold(*hu0, |hu, a| {
+                let (first, n) = terms(a, &a.first);
+                hounsfield(hu, &first[..n])
+            })
         }
     }
 
@@ -158,7 +174,7 @@ impl<'a> View<'a> {
         let of = self.of;
         let vi = v as usize;
         let volume = of.grid.voxel_volume_um3();
-        let pieces = of.lumen.piece_group(v);
+        let pieces = [Phase::Blood, Phase::Bile].map(|phase| of.lumen(phase).piece_group(v));
         let cell = self.cells.and_then(|cells| cells.stored(v));
         let mut q = 0;
         for (f, field) in of.fields.iter().enumerate() {
@@ -172,7 +188,7 @@ impl<'a> View<'a> {
             };
             x[q] = amount;
             x[q + 1] = held;
-            let group = pieces.map(|g| self.groups[f][g as usize]);
+            let group = pieces[phase_index(field.phase)].map(|g| self.groups[f][g as usize]);
             x[q + 2] = group.map(|(amount, _)| amount);
             x[q + 3] = group.map(|(_, volume)| volume);
             q += 4;
@@ -180,7 +196,8 @@ impl<'a> View<'a> {
                 let of_cells = of.cells.as_ref().expect("the cells of the field");
                 let t = f64::from(of.tissue[vi]);
                 x[q] = cell.map(|y| coupled(&of_cells.in_cells, y));
-                x[q + 1] = cell.map(|_| (1.0 - of_cells.porosity) * t * volume);
+                let share = 1.0 - of_cells.porosity - of.bile_share;
+                x[q + 1] = cell.map(|_| share * t * volume);
                 q += 2;
             }
         }
@@ -201,11 +218,12 @@ impl<'a> View<'a> {
         let q = of.quantities();
         let sums = region_sums(of.grid.dims, &of.regions, q, |v, x| self.voxel(v, x));
         // The pieces outside the box, ascending.
-        let outside: Vec<[Neumaier; 2]> = (self.fields.iter())
-            .map(|&(u, plan)| {
+        let outside: Vec<[Neumaier; 2]> = (self.fields.iter().zip(&of.fields))
+            .map(|(&(u, plan), field)| {
+                let lumen = of.lumen(field.phase);
                 let (mut amount, mut volume) = (Neumaier::default(), Neumaier::default());
-                for &n in of.lumen.outside() {
-                    let s = of.lumen.storage()[n as usize];
+                for &n in lumen.outside() {
+                    let s = lumen.storage()[n as usize];
                     amount.add(s * u[plan.tissue_cells + n as usize]);
                     volume.add(s);
                 }

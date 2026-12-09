@@ -12,6 +12,7 @@ use cudarc::driver::{CudaFunction, DeviceRepr, PushKernelArg};
 use super::PendingLevels;
 use super::device_plan::address;
 use crate::VoxelError;
+use crate::cells::PhaseShares;
 use crate::cuda::download::Downloads;
 use crate::cuda::memory::Buffer;
 use crate::cuda::{CudaDevice, cuda_error, linear};
@@ -161,9 +162,10 @@ impl Pyramid {
     /// The levels from `first` on of an image whose level 0 `write` queues on the engine's stream
     /// into the device address it is given (a `float` per voxel of level 0, `f32::NAN` where it
     /// has no value), once the copies before have read the last levels: each coarse level the
-    /// mean of its block weighted per `weight`, by the voxels' share of `porosity * tissue`
-    /// ([`ImageWeight::Blood`]) or of `(1 - porosity) * tissue` ([`ImageWeight::Cells`]) of
-    /// their slots' words, none where a voxel is no cell, or plainly ([`ImageWeight::Plain`]);
+    /// mean of its block weighted per `weight`, by the voxels' share `share * tissue` of their
+    /// slots' words with `share` that of the phases `shares` ([`ImageWeight::share`]: the
+    /// blood's, the hepatocytes' or the bile's), none where a voxel is no cell, or plainly
+    /// ([`ImageWeight::Plain`]);
     /// the bits of [`crate::observe::Observation::image_levels`] of the same level 0, where a
     /// weighted image is NaN in every voxel that is no cell. Copied to the host as
     /// [`Pyramid::levels`]' are.
@@ -173,7 +175,7 @@ impl Pyramid {
     pub(crate) fn image(
         &self,
         weight: ImageWeight,
-        porosity: f64,
+        shares: PhaseShares,
         first: usize,
         write: impl FnOnce(u64) -> Result<(), VoxelError>,
     ) -> Result<PendingLevels, VoxelError> {
@@ -182,10 +184,9 @@ impl Pyramid {
         self.downloads.order_after_copies(stream)?;
         let level0 = address(&self.out, stream);
         write(level0)?;
-        let (share, plain) = match weight {
-            ImageWeight::Blood => (porosity, false),
-            ImageWeight::Cells => (1.0 - porosity, false),
-            ImageWeight::Plain => (0.0, true),
+        let (share, plain) = match weight.share(shares) {
+            Some(share) => (share, false),
+            None => (0.0, true),
         };
         self.make(0, level0, share, plain, first)
     }

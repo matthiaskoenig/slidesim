@@ -28,16 +28,15 @@
 //! sums. A segment without terms, a row without segments, adds nothing (`-0.0`, the identity of
 //! the addition).
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::ops::Range;
 
-use contracts::TerminalTree;
 use rayon::prelude::*;
-use vessels::Capsule;
+use vessels::{Capsule, TreeId};
 
 use crate::fractions::{SAMPLES, samples_inside, voxel_ranges};
 use crate::partition;
-use crate::problem::{terminal_tree, well_conductance};
+use crate::problem::well_conductance;
 use crate::reduce::{Plain, tree_combine};
 use crate::{GraphTerminal, Grid, VesselGraph, VoxelError};
 
@@ -289,8 +288,8 @@ pub(crate) fn weight(inside: u32, tissue: f32) -> f64 {
 impl Wells {
     /// The wells of the terminals of `graph` on `grid` with the tissue fractions `tissue`, the
     /// tissue's conductivity `sigma` in um^2/(s Pa), the balls' radius `ball_um` and the
-    /// conductance of each terminal `terminal_g` of the trees that have one
-    /// ([`crate::problem::terminal_conductances`]), a terminal per task on the
+    /// conductance of each terminal `terminal_g` of the trees that have one, by tree
+    /// ([`crate::problem::terminal_share`]), a terminal per task on the
     /// threads of the rayon pool: the same bit for bit on any number of them.
     ///
     /// Errors: the error of the first terminal in their order that has one,
@@ -304,11 +303,11 @@ impl Wells {
         tissue: &[f32],
         sigma: f64,
         ball_um: f64,
-        terminal_g: &BTreeMap<TerminalTree, f64>,
+        terminal_g: &HashMap<TreeId, f64>,
     ) -> Result<Wells, VoxelError> {
         let balls: Vec<Result<Ball, VoxelError>> = (graph.terminals.par_iter().enumerate())
             .map(|(t, terminal)| {
-                let series = terminal_tree(terminal.tree).and_then(|tree| terminal_g.get(&tree));
+                let series = terminal_g.get(&terminal.tree);
                 ball(
                     grid,
                     t as u32,

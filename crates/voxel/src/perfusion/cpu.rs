@@ -312,7 +312,8 @@ impl<'a> System<'a> {
     /// The balance of the flows at `x` (the bead faces `faces`) and the magnitudes `S` there
     /// ([`System::magnitude`], the right-hand side `b`): what the imbalance check reads.
     fn check(&self, faces: &BeadFaces, x: &Pair, b: &Pair) -> (balance::Balance, f64) {
-        let balance = balance::balance(self.problem, faces, &x.n, &faces.gather(&x.t));
+        let source = self.tissue.source;
+        let balance = balance::balance(self.problem, faces, source, &x.n, &faces.gather(&x.t));
         (balance, self.magnitude(x, b))
     }
 
@@ -761,6 +762,7 @@ pub(crate) fn solution(
     solution_of(
         problem,
         faces,
+        tissue.source,
         pressures,
         iterations,
         residual,
@@ -779,10 +781,12 @@ pub(crate) struct Pressures {
 }
 
 /// The solution of the voxels' and nodes' pressures and the terminals' flows of `pressures`: the
-/// edges', roots' and beads' flows from them, the faces' ([`face_fluxes`]) left empty.
+/// edges', roots' and beads' flows from them, the faces' ([`face_fluxes`]) left empty, and the
+/// imbalance with the volume source's flow `source` into the domain ([`Tissue::source`]).
 pub(crate) fn solution_of(
     problem: &PerfusionProblem,
     faces: &BeadFaces,
+    source: f64,
     pressures: Pressures,
     iterations: u32,
     residual: f64,
@@ -800,7 +804,8 @@ pub(crate) fn solution_of(
     let root_flow = root_flows(problem, &node_pa);
     // The voxels of the bead faces are unknowns: their pressures are their values.
     let bead_flow = faces.flows(&faces.gather(&tissue_pa));
-    let imbalance = balance::balance_of(root_flow.iter().chain(&bead_flow).copied()).imbalance;
+    let flows = root_flow.iter().chain(&bead_flow).copied();
+    let imbalance = balance::balance_of(balance::boundary(flows, source)).imbalance;
     PerfusionSolution {
         tissue_pa,
         node_pa,
@@ -813,7 +818,7 @@ pub(crate) fn solution_of(
         residual,
         imbalance,
         imbalance_tolerance,
-        volume_source: None,
+        volume_source: problem.volume_source.clone(),
     }
 }
 

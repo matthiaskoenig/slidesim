@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use contracts::{Precision, Study, VoxelOptions};
+use contracts::{Phase, Precision, Study, VoxelOptions};
 use serde_json::Value;
 use vessels::TreeId;
 use voxel::perfusion::{self, PerfusionSolution};
@@ -147,7 +147,10 @@ fn diffusion_alone_spreads_a_spike_symmetrically() {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Fractions::new(&grid, &[], false),
+        fractions: Arc::new(Fractions::new(&grid, &[], &[], false)),
+        phase: Phase::Blood,
+        volume_source: None,
+        bile: None,
     };
     let flow = no_flow(&problem);
     let field = field(0.0, false, &[], 0.0);
@@ -207,7 +210,7 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
     // conductance is `d phi h hmean = 300 * 0.15 * 100 * 0.4 = 1800` um^3/s, and the storages
     // `phi theta h^3` are 37500 and 150000 um^3.
     let grid = Grid::new([[0.0; 3], [200.0, 100.0, 100.0]], 100.0).unwrap();
-    let mut fractions = Fractions::new(&grid, &[], false);
+    let mut fractions = Fractions::new(&grid, &[], &[], false);
     fractions.tissue = vec![0.25, 1.0].into();
     let problem = PerfusionProblem {
         grid,
@@ -217,7 +220,10 @@ fn uneven_tissue_fractions_exchange_through_their_harmonic_mean() {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions,
+        fractions: Arc::new(fractions),
+        phase: Phase::Blood,
+        volume_source: None,
+        bile: None,
     };
     let (g, s) = (1800.0, [37500.0, 150000.0]);
     let field = field(0.0, false, &[], 0.0);
@@ -266,7 +272,7 @@ fn venous_bead_links_do_not_diffuse() {
     let tags: Vec<&str> = plan.boundaries().iter().map(|b| b.tag.as_str()).collect();
     assert_eq!(tags, ["A_terminal", "P_terminal", "V_terminal"]);
     let mut transport = Transport::new(plan, 1).unwrap();
-    let start = transport.amounts().unwrap().blood;
+    let start = transport.amounts().unwrap().tissue;
     transport.advance(50.0 * dt).unwrap();
     let totals = transport.boundary().unwrap();
     assert!(

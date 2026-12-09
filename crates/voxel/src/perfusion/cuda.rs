@@ -39,9 +39,7 @@ use super::multigrid::{COARSEST_HALF_SWEEPS, SMOOTHING_SWEEPS, level_dims};
 use super::tree::TreeSolver;
 use super::{BLOCK as SUM_BLOCK, PerfusionSolution, Tissue, Tolerances, VolumeSource};
 use crate::cuda::download::download_staged;
-use crate::cuda::memory::{
-    Buffer, PERFUSION_PART, Released, device_perfusion_bytes, perfusion_bytes,
-};
+use crate::cuda::memory::{Buffer, Released, device_perfusion_bytes, solve_bytes_with, solve_part};
 use crate::cuda::scan::{SCAN, Scan, scan_items};
 use crate::cuda::wells::{DeviceWells, WellCsr, wells_source};
 use crate::cuda::{
@@ -513,17 +511,15 @@ fn fitting_wells(
     precision: Precision,
     links: bool,
 ) -> Result<bool, VoxelError> {
-    let dims = problem.grid.dims;
     let with = problem.wells.sizes();
-    let without = WellSizes { links: 0, ..with };
     device.ensure_fits(
-        PERFUSION_PART,
-        perfusion_bytes(dims, &without, beads, precision),
+        &solve_part(problem.phase),
+        solve_bytes_with(problem, beads, false, precision),
     )?;
     if !links || with.links == 0 {
         return Ok(false);
     }
-    let needed = perfusion_bytes(dims, &with, beads, precision);
+    let needed = solve_bytes_with(problem, beads, true, precision);
     let (free, total) = (device.free_memory()?, device.total_memory());
     let stored = stores_links(&with, needed, free, total);
     let way = if stored {
@@ -666,6 +662,8 @@ struct Gpu<'a, R> {
     wells: Option<Wells>,
     /// The faces of the beads, whose flows the imbalance sums.
     faces: BeadFaces,
+    /// The volume source's flow into the domain, which the imbalance counts ([`Tissue::source`]).
+    source: f64,
     /// The free voxels of `faces` on the device.
     gathered: Option<Gathered>,
     /// The dot product's sums per brick of the grid ([`crate::reduce`]).
@@ -738,8 +736,8 @@ pub(crate) struct Times {
 /// The steady perfusion of `problem` on `device` in `precision`, converged at the residual and
 /// imbalance of `tolerances` ([`super::solve_with`]).
 ///
-/// The device memory the solve needs ([`perfusion_bytes`]) is checked against the free memory
-/// before anything is read or allocated.
+/// The device memory the solve needs ([`crate::cuda::memory::solve_bytes`]) is checked against
+/// the free memory before anything is read or allocated.
 ///
 /// Errors: [`VoxelError::Capacity`] naming card 0 where the grid, the one card's slab, passes the
 /// 32-bit positions inside a slab ([`crate::partition::SLAB_VOXELS_MAX`]), before anything is
@@ -1024,6 +1022,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             n: std::array::from_fn(|_| vec![0.0; nodes_len]),
             wells,
             faces,
+            source: tissue.source,
             gathered,
             partial: Buffer::zeros(device, brick_count(problem.grid.dims).max(1))?,
             out: Buffer::zeros(device, 1)?,
@@ -1381,7 +1380,8 @@ impl<'a, R: Real> Gpu<'a, R> {
             Some(gathered) => gathered.gather(self.device, &self.k, &self.t[X])?,
             None => &[],
         };
-        let balance = balance::balance(self.problem, &self.faces, &self.n[X], pressures);
+        let source = self.source;
+        let balance = balance::balance(self.problem, &self.faces, source, &self.n[X], pressures);
         Ok((balance, self.magnitude()?))
     }
 
@@ -1598,6 +1598,7 @@ impl<'a, R: Real> Gpu<'a, R> {
             t: [pressure, ..],
             n: [node_pa, ..],
             faces,
+            source,
             op,
             ..
         } = self;
@@ -1613,6 +1614,7 @@ impl<'a, R: Real> Gpu<'a, R> {
         let solution = cpu::solution_of(
             problem,
             &faces,
+            source,
             pressures,
             iterations,
             residual,

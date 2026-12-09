@@ -2,7 +2,8 @@
 //!
 //! A vessel set is a directory with a `graphs/` subdirectory holding five Arrow IPC files: one
 //! per vascular tree (`A.arrow` arterial, `P.arrow` portal, `V.arrow` hepatic vein, `B.arrow`
-//! biliary) and `T.arrow`, the table of terminal units. [`VesselTrees::load`] reads all five.
+//! biliary) and `T.arrow`, the table of terminal units. [`VesselTrees::load`] reads them all;
+//! `B.arrow` may be missing, in a set of the blood alone.
 //!
 //! Lengths are in millimetres throughout, as the vessel sets write them; volumes are in litres,
 //! which [`VOLUME_UNIT_MM3`] converts.

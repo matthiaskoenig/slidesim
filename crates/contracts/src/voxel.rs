@@ -519,8 +519,10 @@ pub struct MriAgent {
     pub cell_species: Option<String>,
     /// The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`
     /// for a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each
-    /// other one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile the table's
-    /// at `field_t` ([`MriProtocol::blood_r1`]), lumen the blood's or the bile's.
+    /// other one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile each the
+    /// blood table's at `field_t` ([`MriProtocol::blood_r1`]; the bile's never an agent's own
+    /// `r1.blood`, which a field of the bile phase does not take), lumen the blood's or the
+    /// bile's.
     #[serde(default)]
     pub r1: Shares,
     /// The r2* in 1/(mM s) per compartment of the field's phase, as `r1`. Default 0 in each: the
@@ -544,8 +546,9 @@ pub struct Shares {
     /// In the cells, for a field of the blood phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cells: Option<f64>,
-    /// In the bile of the tissue, for a field of the bile phase; default the blood table's r1 at
-    /// `field_t` ([`MriProtocol::blood_r1`]) for `r1`, 0 for `r2s`.
+    /// In the bile of the tissue, for a field of the bile phase; default for `r1` the blood
+    /// table's r1 at `field_t` ([`MriProtocol::blood_r1`]), never an agent's own `r1.blood`, and
+    /// 0 for `r2s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bile: Option<f64>,
 }
@@ -1073,16 +1076,21 @@ fn check_observation_grid(options: &VoxelOptions, spec: &VoxelSpec) -> Result<()
 }
 
 /// Checks the `bile` section of a voxel study against the voxel grid `spec` (none: nothing to
-/// check): the bile drains through the biliary tree, which the beads mode does not simulate;
-/// `fraction` in (0, 1); `secretion_per_s`, `viscosity`, `k` and a
-/// `terminal_conductance_total_um3_per_s_pa` finite and > 0; `root_pressure_pa` finite; a
-/// `terminal_ball_um` of at least a voxel. [`check_voxels`] runs it before it checks the fields
-/// ([`voxel_field`], which checks the phases' shares against `fraction`); whether the vessel set
-/// has a tree B is known once it is read.
+/// check), [`check_bile`]. [`check_voxels`] runs it before it checks the fields ([`voxel_field`],
+/// which checks the phases' shares against `fraction`); whether the vessel set has a tree B is
+/// known once it is read.
 pub fn check_voxel_bile(study: &Study, spec: &VoxelSpec) -> Result<(), ContractError> {
-    let Some(bile) = &study.bile else {
-        return Ok(());
-    };
+    match &study.bile {
+        Some(bile) => check_bile(bile, spec),
+        None => Ok(()),
+    }
+}
+
+/// Checks a study's `bile` against the voxel grid `spec`: the bile drains through the biliary
+/// tree, which the beads mode does not simulate; `fraction` in (0, 1); `secretion_per_s`,
+/// `viscosity`, `k` and a `terminal_conductance_total_um3_per_s_pa` finite and > 0;
+/// `root_pressure_pa` finite; a `terminal_ball_um` of at least a voxel.
+pub fn check_bile(bile: &Bile, spec: &VoxelSpec) -> Result<(), ContractError> {
     if spec.terminals == VoxelTerminals::Beads {
         return Err(invalid(
             "bile: the bile phase drains through the biliary tree, which mesh.terminals 'beads' \

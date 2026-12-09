@@ -19,6 +19,13 @@ flux-corrected scheme on the page [Transport](../transport.md); the voxel engine
 (below), built for speed and for the scale of whole vessel sets: its results are measured against
 its own references, and the finite elements are not part of its validation.
 
+A field of the bile phase (`phase` `bile`, [The gadoxetate model](gadoxetate.md#the-bile-phase))
+is carried by the bile in the same way: its storage the bile's share of the tissue, \(\beta\,
+\theta\, V\) of a voxel, in place of the blood's \(\phi\, \theta\, V\), its flows the bile's
+solve's, its vessel nodes the pieces of the biliary tree B and its one boundary `B_root`, through
+which it leaves as the excreted amount. Each field is planned on the problem and the flows of its
+own phase; a field planned on the other phase's is refused, naming both phases.
+
 ## The equation
 
 The field \(u\) (mM) is advected by the blood and diffuses in the tissue's blood:
@@ -347,7 +354,8 @@ The amounts' difference of the beads' bolus at 0.1 s, 2.31 % at 400 um and 3.86 
 spatial: the first-order upwind smearing against the second-order scheme's, which a smaller step
 does not reduce. At 1000 um the amounts' agreement at 0.25 s is 3.08 % and 3.07 % (trees), 4.88 %
 (beads' bolus, its peak 5.38 %) and 2.16 % (beads' infusion), above the gates of 400 um, as
-first-order upwind is on the coarser grid; they are measured, not gated.
+first-order upwind is on the coarser grid; they are measured, not gated (the ignored test
+`the_agreement_with_the_frozen_extracts_at_1000_um` prints them).
 
 **At the production resolution.** Set 10 with beads at 100 um, a bolus, on a GPU in single
 precision: at 0.25 s the time error against a run at 0.015625 s over 60 s is 1.34 %, and the amounts
@@ -529,12 +537,11 @@ it with the output), so the sweep takes 72.0, 71.8, 71.8 and 98.2, and the estim
 of its buffers on the budget's basis, the graph of a step included, 75.7, 72.5 (at 100 um) and
 98.7. Each is at most 100, as the design allows; a transport that is dropped gives its memory back
 to the driver. These studies have no volume source: with one the flows hold 4 more bytes a cell in
-single (8 in double), and the build the voxels' bits of the source, a bit a voxel, while it
-computes the cells' sources. The build's own check counts both; the estimate from the sizes counts
-them where the sizes carry the source, which a run's check before the perfusion's solve does not
-yet do (its problem carries no source). The least free memory of set 1000's run, the
-minimum of samples of `nvidia-smi` every 100 ms (the CUDA context of 0.4 GB and the graph
-included), was about 3.3 GB of the card's 25.3 GB, 13 %.
+single (8 in double), and the build the voxels' bits of the source, a bit a voxel, while it computes
+the cells' sources. The build's own check counts both, and so does a run's check before the
+perfusion's solve, from its problem's source (the secretion of the bile phase). The least free
+memory of set 1000's run, the minimum of samples of `nvidia-smi` every 100 ms (the CUDA context of
+0.4 GB and the graph included), was about 3.3 GB of the card's 25.3 GB, 13 %.
 
 ## Precision, balance and determinism
 
@@ -558,7 +565,10 @@ amount ([On the GPU](#on-the-gpu)), with the remainder register carrying the rou
 
 `slidesim run` transports every field of a voxel study after the steady perfusion, on the same
 device and in the same precision, all of them together from stop to stop: every field's plan and
-state exist for the whole run (on a GPU the fields share the flows). Every step is `time.dt`: the
+state exist for the whole run (on a GPU the fields of a phase share its flows). With the bile
+phase the bile's solve follows the blood's, on a GPU once the blood's flows are built from the
+blood's solve, and the fields of each phase are planned on its problem and its flows; each phase's
+problem, solution and flows are freed once its last field is planned. Every step is `time.dt`: the
 summary records it with the diffusion bound, the steps taken, the depth of the sweep, the Courant
 number and the balance residual, and the run prints them in a line per field. Before the perfusion
 is solved the run checks every field's bound ([Time step and the diffusion
@@ -569,12 +579,15 @@ The transport stops at every output time and every curve time (every `voxel.curv
 `time.end`; a curve time within \(10^{-9}\) curve steps of an output time is that time) and takes
 the totals at each. It advances from stop to stop in whole steps of `time.dt`, the rest before a
 stop in one step where it is at most a step and in two equal steps where it is longer, so no stop
-takes a sliver of a step. At an output time the run hands the concentration in the blood of each
-voxel, with its coarse levels, and in the trees mode the concentration in the lumen of each vessel
-piece to the store's writer, which writes them on threads of its own while the transport steps on
-([Result store](store.md#writing-while-the-transport-steps)); the totals are the amounts in the
-blood, in the lumen and, for the field of the cells, in the cells, the amount that entered and left
-through each tag since time 0 (the roots of a tree summed), the continuity amount and the balance
+takes a sliver of a step. At an output time the run hands the concentration in the field's phase
+of each voxel, with its coarse levels, and in the trees mode the concentration in the lumen of
+each vessel piece (NaN in the pieces of the other phase's trees) to the store's writer, which
+writes them on threads of its own while the transport steps on ([Result
+store](store.md#writing-while-the-transport-steps)); the totals are the amounts in the field's
+phase (`<id>.amount.blood` or `<id>.amount.bile`), in the lumen of its phase's trees and, for the
+field of the cells, in the cells, the amount that entered and left through each tag of its phase
+since time 0 (the roots of a tree summed; of the bile `B_root`, whose outflow is the excreted
+amount), the continuity amount and the balance
 residual \(\bigl(\text{amount}(t) - \text{amount}(0) - \text{inflow} + \text{outflow} -
 \text{continuity}\bigr) / \bigl(\text{amount}(0) + \text{inflow}\bigr)\), with the amount summed
 over these compartments. The summary records per field also the wall times of its plan phase
@@ -591,8 +604,9 @@ advances the field to its end ([Strang splitting](cells.md#coupling-strang-split
 whole steps and the rest as above; \(\tau\) is an even number of steps, so the halves of a whole
 split step take whole steps alone. On a GPU the cell step waits for the transport's steps queued
 before it. Every other field advances straight from stop to stop, as without cells, so the cells
-change none of its numbers. At each stop the run takes, where the study observes regions, MRI or CT,
-the region curves ([Observation](observation.md#region-curves)), and at an output time it makes the
+change none of its numbers. At each stop the run takes, where the study observes regions, MRI or CT
+(of the fields of the blood phase; a run refuses them beside a field of the bile phase), the
+region curves ([Observation](observation.md#region-curves)), and at an output time it makes the
 images of the cells' species, the MRI and the CT and hands them to the writer before the fields'
 levels.
 
@@ -604,21 +618,45 @@ measurement). The output's levels take some 9 bytes per voxel more ([Result
 store](store.md#writing-while-the-transport-steps)). The perfusion's arrays are released when its
 solve ends, all but the pressures and the faces' conductances (32 bytes per voxel), which the build
 of the flows takes and frees, so the transport has the card to itself. The run checks its need
-against the free memory right after the perfusion problem is assembled, before the solve: the higher
-of the build of the flows and of the sweep with its output (each with the observation's arrays,
-which a run observing regions, MRI or CT makes before the perfusion; the sweep with the cells'),
-the graph of a step counted at eight times \(n_x + n_y + n_z\) wavefronts, a margin over the
-depths measured, at most 7.1 times that ([The upwind graph and its
-order](#the-upwind-graph-and-its-order)). It refuses a grid too large
-with an error naming the transport of the field and the bytes needed and free. The build and each
-field's transport check their own need again before they allocate, with the counts and the depth of
-the order, so a deeper order is refused there, after the solve, before the sweep allocates. An RTX
-4090, 25.3 GB, so takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees mode at 100
-um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 198 bytes per voxel on the CPU and 47
-with a GPU ([Usage](../../usage.md#the-voxel-engine)). On a GPU the build of the flows takes 1.9 s
-at 100 um for set 10 with beads and 3.9 s for set 1000 in the trees mode ([The upwind graph and its
-order](#the-upwind-graph-and-its-order)); larger grids are the subject of the windows and the
-multi-GPU runs of a later stage.
+against the free memory right after the perfusion problem is assembled, before the solve, part by
+part in their order, each with the observation's arrays (which a run observing regions, MRI or CT
+makes before the perfusion): the perfusion's solve, the build of the flows, and the sweep with its
+output and the cells', the graph of a step counted at eight times \(n_x + n_y + n_z\)
+wavefronts, a margin over the depths measured, at most 7.1 times that ([The upwind graph and its
+order](#the-upwind-graph-and-its-order)). With the bile phase the bile's solve and the build of
+its flows come after the blood's flows are built, beside them, and the sweep holds both phases'
+flows, each with its own output's levels. It refuses a grid too large with an error naming the
+part of the largest need (a solve by its phase, the builds and the sweep as the transport of the
+fields) and the bytes needed and free. The solves, the builds and each field's transport check
+their own need again before they allocate, with the counts and the depth of the order, so a deeper
+order is refused there, after the solve, before the sweep allocates. The bile phase adds to the
+sweep's peak its flows (with the secretion, a value per cell) and their output's levels, its field's
+transport and the blood's sink, a value per blood cell: 88.5 bytes per voxel in `float` and 122.8 in
+double for set 10 with trees at 400 um, measured on an RTX 4090 with a field in each phase (169.8
+and 230.8 in all, 81.2 and 108.0 without the bile), so set 10 with the bile phase at 200 um (2.5e7
+voxels, some 4.3 GB in `float`) fits an RTX 4090 and at 100 um (some 34 GB) an A100 of 80 GB. The
+hepatobiliary runs measured, with the cells, the regions and the MRI as well
+([The hepatobiliary runs](gadoxetate.md#the-hepatobiliary-runs)):
+
+| Run (single precision) | Voxels | Steps' peak | Bytes per voxel |
+| --- | --- | --- | --- |
+| set 10 at 200 um, RTX 4090 | 2.5e7 | 4.63 GB | 185.3 |
+| the same without the bile phase | 2.5e7 | 2.52 GB | 100.8 |
+| set 10 at 100 um, A100 80 GB | 2.0e8 | 36.96 GB | 184.8 |
+| set 100 at 100 um, A100 80 GB | 2.0e8 | 37.10 GB | 185.5 |
+| set 1000 at 100 um, A100 80 GB | 2.0e8 | 43.63 GB | 218.1 |
+
+Sets 10 and 100 take some 185 bytes per voxel, the 170 of the bile phase with a field in each phase
+and some 15 of the cells. Set 1000 takes 33 more: its well links, the blood's 6.7e8 (a table of 27
+bytes per voxel, [Usage](../../usage.md#the-voxel-engine)) and the bile's 2.3e8, whose build of
+the bile's flows peaked at 160 bytes per voxel against 126 on set 10. The early check refused no
+run, and the A100 kept 36 GB free beside set 1000. Without the bile phase an RTX 4090, 25.3 GB,
+takes some 2.5e8 voxels: set 10 at 100 um (2e8 voxels) and set 1000 in the trees
+mode at 100 um (2e8 voxels, 6.7e8 well links) fit. The host needs at least 198 bytes per voxel on
+the CPU and 47 with a GPU ([Usage](../../usage.md#the-voxel-engine)). On a GPU the build of the
+flows takes 1.9 s at 100 um for set 10 with beads and 3.9 s for set 1000 in the trees mode ([The
+upwind graph and its order](#the-upwind-graph-and-its-order)); larger grids are the subject of the
+windows and the multi-GPU runs of a later stage.
 
 ## Across several cards
 

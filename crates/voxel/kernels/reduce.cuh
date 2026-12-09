@@ -21,7 +21,8 @@
 #error "BRICK, LANES: undefined (the engine defines them from crate::reduce)"
 #endif
 
-static_assert(LANES == 32, "the lanes of a brick are the lanes of a warp (brick_merge_lanes shuffles)");
+static_assert(LANES == 32,
+              "the lanes of a brick are the lanes of a warp (brick_merge_lanes shuffles)");
 
 #define REDUCE_BRICK_VOXELS (BRICK * BRICK * BRICK)
 
@@ -107,8 +108,9 @@ __device__ __forceinline__ void brick_origin(unsigned long long brick,
 // The voxel at in-brick position `q` of the brick at voxel `origin` (its lowest corner), or false
 // when it is outside the grid of `dims` voxels; `global` its global index `i + nx (j + ny k)`,
 // 64-bit.
-__device__ __forceinline__ bool brick_voxel(const unsigned int origin[3], const unsigned long long dims[3],
-                                            unsigned int q, unsigned long long* global) {
+__device__ __forceinline__ bool brick_voxel(const unsigned int origin[3],
+                                            const unsigned long long dims[3], unsigned int q,
+                                            unsigned long long* global) {
     const unsigned long long i = origin[0] + (q % BRICK);
     const unsigned long long j = origin[1] + (q / BRICK) % BRICK;
     const unsigned long long k = origin[2] + q / (BRICK * BRICK);

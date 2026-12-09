@@ -15,34 +15,49 @@ the blocks of voxels that make an imaging voxel (\(2^m\) voxels on a side: an MR
 
 ## The compartments of a voxel
 
-A voxel \(v\) of tissue fraction \(\theta_v\) holds three compartments \(\chi\), each a share
-\(\epsilon_\chi\) of the voxel's volume:
+A voxel \(v\) of tissue fraction \(\theta_v\) holds the compartments \(\chi\) of two phases, each a
+share \(\epsilon_\chi\) of the voxel's volume: the blood's, through the trees A, P and V, and in a
+study with the bile phase ([The gadoxetate model](gadoxetate.md#the-bile-phase)) the bile's,
+through the biliary tree B. A field's phase decides its compartments:
 
-| Compartment | Share \(\epsilon_\chi\) | Concentration \(u_\chi\) |
-| --- | --- | --- |
-| blood of the tissue | \(\phi\, \theta_v\) for a field of porosity \(\phi\) | the transport's concentration of the voxel |
-| hepatocytes | \((1 - \phi)\, \theta_v\) | the cell model's `cell_species` of the agent, its amount over the cells' volume |
-| lumen of the vessels | \(1 - \theta_v\) in the trees mode, 0 with beads | the storage-weighted mean of the voxel's group of vessel pieces |
+| Phase | Compartment | Share \(\epsilon_\chi\) | Concentration \(u_\chi\) |
+| --- | --- | --- | --- |
+| blood | blood of the tissue | \(\phi\, \theta_v\) for a field of porosity \(\phi\) | the transport's concentration of the voxel |
+| blood | lumen of A, P and V | \(\lambda_v^{\text{blood}}\) in the trees mode, 0 with beads | the storage-weighted mean of the voxel's group of pieces of A, P and V |
+| blood | hepatocytes | \((1 - \phi - \beta)\, \theta_v\) | the cell model's `cell_species` of the agent, its amount over the cells' volume |
+| bile | bile of the tissue | \(\beta\, \theta_v\), \(\beta\) the study's `bile.fraction` | the transport's concentration of the voxel |
+| bile | lumen of B | \(\lambda_v^{\text{bile}}\) in the trees mode | the storage-weighted mean of the voxel's group of pieces of B |
 
-A bead voxel holds none of them: its signal and its attenuation are NaN, and every mean below
-leaves it out. A field the cells do not take up, or a run without cells, has no concentration in
-the hepatocytes. The beads mode does not transport the trees, so its voxels have no lumen.
+Without the study's `bile`, \(\beta = 0\) and the voxel holds the blood's compartments alone. A
+voxel's lumen \(1 - \theta_v\) is that of all four trees ([Volume
+fractions](geometry.md#volume-fractions)): \(\lambda_v^{\text{bile}}\) is the share of its samples
+inside a capsule of B, \(\lambda_v^{\text{blood}} = 1 - \theta_v - \lambda_v^{\text{bile}}\) the
+rest, so the two add up to the voxel's lumen exactly (a sample inside both B's and another tree's
+capsule is B's). B's lumen holds bile, never blood: in a study without a field of the bile phase it
+holds no agent and counts in no term. A bead voxel holds none of the compartments: its signal and
+its attenuation are NaN, and every mean below leaves it out. A field the cells do not take up, or a
+run without cells, has no concentration in the hepatocytes. The beads mode does not transport the
+trees, so its voxels have no lumen.
 
-**The lumen map.** The vessel pieces of the trees' graph lie each in the voxel of its midpoint
-([Grid and geometry](geometry.md)), and a voxel holding pieces makes a group of them; its lumen
-concentration is the mean of the pieces' concentrations weighted by their lumen volumes. A wide
-vessel crosses many voxels whose lumen fraction is high while the pieces lie along its axis, so
-every voxel with lumen (a tissue fraction below 1) takes the group of the voxel holding pieces
-nearest it through voxels with lumen: its own where it holds some, else the one a breadth-first
+**The lumen map.** Each phase has its lumen map, of the pieces of its trees. The vessel pieces of
+a phase's graph lie each in the voxel of its midpoint ([Grid and geometry](geometry.md)), and a
+voxel holding pieces makes a group of them; its lumen concentration is the mean of the pieces'
+concentrations weighted by their lumen volumes. A wide vessel crosses many voxels whose lumen
+fraction is high while the pieces lie along its axis, so every voxel with lumen of the phase (its
+share \(\lambda_v\) of the phase above 0) takes the group of the voxel holding pieces nearest it
+through voxels with lumen of the phase: its own where it holds some, else the one a breadth-first
 search over the 26 neighbours reaches first, started from every voxel holding pieces at once, a
 level per step. Of the groups that reach a voxel in the same step it takes the one whose voxel is
 nearest by the distance of the voxels' centres, of equals the lowest voxel. A wall voxel of a wide
 vessel so takes the pieces of the middle voxel of its own cross-section, rather than those of a
 voxel along the vessel's axis that the search reaches in as many steps. A voxel with lumen that the
-search does not reach (its lumen touches no voxel holding pieces) counts with concentration 0; the
-summary counts the voxels with lumen and those not reached
-([voxel-summary/1](../../contracts.md#voxel-summary1)). The map is built once per run on the host,
-in parallel, the same on any number of threads.
+search does not reach (its lumen touches no voxel holding pieces of the phase) counts with
+concentration 0; the summary counts per map the voxels with lumen reached and those not reached
+([voxel-summary/1](../../contracts.md#voxel-summary1)). A bile duct beside a portal vein
+so takes B's pieces for its lumen and the vein's voxels the portal pieces, even where the two
+touch: each phase's lumen counts at its own concentration. The maps are built once per run on the
+host, in parallel, the same on any number of threads; the bile's where a field is of the bile
+phase.
 
 ## MRI: spoiled gradient echo
 
@@ -60,8 +75,11 @@ volume-weighted sum
 \]
 
 over the agents and their compartments \(\chi\), with the relaxation times \(T_{1,0}\),
-\(T_{2,0}^*\) of the tissue without agent. The terms of each agent are added in the order blood,
-lumen, cells, in double precision.
+\(T_{2,0}^*\) of the tissue without agent. The terms of each agent are added in the order of its
+field's phase, in double precision: of a field of the blood its blood, its lumen and its cells, of a
+field of the bile its bile and its lumen. The agent in bile shortens \(T_1\) as in blood: with 2 mM
+in the bile of a voxel of tissue 0.9 and nothing elsewhere, its \(1/T_1\) gains \(r_{1,\text{bile}}
+\cdot 0.005 \cdot 0.9 \cdot 2\), 0.058 1/s at 3 T.
 
 **Signal.** For a spoiled gradient echo sequence of repetition time \(T_R\), echo time \(T_E\)
 and flip angle \(\alpha\), the steady-state signal is ([Ernst and Anderson 1966](#references))
@@ -98,9 +116,12 @@ in rat blood and liver tissue at five field strengths:
 | --- | --- | --- | --- | --- | --- |
 | \(r_1\) in blood (1/(mM s)) | 7.5 | 8.1 | 6.4 | 6.4 | 6.2 |
 
-The lumen takes the blood's \(r_1\), and every \(r_2^*\) defaults to 0: the model fixes \(T_2^*\). A
-`field_t` other than these strengths is refused, and a study that leaves the blood's \(r_1\) of an
-agent to the table must give one. [Rohrer et al. (2005)](#references) compare the relaxivities of
+The lumen of A, P and V takes the blood's \(r_1\). The \(r_1\) of gadoxetate in bile is not measured
+to our knowledge: it defaults to the same table, and B's lumen takes the bile's; a study gives its
+own as `r1.bile` and `r1.lumen` of the agent of a field of the bile phase. Every \(r_2^*\) defaults
+to 0: the model fixes \(T_2^*\). A `field_t` other than these strengths is refused, and a study
+that leaves the \(r_1\) of an agent's own phase (the blood's or the bile's) to the table must give
+one. [Rohrer et al. (2005)](#references) compare the relaxivities of
 the commercial agents in water and plasma from 0.47 to 4.7 T, and show why the solvent and the field
 strength of a relaxivity must match the protocol: protein binding, which gadoxetate shows, changes
 both dependencies.
@@ -114,11 +135,12 @@ concentration, so CT is a generic linear output:
 \text{HU} = \text{HU}_0 + \sum_\chi \eta_\chi\, \epsilon_\chi\, u_\chi ,
 \]
 
-with a coefficient \(\eta_\chi\) (HU per mM, `k`) per agent and compartment from the study
-(`voxel.ct`), all required. Linear in the concentrations, the HU of a coarse voxel, the plain mean
-of its voxels', is the HU of its mean concentrations. The image `ct` is written at the levels of
-the image `mri`, so the CT at the MRI's resolution has every output time too; without MRI at the
-levels of a field.
+with a coefficient \(\eta_\chi\) (HU per mM, `k`) per agent and compartment of the blood from the
+study (`voxel.ct`), all required: a CT agent is of a field of the blood phase, its hepatocytes'
+share \((1 - \phi - \beta)\, \theta_v\) as the MRI's. Linear in the concentrations, the HU of a
+coarse voxel, the plain mean of its voxels', is the HU of its mean concentrations. The image `ct` is
+written at the levels of the image `mri`, so the CT at the MRI's resolution has every output time
+too; without MRI at the levels of a field.
 
 ## Region curves
 
@@ -127,17 +149,19 @@ holds, at most 1000 regions, and the whole grid `all` besides them. At every cur
 `voxel.curve_dt`, by default the split step with cells) and every output time the run reports per
 region and per field:
 
-- the amounts in the blood and in the lumen, and for the field of the cells the field's amount in
-  the hepatocytes: the species of the coupled species' conservation law in the cells, each
-  weighted by its coefficient. The MRI and the CT see the agent's `cell_species` alone in the
-  cells (the table above); the two coincide where the law has one species in the cells, as
-  gadoxetate's has (`ged`), and differ for a model whose law holds several there;
+- the amounts in the compartments of the field's phase: of a field of the blood in the blood and in
+  the lumen of A, P and V, and for the field of the cells the field's amount in the hepatocytes: the
+  species of the coupled species' conservation law in the cells, each weighted by its coefficient;
+  of a field of the bile in the bile and in the lumen of B (`region.<r>.<id>.amount.bile` and
+  `.amount.lumen`). The MRI and the CT see the agent's `cell_species` alone in the cells (the table
+  above); the two coincide where the law has one species in the cells, as gadoxetate's has (`ged`),
+  and differ for a model whose law holds several there;
 - the mean concentrations, each amount over the volume of its compartment in the region (NaN
   where that volume is 0);
 - the mean MRI signal and the mean attenuation over the region's voxels with a finite signal.
 
-The lumen of a region is that of the pieces lying in its voxels; `all` adds the pieces outside
-the box, which lie in no region. These are the totals `region.<r>.*` of `result/3`
+The lumen of a region is that of the pieces of the field's phase lying in its voxels; `all` adds the
+pieces outside the box, which lie in no region. These are the totals `region.<r>.*` of `result/3`
 ([the contracts](../../contracts.md#result3)).
 
 **Reduction.** Every sum over voxels runs per fixed brick of \(16^3\) voxels, the voxels of a
@@ -149,7 +173,9 @@ same bits on any number of threads. A
 CUDA device reduces in the same shape without atomics (`kernels/reduce.cuh`): in double its
 amounts, volumes, means and CT are the CPU's bits and its MRI signals within 1e-13 of the CPU's,
 where the device's `exp` differs from the host's; in either precision two runs give the same
-bits. `all`'s amounts in the blood and in the lumen are the field's totals to 1e-12.
+bits. Each field's transport is on the flows of its phase, the blood's or the bile's, and the
+device takes each phase's lumen map. `all`'s amounts in the blood (or the bile) and in the lumen
+are the field's totals to 1e-12.
 
 **The shipped studies.** The cell studies of set 10, `vessels_10_ged_beads_cells.study.json` and
 `vessels_10_ged_trees_cells.study.json` of `testdata/studies/voxels`, observe the MRI at 3 T and two

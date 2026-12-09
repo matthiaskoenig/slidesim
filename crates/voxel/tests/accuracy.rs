@@ -132,21 +132,19 @@ fn the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um() {
     // at a 16th of the step to TIME_END_1000_S within its gate on the bolus of each mode, the
     // largest of its mode at 1000 um (trees 1.67 %, beads 1.81 %; the infusions, measured before
     // the calibration of the trees study, 1.88 % and 0.68 %): the runs at a 16th of all four
-    // would take the test past 2 min. The agreement with the frozen explicit extracts is printed
-    // for the record, from runs on the perfusion they were recorded with (Perfused::recorded);
-    // its gates are the design's at 400 um.
+    // would take the test past 2 min. The agreement with the frozen explicit extracts, which no
+    // gate holds at 1000 um, is the ignored test's below, so that this one runs only what it
+    // asserts.
     let cases = Case::ALL.into_iter().filter(|c| c.voxel_um == 1000.0);
     for case in cases {
         let name = case.name();
         let start = Instant::now();
-        let (run, fine, recorded) = on_threads(CI_THREADS, || {
+        let (run, fine) = on_threads(CI_THREADS, || {
             let perfused = Perfused::new(&case);
             let run = perfused.run(DEFAULT_DT, END_S);
             let fine = (case.bolus).then(|| perfused.run(DEFAULT_DT / 16.0, TIME_END_1000_S));
-            let recorded = Perfused::recorded(&case).run(DEFAULT_DT, END_S);
-            (run, fine, recorded)
+            (run, fine)
         });
-        let agreement = compare(&recorded, &Extract::load(Extract::path(&case)), &OUTPUTS);
         let time = fine.map(|fine| {
             compare(
                 &run.until(TIME_END_1000_S),
@@ -158,11 +156,7 @@ fn the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um() {
             format!("{:.3} %", 100.0 * t.amounts)
         });
         eprintln!(
-            "{name} at {DEFAULT_DT} s: time {time_text}; against the frozen extract: amounts \
-             {:.3} %, arrival {:.3} s, peak {:.3} % ({:.1} s)",
-            100.0 * agreement.amounts,
-            agreement.arrival_s,
-            100.0 * agreement.peak,
+            "{name} at {DEFAULT_DT} s: time {time_text} ({:.1} s)",
             start.elapsed().as_secs_f64()
         );
         if let Some(time) = time {
@@ -175,6 +169,29 @@ fn the_default_step_keeps_its_time_error_and_its_pinned_amounts_at_1000_um() {
             );
         }
         assert_pinned(&run, &Extract::load(Extract::sweep_path(&case)));
+    }
+}
+
+#[test]
+#[ignore = "a record, no gate: about a minute on 4 threads"]
+fn the_agreement_with_the_frozen_extracts_at_1000_um() {
+    // The four cases at 1000 um at the default step to 300 s against the frozen explicit
+    // extracts, from runs on the perfusion they were recorded with (Perfused::recorded): printed
+    // for the record (docs/methods/voxel/transport.md, the default step), not gated, as
+    // first-order upwind on the coarse grid is above the design's gates of 400 um.
+    for case in Case::ALL.into_iter().filter(|c| c.voxel_um == 1000.0) {
+        let recorded = on_threads(CI_THREADS, || {
+            Perfused::recorded(&case).run(DEFAULT_DT, END_S)
+        });
+        let agreement = compare(&recorded, &Extract::load(Extract::path(&case)), &OUTPUTS);
+        eprintln!(
+            "{} at {DEFAULT_DT} s against the frozen extract: amounts {:.3} %, arrival {:.3} s, \
+             peak {:.3} %",
+            case.name(),
+            100.0 * agreement.amounts,
+            agreement.arrival_s,
+            100.0 * agreement.peak,
+        );
     }
 }
 

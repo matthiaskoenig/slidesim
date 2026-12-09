@@ -3,8 +3,9 @@
 #
 # - `--fast`, the checks of each development task, a few minutes with a warm build: 1 and 2
 #   below with the fast tests (the profile fast of .config/nextest.toml, what CI runs), ShellCheck
-#   and Ruff, and the lint, the type check and the unit tests of the viewer when its packages are
-#   installed;
+#   and Ruff, the strict build of the documentation (a second or two; it fails on a broken link
+#   or anchor), and the lint, the type check and the unit tests of the viewer when its packages
+#   are installed;
 # - without an option, the checks before a pull request: what CI runs (.github/workflows/ci.yml)
 #   and what it leaves to a local run, against the native-check dependencies:
 #
@@ -160,6 +161,8 @@ if [[ "$FAST" == 1 ]]; then
   step shellcheck uvx --from shellcheck-py==0.11.0.1 shellcheck -x "${shell_scripts[@]}"
   step ruff "${ruff[@]}" check "${python_scripts[@]}"
   step "ruff format" "${ruff[@]}" format --check "${python_scripts[@]}"
+  # As the full check below: zensical checks every link and its anchor, --strict fails on one.
+  step "docs build" uvx --from zensical==0.1.3 zensical build --clean --strict
   if [[ -d viewer/node_modules ]]; then
     step "lint of the viewer" npm run lint --prefix viewer
     step "type check of the viewer" npm run typecheck --prefix viewer

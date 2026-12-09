@@ -6,12 +6,13 @@
 //! fails where `SLIDESIM_REQUIRE_CUDA=1` ([`voxel::testing::cuda_or_skip`]).
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
-use contracts::{MeshSource, Precision, Scene, Study};
+use contracts::{MeshSource, Phase, Precision, Scene, Study};
 use rayon::ThreadPoolBuilder;
 use vessels::VesselTrees;
-use voxel::cuda::memory::{GRANULE, perfusion_bytes, perfusion_bytes_of};
+use voxel::cuda::memory::{GRANULE, perfusion_bytes, solve_bytes};
 use voxel::perfusion::{self, IMBALANCE_CEILING, PerfusionSolution, Tolerances};
 use voxel::reduce::{Accumulator, Plain, grid_sum};
 use voxel::testing::{self, BallTerm, cuda_or_skip};
@@ -21,10 +22,10 @@ mod common;
 
 use common::balls::overlapping_wells;
 use common::entries::{assert_three_entries_balance, three_entries_problem};
-use common::{beads_past_32_bit_indices, box_with_bead_faces, empty_graph, fnv1a, rough_box};
-
-/// The tolerance of every solve, that of the design.
-const RTOL: f64 = 1e-10;
+use common::{
+    RTOL, assert_matches, beads_past_32_bit_indices, box_with_bead_faces, empty_graph, fnv1a,
+    max_relative_difference, rough_box,
+};
 
 /// One CPU thread: the reference.
 const ONE: Device = Device::Cpu { threads: 1 };
@@ -69,60 +70,6 @@ fn solve(
         start.elapsed().as_secs_f64(),
     );
     solution
-}
-
-/// The largest difference between `actual` and `expected` relative to the largest magnitude of
-/// `expected`, both NaN at the same entries (a voxel that is no unknown).
-fn max_relative_difference(actual: &[f64], expected: &[f64], what: &str) -> f64 {
-    assert_eq!(actual.len(), expected.len(), "{what}: lengths");
-    let scale = (expected.iter())
-        .filter(|p| !p.is_nan())
-        .fold(0.0f64, |m, p| m.max(p.abs()));
-    let mut worst = 0.0f64;
-    for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
-        assert_eq!(a.is_nan(), e.is_nan(), "{what}: entry {i}, {a} against {e}");
-        if !e.is_nan() {
-            worst = worst.max((a - e).abs() / scale);
-        }
-    }
-    worst
-}
-
-/// Checks the GPU's solution `gpu` of a problem against the CPU's `cpu`: the tissue's and the
-/// nodes' pressures within `rel` of the largest pressure, the GPU's residual and imbalance within
-/// the tolerance; prints the differences under `what`.
-fn assert_matches(gpu: &PerfusionSolution, cpu: &PerfusionSolution, rel: f64, what: &str) {
-    let tissue = max_relative_difference(&gpu.tissue_pa, &cpu.tissue_pa, what);
-    let nodes = max_relative_difference(&gpu.node_pa, &cpu.node_pa, what);
-    eprintln!(
-        "{what}: tissue pressures differ by {tissue:.3e}, node pressures by {nodes:.3e} of the \
-         largest; {} iterations against the CPU's {}",
-        gpu.iterations, cpu.iterations
-    );
-    assert!(
-        tissue <= rel,
-        "{what}: tissue pressures differ by {tissue:e}"
-    );
-    assert!(nodes <= rel, "{what}: node pressures differ by {nodes:e}");
-    assert!(gpu.residual <= RTOL, "{what}: residual {:e}", gpu.residual);
-    // The imbalance's tolerance: at least the stated one, the rounding floor where that is
-    // larger (in the trees mode the trees' stiff rows weigh in it), as the CPU's.
-    let tolerance = gpu.imbalance_tolerance;
-    assert!(
-        tolerance >= RTOL,
-        "{what}: imbalance tolerance {tolerance:e}"
-    );
-    let relative = (tolerance / cpu.imbalance_tolerance - 1.0).abs();
-    assert!(
-        relative < 1e-6,
-        "{what}: imbalance tolerance {tolerance:e}, the CPU's {:e}",
-        cpu.imbalance_tolerance
-    );
-    assert!(
-        gpu.imbalance <= tolerance,
-        "{what}: imbalance {:e}",
-        gpu.imbalance
-    );
 }
 
 #[test]
@@ -352,10 +299,11 @@ fn the_device_ball_sums_are_the_cpus_segments_and_trees_bit_for_bit() {
 /// fixed brick of the grid (`0x77eb_36fe_d70e_cc69` before), when the sums over a ball became
 /// sums of its rows' segments in a tree (`0x24ab_bab1_845e_0b1d` before) and for the calibrated
 /// trees study, its permeability and the totals of every tree's terminal conductances
-/// (`0xf0c4_ad35_58c1_4605` before). Another device or NVRTC may round the V-cycle's `float` or
+/// (`0xf0c4_ad35_58c1_4605` before), and when the biliary tree's lumen was carved from the tissue
+/// (`0x629f_d88e_bc18_2d5d` before). Another device or NVRTC may round the V-cycle's `float` or
 /// `double` operations otherwise: re-pin it there from the hash the test prints, with the links
 /// from the balls, after a change that is meant to change the bits.
-const TREES_400_PRESSURES: u64 = 0x629f_d88e_bc18_2d5d;
+const TREES_400_PRESSURES: u64 = 0x47ca_3c11_0546_081e;
 
 #[test]
 fn the_well_csr_matvec_keeps_the_bits() {
@@ -422,16 +370,20 @@ fn a_grid_larger_than_the_gpu_is_refused_before_allocating() {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Fractions {
+        fractions: Arc::new(Fractions {
             lumen: Vec::new(),
             tissue: Vec::new().into(),
-        },
+            bile_lumen: Vec::new(),
+        }),
+        phase: Phase::Blood,
+        volume_source: None,
+        bile: None,
     };
     let gpu = Device::Cuda(dev);
     for precision in [Precision::Single, Precision::Double] {
         match perfusion::solve(&problem, &gpu, precision, RTOL) {
             Err(VoxelError::Memory { part, needed, free }) => {
-                assert_eq!(part, "the perfusion solve");
+                assert_eq!(part, "the perfusion solve of the blood");
                 assert_eq!(
                     needed,
                     perfusion_bytes(problem.grid.dims, &Default::default(), 0, precision)
@@ -469,7 +421,7 @@ fn the_device_memory_of_a_solve_stays_within_its_estimate() {
         let problem = set_10_problem(mode, 1000.0);
         for precision in [Precision::Single, Precision::Double] {
             let what = format!("set 10 {mode}, {precision:?}");
-            let estimate = perfusion_bytes_of(&problem, precision).unwrap();
+            let estimate = solve_bytes(&problem, true, precision).unwrap();
             // The kernels and the context's lazy allocations in place first.
             solve(&format!("{what}, warm"), &problem, &gpu, precision);
             let mut taken = None;
@@ -801,7 +753,7 @@ fn gpu_perfusion_timings_on_set_10() {
                  free memory {taken}, estimate {}, tissue pressures differ by {tissue:.3e}",
                 dev.peak_bytes(),
                 dev.peak_bytes() as f64 / problem.grid.len() as f64,
-                perfusion_bytes_of(&problem, precision).unwrap(),
+                solve_bytes(&problem, true, precision).unwrap(),
             );
         }
     }
@@ -826,7 +778,7 @@ fn a_beads_grid_past_32_bit_indices_is_refused_on_the_gpu_before_allocating() {
         assert!(error.to_string().contains("card 0's slab"), "{error}");
         assert!(
             matches!(
-                perfusion_bytes_of(&problem, precision),
+                solve_bytes(&problem, true, precision),
                 Err(VoxelError::Capacity { .. })
             ),
             "{precision:?}"

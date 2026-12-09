@@ -16,15 +16,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use common::cells::gadoxetate;
+use common::bile::{BILE_RTOL, bile_field, set_10_bile, set_10_phases};
+use common::cells::{BILE, fields as link_fields, gadoxetate, two_links};
 use common::observe::{four_regions, observed_study, options};
 use common::reference::{Case, DEFAULT_DT};
 use common::studies::scratch;
 use common::sweep::{fields_on_cuda, on_cuda, random_state};
 use common::transport::set_10;
-use contracts::{FieldSpec, Precision, VoxelOptions, VoxelRegion, VoxelSummary};
+use contracts::{
+    FieldSpec, MriAgent, MriProtocol, Precision, Shares, VoxelOptions, VoxelRegion, VoxelSummary,
+};
 use serde_json::{Value, json};
-use voxel::cells::{CellModel, Cells};
+use voxel::cells::{CellModel, Cells, PhaseShares};
 use voxel::cuda::memory::{observe_buffers, observe_bytes};
 use voxel::observe::{ImageWeight, Observation, RegionSums};
 use voxel::perfusion::{self, PerfusionSolution};
@@ -173,7 +176,7 @@ impl Perfused {
     fn host_observation(&self, model: Option<&CellModel>) -> Observation {
         on_threads(THREADS, || {
             let fields = std::slice::from_ref(&self.field);
-            Observation::new(&self.problem, &self.options, fields, model).unwrap()
+            Observation::new(&self.problem, None, &self.options, fields, model).unwrap()
         })
     }
 }
@@ -210,8 +213,19 @@ fn take(
     cells: Option<&Cells>,
     plan: &OutputPlan,
 ) -> Taken {
+    take_all(observation, &[transport], cells, plan)
+}
+
+/// [`Taken`] of `observation` over the transports `transports` (one per field) and `cells`, the
+/// images `plan` writes at its output time 0.
+fn take_all(
+    observation: &Observation,
+    transports: &[&Transport],
+    cells: Option<&Cells>,
+    plan: &OutputPlan,
+) -> Taken {
     on_threads(THREADS, || {
-        let now = observation.at(&[transport], cells).unwrap();
+        let now = observation.at(transports, cells).unwrap();
         let curves = observation.names().into_iter();
         let curves = curves.zip(now.curves().unwrap()).collect();
         let sums = now.sums().unwrap();
@@ -377,7 +391,7 @@ fn gpu_region_sums_of_two_and_three_fields_equal_the_cpu_bit_for_bit_in_double()
             let fields = &fields[..n];
             let options = with_agents(&perfused.options, fields);
             let observation = on_threads(THREADS, || {
-                Observation::new(&perfused.problem, &options, fields, None).unwrap()
+                Observation::new(&perfused.problem, None, &options, fields, None).unwrap()
             });
             observation.on_device(&dev, Precision::Double).unwrap();
             let sums = |transports: &[Transport]| {
@@ -551,11 +565,19 @@ fn with_cells(
     end: f64,
 ) -> (Transport, Cells) {
     let mut transport = perfused.gpu(dev, precision);
-    let mut cells = Cells::new(Arc::clone(model), &mut transport, 0.0, THREADS, precision).unwrap();
+    let mut cells = Cells::new(
+        Arc::clone(model),
+        &mut transport,
+        None,
+        0.0,
+        THREADS,
+        precision,
+    )
+    .unwrap();
     let mut t = 0.0;
     while t < end {
         transport.advance(t + SPLIT / 2.0).unwrap();
-        cells.step(&mut transport, t, t + SPLIT).unwrap();
+        cells.step(&mut transport, None, t, t + SPLIT).unwrap();
         transport.advance(t + SPLIT).unwrap();
         t += SPLIT;
     }
@@ -660,26 +682,35 @@ fn a_blood_image_on_the_device_averages_a_block_by_the_porosity_times_the_tissue
     (tissue[4], tissue[5]) = (0.0, 0.0);
     let mut values = vec![0.0f32; 66];
     values[..6].copy_from_slice(&[1.0, 4.0, f32::NAN, 3.0, 3.0, 4.0]);
-    let image = |weight: ImageWeight, porosity: f64, first: usize| {
-        voxel::testing::device_image(&dev, &levels, &values, &tissue, weight, porosity, first)
+    let image = |weight: ImageWeight, blood: f64, bile: f64, first: usize| {
+        let shares = PhaseShares { blood, bile };
+        voxel::testing::device_image(&dev, &levels, &values, &tissue, weight, shares, first)
             .unwrap()
     };
     let float_bits = |values: &[f32]| values.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();
-    let blood = image(ImageWeight::Blood, 0.5, 0);
+    let blood = image(ImageWeight::Blood, 0.5, 0.0, 0);
     assert_eq!(blood.len(), 2);
     assert_eq!(float_bits(&blood[0]), float_bits(&values));
     assert_eq!(blood[1][..2], [2.0, 3.0]);
     assert!(blood[1][2].is_nan(), "{:?}", &blood[1][..3]);
     assert!(blood[1][3..].iter().all(|&x| x == 0.0));
-    let coarse = image(ImageWeight::Blood, 0.5, 1);
+    let coarse = image(ImageWeight::Blood, 0.5, 0.0, 1);
     assert_eq!(coarse.len(), 1);
     assert_eq!(float_bits(&coarse[0]), float_bits(&blood[1]));
-    let plain = image(ImageWeight::Plain, 0.5, 1);
+    let plain = image(ImageWeight::Plain, 0.5, 0.0, 1);
     assert_eq!(plain[0][..3], [2.5, 3.0, 3.5]);
-    let all_blood = image(ImageWeight::Blood, 1.0, 1);
+    let all_blood = image(ImageWeight::Blood, 1.0, 0.0, 1);
     assert_eq!(float_bits(&all_blood[0]), float_bits(&blood[1]));
-    let no_cells = image(ImageWeight::Cells, 1.0, 1);
+    let no_cells = image(ImageWeight::Cells, 1.0, 0.0, 1);
     assert!(no_cells[0].iter().all(|x| x.is_nan()));
+    // The bile's weights `beta t` at 0.5 are the blood's: the same means; the hepatocytes'
+    // share `1 - phi - beta` is then 0, and at the bile's 0.25 a quarter: the blood's means.
+    let bile = image(ImageWeight::Bile, 0.5, 0.5, 1);
+    assert_eq!(float_bits(&bile[0]), float_bits(&blood[1]));
+    let no_cells = image(ImageWeight::Cells, 0.5, 0.5, 1);
+    assert!(no_cells[0].iter().all(|x| x.is_nan()));
+    let cells = image(ImageWeight::Cells, 0.5, 0.25, 1);
+    assert_eq!(float_bits(&cells[0]), float_bits(&blood[1]));
 }
 
 /// The bits of a [`Taken`]: the curves, the signals and the images.
@@ -967,7 +998,7 @@ fn the_observation_kernels_take_no_local_memory() {
                 ..with_agents(&perfused.options, fields)
             };
             let observation = on_threads(THREADS, || {
-                Observation::new(&perfused.problem, &options, fields, Some(&model)).unwrap()
+                Observation::new(&perfused.problem, None, &options, fields, Some(&model)).unwrap()
             });
             for precision in [Precision::Double, Precision::Single] {
                 let local = observation.kernels_local_bytes(&dev, precision).unwrap();
@@ -986,27 +1017,88 @@ fn the_observation_kernels_take_no_local_memory() {
 }
 
 #[test]
-fn the_observation_takes_of_the_driver_what_it_counts() {
-    // Set 10 trees at 400 um, four regions, MRI and CT, in double. The device's free memory
-    // falls by no more than `observe_bytes` when the observation makes its arrays (as a run
-    // does, before the perfusion, the pool trimmed), and by nothing when a snapshot then takes
-    // the curves and the images (no local memory, no buffer): every cost the observation causes
-    // the driver is counted.
+fn the_observation_kernels_of_both_phases_take_no_local_memory() {
+    // Set 10 trees at 1000 um with the bile phase and the cells of the variant linked to `ged`
+    // and `ged_bile`: two and three fields of the blood and the bile's, each an agent of the MRI
+    // (the bile's in its bile and B's lumen) and the blood's of the CT, with 4 and 40 regions
+    // besides `all`, in either precision: no kernel of the observation takes local memory, so
+    // the code of both phases keeps the registers of the blood's alone.
     let Some(dev) = cuda_or_skip() else { return };
-    // It measures the device's free memory: no other test of the process allocates.
+    let _shared = voxel::testing::device_shared();
+    let (_, _, bile, _) = set_10_bile(1000.0);
+    let phases = on_threads(THREADS, || set_10_phases(1000.0, bile.secretion_per_s));
+    let (spec, dir) = two_links();
+    let model = CellModel::load(&spec, &link_fields(), &dir).unwrap();
+    let blood = three_fields(&common::transport::field(
+        0.0,
+        true,
+        &["A_root", "P_root"],
+        0.5,
+    ));
+    let observed = VoxelOptions {
+        precision: Precision::Double,
+        mri: Some(common::observe::mri(1, Some("ged"))),
+        ct: Some(common::observe::ct(Some("ged"))),
+        ..VoxelOptions::default()
+    };
+    for n in [2, 3] {
+        let mut fields = blood[..n].to_vec();
+        fields.push(bile_field(0.0));
+        for count in [4, 40] {
+            let mut options = VoxelOptions {
+                regions: slabs(count),
+                ..with_agents(&observed, &blood[..n])
+            };
+            let bile_agent = bile_mri(None).agents.pop().unwrap();
+            options.mri.as_mut().unwrap().agents.push(bile_agent);
+            let observation = on_threads(THREADS, || {
+                let (blood, bile) = (&phases.blood, &phases.bile);
+                Observation::new(blood, Some(bile), &options, &fields, Some(&model)).unwrap()
+            });
+            for precision in [Precision::Double, Precision::Single] {
+                let local = observation.kernels_local_bytes(&dev, precision).unwrap();
+                eprintln!(
+                    "{count} regions, {n} fields of the blood and the bile's, {precision:?}: \
+                     local bytes per thread {local:?}"
+                );
+                for (kernel, bytes) in &local {
+                    assert_eq!(
+                        *bytes, 0,
+                        "{count} regions, {n} fields, {precision:?}: {kernel}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_observation_takes_of_the_driver_what_it_counts() {
+    // Set 10 trees at 400 um, four regions, MRI and CT, in double. This process's memory on the
+    // device (`process_memory`, which other processes on the GPU do not move) grows by no more
+    // than `observe_bytes` when the observation makes its arrays (as a run does, before the
+    // perfusion, the pool trimmed), and by nothing when a snapshot then takes the curves and the
+    // images (no local memory, no buffer): every cost the observation causes the driver is
+    // counted.
+    let Some(dev) = cuda_or_skip() else { return };
+    // No other test of the process allocates meanwhile.
     let _alone = voxel::testing::device_alone();
+    if !voxel::testing::process_memory_or_skip(&dev) {
+        return;
+    }
+    let own = || voxel::testing::process_memory(&dev).unwrap();
     let perfused = Perfused::on(&dev, &trees_400(), false);
     let observation = perfused.host_observation(None);
     let sizes = observation.device_sizes();
     let (counted, buffers) = (observe_bytes(&sizes), observe_buffers(&sizes));
     voxel::testing::trim_pool(&dev).unwrap();
-    let before = dev.free_memory().unwrap();
+    let before = own();
     observation.on_device(&dev, Precision::Double).unwrap();
-    let made = before.saturating_sub(dev.free_memory().unwrap());
+    let made = own().saturating_sub(before);
     let mut gpu = perfused.gpu(&dev, Precision::Double);
     randomize(&mut [&mut gpu], 14);
     voxel::testing::trim_pool(&dev).unwrap();
-    let before = dev.free_memory().unwrap();
+    let before = own();
     let plan = perfused.every_image(&observation);
     on_threads(THREADS, || {
         let now = observation.at(&[&gpu], None).unwrap();
@@ -1017,10 +1109,10 @@ fn the_observation_takes_of_the_driver_what_it_counts() {
         })
         .unwrap();
     });
-    let snapshot = before.saturating_sub(dev.free_memory().unwrap());
+    let snapshot = own().saturating_sub(before);
     eprintln!(
-        "the observation's buffers {} bytes ({buffers:?}), counted {counted}; the device's free \
-         memory fell by {made} as it made them, by {snapshot} at its first snapshot",
+        "the observation's buffers {} bytes ({buffers:?}), counted {counted}; this process's \
+         memory on the device grew by {made} as it made them, by {snapshot} at its first snapshot",
         buffers.iter().sum::<u64>()
     );
     assert!(made <= counted, "made {made}, counted {counted}");
@@ -1040,11 +1132,15 @@ fn at_100_um_the_observation_takes_of_the_driver_no_more_than_it_counts() {
     // trimmed (the pool grows in steps of 32 MiB, and the program takes a granule of its own).
     // With trees the fall equals the count (130 MiB) and with beads it is one granule below:
     // the driver takes whole granules and steps, so the count has no margin and needs none. The
-    // free memory is the device's: the test runs alone (.config/nextest.toml) and needs an idle
-    // GPU, which no other process allocates on meanwhile (`CUDA_VISIBLE_DEVICES`).
+    // memory is this process's on the device (`process_memory`, the driver's account per
+    // process), which another process on the same GPU does not move; the test runs alone in its
+    // process (.config/nextest.toml), which no other test allocates in meanwhile.
     let Some(dev) = cuda_or_skip() else { return };
-    // It measures the device's free memory: no other test of the process allocates.
     let _alone = voxel::testing::device_alone();
+    if !voxel::testing::process_memory_or_skip(&dev) {
+        return;
+    }
+    let own = || voxel::testing::process_memory(&dev).unwrap();
     let model = gadoxetate().0;
     let shipped = |mode: &str| -> Vec<VoxelRegion> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
@@ -1065,26 +1161,26 @@ fn at_100_um_the_observation_takes_of_the_driver_no_more_than_it_counts() {
         };
         let observation = on_threads(THREADS, || {
             let fields = std::slice::from_ref(&field);
-            Observation::new(&problem, &options, fields, Some(&model)).unwrap()
+            Observation::new(&problem, None, &options, fields, Some(&model)).unwrap()
         });
         drop(problem);
         let sizes = observation.device_sizes();
         let (counted, buffers) = (observe_bytes(&sizes), observe_buffers(&sizes));
         let held: u64 = buffers.iter().sum();
         voxel::testing::trim_pool(&dev).unwrap();
-        let before = dev.free_memory().unwrap();
+        let before = own();
         // The program first, so the print tells its load from the arrays.
         observation
             .kernels_local_bytes(&dev, Precision::Single)
             .unwrap();
         voxel::testing::trim_pool(&dev).unwrap();
-        let loaded = before.saturating_sub(dev.free_memory().unwrap());
+        let loaded = own().saturating_sub(before);
         observation.on_device(&dev, Precision::Single).unwrap();
-        let made = before.saturating_sub(dev.free_memory().unwrap());
+        let made = own().saturating_sub(before);
         eprintln!(
             "set 10 {mode} at 100 um: the observation's buffers {held} bytes ({buffers:?}), \
-             counted {counted}; the device's free memory fell by {made} as it made them, \
-             {loaded} of it at the program's load"
+             counted {counted}; this process's memory on the device grew by {made} as it made \
+             them, {loaded} of it at the program's load"
         );
         assert!(
             held > voxel::cuda::memory::POOL_CHUNK,
@@ -1109,6 +1205,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     let on_cpu = Cells::new(
         Arc::clone(&model),
         &mut cpu,
+        None,
         0.0,
         THREADS,
         Precision::Double,
@@ -1117,6 +1214,7 @@ fn a_mix_of_states_on_the_cpu_and_on_the_device_is_refused() {
     let on_gpu = Cells::new(
         Arc::clone(&model),
         &mut gpu,
+        None,
         0.0,
         THREADS,
         Precision::Double,
@@ -1194,4 +1292,253 @@ fn a_failed_observation_on_the_device_leaves_no_store() {
     );
     run(&study, &out, DeviceChoice::Cuda, Some(THREADS)).unwrap();
     assert!(out.join(RESULT_STORE).is_dir() && out.join(SUMMARY_FILE).is_file());
+}
+
+/// The MRI protocol at [`common::observe::FIELD_T`] and level 1 with the agents of the blood's
+/// field `ged` (its cell species `cell_species`, the r2* of [`common::observe::R2S`]) and of the
+/// bile's field `ged_bile` (r1 in the bile 5.5 and in B's lumen the default, r2* 7 and 9).
+fn bile_mri(cell_species: Option<&str>) -> MriProtocol {
+    let mut protocol = common::observe::mri(1, cell_species);
+    protocol.agents.push(MriAgent {
+        field: "ged_bile".into(),
+        cell_species: None,
+        r1: Shares {
+            bile: Some(5.5),
+            ..Shares::default()
+        },
+        r2s: Shares {
+            bile: Some(7.0),
+            lumen: Some(9.0),
+            ..Shares::default()
+        },
+    });
+    protocol
+}
+
+/// The blood's and the bile's fields of set 10 trees at 1000 um with the bile phase, perfused on
+/// `dev` in double, on the CPU's [`THREADS`] threads and on `dev` in double on the flows of their
+/// phase, from the same random state of each: `[cpu, gpu]` of the blood (`ged`, 0.5 mM at A's
+/// and P's roots) and of the bile (`ged_bile`), the problems and the fields.
+struct BileTransports {
+    blood: [Transport; 2],
+    bile: [Transport; 2],
+    phases: voxel::bile::Phases,
+    fields: [FieldSpec; 2],
+}
+
+impl BileTransports {
+    fn on(dev: &CudaDevice) -> BileTransports {
+        on_threads(THREADS, || {
+            let (_, _, bile, _) = set_10_bile(1000.0);
+            let phases = set_10_phases(1000.0, bile.secretion_per_s);
+            let device = Device::Cuda(dev.clone());
+            let double = Precision::Double;
+            let solve = |problem| perfusion::solve(problem, &device, double, BILE_RTOL).unwrap();
+            let (blood_flow, bile_flow) = (solve(&phases.blood), solve(&phases.bile));
+            let options = VoxelOptions::default();
+            let fields = [
+                common::transport::field(0.0, true, &["A_root", "P_root"], 0.5),
+                bile_field(0.0),
+            ];
+            let both = |problem: &PerfusionProblem, flow: &PerfusionSolution, field: &FieldSpec| {
+                let plan = TransportPlan::new(problem, flow, field, &options)
+                    .unwrap()
+                    .with_step(DEFAULT_DT)
+                    .unwrap();
+                let gpu = on_cuda(problem, flow, field, &options, DEFAULT_DT, dev, double);
+                [Transport::new(plan, THREADS).unwrap(), gpu]
+            };
+            let mut blood = both(&phases.blood, &blood_flow, &fields[0]);
+            let mut bile = both(&phases.bile, &bile_flow, &fields[1]);
+            let [cpu, gpu] = &mut blood;
+            randomize(&mut [cpu, gpu], 41);
+            let [cpu, gpu] = &mut bile;
+            randomize(&mut [cpu, gpu], 43);
+            BileTransports {
+                blood,
+                bile,
+                phases,
+                fields,
+            }
+        })
+    }
+
+    /// The observation of `options` with the cell model `model`, its arrays on `dev` in double.
+    fn observation(
+        &self,
+        dev: &CudaDevice,
+        options: &VoxelOptions,
+        model: Option<&CellModel>,
+    ) -> Observation {
+        let observation = on_threads(THREADS, || {
+            let (blood, bile) = (&self.phases.blood, &self.phases.bile);
+            Observation::new(blood, Some(bile), options, &self.fields, model).unwrap()
+        });
+        observation.on_device(dev, Precision::Double).unwrap();
+        observation
+    }
+
+    /// The transports on the CPU (0) or on the device (1).
+    fn of(&self, on: usize) -> [&Transport; 2] {
+        [&self.blood[on], &self.bile[on]]
+    }
+}
+
+/// The worst relative difference of the curves `gpu` from `cpu` (each by its name, NaN at the
+/// same curves), over those not 0 on the CPU.
+fn worst_curve(gpu: &[(String, f64)], cpu: &[(String, f64)]) -> (f64, String) {
+    let mut worst = (0.0f64, String::new());
+    for ((name, g), (cpu_name, c)) in gpu.iter().zip(cpu) {
+        assert_eq!(name, cpu_name);
+        assert_eq!(g.is_nan(), c.is_nan(), "{name}: {g} {c}");
+        if c.is_finite() && *c != 0.0 {
+            let d = (g - c).abs() / c.abs();
+            if d > worst.0 {
+                worst = (d, name.clone());
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn gpu_mri_with_bile_matches_the_cpu_to_1e_10() {
+    // Set 10 trees at 1000 um with the bile phase in double: the blood's and the bile's fields
+    // at the same random states on the CPU and on the device, each on the flows of its phase,
+    // the MRI of both agents (the bile's in its bile and in B's lumen, of the bile's lumen map),
+    // the CT of the blood's and four regions. Without cells the region sums and the CT are the
+    // CPU's bits, the MRI within 1e-13 (the device's `exp`); with the cells of the variant linked
+    // to the blood and the bile after 3 split steps (their states within 1e-10 of the CPU's, the
+    // model's `exp` and `pow`) the MRI, the CT and the curves within 1e-10; its kernels take no
+    // local memory. The agent in the bile changes the MRI.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let mut both = BileTransports::on(&dev);
+    let ct = |cells: Option<&str>| common::observe::ct(cells);
+    let observed = |cells: Option<&str>| VoxelOptions {
+        precision: Precision::Double,
+        regions: four_regions(),
+        mri: Some(bile_mri(cells)),
+        ct: Some(ct(cells)),
+        ..VoxelOptions::default()
+    };
+    let plan = |observation: &Observation| {
+        let options: VoxelOptions = serde_json::from_value(json!({ "images": [] })).unwrap();
+        let levels = contracts::level_dims(both.phases.blood.grid.dims).len();
+        let (names, mri_level) = (observation.images(), observation.mri_level());
+        OutputPlan::new(&options, &[0.0], &names, levels, mri_level).unwrap()
+    };
+
+    let observation = both.observation(&dev, &observed(None), None);
+    let plain = plan(&observation);
+    let on_cpu = take_all(&observation, &both.of(0), None, &plain);
+    let on_gpu = take_all(&observation, &both.of(1), None, &plain);
+    let names: Vec<&str> = on_cpu.curves.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(
+        names.contains(&"region.core.ged_bile.amount.bile"),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"region.all.ged_bile.mean.lumen"),
+        "{names:?}"
+    );
+    // Per region the blood's four quantities and the bile's, then the MRI's sum and count and
+    // the CT's: each the CPU's bits but the MRI's sum (the device's `exp`).
+    let (sums_cpu, sums_gpu) = (&on_cpu.sums, &on_gpu.sums);
+    let q = 4 + 4 + 2 + 2;
+    assert_eq!(sums_cpu.regions.len(), 5 * q);
+    for (i, (c, g)) in sums_cpu.regions.iter().zip(&sums_gpu.regions).enumerate() {
+        let (r, k) = (i / q, i % q);
+        if k == 8 {
+            let (c, g) = (c.value(), g.value());
+            assert!(
+                (g - c).abs() <= 1e-13 * c.abs(),
+                "region {r}: the MRI's sum"
+            );
+        } else {
+            assert_eq!(parts_bits(*g), parts_bits(*c), "region {r}, quantity {k}");
+        }
+    }
+    assert_eq!(sums_cpu.outside.len(), 2);
+    for (c, g) in sums_cpu
+        .outside
+        .iter()
+        .flatten()
+        .zip(sums_gpu.outside.iter().flatten())
+    {
+        assert_eq!(parts_bits(*g), parts_bits(*c), "the pieces outside the box");
+    }
+    for ((curve, c), (_, g)) in on_cpu.curves.iter().zip(&on_gpu.curves) {
+        if curve.ends_with(".mri") {
+            assert!((g - c).abs() <= 1e-13 * c.abs(), "{curve} {g} {c}");
+        } else {
+            assert_eq!(g.to_bits(), c.to_bits(), "{curve} {g} {c}");
+        }
+    }
+    let lumen = curve_of(&on_cpu.curves, "region.all.ged_bile.amount.lumen");
+    assert!(lumen > 0.0, "B's lumen {lumen}");
+    assert_eq!(bits(&on_gpu.ct), bits(&on_cpu.ct));
+    let (worst, compared) = worst_relative(&on_gpu.mri, &on_cpu.mri);
+    eprintln!("without cells: {compared} voxels, the MRI's worst {worst:.3e}");
+    assert!(compared > 0 && worst <= 1e-13, "{worst}");
+    // The agent in the bile changes the signal: without its agent the MRI is another.
+    let mut blood_alone = observed(None);
+    blood_alone.mri.as_mut().unwrap().agents.pop();
+    let without = both.observation(&dev, &blood_alone, None);
+    let alone = take_all(&without, &both.of(1), None, &plan(&without));
+    let changed = (alone.mri.iter().zip(&on_gpu.mri))
+        .filter(|(a, b)| a.is_finite() && a != b)
+        .count();
+    assert!(changed > 1000, "{changed}");
+
+    let (spec, dir) = two_links();
+    let model = Arc::new(CellModel::load(&spec, &link_fields(), &dir).unwrap());
+    let mut cells = [0, 1].map(|on| {
+        let (blood, bile) = (&mut both.blood[on], &mut both.bile[on]);
+        let model = Arc::clone(&model);
+        on_threads(THREADS, || {
+            Cells::new(model, blood, Some(bile), BILE, THREADS, Precision::Double).unwrap()
+        })
+    });
+    for on in 0..2 {
+        let (blood, bile, cells) = (&mut both.blood[on], &mut both.bile[on], &mut cells[on]);
+        on_threads(THREADS, || {
+            for s in 0..3 {
+                let t = SPLIT * f64::from(s);
+                blood.advance(t + SPLIT / 2.0).unwrap();
+                bile.advance(t + SPLIT / 2.0).unwrap();
+                cells.step(blood, Some(bile), t, t + SPLIT).unwrap();
+                blood.advance(t + SPLIT).unwrap();
+                bile.advance(t + SPLIT).unwrap();
+            }
+        });
+    }
+    let observation = both.observation(&dev, &observed(Some("ged")), Some(&model));
+    // The kernels of the fields of both phases take no local memory either.
+    for precision in [Precision::Double, Precision::Single] {
+        let local = observation.kernels_local_bytes(&dev, precision).unwrap();
+        assert!(
+            local.iter().all(|(_, b)| *b == 0),
+            "{precision:?}: {local:?}"
+        );
+    }
+    let every = plan(&observation);
+    let on_cpu = take_all(&observation, &both.of(0), Some(&cells[0]), &every);
+    let on_gpu = take_all(&observation, &both.of(1), Some(&cells[1]), &every);
+    let (mri, compared) = worst_relative(&on_gpu.mri, &on_cpu.mri);
+    let (ct, _) = worst_relative(&on_gpu.ct, &on_cpu.ct);
+    let (curves, name) = worst_curve(&on_gpu.curves, &on_cpu.curves);
+    eprintln!(
+        "with cells: {compared} voxels, the MRI's worst {mri:.3e}, the CT's {ct:.3e}, the \
+         curves' {curves:.3e} ({name})"
+    );
+    assert!(compared > 0, "no voxel with a signal");
+    assert!(mri <= 1e-10 && ct <= 1e-10, "MRI {mri:e}, CT {ct:e}");
+    assert!(curves <= 1e-10, "{name}: {curves:e}");
+    let images = |taken: &Taken| -> Vec<(String, ImageWeight)> {
+        (taken.images.iter())
+            .map(|(name, weight, _)| (name.clone(), *weight))
+            .collect()
+    };
+    assert_eq!(images(&on_gpu), images(&on_cpu));
 }

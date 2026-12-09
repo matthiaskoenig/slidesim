@@ -101,8 +101,9 @@ versions. `--fast` runs the format, the process hygiene of the scripts, the chec
 the tests (below), the lint of the workflows of CI (actionlint, with ShellCheck on the scripts of
 their steps), the tests of the Python scripts (pytest), Clippy, the fast tests (the profile `fast`
 of `.config/nextest.toml`, the tests CI runs, below), the doctests and the API docs, ShellCheck and
-Ruff, and the lint, the type check and the unit tests of the [viewer](#the-viewer) when its
-packages are installed. Run it after each change. The full check, before a pull request (and
+Ruff, the strict build of the documentation (which fails on a broken link or anchor), and the
+lint, the type check and the unit tests of the [viewer](#the-viewer) when its packages are
+installed. Run it after each change. The full check, before a pull request (and
 before a push to `main`), runs what CI runs and what CI leaves out: the format, the process
 hygiene of the scripts, the check of the CPUs of the tests, actionlint and the tests of the Python
 scripts (as the job `check` of CI, also with `--ci`), Clippy, the full test suite, the doctests,

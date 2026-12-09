@@ -47,7 +47,7 @@ CALLS = [
 VOXEL_POOLS = [
     (re.compile(r"\bTransport::new\("), 1),
     (re.compile(r"\bTransport::on_parts\("), 2),
-    (re.compile(r"\bCells::new\("), 3),
+    (re.compile(r"\bCells::new\("), 4),
 ]
 # A rayon pool: of more than one thread unless its `num_threads` is one (none: a thread per CPU).
 POOL = re.compile(r"\bThreadPoolBuilder::new\(\)")

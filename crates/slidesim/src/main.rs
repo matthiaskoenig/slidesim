@@ -149,13 +149,15 @@ PETSc (no PETSc options, --no-vtu or --no-zarr), on the device of --device (auto
 where one opens, else the CPU). It writes in DIR:
   summary.json            voxel-summary/1: the device asked for and used, the threads, the grid,
                           the perfusion (flows per root, bead tag and terminal in um^3/s, the
-                          solver's iterations, residual and imbalance) and the time (s) of each
-                          phase: setup, perfusion, transport, cells, observation, output and
-                          total (the wall time; on a GPU the cells' split steps the time of their
+                          solver's iterations, residual and imbalance; with bile B_root, the
+                          bile's solve, its secretion and the fluid balance A + P = V + B), each
+                          field's transport and phase, and the time (s) of each phase: setup,
+                          perfusion, bile, transport, cells, observation, output and total (the
+                          wall time; on a GPU the cells' split steps the time of their
                           kernels); with cells their split steps, Rodas3 steps and largest
                           projection; with voxel.regions, mri or ct the observation: its regions
-                          (all first), the MRI's level, the lumen voxels and those no vessel
-                          piece reaches, and its times
+                          (all first), the MRI's level, per phase the lumen voxels and those
+                          no vessel piece of the phase reaches, and its times
   result.zarr             the store result/3 (Zarr v3, OME-Zarr 0.5 multiscale images in shards,
                           zstd), each image a pyramid of levels down to one chunk of 64^3
                           voxels: the properties pressure (Pa), lumen_fraction, tissue_fraction
@@ -164,8 +166,10 @@ where one opens, else the CPU). It writes in DIR:
                           images fields/<field> (mM), with cells fields/cells.<state> (each
                           species state of the cells, mM in its compartment), with mri
                           fields/mri (the signal, its level mri_level of the root attributes
-                          the MRI volume) and with ct fields/ct (HU); the vessel pieces with
-                          their flow and per field their lumen's concentration; the totals,
+                          the MRI volume) and with ct fields/ct (HU); the vessel pieces (the
+                          blood's trees, then with bile B's) with their flow and per field their
+                          lumen's concentration (NaN in the other phase's trees); the totals per
+                          field in its phase (a bile field's outflow.B_root the excreted amount),
                           with regions per region
 
 The cell model of a study with cells is compiled at the start of the run: by the finite elements
@@ -314,6 +318,31 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                 p.imbalance_tolerance,
                 if threads == 1 { "" } else { "s" }
             );
+            if let Some(b) = &p.bile {
+                println!(
+                    "bile: {} iterations, residual {:.3e}, imbalance {:.3e} (tolerance {:.3e}); \
+                     secretion {:.6e} um^3/s, highest pressure {:.1} Pa, {:.3e} um^3 of tissue \
+                     without secretion",
+                    b.iterations,
+                    b.residual,
+                    b.imbalance,
+                    b.imbalance_tolerance,
+                    b.secretion_um3_per_s,
+                    b.highest_pressure_pa,
+                    b.dry_tissue_um3
+                );
+            }
+            if let Some(f) = &p.fluid {
+                println!(
+                    "fluid: A + P {:.6e}, V {:.6e}, B {:.6e} um^3/s, residual {:.3e} (tolerance \
+                     {:.3e})",
+                    f.inflow_um3_per_s,
+                    f.venous_um3_per_s,
+                    f.biliary_um3_per_s,
+                    f.residual,
+                    f.tolerance
+                );
+            }
             for t in &summary.transport {
                 let bound = match t.bound_dt {
                     Some(bound) => format!("diffusion bound {bound:.3e} s"),
@@ -329,20 +358,35 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                 let mri = o
                     .mri_level
                     .map_or("no MRI".to_string(), |l| format!("MRI at level {l}"));
+                let phases = [("blood", Some(o.lumen.blood)), ("bile", o.lumen.bile)];
+                let lumen: Vec<String> = (phases.iter())
+                    .filter_map(|(phase, c)| {
+                        c.map(|c| {
+                            format!(
+                                "{phase}'s lumen {} voxels, {} unreached",
+                                c.reached + c.unreached,
+                                c.unreached
+                            )
+                        })
+                    })
+                    .collect();
                 println!(
-                    "observation: {} region{} ({}), {mri}, {} lumen voxels, {} unreached",
+                    "observation: {} region{} ({}), {mri}, {}",
                     o.regions.len(),
                     if o.regions.len() == 1 { "" } else { "s" },
                     o.regions.join(", "),
-                    o.lumen_voxels,
-                    o.lumen_unreached
+                    lumen.join(", ")
                 );
-                if o.lumen_unreached > 0 {
-                    eprintln!(
-                        "warning: {} of the {} lumen voxels reach no voxel holding vessel pieces \
-                         through lumen voxels: their lumen counts with concentration 0",
-                        o.lumen_unreached, o.lumen_voxels
-                    );
+                for (phase, counts) in phases {
+                    if let Some(c) = counts.filter(|c| c.unreached > 0) {
+                        eprintln!(
+                            "warning: {} of the {} voxels with the {phase}'s lumen reach no voxel \
+                             holding vessel pieces of the {phase} through them: their lumen \
+                             counts with concentration 0",
+                            c.unreached,
+                            c.reached + c.unreached
+                        );
+                    }
                 }
             }
             if let Some(c) = &summary.cells {

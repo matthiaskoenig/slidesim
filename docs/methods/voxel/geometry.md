@@ -5,9 +5,10 @@
     The grid, the vessel graph and the volume fractions run today on the CPU (`crates/voxel`:
     `grid.rs`, `clip.rs`, `graph.rs`, `fractions.rs`), each rule below with its tests.
 
-The geometry of a run is built once: the grid over the box of the scene, the A, P and V trees of
-the vessel set drawn into it as a graph of vessel pieces, and the share of every voxel that the
-vessels' lumen fills. Nothing of it changes during a run.
+The geometry of a run is built once: the grid over the box of the scene, the trees of the vessel
+set drawn into it as graphs of vessel pieces (the blood's of the A, P and V trees, the bile's of
+the biliary tree B), and the share of every voxel that the lumen of all four trees fills. Nothing
+of it changes during a run.
 
 ## The voxel grid
 
@@ -39,8 +40,11 @@ voxels, and on one card the whole grid is that card's slab
 
 A vessel set is a directory of Arrow files, one per tree (`A`, `P`, `V`, `B`) and one of the
 terminals (`T`), with positions in mm, a radius per segment and pressures and flows from the
-generator ([the vessel files](../meshing.md#the-vessel-files)). The engine reads A, P and V; the
-biliary tree carries no blood and is left out. A tree's topology comes from its segment ends,
+generator ([the vessel files](../meshing.md#the-vessel-files)). A graph is drawn for some of the
+trees, by the same rules below for each: the blood's graph holds A, P and V with the blood's
+viscosity for its conductances, the bile's holds B alone with the bile's
+([The gadoxetate model](gadoxetate.md#the-bile-phase)), each with the pieces, roots and terminals
+of its own trees only. A tree's topology comes from its segment ends,
 which meet where their coordinates are equal to the bit, and is oriented from the tree's root
 breadth first. A cycle, a segment not reached from the root, or a terminal at no node of its
 tree is an error naming the tree. The radius of a segment is its `radius_mm` where the file
@@ -211,15 +215,17 @@ where the vessel set states it.
 point, whose pressure point is the terminal point. A terminal outside the box is an error
 naming the tree and the point.
 
-Set 10 measurements: the graph of the three trees has 1,119 nodes at 1000 um and 2,769 at
-400 um, for 33 terminals; 29 and 70 of them, the inlets of the trees before the box, lie outside
-the box.
+Set 10 measurements: the blood's graph of the three trees has 1,119 nodes at 1000 um and 2,769
+at 400 um, for 33 terminals; 29 and 70 of them, the inlets of the trees before the box, lie
+outside the box. The bile's graph of B has 394 nodes at 1000 um and 951 at 400 um, for 11
+terminals; 12 and 30 of them lie outside the box.
 
 ## Volume fractions
 
 The lumen fraction \(f_i\) of voxel \(i\) is the share of its 64 stratified samples, the centres
 of the cells of a \(4 \times 4 \times 4\) subdivision of the voxel (the same on every run),
-that lie inside the lumen of any vessel. A vessel segment is a capsule: the points within its
+that lie inside the lumen of any vessel of the four trees, the bile ducts of B with the blood's
+vessels of A, P and V. A vessel segment is a capsule: the points within its
 radius of the segment between its ends. A sample is one bit of a 64-bit mask per voxel, the masks
 of all capsules are joined by OR, so a point inside several capsules (two segments at their
 joint) is counted once and the result does not depend on the order of the capsules or the
@@ -237,6 +243,11 @@ thinner than a voxel fills it by a coarser share. The fractions only carve the v
 of the tissue; the volume of the lumen itself is that of the graph, exact per piece. With
 `carve_lumen` false (the beads mode, as the finite element study, which carves no lumen) every
 voxel is tissue, \(\theta_i = 1\).
+
+Set 10 measurements at 400 um: the lumen of A, P and V takes 12.2 cm^3 of the block's 200 cm^3.
+B's lumen is 14.2 mm^3 in the graph and 12.9 mm^3 by the samples, of which 3.2 mm^3 lie inside
+the blood's vessels it crosses, mostly the portal and venous ones (the generated trees of the set
+do not avoid each other): carving B takes 9.7 mm^3 more from the tissue.
 
 ## References
 

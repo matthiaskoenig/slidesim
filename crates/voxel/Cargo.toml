@@ -47,3 +47,9 @@ sbmlsim-engine.workspace = true
 [[example]]
 name = "perfusion_flows"
 test = true
+
+# Built as a test too: its tests hold the calibration of `k` on set 10 at 1000 um to its target and
+# its refusals.
+[[example]]
+name = "bile_calibration"
+test = true

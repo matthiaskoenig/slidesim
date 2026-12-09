@@ -4,57 +4,99 @@
 
 use std::time::Duration;
 
-use contracts::{FieldSpec, Precision, VoxelOptions, VoxelTerminals};
+use contracts::{FieldSpec, Phase, Precision, VoxelOptions, VoxelTerminals};
 
 use crate::cells::{CellAmounts, CellModel};
-use crate::cuda::memory::{ObserveSizes, ensure_transport_fits};
+use crate::cuda::memory::{ObserveSizes, PhaseNeed, ensure_run_fits, solve_bytes};
 use crate::perfusion::PerfusionSolution;
 use crate::store::Total;
 use crate::transport::{PlanSizes, Transport, TransportPlan, check_step};
 use crate::{PerfusionProblem, VoxelError};
 
-/// Checks, from the assembled `problem` before its perfusion is solved, that the step `dt` s
-/// (the study's `time.dt`) is within the diffusion bound of every field of `fields`
-/// ([`check_step`]): a step too long for any field is refused before the first field steps.
+/// Checks, from the assembled problems before they are solved, the blood's `problem` and with
+/// the bile phase the bile's `bile`, that the step `dt` s (the study's `time.dt`) is within the
+/// diffusion bound of every field of `fields`, each on the problem of its phase ([`check_step`]):
+/// a step too long for any field is refused before the first field steps.
 ///
 /// Errors: those of [`check_step`], of the first field refused.
+///
+/// # Panics
+///
+/// Where a field of the bile phase comes without `bile` ([`contracts::check_voxels`] refuses
+/// it).
 pub(super) fn check_steps(
     problem: &PerfusionProblem,
+    bile: Option<&PerfusionProblem>,
     fields: &[FieldSpec],
     dt: f64,
 ) -> Result<(), VoxelError> {
     for field in fields {
-        check_step(problem, field, dt)?;
+        let of_phase = match field.phase {
+            Phase::Blood => problem,
+            Phase::Bile => {
+                bile.expect("check_voxels refuses a field of the bile phase without bile")
+            }
+        };
+        check_step(of_phase, field, dt)?;
     }
     Ok(())
 }
 
-/// Checks, from the assembled `problem` before its perfusion is solved, that the transports of
-/// the fields `fields`, the cells of the cell model `cells` where the run has them and the
-/// observation of the counts `observe` where it takes curves fit the device's free memory `free`
-/// in `precision` ([`ensure_transport_fits`]: the build of their flows with the observation's
-/// arrays, which the run makes before the perfusion, and their arrays, the output's images once,
-/// the graph of a step at a depth from the grid's span, [`crate::cuda::memory::early_depth`], the
-/// cells' [`crate::cuda::memory::cells_bytes`] and the observation's
-/// [`crate::cuda::memory::observe_bytes`]). Every field's transport has the same cells and faces
-/// on the same flows, and the run holds them all at once with the cells and the observation,
-/// from the cells' start to the end of the steps.
+/// The tags of the boundaries of a field of `phase` in the terminal mode `terminals`, whose totals
+/// it takes: the mode's tags for the blood ([`VoxelTerminals::tags`]), B's root `B_root` for the
+/// bile.
+pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String> {
+    match phase {
+        Phase::Blood => terminals.tags().map(String::from).into(),
+        Phase::Bile => vec!["B_root".into()],
+    }
+}
+
+/// Checks, from the assembled problems before they are solved, the blood's `problem` and with
+/// the bile phase the bile's `bile`, that the run's parts on the device fit its free memory
+/// `free` in `precision` ([`ensure_run_fits`]): each phase's perfusion solve
+/// ([`solve_bytes`]), the build of its flows and the transports of its fields of `fields`, the
+/// bile's solve and build beside the blood's flows, the cells of the cell model `cells` where the
+/// run has them and the observation of the counts `observe` where it takes curves, which the run
+/// makes before the perfusion. Every field's transport has the same cells and faces on its
+/// phase's flows, and the run holds them all at once with the cells and the observation, from
+/// the cells' start to the end of the steps.
 ///
-/// Errors: [`VoxelError::Memory`] naming the transport of the fields, the cells and the
-/// observation, where they do not fit.
+/// Errors: [`VoxelError::Memory`] naming the part of the run of the largest need, the cells and
+/// the observation, where it does not fit.
 pub(super) fn ensure_fields_fit(
     problem: &PerfusionProblem,
+    bile: Option<&PerfusionProblem>,
     fields: &[FieldSpec],
     cells: Option<&CellModel>,
     observe: Option<ObserveSizes>,
     precision: Precision,
     free: u64,
 ) -> Result<(), VoxelError> {
-    let sizes = PlanSizes::of(problem);
-    let beads = !problem.bead_tag.is_empty();
-    let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
-    let observe = observe.as_ref();
-    ensure_transport_fits(&sizes, beads, &ids, cells, observe, precision, free)
+    let of_phase = |phase: Phase| -> Vec<&str> {
+        (fields.iter().filter(|f| f.phase == phase))
+            .map(|f| f.id.as_str())
+            .collect()
+    };
+    let (blood_fields, bile_fields) = (of_phase(Phase::Blood), of_phase(Phase::Bile));
+    let need = |problem: &PerfusionProblem, fields| -> Result<PhaseNeed, VoxelError> {
+        Ok(PhaseNeed {
+            sizes: PlanSizes::of(problem),
+            beads: !problem.bead_tag.is_empty(),
+            solve: solve_bytes(problem, false, precision)?,
+            fields,
+        })
+    };
+    let blood = need(problem, &blood_fields)?;
+    let bile = bile.map(|bile| need(bile, &bile_fields)).transpose()?;
+    ensure_run_fits(
+        &blood,
+        bile.as_ref(),
+        cells,
+        observe.as_ref(),
+        precision,
+        free,
+    )
 }
 
 /// A time the transport of a run stops at and takes the totals at: an output time, a curve time
@@ -193,14 +235,59 @@ impl CellCurves {
     }
 }
 
+/// Which balance a field's totals close: its own, its own with the bile's field the cells link
+/// to it, or none of its own where it is that bile's field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Balance {
+    /// The field's own: its amounts, those of the cells coupled to it, its boundaries.
+    Own,
+    /// The field's own with the bile's field of this id, which the cells link to it: the law of
+    /// the links over both fields and the cells ([`Curves::take`]).
+    WithBile(String),
+    /// None of its own: the field is the bile's field of the cells, whose balance the blood's
+    /// field closes.
+    InBlood,
+}
+
+/// What a field holds at a curve time, as its balance counts it: its amount (in the tissue's
+/// share of its phase, the lumen and the cells coupled to it) and the amounts that entered and
+/// left through its boundaries and that the compensation of the continuity residual added since
+/// time 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Held {
+    /// The amount.
+    pub(super) amount: f64,
+    /// The amount that entered since time 0.
+    pub(super) entered: f64,
+    /// The amount that left since time 0.
+    pub(super) left: f64,
+    /// The amount the compensation of the continuity residual added since time 0.
+    pub(super) continuity: f64,
+}
+
+impl Held {
+    /// Each amount times `w`: in the units of another field of a conservation law, `w` the
+    /// ratio of their coefficients ([`CellModel::bile_weight`]).
+    pub(super) fn times(self, w: f64) -> Held {
+        Held {
+            amount: w * self.amount,
+            entered: w * self.entered,
+            left: w * self.left,
+            continuity: w * self.continuity,
+        }
+    }
+}
+
 /// The time courses of a field's totals, a value per curve time ([`field_totals`]), with those of
 /// the cells coupled to it.
 pub(super) struct Curves {
-    /// The tags of the terminal mode ([`VoxelTerminals::tags`]), each with its columns.
+    /// The phase of the field.
+    phase: Phase,
+    /// The tags of the field's phase ([`phase_tags`]), each with its columns.
     tags: Vec<String>,
-    /// The amount in the tissue's blood.
-    blood: Vec<f64>,
-    /// The amount in the trees' lumen.
+    /// The amount in the tissue's share of the phase, the blood or the bile.
+    tissue: Vec<f64>,
+    /// The amount in the lumen of the phase's trees.
     lumen: Vec<f64>,
     /// The amount that entered through each tag since time 0.
     inflow: Vec<Vec<f64>>,
@@ -208,21 +295,30 @@ pub(super) struct Curves {
     outflow: Vec<Vec<f64>>,
     /// The amount the compensation of the continuity residual added since time 0.
     continuity: Vec<f64>,
-    /// The balance residual.
+    /// The balance the field's totals close.
+    balance: Balance,
+    /// The balance residual; empty where the field has no balance of its own.
     residual: Vec<f64>,
-    /// The amount at time 0, the first taken: in the blood, the lumen and the cells.
+    /// The amount at time 0, the first taken: in the tissue, the lumen and the cells.
     start: Option<f64>,
     /// The amounts in the cells coupled to the field.
     cells: Option<CellCurves>,
 }
 
 impl Curves {
-    /// No values yet, of the tags of `terminals`, with the cells `cells` where they are coupled to
-    /// the field.
-    pub(super) fn new(terminals: VoxelTerminals, cells: Option<CellCurves>) -> Curves {
-        let tags: Vec<String> = terminals.tags().map(String::from).into();
+    /// No values yet, of a field of `phase` in the terminal mode `terminals` ([`phase_tags`]),
+    /// with the cells `cells` where they are coupled to the field, closing `balance`.
+    pub(super) fn new(
+        terminals: VoxelTerminals,
+        phase: Phase,
+        cells: Option<CellCurves>,
+        balance: Balance,
+    ) -> Curves {
+        let tags = phase_tags(terminals, phase);
         Curves {
-            blood: Vec::new(),
+            phase,
+            balance,
+            tissue: Vec::new(),
             lumen: Vec::new(),
             inflow: vec![Vec::new(); tags.len()],
             outflow: vec![Vec::new(); tags.len()],
@@ -236,18 +332,23 @@ impl Curves {
 
     /// Takes the totals of `transport` now, its boundaries summed per tag in their order, 0 for a
     /// tag without a boundary, and of the cells coupled to it, whose amounts are `cells`: the
-    /// field's amount is that in the blood, the lumen and the cells.
+    /// field's amount is that in the tissue's share of its phase, the lumen and the cells. With
+    /// [`Balance::WithBile`] the residual counts `bile` too, what the bile's field holds in the
+    /// units of this one ([`Held::times`]): `amount - amount(0) - inflow + outflow - continuity`
+    /// of the two fields and the cells together. Returns what the field holds.
     ///
     /// Errors: those of [`Transport::amounts`] and [`Transport::boundary`].
     ///
     /// # Panics
     ///
-    /// Where `cells` is given for curves without cells, or not given for curves with them.
+    /// Where `cells` is given for curves without cells, or not given for curves with them, and
+    /// where `bile` is given for other than [`Balance::WithBile`], or not given for it.
     pub(super) fn take(
         &mut self,
         transport: &Transport,
         cells: Option<&CellAmounts>,
-    ) -> Result<(), VoxelError> {
+        bile: Option<Held>,
+    ) -> Result<Held, VoxelError> {
         let amounts = transport.amounts()?;
         let boundary = transport.boundary()?;
         let mut inflow = vec![0.0; self.tags.len()];
@@ -255,7 +356,7 @@ impl Curves {
         for (b, boundary_of) in transport.boundaries().iter().enumerate() {
             let tag = (self.tags.iter())
                 .position(|t| *t == boundary_of.tag)
-                .expect("every boundary's tag is one of the mode's");
+                .expect("every boundary's tag is one of the phase's");
             inflow[tag] += boundary.inflow[b];
             outflow[tag] += boundary.outflow[b];
         }
@@ -271,28 +372,51 @@ impl Curves {
             }
             _ => panic!("the cells' amounts are taken with the curves of their field alone"),
         };
-        let amount = amounts.blood + amounts.lumen + in_cells;
-        let start = *self.start.get_or_insert(amount);
-        let entered: f64 = boundary.inflow.iter().sum();
-        let left: f64 = boundary.outflow.iter().sum();
-        let balance = amount - start - entered + left - boundary.continuity;
-        let scale = start + entered;
-        self.residual.push(if scale > 0.0 {
-            balance / scale
-        } else {
-            balance
-        });
-        self.blood.push(amounts.blood);
+        let held = Held {
+            amount: amounts.tissue + amounts.lumen + in_cells,
+            entered: boundary.inflow.iter().sum(),
+            left: boundary.outflow.iter().sum(),
+            continuity: boundary.continuity,
+        };
+        let balanced = match (&self.balance, bile) {
+            (Balance::Own, None) => Some(held),
+            (Balance::WithBile(_), Some(bile)) => Some(Held {
+                amount: held.amount + bile.amount,
+                entered: held.entered + bile.entered,
+                left: held.left + bile.left,
+                continuity: held.continuity + bile.continuity,
+            }),
+            (Balance::InBlood, None) => None,
+            _ => panic!("the bile's field's amounts are taken with the blood's field's alone"),
+        };
+        if let Some(Held {
+            amount,
+            entered,
+            left,
+            continuity,
+        }) = balanced
+        {
+            let start = *self.start.get_or_insert(amount);
+            let balance = amount - start - entered + left - continuity;
+            let scale = start + entered;
+            self.residual.push(if scale > 0.0 {
+                balance / scale
+            } else {
+                balance
+            });
+        }
+        self.tissue.push(amounts.tissue);
         self.lumen.push(amounts.lumen);
         for (tag, (i, o)) in inflow.into_iter().zip(outflow).enumerate() {
             self.inflow[tag].push(i);
             self.outflow[tag].push(o);
         }
         self.continuity.push(boundary.continuity);
-        Ok(())
+        Ok(held)
     }
 
-    /// The largest balance residual so far in magnitude, 0 before the first.
+    /// The largest balance residual so far in magnitude, 0 before the first and for a field
+    /// without a balance of its own.
     pub(super) fn residual(&self) -> f64 {
         self.residual.iter().fold(0.0, |m: f64, r| m.max(r.abs()))
     }
@@ -301,16 +425,20 @@ impl Curves {
 /// The totals of the field `id` from its time courses `curves`, in this order (amounts in mM
 /// um^3, the residual relative):
 ///
-/// - `<id>.amount.blood`, `<id>.amount.lumen`: the amounts in the tissue's blood and in the
-///   trees' lumen;
-/// - `<id>.inflow.<tag>`, `<id>.outflow.<tag>` for each tag of the terminal mode: the amounts
-///   that entered and left through the tag's beads or roots since time 0, 0 throughout for a tag
-///   without any (a tree that does not enter the box);
+/// - `<id>.amount.<phase>`, `<id>.amount.lumen`: the amounts in the tissue's share of the field's
+///   phase (`blood` or `bile`) and in the lumen of the phase's trees;
+/// - `<id>.inflow.<tag>`, `<id>.outflow.<tag>` for each tag of the field's phase
+///   ([`phase_tags`]): the amounts that entered and left through the tag's beads or roots since
+///   time 0, 0 throughout for a tag without any (a tree that does not enter the box); a field of
+///   the bile phase's `<id>.outflow.B_root` is the excreted amount;
 /// - `<id>.continuity`: the amount the compensation of the flows' continuity residual added
 ///   since time 0 (negative where it removed);
 /// - `<id>.residual`: the balance `amount(t) - amount(0) - inflow + outflow - continuity`
 ///   relative to `amount(0) + inflow` (absolute where that is 0), rounding alone; the amount is
-///   that in the blood, the lumen and the cells coupled to the field;
+///   that in the tissue's share of the phase, the lumen and the cells coupled to the field, with
+///   the bile's field the cells link to it the bile's field's too ([`Balance::WithBile`]: both
+///   fields' amounts, boundaries and continuity in the units of this one); none for the bile's
+///   field of the cells ([`Balance::InBlood`]), whose balance the blood's field closes;
 ///
 /// and for the field the cells are coupled to:
 ///
@@ -325,17 +453,18 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
         values,
     };
     let amount = "mM um^3";
+    let phase = curves.phase.name();
     let mut totals = vec![
         total(
-            format!("{id}.amount.blood"),
+            format!("{id}.amount.{phase}"),
             amount,
-            format!("the amount of {id} in the tissue's blood"),
-            curves.blood,
+            format!("the amount of {id} in the tissue's {phase}"),
+            curves.tissue,
         ),
         total(
             format!("{id}.amount.lumen"),
             amount,
-            format!("the amount of {id} in the lumen of the trees"),
+            format!("the amount of {id} in the lumen of the {phase}'s trees"),
             curves.lumen,
         ),
     ];
@@ -349,7 +478,12 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
         totals.push(total(
             format!("{id}.outflow.{tag}"),
             amount,
-            format!("the amount of {id} that left through {tag} since time 0"),
+            match tag.as_str() {
+                "B_root" => {
+                    format!("the amount of {id} excreted: left through B_root since time 0")
+                }
+                _ => format!("the amount of {id} that left through {tag} since time 0"),
+            },
             outflow,
         ));
     }
@@ -362,20 +496,32 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
         ),
         curves.continuity,
     ));
-    let held = if curves.cells.is_some() {
-        "the blood, the lumen and the cells"
-    } else {
-        "the blood and the lumen"
-    };
-    totals.push(total(
-        format!("{id}.residual"),
-        "1",
+    let own = |held: &str| {
         format!(
-            "the balance of {id}, amount - amount(0) - inflow + outflow - continuity, relative \
-             to amount(0) + inflow; the amount is that in {held}"
-        ),
-        curves.residual,
-    ));
+            "the balance of {id}, amount - amount(0) - inflow + outflow - continuity, relative to \
+             amount(0) + inflow; the amount is that in {held}"
+        )
+    };
+    let description = match (&curves.balance, curves.cells.is_some()) {
+        (Balance::WithBile(bile), _) => Some(format!(
+            "the balance of {id} and {bile}, which the cells link: amount - amount(0) - inflow + \
+             outflow - continuity, relative to amount(0) + inflow, the amount that of {id} in \
+             the {phase}, the lumen and the cells and that of {bile} in the bile and B's lumen \
+             (counted in units of {id} by the cell model's law), the inflow, the outflow and the \
+             continuity those of both fields"
+        )),
+        (Balance::Own, true) => Some(own(&format!("the {phase}, the lumen and the cells"))),
+        (Balance::Own, false) => Some(own(&format!("the {phase} and the lumen"))),
+        (Balance::InBlood, _) => None,
+    };
+    if let Some(description) = description {
+        totals.push(total(
+            format!("{id}.residual"),
+            "1",
+            description,
+            curves.residual,
+        ));
+    }
     if let Some(cells) = curves.cells {
         totals.push(total(
             format!("{id}.amount.cells"),
@@ -397,15 +543,19 @@ pub(super) fn field_totals(id: &str, curves: Curves) -> Vec<Total> {
 
 #[cfg(test)]
 mod tests {
-    use contracts::{FieldSpec, Precision};
+    use std::path::Path;
 
-    use super::{Stop, ensure_fields_fit, ensure_transport_fits, stops, wall};
+    use contracts::{Bile, FieldSpec, MeshSource, Precision, Scene, Study};
+    use vessels::VesselTrees;
+
+    use super::{Stop, ensure_fields_fit, stops, wall};
     use crate::VoxelError;
+    use crate::bile::Phases;
     use crate::cells::CellModel;
     use crate::cuda::memory::{
-        FlowCounts, GRANULE, ObserveSizes, POOL_CHUNK, cells_bytes, early_depth, flows_bytes,
-        observe_bytes, output_bytes, plan_build_bytes, sweep_budget_bytes, sweep_bytes,
-        transport_bytes, voxel_map_bytes,
+        FlowCounts, GRANULE, LumenSizes, ObserveSizes, POOL_CHUNK, PhaseNeed, cells_bytes,
+        early_depth, ensure_run_fits, flows_bytes, observe_bytes, output_bytes, plan_build_bytes,
+        solve_bytes, sweep_budget_bytes, sweep_bytes, transport_bytes, voxel_map_bytes,
     };
     use crate::transport::PlanSizes;
     use crate::transport::plan::tests::block;
@@ -440,24 +590,30 @@ mod tests {
         // The build of the problem's flows and the arrays of the transports of its fields, held
         // at once on the same flows with one output, with cells the cells' arrays and with an
         // observation its arrays, fit in exactly the larger of their bytes and not in one less,
-        // the error naming the fields, the cells, the observation and the bytes; no field,
-        // nothing to fit.
+        // the error naming the fields, the cells, the observation and the bytes, the blood's
+        // solve taking nothing; without a field the solve alone counts.
         let (problem, _) = block();
         let study = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata/studies/vessels/vessels_10_ged.study.json");
-        let spec = contracts::Study::load(&study).unwrap().cells.unwrap();
-        let model = CellModel::load(&spec, study.parent().unwrap()).unwrap();
+        let loaded = contracts::Study::load(&study).unwrap();
+        let spec = loaded.cells.as_ref().unwrap();
+        let model = CellModel::load(spec, &loaded.fields, study.parent().unwrap()).unwrap();
         let field = |id: &str| -> FieldSpec {
             serde_json::from_str(&format!(r#"{{"id": "{id}", "diffusion": 300.0}}"#)).unwrap()
         };
         // An observation of four regions, MRI and CT with a lumen.
         let observed = ObserveSizes {
             dims: PlanSizes::of(&problem).dims,
-            lumen_voxels: 40,
-            groups: 3,
-            pieces: 12,
-            outside: 5,
-            fields: 1,
+            phases: [
+                LumenSizes {
+                    lumen_voxels: 40,
+                    groups: 3,
+                    pieces: 12,
+                    outside: 5,
+                    fields: 1,
+                },
+                LumenSizes::default(),
+            ],
             regions: 5,
             quantities: 8,
             beads: false,
@@ -543,10 +699,19 @@ mod tests {
                     + observe.map_or(0, |o| observe_bytes(&o));
                 // The greater in the pool's steps, as the pool rounds the sum of its buffers.
                 let bound = build.max(arrays).next_multiple_of(POOL_CHUNK);
-                let fit =
-                    |free| ensure_fields_fit(&problem, &fields, cells, observe, precision, free);
-                assert!(fit(bound).is_ok());
-                let refused = fit(bound - 1);
+                let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
+                let fit = |cells, observe: Option<ObserveSizes>, free| {
+                    ensure_run_fits(
+                        &blood(&sizes, &ids),
+                        None,
+                        cells,
+                        observe.as_ref(),
+                        precision,
+                        free,
+                    )
+                };
+                assert!(fit(cells, observe, bound).is_ok());
+                let refused = fit(cells, observe, bound - 1);
                 let Err(VoxelError::Memory { part, needed, free }) = refused else {
                     panic!("{refused:?}");
                 };
@@ -554,20 +719,196 @@ mod tests {
                 assert!(part.starts_with(named), "{part}");
                 if cells.is_some() {
                     // The cells' bytes count: without them the transports fit in one less.
-                    let free = bound - 1;
-                    let without =
-                        ensure_fields_fit(&problem, &fields, None, observe, precision, free);
-                    assert!(without.is_ok());
+                    assert!(fit(None, observe, bound - 1).is_ok());
                 }
                 if observe.is_some() {
                     // The observation's bytes count: without it the rest fits in one less.
-                    let free = bound - 1;
-                    assert!(
-                        ensure_fields_fit(&problem, &fields, cells, None, precision, free).is_ok()
-                    );
+                    assert!(fit(cells, None, bound - 1).is_ok());
                 }
             }
-            assert!(ensure_fields_fit(&problem, &[], None, None, precision, 0).is_ok());
+            // No field: the blood's solve alone, beside the observation.
+            let solve = PhaseNeed {
+                solve: 5 * POOL_CHUNK + 1,
+                ..blood(&sizes, &[])
+            };
+            let fit = |free| ensure_run_fits(&solve, None, None, None, precision, free);
+            assert!(fit(6 * POOL_CHUNK).is_ok());
+            let refused = fit(6 * POOL_CHUNK - 1);
+            let Err(VoxelError::Memory { part, needed, .. }) = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(
+                (part.as_str(), needed),
+                ("the perfusion solve of the blood", 6 * POOL_CHUNK)
+            );
+        }
+    }
+
+    /// The blood's phase of a problem of `sizes` without beads whose solve takes nothing, its
+    /// fields `fields`.
+    fn blood<'a>(sizes: &PlanSizes, fields: &'a [&'a str]) -> PhaseNeed<'a> {
+        PhaseNeed {
+            sizes: *sizes,
+            beads: false,
+            solve: 0,
+            fields,
+        }
+    }
+
+    /// The blood's and the bile's problems of the shipped set 10 trees study at 1000 um with the
+    /// bile phase of the defaults (its `k` 1e-3 um^2).
+    fn set_10_bile() -> Phases {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/studies/voxels");
+        let study = Study::load(dir.join("vessels_10_ged_trees.study.json")).unwrap();
+        let scene = Scene::load(&study.scene).unwrap();
+        let MeshSource::Voxels(mut spec) = scene.mesh else {
+            panic!("not a voxels scene");
+        };
+        spec.voxel_um = 1000.0;
+        let raw = VesselTrees::load(&spec.path).unwrap();
+        let bile: Bile = serde_json::from_value(serde_json::json!({ "k": 1e-3 })).unwrap();
+        crate::bile::assemble(&spec, &study.perfusion.unwrap(), &bile, &raw).unwrap()
+    }
+
+    #[test]
+    fn a_bile_study_that_cannot_fit_is_refused_before_the_solve() {
+        // Set 10 trees at 1000 um with the bile phase, in either precision, with the observation
+        // of four regions, MRI and CT or without. The parts of the run on the device, counted
+        // from the pieces of the memory: the blood's solve; the build of the blood's flows; the
+        // bile's solve beside the blood's flows and their output; the build of the bile's flows
+        // beside the blood's; the steps with both phases' flows and outputs and every field's
+        // transport on its phase's; each with the observation's arrays. With the blood's field
+        // alone the bile's solve beside the blood's flows is the largest: the run fits in its
+        // bytes and is refused one byte below, the error naming the bile's solve, where the
+        // blood's phase alone fits. With the bile's field too the builds and the steps are the
+        // largest at this grid: refused one byte below, the error naming the transport of the
+        // fields of both phases. On a pool of TEST_THREADS threads (.config/nextest.toml).
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(TEST_THREADS)
+            .build()
+            .unwrap();
+        pool.install(bile_study_refused);
+    }
+
+    /// The threads of [`a_bile_study_that_cannot_fit_is_refused_before_the_solve`]'s pool.
+    const TEST_THREADS: usize = 2;
+
+    /// The body of [`a_bile_study_that_cannot_fit_is_refused_before_the_solve`], on its pool.
+    fn bile_study_refused() {
+        let phases = set_10_bile();
+        let (blood_problem, bile_problem) = (&phases.blood, &phases.bile);
+        let field = |id: &str, phase: &str| -> FieldSpec {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "phase": phase, "diffusion": 300.0, "advection": true
+            }))
+            .unwrap()
+        };
+        let (ged, ged_bile) = (field("ged", "blood"), field("ged_bile", "bile"));
+        let (blood, bile) = (PlanSizes::of(blood_problem), PlanSizes::of(bile_problem));
+        // Both phases carry the secretion: the blood's sink, the bile's source.
+        assert!(blood.source && bile.source);
+        let observed = ObserveSizes {
+            dims: blood.dims,
+            phases: [
+                LumenSizes {
+                    lumen_voxels: 400,
+                    groups: 30,
+                    pieces: 120,
+                    outside: 5,
+                    fields: 1,
+                },
+                LumenSizes {
+                    lumen_voxels: 40,
+                    groups: 3,
+                    pieces: 12,
+                    outside: 1,
+                    fields: 1,
+                },
+            ],
+            regions: 5,
+            quantities: 8,
+            beads: false,
+        };
+        for precision in [Precision::Single, Precision::Double] {
+            let held = |sizes: &PlanSizes| {
+                flows_bytes(sizes, &FlowCounts::room(sizes), precision) + output_bytes(sizes)
+            };
+            let transport = |sizes: &PlanSizes| {
+                let room = FlowCounts::room(sizes);
+                transport_bytes(sizes, &room, early_depth(sizes), precision)
+            };
+            let (blood_solve, bile_solve) = (
+                solve_bytes(blood_problem, false, precision).unwrap(),
+                solve_bytes(bile_problem, false, precision).unwrap(),
+            );
+            for observe in [None, Some(observed)] {
+                let o = observe.map_or(0, |o| observe_bytes(&o));
+                let pool = |bytes: u64| (bytes + o).next_multiple_of(POOL_CHUNK);
+                // The blood's field alone: its flows are held through the bile's solve.
+                let solves = [blood_solve, held(&blood) + bile_solve];
+                let steps = held(&blood) + transport(&blood);
+                let build = plan_build_bytes(&blood, false, precision);
+                let need = pool(*solves.iter().max().unwrap());
+                assert!(
+                    need > pool(build.max(steps)) && need > pool(blood_solve),
+                    "{precision:?}: the bile's solve {need}, the transport's {}",
+                    pool(build.max(steps))
+                );
+                let fields = [ged.clone()];
+                let fit = |bile, free| {
+                    ensure_fields_fit(blood_problem, bile, &fields, None, observe, precision, free)
+                };
+                assert!(fit(Some(bile_problem), need).is_ok());
+                let refused = fit(Some(bile_problem), need - 1);
+                let Err(VoxelError::Memory { part, needed, free }) = refused else {
+                    panic!("{precision:?}: {refused:?}");
+                };
+                assert_eq!((needed, free), (need, need - 1));
+                let observing = observe.map_or(
+                    "",
+                    |_| " and the observation of the regions, the MRI and the CT",
+                );
+                assert_eq!(
+                    part,
+                    format!(
+                        "the perfusion solve of the bile beside the blood's transport \
+                         flows{observing}"
+                    )
+                );
+                // Without the bile phase the blood's fits.
+                assert!(fit(None, need - 1).is_ok());
+
+                // Both fields: the bile's flows held with the blood's through the steps, built
+                // beside them. At 1000 um the builds and the steps are the largest part, named
+                // as the transport of both phases' fields.
+                let fields = [ged.clone(), ged_bile.clone()];
+                let steps = steps + held(&bile) + transport(&bile);
+                let builds = build.max(held(&blood) + plan_build_bytes(&bile, false, precision));
+                let need = pool(builds.max(steps));
+                assert!(
+                    need > pool(*solves.iter().max().unwrap()),
+                    "{precision:?}: the transport's {need}, the solves' {solves:?}"
+                );
+                let fit = |free| {
+                    let bile = Some(bile_problem);
+                    ensure_fields_fit(blood_problem, bile, &fields, None, observe, precision, free)
+                };
+                assert!(fit(need).is_ok());
+                let refused = fit(need - 1);
+                let Err(VoxelError::Memory { part, needed, .. }) = refused else {
+                    panic!("{precision:?}: {refused:?}");
+                };
+                assert_eq!(needed, need, "{part}");
+                assert_eq!(
+                    part,
+                    format!(
+                        "the transport of field 'ged' of the blood and field 'ged_bile' of the \
+                         bile{observing} (the build of their flows and their arrays, before the \
+                         depth of their sweeps is known)"
+                    ),
+                    "{precision:?}"
+                );
+            }
         }
     }
 
@@ -587,11 +928,16 @@ mod tests {
         };
         let observed = ObserveSizes {
             dims: sizes.dims,
-            lumen_voxels: 1 << 20,
-            groups: 1 << 16,
-            pieces: 1 << 16,
-            outside: 5,
-            fields: 1,
+            phases: [
+                LumenSizes {
+                    lumen_voxels: 1 << 20,
+                    groups: 1 << 16,
+                    pieces: 1 << 16,
+                    outside: 5,
+                    fields: 1,
+                },
+                LumenSizes::default(),
+            ],
             regions: 5,
             quantities: 8,
             beads: false,
@@ -602,7 +948,14 @@ mod tests {
             let observe = observe_bytes(&observed);
             assert!(observe >= POOL_CHUNK, "{observe}");
             let fit = |observed: Option<&ObserveSizes>, free: u64| {
-                ensure_transport_fits(&sizes, false, &["ged"], None, observed, precision, free)
+                ensure_run_fits(
+                    &blood(&sizes, &["ged"]),
+                    None,
+                    None,
+                    observed,
+                    precision,
+                    free,
+                )
             };
             // Their sum in the pool's steps.
             let pool = |bytes: u64| bytes.next_multiple_of(POOL_CHUNK);

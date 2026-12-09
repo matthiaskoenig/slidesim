@@ -1,4 +1,4 @@
-<svg class="vx-fig" viewBox="0 30 840 344" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The coupling over one split step from t to t plus tau. Step 1: the blood field ged is transported over the first half step. Step 2, to come: the bile field ged_bile over the first half step. Step 3: the cell models over the whole step, each voxel closed, with ged_ext linked to the blood and ged_bi to the bile. Step 4: the blood field takes the rest of the conservation law's total and is transported over the second half step. Step 5, to come: the bile field takes the model's ged_bi exactly and is transported over the second half step.">
+<svg class="vx-fig" viewBox="0 30 840 344" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="The coupling over one split step from t to t plus tau. Step 1: the blood field ged is transported over the first half step. Step 2: the bile field ged_bile over the first half step. Step 3: the cell models over the whole step, each voxel closed, with ged_ext linked to the blood and ged_bi to the bile. Step 4: the blood field takes the rest of the conservation law's total and is transported over the second half step. Step 5: the bile field takes the model's ged_bi exactly and is transported over the second half step.">
   <style>
     .vx-fig text { font-family: var(--vx-font, system-ui), sans-serif; font-size: 13px; fill: var(--vx-ink, #1f1f1f); text-anchor: middle; }
     .vx-fig text.s { font-size: 13px; fill: var(--vx-soft, #5f5f5c); }
@@ -58,11 +58,11 @@
   <text class="k" x="663" y="71">4. blood over τ/2</text>
   <rect class="tis t-tis" style="stroke-width:1.5" x="240" y="154" width="560" height="44" rx="4"/>
   <text class="k" x="440" y="181">3. cell models over τ, ged_ext linked</text>
-  <rect class="vw t-w dash" style="stroke-width:1.2" x="640" y="162" width="148" height="28" rx="3"/>
+  <rect class="vw t-w" style="stroke-width:1.2" x="640" y="162" width="148" height="28" rx="3"/>
   <text class="s" x="714" y="181">ged_bi linked</text>
-  <rect class="vw t-w dash" style="stroke-width:1.5" x="240" y="264" width="274" height="44" rx="4"/>
+  <rect class="vw t-w" style="stroke-width:1.5" x="240" y="264" width="274" height="44" rx="4"/>
   <text class="k" x="377" y="291">2. bile over τ/2</text>
-  <rect class="vw t-w dash" style="stroke-width:1.5" x="526" y="264" width="274" height="44" rx="4"/>
+  <rect class="vw t-w" style="stroke-width:1.5" x="526" y="264" width="274" height="44" rx="4"/>
   <text class="k" x="663" y="291">5. bile over τ/2</text>
   <path class="soft" style="stroke-width:1.4" d="M500 88V110H254V144"/>
   <path class="f-soft" d="M254 152L250 144L258 144Z"/>
@@ -70,10 +70,10 @@
   <path class="soft" style="stroke-width:1.4" d="M786 154V134H540V98"/>
   <path class="f-soft" d="M540 90L536 98L544 98Z"/>
   <text class="s" x="663" y="128">the rest of the law's total</text>
-  <path class="soft dash" style="stroke-width:1.4" d="M500 264V240H254V208"/>
+  <path class="soft" style="stroke-width:1.4" d="M500 264V240H254V208"/>
   <path class="f-soft" d="M254 200L250 208L258 208Z"/>
   <text class="s" x="377" y="234">bile u</text>
-  <path class="soft dash" style="stroke-width:1.4" d="M786 198V228H540V254"/>
+  <path class="soft" style="stroke-width:1.4" d="M786 198V228H540V254"/>
   <path class="f-soft" d="M540 262L536 254L544 254Z"/>
   <text class="s" x="663" y="218">the model's ged_bi, exactly</text>
   <path class="soft" style="stroke-width:1.2" d="M240 338H812"/>

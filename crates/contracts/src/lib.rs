@@ -31,10 +31,11 @@ pub use scene::{
     ZonationSpec, schema_scene,
 };
 pub use study::{
-    Bile, BoundarySpec, CellParameter, CellSolverKind, CellsSpec, Coefficient, Condition,
-    DEFAULT_LINEAR_RTOL, Direction, FieldSpec, MeshOptions, Perfusion, Phase, PressureBoundary,
-    RasterOptions, Replace, ResultOptions, STUDY_VERSION, SolverOptions, SpeciesLink, Study, Table,
-    TerminalTree, TimeSpec, VolumeLink, check_cells, check_maps, schema_study,
+    BILE_K_UM2, Bile, BoundarySpec, CellParameter, CellSolverKind, CellsSpec, Coefficient,
+    Condition, DEFAULT_LINEAR_RTOL, Direction, FieldSpec, MeshOptions, Perfusion, Phase,
+    PressureBoundary, RasterOptions, Replace, ResultOptions, STUDY_VERSION, SolverOptions,
+    SpeciesLink, Study, Table, TerminalTree, TimeSpec, VolumeLink, check_cells, check_maps,
+    schema_study,
 };
 pub use summary::{
     Attempts, BalanceSummary, BuildsSummary, CellsSummary, FieldSummary, ImbalanceSummary,
@@ -45,12 +46,14 @@ pub use voxel::{
     CHUNK, CURVE_TIMES_LIMIT, CtAgent, CtProtocol, DEFAULT_CURVE_DT, GADOXETATE_R1_CELLS,
     ImageOutput, Inflow, MriAgent, MriProtocol, Precision, REGIONS_LIMIT, SINGLE_CELLS_RTOL_MIN,
     Shares, VoxelField, VoxelOptions, VoxelRegion, VoxelSpec, VoxelTerminals,
-    ZIEMIAN_2021_BLOOD_R1, check_cells_precision, check_fem, check_voxel_bile, check_voxel_cells,
-    check_voxel_perfusion, check_voxels, grid_dims, level_dims, names_voxel_scene, voxel_field,
+    ZIEMIAN_2021_BLOOD_R1, check_bile, check_cells_precision, check_fem, check_voxel_bile,
+    check_voxel_cells, check_voxel_perfusion, check_voxels, grid_dims, level_dims,
+    names_voxel_scene, voxel_field,
 };
 pub use voxel_summary::{
-    DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION, VoxelCellsSummary,
-    VoxelCellsTimings, VoxelDevice, VoxelObservationSummary, VoxelObservationTimings,
+    BileTerminalFlow, DeviceChoice, DeviceSummary, TagFlow, TerminalFlow, VOXEL_SUMMARY_VERSION,
+    VoxelBileSummary, VoxelCellsSummary, VoxelCellsTimings, VoxelDevice, VoxelFluidBalance,
+    VoxelLumenCounts, VoxelLumenPhases, VoxelObservationSummary, VoxelObservationTimings,
     VoxelPerfusionSummary, VoxelPhases, VoxelSummary, VoxelTransportSummary, VoxelTransportTimings,
     schema_voxel_summary,
 };

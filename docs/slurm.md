@@ -87,7 +87,7 @@ after such a migration, remove `deps/install/native-opt` and run the setup again
 ## One run
 
 ```bash
-scripts/slurm/submit.sh run STUDY OUT [PRECISION [VOXEL_UM]]
+scripts/slurm/submit.sh run STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]]
 ```
 
 ```bash
@@ -102,12 +102,15 @@ GPU=any scripts/slurm/submit.sh run studies/trees_cells_100.study.json cells-100
 
 `submit.sh` prints the job ID; `squeue --me` shows the job, and its log is
 `$LOG_DIR/slidesim-run-<job ID>.out`. `STUDY` is a study of a voxels scene; `OUT` the output
-directory, a relative one under `RUNS_DIR`. `PRECISION` (`single` or `double`) and `VOXEL_UM`
-change the study's `voxel.precision` and the scene's `voxel_um` without editing them; `-` keeps
-the study's. `submit.sh` checks them before it submits: the study exists, the precision is
-`single`, `double` or `-`, the voxel size a number. `run.sbatch` can also be submitted with
-`sbatch` and options of one's own, its arguments then also as the environment variables
-`SLIDESIM_STUDY`, `SLIDESIM_OUT`, `SLIDESIM_PRECISION` and `SLIDESIM_VOXEL_UM`.
+directory, a relative one under `RUNS_DIR`. `PRECISION` (`single` or `double`), `VOXEL_UM` and
+`VESSELS` change the study's `voxel.precision`, the scene's `voxel_um` and the scene's vessel set
+(its `mesh.path`, a relative one under the site's `VESSELS_DIR`, by default
+`$SLIDESIM_PREFIX/vessels`) without editing them, so a study of set 10 runs on set 1000 alike; `-`
+keeps the study's. `submit.sh` checks them before it submits: the study exists, the precision is
+`single`, `double` or `-`, the voxel size a number, the vessel set a directory. `run.sbatch` can
+also be submitted with `sbatch` and options of one's own, its arguments then also as the
+environment variables `SLIDESIM_STUDY`, `SLIDESIM_OUT`, `SLIDESIM_PRECISION`, `SLIDESIM_VOXEL_UM`
+and `SLIDESIM_VESSELS`.
 
 The job runs `slidesim run --device cuda --threads $SLURM_CPUS_PER_TASK`. The output directory
 holds:
@@ -197,7 +200,7 @@ observation's images, against 4.4 GB) to Lustre.
 scripts/slurm/submit.sh array scripts/slurm/smoke.list
 ```
 
-A list holds one run per line, `STUDY OUT [PRECISION [VOXEL_UM]]`, split at blanks (so no
+A list holds one run per line, `STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]]`, split at blanks (so no
 blanks in the paths), its relative studies relative to the list's directory; `#` starts a
 comment, and carriage returns (a list written on Windows) are dropped. `submit.sh` checks every
 line before it submits, sizes the array to the list
@@ -211,6 +214,53 @@ studies/trees_cells.study.json cells-400um single 400
 studies/trees_cells.study.json cells-200um single 200
 studies/trees_cells.study.json cells-100um single 100
 ```
+
+A sweep over vessel sets is a list of the same study with different `VESSELS`, each a directory
+of `VESSELS_DIR` holding a set's `graphs/`. `scripts/slurm/bile.list` runs the hepatobiliary study
+on sets 10, 100 and 1000 at 100 um ([The hepatobiliary runs](#the-hepatobiliary-runs)):
+
+```text
+bile_100um.study.json bile/10-100um single 100
+bile_100um.study.json bile/100-100um single 100 Rectangle_quad_100
+bile_100um.study.json bile/1000-100um single 100 Rectangle_quad_1000
+```
+
+## The hepatobiliary runs
+
+The shipped bile study ([Gadoxetate](methods/voxel/gadoxetate.md)) on vessel sets 10, 100 and
+1000 at 100 um, one A100 80 GB each. The run's early check, before the perfusion, counts the
+transport of the two fields with the cells and the observation as the largest need: 37.3 GB for
+set 10, 37.5 GB for set 100 and 44.0 GB for set 1000 (186.6, 187.4 and 220.1 bytes per voxel; set
+1000's well links take the rest), measured from its refusals on an RTX 4090 with 24.8 GB free. The
+runs' peaks stayed below (36.96, 37.10 and 43.63 GB), so each set also fits an L40S of 48 GB, but
+none an RTX 4090. Sets 100 and 1000 come from the vessel trees' repository, their `graphs/` copied
+under `VESSELS_DIR`:
+
+```bash
+# On the workstation, from the directory of the trees' sets, for sets 100 and 1000:
+rsync -a --mkpath Rectangle_quad_1000/graphs 'cluster:/path/to/prefix/vessels/Rectangle_quad_1000/'
+# On the login node:
+GPU=a100 RUN_MEM=64G RUN_TIME=02:00:00 scripts/slurm/submit.sh array scripts/slurm/bile.list
+```
+
+`scripts/slurm/bile_100um.study.json` is the shipped study but for its images: at 100 um every
+image from level 1 at each of the 181 output times would write some 65 GB
+([Store](methods/voxel/store.md#the-pyramids)), so it writes the fields, the hepatocytes' agent
+and the MRI from level 2 every 10 s, from level 1 every 60 s and every image from level 0 at 0
+and 1800 s.
+
+Measured on 2026-12-08 (array 1699232, 16 CPUs per task; the host peak is `Maximum resident set
+size` of `run.log`, in GB of 1e9 bytes):
+
+| Set | Job | Run's total | Device peak | `nvidia-smi` at most | Host peak | Store |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10 | 34 min | 2033 s | 36.96 GB | 36043 MiB | 18.3 GB | 19.73 GB |
+| 100 | 38 min | 2267 s | 37.10 GB | 36099 MiB | 18.9 GB | 20.00 GB |
+| 1000 | 45 min | 2699 s | 43.63 GB | 42331 MiB | 19.5 GB | 20.04 GB |
+
+The transport takes three quarters of each run (1518 to 2077 s for 7200 steps of two fields), the
+output most of the rest (405 to 528 s); the phases and the results are in [The hepatobiliary
+runs](methods/voxel/gadoxetate.md#the-hepatobiliary-runs).
 
 ## Fetching and viewing a run
 

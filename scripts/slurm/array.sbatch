@@ -5,7 +5,7 @@
 # A job array of voxel runs, one GPU per task (docs/slurm.md): task i runs the i-th run of LIST
 # (counted from 0) with run.sbatch.
 # Usage: array.sbatch LIST, or the environment variable SLIDESIM_LIST.
-# LIST holds one run per line, `STUDY OUT [PRECISION [VOXEL_UM]]` as the arguments of
+# LIST holds one run per line, `STUDY OUT [PRECISION [VOXEL_UM [VESSELS]]]` as the arguments of
 # run.sbatch, split at blanks (so no blanks in the paths); a relative STUDY is relative to the
 # list's directory, `#` starts a comment line, and carriage returns are dropped. Submit it with
 # scripts/slurm/submit.sh array LIST, which sizes the array to the list.
@@ -25,4 +25,5 @@ read_list "$LIST"
 read -r -a run <<<"${RUNS[$TASK]}"
 [[ "${run[0]}" == /* ]] || run[0]="$(dirname "$LIST")/${run[0]}"
 echo "task $TASK of $LIST: ${run[*]}"
-exec bash "$REPO/scripts/slurm/run.sbatch" "${run[0]}" "${run[1]}" "${run[2]:--}" "${run[3]:--}"
+exec bash "$REPO/scripts/slurm/run.sbatch" "${run[0]}" "${run[1]}" "${run[2]:--}" "${run[3]:--}" \
+  "${run[4]:--}"

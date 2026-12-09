@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 
+use contracts::{MeshSource, Phase, Scene};
 use vessels::fixture::{FixtureSchema, write_fixture};
 use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 use voxel::clip::{MIN_PIECE_OVER_VOXEL, clip_segment, meets_box};
@@ -16,6 +17,9 @@ use common::entries::{A_LEFT_OUT, A_PATHS, A_SEGMENTS, VOXEL_UM, three_entries_v
 
 /// The viscosity of blood the study uses for the tissue and the vessels, in Pa s.
 const MU: f64 = 0.0024;
+
+/// The viscosity of bile in Pa s, the bile phase's default.
+const BILE_MU: f64 = 0.001;
 
 /// An empty directory of its own for one test, under cargo's temporary directory of the tests.
 fn scratch(name: &str) -> PathBuf {
@@ -121,7 +125,7 @@ fn a_diagonal_segment_keeps_its_true_length() {
     let (a, b, r) = ([10.0; 3], [390.0; 3], 20.0);
     let grid = cube(4);
     let raw = arterial(a, vec![segment(a, b, r)], &[]);
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
 
     let length = distance(a, b);
     let voxels: Vec<Option<u64>> = graph.nodes.iter().map(|n| n.voxel).collect();
@@ -188,8 +192,13 @@ fn slivers_merge_into_their_neighbour() {
     assert!(sliver < 2.0, "the middle piece is a sliver: {sliver}");
 
     let floor = MIN_PIECE_OVER_VOXEL * grid.voxel_um;
-    let graph =
-        VesselGraph::rasterize(&arterial(a, vec![segment(a, b, 5.0)], &[]), &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(
+        &arterial(a, vec![segment(a, b, 5.0)], &[]),
+        &grid,
+        MU,
+        Phase::Blood,
+    )
+    .unwrap();
     assert_eq!(graph.nodes.len(), 2, "the sliver is merged");
     for node in &graph.nodes {
         assert!(node.length_um >= floor, "{} < {floor}", node.length_um);
@@ -207,8 +216,13 @@ fn slivers_merge_into_their_neighbour() {
 
     // A whole segment shorter than the floor stays one node, across a voxel face.
     let (a, b) = ([95.0, 50.0, 50.0], [105.0, 50.0, 50.0]);
-    let graph =
-        VesselGraph::rasterize(&arterial(a, vec![segment(a, b, 5.0)], &[]), &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(
+        &arterial(a, vec![segment(a, b, 5.0)], &[]),
+        &grid,
+        MU,
+        Phase::Blood,
+    )
+    .unwrap();
     assert_eq!(graph.nodes.len(), 1);
     assert!((graph.nodes[0].length_um - 10.0).abs() < 1e-12);
     assert!(graph.edges.is_empty());
@@ -242,7 +256,13 @@ fn pieces_run_end_to_end_along_their_segment() {
 
 /// The graph of a single arterial segment from `a` to `b` on `grid`, rooted at `a`.
 fn single(grid: &Grid, a: [f64; 3], b: [f64; 3]) -> VesselGraph {
-    VesselGraph::rasterize(&arterial(a, vec![segment(a, b, 5.0)], &[]), grid, MU).unwrap()
+    VesselGraph::rasterize(
+        &arterial(a, vec![segment(a, b, 5.0)], &[]),
+        grid,
+        MU,
+        Phase::Blood,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -310,7 +330,7 @@ fn segments_meeting_on_an_upper_face_link_and_a_terminal_there_is_in_the_box() {
         vec![segment(root, face, 10.0), segment(face, back, 5.0)],
         &[back],
     );
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     assert_eq!(graph.roots.len(), 1);
     assert_eq!(graph.edges.len(), graph.nodes.len() - 1);
     assert!(reachable(&graph, graph.roots[0].node).iter().all(|&s| s));
@@ -318,7 +338,7 @@ fn segments_meeting_on_an_upper_face_link_and_a_terminal_there_is_in_the_box() {
     // A terminal on the face, at the end of the first segment, sits on its last piece, in the
     // last voxel along x.
     let raw = arterial(root, vec![segment(root, face, 10.0)], &[face]);
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     let node = graph.terminals[0].node as usize;
     assert_eq!(node, graph.nodes.len() - 1);
     assert_eq!(graph.nodes[node].voxel, Some(grid.index([3, 0, 0]) as u64));
@@ -326,7 +346,7 @@ fn segments_meeting_on_an_upper_face_link_and_a_terminal_there_is_in_the_box() {
     let past = [400.5, 50.0, 50.0];
     let raw = arterial(root, vec![segment(root, past, 10.0)], &[past]);
     assert!(matches!(
-        VesselGraph::rasterize(&raw, &grid, MU),
+        VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood),
         Err(VoxelError::Terminal {
             tree: TreeId::A,
             ..
@@ -340,7 +360,7 @@ fn a_segment_of_length_zero_and_positions_not_finite_are_errors_naming_them() {
     let (p, q) = ([50.0; 3], [350.0, 50.0, 50.0]);
 
     let raw = arterial(p, vec![segment(p, q, 5.0), segment(q, q, 5.0)], &[]);
-    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    let error = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap_err();
     assert!(matches!(
         error,
         VoxelError::Topology {
@@ -353,7 +373,7 @@ fn a_segment_of_length_zero_and_positions_not_finite_are_errors_naming_them() {
 
     let nan = [f64::NAN, 50.0, 50.0];
     let raw = arterial(p, vec![segment(p, q, 5.0), segment(q, nan, 5.0)], &[]);
-    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    let error = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap_err();
     assert!(matches!(error, VoxelError::Vessels(_)), "{error:?}");
     let message = error.to_string();
     assert!(
@@ -362,7 +382,7 @@ fn a_segment_of_length_zero_and_positions_not_finite_are_errors_naming_them() {
     );
 
     let raw = arterial(p, vec![segment(p, q, 5.0)], &[[f64::INFINITY, 50.0, 50.0]]);
-    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    let error = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap_err();
     assert!(matches!(
         error,
         VoxelError::Terminal {
@@ -381,7 +401,7 @@ fn each_tree_splits_into_a_tree_per_root() {
     let raw = VesselTrees::load(&dir).unwrap();
     // The fixture spreads the trees 100 mm apart along x, each within 40 mm of its hub.
     let grid = Grid::new([[0.0; 3], [240_000.0, 30_000.0, 10_000.0]], 1000.0).unwrap();
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
 
     // A root per segment leaving the hub, the fixture's root point; the biliary tree has none.
     let trees = [TreeId::A, TreeId::P, TreeId::V];
@@ -452,7 +472,7 @@ fn bifurcations_link_parent_to_children() {
         ],
         &[up, down],
     );
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     let degree = degrees(&graph);
 
     // The parent's last piece ends at the hub: in voxel (3, 2, 0), of the parent's radius.
@@ -525,7 +545,7 @@ fn a_root_on_a_single_piece_segment_holds_it_through_the_whole_piece() {
     // segment's far end, so the root's conductance is that of the whole segment.
     let (root, tip, r) = ([200.0, 500.0, 500.0], [600.0, 800.0, 500.0], 15.0);
     let raw = arterial(root, vec![segment(root, tip, r)], &[]);
-    let graph = VesselGraph::rasterize(&raw, &coarse_row(1), MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &coarse_row(1), MU, Phase::Blood).unwrap();
 
     assert_eq!(graph.nodes.len(), 1, "one piece");
     assert!(graph.edges.is_empty());
@@ -551,7 +571,7 @@ fn a_single_piece_child_links_through_its_whole_piece() {
         vec![segment(root, hub, r_parent), segment(hub, tip, r_child)],
         &[tip],
     );
-    let graph = VesselGraph::rasterize(&raw, &coarse_row(3), MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &coarse_row(3), MU, Phase::Blood).unwrap();
 
     let child = (graph.nodes.iter())
         .position(|n| n.radius_um == r_child)
@@ -616,7 +636,7 @@ fn a_y_bifurcation_splits_its_flow_as_the_exact_poiseuille_network() {
     );
     for voxel_um in [100.0, 40.0] {
         let grid = Grid::new([[0.0; 3], [800.0, 800.0, 400.0]], voxel_um).unwrap();
-        let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+        let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
         // The tree solved directly: the root through its conductance, each terminal node at
         // its terminal's pressure (its pressure point is the terminal point).
         let n = graph.nodes.len();
@@ -716,7 +736,7 @@ fn a_segment_leaving_the_box_is_clipped() {
     // A tree leaving the box keeps the length inside it.
     let (a, b) = ([50.0, 50.0, 50.0], [550.0, 50.0, 50.0]);
     let raw = arterial(a, vec![segment(a, b, 10.0)], &[]);
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     let total: f64 = graph.nodes.iter().map(|n| n.length_um).sum();
     assert!((total - 350.0).abs() < 1e-9, "{total}");
     assert_eq!(graph.nodes.len(), 4);
@@ -728,7 +748,7 @@ fn a_terminal_outside_the_box_is_an_error_naming_it() {
     let grid = Grid::new([[0.0; 3], [400.0, 100.0, 100.0]], 100.0).unwrap();
     let (a, b) = ([50.0, 50.0, 50.0], [550.0, 50.0, 50.0]);
     let raw = arterial(a, vec![segment(a, b, 10.0)], &[b]);
-    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    let error = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap_err();
     let VoxelError::Terminal { tree, at_um, .. } = &error else {
         panic!("not a terminal error: {error:?}")
     };
@@ -750,7 +770,7 @@ fn a_cycle_is_a_topology_error_naming_the_tree() {
         &[],
     );
     raw.trees[0].id = TreeId::P;
-    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    let error = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap_err();
     assert!(
         matches!(
             error,
@@ -772,7 +792,7 @@ fn a_segment_not_reached_from_the_root_is_a_topology_error() {
     let (p, q) = ([50.0; 3], [350.0, 50.0, 50.0]);
     let (s, t) = ([50.0, 350.0, 50.0], [350.0, 350.0, 50.0]);
     let raw = arterial(p, vec![segment(p, q, 5.0), segment(s, t, 5.0)], &[]);
-    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    let error = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap_err();
     assert!(matches!(
         error,
         VoxelError::Topology {
@@ -788,7 +808,7 @@ fn a_segment_not_reached_from_the_root_is_a_topology_error() {
     // Nor is a tree with segments and no root.
     let mut raw = arterial(p, vec![segment(p, q, 5.0)], &[]);
     raw.trees[0].root = None;
-    let error = VesselGraph::rasterize(&raw, &grid, MU).unwrap_err();
+    let error = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap_err();
     assert!(matches!(
         error,
         VoxelError::Topology {
@@ -807,7 +827,7 @@ fn the_radius_comes_from_the_volume_where_the_file_states_none() {
     let (r, length) = (20.0, 300.0);
     raw.trees[0].segments[0].radius_mm = None;
     raw.trees[0].segments[0].volume_l = PI * r * r * length * 1e-9 / vessels::VOLUME_UNIT_MM3;
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     for node in &graph.nodes {
         assert!((node.radius_um - r).abs() < 1e-9, "{}", node.radius_um);
     }
@@ -832,7 +852,7 @@ fn set_10_rasterizes_to_three_trees_entering_the_fem_box() {
     let raw = VesselTrees::load(&dir).unwrap();
     let (lower, upper) = ([0.0; 3], [100_000.0, 100_000.0, 20_000.0]);
     let grid = Grid::new([lower, upper], 1000.0).unwrap();
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
 
     assert_eq!(graph.edges.len(), graph.nodes.len() - 3);
     let terminals = (raw.terminals.iter())
@@ -932,6 +952,44 @@ fn set_10_rasterizes_to_three_trees_entering_the_fem_box() {
     }
 }
 
+#[test]
+fn the_bile_graph_holds_the_biliary_tree_alone() {
+    // The box, the voxel and the vessel set of the set 10 trees scene.
+    let scene = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/voxels/vessels_10_ged_trees.scene.json");
+    let MeshSource::Voxels(spec) = Scene::load(&scene).unwrap().mesh else {
+        panic!("not a voxels scene");
+    };
+    let raw = VesselTrees::load(&spec.path).unwrap();
+    let grid = Grid::new(spec.bounds_um, spec.voxel_um).unwrap();
+    assert_eq!(grid.voxel_um, 400.0);
+    let bile = VesselGraph::rasterize(&raw, &grid, BILE_MU, Phase::Bile).unwrap();
+
+    // As docs/methods/voxel/geometry.md states them: 951 pieces, 30 of them outside the box.
+    assert_eq!(bile.nodes.len(), 951);
+    assert_eq!(bile.nodes.iter().filter(|n| n.voxel.is_none()).count(), 30);
+    assert!(bile.nodes.iter().all(|n| n.tree == TreeId::B));
+    assert_eq!(bile.edges.len(), bile.nodes.len() - 1);
+    assert_eq!(bile.roots.len(), 1);
+    assert_eq!(bile.roots[0].tree, TreeId::B);
+    let seen = reachable(&bile, bile.roots[0].node);
+    assert!(seen.iter().all(|&s| s), "every piece hangs from B's root");
+    let terminals = raw.terminals.iter().filter(|t| t.tree == TreeId::B).count();
+    assert_eq!(terminals, 11);
+    assert_eq!(bile.terminals.len(), terminals);
+    assert!(bile.terminals.iter().all(|t| t.tree == TreeId::B));
+    let degree = degrees(&bile);
+    assert!(bile.terminals.iter().all(|t| degree[t.node as usize] == 1));
+
+    // The blood's graph of the same set holds A, P and V alone, and none of B's pieces.
+    let blood = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
+    let mut trees: Vec<TreeId> = blood.nodes.iter().map(|n| n.tree).collect();
+    trees.dedup();
+    assert_eq!(trees, [TreeId::A, TreeId::P, TreeId::V]);
+    assert_eq!(blood.roots.len(), 3);
+    assert!(blood.terminals.iter().all(|t| t.tree != TreeId::B));
+}
+
 /// The resistance over `8 mu / pi` from the root of `node`'s tree to the pressure point of `node`:
 /// the root's conductance and those of the edges on the way, in series.
 fn resistance_from_root(graph: &VesselGraph, node: u32) -> f64 {
@@ -955,7 +1013,7 @@ fn a_root_outside_the_box_feeds_the_part_outside_as_a_node_without_a_voxel() {
     let mut raw = arterial(root, vec![segment(root, end, r)], &[]);
     raw.node_pressures_pa
         .insert((TreeId::A, mm(root).map(f64::to_bits)), 9000.0);
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     assert_eq!(graph.roots.len(), 1);
     let root = graph.roots[0];
     assert_eq!(root.pressure_pa, Some(9000.0), "the root's own pressure");
@@ -994,7 +1052,7 @@ fn a_root_outside_the_box_feeds_the_part_outside_as_a_node_without_a_voxel() {
         vec![segment(joint, end, r), segment(root, joint, 20.0)],
         &[],
     );
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     assert_eq!(graph.roots.len(), 1);
     assert_eq!(graph.roots[0].pressure_pa, None);
     let without_voxel = graph.nodes.iter().filter(|n| n.voxel.is_none()).count();
@@ -1021,6 +1079,7 @@ fn a_root_inside_the_box_is_coupled_through_the_half_of_its_piece() {
         &arterial(root, vec![segment(root, end, 10.0)], &[]),
         &grid,
         MU,
+        Phase::Blood,
     )
     .unwrap();
     let root = graph.roots[0];
@@ -1065,7 +1124,7 @@ fn a_tree_leaving_the_box_and_entering_it_again_or_twice_through_one_vessel_is_o
         vec![segment(root, out, 5.0), segment(out, back, 5.0)],
         &[back],
     );
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     assert_eq!(graph.roots.len(), 1);
     assert_eq!(outside_inside_entries(&graph).0, 5);
     assert_eq!(outside_inside_entries(&graph).2, 1);
@@ -1090,7 +1149,7 @@ fn a_tree_leaving_the_box_and_entering_it_again_or_twice_through_one_vessel_is_o
         ],
         &[left, right],
     );
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     assert_eq!(graph.roots.len(), 1);
     assert_eq!(graph.nodes[graph.roots[0].node as usize].voxel, None);
     // The shared vessel of 100 um is one piece outside, the heads of the branches of 100.7 um
@@ -1114,7 +1173,7 @@ fn a_tree_leaving_the_box_and_entering_it_again_or_twice_through_one_vessel_is_o
         vec![segment(hub, left, 5.0), segment(hub, right, 3.0)],
         &[left, right],
     );
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     assert_eq!(graph.roots.len(), 2);
     assert_eq!(outside_inside_entries(&graph), (4, 4, 2));
     for root in &graph.roots {
@@ -1148,7 +1207,7 @@ fn a_terminal_on_a_face_of_the_box_reached_from_outside_ends_its_vessel_there() 
         ([200.0, 50.0, 330.0], [200.0, 50.0, 100.0]),
     ] {
         let raw = arterial(root, vec![segment(root, face, r)], &[face]);
-        let graph = VesselGraph::rasterize(&raw, &grid, MU)
+        let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood)
             .unwrap_or_else(|e| panic!("{root:?} to {face:?}: {e}"));
         assert_eq!(graph.roots.len(), 1);
         assert!(graph.nodes.iter().all(|node| node.voxel.is_none()));
@@ -1168,7 +1227,7 @@ fn a_terminal_on_a_face_of_the_box_reached_from_outside_ends_its_vessel_there() 
     // Along an upper face, which holds no voxel, to a terminal on it: pieces without a voxel.
     let (root, face) = ([50.0, 100.0, 50.0], [350.0, 100.0, 50.0]);
     let raw = arterial(root, vec![segment(root, face, r)], &[face]);
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
     assert_eq!(graph.nodes.len(), 3);
     assert!(graph.nodes.iter().all(|node| node.voxel.is_none()));
 }
@@ -1176,7 +1235,7 @@ fn a_terminal_on_a_face_of_the_box_reached_from_outside_ends_its_vessel_there() 
 #[test]
 fn a_tree_branching_outside_the_box_enters_it_three_times_through_nodes_without_voxels() {
     let (grid, raw) = three_entries_vessels();
-    let graph = VesselGraph::rasterize(&raw, &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(&raw, &grid, MU, Phase::Blood).unwrap();
 
     // One root per tree, at its root point, and a forest each root reaches all of its tree.
     let trees: Vec<TreeId> = graph.roots.iter().map(|root| root.tree).collect();
@@ -1257,8 +1316,13 @@ fn a_graph_on_a_grid_past_32_bits_places_its_pieces_by_64_bit_voxels() {
         [3_999_910.0, 3_999_990.0, 10.0],
         [3_999_990.0, 3_999_990.0, 10.0],
     );
-    let graph =
-        VesselGraph::rasterize(&arterial(a, vec![segment(a, b, 5.0)], &[]), &grid, MU).unwrap();
+    let graph = VesselGraph::rasterize(
+        &arterial(a, vec![segment(a, b, 5.0)], &[]),
+        &grid,
+        MU,
+        Phase::Blood,
+    )
+    .unwrap();
     assert_eq!(graph.nodes.len(), 5, "voxels 199995 to 199999 along x");
     for node in &graph.nodes {
         let at = grid.voxel_of(node.centre_um).unwrap();

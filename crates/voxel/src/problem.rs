@@ -9,25 +9,34 @@
 //! no vessel nodes; in the trees mode ([`VoxelTerminals::Trees`]) each root of a tree is a
 //! Dirichlet point at its root pressure and each terminal node is coupled to the voxels of a
 //! ball around it by a well ([`crate::Well`]).
+//!
+//! The bile's problem ([`PerfusionProblem::assemble_bile`]) is the same problem on the bile phase:
+//! the tissue's permeability to bile, the biliary tree B with its wells and its root, and the
+//! secretion of the tissue as a volume source in the right-hand side, which the blood's problem
+//! takes as the matching sink ([`PerfusionProblem::with_secretion`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::f64::consts::PI;
 use std::sync::Arc;
 
 use contracts::{
-    Coefficient, ContractError, Perfusion, TerminalTree, VoxelSpec, VoxelTerminals,
-    check_voxel_perfusion,
+    Bile, Coefficient, ContractError, Perfusion, Phase, TerminalTree, VoxelSpec, VoxelTerminals,
+    check_bile, check_voxel_perfusion,
 };
 use rayon::prelude::*;
 use vessels::{Capsule, TreeId, VesselTrees};
 
+use crate::bile::Secreting;
 use crate::fractions::voxel_ranges;
 use crate::graph::{TerminalPoint, lumen_capsules, terminal_points};
+use crate::perfusion::VolumeSource;
+use crate::reduce::{Accumulator, Neumaier, grid_sum};
 use crate::wells::Wells;
 use crate::{Fractions, Grid, VesselGraph, VoxelError};
 
-/// The steady perfusion problem of a voxel scene: the coefficients of the pressure system, built
-/// once per run by [`PerfusionProblem::assemble`].
+/// The steady perfusion problem of a voxel scene: the coefficients of the pressure system of a
+/// phase, built once per run, the blood's by [`PerfusionProblem::assemble`] and, in a study with
+/// the bile phase, the bile's by [`PerfusionProblem::assemble_bile`].
 ///
 /// Every per-voxel array runs over the voxels of `grid` in the order of their indices
 /// ([`Grid::index`]).
@@ -67,8 +76,22 @@ pub struct PerfusionProblem {
     /// root's pressure in the vessel set ([`crate::Root::pressure_pa`]). Empty in the beads mode.
     pub root_pa: Vec<f64>,
     /// The voxels' lumen and tissue fractions: the trees' lumen carved where the scene asks for
-    /// it ([`VoxelSpec::carve_lumen`]), else tissue 1 everywhere.
-    pub fractions: Fractions,
+    /// it ([`VoxelSpec::carve_lumen`]), else tissue 1 everywhere. The bile's problem shares the
+    /// blood's.
+    pub fractions: Arc<Fractions>,
+    /// The phase whose pressures the problem solves: the blood, through the arterial, portal and
+    /// venous trees, or the bile, through the biliary tree.
+    pub phase: Phase,
+    /// The volume the tissue of each voxel adds to the phase (the bile's secretion) or takes from
+    /// it (the blood's loss of the same water), in the right-hand side of the pressure system:
+    /// the voxels' out-flows exceed their in-flows by it. `None` for none
+    /// ([`PerfusionProblem::with_secretion`]).
+    pub volume_source: Option<VolumeSource>,
+    /// The study's bile section where the problem is the bile's ([`Phase::Bile`]): its
+    /// `fraction` is the share of the tissue a field of the bile phase lives in
+    /// ([`contracts::voxel_field`]). `None` for the blood's problem, each of whose fields gives
+    /// its own share (its `porosity`).
+    pub bile: Option<Bile>,
 }
 
 impl PerfusionProblem {
@@ -118,16 +141,16 @@ impl PerfusionProblem {
                 (empty, terminal_points(raw, &grid)?)
             }
             VoxelTerminals::Trees => (
-                VesselGraph::rasterize(raw, &grid, perfusion.viscosity)?,
+                VesselGraph::rasterize(raw, &grid, perfusion.viscosity, Phase::Blood)?,
                 Vec::new(),
             ),
         };
-        let capsules = if spec.carve_lumen {
+        let (capsules, bile) = if spec.carve_lumen {
             lumen_capsules(raw)?
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        let fractions = Fractions::new(&grid, &capsules, spec.carve_lumen);
+        let fractions = Arc::new(Fractions::new(&grid, &capsules, &bile, spec.carve_lumen));
         let face_g = faces(&grid, &fractions.tissue, sigma);
 
         let problem = match spec.terminals {
@@ -147,6 +170,9 @@ impl PerfusionProblem {
                     graph,
                     root_pa: Vec::new(),
                     fractions,
+                    phase: Phase::Blood,
+                    volume_source: None,
+                    bile: None,
                 }
             }
             VoxelTerminals::Trees => {
@@ -172,10 +198,168 @@ impl PerfusionProblem {
                     graph,
                     root_pa,
                     fractions,
+                    phase: Phase::Blood,
+                    volume_source: None,
+                    bile: None,
                 }
             }
         };
         Ok(problem)
+    }
+
+    /// The bile's problem of the voxel grid `spec` and the vessel set `raw` beside the blood's
+    /// problem `blood` of the same scene, with the study's `bile`: `blood`'s grid and tissue
+    /// fractions (shared, [`PerfusionProblem::fractions`]); the graph of the biliary tree B
+    /// ([`VesselGraph::rasterize`] of [`Phase::Bile`]) with the bile's viscosity; the faces'
+    /// conductances of the bile phase's conductivity `sigma_b = k / viscosity`; a well at each of
+    /// B's terminals, of the ball `bile.terminal_ball_um` (the scene's `mesh.terminal_ball_um`
+    /// where it gives none) and the conductivity `sigma_b`, in series with B's share of
+    /// `bile.terminal_conductance_total_um3_per_s_pa` where the study gives a total (by the rule of
+    /// the blood's trees' totals); and each root of B at `bile.root_pressure_pa`. No volume source
+    /// yet: the secretion comes with [`PerfusionProblem::with_secretion`], once the voxels that
+    /// secrete are known ([`crate::bile::secreting`]). The faces and the wells run on the threads
+    /// of the rayon pool it is called in, the same bit for bit on any number of them.
+    ///
+    /// Errors: those of [`contracts::check_bile`] (checked first), of [`VesselGraph::rasterize`]
+    /// for B, of a total on a set without a terminal of B (naming the key and the tree), and of the
+    /// wells (a ball below twice its vessel radius, a ball that reaches no tissue);
+    /// [`VoxelError::Contract`] where `blood` is not a problem of the blood in the trees mode,
+    /// where the vessel set has no tree B, naming it, and where B has no terminal, so that no
+    /// tissue reaches a ball of one.
+    pub fn assemble_bile(
+        spec: &VoxelSpec,
+        bile: &Bile,
+        raw: &VesselTrees,
+        blood: &PerfusionProblem,
+    ) -> Result<PerfusionProblem, VoxelError> {
+        check_bile(bile, spec)?;
+        if blood.phase != Phase::Blood || spec.terminals != VoxelTerminals::Trees {
+            return Err(invalid(
+                "bile: the bile's problem is assembled beside the blood's problem of a scene of \
+                 mesh.terminals 'trees'"
+                    .into(),
+            ));
+        }
+        let has_b =
+            (raw.trees.iter()).any(|tree| tree.id == TreeId::B && !tree.segments.is_empty());
+        if !has_b {
+            return Err(invalid(format!(
+                "bile: the vessel set {} has no biliary tree B (graphs/B.arrow), which drains the \
+                 bile",
+                spec.path.display()
+            )));
+        }
+        let grid = blood.grid;
+        let graph = VesselGraph::rasterize(raw, &grid, bile.viscosity, Phase::Bile)?;
+        let mut terminal_g = HashMap::new();
+        if let Some(total) = bile.terminal_conductance_total_um3_per_s_pa {
+            terminal_g.insert(TreeId::B, terminal_share(&graph, TreeId::B, total)?);
+        }
+        if graph.terminals.is_empty() {
+            return Err(invalid(
+                "bile: no tissue voxel reaches a ball of a terminal of B: nothing can secrete"
+                    .into(),
+            ));
+        }
+        let sigma = bile.k / bile.viscosity;
+        let fractions = Arc::clone(&blood.fractions);
+        let face_g = faces(&grid, &fractions.tissue, sigma);
+        let ball_um = (bile.terminal_ball_um.or(spec.terminal_ball_um))
+            .expect("a trees scene has a terminal ball, VoxelSpec::validate checks");
+        let wells = Wells::new(
+            &grid,
+            &graph,
+            &fractions.tissue,
+            sigma,
+            ball_um,
+            &terminal_g,
+        )?;
+        let root_pa = vec![bile.root_pressure_pa; graph.roots.len()];
+        Ok(PerfusionProblem {
+            grid,
+            face_g,
+            bead_pa: [f64::NAN; 4],
+            bead_tag: Vec::new(),
+            wells: Arc::new(wells),
+            graph,
+            root_pa,
+            fractions,
+            phase: Phase::Bile,
+            volume_source: None,
+            bile: Some(bile.clone()),
+        })
+    }
+
+    /// The problem with the secretion of bile fluid at `rate_per_s` per s and um^3 of tissue
+    /// (the study's `bile.secretion_per_s`, > 0) in the voxels of `secreting`
+    /// ([`crate::bile::secreting`]), as its volume source ([`PerfusionProblem::volume_source`]):
+    /// the bile's problem gains `rate_per_s` and closes the faces of its other voxels, so that
+    /// the dry tissue holds no unknown but at the balls of B (elsewhere its bile pressure is NaN)
+    /// rather than a block without an outlet; the blood's problem loses `rate_per_s` in the same
+    /// voxels, the water the bile gains, and keeps its faces. The faces are closed one layer of
+    /// voxels at a time on the threads of the rayon pool.
+    pub fn with_secretion(mut self, secreting: &Secreting, rate_per_s: f64) -> PerfusionProblem {
+        let bits = &secreting.voxels;
+        let rate = match self.phase {
+            Phase::Bile => {
+                close_faces(&self.grid, &mut self.face_g, bits);
+                rate_per_s
+            }
+            Phase::Blood => -rate_per_s,
+        };
+        self.volume_source = Some(VolumeSource {
+            rate_per_s: rate,
+            voxels: Some(Arc::clone(bits)),
+        });
+        self
+    }
+
+    /// The flow in um^3/s the volume source ([`PerfusionProblem::volume_source`]) brings into
+    /// the domain: its sum over the voxels outside the beads ([`VolumeSource::at`]), per brick
+    /// ([`crate::reduce::grid_sum`]), the same on any number of threads; 0 without a source. The
+    /// bile's secretion, and the blood's loss of it (negative). The one sum of it: the solve's
+    /// balance takes it as the source's flow ([`crate::perfusion`]).
+    pub fn volume_source_total(&self) -> f64 {
+        let Some(source) = &self.volume_source else {
+            return 0.0;
+        };
+        let tissue = &self.fractions.tissue;
+        let volume = self.grid.voxel_um.powi(3);
+        let bead = |v: usize| self.bead_tag.get(v).copied().unwrap_or(0);
+        grid_sum::<Neumaier>(self.grid.dims, |v| {
+            let v = v as usize;
+            (bead(v) == 0).then(|| source.at(v, tissue[v], volume))
+        })
+        .value()
+    }
+}
+
+/// Closes each face of `face_g` on `grid` that has a voxel without its bit in `bits` on either
+/// side (a bit per voxel, [`VolumeSource::voxels`]), one layer of voxels at a time on the
+/// threads of the rayon pool. A face already closed stays closed, the upper faces of the box
+/// among them: their voxel past the box, outside `bits`, is never read.
+fn close_faces(grid: &Grid, face_g: &mut [Vec<f64>; 3], bits: &[u64]) {
+    let [nx, ny, _] = grid.dims;
+    debug_assert!(
+        (face_g.iter().enumerate()).all(|(d, faces)| (0..grid.len())
+            .all(|v| grid.ijk(v)[d] + 1 < grid.dims[d] || faces[v] == 0.0)),
+        "a face on the upper boundary of the box is open"
+    );
+    let layer = nx * ny;
+    let stride = [1, nx, layer];
+    let on = |v: usize| (bits[v / 64] >> (v % 64)) & 1 == 1;
+    for (d, faces) in face_g.iter_mut().enumerate() {
+        faces
+            .par_chunks_mut(layer)
+            .enumerate()
+            .for_each(|(k, out)| {
+                for (n, g) in out.iter_mut().enumerate() {
+                    let v = n + layer * k;
+                    if *g != 0.0 && !(on(v) && on(v + stride[d])) {
+                        *g = 0.0;
+                    }
+                }
+            });
     }
 }
 
@@ -221,7 +405,8 @@ pub fn well_conductance(sigma: f64, r_w: f64, ball_r: f64) -> Result<f64, VoxelE
     if ball_r < 2.0 * r_w {
         return Err(invalid(format!(
             "the terminal ball of {ball_r} um is smaller than twice the lumen radius {r_w} um of \
-             its vessel: mesh.terminal_ball_um must be at least {} um",
+             its vessel: mesh.terminal_ball_um (bile.terminal_ball_um for the terminals of B) \
+             must be at least {} um",
             2.0 * r_w
         )));
     }
@@ -237,9 +422,12 @@ pub fn well_conductance(sigma: f64, r_w: f64, ball_r: f64) -> Result<f64, VoxelE
 pub(crate) fn terminal_conductances(
     graph: &VesselGraph,
     perfusion: &Perfusion,
-) -> Result<BTreeMap<TerminalTree, f64>, VoxelError> {
+) -> Result<HashMap<TreeId, f64>, VoxelError> {
     (perfusion.terminal_conductance_total_um3_per_s_pa.iter())
-        .map(|(&tree, &total)| Ok((tree, terminal_share(graph, tree_id(tree), total)?)))
+        .map(|(&tree, &total)| {
+            let tree = tree_id(tree);
+            Ok((tree, terminal_share(graph, tree, total)?))
+        })
         .collect()
 }
 
@@ -352,7 +540,7 @@ fn bead_code(tree: TreeId) -> u8 {
         TreeId::A => ARTERIAL_BEAD,
         TreeId::P => PORTAL_BEAD,
         TreeId::V => VENOUS_BEAD,
-        TreeId::B => unreachable!("the biliary tree has no terminals in the graph"),
+        TreeId::B => unreachable!("the beads are of the blood's terminals alone"),
     }
 }
 
@@ -408,8 +596,8 @@ fn beads(
     Ok(bead_tag)
 }
 
-/// The study's name of `tree`, a tree with terminals; `None` for the biliary tree, which has
-/// none.
+/// The study's name of `tree`, a tree of the blood with terminals; `None` for the biliary tree,
+/// whose terminals are the bile's, which the study's blood terminals do not name.
 pub fn terminal_tree(tree: TreeId) -> Option<TerminalTree> {
     match tree {
         TreeId::A => Some(TerminalTree::A),

@@ -12,6 +12,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::PI;
 
+use contracts::Phase;
 use vessels::{
     Capsule, RawSegment, RawTerminal, RawTree, TreeId, VesselError, VesselTrees, radius_um,
 };
@@ -25,8 +26,10 @@ const UM_PER_MM: f64 = 1000.0;
 /// The most vessel pieces the graph's `u32` indices hold, 2^32.
 pub(crate) const INDEX_LIMIT: u64 = 1 << 32;
 
-/// The vessel trees of a set as one graph of pieces: the nodes of the arterial tree first, then
-/// those of the portal and of the venous tree. The biliary tree carries no flow and has no nodes.
+/// Some vessel trees of a set as one graph of pieces, tree by tree in the order of the set
+/// ([`VesselGraph::rasterize`]): the blood's graph holds the arterial, portal and venous trees,
+/// the arterial tree's nodes first, then those of the portal and of the venous tree; the bile's
+/// holds the biliary tree alone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VesselGraph {
     /// The vessel pieces, tree by tree, each tree's from its root to its leaves.
@@ -38,7 +41,7 @@ pub struct VesselGraph {
     /// the graph leaving its tree's root point (one per tree in the real sets, whose roots are
     /// leaves), in the order of the trees.
     pub roots: Vec<Root>,
-    /// The terminals of the three trees, where they exchange with the tissue, in the order of
+    /// The terminals of the graph's trees, where they exchange with the tissue, in the order of
     /// `T.arrow`.
     pub terminals: Vec<GraphTerminal>,
 }
@@ -140,9 +143,54 @@ pub struct GraphTerminal {
 }
 
 impl VesselGraph {
-    /// The graph of pieces of the arterial, portal and venous trees of `raw` over the voxels of
-    /// `grid`, with the blood viscosity `viscosity_pa_s` for the conductances. The biliary tree is
-    /// left out.
+    /// The trees of the blood's graph: the arterial, the portal and the venous tree.
+    pub const BLOOD_TREES: &'static [TreeId] = &[TreeId::A, TreeId::P, TreeId::V];
+
+    /// The tree of the bile's graph: the biliary tree.
+    pub const BILE_TREES: &'static [TreeId] = &[TreeId::B];
+
+    /// The trees that carry `phase`: [`VesselGraph::BLOOD_TREES`] the blood,
+    /// [`VesselGraph::BILE_TREES`] the bile.
+    pub fn trees_of(phase: Phase) -> &'static [TreeId] {
+        match phase {
+            Phase::Blood => VesselGraph::BLOOD_TREES,
+            Phase::Bile => VesselGraph::BILE_TREES,
+        }
+    }
+
+    /// The graph of the pieces of `self` and then those of `other`, `other`'s edges, roots and
+    /// terminals by its nodes' places after `self`'s: two phases' graphs as one, the store's
+    /// vessels ([`crate::store::Store::write_vessels`]). Of a node of `other` the joined graph's
+    /// is the node `self.nodes.len()` places further.
+    pub fn joined(&self, other: &VesselGraph) -> VesselGraph {
+        let offset = u32::try_from(self.nodes.len()).expect("a graph's nodes have 32-bit indices");
+        let mut joined = self.clone();
+        joined.nodes.extend_from_slice(&other.nodes);
+        joined.edges.extend(other.edges.iter().map(|e| Edge {
+            a: e.a + offset,
+            b: e.b + offset,
+            ..*e
+        }));
+        joined.roots.extend(other.roots.iter().map(|r| Root {
+            node: r.node + offset,
+            ..*r
+        }));
+        joined
+            .terminals
+            .extend(other.terminals.iter().map(|t| GraphTerminal {
+                node: t.node + offset,
+                ..*t
+            }));
+        joined
+    }
+
+    /// The graph of pieces of the trees that carry `phase` ([`VesselGraph::trees_of`]) of `raw`
+    /// over the voxels of `grid`, with the viscosity `viscosity_pa_s` of the phase for the
+    /// conductances: its pieces, roots and terminals are those of the phase's trees alone, tree
+    /// by tree in the order of the set, so a graph never mixes the blood's trees and the bile's.
+    /// The blood's graph is that of the arterial, portal and venous trees with the blood's
+    /// viscosity, the bile's that of the biliary tree with the bile's. A tree of the phase the set
+    /// does not have adds nothing.
     ///
     /// Each tree's topology comes from the segment ends, which meet where their positions in mm are
     /// equal to the bit, and is oriented from [`RawTree::root`]. A segment's radius is its
@@ -191,7 +239,9 @@ impl VesselGraph {
         raw: &VesselTrees,
         grid: &Grid,
         viscosity_pa_s: f64,
+        phase: Phase,
     ) -> Result<VesselGraph, VoxelError> {
+        let trees = VesselGraph::trees_of(phase);
         let mut builder = Builder {
             raw,
             grid,
@@ -205,17 +255,17 @@ impl VesselGraph {
             before: Vec::new(),
             after: Vec::new(),
         };
-        let mut trees = HashMap::new();
-        for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
+        let mut built = HashMap::new();
+        for tree in raw.trees.iter().filter(|tree| trees.contains(&tree.id)) {
             let topology = Topology::of(tree)?;
             let last_pieces = builder.add_tree(tree, &topology)?;
-            trees.insert(tree.id, (topology, last_pieces));
+            built.insert(tree.id, (topology, last_pieces));
         }
-        for terminal in raw.terminals.iter().filter(|t| t.tree != TreeId::B) {
-            let topology = trees.get(&terminal.tree).map(|(topology, _)| topology);
+        for terminal in raw.terminals.iter().filter(|t| trees.contains(&t.tree)) {
+            let topology = built.get(&terminal.tree).map(|(topology, _)| topology);
             let (at_um, segment) = place_terminal(terminal, grid, topology)?;
             // A terminal in the closed box ends its segment's pieces ([`Builder::add_tree`]).
-            let node = trees[&terminal.tree].1[segment]
+            let node = built[&terminal.tree].1[segment]
                 .expect("the graph goes on to every terminal in the closed box");
             builder.graph.terminals.push(GraphTerminal {
                 tree: terminal.tree,
@@ -244,9 +294,9 @@ pub(crate) struct TerminalPoint {
 }
 
 /// The terminals of the arterial, portal and venous trees of `raw`, in the order of `T.arrow`,
-/// each with the radius of the segment it ends: the terminals [`VesselGraph::rasterize`] places,
-/// with the same checks of the trees' topology and of the terminals and the same radius, but no
-/// vessel pieces.
+/// each with the radius of the segment it ends: the terminals [`VesselGraph::rasterize`] places
+/// in the blood's graph, with the same checks of the trees' topology and of the terminals and the
+/// same radius, but no vessel pieces.
 ///
 /// Errors: those of [`VesselGraph::rasterize`] for the topology of a tree and for a terminal;
 /// [`VoxelError::Vessels`] for the radius of a segment ending at a terminal that is not finite
@@ -256,11 +306,12 @@ pub(crate) fn terminal_points(
     grid: &Grid,
 ) -> Result<Vec<TerminalPoint>, VoxelError> {
     let mut trees = HashMap::new();
-    for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
+    let blood = VesselGraph::BLOOD_TREES;
+    for tree in raw.trees.iter().filter(|tree| blood.contains(&tree.id)) {
         trees.insert(tree.id, (tree, Topology::of(tree)?));
     }
     (raw.terminals.iter())
-        .filter(|t| t.tree != TreeId::B)
+        .filter(|t| blood.contains(&t.tree))
         .map(|terminal| {
             let found = trees.get(&terminal.tree);
             let (at_um, s) = place_terminal(terminal, grid, found.map(|(_, t)| t))?;
@@ -588,22 +639,29 @@ impl Builder<'_> {
     }
 }
 
-/// The lumen of the arterial, portal and venous trees of `raw` as capsules in um, a capsule per
-/// segment of the radius the graph gives it ([`VesselGraph::rasterize`]), in the order of the
-/// trees and of their segments. The biliary tree is left out, as the graph leaves it out.
+/// The lumen of every tree of `raw`, the biliary tree's with the blood's, as capsules in um, a
+/// capsule per segment of the radius the graph gives it ([`VesselGraph::rasterize`]), in the
+/// order of the trees and of their segments: the space the vessels and the bile ducts take from
+/// the tissue; and those of the biliary tree B among them, its lumen
+/// ([`crate::Fractions::bile_lumen`]).
 ///
 /// Errors: [`VoxelError::Vessels`] naming the tree and the segment for a radius that is not
 /// finite and positive.
-pub(crate) fn lumen_capsules(raw: &VesselTrees) -> Result<Vec<Capsule>, VoxelError> {
-    let mut capsules = Vec::new();
-    for tree in raw.trees.iter().filter(|tree| tree.id != TreeId::B) {
+pub(crate) fn lumen_capsules(
+    raw: &VesselTrees,
+) -> Result<(Vec<Capsule>, Vec<Capsule>), VoxelError> {
+    let (mut capsules, mut bile) = (Vec::new(), Vec::new());
+    for tree in &raw.trees {
         for (s, segment) in tree.segments.iter().enumerate() {
             let (a, b) = (um(segment.a), um(segment.b));
             let r = segment_radius_um(tree.id, s, segment, a, b)?;
             capsules.push(Capsule { a, b, r });
+            if tree.id == TreeId::B {
+                bile.push(Capsule { a, b, r });
+            }
         }
     }
-    Ok(capsules)
+    Ok((capsules, bile))
 }
 
 /// The radius of a segment in um: its `radius_mm` where the file states one, else that of a
@@ -735,10 +793,59 @@ fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
 mod tests {
     use std::collections::HashMap;
 
+    use contracts::Phase;
     use vessels::{RawSegment, RawTerminal, RawTree, TreeId, VesselTrees};
 
     use super::{VesselGraph, terminal_points};
     use crate::{Grid, VoxelError};
+
+    #[test]
+    fn a_joined_graph_has_the_second_graphs_pieces_after_the_first() {
+        // Two straight trees on a grid of 4 x 1 x 1 voxels of 100 um: A's graph and then B's,
+        // B's edges, root and terminal on its pieces in their new places.
+        let grid = Grid::new([[0.0; 3], [400.0, 100.0, 100.0]], 100.0).unwrap();
+        let tree = |id: TreeId, y: f64| RawTree {
+            id,
+            is_inflow: id == TreeId::A,
+            root: Some([0.0, y, 0.05]),
+            segments: vec![RawSegment {
+                a: [0.0, y, 0.05],
+                b: [0.35, y, 0.05],
+                volume_l: 0.0,
+                radius_mm: Some(0.01),
+            }],
+        };
+        let terminal = |tree: TreeId, y: f64| RawTerminal {
+            tree,
+            row: 0,
+            at: [0.35, y, 0.05],
+            pressure_pa: None,
+            flow_um3_per_s: None,
+            pressure_flow_um3_per_s: None,
+        };
+        let raw = VesselTrees {
+            trees: vec![tree(TreeId::A, 0.03), tree(TreeId::B, 0.07)],
+            terminals: vec![terminal(TreeId::A, 0.03), terminal(TreeId::B, 0.07)],
+            node_pressures_pa: HashMap::new(),
+        };
+        let blood = VesselGraph::rasterize(&raw, &grid, 0.0024, Phase::Blood).unwrap();
+        let bile = VesselGraph::rasterize(&raw, &grid, 0.001, Phase::Bile).unwrap();
+        let joined = blood.joined(&bile);
+        let n = blood.nodes.len();
+        assert_eq!(joined.nodes[..n], blood.nodes[..]);
+        assert_eq!(joined.nodes[n..], bile.nodes[..]);
+        assert_eq!(joined.edges[..blood.edges.len()], blood.edges[..]);
+        for (e, edge) in joined.edges[blood.edges.len()..].iter().zip(&bile.edges) {
+            assert_eq!((e.a, e.b), (edge.a + n as u32, edge.b + n as u32));
+            assert_eq!(e.conductance, edge.conductance);
+        }
+        assert_eq!(joined.roots.len(), 2);
+        assert_eq!(joined.roots[1].node, bile.roots[0].node + n as u32);
+        assert_eq!(joined.roots[1].tree, TreeId::B);
+        assert_eq!(joined.terminals[1].node, bile.terminals[0].node + n as u32);
+        let at = |g: &VesselGraph, node: u32| g.nodes[node as usize].tree;
+        assert_eq!(at(&joined, joined.terminals[1].node), TreeId::B);
+    }
 
     /// The beads need only the terminals: a radius that is no radius on a segment no terminal
     /// ends keeps the trees from being a graph, which a beads run then writes no vessels of, but
@@ -773,7 +880,7 @@ mod tests {
         let terminals = terminal_points(&raw, &grid).unwrap();
         assert_eq!(terminals.len(), 1);
         assert_eq!(terminals[0].radius_um, 10.0);
-        let error = VesselGraph::rasterize(&raw, &grid, 0.0024).unwrap_err();
+        let error = VesselGraph::rasterize(&raw, &grid, 0.0024, Phase::Blood).unwrap_err();
         assert!(matches!(error, VoxelError::Vessels(_)), "{error:?}");
         assert!(error.to_string().contains("segment 0"), "{error}");
     }

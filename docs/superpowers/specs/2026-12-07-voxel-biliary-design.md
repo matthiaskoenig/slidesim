@@ -30,9 +30,10 @@ figures.
    liver of about 1.5 kg, 1561 g on average in adult men, Molina and DiMaio 2012; a gram taken
    as a mL). The fluid flows by Darcy's law (bile viscosity 0.001 Pa s; hepatic bile 0.92 mPa s,
    Jüngst et al. 2001) through the bile phase to the biliary tree B, which drains it at its
-   root's fixed pressure (default 1000 Pa, about 10 cmH2O; the common bile duct of healthy
-   volunteers measures 3.0 mmHg, about 400 Pa, above the duodenum, Carr-Locke and Gregg 1981,
-   and the root's value shifts every bile pressure without changing a flow). The bile's
+   root's fixed pressure (default 400 Pa: the common bile duct of healthy volunteers measures
+   3.0 mmHg, about 400 Pa, above the duodenum, Carr-Locke and Gregg 1981; the user decided on
+   2026-12-08 to take this measured value in place of the 1000 Pa first chosen, and the root's
+   value shifts every bile pressure without changing a flow). The bile's
    pressure field is a second solve of the perfusion's kind: wells at B's terminals, Poiseuille
    edges in B, one Dirichlet root.
 3. **Fluid balance.** The secreted water leaves the blood where it is secreted (a sink of equal
@@ -107,7 +108,7 @@ lumens, advected fields), so the cost is a second instance of each, not a new me
 
 - `study.bile` (new, voxel engine only): `fraction` (beta, in (0, 1), default 0.005),
   `secretion_per_s` (s, > 0, default 4.8e-6), `viscosity` (Pa s, default 0.001), `k` (the bile
-  phase's permeability, um^2, a calibrated default, below), `root_pressure_pa` (default 1000),
+  phase's permeability, um^2, a calibrated default, below), `root_pressure_pa` (default 400, the measured value, the user's decision of 2026-12-08),
   `terminal_ball_um` (default the scene's), `terminal_conductance_total_um3_per_s_pa` (optional, a
   total over B's terminals as the blood's per-tree totals). Refused when the scene's vessel set
   has no B tree, with `terminals: beads`, or when `phi + beta >= 1`.
@@ -142,6 +143,10 @@ canalicular secretory pressure (about 2 kPa, 20 cmH2O; the maximal secretory pre
 in rats is 21.8 cmH2O, 2.1 kPa, Cotting and Reichen 1989) with the default secretion: a calibration
 run per set is part of the work, and the default is the set 10 value with its derivation in the
 contract docs, as the perfusion's `k_across` and terminal conductance totals have theirs.
+With `B_root` at 400 Pa (the user's decision of 2026-12-08) the calibration on set 10 gives
+`k` = 0.0609 um^2 (0.060932 at 100 um, 0.060937 at 200 um, 0.060941 at 400 um and 0.060934 at
+1000 um, the table of perfusion.md); with
+the 1000 Pa first chosen it gave 0.108.
 
 ### The bile field
 
@@ -172,7 +177,11 @@ estimates; the build measures them and records them in the transport and usage p
 
 ### Balances and checks
 
-- Fluid: `A + P = V + B` within the solves' tolerance (relative 1e-9), reported.
+- Fluid: `A + P = V + B`, reported: `|A + P - V - B| / (A + P)` within the sum of the blood's
+  and the bile's imbalance tolerances, both relative to `A + P` (the bile's, relative to the
+  secretion, times `secretion / (A + P)`; ruling R24, 2026-12-08:
+  the blood's tolerance has the rounding floor `eps * S / inflow`, 4.1e-9 at 1000 um and growing
+  with the voxels, so a fixed 1e-9 would hold by measurement, not by construction).
 - Agent: blood + lumen + hepatocytes + bile + B lumen + excreted + venous outflow = inflow, to
   1e-12 relative in double, as today's balance.
 - No negative concentration in any phase; double equals the CPU bit for bit; two runs give the
@@ -200,14 +209,22 @@ estimates; the build measures them and records them in the transport and usage p
 
 ## Calls made in this design (the user may correct)
 
-- `beta` default 0.005; `s` default 4.8e-6 per s; `B_root` 1000 Pa; bile viscosity 0.001 Pa s;
-  `k` calibrated for a highest bile pressure of about 2 kPa.
+- `beta` default 0.005; `s` default 4.8e-6 per s; `B_root` 1000 Pa, corrected by the user on
+  2026-12-08 to 400 Pa, the measured value; bile viscosity 0.001 Pa s; `k` calibrated for a
+  highest bile pressure of about 2 kPa, 0.0609 um^2 with the root at 400 Pa.
 - Secreted water taken from the blood where it is secreted, so the fluid balance closes.
 - A model variant without the bile-to-lumen pass-through, not a study switch.
 - One coupled species per phase.
 - The MRI counts the agent in bile.
 
 ## Settled after the builder check
+
+- **The root's pressure and the shipped study's inflow (the user, 2026-12-08).** `B_root` is
+  400 Pa, the pressure measured in the common bile duct of healthy volunteers (Carr-Locke and
+  Gregg 1981), and `k` is calibrated against it: 0.0609 um^2. The shipped bile study keeps the
+  cell studies' constant inflow, ged at 0.5 mM at A's and P's roots for the whole 1800 s, not a
+  bolus: its aim is to show how ged distributes in the tissue, between the blood, the
+  hepatocytes and the bile, under a constant supply.
 
 - **Transport with volume sources (both phases).** The implicit upwind step today assumes each
   cell's outflow equals its inflow. With secretion that no longer holds: a bile voxel's outflow
@@ -228,8 +245,10 @@ estimates; the build measures them and records them in the transport and usage p
   changes the tissue fraction, and so every result, by the B lumen's volume; the goldens and
   pinned values are re-recorded in the task that carves it.
 - **Where secretion happens.** In every tissue voxel of a connected tissue component that holds a
-  B terminal's ball. A component without one secretes nothing (its bile problem would have no
-  outlet); the summary reports the tissue volume left without secretion.
+  B terminal's ball and a ball of a terminal of A, P or V (reached through the bile's and the
+  blood's open faces, 2026-12-08: the water comes from the blood). A component without both
+  secretes nothing (its bile problem would have no outlet, or its blood's sink no inlet); the
+  summary reports the tissue volume left without secretion.
 - **One permeability for all sets.** `k` is a tissue property: calibrated once on set 10, used
   for every set; denser B trees then give lower bile pressures, which is the expected outcome.
   The terminal conductances are per-tree totals, divided by each set's terminal count (#57); set

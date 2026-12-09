@@ -496,7 +496,8 @@ side. The equations above are
 with \(A_{tt}\) the face Laplacian of the tissue plus, on its diagonal, the well conductances of
 each voxel and its faces to bead voxels; \(A_{nn}\) the graph Laplacian of the trees plus, on its
 diagonal, the root and well conductances of each node; \(A_{tn} = A_{nt}^T\) the couplings
-\(-g_{ni}\) of the wells; \(\mathbf{b}_t\) the bead faces' conductances times the bead pressures
+\(-g_{ni}\) of the wells; \(\mathbf{b}_t\) the bead faces' conductances times the bead pressures,
+plus the volume source of each voxel where the problem has one ([The bile phase](#the-bile-phase)),
 and \(\mathbf{b}_n\) the root conductances times the root pressures. Every conductance couples
 two unknowns symmetrically, so the matrix is symmetric; its diagonal is the sum of the
 conductances of each row, so it is weakly diagonally dominant with a positive diagonal, and it is
@@ -524,6 +525,152 @@ perfusion phase of the run's summary, the median of three runs; the GPU on the p
 | beads, 400 um | 3,125,000 | 0 | 13 | 6.0e-11 | 7.9e-12 | 1e-10 | 1.6 s |
 | trees, 1000 um | 200,000 | 1,119 | 8 | 5.9e-14 | 6.5e-10 | 4.1e-9 | 0.05 s |
 
+## The bile phase
+
+A study with the bile phase (`bile`, [Gadoxetate](gadoxetate.md#the-bile-phase)) solves a second
+problem of the same form beside the blood's, the bile's, on the same grid with the same tissue
+fractions: the faces' conductances of the bile phase's conductivity \(\sigma_b = k / \mu_b\)
+(`bile.k`, `bile.viscosity`); the graph of the biliary tree B alone, with the bile's viscosity for
+its Poiseuille conductances ([Grid and geometry](geometry.md#the-vessel-trees-as-graphs-of-pieces));
+a well at each of B's terminals, of the ball `bile.terminal_ball_um` (the scene's
+`mesh.terminal_ball_um` where the study gives none) and the well conductance of the blood's wells
+with \(\sigma_b\) ([Trees mode: terminals as wells](#trees-mode-terminals-as-wells)), in series with
+B's share of `bile.terminal_conductance_total_um3_per_s_pa` where the study gives it (the total over
+B's terminals, by the rule of the blood's trees); and each root of B a Dirichlet point at `B_root`
+(`bile.root_pressure_pa`). A graph never mixes the phases: the blood's holds A, P and V, the bile's
+B. A vessel set without B (no `graphs/B.arrow`) is refused, naming it.
+
+**The secretion.** The hepatocytes secrete bile fluid at the rate \(s\) per volume of tissue
+(`bile.secretion_per_s`). A voxel secretes where its bile can leave and its blood brings the
+water: it is tissue, connected through the bile's open faces to a voxel of the ball of a terminal
+of B (a link of its well) and through the blood's open faces to a voxel of the ball of a terminal
+of A, P or V, both within the secreting voxels. In each problem the connected voxels are found
+front by front from the balls' voxels, a bit set the same on any number of threads; the secreting
+voxels are those found in both, searched again within them until they stay the same (with the
+same tissue in both problems, their faces are open between the same voxels, and the second search
+confirms the first). Each secreting voxel is so an unknown of both problems, through a face or a
+well. Each secreting voxel \(i\) adds \(Q_i = s\, \theta_i\, V\) to \(\mathbf{b}_t\) of the
+bile's problem, and the blood's problem takes \(-Q_i\) in the same voxel, the water the bile
+gains. A part of the tissue that misses either kind of ball (tissue cut off by the lumen or by
+the box) secretes nothing, rather than leave a block of pure Neumann conditions with a source,
+which has no solution, in one of the problems: the bile's problem closes the faces of its voxels,
+which so are no unknowns but at the balls of B (elsewhere their bile pressure is NaN), their
+blood loses no water, and the run sums their tissue volume per brick. A study where no voxel
+secretes is refused, naming B. A source on a voxel that is no unknown of its problem stops the
+solve: it would be a source the flows do not carry.
+
+**The balance.** The source is a flow into the domain: the imbalance of each solve counts the
+sum of its sources over the voxels that are unknowns (per brick, the same on the CPU and the GPU)
+with the roots' and the beads' flows. In the bile's problem the secretion enters and B's root
+drains it; in the blood's, A and P bring what V and the secretion take, so arterial and portal
+inflow equal venous and biliary outflow, `A + P = V + B`, to the two solves' tolerances:
+`|A + P - V - B| / (A + P)` within the sum of the blood's and the bile's imbalance tolerances,
+both relative to `A + P`: the blood's as it is, relative to its inflow, and the bile's, relative to
+its own inflow, the secretion, times `secretion / (A + P)` (some 3e-4). The bound grows with the
+voxels with the blood's rounding floor (4.1e-9 at 1000 um), and is no fixed 1e-9.
+
+**The order.** The two solves are independent given \(s\) and run one after the other, the
+blood's first. On the CPU each frees its solver's buffers before the next. On a CUDA device the
+blood's transport flows are built from its pressures there before the bile's solve, which frees
+the blood's solve's arrays, so the peak of the solves does not grow.
+
+Set 10 in the trees mode at 1000 um (double precision, CPU, one thread), with the default
+secretion and a permeability of 1e-3 um^2 (a value of the tests, not calibrated):
+
+| Problem | Iterations | Residual | Imbalance | Its tolerance | Flow |
+| --- | --- | --- | --- | --- | --- |
+| bile | 9 | 5.3e-14 | 4.1e-11 | 1.0e-10 | 9.01e8 um^3/s out at `B_root` |
+| blood with the sink | 8 | 5.9e-14 | 6.4e-10 | 4.1e-9 | 3.02e12 um^3/s in at A and P |
+
+The secretion is 3.0e-4 of the blood's inflow, and `(A + P - V - B) / (A + P)` is -6.4e-10:
+the blood's own imbalance. At the bile's defaults (the calibrated permeability, below, and
+`B_root` at 400 Pa) the bile's solve takes 8 iterations and its highest pressure is 2001.0 Pa;
+the flows are the same.
+
+### The bile's permeability
+
+The bile's permeability \(k\) (`bile.k`) is calibrated so that the highest bile pressure of set
+10's tissue is 2 kPa, about the maximal secretory pressure of bile (21.8 cmH2O, 2.1 kPa, in rats,
+[Gadoxetate](gadoxetate.md#the-bile-phase)), with the bile's other defaults: the secretion
+4.8e-6 per s, the viscosity 0.001 Pa s, no terminal conductance and `B_root` at 400 Pa. The
+highest bile pressure is that of the run's summary, the highest of the tissue voxels'. The
+example `bile_calibration` of the voxel crate (`cargo build --release -p voxel --example
+bile_calibration`) assembles a study's blood and bile problems and the secreting voxels once, then
+solves the bile's problem alone for one \(k\) after the other:
+
+```sh
+bile_calibration --study testdata/studies/voxels/vessels_10_ged_trees_bile.study.json \
+  --voxel-um 100 --target-pa 2000 --device cuda --precision double --k-start 1e-3
+```
+
+The drop from the highest pressure to the root is that of the tissue and the wells, whose
+conductances are proportional to \(k\), and of B's edges, which do not scale with \(k\), so it is
+close to \(c / k + d\): from `--k-start` (the study's `bile.k` by default) a first step takes it
+as \(c / k\), then secant steps on \(\ln k\) of \(\ln(p_{\max} - p_{\text{root}}) - \ln(2000 -
+p_{\text{root}})\) end it when the highest pressure is within 1 % of the target. Each solve is the
+run's, to a relative tolerance of 1e-10. The example refuses a target that no \(k\) reaches, at
+or below the root's pressure plus the drop along B's edges of the first solve, and a step that
+gives no positive finite \(k\). It prints each solve's split of the drop (`drop`, below).
+
+Set 10 (the repository's `Rectangle_quad_10`), from \(k = 10^{-3}\) um^2 (a highest pressure of
+84 kPa), double precision; 1000 um on 4 CPU threads, the others on an RTX 4090:
+
+| Voxel | Voxels | Solves | \(k\) (um^2) | Highest bile pressure (Pa) | Iterations of a solve | Time of a solve |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1000 um | 100 x 100 x 20 | 4 | 0.060934 | 2000.2 | 8 to 9 | 0.1 s |
+| 400 um | 250 x 250 x 50 | 4 | 0.060941 | 2000.2 | 7 to 9 | 0.2 s |
+| 200 um | 500 x 500 x 100 | 4 | 0.060937 | 2000.2 | 7 to 8 | 0.8 s |
+| 100 um | 1000 x 1000 x 200 | 4 | 0.060932 | 2000.2 | 6 to 8 | 5 s |
+
+The solves of each grid are \(k\) = 1e-3, 0.0520, 0.0599 and the last, with highest pressures of
+83,553 to 83,564, 2236.2, 2022.9 and 2000.2 Pa, the last three the same on every grid to 0.1 Pa.
+The 100 um calibration takes 48 s and 17.6 GB of host memory. Its value, rounded, is the
+default: `bile.k` = 0.0609 um^2 (`contracts::BILE_K_UM2`), which gives 2001.0 Pa at 1000 um and
+2001.2 Pa at 400 um.
+
+**Where the drop sits.** The example splits the drop of each solve along the path from the
+highest tissue voxel to the terminal of B nearest it: the tissue's part from the voxel to the mean
+pressure of the terminal's ball (its links' conductance-weighted mean, what the well sees), the
+well's from the ball's mean to the terminal's node, and that of B's edges from the node to the
+root. At the calibrated \(k\), the same at 1000, 400, 200 and 100 um to 0.1 Pa:
+
+| Part | Drop (Pa) | Over B's 11 terminals |
+| --- | --- | --- |
+| tissue, from the highest voxel (a corner of the block, 28 mm from the terminal) to the ball's mean | 33 | the balls' means 1814 to 1967 Pa |
+| well, from the ball's mean to the node | 1227 | 1066 to 1387 Pa |
+| B's edges, from the node to `B_root` | 340 | the nodes 465 to 776 Pa |
+
+The tissue is close to one pressure: across a distance \(L\) of tissue the secretion builds a
+drop of about \(s L^2 / (2 \sigma_b)\), 31 Pa over 28 mm at \(\sigma_b = k / \mu_b = 60.9\)
+um^2/(Pa s). The drop sits across the wells: each carries its terminal's share of the secretion,
+7.0e7 to 9.1e7 um^3/s, through the well conductance \(G = 4 \pi \sigma_b / (1/r_w - 6/(5R))\)
+([Trees mode](#trees-mode-terminals-as-wells)), 6.6e4 um^3/(s Pa) for B's terminal vessels of
+\(r_w\) = 83.9 um in balls of \(R\) = 4000 um, nearly all of it the opening's
+\(1 / (4 \pi \sigma_b r_w)\). So what the calibration fits in effect is the resistance of the
+openings of B's 11 terminals, the drop \(Q_t\, \mu_b / (4 \pi k\, r_w)\) at each. That resistance
+is analytic, with no voxel size in it, which is why the highest pressure does not change with the
+grid: a calibration at 400 um gives the same \(k\).
+
+**One value for every set.** \(k\) stands for the permeability of the canalicular network, one
+value for the tissue, but the number it takes is set by the well model at set 10's terminals. A
+set with \(T_B\) terminals of radius \(r_w\) puts the secretion through \(T_B\) openings, each
+taking \(1/T_B\) of it, so the drop across them scales as \(1 / (T_B\, r_w)\): a denser B gives
+lower bile pressures, by its count of terminals and their radii more than by its paths through
+the tissue. The bile pressures of the denser sets at this \(k\) are therefore those of the well
+model's openings, not a second calibration; they are measured with the runs of those sets.
+
+**The root's pressure.** `B_root` is 400 Pa, the 3.0 +- 2.5 mmHg measured in the common bile duct
+of healthy volunteers ([Gadoxetate](gadoxetate.md#the-bile-phase)). The root's pressure shifts
+every bile pressure by the same amount and changes no flow, so it sets the drop the calibration
+fits: 1.6 kPa from the highest bile pressure to the root. B's edges take 340 Pa of it, by
+Poiseuille's conductances at the bile's viscosity, which do not scale with \(k\), so \(k\) sets
+the other 1260 Pa, nearly all across the openings. The edges' drop moves a little with \(k\), as
+the flows among the terminals and the highest voxel shift (328 Pa at \(k\) = 0.108), so the
+highest pressure stays above about \(p_{\text{root}}\) + 330 to 340 Pa whatever \(k\) is. With
+the root at 1000 Pa, as before the measured value was taken, the same target left \(k\) 670 Pa
+to set and gave \(k\) = 0.108 um^2; at that root the default \(k\) of 0.0609 would give a
+highest pressure of about 2.6 kPa.
+
 ## Verification
 
 The tests of the crate pin each part against an exact solution:
@@ -540,7 +687,31 @@ The tests of the crate pin each part against an exact solution:
 - set 10 in the trees mode with the shipped study at 1000 um: the calibration's targets, a
   perfusion within 10 % of 1 mL/min/mL, an arterial share within 0.22 to 0.28, a mean tissue
   pressure within 5 to 7 mmHg, and every terminal flowing with its tree;
-- the same bits on 1 and on 4 threads, in both modes.
+- the same bits on 1 and on 4 threads, in both modes;
+- the bile of set 10 at 1000 um: B's root drains the secretion of the secreting tissue to 1e-9,
+  the bile pressures above the root double with the secretion to 1e-9 in every voxel and node,
+  `A + P - V - B` is within the two solves' imbalance tolerances relative to `A + P`, a part of
+  the tissue cut off from every ball of B in the bile's faces, or from every ball of A, P and V in
+  the blood's, secretes nothing (its bile pressures NaN but at B's balls, its blood without sink)
+  while the rest still balances, as does a voxel of a ball with every face closed (it secretes
+  where it is a voxel of balls of both phases), and the secreting voxels are the same bits on 1
+  and on 4 threads; on a CUDA device in double the bile's and the blood's solves with the
+  secretion match the CPU to 1e-10;
+- the calibrated permeability: the bile of set 10 at 400 um with the bile's defaults has a highest
+  pressure within 10 % of 2 kPa (2001.2 Pa), and the calibration example on set 10 at 1000 um
+  meets its target to 1 % in at most 6 solves, its split of the drop summing to it with the
+  tissue's part below a tenth and the well's above half; it refuses a target at or below the
+  root, one no \(k\) reaches (below the root and B's edges), arguments that are not finite or
+  not positive, and a secant step without a positive finite \(k\);
+- the field of the bile phase on set 10 at 1000 um: it leaves through `B_root` alone, its storage
+  the bile's share of the tissue, with its balance residual within 1e-12 and its excreted amount
+  rising; the agent-free secretion dilutes it, no concentration rising above the initial one or
+  falling below 0; a blood field with the sink still balances to 1e-12; a field planned on the
+  other phase's problem is refused; the sweep cut into 3 parts along x and 2 along z (at 400 um)
+  is the whole's bits; on a CUDA device in double it is the CPU's bits; and a run of the bile
+  phase on the CPU, and on a CUDA device to 1e-10 of it, writes `B_root`, the bile's summary and
+  the fluid balance within its bound, the B pieces after the blood's in the store, each field's
+  lumen NaN in the other phase's pieces, and the excreted amount rising.
 
 ## References
 

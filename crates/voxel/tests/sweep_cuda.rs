@@ -140,7 +140,7 @@ fn run(mut transport: Transport) -> Vec<Snapshot> {
             transport.advance(t).unwrap();
             let amounts = transport.amounts().unwrap();
             let totals = transport.boundary().unwrap();
-            let mut sums = vec![amounts.blood, amounts.lumen];
+            let mut sums = vec![amounts.tissue, amounts.lumen];
             sums.extend(totals.inflow.iter().chain(&totals.outflow));
             sums.push(totals.continuity);
             Snapshot {
@@ -404,8 +404,9 @@ fn two_gpu_runs_give_the_same_bits() {
 /// (`0x8276_d3e6_1065_c73b` before), whose partition-independent sums moved the pressures
 /// (`TREES_400_PRESSURES`): main without the sources gives the same hash. Re-pinned on the
 /// calibrated perfusion of #57 (`0xfbaf_8798_fa32_4dbf` before): the sweep without the sources,
-/// on #58 and that perfusion, gives the same hash.
-const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x83e8_6c6c_7d86_6ccd;
+/// on #58 and that perfusion, gives the same hash. Re-pinned when the biliary tree's lumen was
+/// carved from the tissue (`0x83e8_6c6c_7d86_6ccd` before).
+const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x5c83_e8bd_461a_6b16;
 
 #[test]
 fn without_sources_the_float_sweep_keeps_its_bits() {
@@ -603,12 +604,12 @@ impl Sourced {
 /// since then.
 fn forty_steps(mut transport: Transport) -> Snapshot {
     let start = transport.amounts().unwrap();
-    let start = start.blood + start.lumen;
+    let start = start.tissue + start.lumen;
     transport.advance(40.0 * transport.dt()).unwrap();
     assert_eq!(transport.steps(), 40);
     let amounts = transport.amounts().unwrap();
     let totals = transport.boundary().unwrap();
-    let mut sums = vec![amounts.blood, amounts.lumen];
+    let mut sums = vec![amounts.tissue, amounts.lumen];
     sums.extend(totals.inflow.iter().chain(&totals.outflow));
     sums.push(totals.continuity);
     Snapshot {
@@ -663,7 +664,7 @@ fn gpu_single_sweep_with_sources_balances_to_1e_6() {
         let name = &case.name;
         let mut transport = case.gpu(&dev, Precision::Single);
         let start = transport.amounts().unwrap();
-        let start = start.blood + start.lumen;
+        let start = start.tissue + start.lumen;
         transport.advance(40.0 * transport.dt()).unwrap();
         assert_eq!(transport.steps(), 40);
         let residual = balance(&transport, start);

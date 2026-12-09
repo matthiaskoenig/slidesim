@@ -8,26 +8,29 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::cells::{SHARES, VOXEL_UM, bile_cells, engine_states, gadoxetate, size, study_cells};
-use contracts::{CellParameter, CellsSpec, Coefficient, SpeciesLink, VolumeLink};
+use common::cells::{
+    SHARES, VOXEL_UM, bile_cells, engine_states, fields, gadoxetate, size, study_cells, two_links,
+};
+use contracts::{CellParameter, CellsSpec, Coefficient, Phase, SpeciesLink, VolumeLink};
 use voxel::VoxelError;
 use voxel::cells::coupling::CellReal;
 use voxel::cells::{
-    CELL_MAX_STEPS, CellCompartment, CellInitial, CellModel, LITRES_PER_UM3, PhaseShares, physical,
+    CELL_MAX_STEPS, CellCompartment, CellInitial, CellLink, CellModel, LITRES_PER_UM3, PhaseShares,
+    physical,
 };
 
 #[test]
 fn the_gadoxetate_model_couples_ged_ext_with_ged_and_ged_lumen_and_holds_ged_bi_in_a_law_of_its_own()
  {
     let (spec, dir) = study_cells();
-    let model = CellModel::load(&spec, &dir).unwrap();
+    let model = CellModel::load(&spec, &fields(), &dir).unwrap();
     let ids = &model.source.state_ids;
     let state = |id: &str| ids.iter().position(|s| s == id).unwrap();
     let mut sorted = ids.clone();
     sorted.sort();
     assert_eq!(sorted, ["ged", "ged_bi", "ged_ext", "ged_lumen", "tsim"]);
-    assert_eq!(model.link, state("ged_ext"));
-    assert_eq!(model.field, "ged");
+    assert_eq!(model.blood_link().state, state("ged_ext"));
+    assert_eq!(model.blood_link().field, "ged");
     // The law holding ged_ext is that of the three species ged_ext, ged and ged_lumen: the bile
     // excretion GEDBIEX runs at the rate of GEDEX, which carries ged into the bile, so ged_bi
     // is constant and a law of its own. The four species together are the sum of the two.
@@ -94,11 +97,13 @@ fn tissue_fractions() -> Vec<f64> {
 /// 0.5 mM in the blood.
 fn cuda_start(model: &CellModel, t: f64) -> Vec<f64> {
     (0..model.source.state_ids.len())
-        .map(|k| match (k == model.link, model.initial[k]) {
-            (true, _) => 0.5 * size(model, k, t),
-            (false, CellInitial::Concentration(c)) => c * size(model, k, t),
-            (false, CellInitial::Value(v)) => v,
-        })
+        .map(
+            |k| match (k == model.blood_link().state, model.initial[k]) {
+                (true, _) => 0.5 * size(model, k, t),
+                (false, CellInitial::Concentration(c)) => c * size(model, k, t),
+                (false, CellInitial::Value(v)) => v,
+            },
+        )
         .collect()
 }
 
@@ -199,13 +204,13 @@ fn the_bile_variant_conserves_ged_ext_ged_and_ged_bi_in_one_law() {
     // bile: ged_ext, ged and ged_bi are one law, of coefficients 1, and ged_bi lives in the
     // voxel's bile, the third point parameter.
     let (spec, dir) = bile_cells();
-    let model = CellModel::load(&spec, &dir).unwrap();
+    let model = CellModel::load(&spec, &fields(), &dir).unwrap();
     let ids = &model.source.state_ids;
     let state = |id: &str| ids.iter().position(|s| s == id).unwrap();
     let mut sorted = ids.clone();
     sorted.sort();
     assert_eq!(sorted, ["ged", "ged_bi", "ged_ext", "tsim"]);
-    assert_eq!(model.link, state("ged_ext"));
+    assert_eq!(model.blood_link().state, state("ged_ext"));
     let mut law = vec![
         (state("ged_ext"), 1.0),
         (state("ged"), 1.0),
@@ -235,7 +240,7 @@ fn compartments_are_shares_of_the_voxel_and_their_litres_are_physical() {
         bile: 0.005,
     };
     let (spec, dir) = bile_cells();
-    let model = CellModel::load(&spec, &dir).unwrap();
+    let model = CellModel::load(&spec, &fields(), &dir).unwrap();
     let state = |id: &str| model.source.state_ids.iter().position(|s| s == id).unwrap();
     let close = |ours: f64, theirs: f64, what: &str| {
         assert!(
@@ -505,7 +510,7 @@ fn load_inline(
         outputs: Vec::new(),
         ..study
     };
-    CellModel::load(&spec, &dir)
+    CellModel::load(&spec, &fields(), &dir)
 }
 
 /// The message of the refusal `result`, a [`VoxelError::Cells`].
@@ -702,14 +707,43 @@ fn the_load_refuses_a_spec_check_voxel_cells_refuses_in_its_words() {
         outputs: Vec::new(),
         ..study
     };
-    let message = refusal(CellModel::load(&spec, &dir));
+    let message = refusal(CellModel::load(&spec, &fields(), &dir));
     assert!(
         message.contains(
-            "cells.species: the voxel engine couples one species of the cell model with one \
-             field, got 2"
+            "cells.species: the voxel engine couples at most one species per phase, got 2 in \
+             'blood'"
         ),
         "{message}"
     );
+    // A field the study does not have, no link to the blood, a link to the bile without its
+    // compartment.
+    let link = |species: &str, field: &str| SpeciesLink {
+        species: species.into(),
+        field: field.into(),
+    };
+    for (species, expected) in [
+        (
+            vec![link("S", "other")],
+            "cells.species[0].field 'other': the study has no field 'other', its fields are \
+             [ged, ged_bile]",
+        ),
+        (
+            vec![link("S", "ged_bile")],
+            "cells.species: the cells need a species linked to a field of the blood phase",
+        ),
+        (
+            vec![link("S", "ged"), link("Q", "ged_bile")],
+            "cells.species[1] 'Q': the species of the bile field 'ged_bile' lives in \
+             cells.volumes.bile, which the study does not give",
+        ),
+    ] {
+        let linked = CellsSpec {
+            species,
+            ..spec.clone()
+        };
+        let message = refusal(CellModel::load(&linked, &fields(), &dir));
+        assert!(message.contains(expected), "{message}");
+    }
     let table = CellParameter {
         id: "k".into(),
         value: Coefficient::Constant(1.0),
@@ -724,9 +758,351 @@ fn the_load_refuses_a_spec_check_voxel_cells_refuses_in_its_words() {
         parameters: vec![table],
         ..spec
     };
-    let message = refusal(CellModel::load(&one, &dir));
+    let message = refusal(CellModel::load(&one, &fields(), &dir));
     assert!(
         message.contains("cells.parameters[0] 'k': the voxel engine takes a number"),
         "{message}"
     );
+}
+
+#[test]
+fn the_gadoxetate_variant_couples_ged_ext_and_ged_bi() {
+    // The variant of the bile phase linked to both fields: ged_ext to the blood's field ged,
+    // ged_bi (in the voxel's bile Vbi) to the bile's field ged_bile, the blood's link first in
+    // whichever order the study lists them; both in the one law of ged_ext, ged and ged_bi, which
+    // closes the voxel; the cells store ged and tsim alone; the bile's field counts in the
+    // blood's at the ratio of their coefficients, 1.
+    let (spec, dir) = two_links();
+    let mut reversed = spec.clone();
+    reversed.species.reverse();
+    for spec in [spec, reversed] {
+        let model = CellModel::load(&spec, &fields(), &dir).unwrap();
+        let ids = &model.source.state_ids;
+        let state = |id: &str| ids.iter().position(|s| s == id).unwrap();
+        assert_eq!(
+            model.links,
+            [
+                CellLink {
+                    state: state("ged_ext"),
+                    field: "ged".into(),
+                    phase: Phase::Blood,
+                },
+                CellLink {
+                    state: state("ged_bi"),
+                    field: "ged_bile".into(),
+                    phase: Phase::Bile,
+                },
+            ]
+        );
+        assert_eq!(model.blood_link().state, state("ged_ext"));
+        assert_eq!(model.bile_link().map(|l| l.state), Some(state("ged_bi")));
+        let mut law = vec![
+            (state("ged_ext"), 1.0),
+            (state("ged"), 1.0),
+            (state("ged_bi"), 1.0),
+        ];
+        law.sort_by_key(|&(k, _)| k);
+        assert_eq!(model.law, law);
+        assert!(model.other_laws.is_empty(), "{:?}", model.other_laws);
+        let stored: Vec<&str> = model.stored.iter().map(|&k| ids[k].as_str()).collect();
+        let mut sorted = stored.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["ged", "tsim"]);
+        assert!(model.is_linked(state("ged_bi")) && !model.is_linked(state("ged")));
+        assert_eq!(model.bile_weight(), 1.0);
+        // The amounts the cells sum: ged, then the blood's field's amount in the cells.
+        assert_eq!(model.amount_count(), 2);
+    }
+    // One link alone: no bile link and no bile weight.
+    let (spec, dir) = bile_cells();
+    let model = CellModel::load(&spec, &fields(), &dir).unwrap();
+    assert_eq!(model.links.len(), 1);
+    assert_eq!(model.bile_link(), None);
+    assert_eq!(model.bile_weight(), 0.0);
+}
+
+/// The cell model of `sbml`, written into a scratch directory of the test `name`, for a study
+/// linking its species `S` (in `Vb`) to the blood's field `ged` and `B` (in `Vbi`) to the bile's
+/// field `ged_bile`, its volumes `Vb`, `Vc` and `Vbi`.
+fn load_two_links(name: &str, sbml: &str) -> Result<CellModel, VoxelError> {
+    let dir = common::studies::scratch("cells_model", name);
+    std::fs::write(dir.join("model.xml"), sbml).unwrap();
+    let (study, _) = study_cells();
+    let link = |species: &str, field: &str| SpeciesLink {
+        species: species.into(),
+        field: field.into(),
+    };
+    let spec = CellsSpec {
+        model: PathBuf::from("model.xml"),
+        species: vec![link("S", "ged"), link("B", "ged_bile")],
+        volumes: VolumeLink {
+            blood: "Vb".into(),
+            cells: "Vc".into(),
+            bile: Some("Vbi".into()),
+        },
+        parameters: Vec::new(),
+        outputs: Vec::new(),
+        ..study
+    };
+    CellModel::load(&spec, &fields(), &dir)
+}
+
+#[test]
+fn links_in_different_laws_are_refused() {
+    // S -> P with B untouched conserves S + P and B apart: the bile's amount would close
+    // nothing with the blood's, so the voxel could not close through one law. S -> P -> B is one
+    // law and loads; and a bile species outside the bile's compartment is refused.
+    let compartments = [("Vb", 1.0), ("Vc", 1.0), ("Vbi", 1.0)];
+    let species = [("S", "Vb", 1.0), ("P", "Vc", 1.0), ("B", "Vbi", 1.0)];
+    let apart = inline_model(&compartments, &species, &[(&["S"], &["P"])], "");
+    let message = refusal(load_two_links("apart", &apart));
+    assert!(
+        message.contains(
+            "the cells' bile species 'B' and blood species 'S' are in different conservation \
+             laws: the voxel closes through one law"
+        ),
+        "{message}"
+    );
+    // B degraded, in no law at all.
+    let lost = inline_model(
+        &compartments,
+        &species,
+        &[(&["S"], &["P"]), (&["B"], &[])],
+        "",
+    );
+    let message = refusal(load_two_links("bile_in_no_law", &lost));
+    assert!(
+        message.contains(
+            "the cells' bile species 'B' is in no conservation law of the model: the voxel \
+             closes through the law of the blood species 'S'"
+        ),
+        "{message}"
+    );
+    let one = inline_model(
+        &compartments,
+        &species,
+        &[(&["S"], &["P"]), (&["P"], &["B"])],
+        "",
+    );
+    let model = load_two_links("one_law", &one).unwrap();
+    assert_eq!(model.links.len(), 2);
+    assert_eq!(model.law.len(), 3);
+    let outside = [("S", "Vb", 1.0), ("P", "Vc", 1.0), ("B", "Vc", 1.0)];
+    let sbml = inline_model(
+        &compartments,
+        &outside,
+        &[(&["S"], &["P"]), (&["P"], &["B"])],
+        "",
+    );
+    let message = refusal(load_two_links("bile_outside", &sbml));
+    assert!(
+        message.contains(
+            "cells.species 'B' is in the compartment 'Vc', not in the bile compartment 'Vbi' \
+             (cells.volumes.bile)"
+        ),
+        "{message}"
+    );
+}
+
+/// The model S (blood) -> P (cells) of [`UNIT`] with the parameter `y` of the rate rule 0 and
+/// the SBML `rest` after the reactions (initial assignments).
+fn with_starts(rest: &str) -> String {
+    inline_model(
+        &UNIT,
+        &[("S", "Vb", 1.0), ("P", "Vc", 0.0)],
+        &[(&["S"], &["P"])],
+        rest,
+    )
+    .replace(
+        r#"<parameter id="k" value="1" constant="false"/>"#,
+        r#"<parameter id="k" value="1" constant="false"/><parameter id="y" value="0" constant="false"/><parameter id="c" value="0.25" constant="true"/>"#,
+    )
+    .replace(
+        "</listOfReactions>",
+        &format!(
+            r#"</listOfReactions><listOfRules><rateRule variable="y"><math {MATH}><cn>0</cn></math></rateRule></listOfRules>"#
+        ),
+    )
+}
+
+/// The initial assignments of `assignments` (each a symbol and its MathML) as SBML.
+fn initial_assignments(assignments: &[(&str, &str)]) -> String {
+    let each: String = (assignments.iter())
+        .map(|(symbol, math)| {
+            format!(r#"<initialAssignment symbol="{symbol}"><math {MATH}>{math}</math></initialAssignment>"#)
+        })
+        .collect();
+    format!("<listOfInitialAssignments>{each}</listOfInitialAssignments>")
+}
+
+/// A model's starts: its name, its initial assignments (each a symbol and its MathML) and the
+/// study's parameters.
+type Start<'a> = (&'a str, Vec<(&'a str, String)>, Vec<CellParameter>);
+
+#[test]
+fn a_start_which_reads_a_volume_or_an_amount_is_refused() {
+    // The engine starts each voxel from the model's start at its default sizes, a species at
+    // that concentration: a start which reads the compartments' sizes (in units of the voxel's
+    // volume in a run, the litres at the defaults) or the amounts would start the voxel
+    // elsewhere than the model at the voxel's sizes. Refused: an amount set from another
+    // compartment's size, a state which is no species set from a size or from an amount, a
+    // compartment the engine sizes set from another, each through a parameter as well.
+    let times = |a: &str, b: &str| format!("<apply><times/>{a}{b}</apply>");
+    let ci = |id: &str| format!("<ci>{id}</ci>");
+    let cn = |x: f64| format!("<cn>{x}</cn>");
+    for (name, assignments, read) in [
+        // P's concentration 2 Vb: its amount 2 Vb Vc.
+        (
+            "amount_from_volume",
+            vec![("P", times(&cn(2.0), &ci("Vb")))],
+            ("P", "Vb"),
+        ),
+        ("state_from_volume", vec![("y", ci("Vc"))], ("y", "Vc")),
+        ("state_from_amount", vec![("y", ci("S"))], ("y", "S")),
+        (
+            "volume_from_volume",
+            vec![("Vc", times(&cn(2.0), &ci("Vb")))],
+            ("Vc", "Vb"),
+        ),
+        (
+            "through_a_parameter",
+            vec![("c", ci("Vb")), ("P", ci("c"))],
+            ("c", "Vb"),
+        ),
+    ] {
+        let assignments: Vec<(&str, &str)> =
+            assignments.iter().map(|(s, m)| (*s, m.as_str())).collect();
+        let sbml = with_starts(&initial_assignments(&assignments));
+        let message = refusal(load_inline(name, &sbml, Vec::new()));
+        let (start, reads) = read;
+        assert!(
+            message.contains(&format!(
+                "the start of '{start}' reads '{reads}', a compartment's size or an amount: the \
+                 voxel engine starts each voxel from the model's start at its default sizes"
+            )),
+            "{name}: {message}"
+        );
+    }
+    // Accepted: a concentration from numbers and parameters (P at 0.5 and at c), a state from
+    // a parameter, and a parameter of the study, which takes the study's value whatever its
+    // start.
+    let cases: [Start<'_>; 3] = [
+        (
+            "concentration",
+            vec![("P", times(&cn(2.0), &ci("c")))],
+            Vec::new(),
+        ),
+        ("state_from_parameter", vec![("y", ci("c"))], Vec::new()),
+        (
+            "study_parameter",
+            vec![("c", ci("Vb"))],
+            vec![CellParameter {
+                id: "c".into(),
+                value: Coefficient::Constant(0.25),
+                replace: None,
+            }],
+        ),
+    ];
+    for (name, assignments, parameters) in cases {
+        let assignments: Vec<(&str, &str)> =
+            assignments.iter().map(|(s, m)| (*s, m.as_str())).collect();
+        let sbml = with_starts(&initial_assignments(&assignments));
+        let model = load_inline(name, &sbml, parameters).unwrap();
+        let state = |id: &str| model.source.state_ids.iter().position(|s| s == id).unwrap();
+        if name == "concentration" {
+            assert_eq!(model.initial[state("P")], CellInitial::Concentration(0.5));
+        }
+        if name == "state_from_parameter" {
+            assert_eq!(model.initial[state("y")], CellInitial::Value(0.25));
+        }
+    }
+}
+
+#[test]
+fn a_start_reading_a_study_parameter_starts_at_the_study_value() {
+    // P's initial concentration and y's start are the parameter c (0.25 in the model): with c
+    // set to 0.5 by the study, the voxels start where the study's model starts, at 0.5, not at
+    // the model's default; c's own start in the model (from Vb) gives way to the study's value.
+    let ci = |id: &str| format!("<ci>{id}</ci>");
+    let starts = [("P", ci("c")), ("y", ci("c")), ("c", ci("Vb"))];
+    let assignments: Vec<(&str, &str)> = starts.iter().map(|(s, m)| (*s, m.as_str())).collect();
+    let sbml = with_starts(&initial_assignments(&assignments));
+    let c = |value: f64| CellParameter {
+        id: "c".into(),
+        value: Coefficient::Constant(value),
+        replace: None,
+    };
+    for (value, name) in [(0.5, "study_start_half"), (0.25, "study_start_quarter")] {
+        let model = load_inline(name, &sbml, vec![c(value)]).unwrap();
+        let state = |id: &str| model.source.state_ids.iter().position(|s| s == id).unwrap();
+        assert_eq!(model.initial[state("P")], CellInitial::Concentration(value));
+        assert_eq!(model.initial[state("y")], CellInitial::Value(value));
+    }
+}
+
+/// The study's parameter `id` at `value`.
+fn study_parameter(id: &str, value: f64) -> CellParameter {
+    CellParameter {
+        id: id.into(),
+        value: Coefficient::Constant(value),
+        replace: None,
+    }
+}
+
+#[test]
+fn a_study_parameter_an_assignment_rule_sets_is_refused_naming_it() {
+    // The parameter c is the target of an assignment rule (c = 2 k): the rule sets it at every
+    // point, so the study's value would be dropped without a word. The load refuses it, naming
+    // the parameter, its key and the rule.
+    let ci = |id: &str| format!("<ci>{id}</ci>");
+    let sbml = with_starts("").replace(
+        "<listOfRules>",
+        &format!(
+            r#"<listOfRules><assignmentRule variable="c"><math {MATH}><apply><times/><cn>2</cn>{}</apply></math></assignmentRule>"#,
+            ci("k")
+        ),
+    );
+    let sbml = sbml.replace(
+        r#"<parameter id="c" value="0.25" constant="true"/>"#,
+        r#"<parameter id="c" value="0.25" constant="false"/>"#,
+    );
+    // The model loads without the study's value of c.
+    load_inline("rule_parameter_free", &sbml, Vec::new()).unwrap();
+    let parameters = vec![study_parameter("k", 1.0), study_parameter("c", 0.5)];
+    let message = refusal(load_inline("rule_parameter", &sbml, parameters));
+    assert!(
+        message.contains(
+            "cells.parameters[1] 'c': an assignment rule of the model sets it at every point, \
+             so the study's value would not hold: leave it out of cells.parameters or set the \
+             parameters the rule reads"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_study_parameter_the_model_does_not_have_is_refused_naming_it() {
+    // The study sets `nope`, which the model does not have, and `y`, a state of the model (of a
+    // rate rule), not a parameter: each refused naming the key, as before the study's values
+    // were set in the model.
+    let sbml = with_starts("");
+    for (name, id, what) in [
+        (
+            "unknown_parameter",
+            "nope",
+            "the model has no parameter 'nope'",
+        ),
+        (
+            "state_parameter",
+            "y",
+            "'y' is a state of the model, not a parameter",
+        ),
+    ] {
+        let parameters = vec![study_parameter(id, 0.5)];
+        let message = refusal(load_inline(name, &sbml, parameters));
+        assert!(
+            message.contains(&format!("cells.parameters[0] '{id}': {what}")),
+            "{name}: {message}"
+        );
+    }
 }

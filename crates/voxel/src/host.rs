@@ -20,6 +20,9 @@ pub struct HostRun {
     /// cells' species where the study has cells, the regions' curves, the MRI and the CT where it
     /// has them.
     pub observation: bool,
+    /// Whether the study has the bile phase: the bile's problem beside the blood's, and the bit
+    /// set of the voxels that secrete ([`crate::bile`]).
+    pub bile: bool,
 }
 
 /// The least host memory in bytes per voxel each phase of a run takes at its peak; the run
@@ -67,19 +70,43 @@ pub struct HostPhases {
     /// at an output time, one image's level 0 at a time with its weights and levels on the CPU,
     /// on a CUDA device the levels of one image at a time, made there
     /// ([`crate::observe::Snapshot::images`]) and copied from it as a field's are, the writer
-    /// holding up to two output times' levels; its lumen map and, with beads, its copy of the
-    /// bead tags; on a CUDA device the problem's tissue fractions, which it keeps once the
-    /// problem is dropped (4 bytes; on the CPU the plans keep them, which the observation
-    /// shares). In the perfusion's and the plan's phases it shares the problem's tissue
-    /// fractions and adds its lumen map alone, at most 1.4 bytes per voxel measured (none
-    /// without regions, MRI and CT): not counted.
+    /// holding up to two output times' levels; its lumen maps (the blood's, and the bile's with
+    /// a field of the bile phase) and, with beads, its copy of the bead tags; on a CUDA device the
+    /// problem's tissue fractions, which it keeps once the problem is dropped (4 bytes; on the
+    /// CPU the plans keep them, which the observation shares). In the perfusion's and the plan's
+    /// phases it shares the problem's tissue fractions and adds its lumen maps (each voxel with
+    /// lumen of a phase its index, its share and its group) and its regions: measured on set 10
+    /// trees at 200 um with four regions, MRI and CT ([`CPU_PHASES`], [`CUDA_PHASES`]), 4.2 bytes
+    /// per voxel to the perfusion's phase on the CPU (10.3 with the bile's solve), 14.1 to the
+    /// plan's with the blood's field (11.7 with the bile beside it, none measurable with the
+    /// bile's field as well), 2.9 and 3.0 to the perfusion's on a CUDA device: not counted, the
+    /// phases' figures staying 16 % or more below the peaks of the runs observed.
     pub observation: u64,
+    /// What the bile phase adds to the perfusion's phase ([`HostRun::bile`]), about 10 % below
+    /// the growth measured ([`CPU_PHASES`], [`CUDA_PHASES`]). The bile's problem, assembled before
+    /// the blood's solve, holds its faces' conductances (24 bytes) through it, and shares the
+    /// blood's tissue fractions and the lumen's, which the run takes from the blood's problem
+    /// before the bile's is assembled (no copy of them). The bile's solve then holds the bile's
+    /// faces in place of the blood's, dropped after the blood's solve, and the blood's solution:
+    /// on the CPU its pressures and its faces' flows (32 bytes), the most the bile adds there,
+    /// measured 35.8; on a CUDA device, which keeps the faces' flows, its pressures alone (8
+    /// bytes), below the blood's solve with the bile's problem, measured 24.6 above the blood's
+    /// solve alone. The bit set of the voxels that secrete (an eighth of a byte), the bile's
+    /// sparse arrays (its wells' balls and B's shares of the lumen, under half a byte) and the
+    /// allocator's rounding are in these: the CPU's 3.8 above its 32 is no array of a byte or more
+    /// per voxel (a copy of the lumen, the one such array the bile's problem could hold, would be
+    /// 4 on a CUDA device too, which measured 0.6 above its 24), and the figure 32 is 10.6 %
+    /// below what was measured, as the phases' figures are. The blood's sink in its plans, a
+    /// double per cell on the CPU, adds 8.2 bytes per voxel to the plan's and the transport's
+    /// phases there and 2.0 to the plan's on a CUDA device: not counted, the phases' figures
+    /// staying 14 % or more below the peaks of the runs with the bile.
+    pub bile: u64,
 }
 
 impl HostPhases {
-    /// The highest of the phases of `run` in bytes per voxel: the perfusion, the plan of the last
-    /// field with the transports of the fields before it, and the steps of every field's
-    /// transport with the cells and the observation, saturating.
+    /// The highest of the phases of `run` in bytes per voxel: the perfusion with the bile's
+    /// problem, the plan of the last field with the transports of the fields before it, and the
+    /// steps of every field's transport with the cells and the observation, saturating.
     pub const fn per_voxel(&self, run: &HostRun) -> u64 {
         let more = self
             .field
@@ -91,7 +118,8 @@ impl HostPhases {
             None => 0,
         };
         let observation = if run.observation { self.observation } else { 0 };
-        let perfusion = self.perfusion;
+        let bile = if run.bile { self.bile } else { 0 };
+        let perfusion = self.perfusion.saturating_add(bile);
         let plan = self.plan.saturating_add(more);
         let transport =
             (self.transport.saturating_add(more).saturating_add(cells)).saturating_add(observation);
@@ -124,8 +152,16 @@ impl HostPhases {
 /// | set 10 trees, cells and observed           |     169.1 | 228.3 | 257.4 |
 /// | set 10 beads, cells and observed           |     156.4 | 227.5 | 257.2 |
 /// | set 1000 trees, cells and observed         |     178.0 | 236.0 | 269.0 |
+/// | set 10 trees, bile                         |     204.0 | 231.3 | 221.4 |
+/// | set 10 trees, bile and its field           |     203.9 | 418.7 | 414.7 |
+/// | set 10 trees, bile, observed               |     214.3 | 243.0 | 231.2 |
+/// | set 10 trees, bile and its field, observed |     214.7 | 417.7 | 415.9 |
 ///
-/// Observed is four regions, MRI and CT; cells the gadoxetate model (four stored states). The
+/// Observed is four regions, MRI and CT; cells the gadoxetate model (four stored states); bile
+/// the bile phase (`k` 1e-3 um^2, the defaults otherwise) beside the blood's field, its field
+/// `ged_bile` where named, measured on 2026-12-08 with set 10 trees beside them again (perfusion
+/// 168.2, plan 223.1, steps 213.2; observed 172.4, 237.2, 223.9): the perfusion's column with the
+/// bile is the higher of the blood's and the bile's solves, the bile's. The
 /// perfusion (with the properties, which take less) is lowest with beads, the plan and the
 /// transport with trees; set 1000's links add nothing measurable to set 10's. The plan's and the
 /// transport's phases hold the store's writer too: the properties waiting to be written while
@@ -152,6 +188,7 @@ pub const CPU_PHASES: HostPhases = HostPhases {
     cell_value: 8,
     cell_index: 4,
     observation: 3,
+    bile: 32,
 };
 
 /// The phases of a run on a CUDA device, whose solve, transport's plan and transport keep their
@@ -176,6 +213,11 @@ pub const CPU_PHASES: HostPhases = HostPhases {
 /// and CT (no cells) 7.8 and 10.4 bytes per voxel; with the gadoxetate model's cells (four
 /// stored states, their images alone) 8.0 and 7.0; with both 9.5 and 10.2. The perfusion's peak
 /// grew by at most 0.9 and the plan's by at most 1.7: the perfusion's phase stays the highest.
+/// With the bile phase (measured on 2026-12-08, set 10 trees at 200 um, 8 threads, the same
+/// runs as on the CPU, [`CPU_PHASES`]) the perfusion's phase took 90.2 bytes per voxel (65.6
+/// without, the bile's solve after it 75.8), the plan 38.0 and the steps 34.5, with the bile's
+/// field 90.3, 40.9 and 45.6; observed (four regions, MRI and CT) 93.2 with the bile, 68.5
+/// without.
 pub const CUDA_PHASES: HostPhases = HostPhases {
     perfusion: 47,
     plan: 23,
@@ -184,6 +226,7 @@ pub const CUDA_PHASES: HostPhases = HostPhases {
     cell_value: 0,
     cell_index: 0,
     observation: 6,
+    bile: 22,
 };
 
 /// The least host memory in bytes `run` takes on `device`: the peak of its phases
@@ -299,6 +342,7 @@ mod tests {
             fields,
             cells,
             observation: false,
+            bile: false,
         }
     }
 
@@ -368,6 +412,61 @@ mod tests {
                     assert!(phases.per_voxel(&observed) >= phases.per_voxel(&plain));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_bile_phase_adds_its_problem_to_the_perfusions_phase() {
+        // The bile's problem is assembled before the blood's solve and solved after it: it adds
+        // to the perfusion's phase alone, and raises the peak where that phase is the highest.
+        for phases in [CPU_PHASES, CUDA_PHASES] {
+            for plain in [run(1, 1, None), run(1, 2, Some(3))] {
+                let bile = HostRun {
+                    bile: true,
+                    ..plain
+                };
+                let rest = (phases.per_voxel(&plain)).max(phases.perfusion + phases.bile);
+                assert_eq!(phases.per_voxel(&bile), rest);
+            }
+        }
+        const {
+            assert!(CPU_PHASES.bile > 0 && CUDA_PHASES.bile > 0);
+            assert!(CUDA_PHASES.perfusion + CUDA_PHASES.bile > CUDA_PHASES.plan);
+        }
+    }
+
+    #[test]
+    fn the_phases_stay_below_the_peaks_measured_with_the_bile() {
+        // The lowest of the two peaks of each run measured with the bile phase on set 10 trees at
+        // 200 um (CPU_PHASES, CUDA_PHASES), its highest phase: the phases' figures are at least
+        // 10 % below it, and the bile's term at least 10 % below what it added to the
+        // perfusion's phase (the bile's solve over the blood's solve without the bile).
+        let bile = |fields, observation| HostRun {
+            voxels: 1,
+            fields,
+            cells: None,
+            observation,
+            bile: true,
+        };
+        for (phases, run, peak) in [
+            (CPU_PHASES, bile(1, false), 231.3),
+            (CPU_PHASES, bile(2, false), 418.7),
+            (CPU_PHASES, bile(1, true), 243.0),
+            (CPU_PHASES, bile(2, true), 417.7),
+            (CUDA_PHASES, bile(1, false), 90.2),
+            (CUDA_PHASES, bile(2, false), 90.3),
+            (CUDA_PHASES, bile(1, true), 93.2),
+            (CUDA_PHASES, bile(2, true), 92.7),
+        ] {
+            let counted = phases.per_voxel(&run) as f64;
+            assert!(counted <= 0.9 * peak, "{run:?}: {counted} against {peak}");
+        }
+        for (phases, added) in [(CPU_PHASES, 204.0 - 168.2), (CUDA_PHASES, 90.2 - 65.6)] {
+            assert!(
+                phases.bile as f64 <= 0.9 * added,
+                "{} against {added}",
+                phases.bile
+            );
         }
     }
 

@@ -1,16 +1,20 @@
-//! The lumen of each voxel ([`LumenMap`]): the vessel pieces whose concentration is that of the
-//! voxel's lumen, from the pieces the clipping put in each voxel.
+//! The lumen of each voxel of a phase ([`LumenMap`]): the vessel pieces of the phase's trees whose
+//! concentration is that of the voxel's lumen of the phase, from the pieces the clipping put in
+//! each voxel.
 
+use contracts::Phase;
 use rayon::prelude::*;
 
 use crate::transport::plan::NONE;
-use crate::{Grid, VesselGraph};
+use crate::{Grid, PerfusionProblem, VesselGraph};
 
-/// The lumen of the voxels of a grid. The vessel pieces of a graph lie each in the voxel of its
-/// midpoint (or outside the box); a voxel holding pieces makes a group of them, the group's
-/// lumen their storage-weighted mean concentration ([`LumenMap::concentration`]). Every voxel
-/// with lumen (a tissue fraction below 1) takes a group: its own pieces where it holds some,
-/// else those of the voxel holding pieces nearest it through voxels with lumen. The search is
+/// The lumen of the voxels of a grid of one phase ([`LumenMap::of`]): the blood's, of the trees
+/// A, P and V, or the bile's, of the biliary tree B. The vessel pieces of the phase's graph lie
+/// each in the voxel of its midpoint (or outside the box); a voxel holding pieces makes a group
+/// of them, the group's lumen their storage-weighted mean concentration
+/// ([`LumenMap::concentration`]). Every voxel with lumen of the phase (its share above 0,
+/// [`LumenMap::share_of`]) takes a group: its own pieces where it holds some, else those of the
+/// voxel holding pieces nearest it through voxels with lumen of the phase. The search is
 /// breadth-first over the 26 neighbours of a voxel from every voxel holding pieces at once, a
 /// level per step; a voxel reached in a step from several takes the one whose voxel holding
 /// pieces is the nearest by the distance between the voxels' centres, of equals the lowest
@@ -19,11 +23,17 @@ use crate::{Grid, VesselGraph};
 /// voxel with lumen the search does not reach (its lumen touches no voxel holding pieces) takes
 /// no group, its lumen concentration 0.
 ///
+/// A voxel's lumen `1 - t` is that of every tree of the vessel set ([`crate::Fractions`]): B's
+/// share of it ([`crate::Fractions::bile_lumen`]) is the bile's, the rest the blood's, so the
+/// two phases' shares of a voxel add up to its lumen and B's lumen counts in the MRI's lumen
+/// term at the bile's concentration, never at the blood's. In a study without the bile phase
+/// B's lumen holds no agent: no map counts it.
+///
 /// The default map is empty: no pieces, no voxel with lumen. The arrays, which a device takes as
 /// they are but for the voxels, by their positions inside its slab: the voxels holding pieces
 /// ascending (their positions in the whole grid, `u64`), each a group, and their pieces in
 /// compressed rows, ascending within each; the voxels with lumen ascending (`u64`), each with its
-/// group (`u32::MAX` where it has none).
+/// share and its group (`u32::MAX` where it has none).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LumenMap {
     /// The voxels holding pieces, ascending: group `g` is the pieces of `piece_voxels[g]`.
@@ -38,22 +48,55 @@ pub struct LumenMap {
     storage: Vec<f64>,
     /// The voxels with lumen, ascending.
     voxels: Vec<u64>,
+    /// The share of each voxel with lumen the phase's lumen fills, above 0.
+    shares: Vec<f32>,
     /// The group of each voxel with lumen, `u32::MAX` where the search does not reach it.
     groups: Vec<u32>,
 }
 
 impl LumenMap {
-    /// The lumen of the voxels of `grid` whose tissue fractions are `tissue` (a voxel has lumen
-    /// where its fraction is below 1), from the pieces of `graph` with their storages `storage`
-    /// (um^3, a value per node), on the threads of the rayon pool it is called in; the same on
-    /// any number of them.
+    /// The lumen map of the phase of `problem` ([`PerfusionProblem::phase`]) from its graph and
+    /// its fractions ([`LumenMap::new`]): of the blood each voxel's lumen but B's share of it, of
+    /// the bile B's share ([`crate::Fractions::bile_lumen`]), each piece's storage its volume. On
+    /// the threads of the rayon pool it is called in; the same on any number of them.
+    pub fn of(problem: &PerfusionProblem) -> LumenMap {
+        let fractions = &problem.fractions;
+        let lumen: Vec<(u64, f32)> = match problem.phase {
+            // The lumen and B's share of it are multiples of 1/64, `1 - t` the lumen, so the
+            // blood's share is exact.
+            Phase::Blood => (fractions.tissue.par_iter().enumerate())
+                .filter(|&(_, &t)| t < 1.0)
+                .filter_map(|(v, &t)| {
+                    let share = (1.0 - t) - fractions.bile_lumen_of(v as u64);
+                    (share > 0.0).then_some((v as u64, share))
+                })
+                .collect(),
+            Phase::Bile => fractions.bile_lumen.clone(),
+        };
+        let graph = &problem.graph;
+        let storage: Vec<f64> = graph.nodes.iter().map(|n| n.volume_um3).collect();
+        LumenMap::new(graph, &problem.grid, &lumen, &storage)
+    }
+
+    /// The lumen of the voxels `lumen` of `grid` (each voxel with lumen, ascending, with the
+    /// share of it the lumen fills, above 0), from the pieces of `graph` with their storages
+    /// `storage` (um^3, a value per node), on the threads of the rayon pool it is called in; the
+    /// same on any number of them.
     ///
     /// # Panics
     ///
-    /// Where `tissue` has no value per voxel or `storage` none per node.
-    pub fn new(graph: &VesselGraph, grid: &Grid, tissue: &[f32], storage: &[f64]) -> LumenMap {
-        assert_eq!(tissue.len(), grid.len(), "a tissue fraction per voxel");
+    /// Where `storage` has no value per node, or `lumen` is not ascending.
+    pub fn new(
+        graph: &VesselGraph,
+        grid: &Grid,
+        lumen: &[(u64, f32)],
+        storage: &[f64],
+    ) -> LumenMap {
         assert_eq!(storage.len(), graph.nodes.len(), "a storage per node");
+        assert!(
+            lumen.windows(2).all(|w| w[0].0 < w[1].0),
+            "the voxels with lumen ascending"
+        );
         let mut held: Vec<(u64, u32)> = Vec::with_capacity(graph.nodes.len());
         let mut outside = Vec::new();
         for (n, node) in graph.nodes.iter().enumerate() {
@@ -77,10 +120,7 @@ impl LumenMap {
         if !piece_voxels.is_empty() {
             offsets.push(pieces.len() as u32);
         }
-        let voxels: Vec<u64> = (0..grid.len() as u64)
-            .into_par_iter()
-            .filter(|&v| tissue[v as usize] < 1.0)
-            .collect();
+        let (voxels, shares): (Vec<u64>, Vec<f32>) = lumen.par_iter().copied().unzip();
         let groups = search(grid, &piece_voxels, &voxels);
         LumenMap {
             piece_voxels,
@@ -89,6 +129,7 @@ impl LumenMap {
             outside,
             storage: storage.to_vec(),
             voxels,
+            shares,
             groups,
         }
     }
@@ -96,6 +137,28 @@ impl LumenMap {
     /// The voxels with lumen, ascending.
     pub fn lumen_voxels(&self) -> &[u64] {
         &self.voxels
+    }
+
+    /// The share of each voxel with lumen ([`LumenMap::lumen_voxels`]) the phase's lumen fills.
+    pub fn lumen_shares(&self) -> &[f32] {
+        &self.shares
+    }
+
+    /// The share of the voxel `voxel` (its index, [`Grid::index`]) the phase's lumen fills, 0
+    /// where it has none.
+    pub fn share_of(&self, voxel: u64) -> f64 {
+        match self.voxels.binary_search(&voxel) {
+            Ok(l) => f64::from(self.shares[l]),
+            Err(_) => 0.0,
+        }
+    }
+
+    /// The share of the voxel `voxel` the phase's lumen fills and its group: `None` where it has
+    /// no lumen of the phase, the group `None` where the search does not reach it.
+    pub fn lumen_of(&self, voxel: u64) -> Option<(f64, Option<u32>)> {
+        let l = self.voxels.binary_search(&voxel).ok()?;
+        let g = self.groups[l];
+        Some((f64::from(self.shares[l]), (g != NONE).then_some(g)))
     }
 
     /// The voxels with lumen the search does not reach, whose lumen counts with concentration 0.

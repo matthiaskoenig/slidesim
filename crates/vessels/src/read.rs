@@ -133,10 +133,11 @@ pub(crate) fn node_key(at: [f64; 3]) -> [u64; 3] {
     at.map(f64::to_bits)
 }
 
-/// A whole vessel set: the four trees with their segments, and every tree's terminals.
+/// A whole vessel set: its trees with their segments, and every tree's terminals.
 #[derive(Clone, Debug)]
 pub struct VesselTrees {
-    /// The four trees in the order of [`TreeId::ALL`].
+    /// The trees in the order of [`TreeId::ALL`]: A, P and V, and B where the set has
+    /// `B.arrow` ([`VesselTrees::load`]).
     pub trees: Vec<RawTree>,
     /// Every terminal of every tree, as `T.arrow` lists them.
     pub terminals: Vec<RawTerminal>,
@@ -188,7 +189,9 @@ pub enum VesselError {
 }
 
 impl VesselTrees {
-    /// Reads `<dir>/graphs/{A,P,V,B}.arrow` and `<dir>/graphs/T.arrow`.
+    /// Reads `<dir>/graphs/{A,P,V}.arrow`, `<dir>/graphs/B.arrow` where the set has it, and
+    /// `<dir>/graphs/T.arrow`. A set without `B.arrow` is one of the blood alone: it has no tree
+    /// B, and its terminals of B are those `T.arrow` lists.
     pub fn load(dir: &Path) -> Result<VesselTrees, VesselError> {
         let graphs = dir.join("graphs");
         let mut trees = Vec::with_capacity(TreeId::ALL.len());
@@ -196,6 +199,9 @@ impl VesselTrees {
         let mut leaf_flows = HashMap::with_capacity(TreeId::ALL.len());
         for id in TreeId::ALL {
             let path = graphs.join(format!("{}.arrow", id.letter()));
+            if id == TreeId::B && !path.exists() {
+                continue;
+            }
             let batches = read_batches(&path)?;
             let (tree, of_tree, of_leaves) = read_tree(id, &path, &batches)?;
             trees.push(tree);

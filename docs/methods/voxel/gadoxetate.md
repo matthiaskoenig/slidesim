@@ -1,6 +1,6 @@
 # The gadoxetate model
 
-!!! info "Partly implemented"
+!!! info "Implemented"
 
     Implemented: the liver model of gadoxetate and its variant for the bile phase, the
     compartments of every voxel in litres from its size and its fractions, the cells' tolerance as
@@ -8,13 +8,19 @@
     `phase` of a field, a cell link per phase, `cells.volumes.bile`; [The bile
     phase](../../contracts.md#the-bile-phase)) with its checks, and the transport in the
     conservative form with volume sources on the CPU and the GPU ([The implicit
-    step](transport.md#the-implicit-step)). A run refuses a study with `bile` or a field of the
-    bile phase, naming the missing step. To come, as designed on this page in the sections marked
-    so: the biliary tree B in the graph with its lumen carved, the bile's pressure solve with the
-    blood's matching sink, the fields of the bile phase with the excreted amount and the fluid
-    balance, the cells coupled to the blood and the bile, the MRI and CT of the agent in bile, and
-    the default of the bile's permeability `k`, calibrated so that the highest bile pressure in set
-    10 stays near 2 kPa; its value follows with that calibration.
+    step](transport.md#the-implicit-step)), and the biliary tree B as a graph of its own with its
+    lumen carved from the tissue in every scene of the trees mode ([Grid and
+    geometry](geometry.md#the-vessel-trees-as-graphs-of-pieces)), the bile's pressure solve with
+    the secretion and the blood's matching sink, the fields of the bile phase with the excreted
+    amount at `B_root`, the summary of the bile and of the fluid balance, the cells coupled to
+    the blood and the bile with the balance of the agent over both phases, and the observation of
+    both phases: the MRI of the agent in the bile and in B's lumen, the hepatocytes' share
+    shrunk by the bile's, and the region curves and images of the fields of the bile phase
+    ([Observation](observation.md)), and the default of the bile's permeability `k`, calibrated
+    so that the highest bile pressure in set 10 is 2 kPa ([The bile's
+    permeability](perfusion.md#the-biles-permeability)), with the shipped study of the bile
+    phase, `vessels_10_ged_trees_bile.study.json` ([Example
+    studies](../../examples.md#gadoxetate-on-the-voxel-grid)).
 
 Gadoxetate (Gd-EOB-DTPA) is a contrast agent of the liver's MRI that the hepatocytes take up from
 the blood and excrete into the bile. Its signal over the first minutes shows the blood and the
@@ -86,16 +92,17 @@ model.
 
 <figure class="vx-figure">
 --8<-- "methods/voxel/voxel-compartments.svg"
-<figcaption>The compartments of one voxel. The voxel's volume V = h³ holds the lumen of the
-trees, (1 − θ) V, and the tissue, θ V; the tissue splits into the blood φ θ V, the hepatocytes
-(1 − φ − β) θ V and the bile β θ V, which the model's Vext, Vli and Vbi are. The transporters
-(indigo) move the agent between them. The litres are those of a voxel of h = 100 µm with
-θ = 0.8 at φ = 0.15 and β = 0.005; the bile is drawn far wider than its share. Its field
-ged_bile is to come.</figcaption>
+<figcaption>The compartments of one voxel. The voxel's volume V = h³ holds the lumen of the four
+trees, (1 − θ) V, and the tissue, θ V; the tissue splits into the blood φ θ V, the
+hepatocytes (1 − φ − β) θ V and the bile β θ V, which the model's Vext, Vli and Vbi are. The
+transporters (indigo) move the agent between them. The litres are those of a voxel of
+h = 100 µm with θ = 0.8 at φ = 0.15 and β = 0.005; the bile is drawn far wider than its share.
+The bile holds the field ged_bile, the blood the field ged.</figcaption>
 </figure>
 
 A voxel of edge \(h\) has the volume \(V = h^3\). Its tissue fraction \(\theta\) is the share
-outside the lumen of the trees ([Volume fractions](geometry.md#volume-fractions)); the tissue holds
+outside the lumen of the trees, B's bile ducts with the blood's vessels ([Volume
+fractions](geometry.md#volume-fractions)); the tissue holds
 three phases, the blood of the sinusoids (the field's `porosity` \(\phi\), 0.15 in the gadoxetate
 studies), the bile of the canaliculi (`bile.fraction` \(\beta\), 0.005 by default, 0 without bile)
 and the hepatocytes, the rest:
@@ -105,7 +112,7 @@ and the hepatocytes, the rest:
 | blood | \(V_{\mathrm{ext}} = \phi\, \theta\, V\) | `Vext` (`cells.volumes.blood`) |
 | bile | \(V_{\mathrm{bi}} = \beta\, \theta\, V\) | `Vbi` (`cells.volumes.bile`) |
 | hepatocytes | \(V_{\mathrm{li}} = (1 - \phi - \beta)\, \theta\, V\) | `Vli` (`cells.volumes.cells`) |
-| lumen of the trees | \((1 - \theta)\, V\) | none: the vessel nodes' own |
+| lumen of the trees | \((1 - \theta)\, V\), B's share of it the bile's, the rest the blood's | none: the vessel nodes' own |
 
 In litres these are the volumes in um^3 times \(10^{-15}\) L per um^3
 (`voxel::cells::LITRES_PER_UM3`, the one conversion of the engine): at \(h = 100\) um and \(\theta =
@@ -124,8 +131,9 @@ the voxel's \(\beta\, \theta\, V\).
 absolute tolerance, one number for every state of every voxel, is `cells.atol` times
 \(\min(\phi, 1 - \phi - \beta)\), the same in every voxel, so the error control of the blood's,
 the hepatocytes' and the bile's states does not depend on the voxel's size (that of a
-compartment of a fixed size does: [Cell models](cells.md#the-ode-per-voxel)). The bile's share is left out of the minimum: \(\beta\) is 30 times below
-\(\phi\) at the defaults and would tighten every state by that much, while the bile's
+compartment of a fixed size does: [Cell models](cells.md#the-ode-per-voxel)). The bile's share
+is left out of the minimum: \(\beta\) is 30 times below \(\phi\) at the defaults and would
+tighten every state by that much, while the bile's
 concentrations are already controlled to about \(3 \times 10^{-8}\) mM at the shipped studies'
 `cells.atol` of \(10^{-9}\) mM in a voxel all tissue ([Cell models](cells.md#the-ode-per-voxel)).
 
@@ -138,32 +146,34 @@ roots and reaches the tissue's blood through the wells of the terminals; it leav
 wells and the V root. The hepatocytes take the agent up (OATP1B1, OATP1B3), return some to the
 blood (MRP3) and excrete it into the bile (MRP2). They secrete agent-free water from the blood into
 the bile, which carries the agent through the B wells and the B tree to the B root, where it
-leaves as the excreted amount. Dashed, and the secretion: to come.</figcaption>
+leaves as the excreted amount. The B tree is a graph of its own with its lumen carved; the bile's
+flow, the secretion, the hepatocytes' hand-over of the agent and the agent in the bile are
+solved.</figcaption>
 </figure>
 
 The vessel sets hold four trees: the arterial A and the portal P bring the blood, the venous V takes
 it away, and the biliary B takes the bile away. The blood's perfusion ([Perfusion](perfusion.md))
-runs through A, P and V; the bile's runs through B alone. Each tree meets the tissue at its
-terminals, through a well per terminal in the trees mode, and the outside at its root, a
-Dirichlet point at the root's pressure: `A_root` and `P_root` (from the vessel set unless the
-study gives them), `V_root` and, to come, `B_root` (`bile.root_pressure_pa`).
+runs through A, P and V; the bile's runs through B alone. In the trees mode each phase has a
+graph of the vessel pieces of its trees, drawn by the same rules: the blood's of A, P and V, the
+bile's of B with the bile's viscosity for its conductances ([Grid and
+geometry](geometry.md#the-vessel-trees-as-graphs-of-pieces)); the lumen of all four trees is
+carved from the tissue (in set 10 at 400 um, B adds 9.7 mm^3 to the blood's 12.2 cm^3: [Volume
+fractions](geometry.md#volume-fractions)). Each tree meets the tissue at its terminals,
+through a well per terminal in the trees mode, and the outside at its root, a Dirichlet point at
+the root's pressure: `A_root` and `P_root` (from the vessel set unless the study gives them),
+`V_root` and `B_root` (`bile.root_pressure_pa`).
 
 | Tree | Phase | Fluid | Agent |
 | --- | --- | --- | --- |
 | A, P | blood | enters at the root, leaves at the terminals' wells | the inflow concentration at the root |
 | V | blood | enters at the wells, leaves at the root | the venous outflow |
-| B (to come) | bile | enters at the wells, leaves at the root | the excreted amount |
+| B | bile | enters at the wells, leaves at the root | the excreted amount |
 
 The agent passes from one phase to the other only through the hepatocytes: in from the blood by
 OATP1B1 and OATP1B3, back by MRP3, on into the bile by MRP2. Water passes from the blood into the
 bile by secretion, without the agent.
 
 ## The bile phase
-
-!!! info "To come"
-
-    The bile solve, the bile field and the blood's sink follow this design; the contract of
-    `study.bile` and the transport with volume sources they build on are implemented.
 
 The hepatocytes secrete bile fluid into the canaliculi at a constant rate \(s\) per volume of
 tissue (`bile.secretion_per_s`). The bile flows through the bile phase by Darcy's law, with the
@@ -182,11 +192,16 @@ perfusion's problem ([Perfusion](perfusion.md#the-model)) with a volume source i
 side, solved by the same conjugate gradient and preconditioner ([Linear solver](solver.md)). The
 secreted water leaves the blood where it is secreted, so the blood's problem takes the matching
 sink, \(-\nabla \cdot (\sigma\, \theta\, \nabla p) = q - s\, \theta\). The two solves are
-independent given \(s\) and run one after the other.
+independent given \(s\) and run one after the other, the blood's first; on a CUDA device the
+blood's transport flows are built before the bile's solve, which frees the blood's solve's arrays
+for it ([Perfusion](perfusion.md#the-bile-phase)).
 
-A voxel secretes where the bile can leave: in every tissue voxel of a connected component of the
-tissue that holds the ball of a B terminal. A component without one secretes nothing, its bile
-problem would have no outlet; the summary reports the tissue volume left without secretion.
+A voxel secretes where the bile can leave and the blood brings the water: in every tissue voxel
+of a connected component of the tissue that holds both the ball of a B terminal and the ball of a
+terminal of A, P or V. A component without both secretes nothing: its bile would have no outlet,
+or its blood's sink no inlet. Its voxels are no unknowns of the bile's solve but at the balls of B
+(elsewhere their bile pressure is NaN), and its blood loses no water. The summary reports the
+tissue volume left without secretion (`perfusion.bile.dry_tissue_um3`).
 
 **Parameters.** The defaults and where they come from:
 
@@ -195,22 +210,34 @@ problem would have no outlet; the summary reports the tissue volume left without
 | `bile.fraction`, \(\beta\) | 0.005 | the canalicular volume, about 0.4 % of the parenchyma in rat liver stereology ([Blouin et al. 1977](#references)), rounded up for the smallest ductules the tree does not resolve |
 | `bile.secretion_per_s`, \(s\) | 4.8e-6 1/s | the bile flow of 0.43 ± 0.12 mL/min (0.27 ± 0.16 of it canalicular, by the clearance of mannitol) in fasting patients with a T-tube after cholecystectomy ([Boyer and Bloomer 1974](#references)) over a liver of about 1.5 kg (1561 g on average in adult men, [Molina and DiMaio 2012](#references)), a gram taken as a mL: 0.43 / 1500 per min, 4.8e-6 per s, about 0.3 uL/min per mL of tissue |
 | `bile.viscosity`, \(\mu_b\) | 0.001 Pa s | hepatic bile from T-tubes, 0.92 ± 0.06 mPa s ([Jüngst et al. 2001](#references)) |
-| `bile.root_pressure_pa` | 1000 Pa | about 10 cmH2O, held fixed at the outlet of the tree; see below |
+| `bile.root_pressure_pa` | 400 Pa | the pressure in the common bile duct of healthy volunteers, 3.0 ± 2.5 mmHg relative to the duodenum by endoscopic manometry ([Carr-Locke and Gregg 1981](#references)), held fixed at the outlet of the tree; see below |
 | `bile.terminal_conductance_total_um3_per_s_pa` | none, the wells alone | the total conductance of the ductules below B's terminals that the tree does not resolve, by the rule of the blood's trees ([Trees mode](perfusion.md#trees-mode-terminals-as-wells)): each of B's \(T_B\) terminals takes the total over \(T_B\), in series with its well, so one total holds for vessel sets of any density; a total on a vessel set without a terminal of B is refused |
-| `bile.k`, \(k\) | required; its calibrated default to follow | the highest bile pressure in set 10 near the maximal secretory pressure of bile, 21.8 ± 1.1 cmH2O (2.1 kPa) in rats ([Cotting and Reichen 1989](#references)), so about 2 kPa (20 cmH2O), at the default secretion; one value for every set |
+| `bile.k`, \(k\) | 0.0609 um^2 | calibrated so that the highest bile pressure of set 10 is the maximal secretory pressure of bile, 21.8 ± 1.1 cmH2O (2.1 kPa) in rats ([Cotting and Reichen 1989](#references)), rounded to 2 kPa (20 cmH2O), at the other defaults (the root at 400 Pa): 0.060932 um^2 at 100 um, 0.060937 at 200 um and 0.060941 at 400 um; in effect it sets the resistance of the openings of B's terminals, across which most of the drop to the root sits ([The bile's permeability](perfusion.md#the-biles-permeability)); one value for every set |
 
 The secretion takes the whole bile flow, the ductules' share included, as the tissue's: the tree
-resolves no ductules of its own. The root's 1000 Pa lies above the 3.0 ± 2.5 mmHg (about 400 Pa)
-that endoscopic manometry measured in the common bile duct of healthy volunteers, relative to the
-duodenum ([Carr-Locke and Gregg 1981](#references)). The bile's problem has no other pressure
-boundary, so the root's pressure shifts every bile pressure by the same amount and changes no flow.
-It does set what `k` is calibrated for: with the root at 1000 Pa, the target of about 2 kPa leaves
-a drop of about 1 kPa from the highest bile pressure to the root.
+resolves no ductules of its own. The root's 400 Pa is the 3.0 ± 2.5 mmHg that endoscopic
+manometry measured in the common bile duct of healthy volunteers, relative to the duodenum
+([Carr-Locke and Gregg 1981](#references)). The bile's problem has no other pressure boundary, so
+the root's pressure shifts every bile pressure by the same amount and changes no flow. It does
+set what `k` is calibrated for: the target of 2 kPa leaves a drop of 1.6 kPa from the highest bile
+pressure to the root: 33 Pa of it in the tissue, which is close to one pressure, 1227 Pa across
+the well of B's terminal nearest the highest pressure, from its ball to its node, and 340 Pa along
+B's edges, which do not scale with \(k\) (they move a little as the flows among the terminals
+shift: 328 Pa at \(k\) = 0.108). With the root at 1000 Pa the same target took \(k\) = 0.108
+um^2.
 
-Until the calibration gives `k` a default, a study gives it. It is a property of the tissue,
-calibrated once on set 10: a denser B tree then gives lower bile pressures, as it should.
+The permeability is calibrated once on set 10 and used for every set. Since the drop sits across
+the openings of B's terminals (the well conductance, [The bile's
+permeability](perfusion.md#the-biles-permeability)), what it fixes is their resistance, and it
+does not change with the voxel size: a set with more terminals of B puts less bile through each
+and has lower bile pressures at the same \(k\), by the well model.
 The bile's mean residence time in the tissue is \(\beta / s\), about 1040 s, which is why the
-studies of the hepatobiliary phase run 1800 s. The secretion is small against the blood: 0.29
+studies of the hepatobiliary phase run 1800 s. The shipped one,
+`vessels_10_ged_trees_bile.study.json` ([Example
+studies](../../examples.md#gadoxetate-on-the-voxel-grid)), keeps the cell studies' inflow, ged at
+0.5 mM at A's and P's roots for the whole 1800 s: its aim is to show how ged distributes
+in the tissue, between the blood, the hepatocytes and the bile, under a constant supply, not the
+signal of a bolus as the plasma clears it. The secretion is small against the blood: 0.29
 uL/min per mL of tissue against a perfusion of about 1 mL/min per mL, about \(3 \times 10^{-4}\)
 of it (the finite element study puts 0.20 L/min through set 10's block of 200 cm^3, [Example
 studies](../../examples.md#gadoxetate-through-the-tissue); the voxel engine's trees perfusion is
@@ -227,6 +254,60 @@ volume sources, implemented, does both: a cell loses \(q_{\text{out}}\, u'\) wit
 V\) in the blood, and without a source it is the step of before, bit for bit ([The implicit
 step](transport.md#the-implicit-step)).
 
+### The hepatobiliary runs
+
+The shipped study of the hepatobiliary phase, gadoxetate at 0.5 mM at A's and P's roots for the
+whole 1800 s, ran on vessel sets 10, 100 and 1000 in single precision (measured on 2026-12-08):
+set 10 at 200 um on an RTX 4090 of hu-gpu, beside the same study without the bile phase (no
+`bile`, no `ged_bile` and the model `gdeobdtpa_liver.xml`), and sets 10, 100 and 1000 at 100 um on
+an A100 80 GB each through Slurm (`scripts/slurm/bile.list`, [On a Slurm
+cluster](../../slurm.md#the-hepatobiliary-runs)), each set on its own trees with the calibrated
+perfusion and the bile's defaults (one \(k\) for every set). Set 10000 did not run: its
+perfusion does not yet solve in single precision, which is being fixed separately. The 100 um runs
+write fewer images than the shipped study (`scripts/slurm/bile_100um.study.json`,
+[Store](store.md#the-pyramids)). Times in seconds, from `summary.json`; the device's peak is the
+run's `the steps' peak on the device`; the store is `du -sb result.zarr`:
+
+| Run | Voxels | Device peak per voxel | Blood solve | Bile solve | Transport | Cells | Output | Total | Bile pressure | Excreted at 1800 s, of the net uptake | of the inflow | Store |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| set 10, 200 um | 2.5e7 | 185.3 B | 0.55 | 0.56 | 354.7 | 2.8 | 38.1 | 413.6 | 400 to 2001 Pa | 4.52 % | 0.750 % | 8.98 GB |
+| set 10, 200 um, without bile | 2.5e7 | 100.8 B | 1.64 | | 173.2 | 2.8 | 14.2 | 201.6 | | | | 6.98 GB |
+| set 10, 100 um | 2.0e8 | 184.8 B | 4.77 | 4.02 | 1517.8 | 23.5 | 405.4 | 2033.2 | 400 to 2001 Pa | 4.52 % | 0.749 % | 19.73 GB |
+| set 100, 100 um | 2.0e8 | 185.5 B | 10.32 | 9.61 | 1530.4 | 24.0 | 527.5 | 2267.2 | 400 to 1002 Pa | 4.47 % | 0.715 % | 20.00 GB |
+| set 1000, 100 um | 2.0e8 | 218.1 B | 5.28 | 4.92 | 2076.6 | 22.6 | 519.3 | 2699.0 | 400 to 819 Pa | 4.42 % | 0.715 % | 20.04 GB |
+
+The excreted amount is `ged_bile.outflow.B_root`; the inflow is what entered through A's and P's
+roots, the net uptake that less what left through A, P and V. At 1800 s the net uptake of set 10
+at 100 um is where the agent went:
+
+| Cells | Bile | Blood | Blood's lumen | B's lumen | Excreted |
+| --- | --- | --- | --- | --- | --- |
+| 86.0 % | 5.3 % | 2.7 % | 1.5 % | 0.1 % | 4.5 % |
+
+Sets 100 and 1000 hold the same shares within a point (their blood's lumen 2.0 and 2.5 %, as
+their trees have more vessels). The hepatocytes take up 86 % of what the liver keeps and pass it
+on slowly: the excreted amount grows from 0.19 % of the inflow at 600 s to 0.48 % at 1200 s and
+0.75 % at 1800 s, and the bile itself holds more than has left it, as its residence time
+(\(\beta / s\), about 1040 s) says. The bile pressure falls with the number of B's terminals at
+the one \(k\): its highest is 2001 Pa on set 10, at both voxel sizes, 1002 Pa on set 100 and 819
+Pa on set 1000, the root at 400 Pa.
+
+The gates of the runs:
+
+- **Balance.** The fluid's balance \(Q_A + Q_P = Q_V + Q_B\) within the two solves' tolerances
+  on every run (at most 1.6e-7 against 4.2e-7, on set 1000), and every field's balance residual
+  at most 8.4e-11 in single precision.
+- **Time.** The bile's solve takes at most the blood's: 0.56 against 0.55 s at 200 um, within the
+  timings' noise (the run without bile took 1.64 s for the blood's), and 4.0 against 4.8 s, 9.6
+  against 10.3 s and 4.9 against 5.3 s at 100 um. The bile field takes about one more advected
+  field: the bile run's transport is 181.5 s longer than that of the run without bile at 200 um,
+  whose one field takes 172.65 s (the two fields step in one loop on the device, so each field's
+  `timings.steps`, 176.90 and 176.89 s, splits their shared time and does not tell them apart).
+- **Store.** At 100 um 19.7 to 20.0 GB per run, within the 30 GB the long runs aim for.
+- **Device memory.** Some 185 bytes per voxel on sets 10 and 100 (the spec's estimate was about
+  180) and 218 on set 1000, 43.6 GB against the estimated 36 GB: set 1000's well links
+  ([Transport](transport.md#in-a-run)).
+
 ## The coupling over a split step
 
 <figure class="vx-figure">
@@ -235,17 +316,19 @@ step](transport.md#the-implicit-step)).
 field ged_bile (2) are transported over the first half step; the cell models then run over the
 whole step in every voxel, closed, from the blood and the bile the transport left (3); the blood
 field takes the rest of the conservation law's total and the bile field the model's ged_bi
-exactly, and both finish the step (4, 5). Implemented today: the blood alone (1, 3, 4). Dashed:
-to come.</figcaption>
+exactly, and both finish the step (4, 5). Without a bile link the blood takes part alone (1, 3
+and 4).</figcaption>
 </figure>
 
 The cells and the transport are coupled by Strang splitting over a split step \(\tau\)
 (`cells.split_step`, 5 s in the shipped studies; [Cell
 models](cells.md#coupling-strang-splitting)): half a step of transport, the whole step of the
-cell models, half a step of transport. Today one link couples the model's `ged_ext` to the
-blood field `ged`. With the bile phase two links do: `ged_ext` to the blood field `ged` and
-`ged_bi` to the bile field `ged_bile`; the two fields exchange nothing during transport, so the
-split step transports each over its half step in turn.
+cell models, half a step of transport. With the blood alone one link couples the model's
+`ged_ext` to the blood field `ged`. With the bile phase two links do: `ged_ext` to the blood field
+`ged` and `ged_bi` to the bile field `ged_bile` (`cells.species`, the field's phase deciding the
+compartment of its species, `cells.volumes.blood` or `cells.volumes.bile`); the two fields
+exchange nothing during transport, so the split step transports each over its half step in
+turn.
 
 During the cell step each voxel is closed: the model's linked species start from the fields'
 amounts in the voxel, the other states where the voxel's last step left them, and the total of the
@@ -254,23 +337,24 @@ onto the law ([Conservation](cells.md#coupling-strang-splitting)) the two links 
 differently:
 
 - **The bile species exactly.** The bile field's amount in the voxel becomes the model's `ged_bi`
-  amount as it is: what MRP2 excreted over the step is what the bile field receives.
+  amount as it is, \(A_{\mathrm{bile}}' = H\, y_{\mathrm{ged\_bi}}\) (not below 0, the species set
+  to 0 there before the projection, which leaves the linked species alone): what MRP2 excreted
+  over the step is what the bile field receives.
 - **The blood species by the residual.** The blood takes the rest of the law's total, the total
   less the hepatocytes' and the bile's amounts, as with one link today: the projection's
   residual lands in the blood, and the voxel's sum of blood, hepatocytes and bile is the total
   before the step to the rounding of double.
 
 So a voxel changes its amount of agent only by transport. The two links must lie in one
-conservation law, which the variant's do (`ged_ext`, `ged`, `ged_bi`); the load of the cells will
-refuse links in different laws.
+conservation law, which the variant's do (`ged_ext`, `ged`, `ged_bi`); the load of the cells
+refuses links in different laws, naming both species. On a CUDA device the kernel holds, per
+voxel of the blood's field, the slot of the bile's field of the same voxel (4 bytes per voxel
+more); in double it follows the CPU within 1e-10 (the test
+`gpu_double_two_links_equal_the_cpu_to_1e_10`), and in `float` each voxel's pool of the law, its
+blood and its bile with their registers and the hepatocytes' agent, moves by at most the rounding
+of double over an hour (`two_links_in_float_drift_less_than_1e_6_per_hour`).
 
 ## Balances
-
-!!! info "To come"
-
-    The summary's fluid balance and the agent balance over both phases come with the bile solve
-    and field; today's balance of a blood field ([Conservation](transport.md#conservation)) is
-    implemented.
 
 **Fluid.** The blood enters at A and P and leaves at V and, as secretion, into the bile, which
 leaves at B:
@@ -279,8 +363,14 @@ leaves at B:
 Q_A + Q_P = Q_V + Q_B, \qquad Q_B = \sum_v s\, \theta_v\, V,
 \]
 
-the sum over the secreting voxels. Both hold to the solves' tolerance, relative \(10^{-9}\); the
-summary reports the four root flows, the secretion and \((Q_A + Q_P - Q_V - Q_B) / (Q_A + Q_P)\).
+the sum over the secreting voxels. Both hold to the solves' tolerances: the first, relative to
+\(Q_A + Q_P\), within the sum of the blood's and the bile's imbalance tolerances (4.2e-9 in set 10
+at 1000 um and 2.5e-8 at 400 um, growing with the voxels by the rounding of the blood's), the
+second within the bile's. The summary reports the four root flows, the secretion,
+\((Q_A + Q_P - Q_V - Q_B) / (Q_A + Q_P)\) and its bound (`perfusion.fluid`;
+[Usage](../../usage.md)): in set 10 the secretion is 9.01e8 um^3/s, about 3e-4 of \(Q_A +
+Q_P\), and the residual -6.4e-10 at 1000 um and 7.7e-9 at 400 um, the blood's own imbalance, at
+any \(k\) (the bile's flows do not depend on it).
 
 **Agent.** The agent that entered at A and P since the start is in the blood, in the lumen of A,
 P and V, in the hepatocytes, in the bile and in B's lumen, or has left at V or, as the excreted
@@ -293,8 +383,26 @@ root and \(C\) the continuity amounts of the two fields
 M(t) - M(0) = \int_0^t (J_A + J_P)\, dt' - \int_0^t (J_V + J_B)\, dt' + C,
 \]
 
-to \(10^{-12}\) relative in double, as today's balance of a blood field. The secretion books no
-amount, its water carrying no agent. No concentration in any phase is negative.
+to \(10^{-12}\) relative in double, as the balance of a blood field alone. The blood field's
+`<id>.residual` is this balance with the cells linked to both fields (the bile field's amounts
+counted in the units of the blood's by the law's coefficients, 1 for the variant's); the bile field
+has no residual of its own, the cells moving agent into it, and its summary reports the blood
+field's. The secretion books no amount, its water carrying no agent. No concentration in any phase
+is negative. In set 10 with trees at 1000 um, `bile.k` 1e-3, the bolus and the variant over 300 s
+in double the residual stays at 3.7e-16; the bile then holds 4.8e11 mM um^3 of the agent and
+6.8e10 have left at B (the test `a_bile_study_with_cells_balances_to_1e_12`).
+
+**Observation.** The MRI counts the agent wherever it is ([Observation](observation.md)): in the
+blood, the lumen of A, P and V and the hepatocytes, whose share is \((1 - \phi - \beta)\, \theta\)
+with the bile, and in the bile, \(\beta\, \theta\), and B's lumen, each at its own concentration and
+with its own \(r_1\) (`r1.bile` and `r1.lumen` of the bile field's agent, by default gadoxetate's
+\(r_1\) in blood at the field strength: to our knowledge its relaxivity in bile is not measured).
+B's lumen is the bile's lumen map's, never the blood's, so a bile duct beside a portal vein shows
+the bile's agent, not the blood's. A field of the bile phase has its region curves
+(`region.<r>.<id>.amount.bile`, `.amount.lumen` and their means) and its images, which average a
+block by the voxels' bile volume; the CT counts the fields of the blood alone. Of 2 mM in the bile
+of a voxel of tissue 0.9, \(1/T_1\) gains \(6.4 \cdot 0.005 \cdot 0.9 \cdot 2 = 0.058\) 1/s at 3 T,
+3 % of the tissue's own \(1/T_1\) (1.8 1/s).
 
 ## References
 

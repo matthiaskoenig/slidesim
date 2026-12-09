@@ -444,6 +444,7 @@ field of `vessels_10_ged`, from an empty tissue, and a fixed step of 0.25 s, at 
 | `vessels_10_ged_beads.study.json`, `vessels_10_ged_beads_10s.study.json` | `vessels_10_ged_beads.scene.json`: the terminals as beads of 1200 um, the trees not simulated | gadoxetate carried through the tissue for 300 s (the second: its first 10 s), the transport alone |
 | `vessels_10_ged_trees.study.json` | `vessels_10_ged_trees.scene.json`: the trees as graphs of vessel pieces, the lumen carved, the terminals as wells of 4000 um | the same through the trees and the tissue, from the roots |
 | `vessels_10_ged_beads_cells.study.json`, `vessels_10_ged_trees_cells.study.json` | the scenes above | the transport with the liver model `gdeobdtpa_liver.xml` in every tissue voxel (split step 5 s, `rtol` 1e-4, single precision on a GPU), the MRI of the tissue at 3 T, and the curves of a periportal and a pericentral box |
+| `vessels_10_ged_trees_bile.study.json` | the trees scene | the hepatobiliary phase over 1800 s, to see how ged distributes in the tissue (between the blood, the hepatocytes and the bile) under a constant supply: the inflow of the cell studies, 0.5 mM at A's and P's roots throughout, not a bolus; the cell study of the trees with the bile phase at its defaults (the calibrated permeability, [The bile's permeability](methods/voxel/perfusion.md#the-biles-permeability)), the bile field `ged_bile`, the model's variant `gdeobdtpa_liver_bile.xml` linked to both fields (`ged_ext` to `ged`, `ged_bi` to `ged_bile`), the MRI of the agent in the blood, the cells and the bile, and an output every 10 s: `ged`, `ged_bile`, `cells.ged` and `mri` from level 1 at every output time, every image at full resolution at 0, 600, 1200 and 1800 s |
 
 ```bash
 target/release/slidesim run testdata/studies/voxels/vessels_10_ged_beads_cells.study.json \
@@ -486,6 +487,6 @@ first 30 s and holds the balance and this contrast.
 **The variant of the bile phase.** `testdata/models/gdeobdtpa_liver_bile.xml` is the liver model
 without the pass-through of the bile into the intestinal lumen (`GEDBIEX`, `ged_lumen` and
 `Vlumen` dropped), generated from `gdeobdtpa_liver.xml` by `scripts/models/bile_variant.py`. Its
-excreted gadoxetate stays in the bile, which the voxel engine's bile phase is to carry through
-the biliary tree out of the liver: the model of the studies of the hepatobiliary phase to come
-([The gadoxetate model](methods/voxel/gadoxetate.md)).
+excreted gadoxetate stays in the bile, which the voxel engine's bile phase carries through the
+biliary tree out of the liver: the model of `vessels_10_ged_trees_bile.study.json` ([The
+gadoxetate model](methods/voxel/gadoxetate.md)).

@@ -53,12 +53,19 @@ pub struct Fractions {
     /// The share of each voxel the tissue fills, `1 - lumen`: shared with the run's observation
     /// ([`crate::observe::Observation`]), which keeps it after the problem is dropped.
     pub tissue: Arc<[f32]>,
+    /// The share of each voxel the lumen of the biliary tree B fills, where it fills some: the
+    /// voxels ascending ([`Grid::index`]) with their shares, each a multiple of 1/64 at most the
+    /// voxel's `lumen`, the share of its samples inside a capsule of B ([`lumen_shares`]). The
+    /// rest of a voxel's lumen is the blood's trees' (A, P and V): a sample inside a capsule of
+    /// B and one of another tree is B's.
+    pub bile_lumen: Vec<(u64, f32)>,
 }
 
 impl Fractions {
     /// The fractions of the voxels of `grid` with the lumen of `capsules` (in um) carved out of
-    /// the tissue, or with `carve_lumen` false (beads, which leave the trees' lumen to the
-    /// tissue) none carved: lumen 0 and tissue 1 everywhere.
+    /// the tissue, `bile` those of them of the biliary tree B, or with `carve_lumen` false
+    /// (beads, which leave the trees' lumen to the tissue) none carved: lumen 0 and tissue 1
+    /// everywhere, no lumen of B.
     ///
     /// The fractions are sampled, 64 points per voxel: a vessel of a radius of a few voxels has
     /// its volume within a few percent, depending on where its axis lies against the samples
@@ -68,14 +75,88 @@ impl Fractions {
     /// fractions only carve the vessels' space out of the tissue.
     ///
     /// Runs on the threads of the rayon pool it is called in ([`lumen_fraction`]).
-    pub fn new(grid: &Grid, capsules: &[Capsule], carve_lumen: bool) -> Fractions {
-        let lumen = if carve_lumen {
-            lumen_fraction(grid, capsules)
+    pub fn new(
+        grid: &Grid,
+        capsules: &[Capsule],
+        bile: &[Capsule],
+        carve_lumen: bool,
+    ) -> Fractions {
+        let (lumen, bile_lumen) = if carve_lumen {
+            (lumen_fraction(grid, capsules), lumen_shares(grid, bile))
         } else {
-            vec![0.0; grid.len()]
+            (vec![0.0; grid.len()], Vec::new())
         };
         let tissue = lumen.iter().map(|&f| 1.0 - f).collect();
-        Fractions { lumen, tissue }
+        Fractions {
+            lumen,
+            tissue,
+            bile_lumen,
+        }
+    }
+
+    /// The share of the voxel `voxel` (its index, [`Grid::index`]) the lumen of the biliary tree
+    /// B fills ([`Fractions::bile_lumen`]), 0 where it fills none.
+    pub fn bile_lumen_of(&self, voxel: u64) -> f32 {
+        match self.bile_lumen.binary_search_by_key(&voxel, |&(v, _)| v) {
+            Ok(i) => self.bile_lumen[i].1,
+            Err(_) => 0.0,
+        }
+    }
+}
+
+/// The capsules of `capsules` (in um) that each layer of voxels of `grid` meets by their boxes,
+/// and the voxels each capsule's box meets.
+struct Layers<'a> {
+    grid: &'a Grid,
+    capsules: &'a [Capsule],
+    /// The voxels along x, y and z each capsule's box meets ([`voxel_ranges`]).
+    ranges: Vec<Option<[RangeInclusive<usize>; 3]>>,
+    /// The capsules each layer of voxels (one `k`) meets.
+    by_layer: Vec<Vec<usize>>,
+}
+
+impl<'a> Layers<'a> {
+    /// The layers of `grid` with `capsules`.
+    fn new(grid: &'a Grid, capsules: &'a [Capsule]) -> Layers<'a> {
+        let ranges: Vec<Option<[RangeInclusive<usize>; 3]>> = capsules
+            .iter()
+            .map(|capsule| voxel_ranges(grid, capsule))
+            .collect();
+        let mut by_layer: Vec<Vec<usize>> = vec![Vec::new(); grid.dims[2]];
+        for (c, range) in ranges.iter().enumerate() {
+            if let Some([_, _, along_z]) = range {
+                for k in along_z.clone() {
+                    by_layer[k].push(c);
+                }
+            }
+        }
+        Layers {
+            grid,
+            capsules,
+            ranges,
+            by_layer,
+        }
+    }
+
+    /// The masks of the samples inside a capsule of each voxel of the layer `k` into `masks` (a
+    /// mask per voxel of a layer, [`samples_inside`] of each capsule joined by OR): `false`, the
+    /// masks untouched, where no capsule meets the layer.
+    fn masks(&self, k: usize, masks: &mut [u64]) -> bool {
+        let found = &self.by_layer[k];
+        if found.is_empty() {
+            return false;
+        }
+        let nx = self.grid.dims[0];
+        masks.fill(0);
+        for &c in found {
+            let [along_x, along_y, _] = self.ranges[c].as_ref().expect("a capsule of a layer");
+            for j in along_y.clone() {
+                for i in along_x.clone() {
+                    masks[i + nx * j] |= samples_inside(self.grid, &self.capsules[c], [i, j, k]);
+                }
+            }
+        }
+        true
     }
 }
 
@@ -95,38 +176,14 @@ impl Fractions {
 /// layers of that part, never a `u64` per voxel of the grid. The masks are joined by OR, so the
 /// result is the same bit for bit on any number of threads.
 pub fn lumen_fraction(grid: &Grid, capsules: &[Capsule]) -> Vec<f32> {
-    let [nx, ny, nz] = grid.dims;
-    let layer = nx * ny;
-    let ranges: Vec<Option<[RangeInclusive<usize>; 3]>> = capsules
-        .iter()
-        .map(|capsule| voxel_ranges(grid, capsule))
-        .collect();
-    // The capsules each layer of voxels meets, by their boxes.
-    let mut by_layer: Vec<Vec<usize>> = vec![Vec::new(); nz];
-    for (c, range) in ranges.iter().enumerate() {
-        if let Some([_, _, along_z]) = range {
-            for k in along_z.clone() {
-                by_layer[k].push(c);
-            }
-        }
-    }
-
+    let layer = grid.dims[0] * grid.dims[1];
+    let layers = Layers::new(grid, capsules);
     let mut lumen = vec![0.0f32; grid.len()];
-    let layers = lumen.par_chunks_mut(layer).zip(by_layer.par_iter());
-    layers.enumerate().for_each_init(
+    lumen.par_chunks_mut(layer).enumerate().for_each_init(
         || vec![0u64; layer],
-        |masks, (k, (out, found))| {
-            if found.is_empty() {
+        |masks, (k, out)| {
+            if !layers.masks(k, masks) {
                 return;
-            }
-            masks.fill(0);
-            for &c in found {
-                let [along_x, along_y, _] = ranges[c].as_ref().expect("a capsule of a layer");
-                for j in along_y.clone() {
-                    for i in along_x.clone() {
-                        masks[i + nx * j] |= samples_inside(grid, &capsules[c], [i, j, k]);
-                    }
-                }
             }
             for (fraction, mask) in out.iter_mut().zip(masks.iter()) {
                 *fraction = mask.count_ones() as f32 / SAMPLES as f32;
@@ -134,6 +191,35 @@ pub fn lumen_fraction(grid: &Grid, capsules: &[Capsule]) -> Vec<f32> {
         },
     );
     lumen
+}
+
+/// The share of each voxel of `grid` inside any of `capsules` (in um) where it is above 0: the
+/// voxels ascending ([`Grid::index`]) with the shares [`lumen_fraction`] gives them, the same
+/// bits, without a value per voxel of the grid: a capsule's box meets a small part of it (B's
+/// lumen, [`Fractions::bile_lumen`]). On the threads of the rayon pool it is called in, a layer
+/// of voxels at a time as [`lumen_fraction`]; the same on any number of them.
+pub fn lumen_shares(grid: &Grid, capsules: &[Capsule]) -> Vec<(u64, f32)> {
+    let layer = grid.dims[0] * grid.dims[1];
+    let layers = Layers::new(grid, capsules);
+    let per_layer: Vec<Vec<(u64, f32)>> = (0..grid.dims[2])
+        .into_par_iter()
+        .map_init(
+            || vec![0u64; layer],
+            |masks, k| {
+                if !layers.masks(k, masks) {
+                    return Vec::new();
+                }
+                (masks.iter().enumerate())
+                    .filter(|&(_, &mask)| mask != 0)
+                    .map(|(i, mask)| {
+                        let v = (k * layer + i) as u64;
+                        (v, mask.count_ones() as f32 / SAMPLES as f32)
+                    })
+                    .collect()
+            },
+        )
+        .collect();
+    per_layer.concat()
 }
 
 /// The voxels along x, y and z that the box of `capsule` meets, or `None` for a capsule wholly

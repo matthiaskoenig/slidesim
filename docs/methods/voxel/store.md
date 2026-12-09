@@ -66,18 +66,20 @@ voxels \(i\) of level 0 in its block \(B\),
 \bar u_B = \frac{\sum_{i \in B} V_i\, u_i}{\sum_{i \in B} V_i},
 \]
 
-NaN where the weights sum to 0, the voxels whose value is NaN left out. Each level is made from
-the one before with the summed weights, which gives the same mean as summing over level 0
-directly, in double precision and in a fixed order. The weight \(V_i\) is the volume of the
-quantity's compartment in voxel \(i\): for the concentration of the blood the blood volume
-\(\phi\, \theta_i\, h^3\), so a coarse value is the concentration of the blood in that block and
-the amount is preserved across levels. A species of the cells takes the volume of its compartment
-in the voxel: the hepatocytes' \((1 - \phi)\, \theta_i\, h^3\) for a state in the cells, the blood
-volume for one in the blood, and the plain mean for a compartment of a fixed size (the bile and
-the intestinal lumen of the gadoxetate model). The properties (pressure, fractions), the MRI
-signal and the HU take the plain mean of their finite values, so that a coarser MRI level is the
-MRI at a coarser resolution: level `mri_level` is the MRI volume, each voxel the mean signal of
-its \(2^m\) voxels on a side ([Observation](observation.md#mri-spoiled-gradient-echo)).
+NaN where the weights sum to 0, the voxels whose value is NaN left out. Each level is made from the
+one before with the summed weights, which gives the same mean as summing over level 0 directly, in
+double precision and in a fixed order. The weight \(V_i\) is the volume of the quantity's
+compartment in voxel \(i\): for the concentration of the blood the blood volume \(\phi\, \theta_i\,
+h^3\), so a coarse value is the concentration of the blood in that block and the amount is preserved
+across levels; for a field of the bile phase its bile volume \(\beta\, \theta_i\, h^3\). A species
+of the cells takes the volume of its compartment in the voxel: the hepatocytes' \((1 - \phi -
+\beta)\, \theta_i\, h^3\) for a state in the cells (\(\beta\) the bile's share, 0 without the
+study's `bile`), the blood volume for one in the blood, the bile volume for one in the voxel's bile
+(`cells.volumes.bile`), and the plain mean for a compartment of a fixed size (the bile and the
+intestinal lumen of the plain gadoxetate model). The properties (pressure, fractions), the MRI
+signal and the HU take the plain mean of their finite values, so that a coarser MRI level is the MRI
+at a coarser resolution: level `mri_level` is the MRI volume, each voxel the mean signal of its
+\(2^m\) voxels on a side ([Observation](observation.md#mri-spoiled-gradient-echo)).
 
 An image at one output time is a whole pyramid, of which level 0 holds some 7/8 of the voxels
 and level 1 most of the rest. A study chooses per output time which images are written and from
@@ -189,6 +191,13 @@ aim for. Level 2 at every output time costs some 11 MB per image (four images ov
 7.9 GB), level 1 some 84 MB, so a selection within 30 GB writes level 1 at fewer times, for example
 level 2 every 10 s with level 1 every 60 s (31 times) and level 0 at the end: about 6.5 + 10.5 +
 2.9 + 0.7 = 21 GB.
+
+The hepatobiliary runs at 100 um take that selection, `scripts/slurm/bile_100um.study.json`: the
+shipped bile study with `ged`, `ged_bile`, `cells.ged` and `mri` from level 2 every 10 s and from
+level 1 every 60 s, and every image from level 0 at 0 and 1800 s. Their stores, on sets 10, 100
+and 1000, are 19.73, 20.00 and 20.04 GB ([The hepatobiliary
+runs](gadoxetate.md#the-hepatobiliary-runs)). The shipped study, a scene of 400 um, keeps its dense
+selection, level 1 at every output time and level 0 at 0, 600, 1200 and 1800 s: 8.98 GB at 200 um.
 
 ## Reading the pyramids
 

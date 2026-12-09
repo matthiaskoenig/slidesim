@@ -63,29 +63,47 @@
 //! fit an RTX 4090: its run is refused before the perfusion, needing 25.2 GB of the 24.8 GB free.
 //!
 //! The observation of a run's regions, MRI and CT ([`crate::observe::Observation`]) keeps on the
-//! device its lumen map (8 bytes per voxel with lumen, 12 per vessel piece at most), with beads a
-//! bit per voxel, per field and group of the lumen map its amount and volume, and per fixed brick
-//! and region the partial sums of its quantities ([`observe_buffers`]), in three buffers; its
+//! device the lumen map of each phase, the blood's and the bile's (12 bytes per voxel with lumen
+//! of the phase: its index, its share and its group; 12 per vessel piece at most), with beads a
+//! bit per voxel, per field and group of its phase's lumen map its amount and volume, and per
+//! fixed brick and region the partial sums of its quantities ([`observe_buffers`]), in three
+//! buffers; its
 //! images take the run's pyramid. It makes them before the perfusion, the pool trimmed, and the
 //! driver takes them in the pool's steps of 32 MiB ([`POOL_CHUNK`], [`observe_bytes`]) with a
 //! granule for its program; its kernels take no local memory, the sums of a region and a part of
 //! its quantities (a field's, the MRI's or the CT's, at most six) a launch each, so the driver
 //! reserves none for them whatever the regions and the fields (none measured with 1 to 1000
-//! regions, and with three fields, in either precision). With the cells its buffers stay within
+//! regions, with three fields, and with three fields of the blood and one of the bile, in either
+//! precision). With the cells its buffers stay within
 //! [`CELLS_BYTES_PER_VOXEL_MAX`].
 //!
 //! The flows are built on the device from the perfusion's pressures and conductances
 //! ([`device_perfusion_bytes`], 32 bytes per voxel), which it frees as it goes; its peak
 //! ([`plan_build_bytes`]) is the highest of its phases: the order (the cells' sort keys and ids
-//! in two buffers each), the faces and the rows. A run checks the higher of the build's peak with
-//! the observation's arrays, which it holds from before the perfusion, and the sweep's with its
-//! output, the cells' and the observation's, the graph of a step at a depth from the grid's span
-//! ([`early_depth`]), before the perfusion is solved ([`ensure_transport_fits`]); the build and
-//! each field's transport check their own need again before they allocate.
+//! in two buffers each), the faces and the rows. Before the perfusion is solved a run checks each
+//! of its parts on the device in their order, each with the observation's arrays, which it holds
+//! from before the perfusion ([`ensure_run_fits`]): the blood's solve ([`solve_bytes`]), the build
+//! of the blood's flows, and the steps' arrays (the flows with their output, every field's
+//! transport with the graph of a step at a depth from the grid's span, [`early_depth`], the
+//! cells'). With the bile phase the bile's solve comes beside the blood's flows, built before it,
+//! and the build of the bile's flows beside them too; the steps hold both phases' flows, each
+//! with its own output's images. The solves, the builds and each field's transport check their own
+//! need again before they allocate.
+//!
+//! The bile phase adds to the steps' peak the bile's flows (with its secretion, a `REAL` per cell)
+//! and their output, its field's transport and the blood's sink, a `REAL` per blood cell: measured
+//! on an RTX 4090 for set 10 trees at 400 um (3.1e6 voxels) over 5 s with a field in each phase,
+//! 88.5 bytes per voxel in single and 122.8 in double (169.8 and 230.8 in all, 81.2 and 108.0
+//! without the bile), the bytes of these buffers with the counts of the bile's flows to the byte.
+//! The run's check ([`ensure_run_fits`]) needs 225.5 and 279.2 bytes per voxel for the run, its
+//! steps the largest part: above their peak by the graphs of the two fields' steps at the early
+//! depth (some 12 each, outside the buffers of the peak) and the pool's granules; its room for the
+//! counts is that of the build within nine tasks and one in-flow. The build of the bile's flows
+//! beside the blood's peaked at 125.6 and 162.3 bytes per voxel.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use contracts::Precision;
+use contracts::{Phase, Precision};
 use cudarc::driver::{CudaSlice, DevicePtr, DeviceRepr, ValidAsZeroBits};
 
 use super::scan::{SCAN_ITEMS, SCAN_THREADS};
@@ -98,8 +116,14 @@ use crate::reduce;
 use crate::transport::PlanSizes;
 use crate::{PerfusionProblem, VoxelError, WellSizes};
 
-/// The part of a run a perfusion solve is, as [`VoxelError::Memory`] names it.
+/// The part of a run a perfusion solve is, as [`VoxelError::Memory`] names it with its phase
+/// ([`solve_part`]).
 pub const PERFUSION_PART: &str = "the perfusion solve";
+
+/// The part of a run the perfusion solve of `phase` is, as [`VoxelError::Memory`] names it.
+pub fn solve_part(phase: Phase) -> String {
+    format!("{PERFUSION_PART} of the {}", phase.name())
+}
 
 /// The part of a run its output's images are ([`output_buffers`]), as [`VoxelError::Memory`]
 /// names it.
@@ -216,25 +240,6 @@ pub fn perfusion_bytes(
         .map(|bytes| bytes.checked_next_multiple_of(GRANULE).unwrap_or(u64::MAX))
         .fold(0u64, u64::saturating_add);
     granules.max(POOL_CHUNK)
-}
-
-/// [`perfusion_bytes`] of the solve of `problem` in `precision`, its counts from the problem.
-///
-/// Errors: [`VoxelError::Capacity`] naming card 0 where the grid, the one card's slab, passes
-/// the 32-bit positions inside a slab ([`crate::partition::SLAB_VOXELS_MAX`]), which no solve
-/// takes.
-pub fn perfusion_bytes_of(
-    problem: &PerfusionProblem,
-    precision: Precision,
-) -> Result<u64, VoxelError> {
-    crate::partition::one_card_slab(problem.grid.dims)?;
-    let beads = BeadFaces::new(problem).voxels.len();
-    Ok(perfusion_bytes(
-        problem.grid.dims,
-        &problem.wells.sizes(),
-        beads,
-        precision,
-    ))
 }
 
 /// The device memory in bytes a graph of a transport takes per kernel, an upper bound with some
@@ -566,7 +571,7 @@ const RADIX_KEYS_PER_TILE: u64 = 16;
 /// pool beside the others: their [`granule_bytes`], at least the pool's step ([`POOL_CHUNK`]),
 /// saturating at `u64::MAX`. The pool rounds the sum of all its buffers up to its step, once,
 /// so a part is not rounded up to it alone: the run's check of all its parts at once
-/// ([`ensure_transport_fits`]) rounds their sum.
+/// ([`ensure_run_fits`]) rounds their sum.
 fn pool_bytes(buffers: &[u64]) -> u64 {
     granule_bytes(buffers).max(POOL_CHUNK)
 }
@@ -603,11 +608,11 @@ pub(crate) fn ball_tasks(sizes: &PlanSizes) -> u64 {
 
 /// The depths of the sweeps measured, at most 7.1 times the grid's `nx + ny + nz` (set 10
 /// trees at 200 um: 7818 for 1100; set 10 beads at 100 um 5.8 times), rounded up: the depth a
-/// run's early check ([`ensure_transport_fits`]) gives the graph of a step before its order is
+/// run's early check ([`ensure_run_fits`]) gives the graph of a step before its order is
 /// known ([`early_depth`]).
 pub const EARLY_DEPTH_PER_SPAN: u64 = 8;
 
-/// The wavefronts a run's early check ([`ensure_transport_fits`]) counts the graph of a step of a
+/// The wavefronts a run's early check ([`ensure_run_fits`]) counts the graph of a step of a
 /// plan of `sizes` with, before its order is known: [`EARLY_DEPTH_PER_SPAN`] times the grid's
 /// `nx + ny + nz`, at most a wavefront per cell. A margin from the depths measured, not a
 /// bound: a deeper order is refused by the transport's own check with its depth
@@ -666,18 +671,23 @@ pub(crate) const CELL_COUNTS: usize = 4;
 /// the nodes' unused) the stored states ([`CellModel::stored`]) and the step in `REAL`, 20 bytes
 /// per cell in single for four stored states; the counts of a split step; per fixed brick of the
 /// grid ([`crate::reduce::BRICK`]) a compensated sum of each amount the cells sum
-/// ([`CellModel::amount_count`]).
+/// ([`CellModel::amount_count`]); with a bile link the bile's slot of each slot (`u32`), 4 bytes
+/// per cell more.
 pub fn cells_buffers(sizes: &PlanSizes, model: &CellModel, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
     let bricks = grid_bricks(sizes.dims);
     let (stored, amounts) = (model.stored.len(), model.amount_count() as u64);
-    vec![
+    let mut buffers = vec![
         bytes(sizes.cells.saturating_mul(stored as u64), real),
         bytes(sizes.cells, real),
         bytes(CELL_COUNTS as u64, 8),
         bytes(bricks.saturating_mul(amounts).saturating_mul(2), 8),
-    ]
+    ];
+    if model.bile_link().is_some() {
+        buffers.push(bytes(sizes.cells, 4));
+    }
+    buffers
 }
 
 /// The device memory in bytes the cells of the cell model `model` on the flows of a plan of
@@ -724,21 +734,13 @@ pub fn sweep_budget_bytes(sizes: &PlanSizes, wavefronts: u64, precision: Precisi
 }
 
 /// The counts of the arrays of a run's observation on a device ([`observe_buffers`]), from its
-/// lumen map, its regions and its quantities ([`crate::observe::Observation::device_sizes`]).
+/// lumen maps, its regions and its quantities ([`crate::observe::Observation::device_sizes`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ObserveSizes {
     /// The voxels of the grid along each axis.
     pub dims: [usize; 3],
-    /// The voxels with lumen.
-    pub lumen_voxels: u64,
-    /// The groups of the lumen map: the voxels holding vessel pieces.
-    pub groups: u64,
-    /// The vessel pieces in the box.
-    pub pieces: u64,
-    /// The vessel pieces outside the box.
-    pub outside: u64,
-    /// The fields of the study.
-    pub fields: u64,
+    /// Per phase, the blood's and the bile's, its lumen map's counts and its fields.
+    pub phases: [LumenSizes; 2],
     /// The regions, `all` among them.
     pub regions: u64,
     /// The quantities summed per region over its voxels.
@@ -747,16 +749,39 @@ pub struct ObserveSizes {
     pub beads: bool,
 }
 
+impl ObserveSizes {
+    /// The fields of the study, of both phases.
+    pub fn fields(&self) -> u64 {
+        (self.phases.iter()).fold(0u64, |n, p| n.saturating_add(p.fields))
+    }
+}
+
+/// The counts of a phase's lumen map and fields in a run's observation on a device
+/// ([`ObserveSizes`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LumenSizes {
+    /// The voxels with lumen of the phase.
+    pub lumen_voxels: u64,
+    /// The groups of the lumen map: the voxels holding vessel pieces of the phase.
+    pub groups: u64,
+    /// The vessel pieces of the phase in the box.
+    pub pieces: u64,
+    /// The vessel pieces of the phase outside the box.
+    pub outside: u64,
+    /// The fields of the phase.
+    pub fields: u64,
+}
+
 /// The bytes of each buffer of a run's observation of the counts `observe` on a device
 /// (`observe::gpu`), in the order it allocates them, saturating at `u64::MAX`:
-/// the lumen map, the fields' addresses and the sums, each part of a buffer at least one value.
-/// The lumen map: per voxel with lumen its index and its group, 8 bytes; the lumen map's groups
-/// (their voxels and where their pieces start), its pieces in and outside the box; with beads a
-/// bit per voxel. Per field the addresses of its values and registers. The sums: per field the
-/// amount and volume of each group in double and the compensated sums of the pieces outside the
-/// box; per fixed brick of the grid ([`crate::reduce::BRICK`]) a compensated sum of each
-/// quantity of each region. Some 0.6 bytes per voxel on set 10 trees at 400 um with four
-/// regions, MRI and CT.
+/// the lumen maps, the fields' addresses and the sums, each part of a buffer at least one value.
+/// A lumen map, the blood's and then the bile's: per voxel with lumen its index, its share and
+/// its group, 12 bytes; the lumen map's groups (their voxels and where their pieces start), its
+/// pieces in and outside the box; after them, with beads, a bit per voxel. Per field the
+/// addresses of its values and registers. The sums: per field the amount and volume of each
+/// group of its phase's map in double and the compensated sums of the pieces outside the box;
+/// per fixed brick of the grid ([`crate::reduce::BRICK`]) a compensated sum of each quantity of
+/// each region. Some 0.6 bytes per voxel on set 10 trees at 400 um with four regions, MRI and CT.
 pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
     let o = observe;
     let total = |parts: &[u64]| (parts.iter()).fold(0u64, |n, &p| n.saturating_add(p.max(1)));
@@ -767,25 +792,34 @@ pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
     } else {
         0
     };
-    let map = total(&[
-        o.lumen_voxels,
-        o.lumen_voxels,
-        o.groups,
-        o.groups.saturating_add(1),
-        o.pieces,
-        o.outside,
-        beads,
-    ]);
-    let sums = total(&[
-        o.groups.saturating_mul(o.fields).saturating_mul(2),
-        o.fields.saturating_mul(4),
+    let maps = (o.phases.iter()).fold(0u64, |n, p| {
+        n.saturating_add(total(&[
+            p.lumen_voxels,
+            p.lumen_voxels,
+            p.lumen_voxels,
+            p.groups,
+            p.groups.saturating_add(1),
+            p.pieces,
+            p.outside,
+        ]))
+    });
+    let map = maps.saturating_add(beads.max(1));
+    let fields = o.fields();
+    let groups = (o.phases.iter()).fold(0u64, |n, p| {
+        n.saturating_add(total(&[p
+            .groups
+            .saturating_mul(p.fields)
+            .saturating_mul(2)]))
+    });
+    let sums = groups.saturating_add(total(&[
+        fields.saturating_mul(4),
         (bricks.saturating_mul(o.regions))
             .saturating_mul(o.quantities)
             .saturating_mul(2),
-    ]);
+    ]));
     vec![
         map.saturating_mul(4),
-        o.fields.saturating_mul(2).max(1).saturating_mul(8),
+        fields.saturating_mul(2).max(1).saturating_mul(8),
         sums.saturating_mul(8),
     ]
 }
@@ -795,7 +829,7 @@ pub fn observe_buffers(observe: &ObserveSizes) -> Vec<u64> {
 /// rounded up to it, the smaller ones together, their sum up to the pool's step, [`POOL_CHUNK`], as
 /// they are the first buffers of the pool, trimmed before them) with the load of its program
 /// ([`OBSERVE_PROGRAM_BYTES`]), saturating at `u64::MAX`: checked with the transport's before the
-/// perfusion is solved ([`ensure_transport_fits`]) and against the free memory before the
+/// perfusion is solved ([`ensure_run_fits`]) and against the free memory before the
 /// observation allocates any. The observation makes its arrays before the perfusion, in the pool
 /// its check trimmed: on an RTX 4090 the device's free memory fell by 32 MiB, one step of the pool,
 /// for its 2.6 MB on set 10 trees at 400 um, and by nothing more at its first snapshot (its kernels
@@ -807,70 +841,207 @@ pub fn observe_bytes(observe: &ObserveSizes) -> u64 {
     in_chunks(granule_bytes(&observe_buffers(observe))).saturating_add(OBSERVE_PROGRAM_BYTES)
 }
 
-/// Checks that the transport of the fields `fields` through a problem of `sizes` (with beads
-/// where `beads`), the cells of the cell model `cells` where the run has them and its
-/// observation of the counts `observe` where it observes regions, MRI or CT, fit in `free` bytes
-/// of device memory in `precision`: the most of the build of their flows ([`plan_build_bytes`],
-/// the perfusion on the device included) with the observation's arrays ([`observe_bytes`]),
-/// which the run makes before the perfusion and holds through it and the build, and of their
-/// arrays, which the run holds at once after the build (the
-/// flows and the output's images once, [`flows_bytes`] and [`output_bytes`]; per field its
-/// buffers ([`transport_buffers`]) and the graph of a step of [`early_depth`] wavefronts
-/// ([`sweep_graph_bytes`]); the cells' [`cells_bytes`]; the observation's [`observe_bytes`]), as
-/// soon as the problem is assembled, so a transport too large for the device is refused before
-/// the perfusion is solved; the need is the greater rounded up to the pool's step
-/// ([`POOL_CHUNK`]), as the pool rounds the sum of its buffers. Each pool is rounded as the run
-/// allocates it, so the arrays' need is
-/// at or above the transports' and the cells' own checks ([`flows_bytes`] with
-/// [`output_bytes`], [`transport_bytes`] per field, [`cells_bytes`], [`observe_bytes`]) for
-/// every order of at most [`early_depth`] wavefronts. The build, each transport, the cells and
-/// the observation check their need again before they allocate. No field, nothing to fit.
+/// The device memory in bytes the perfusion solve of `problem` takes in `precision`
+/// ([`perfusion_bytes`]) with its beads' faces: with `links` its wells' links stored in
+/// compressed rows, else found from the balls at each use, the least the solve takes (where
+/// storing them would not leave a tenth of the card free). The one count of a solve: the run's
+/// early check counts the blood's and the bile's least ([`ensure_run_fits`]), and the solve checks
+/// both before it allocates.
 ///
-/// Errors: [`VoxelError::Memory`] naming the transport of `fields`, the cells where the run has
-/// them and the observation where it observes, where their need exceeds `free`.
-pub fn ensure_transport_fits(
-    sizes: &PlanSizes,
-    beads: bool,
-    fields: &[&str],
+/// Errors: [`VoxelError::Capacity`] naming card 0 where the grid, the one card's slab, passes
+/// the 32-bit positions inside a slab ([`crate::partition::SLAB_VOXELS_MAX`]), which no solve
+/// takes.
+pub fn solve_bytes(
+    problem: &PerfusionProblem,
+    links: bool,
+    precision: Precision,
+) -> Result<u64, VoxelError> {
+    crate::partition::one_card_slab(problem.grid.dims)?;
+    let beads = BeadFaces::new(problem).voxels.len();
+    Ok(solve_bytes_with(problem, beads, links, precision))
+}
+
+/// [`solve_bytes`] of `problem` whose beads' faces have `beads` free voxels beside them, counted
+/// by the solve, which has them.
+pub(crate) fn solve_bytes_with(
+    problem: &PerfusionProblem,
+    beads: usize,
+    links: bool,
+    precision: Precision,
+) -> u64 {
+    let with = problem.wells.sizes();
+    let wells = if links {
+        with
+    } else {
+        WellSizes { links: 0, ..with }
+    };
+    perfusion_bytes(problem.grid.dims, &wells, beads, precision)
+}
+
+/// What a phase of a run, the blood's or the bile's, holds on the device, as the run's early
+/// check counts it ([`ensure_run_fits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhaseNeed<'a> {
+    /// The sizes of the plan of a field of the phase ([`PlanSizes::of`] of its problem).
+    pub sizes: PlanSizes,
+    /// Whether the phase's problem has beads.
+    pub beads: bool,
+    /// The least device memory of its perfusion solve ([`solve_bytes`] without the links).
+    pub solve: u64,
+    /// The fields of the phase; none, and the run builds no flows of it.
+    pub fields: &'a [&'a str],
+}
+
+impl PhaseNeed<'_> {
+    /// What the phase holds once its flows are built, to the end of the steps: its flows and the
+    /// images of their output ([`flows_bytes`] with room for every count, [`output_bytes`]);
+    /// none where it has no field.
+    fn flows(&self, precision: Precision) -> u64 {
+        if self.fields.is_empty() {
+            return 0;
+        }
+        let room = FlowCounts::room(&self.sizes);
+        (flows_bytes(&self.sizes, &room, precision)).saturating_add(output_bytes(&self.sizes))
+    }
+
+    /// The build of the phase's flows at its peak ([`plan_build_bytes`]); none where it has no
+    /// field.
+    fn build(&self, precision: Precision) -> u64 {
+        if self.fields.is_empty() {
+            return 0;
+        }
+        plan_build_bytes(&self.sizes, self.beads, precision)
+    }
+
+    /// The transports of the phase's fields: per field its buffers ([`transport_buffers`]) and
+    /// the graph of a step at [`early_depth`] wavefronts ([`sweep_graph_bytes`]).
+    fn transports(&self, precision: Precision) -> u64 {
+        let room = FlowCounts::room(&self.sizes);
+        (pool_bytes(&transport_buffers(&self.sizes, &room, precision)))
+            .saturating_add(sweep_graph_bytes(early_depth(&self.sizes)))
+            .saturating_mul(self.fields.len() as u64)
+    }
+}
+
+/// The fields `fields` as a part of a run names them: `field 'a'`, `the fields 'a', 'b'`, with
+/// `of` after them.
+fn named_fields(fields: &[&str], of: &str) -> String {
+    match fields {
+        [field] => format!("field '{field}'{of}"),
+        fields => format!(
+            "the fields {}{of}",
+            (fields.iter().map(|f| format!("'{f}'")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// Checks, as soon as the problems are assembled and before the perfusion is solved, that a run
+/// of the blood's phase `blood` and with the bile phase the bile's `bile`, the cells of the cell
+/// model `cells` where it has them and its observation of the counts `observe` where it observes
+/// regions, MRI or CT fit in `free` bytes of device memory in `precision`, at each of the parts
+/// of the run in its order, each beside the observation's arrays ([`observe_bytes`]), which the
+/// run makes before the perfusion and holds to its end:
+///
+/// 1. the blood's perfusion solve ([`PhaseNeed::solve`]);
+/// 2. the build of the blood's flows ([`plan_build_bytes`], the perfusion on the device
+///    included);
+/// 3. with the bile phase, the bile's perfusion solve beside the blood's flows and their output's
+///    images ([`flows_bytes`] with room for every count, [`output_bytes`]), which the run builds
+///    before it;
+/// 4. the build of the bile's flows beside the blood's;
+/// 5. the arrays of the steps: each phase's flows and output's images, every field's transport
+///    on its phase's flows ([`transport_buffers`] and the graph of a step at [`early_depth`]
+///    wavefronts, [`sweep_graph_bytes`]) and the cells' [`cells_bytes`] (with a bile link the
+///    bile's slot of each of their slots).
+///
+/// A phase without a field builds no flows: neither its build nor its flows count. Each part's
+/// need is rounded up to the pool's step ([`POOL_CHUNK`]), as the pool rounds the sum of its
+/// buffers. The part of the largest need is the one checked: where it does not fit, the run is
+/// refused naming it, a solve by its phase, the builds and the steps together as the transport
+/// of the fields (by their phase where the run has the bile phase). Each pool is rounded as the
+/// run allocates it, so the steps' need is at or above the transports' and the cells' own checks
+/// ([`flows_bytes`] with [`output_bytes`] per phase, [`transport_bytes`] per field,
+/// [`cells_bytes`], [`observe_bytes`]) for every order of at most [`early_depth`] wavefronts. The
+/// solves, the builds, each transport, the cells and the observation check their need again
+/// before they allocate.
+///
+/// Errors: [`VoxelError::Memory`] naming the part of the largest need, the cells where the run
+/// has them and the observation where it observes, where that need exceeds `free`.
+pub fn ensure_run_fits(
+    blood: &PhaseNeed,
+    bile: Option<&PhaseNeed>,
     cells: Option<&CellModel>,
     observe: Option<&ObserveSizes>,
     precision: Precision,
     free: u64,
 ) -> Result<(), VoxelError> {
-    let coupled = cells.map_or(String::new(), |model| {
-        format!(" and {}", cells_part(&model.field))
-    });
     let observed = observe.map_or(String::new(), |_| format!(" and {OBSERVE_PART}"));
-    let part = match fields {
-        [] => return Ok(()),
-        [field] => format!(
-            "{}{coupled}{observed} (the build of its flows and its arrays, before the depth of \
-             its sweep is known)",
-            transport_part(field)
-        ),
-        fields => format!(
-            "the transport of the fields {}{coupled}{observed} (the build of their flows and \
-             their arrays, before the depth of their sweeps is known)",
-            (fields.iter().map(|f| format!("'{f}'")))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    };
-    let room = FlowCounts::room(sizes);
-    let field = (pool_bytes(&transport_buffers(sizes, &room, precision)))
-        .saturating_add(sweep_graph_bytes(early_depth(sizes)));
-    let arrays = (flows_bytes(sizes, &room, precision))
-        .saturating_add(output_bytes(sizes))
-        .saturating_add(field.saturating_mul(fields.len() as u64))
-        .saturating_add(cells.map_or(0, |model| cells_bytes(sizes, model, precision)))
-        .saturating_add(observe.map_or(0, observe_bytes));
-    // The observation holds its arrays from before the perfusion; the cells make theirs after the
-    // build.
-    let build = (plan_build_bytes(sizes, beads, precision))
-        .saturating_add(observe.map_or(0, observe_bytes));
-    // The pool rounds the sum of its buffers up to its step, once.
-    let needed = in_chunks(build.max(arrays));
-    fits(&part, needed, free)
+    let held = observe.map_or(0, observe_bytes);
+    let blood_flows = blood.flows(precision);
+    let mut parts = vec![(
+        format!("{}{observed}", solve_part(Phase::Blood)),
+        blood.solve,
+    )];
+    let mut builds = blood.build(precision);
+    let mut steps = (blood_flows).saturating_add(blood.transports(precision));
+    if let Some(bile) = bile {
+        let beside = if blood.fields.is_empty() {
+            ""
+        } else {
+            " beside the blood's transport flows"
+        };
+        parts.push((
+            format!("{}{beside}{observed}", solve_part(Phase::Bile)),
+            blood_flows.saturating_add(bile.solve),
+        ));
+        if !bile.fields.is_empty() {
+            builds = builds.max(blood_flows.saturating_add(bile.build(precision)));
+        }
+        steps = (steps)
+            .saturating_add(bile.flows(precision))
+            .saturating_add(bile.transports(precision));
+    }
+    let cells_need = cells.map_or(0, |model| cells_bytes(&blood.sizes, model, precision));
+    steps = steps.saturating_add(cells_need);
+    let fields = (blood.fields.len()).saturating_add(bile.map_or(0, |b| b.fields.len()));
+    if fields > 0 {
+        let named = match bile {
+            None => named_fields(blood.fields, ""),
+            Some(bile) => {
+                let phases = [
+                    (blood.fields, " of the blood"),
+                    (bile.fields, " of the bile"),
+                ];
+                (phases.iter().filter(|(fields, _)| !fields.is_empty()))
+                    .map(|&(fields, of)| named_fields(fields, of))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            }
+        };
+        let coupled = cells.map_or(String::new(), |model| {
+            format!(" and {}", cells_part(&model.blood_link().field))
+        });
+        let (its, sweep) = if fields == 1 {
+            ("its flows and its arrays", "its sweep")
+        } else {
+            ("their flows and their arrays", "their sweeps")
+        };
+        parts.push((
+            format!(
+                "the transport of {named}{coupled}{observed} (the build of {its}, before the \
+                 depth of {sweep} is known)"
+            ),
+            builds.max(steps),
+        ));
+    }
+    // The part of the largest need, the first of equal ones; its need with the observation's
+    // arrays in the pool's steps.
+    let (part, bytes) = (parts.into_iter())
+        .reduce(|most, next| if next.1 > most.1 { next } else { most })
+        .expect("the blood's solve is a part");
+    fits(&part, in_chunks(bytes.saturating_add(held)), free)
 }
 
 /// The last field of a holder of buffers (a transport): dropped after them, it gives their

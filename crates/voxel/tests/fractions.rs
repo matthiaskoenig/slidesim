@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 
 use rayon::ThreadPoolBuilder;
 use vessels::Capsule;
-use voxel::fractions::{SAMPLES_PER_AXIS, lumen_fraction};
+use voxel::fractions::{SAMPLES_PER_AXIS, lumen_fraction, lumen_shares};
 use voxel::{Fractions, Grid};
 
 /// `f` on a rayon pool of `threads` threads, so that a test takes the CPUs it states.
@@ -146,7 +146,7 @@ fn overlapping_capsules_are_counted_once() {
 #[test]
 fn fractions_are_between_zero_and_one() {
     let (grid, capsules) = mixed();
-    let fractions = on_threads(1, || Fractions::new(&grid, &capsules, true));
+    let fractions = on_threads(1, || Fractions::new(&grid, &capsules, &[], true));
     assert_eq!(fractions.lumen.len(), grid.len());
     assert_eq!(fractions.tissue.len(), grid.len());
     for (&lumen, &tissue) in fractions.lumen.iter().zip(fractions.tissue.iter()) {
@@ -167,7 +167,7 @@ fn fractions_are_between_zero_and_one() {
 #[test]
 fn uncarved_lumen_leaves_every_voxel_tissue() {
     let (grid, capsules) = mixed();
-    let fractions = on_threads(1, || Fractions::new(&grid, &capsules, false));
+    let fractions = on_threads(1, || Fractions::new(&grid, &capsules, &[], false));
     assert_eq!(fractions.lumen, vec![0.0; grid.len()]);
     assert_eq!(*fractions.tissue, vec![1.0; grid.len()]);
 }
@@ -202,4 +202,30 @@ fn lumen_fraction_is_bitwise_alike_on_two_and_seven_threads() {
     let seven = on_threads(7, || lumen_fraction(&grid, &capsules));
     assert!(two.iter().any(|&f| f > 0.0));
     assert_eq!(two, seven);
+}
+
+#[test]
+fn lumen_shares_are_the_fractions_above_0_on_any_number_of_threads() {
+    // The capsules of `mixed` on the layers of 20 um: the shares are the voxels whose fraction is
+    // above 0, ascending, with their fractions' bits, on two and on seven threads.
+    let (_, capsules) = mixed();
+    let grid = Grid::new([[-100.0, 0.0, 0.0], [500.0, 500.0, 600.0]], 20.0).unwrap();
+    let dense = lumen(&grid, &capsules);
+    let expected: Vec<(u64, f32)> = (dense.iter().enumerate())
+        .filter(|&(_, &f)| f > 0.0)
+        .map(|(v, &f)| (v as u64, f))
+        .collect();
+    assert!(expected.len() > 100, "{}", expected.len());
+    for threads in [2, 7] {
+        let shares = on_threads(threads, || lumen_shares(&grid, &capsules));
+        assert_eq!(shares, expected, "{threads} threads");
+    }
+    // B's share of each voxel of the fractions with those capsules as B's, none uncarved.
+    let carved = on_threads(1, || Fractions::new(&grid, &capsules, &capsules, true));
+    assert_eq!(carved.bile_lumen, expected);
+    let (v, share) = expected[expected.len() / 2];
+    assert_eq!(carved.bile_lumen_of(v), share);
+    assert_eq!(carved.bile_lumen_of(grid.len() as u64), 0.0);
+    let uncarved = on_threads(1, || Fractions::new(&grid, &capsules, &capsules, false));
+    assert!(uncarved.bile_lumen.is_empty());
 }

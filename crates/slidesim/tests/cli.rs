@@ -2891,7 +2891,7 @@ fn the_voxel_summary_reports_the_step_and_the_depth() {
 }
 
 /// A voxel study with regions and MRI prints its observation on stdout: the regions (`all`
-/// first), the MRI's level and the lumen voxels with those no vessel piece reaches, which a
+/// first), the MRI's level and the blood's lumen voxels with those no vessel piece reaches, which a
 /// warning on stderr names where there are any; the summary has the same. The help of `run`
 /// names the observation's phase and summary and its images in the store.
 #[test]
@@ -2922,18 +2922,22 @@ fn the_voxel_run_prints_its_observation() {
     assert_success(&run);
     let summary = summary_json(&out);
     let observation = &summary["observation"];
-    let (voxels, unreached) = (
-        observation["lumen_voxels"].as_u64().unwrap(),
-        observation["lumen_unreached"].as_u64().unwrap(),
+    let blood = &observation["lumen"]["blood"];
+    let (reached, unreached) = (
+        blood["reached"].as_u64().unwrap(),
+        blood["unreached"].as_u64().unwrap(),
     );
-    assert!(voxels > 0, "{observation}");
+    let voxels = reached + unreached;
+    assert!(reached > 0, "{observation}");
+    // No field of the bile phase: no bile's lumen map.
+    assert!(observation["lumen"]["bile"].is_null(), "{observation}");
     let line = (run.stdout.lines())
         .find(|l| l.starts_with("observation: "))
         .unwrap_or_else(|| panic!("{}", run.stdout));
     assert_eq!(
         line,
         format!(
-            "observation: 2 regions (all, left), MRI at level 0, {voxels} lumen voxels, \
+            "observation: 2 regions (all, left), MRI at level 0, blood's lumen {voxels} voxels, \
              {unreached} unreached"
         )
     );
@@ -3033,6 +3037,76 @@ fn the_voxel_summary_reports_the_cells() {
     assert_eq!(times, [0.0, 5.0, 10.0, 12.0]);
     assert_eq!(amounts.len(), 4, "{amounts:?}");
     assert!(amounts[3] > 0.0, "{amounts:?}");
+}
+
+/// A voxel study with the bile phase runs its blood and its bile field: the summary, valid
+/// against the schema, reports B's root beside the blood's roots, the bile's solve with the
+/// secretion B's root drains, and the fluid balance within the two solves' tolerances; the
+/// stdout lines tell of them, and the totals hold the bile field's excreted amount at B's root.
+#[test]
+fn a_bile_study_reports_the_bile_and_the_fluid_balance() {
+    let dir = scratch("a_bile_study_reports_the_bile_and_the_fluid_balance");
+    let study = voxel_study_over(&dir, "trees", 1000.0, &[0.0, 2.0], |study| {
+        study["bile"] = serde_json::json!({"k": 1e-3});
+        study["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "ged_bile", "phase": "bile", "advection": true, "diffusion": 300.0,
+                "initial": 1.0
+            }));
+    });
+    let out = dir.join("out");
+    let mut run_args = args(&study, &out, &[]);
+    run_args.extend(["--device".to_string(), "cpu".to_string()]);
+    let run = slidesim(&run_args);
+    assert_success(&run);
+    let summary = summary_json(&out);
+    let schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/voxel-summary-1.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&summary)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}\n{summary}");
+    let parsed: contracts::VoxelSummary = serde_json::from_value(summary).unwrap();
+    let p = &parsed.perfusion;
+    let tags: Vec<&str> = p.roots.iter().map(|r| r.tag.as_str()).collect();
+    assert_eq!(tags, ["A_root", "P_root", "V_root", "B_root"]);
+    let b_root = -p.roots[3].flow_um3_per_s;
+    let bile = p.bile.as_ref().expect("the summary has the bile");
+    assert!(
+        (bile.secretion_um3_per_s - b_root).abs() <= 1e-9 * b_root,
+        "{bile:?}, B_root {b_root:e}"
+    );
+    let fluid = p.fluid.as_ref().expect("the summary has the fluid balance");
+    // The bound of the balance is the two solves' own tolerances relative to A + P, the bile's
+    // relative to the secretion scaled by secretion / (A + P): a fixed 1e-9 lies below the
+    // blood's rounding floor at fine grids.
+    assert_eq!(
+        fluid.tolerance,
+        p.imbalance_tolerance
+            + bile.imbalance_tolerance * bile.secretion_um3_per_s / fluid.inflow_um3_per_s
+    );
+    assert!(fluid.residual.abs() <= fluid.tolerance, "{fluid:?}");
+    assert_eq!(parsed.transport[1].phase, contracts::Phase::Bile);
+    let line = |start: &str| {
+        (run.stdout.lines())
+            .find(|l| l.starts_with(start))
+            .unwrap_or_else(|| panic!("no line {start:?}: {}", run.stdout))
+            .to_string()
+    };
+    assert!(line("bile: ").contains("secretion"), "{}", run.stdout);
+    assert!(line("fluid: ").contains("residual"), "{}", run.stdout);
+    let (_, excreted) = zarr_array::<f64>(&out, "/totals/ged_bile.outflow.B_root");
+    assert_eq!(excreted[0], 0.0);
+    assert!(excreted.last().unwrap() > &0.0, "{excreted:?}");
 }
 
 /// A voxel run with cells builds its cell model on the host before it reads the vessel set or

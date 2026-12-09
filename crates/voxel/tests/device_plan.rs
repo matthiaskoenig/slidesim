@@ -111,7 +111,7 @@ fn bits(values: &[f64]) -> Vec<u64> {
 fn sums(transport: &Transport) -> Vec<u64> {
     let amounts = transport.amounts().unwrap();
     let totals = transport.boundary().unwrap();
-    let mut sums = vec![amounts.blood, amounts.lumen, totals.continuity];
+    let mut sums = vec![amounts.tissue, amounts.lumen, totals.continuity];
     sums.extend(totals.inflow.iter().chain(&totals.outflow));
     bits(&sums)
 }
