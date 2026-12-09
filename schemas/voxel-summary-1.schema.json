@@ -483,7 +483,7 @@
           "type": "number"
         },
         "tolerance": {
-          "description": "The bound of `|residual|`: the sum of the blood's and the bile's imbalance tolerances,\neach relative to its own inflow (the secretion is the smaller), what the two solves hold\ntheir flows to.",
+          "description": "The bound of `|residual|`: the sum of the blood's and the bile's imbalance tolerances,\nwhat the two solves hold their flows to, both relative to `A + P`: the blood's as it is,\nthe bile's, relative to the secretion, times `secretion / (A + P)`.",
           "format": "double",
           "type": "number"
         },

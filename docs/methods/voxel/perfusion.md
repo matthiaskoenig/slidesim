@@ -565,8 +565,9 @@ with the roots' and the beads' flows. In the bile's problem the secretion enters
 drains it; in the blood's, A and P bring what V and the secretion take, so arterial and portal
 inflow equal venous and biliary outflow, `A + P = V + B`, to the two solves' tolerances:
 `|A + P - V - B| / (A + P)` within the sum of the blood's and the bile's imbalance tolerances,
-each relative to its own inflow (the bile's, the secretion, is the smaller). The bound grows with
-the voxels with the blood's rounding floor (4.1e-9 at 1000 um), and is no fixed 1e-9.
+both relative to `A + P`: the blood's as it is, relative to its inflow, and the bile's, relative to
+its own inflow, the secretion, times `secretion / (A + P)` (some 3e-4). The bound grows with the
+voxels with the blood's rounding floor (4.1e-9 at 1000 um), and is no fixed 1e-9.
 
 **The order.** The two solves are independent given \(s\) and run one after the other, the
 blood's first. On the CPU each frees its solver's buffers before the next. On a CUDA device the
@@ -665,9 +666,10 @@ fits: 1.6 kPa from the highest bile pressure to the root. B's edges take 340 Pa 
 Poiseuille's conductances at the bile's viscosity, which do not scale with \(k\), so \(k\) sets
 the other 1260 Pa, nearly all across the openings. The edges' drop moves a little with \(k\), as
 the flows among the terminals and the highest voxel shift (328 Pa at \(k\) = 0.108), so the
-highest pressure stays above about \(p_{\text{root}}\) + 330 to 340 Pa whatever \(k\) is. With the root at 1000 Pa, as before the measured value was taken,
-the same target left \(k\) 670 Pa to set and gave \(k\) = 0.108 um^2; at that root the default
-\(k\) of 0.0609 would give a highest pressure of about 2.6 kPa.
+highest pressure stays above about \(p_{\text{root}}\) + 330 to 340 Pa whatever \(k\) is. With
+the root at 1000 Pa, as before the measured value was taken, the same target left \(k\) 670 Pa
+to set and gave \(k\) = 0.108 um^2; at that root the default \(k\) of 0.0609 would give a
+highest pressure of about 2.6 kPa.
 
 ## Verification
 
@@ -688,7 +690,7 @@ The tests of the crate pin each part against an exact solution:
 - the same bits on 1 and on 4 threads, in both modes;
 - the bile of set 10 at 1000 um: B's root drains the secretion of the secreting tissue to 1e-9,
   the bile pressures above the root double with the secretion to 1e-9 in every voxel and node,
-  `A + P - V - B` is within the sum of the two solves' imbalance tolerances of `A + P`, a part of
+  `A + P - V - B` is within the two solves' imbalance tolerances relative to `A + P`, a part of
   the tissue cut off from every ball of B in the bile's faces, or from every ball of A, P and V in
   the blood's, secretes nothing (its bile pressures NaN but at B's balls, its blood without sink)
   while the rest still balances, as does a voxel of a ball with every face closed (it secretes

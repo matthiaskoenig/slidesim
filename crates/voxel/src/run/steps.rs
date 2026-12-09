@@ -156,7 +156,7 @@ pub(super) struct Steps<'a> {
     /// The store's vessel pieces where they are the transports' nodes (trees), whose lumen
     /// concentrations it writes ([`VesselRows`]); `None` with beads, whose vessels stay NaN.
     pub(super) vessels: Option<VesselRows>,
-    /// The observation of the fields of the blood phase: its curves at every stop where it takes
+    /// The observation of the fields of both phases: its curves at every stop where it takes
     /// them, its images at every output time.
     pub(super) observation: Option<&'a Observation>,
 }
@@ -225,7 +225,7 @@ pub(super) struct Stepped {
 /// other field's numbers. At every stop it takes each field's totals, with the amounts of the
 /// cells in their field's and with a bile link the bile's field's in the blood's field's balance
 /// ([`Curves::take`], [`Balance`], the tags of its phase), and the observation's curves where it
-/// takes them (of the fields of the blood phase, [`Observation::at`],
+/// takes them (of the fields of both phases, [`Observation::at`],
 /// [`crate::observe::Snapshot::curves`]);
 /// at each output time it submits the observation's images to `writer` one at a time
 /// ([`crate::observe::Snapshot::images`]) and each field's levels ([`Transport::field_levels`],

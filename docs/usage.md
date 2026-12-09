@@ -319,12 +319,13 @@ are the blood's and then B's, each field's lumen concentration NaN in the other 
 The summary's perfusion gets `B_root` after the blood's roots, `bile` (the bile's solve, the
 secretion, the tissue that does not secrete, the highest bile pressure and B's terminals' flows)
 and `fluid`, the balance \(Q_A + Q_P = Q_V + Q_B\) with its `residual` and its bound `tolerance`,
-the sum of the two solves' imbalance tolerances; `phases.bile` is the bile's solve's time, and each field's
-`transport` names its `phase`. The run prints two lines more:
+the two solves' imbalance tolerances relative to \(Q_A + Q_P\) (the bile's, relative to the
+secretion, scaled by the secretion's share of it); `phases.bile` is the bile's solve's time, and
+each field's `transport` names its `phase`. The run prints two lines more:
 
 ```text
 bile: 8 iterations, residual 3.138e-12, imbalance 3.478e-11 (tolerance 1.000e-10); secretion 9.013867e8 um^3/s, highest pressure 2001.0 Pa, 0.000e0 um^3 of tissue without secretion
-fluid: A + P 3.015484e12, V 3.014583e12, B 9.013867e8 um^3/s, residual -6.443e-10 (tolerance 4.233e-9)
+fluid: A + P 3.015484e12, V 3.014583e12, B 9.013867e8 um^3/s, residual -6.443e-10 (tolerance 4.133e-9)
 ```
 
 (set 10 at 1000 um on 4 CPU threads, the bile's defaults, `B_root` at 400 Pa: the highest bile

@@ -213,8 +213,8 @@ pub struct VoxelFluidBalance {
     /// `(A + P - V - B) / (A + P)`.
     pub residual: f64,
     /// The bound of `|residual|`: the sum of the blood's and the bile's imbalance tolerances,
-    /// each relative to its own inflow (the secretion is the smaller), what the two solves hold
-    /// their flows to.
+    /// what the two solves hold their flows to, both relative to `A + P`: the blood's as it is,
+    /// the bile's, relative to the secretion, times `secretion / (A + P)`.
     pub tolerance: f64,
 }
 

@@ -3086,11 +3086,13 @@ fn a_bile_study_reports_the_bile_and_the_fluid_balance() {
         "{bile:?}, B_root {b_root:e}"
     );
     let fluid = p.fluid.as_ref().expect("the summary has the fluid balance");
-    // The bound of the balance is the two solves' own tolerances, each relative to its inflow:
-    // a fixed 1e-9 lies below the blood's rounding floor at fine grids.
+    // The bound of the balance is the two solves' own tolerances relative to A + P, the bile's
+    // relative to the secretion scaled by secretion / (A + P): a fixed 1e-9 lies below the
+    // blood's rounding floor at fine grids.
     assert_eq!(
         fluid.tolerance,
-        p.imbalance_tolerance + bile.imbalance_tolerance
+        p.imbalance_tolerance
+            + bile.imbalance_tolerance * bile.secretion_um3_per_s / fluid.inflow_um3_per_s
     );
     assert!(fluid.residual.abs() <= fluid.tolerance, "{fluid:?}");
     assert_eq!(parsed.transport[1].phase, contracts::Phase::Bile);

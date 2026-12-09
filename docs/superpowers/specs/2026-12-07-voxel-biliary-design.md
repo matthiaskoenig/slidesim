@@ -178,7 +178,8 @@ estimates; the build measures them and records them in the transport and usage p
 ### Balances and checks
 
 - Fluid: `A + P = V + B`, reported: `|A + P - V - B| / (A + P)` within the sum of the blood's
-  and the bile's imbalance tolerances, each relative to its own inflow (ruling R24, 2026-12-08:
+  and the bile's imbalance tolerances, both relative to `A + P` (the bile's, relative to the
+  secretion, times `secretion / (A + P)`; ruling R24, 2026-12-08:
   the blood's tolerance has the rounding floor `eps * S / inflow`, 4.1e-9 at 1000 um and growing
   with the voxels, so a fixed 1e-9 would hold by measurement, not by construction).
 - Agent: blood + lumen + hepatocytes + bile + B lumen + excreted + venous outflow = inflow, to

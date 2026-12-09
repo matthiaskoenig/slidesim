@@ -120,14 +120,13 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// and on a CUDA device the same on every run of the same build.
 ///
 /// The observation (the regions' curves, the MRI and the CT, the cells' images) of the fields of
-/// the blood phase runs where the transport does: on a CUDA device its sums and images are made
-/// there ([`Observation::at`]).
+/// both phases runs where the transport does: on a CUDA device its sums and images are made there
+/// ([`Observation::at`]).
 ///
 /// Errors: [`VoxelError::Cuda`] for [`DeviceChoice::Cuda`] where no CUDA device opens;
 /// [`VoxelError::Contract`] for a number of threads of 0 or a [`THREADS_ENV`] that is no number,
-/// for a study or scene that cannot be read or is not a voxel study, for regions, MRI or CT
-/// beside a field of the bile phase, which the engine does not run yet, after the study's
-/// checks, and once the device is known for a `cells.rtol` the precision used on it cannot hold
+/// for a study or scene that cannot be read or is not a voxel study, and once the device is
+/// known for a `cells.rtol` the precision used on it cannot hold
 /// ([`check_cells_precision`]);
 /// [`VoxelError::Cells`] for a cell model the voxel engine refuses, before the device
 /// ([`VoxelError::Contract`] for an agent's `cell_species` that is no species state of the model
@@ -1053,7 +1052,8 @@ fn bile_summary(bile: &BilePhase<'_>) -> VoxelBileSummary {
 /// The fluid balance of the summary, `A + P = V + B`, of the blood's `problem` solved to
 /// `solution` and the bile's `bile` with its summary `of_bile`: the root flows, the secretion,
 /// `(A + P - V - B) / (A + P)` and its bound, the sum of the two solves' imbalance tolerances
-/// (each relative to its own inflow, what each solve holds its flows to).
+/// relative to `A + P`: the blood's, relative to its inflow, and the bile's, relative to the
+/// secretion, its inflow, times `secretion / (A + P)`.
 fn fluid_balance(
     problem: &PerfusionProblem,
     solution: &PerfusionSolution,
@@ -1069,7 +1069,8 @@ fn fluid_balance(
         biliary_um3_per_s: biliary,
         secretion_um3_per_s: of_bile.secretion_um3_per_s,
         residual: (inflow - venous - biliary) / inflow,
-        tolerance: solution.imbalance_tolerance + bile.solution.imbalance_tolerance,
+        tolerance: solution.imbalance_tolerance
+            + bile.solution.imbalance_tolerance * of_bile.secretion_um3_per_s / inflow,
     }
 }
 

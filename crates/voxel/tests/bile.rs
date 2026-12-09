@@ -153,7 +153,8 @@ fn arterial_and_portal_inflow_equal_venous_and_biliary_outflow() {
 
 /// Asserts `A + P = V + B` of the blood's problem `blood` solved to `blood_flow` and the bile's
 /// `bile` solved to `bile_flow`: `|A + P - V - B| / (A + P)` within the sum of the two solves'
-/// imbalance tolerances, each relative to its own inflow (A + P, and the secretion, below it).
+/// imbalance tolerances relative to A + P: the blood's, and the bile's, relative to its inflow
+/// (the secretion, `B` within its tolerance), times `B / (A + P)`.
 fn assert_fluid_balance(
     blood: &PerfusionProblem,
     blood_flow: &PerfusionSolution,
@@ -165,7 +166,7 @@ fn assert_fluid_balance(
     let v = -root_flow(blood, blood_flow, "V");
     let b = -root_flow(bile, bile_flow, "B");
     let residual = (a + p - v - b) / (a + p);
-    let bound = blood_flow.imbalance_tolerance + bile_flow.imbalance_tolerance;
+    let bound = blood_flow.imbalance_tolerance + bile_flow.imbalance_tolerance * b / (a + p);
     eprintln!("A {a:e}, P {p:e}, V {v:e}, B {b:e} um^3/s: residual {residual:e}, bound {bound:e}");
     assert!(residual.abs() <= bound, "{residual:e} against {bound:e}");
 }
@@ -772,10 +773,13 @@ fn a_bile_study_runs_on_the_cpu_with_the_excreted_amount_and_the_fluid_balance()
     assert_eq!(fluid.secretion_um3_per_s, of_bile.secretion_um3_per_s);
     let residual = (inflow - fluid.venous_um3_per_s - b) / inflow;
     assert_eq!(fluid.residual, residual);
+    // Both terms relative to A + P: the bile's tolerance is relative to the secretion, its inflow,
+    // some 3e-4 of A + P.
     assert_eq!(
         fluid.tolerance,
-        p.imbalance_tolerance + of_bile.imbalance_tolerance
+        p.imbalance_tolerance + of_bile.imbalance_tolerance * of_bile.secretion_um3_per_s / inflow
     );
+    assert!(fluid.tolerance < p.imbalance_tolerance + of_bile.imbalance_tolerance);
     assert!(fluid.residual.abs() <= fluid.tolerance, "{fluid:?}");
     let phases: Vec<(&str, Phase)> = (summary.transport.iter())
         .map(|t| (t.field.as_str(), t.phase))

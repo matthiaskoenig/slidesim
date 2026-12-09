@@ -1099,7 +1099,8 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   into B); and the fluid balance `A + P = V + B` in `fluid`: `inflow_um3_per_s` (A and P),
   `venous_um3_per_s` and `biliary_um3_per_s` (out at the V and the B roots), the
   `secretion_um3_per_s`, the `residual` `(A + P - V - B) / (A + P)` and its bound `tolerance`, the
-  sum of the two solves' `imbalance_tolerance`s. Flows in um^3/s, pressures in Pa.
+  blood's `imbalance_tolerance` plus the bile's times `secretion / (A + P)` (each solve's tolerance
+  is relative to its own inflow). Flows in um^3/s, pressures in Pa.
 - `transport`: per field, in the order of the study's fields, its `field` (the `id`), its `phase`
   (`blood` or `bile`), its step `dt` (s, the study's `time.dt`; a step that ends past an output or
   curve time is shortened to it), its diffusion bound `bound_dt` (s, `0.45 min S / sum D` over the
