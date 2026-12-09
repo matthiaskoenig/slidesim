@@ -265,8 +265,10 @@ fn run_solving_to(
     let threads = run_threads(options.threads)?;
     let command = provenance::command_line(&options.command);
     // The study first: its own error comes before any of the device.
-    let study = Study::load(study_path)?;
-    let scene = Scene::load(&study.scene)?;
+    // Their bytes kept for the run's record, which digests the bytes the run loaded, as it does
+    // the cell model's ([`CellModel::sbml`]).
+    let (study, study_bytes) = Study::read(study_path)?;
+    let (scene, scene_bytes) = Scene::read(&study.scene)?;
     check_voxels(&study, &scene)?;
     let MeshSource::Voxels(spec) = &scene.mesh else {
         unreachable!("check_voxels refuses a scene of another format");
@@ -352,7 +354,16 @@ fn run_solving_to(
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
     // The input files of the run's record and its store, read once the vessel set is.
-    let inputs = provenance::run_inputs(study_path, &study, &spec.path)?;
+    let model_bytes = cell_model.as_ref().map(|model| model.sbml.as_bytes());
+    let inputs = provenance::run_inputs(
+        study_path,
+        &study,
+        &study_bytes,
+        &scene_bytes,
+        model_bytes,
+        &spec.path,
+    )?;
+    drop((study_bytes, scene_bytes));
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
         .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
@@ -826,8 +837,7 @@ fn run_solving_to(
         let (mut store, waited) = writer.finish()?;
         log::info!("voxel run: the run waited {waited:.3} s for the store's writer");
         store.write_totals(&totals)?;
-        output += writing.elapsed().as_secs_f64();
-        let phases = VoxelPhases {
+        let phases = |output: f64| VoxelPhases {
             setup,
             perfusion: solve,
             bile: bile_solve,
@@ -837,7 +847,12 @@ fn run_solving_to(
             output,
             total: started.elapsed().as_secs_f64(),
         };
-        store.finish_with(runtimes(&phases, &stepped.transport, &on, device_peak))?;
+        // The record's runtimes as the store finishes; the summary's output and total also hold
+        // the last write of the record.
+        let finishing = phases(output + writing.elapsed().as_secs_f64());
+        store.finish_with(runtimes(&finishing, &stepped.transport, &on, device_peak))?;
+        output += writing.elapsed().as_secs_f64();
+        let phases = phases(output);
 
         let summary = VoxelSummary {
             version: VOXEL_SUMMARY_VERSION.to_string(),

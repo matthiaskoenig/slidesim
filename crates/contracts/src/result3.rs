@@ -66,9 +66,9 @@ impl Result3Meta {
     /// holding `/` (a name is a node of the store), no field named as an array of the vessel
     /// pieces (`start`, `end`, `radius`, `tree`, `flow`), beside which `vessels/<field>` holds
     /// its lumen concentrations, an `mri_level` exactly beside the image `mri`, at most the
-    /// coarsest level of the grid, and in a record (`provenance`) input files of plain names (none
-    /// empty or holding `/`), each with a SHA-256 of 64 lowercase hex digits and, where it is
-    /// stored, the path of its copy under `inputs/` (relative, no `..`).
+    /// coarsest level of the grid, and in a record (`provenance`) input files named as
+    /// [`is_input_name`] says, each with a SHA-256 of 64 lowercase hex digits and, where it is
+    /// stored, the path of its copy, `inputs/<name>`.
     ///
     /// Errors: [`ContractError::UnsupportedVersion`] for another contract,
     /// [`ContractError::Invalid`] naming what is wrong otherwise.
@@ -175,8 +175,17 @@ impl Result3Meta {
 /// The directory of a `result/3` store the copies of a run's input files lie in.
 pub const INPUTS_DIR: &str = "inputs";
 
-/// Checks the input file `what` of a record: a plain name, a SHA-256 of 64 lowercase hex digits,
-/// and a copy, where it is stored, under [`INPUTS_DIR`].
+/// Whether `name` is the name of an input file in [`INPUTS_DIR`] of a store: a plain file name of
+/// ASCII letters, digits, `.`, `_` and `-`, not starting with `.` (no hidden file, no `.` or
+/// `..`) and not `zarr.json`, the name of a node's metadata in a Zarr store.
+pub fn is_input_name(name: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || ['.', '_', '-'].contains(&c);
+    !name.is_empty() && !name.starts_with('.') && name.chars().all(plain) && name != "zarr.json"
+}
+
+/// Checks the input file `what` of a record: a name of an input file ([`is_input_name`]), a
+/// SHA-256 of 64 lowercase hex digits, and a copy, where it is stored, in [`INPUTS_DIR`] by such a
+/// name.
 fn check_input(what: &str, file: &InputFile) -> Result<(), ContractError> {
     let InputFile {
         name,
@@ -184,9 +193,10 @@ fn check_input(what: &str, file: &InputFile) -> Result<(), ContractError> {
         stored,
         ..
     } = file;
-    if name.is_empty() || name.contains('/') {
+    if !is_input_name(name) {
         return Err(invalid(format!(
-            "provenance.simulation.{what}.name: '{name}' is no file name (empty, or holding '/')"
+            "provenance.simulation.{what}.name: '{name}' is no name of an input file (ASCII \
+             letters, digits, '.', '_' and '-', not starting with '.', not 'zarr.json')"
         )));
     }
     let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
@@ -197,13 +207,13 @@ fn check_input(what: &str, file: &InputFile) -> Result<(), ContractError> {
         )));
     }
     if let Some(stored) = stored {
-        let under = (stored.strip_prefix(INPUTS_DIR))
+        let in_inputs = (stored.strip_prefix(INPUTS_DIR))
             .and_then(|rest| rest.strip_prefix('/'))
-            .filter(|rest| !rest.is_empty());
-        if under.is_none() || stored.split('/').any(|part| part == "..") {
+            .is_some_and(is_input_name);
+        if !in_inputs {
             return Err(invalid(format!(
-                "provenance.simulation.{what}.stored: '{stored}' is no path under {INPUTS_DIR}/ \
-                 (relative, without '..')"
+                "provenance.simulation.{what}.stored: '{stored}' is no path {INPUTS_DIR}/<name> \
+                 of a name of an input file"
             )));
         }
     }
@@ -624,13 +634,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_input_name_is_a_plain_file_name_of_a_few_characters() {
+        for name in [
+            "study.json",
+            "vessels_10-ged.scene.json",
+            "Rectangle_quad_10",
+            "a",
+        ] {
+            assert!(is_input_name(name), "{name}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            ".x",
+            "a b",
+            "a/b",
+            "zarr.json",
+            "\u{e9}.json",
+            "a:b",
+        ] {
+            assert!(!is_input_name(name), "{name}");
+        }
+    }
+
     /// A change of the record's input files.
     type FileChange = fn(&mut SimulationRecord);
 
     #[test]
     fn a_record_s_input_files_need_plain_names_digests_and_copies_under_inputs() {
         recorded().check().unwrap();
-        let cases: [(&str, FileChange); 9] = [
+        let cases: [(&str, FileChange); 14] = [
             ("study.sha256", |s| s.study.sha256.truncate(63)),
             ("scene.sha256", |s| s.scene.sha256 = "0A".repeat(32)),
             ("vessels.sha256", |s| s.vessels.sha256 = "g".repeat(64)),
@@ -648,6 +683,17 @@ mod tests {
                 s.scene.stored = Some("inputs/../zarr.json".into())
             }),
             ("vessels.name", |s| s.vessels.name = "sets/set".into()),
+            ("study.name", |s| s.study.name = "my study.json".into()),
+            ("scene.name", |s| s.scene.name = ".scene.json".into()),
+            ("cell_model.name", |s| {
+                s.cell_model.as_mut().unwrap().name = "zarr.json".into()
+            }),
+            ("study.stored", |s| {
+                s.study.stored = Some("inputs/sub/study.json".into())
+            }),
+            ("study.stored", |s| {
+                s.study.stored = Some("inputs/.x".into())
+            }),
         ];
         for (needle, change) in cases {
             let mut m = recorded();

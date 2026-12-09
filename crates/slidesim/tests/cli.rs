@@ -2456,7 +2456,8 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     // The vessel pieces, for the tubes of a viewer, without a flow in the beads mode.
     assert!(store.join("vessels/start/zarr.json").is_file());
     // The run's record names the command line without the directories of its paths, and the
-    // study it ran, whose copy the store holds.
+    // study it ran by the size of its file; the store holds a copy of it, its paths cut to their
+    // names.
     let record = &meta["provenance"];
     let name = study.file_name().unwrap().to_str().unwrap();
     assert_eq!(
@@ -2464,11 +2465,43 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
         serde_json::json!(["slidesim", "run", name, "--out", "out", "--device", "cpu"])
     );
     assert_eq!(record["simulation"]["study"]["name"], name);
-    assert_eq!(
-        std::fs::read(store.join("inputs").join(name)).unwrap(),
-        std::fs::read(&study).unwrap()
-    );
+    let bytes = std::fs::read(&study).unwrap();
+    assert_eq!(record["simulation"]["study"]["bytes"], bytes.len());
+    let mut cut: Value = serde_json::from_slice(&bytes).unwrap();
+    contracts::Study::json_without_directories(&mut cut);
+    let copy = std::fs::read(store.join("inputs").join(name)).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&copy).unwrap(), cut);
     assert!(record["run"]["ended_utc"].is_string(), "{record}");
+}
+
+/// A voxel run started with an argument that is no UTF-8 (the path of a study in a directory
+/// whose name holds the byte 0xff, as a file system allows) runs, and its record has the command
+/// line, each argument without its directories.
+#[test]
+fn a_voxel_run_records_a_command_line_that_is_no_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = scratch("a_voxel_run_records_a_command_line_that_is_no_utf8");
+    let studies = dir.join(std::ffi::OsStr::from_bytes(b"studies-\xff"));
+    std::fs::create_dir_all(&studies).unwrap();
+    let study = voxel_beads_study(&studies, 1000.0);
+    assert!(study.to_str().is_none(), "{study:?}");
+    let out = dir.join("out");
+    let args: Vec<std::ffi::OsString> = vec![
+        "run".into(),
+        study.clone().into(),
+        "--out".into(),
+        out.clone().into(),
+        "--device".into(),
+        "cpu".into(),
+    ];
+    let run = slidesim_with_env(&args, &[]);
+    assert_success(&run);
+    let root = zarr_metadata(&out, "");
+    let name = study.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        root["attributes"]["slidesim"]["provenance"]["run"]["command"],
+        serde_json::json!(["slidesim", "run", name, "--out", "out", "--device", "cpu"])
+    );
 }
 
 /// `--device cuda` where no CUDA device opens (none visible: `CUDA_VISIBLE_DEVICES=-1`, on a

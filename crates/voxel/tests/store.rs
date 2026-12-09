@@ -951,6 +951,33 @@ fn a_store_refuses_what_its_attributes_do_not_name() {
 }
 
 #[test]
+fn a_store_holds_its_inputs_as_plain_files_by_name() {
+    // The inputs are files of inputs/ beside the Zarr nodes, their bytes as given; a name that is
+    // no plain file name of a few characters, or named twice, is refused before anything is
+    // written.
+    let grid = grid([3, 4, 5]);
+    let out = scratch("inputs");
+    let inputs: [(&str, &[u8]); 2] = [("a.study.json", b"{}"), ("model-1_x.xml", b"<sbml/>")];
+    let store = Store::create(&out, &grid, &meta(&grid, &[], &[], &[]), &inputs).unwrap();
+    store.finish().unwrap();
+    for (name, bytes) in inputs {
+        let path = out.join(RESULT_STORE).join("inputs").join(name);
+        assert_eq!(std::fs::read(path).unwrap(), bytes, "{name}");
+    }
+    for name in ["", ".hidden", "a b.json", "a/b.json", "..", "zarr.json"] {
+        let out = scratch("inputs-refused");
+        let e = Store::create(&out, &grid, &meta(&grid, &[], &[], &[]), &[(name, b"")]);
+        let e = e.unwrap_err().to_string();
+        assert!(e.contains(&format!("'{name}'")), "{e}");
+        assert!(!out.join(RESULT_STORE).exists(), "{name}: {e}");
+    }
+    let twice: [(&str, &[u8]); 2] = [("a.json", b""), ("a.json", b"")];
+    let out = scratch("inputs-twice");
+    let e = Store::create(&out, &grid, &meta(&grid, &[], &[], &[]), &twice).unwrap_err();
+    assert!(e.to_string().contains("named twice"), "{e}");
+}
+
+#[test]
 fn the_store_does_not_depend_on_the_writer_threads() {
     // A CPU run of set 10 with beads at 1000 um (two levels) over 10 s, its outputs at 0, 5 and
     // 10 s, on 1 and on 8 threads, the store's writer on 1 and on 2: every file of the store has

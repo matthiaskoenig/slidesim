@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use voxel::VoxelError;
 use voxel::provenance::{
-    RESOLVED_STUDY, command_line, engine_record, infrastructure, input_file, vessel_set,
+    RESOLVED_STUDY, command_line, engine_record, infrastructure, input_file, run_inputs, vessel_set,
 };
 use voxel::run::{DeviceChoice, RunOptions, run, run_with};
 use voxel::store::RESULT_STORE;
@@ -21,7 +21,7 @@ use zarrs::filesystem::FilesystemStore;
 mod common;
 
 use common::bile::bile_study;
-use common::studies::{scratch, shipped_study};
+use common::studies::{scratch, shipped_named_study, shipped_study};
 
 #[test]
 fn the_engine_record_names_this_build() {
@@ -171,6 +171,49 @@ fn store_tissue_um3(out: &Path, voxel_um: f64) -> f64 {
     sum * voxel_um.powi(3)
 }
 
+/// Asserts that the stored copy `copy` of the JSON file `file` is the file with its paths cut to
+/// their names by `cut`, the rest as written.
+fn assert_copy_without_directories(copy: &Path, file: &Path, cut: fn(&mut Value)) {
+    let read =
+        |path: &Path| -> Value { serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap() };
+    let mut expected = read(file);
+    cut(&mut expected);
+    assert_eq!(read(copy), expected, "{copy:?}");
+}
+
+/// The directories of the machine, which no stored file names.
+const DIRECTORIES: [&str; 3] = ["/home", "/datam2", "/tmp"];
+
+/// Asserts that no file under `dir` names a directory of the machine ([`DIRECTORIES`]) and that
+/// no string of a JSON file there starts with `/`.
+fn assert_names_no_directory(dir: &Path) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        for directory in DIRECTORIES {
+            assert!(!text.contains(directory), "{directory} in {path:?}");
+        }
+        if let Ok(json) = serde_json::from_slice::<Value>(&bytes) {
+            let absolute = absolute_strings(&json);
+            assert!(absolute.is_empty(), "{path:?}: {absolute:?}");
+        }
+    }
+}
+
+/// The strings of `value` that start with `/`, at any depth.
+fn absolute_strings(value: &Value) -> Vec<&str> {
+    match value {
+        Value::String(s) => (s.starts_with('/'))
+            .then_some(s.as_str())
+            .into_iter()
+            .collect(),
+        Value::Array(items) => items.iter().flat_map(absolute_strings).collect(),
+        Value::Object(map) => map.values().flat_map(absolute_strings).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Whether `a` and `b` agree to `rtol` of `b`.
 fn close(a: f64, b: f64, rtol: f64) -> bool {
     (a - b).abs() <= rtol * b.abs()
@@ -180,9 +223,11 @@ fn close(a: f64, b: f64, rtol: f64) -> bool {
 fn record(out: &Path) -> (Value, Provenance) {
     let (json, meta) = root_attributes(out);
     let text = json["provenance"].to_string();
-    for directory in ["/home", "/datam2", "/tmp"] {
+    for directory in DIRECTORIES {
         assert!(!text.contains(directory), "{directory} in {text}");
     }
+    let absolute = absolute_strings(&json["provenance"]);
+    assert!(absolute.is_empty(), "{absolute:?}");
     (
         json["provenance"].clone(),
         meta.provenance.expect("a run's record"),
@@ -191,15 +236,19 @@ fn record(out: &Path) -> (Value, Provenance) {
 
 #[test]
 fn a_run_s_store_holds_its_record_and_inputs() {
-    // A CPU run of set 10 with trees at 1000 um over 1 s, started by a command line whose paths
-    // the record cuts to their names: the store's record names the study, the scene and the
-    // vessel set by their digests, holds the study and the scene as written and the study as
-    // loaded under inputs/, the grid, its composition as the store's properties and vessel
-    // pieces have it, the run's runtimes and its end.
+    // A CPU run of set 10 with trees at 1000 um over 1 s, its study naming its scene and its
+    // scene the vessel set by their absolute paths, started by a command line whose paths the
+    // record cuts to their names: the store's record names the study, the scene and the vessel
+    // set by the digests of their files, holds the study and the scene with their paths cut to
+    // their names and the study as loaded under inputs/, none of which names a directory of the
+    // machine, the grid, its composition as the store's properties and vessel pieces have it,
+    // the run's runtimes and its end.
     let dir = scratch("provenance", "record");
+    let scene = dir.join("vessels_10_ged_trees.scene.json");
     let study = shipped_study(&dir, "trees", 1000.0, |study| {
         study["time"]["end"] = Value::from(1.0);
         study["time"]["outputs"] = json!([0.0, 1.0]);
+        study["scene"] = Value::from(scene.display().to_string());
     });
     let out = dir.join("out");
     let command = ["/opt/bin/slidesim", "run", &study.display().to_string()].map(String::from);
@@ -211,28 +260,30 @@ fn a_run_s_store_holds_its_record_and_inputs() {
     let (json, record) = record(&out);
     eprintln!("{}", serde_json::to_string_pretty(&json).unwrap());
 
-    // The inputs: the study and the scene as written, stored by name, with the study as loaded.
+    // The inputs: the study and the scene by the digests of their files, stored by name with
+    // their paths cut to their names, and the study as loaded.
     let inputs = out.join(RESULT_STORE).join("inputs");
     let name = study.file_name().unwrap().to_str().unwrap();
-    let scene = dir.join("vessels_10_ged_trees.scene.json");
     let simulation = &record.simulation;
-    let bytes = std::fs::read(&study).unwrap();
-    assert_eq!(simulation.study.name, name);
-    assert_eq!(simulation.study.sha256, sha256(&bytes));
-    assert_eq!(simulation.study.bytes, bytes.len() as u64);
-    assert_eq!(std::fs::read(inputs.join(name)).unwrap(), bytes);
     let stored = format!("inputs/{name}");
-    assert_eq!(simulation.study.stored.as_deref(), Some(stored.as_str()));
+    assert_eq!(simulation.study, input_file(&study, Some(&stored)).unwrap());
     let scene_name = "vessels_10_ged_trees.scene.json";
     let stored_scene = format!("inputs/{scene_name}");
     assert_eq!(
         simulation.scene,
         input_file(&scene, Some(&stored_scene)).unwrap()
     );
-    assert_eq!(
-        std::fs::read(inputs.join(scene_name)).unwrap(),
-        std::fs::read(&scene).unwrap()
+    assert_copy_without_directories(&inputs.join(name), &study, Study::json_without_directories);
+    assert_copy_without_directories(
+        &inputs.join(scene_name),
+        &scene,
+        contracts::Scene::json_without_directories,
     );
+    assert_names_no_directory(&inputs);
+    // The stored study loads with the stored scene beside it.
+    let copy = Study::load(inputs.join(name)).unwrap();
+    assert_eq!(copy.scene, inputs.join(scene_name));
+    contracts::Scene::load(&copy.scene).unwrap();
     assert_eq!(simulation.vessels.name, "Rectangle_quad_10");
     assert_eq!(simulation.vessels.stored, None);
     assert_eq!(simulation.cell_model, None);
@@ -301,7 +352,21 @@ fn a_run_s_store_holds_its_record_and_inputs() {
     assert_eq!(run.started_utc.len(), "2026-12-09T10:00:00Z".len());
     let runtimes = record.runtimes.as_ref().expect("the run's runtimes");
     assert_eq!(runtimes.phases["transport"], summary.phases.transport);
-    assert_eq!(runtimes.phases["total"], summary.phases.total);
+    // The record's runtimes are taken as the store finishes; the summary's output and total
+    // also hold the last write of the store's record.
+    let phases = &summary.phases;
+    assert!(
+        runtimes.phases["output"] < phases.output,
+        "{runtimes:?} {phases:?}"
+    );
+    assert!(
+        runtimes.phases["total"] < phases.total,
+        "{runtimes:?} {phases:?}"
+    );
+    assert!(
+        phases.total - runtimes.phases["total"] < 1.0,
+        "{runtimes:?} {phases:?}"
+    );
     assert_eq!(runtimes.phases.len(), 8, "{runtimes:?}");
     let fields: Vec<&str> = runtimes.fields.iter().map(|f| f.field.as_str()).collect();
     assert_eq!(fields, ["ged"]);
@@ -384,5 +449,132 @@ fn a_failed_run_leaves_no_record() {
     assert!(
         !out.join(RESULT_STORE).exists(),
         "the failed run left its store"
+    );
+}
+
+#[test]
+fn a_study_with_cells_is_stored_without_directories() {
+    // The shipped study of set 10 with cells, its scene, its cell model and its vessel set named
+    // by their absolute paths: the store's copies of the study and the scene name them by their
+    // file names, the cell model is copied as written, and the record has each file's digest.
+    let dir = scratch("provenance", "cells-inputs");
+    let scene = dir.join("vessels_10_ged_trees_cells.scene.json");
+    let study_path = shipped_named_study(&dir, "vessels_10_ged_trees_cells", 1000.0, |study| {
+        study["scene"] = Value::from(scene.display().to_string());
+    });
+    let (study, study_bytes) = Study::read(&study_path).unwrap();
+    let (scene_spec, scene_bytes) = contracts::Scene::read(&study.scene).unwrap();
+    let contracts::MeshSource::Voxels(spec) = &scene_spec.mesh else {
+        panic!("a voxel scene");
+    };
+    let model = study.cells.as_ref().unwrap().model.clone();
+    assert!(model.is_absolute(), "{model:?}");
+    let model_bytes = std::fs::read(&model).unwrap();
+    let inputs = run_inputs(
+        &study_path,
+        &study,
+        &study_bytes,
+        &scene_bytes,
+        Some(&model_bytes),
+        &spec.path,
+    )
+    .unwrap();
+    let model_name = model.file_name().unwrap().to_str().unwrap().to_string();
+    let simulation = &inputs.simulation;
+    let stored = |name: &str| Some(format!("inputs/{name}"));
+    let name = "vessels_10_ged_trees_cells.study.json";
+    assert_eq!(
+        simulation.study,
+        input_file(&study_path, stored(name).as_deref()).unwrap()
+    );
+    let scene_name = "vessels_10_ged_trees_cells.scene.json";
+    assert_eq!(
+        simulation.scene,
+        input_file(&scene, stored(scene_name).as_deref()).unwrap()
+    );
+    assert_eq!(
+        simulation.cell_model,
+        Some(input_file(&model, stored(&model_name).as_deref()).unwrap())
+    );
+    let out = dir.join("inputs");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut names = Vec::new();
+    for (name, bytes) in &inputs.files {
+        std::fs::write(out.join(name), bytes).unwrap();
+        names.push(name.as_str());
+    }
+    names.sort();
+    assert_eq!(
+        names,
+        [model_name.as_str(), RESOLVED_STUDY, scene_name, name]
+    );
+    assert_copy_without_directories(
+        &out.join(name),
+        &study_path,
+        Study::json_without_directories,
+    );
+    assert_copy_without_directories(
+        &out.join(scene_name),
+        &scene,
+        contracts::Scene::json_without_directories,
+    );
+    assert_eq!(
+        std::fs::read(out.join(&model_name)).unwrap(),
+        std::fs::read(&model).unwrap()
+    );
+    let copy = Study::load(out.join(name)).unwrap();
+    assert_eq!(copy.cells.unwrap().model, Path::new(&model_name));
+    assert_names_no_directory(&out);
+}
+
+#[test]
+fn an_input_beyond_plain_names_stops_the_run_before_its_outputs() {
+    // A study file named with a space: the run stops before it writes anything, naming the file
+    // and the names an input file of the store may have.
+    let dir = scratch("provenance", "plain-names");
+    let study = shipped_study(&dir, "beads", 1000.0, |_| {});
+    let spaced = dir.join("a study.json");
+    std::fs::rename(&study, &spaced).unwrap();
+    let out = dir.join("out");
+    let error = run(&spaced, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap_err();
+    eprintln!("{error}");
+    assert!(matches!(error, VoxelError::Store(_)), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("'a study.json'"), "{message}");
+    assert!(message.contains("ASCII letters"), "{message}");
+    assert!(!out.exists(), "the run wrote its outputs");
+}
+
+#[test]
+fn a_failed_last_write_of_the_record_leaves_no_store() {
+    // A run whose store's root metadata the test turns into a directory once the store is
+    // created: the last write of the record, its runtimes and its end, fails, and the run
+    // removes its store.
+    let dir = scratch("provenance", "failed-finish");
+    let study = shipped_study(&dir, "beads", 1000.0, |study| {
+        study["time"]["end"] = Value::from(1.0);
+        study["time"]["outputs"] = json!([0.0, 1.0]);
+    });
+    let out = dir.join("out");
+    let error = run_with(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(1)),
+        |store| {
+            let root = store.join("zarr.json");
+            std::fs::remove_file(&root).unwrap();
+            std::fs::create_dir(&root).unwrap();
+        },
+    )
+    .unwrap_err();
+    eprintln!("{error}");
+    assert!(matches!(error, VoxelError::Store(_)), "{error}");
+    assert!(
+        !out.join(RESULT_STORE).exists(),
+        "the failed run left its store"
+    );
+    assert!(
+        !out.join("summary.json").exists(),
+        "the failed run left a summary"
     );
 }

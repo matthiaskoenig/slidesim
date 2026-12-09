@@ -239,8 +239,8 @@ impl Store {
     ///
     /// Errors: [`VoxelError::Contract`] for attributes that are not those of `result/3`
     /// ([`Result3Meta::check`]); [`VoxelError::Store`] for attributes of another grid than
-    /// `grid`, naming both, for an input whose name is no plain file name (empty, `.`, `..`,
-    /// `zarr.json`, or holding `/`) or that of another, and where the store cannot be written.
+    /// `grid`, naming both, for an input whose name is no name of an input file
+    /// ([`contracts::is_input_name`]) or that of another, and where the store cannot be written.
     pub fn create(
         out: &Path,
         grid: &Grid,
@@ -249,12 +249,12 @@ impl Store {
     ) -> Result<Store, VoxelError> {
         meta.check()?;
         for (i, (name, _)) in inputs.iter().enumerate() {
-            let plain = !(name.is_empty() || name.contains('/'))
-                && ![".", "..", "zarr.json"].contains(name);
-            if !plain || inputs[..i].iter().any(|(other, _)| other == name) {
+            if !contracts::is_input_name(name) || inputs[..i].iter().any(|(other, _)| other == name)
+            {
                 return Err(VoxelError::Store(format!(
-                    "the input '{name}' is no plain file name of {INPUTS_DIR}/ (empty, '.', \
-                     '..', 'zarr.json', holding '/', or named twice)"
+                    "the input '{name}' is no name of an input file in {INPUTS_DIR}/ (ASCII \
+                     letters, digits, '.', '_' and '-', not starting with '.', not 'zarr.json'), \
+                     or is named twice"
                 )));
             }
         }

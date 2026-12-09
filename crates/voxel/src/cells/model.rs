@@ -114,6 +114,9 @@ pub struct CellModel {
     /// The most step attempts of the cell model of one voxel in one split step, more fail the
     /// split step; [`CELL_MAX_STEPS`] as loaded.
     pub max_steps: i32,
+    /// The SBML text of the model's file as it was read: the run's record digests it and its
+    /// store keeps it ([`crate::provenance::run_inputs`]).
+    pub sbml: String,
 }
 
 impl CellModel {
@@ -272,6 +275,7 @@ impl CellModel {
             atol: spec.atol,
             source,
             max_steps: CELL_MAX_STEPS,
+            sbml,
         })
     }
 

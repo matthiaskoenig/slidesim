@@ -13,8 +13,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use contracts::{
-    CompositionRecord, DeviceRecord, EngineRecord, INPUTS_DIR, InfrastructureRecord, InputFile,
-    SimulationRecord, Study, VoxelsRecord,
+    CompositionRecord, ContractError, DeviceRecord, EngineRecord, INPUTS_DIR, InfrastructureRecord,
+    InputFile, Scene, SimulationRecord, Study, VoxelsRecord,
 };
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
@@ -89,22 +89,33 @@ pub struct RunInputs {
     pub simulation: SimulationRecord,
     /// The study as the run loaded it ([`RESOLVED_STUDY`]), a JSON object.
     pub settings: serde_json::Value,
-    /// The files the store copies into its [`INPUTS_DIR`], by name: the study and the scene as
-    /// written, the resolved study and, with cells, the cell model as written.
+    /// The files the store copies into its [`INPUTS_DIR`], by name: the study and the scene with
+    /// their paths cut to their file names, the resolved study and, with cells, the cell model
+    /// as written.
     pub files: Vec<(String, Vec<u8>)>,
 }
 
-/// The input files of the run of the study `study`, loaded from the file `study_path`, and of
-/// its vessel set in the directory `vessels` ([`vessel_set`]): the study, its scene
-/// (`study.scene`) and its cell model (`cells.model`, relative to the study's directory) read as
-/// written and stored by name, with the resolved study ([`RESOLVED_STUDY`]); the vessel set, of
+/// The input files of the run of the study `study`, loaded from the file `study_path` of the
+/// bytes `study_bytes`, its scene (`study.scene`) loaded from `scene_bytes`, with cells its cell
+/// model (`cells.model`, relative to the study's directory) read as `model_bytes`
+/// ([`crate::cells::CellModel::sbml`]), and of its vessel set in the directory `vessels`
+/// ([`vessel_set`]). The record has the name, the SHA-256 and the size of the bytes of each file
+/// as the run read them; the store holds the study and the scene with each of their paths cut to
+/// its file name (`Study::json_without_directories`, `Scene::json_without_directories`), so that
+/// the copies name no directory of the machine and the stored study's scene is the copy beside
+/// it, the cell model as written, and the resolved study ([`RESOLVED_STUDY`]); the vessel set, of
 /// any size, digested but not stored.
 ///
-/// Errors: [`VoxelError::Store`] for a file that cannot be read, and for two files of one name,
-/// which the store cannot hold side by side.
+/// Errors: [`VoxelError::Store`] for a vessel set that cannot be read, a study with cells without
+/// `model_bytes`, a file whose name is no name of an input file ([`contracts::is_input_name`]),
+/// and two files of one name, which the store cannot hold side by side;
+/// [`VoxelError::Contract`] for a study or a scene whose bytes are no JSON.
 pub fn run_inputs(
     study_path: &Path,
     study: &Study,
+    study_bytes: &[u8],
+    scene_bytes: &[u8],
+    model_bytes: Option<&[u8]>,
     vessels: &Path,
 ) -> Result<RunInputs, VoxelError> {
     let unread = |path: &Path, e: io::Error| {
@@ -113,24 +124,57 @@ pub fn run_inputs(
             path.display()
         ))
     };
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut stored = |path: &Path| -> Result<InputFile, VoxelError> {
-        let bytes = std::fs::read(path).map_err(|e| unread(path, e))?;
+    let named = |path: &Path| -> Result<String, VoxelError> {
         let name = file_name(path).map_err(|e| unread(path, e))?;
-        let record = input_of(&name, &bytes, Some(&format!("{INPUTS_DIR}/{name}")));
-        files.push((name, bytes));
+        if !contracts::is_input_name(&name) {
+            return Err(VoxelError::Store(format!(
+                "the input file {} is stored in the store's {INPUTS_DIR}/ by its name, '{name}', \
+                 which must be of ASCII letters, digits, '.', '_' and '-', not start with '.' and \
+                 not be 'zarr.json': rename it",
+                path.display()
+            )));
+        }
+        Ok(name)
+    };
+    // A copy of a JSON file of the run with its paths cut to their file names.
+    let without_directories = |path: &Path, bytes: &[u8], cut: fn(&mut serde_json::Value)| {
+        let mut value: serde_json::Value =
+            serde_json::from_slice(bytes).map_err(|e| ContractError::Parse {
+                path: path.to_path_buf(),
+                message: e.to_string(),
+            })?;
+        cut(&mut value);
+        let text = serde_json::to_string_pretty(&value).expect("JSON is JSON") + "\n";
+        Ok::<_, VoxelError>(text.into_bytes())
+    };
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut stored = |path: &Path, read: &[u8], copy: Vec<u8>| -> Result<InputFile, VoxelError> {
+        let name = named(path)?;
+        let record = input_of(&name, read, Some(&format!("{INPUTS_DIR}/{name}")));
+        files.push((name, copy));
         Ok(record)
     };
-    let study_record = stored(study_path)?;
-    let scene = stored(&study.scene)?;
+    let study_copy = without_directories(study_path, study_bytes, Study::json_without_directories)?;
+    let study_record = stored(study_path, study_bytes, study_copy)?;
+    let scene_copy =
+        without_directories(&study.scene, scene_bytes, Scene::json_without_directories)?;
+    let scene = stored(&study.scene, scene_bytes, scene_copy)?;
     let cell_model = match &study.cells {
         Some(cells) => {
             let dir = study_path.parent().unwrap_or(Path::new(""));
-            Some(stored(&dir.join(&cells.model))?)
+            let path = dir.join(&cells.model);
+            let Some(bytes) = model_bytes else {
+                return Err(VoxelError::Store(format!(
+                    "the bytes of the cell model {} are not given",
+                    path.display()
+                )));
+            };
+            Some(stored(&path, bytes, bytes.to_vec())?)
         }
         None => None,
     };
     let vessels = vessel_set(vessels).map_err(|e| unread(vessels, e))?;
+    named(Path::new(&vessels.name))?;
     let settings = serde_json::to_value(study.without_directories()).expect("a study is JSON");
     let resolved = serde_json::to_string_pretty(&settings).expect("a study is JSON") + "\n";
     files.push((RESOLVED_STUDY.to_string(), resolved.into_bytes()));

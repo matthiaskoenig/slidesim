@@ -27,7 +27,7 @@ pub use result3::{
     CompositionRecord, Derivation, DerivationInput, DeviceRecord, EngineRecord, FieldRuntime,
     GridMeta, INPUTS_DIR, ImageInfo, ImageKind, InfrastructureRecord, InputFile, Parameter,
     Provenance, RESULT_3_CONTRACT, Result3Meta, RunRecord, RuntimesRecord, SimulationRecord,
-    Source, VESSEL_ARRAYS, VoxelsRecord, schema_result3,
+    Source, VESSEL_ARRAYS, VoxelsRecord, is_input_name, schema_result3,
 };
 pub use run::{BuildInfo, RunInfo, schema_run, utc_text, without_directories};
 pub use scene::{
@@ -77,14 +77,20 @@ fn resolve(base: &Path, p: &Path) -> PathBuf {
 }
 
 fn read_json(path: &Path) -> Result<serde_json::Value, ContractError> {
-    let text = std::fs::read_to_string(path).map_err(|e| ContractError::Io {
+    read_json_bytes(path).map(|(value, _)| value)
+}
+
+/// The JSON of the file `path` with the bytes it was read from.
+fn read_json_bytes(path: &Path) -> Result<(serde_json::Value, Vec<u8>), ContractError> {
+    let bytes = std::fs::read(path).map_err(|e| ContractError::Io {
         path: path.to_path_buf(),
         source: e,
     })?;
-    serde_json::from_str(&text).map_err(|e| ContractError::Parse {
+    let value = serde_json::from_slice(&bytes).map_err(|e| ContractError::Parse {
         path: path.to_path_buf(),
         message: e.to_string(),
-    })
+    })?;
+    Ok((value, bytes))
 }
 
 fn check_version(value: &serde_json::Value, expected: &'static str) -> Result<(), ContractError> {

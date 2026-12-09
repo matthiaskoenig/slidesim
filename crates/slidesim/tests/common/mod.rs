@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,7 +24,7 @@ pub fn c_cache() -> PathBuf {
 
 /// [`slidesim`] with the environment variables `env` (name, value), on one thread unless `env`
 /// sets `SLIDESIM_THREADS` (the tests run beside each other).
-pub fn slidesim_with_env(args: &[String], env: &[(&str, &Path)]) -> Run {
+pub fn slidesim_with_env(args: &[impl AsRef<OsStr>], env: &[(&str, &Path)]) -> Run {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_slidesim"));
     cmd.args(args)
         .env_remove("LD_LIBRARY_PATH")

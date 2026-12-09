@@ -106,6 +106,44 @@ impl Study {
     }
 }
 
+impl Study {
+    /// The JSON `value` of a study file with each of its paths cut as
+    /// [`Study::without_directories`] cuts them (`scene`, `cells.model`, the parts of
+    /// `solver.petsc_options` with a `/`), the rest as written: no default is filled in.
+    pub fn json_without_directories(value: &mut serde_json::Value) {
+        for pointer in ["/scene", "/cells/model"] {
+            cut_to_file_name(value.pointer_mut(pointer));
+        }
+        if let Some(serde_json::Value::String(options)) = value.pointer_mut("/solver/petsc_options")
+        {
+            *options = without_directories(options);
+        }
+    }
+}
+
+impl Scene {
+    /// The JSON `value` of a scene file with each of its paths cut as
+    /// [`Scene::without_directories`] cuts them (of the mesh source and of the maps), the rest as
+    /// written.
+    pub fn json_without_directories(value: &mut serde_json::Value) {
+        cut_to_file_name(value.pointer_mut("/mesh/path"));
+        if let Some(serde_json::Value::Array(maps)) = value.get_mut("maps") {
+            for map in maps {
+                cut_to_file_name(map.get_mut("path"));
+            }
+        }
+    }
+}
+
+/// The path `value`, where it is a string, cut to its file name ([`file_name`]).
+fn cut_to_file_name(value: Option<&mut serde_json::Value>) {
+    if let Some(serde_json::Value::String(path)) = value {
+        *path = file_name(Path::new(path.as_str()))
+            .to_string_lossy()
+            .into_owned();
+    }
+}
+
 impl Scene {
     /// The scene with each of its paths (of the mesh source and of the maps) cut to its file
     /// name, as the run information holds it.
@@ -172,6 +210,82 @@ mod tests {
         .unwrap();
         let text = serde_json::to_string(&scene.without_directories()).unwrap();
         assert!(!text.contains("/home/") && text.contains("a.msh") && text.contains("z.zarr"));
+    }
+
+    /// The JSON of a study file and of a scene file loses the directories of its paths as the
+    /// structs do, the rest of it as written.
+    #[test]
+    fn study_and_scene_files_lose_their_directories() {
+        let study = serde_json::json!({
+            "version": "study/1",
+            "scene": "/home/u/x/scene.json",
+            "fields": [{"id": "c", "diffusion": 1.0}],
+            "cells": {
+                "model": "/home/u/models/m.xml", "time_unit_s": 1.0,
+                "species": [{"species": "A", "field": "c"}],
+                "volumes": {"blood": "Vb", "cells": "Vc"}, "parameters": [], "split_step": 1.0
+            },
+            "time": {"end": 1.0, "dt": 1.0, "outputs": [0.0, 1.0]},
+            "solver": {"petsc_options": "-ksp_type cg -log_view :/home/u/log.txt"}
+        });
+        let mut cut = study.clone();
+        Study::json_without_directories(&mut cut);
+        let typed: Study = serde_json::from_value(study).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Study>(cut.clone()).unwrap(),
+            typed.without_directories()
+        );
+        assert_eq!(cut["scene"], "scene.json");
+        assert_eq!(cut["time"]["outputs"], serde_json::json!([0.0, 1.0]));
+        assert!(
+            cut.get("perfusion").is_none(),
+            "no default filled in: {cut}"
+        );
+        for mesh in [
+            serde_json::json!({"format": "gmsh", "path": "/home/u/meshes/a.msh"}),
+            serde_json::json!({"format": "voxels", "path": "/home/u/sets/set_10/",
+                               "bounds_um": [[0, 0, 0], [1, 1, 1]], "voxel_um": 1.0,
+                               "terminals": "beads"}),
+        ] {
+            let scene = serde_json::json!({
+                "version": "scene/1", "dimension": 3, "units": {"length": "um"},
+                "mesh": mesh,
+                "maps": [{"id": "z", "path": "/home/u/maps/z.zarr", "units": "1",
+                          "um_per_px": 1.0, "origin_um": [0.0, 0.0]}]
+            });
+            let mut cut = scene.clone();
+            Scene::json_without_directories(&mut cut);
+            let typed: Scene = serde_json::from_value(scene).unwrap();
+            assert_eq!(
+                serde_json::from_value::<Scene>(cut.clone()).unwrap(),
+                typed.without_directories()
+            );
+            assert!(!cut.to_string().contains("/home/"), "{cut}");
+        }
+    }
+
+    /// A study and a scene read with the bytes of their files are those the files load as.
+    #[test]
+    fn a_study_and_a_scene_read_with_their_bytes() {
+        let dir = std::env::temp_dir().join(format!("contracts-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let study = dir.join("s.study.json");
+        let text = r#"{"version": "study/1", "scene": "s.scene.json",
+            "fields": [{"id": "c", "diffusion": 1.0}],
+            "time": {"end": 1.0, "dt": 1.0, "outputs": [0.0, 1.0]}}"#;
+        std::fs::write(&study, text).unwrap();
+        let scene = dir.join("s.scene.json");
+        let scene_text = r#"{"version": "scene/1", "dimension": 2, "units": {"length": "um"},
+            "mesh": {"format": "gmsh", "path": "a.msh"}}"#;
+        std::fs::write(&scene, scene_text).unwrap();
+        let (read, bytes) = Study::read(&study).unwrap();
+        assert_eq!(bytes, text.as_bytes());
+        assert_eq!(read, Study::load(&study).unwrap());
+        let (read, bytes) = Scene::read(&scene).unwrap();
+        assert_eq!(bytes, scene_text.as_bytes());
+        assert_eq!(read, Scene::load(&scene).unwrap());
+        assert!(Study::read(dir.join("missing.json")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Dates of the calendar, leap days and the turn of a century among them.
