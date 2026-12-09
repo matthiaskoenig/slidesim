@@ -108,23 +108,29 @@ the relaxation times without agent and the relaxivities of each agent per compar
 of the study (`voxel.mri`). The defaults follow the gadoxetate model (`gdeobdtpa_liver.xml`:
 \(T_{1,0} = 0.55\) s, \(T_{2,0}^* = 0.045\) s, \(T_R = 0.1\) s, \(T_E = 0.005\) s, \(\alpha =
 80°\), \(\mathcal{S}_0 = 1\), and in the hepatocytes the model's \(r_1 = 14.6\) 1/(mM s)). The
-\(r_1\) of the blood defaults to gadoxetate's \(r_1\) in rat blood at 37 °C at the protocol's
-field strength `field_t`, from Table 2 of [Ziemian et al. (2021)](#references), who measured it
-in rat blood and liver tissue at five field strengths:
+\(r_1\) of the blood and of the bile default to gadoxetate's \(r_1\) in rat blood and rat bile at
+37 °C at the protocol's field strength `field_t`, from Table 2 of [Ziemian et al.
+(2021)](#references), who measured it ex vivo at five field strengths (n.d.: not determined):
 
 | Field strength (T) | 1.41 | 1.5 | 3 | 4.7 | 7 |
 | --- | --- | --- | --- | --- | --- |
 | \(r_1\) in blood (1/(mM s)) | 7.5 | 8.1 | 6.4 | 6.4 | 6.2 |
+| \(r_1\) in bile (1/(mM s)) | 5.6 | 5.6 | 5.6 | n.d. | 4.3 |
 
-The lumen of A, P and V takes the blood's \(r_1\). The \(r_1\) of gadoxetate in bile is not measured
-to our knowledge: it defaults to the same table, and B's lumen takes the bile's; a study gives its
-own as `r1.bile` and `r1.lumen` of the agent of a field of the bile phase. Every \(r_2^*\) defaults
-to 0: the model fixes \(T_2^*\). A `field_t` other than these strengths is refused, and a study
-that leaves the \(r_1\) of an agent's own phase (the blood's or the bile's) to the table must give
-one. [Rohrer et al. (2005)](#references) compare the relaxivities of
-the commercial agents in water and plasma from 0.47 to 4.7 T, and show why the solvent and the field
-strength of a relaxivity must match the protocol: protein binding, which gadoxetate shows, changes
-both dependencies.
+The lumen of A, P and V takes the blood's \(r_1\), B's lumen the bile's. Ziemian et al. find
+gadoxetate's \(r_1\) in bile equal to its \(r_1\) in urine and in water: bile is nearly free of
+protein, so the agent is unbound in it and relaxes less than in blood. No \(r_1\) in human bile is
+measured; the rat's 5.6 is the default, with a plausible range of 4.5 to 6. Human whole blood at
+37 °C has 7.2 at 1.5 T and 5.5 at 3 T ([Shen et al. 2015](#references)). The defaults are
+gadoxetate's for every agent: a study of another agent gives its own as `r1.blood` and
+`r1.lumen` of the agent of a field of the blood phase and as `r1.bile` and `r1.lumen` of the agent
+of a field of the bile phase. Every \(r_2^*\) defaults to 0: the model fixes \(T_2^*\). A
+`field_t` other than these strengths is refused, a study that leaves the \(r_1\) of an agent's own
+phase (the blood's or the bile's) to the table must give one, and one that leaves the bile's to it
+at 4.7 T, where it is not measured, is refused. [Rohrer et al. (2005)](#references) compare the
+relaxivities of the commercial agents in water and plasma from 0.47 to 4.7 T, and show why the
+solvent and the field strength of a relaxivity must match the protocol: protein binding, which
+gadoxetate shows, changes both dependencies.
 
 ## CT: linear Hounsfield units
 
@@ -203,6 +209,10 @@ one only once the blood has crossed the tissue, to 0.194 and 0.241 (the test
   properties of MRI contrast media solutions at different magnetic field strengths. *Invest.
   Radiol.* 40(11):715-724.
   [doi:10.1097/01.rli.0000184756.66360.d3](https://doi.org/10.1097/01.rli.0000184756.66360.d3)
+- Shen Y, Goerner FL, Snyder C, Morelli JN, Hao D, Hu D, Li X, Runge VM (2015). T1 relaxivities
+  of gadolinium-based magnetic resonance contrast agents in human whole blood at 1.5, 3, and 7 T.
+  *Invest. Radiol.* 50(5):330-338.
+  [doi:10.1097/RLI.0000000000000132](https://doi.org/10.1097/RLI.0000000000000132)
 - Ziemian S, Green C, Sourbron S, Jost G, Schütz G, Hines C (2021). Ex vivo gadoxetate
   relaxivities in rat liver tissue and blood at five magnetic field strengths from 1.41 to 7 T.
   *NMR Biomed.* 34(1):e4401. [doi:10.1002/nbm.4401](https://doi.org/10.1002/nbm.4401)

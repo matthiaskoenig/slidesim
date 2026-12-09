@@ -396,13 +396,16 @@ in double the residual stays at 3.7e-16; the bile then holds 4.8e11 mM um^3 of t
 blood, the lumen of A, P and V and the hepatocytes, whose share is \((1 - \phi - \beta)\, \theta\)
 with the bile, and in the bile, \(\beta\, \theta\), and B's lumen, each at its own concentration and
 with its own \(r_1\) (`r1.bile` and `r1.lumen` of the bile field's agent, by default gadoxetate's
-\(r_1\) in blood at the field strength: to our knowledge its relaxivity in bile is not measured).
+\(r_1\) measured ex vivo in rat bile at 37 °C, 5.6 1/(mM s) at 1.41, 1.5 and 3 T and 4.3 at 7 T,
+[Ziemian et al. 2021](#references); no \(r_1\) in human bile is measured). Bile is nearly free of
+protein, so gadoxetate relaxes less in it than in blood (6.4 in rat blood at 3 T, 5.5 in human
+whole blood, [Shen et al. 2015](#references)).
 B's lumen is the bile's lumen map's, never the blood's, so a bile duct beside a portal vein shows
 the bile's agent, not the blood's. A field of the bile phase has its region curves
 (`region.<r>.<id>.amount.bile`, `.amount.lumen` and their means) and its images, which average a
 block by the voxels' bile volume; the CT counts the fields of the blood alone. Of 2 mM in the bile
-of a voxel of tissue 0.9, \(1/T_1\) gains \(6.4 \cdot 0.005 \cdot 0.9 \cdot 2 = 0.058\) 1/s at 3 T,
-3 % of the tissue's own \(1/T_1\) (1.8 1/s).
+of a voxel of tissue 0.9, \(1/T_1\) gains \(5.6 \cdot 0.005 \cdot 0.9 \cdot 2 = 0.050\) 1/s at 3 T,
+2.8 % of the tissue's own \(1/T_1\) (1.8 1/s).
 
 ## References
 
@@ -423,3 +426,10 @@ of a voxel of tissue 0.9, \(1/T_1\) gains \(6.4 \cdot 0.005 \cdot 0.9 \cdot 2 = 
 - Molina DK, DiMaio VJM (2012). Normal organ weights in men: part II, the brain, lungs, liver,
   spleen, and kidneys. *Am. J. Forensic Med. Pathol.* 33(4):368-372.
   [doi:10.1097/PAF.0b013e31823d29ad](https://doi.org/10.1097/PAF.0b013e31823d29ad)
+- Shen Y, Goerner FL, Snyder C, Morelli JN, Hao D, Hu D, Li X, Runge VM (2015). T1 relaxivities
+  of gadolinium-based magnetic resonance contrast agents in human whole blood at 1.5, 3, and 7 T.
+  *Invest. Radiol.* 50(5):330-338.
+  [doi:10.1097/RLI.0000000000000132](https://doi.org/10.1097/RLI.0000000000000132)
+- Ziemian S, Green C, Sourbron S, Jost G, Schütz G, Hines C (2021). Ex vivo gadoxetate
+  relaxivities in rat liver tissue and blood at five magnetic field strengths from 1.41 to 7 T.
+  *NMR Biomed.* 34(1):e4401. [doi:10.1002/nbm.4401](https://doi.org/10.1002/nbm.4401)

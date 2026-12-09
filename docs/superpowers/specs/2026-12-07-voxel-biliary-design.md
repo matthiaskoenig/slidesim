@@ -225,6 +225,14 @@ estimates; the build measures them and records them in the transport and usage p
   cell studies' constant inflow, ged at 0.5 mM at A's and P's roots for the whole 1800 s, not a
   bolus: its aim is to show how ged distributes in the tissue, between the blood, the
   hepatocytes and the bile, under a constant supply.
+- **The bile's r1 (the user, 2026-12-09).** The MRI's r1 of gadoxetate in the bile defaults to
+  its r1 measured ex vivo in rat bile at 37 C (Ziemian et al. 2021, Table 2): 5.6 L/(mmol s) at
+  1.41, 1.5 and 3 T, 4.3 at 7 T, the strengths of the protocol's `field_t`. It was the blood's
+  table at `field_t` before (6.4 at 3 T). At 4.7 T, where it is not measured, the study gives
+  `r1.bile`; a study's own `r1.bile` always wins. Bile is nearly free of protein, so gadoxetate is
+  unbound in it: its r1 equals the urine's and the water's. No r1 in human bile is measured; its
+  plausible range is 4.5 to 6. Human whole blood has 7.2 at 1.5 T and 5.5 at 3 T (Shen et al.
+  2015).
 
 - **Transport with volume sources (both phases).** The implicit upwind step today assumes each
   cell's outflow equals its inflow. With secretion that no longer holds: a bile voxel's outflow
@@ -286,3 +294,11 @@ estimates; the build measures them and records them in the transport and usage p
 - Molina DK, DiMaio VJM (2012). Normal organ weights in men: part II, the brain, lungs, liver,
   spleen, and kidneys. Am. J. Forensic Med. Pathol. 33(4):368-372.
   doi:10.1097/PAF.0b013e31823d29ad (liver 1561 g on average)
+- Shen Y, Goerner FL, Snyder C, Morelli JN, Hao D, Hu D, Li X, Runge VM (2015). T1 relaxivities
+  of gadolinium-based magnetic resonance contrast agents in human whole blood at 1.5, 3, and 7 T.
+  Invest. Radiol. 50(5):330-338. doi:10.1097/RLI.0000000000000132 (gadoxetate in human whole
+  blood at 37 C: 7.2 at 1.5 T, 5.5 at 3 T)
+- Ziemian S, Green C, Sourbron S, Jost G, Schütz G, Hines C (2021). Ex vivo gadoxetate
+  relaxivities in rat liver tissue and blood at five magnetic field strengths from 1.41 to 7 T.
+  NMR Biomed. 34(1):e4401. doi:10.1002/nbm.4401 (Table 2: gadoxetate in rat bile at 37 C, 5.6 at
+  1.41 to 3 T, 4.3 at 7 T)
