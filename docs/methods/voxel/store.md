@@ -3,11 +3,12 @@
 !!! success "Implemented"
 
     `result/3` is written with the properties of a run (pressure, lumen and tissue fractions,
-    bead tags), each field's concentration in the blood at every output time, with cells the
+    bead tags, the tissue's Darcy velocities, with the bile phase the bile's pressure and
+    velocities), each field's concentration in the blood at every output time, with cells the
     concentration of each species state the cells store, with MRI and CT their images, the
     vessel pieces with their flows and the fields' lumen concentrations, and the totals at every
-    curve time, the regions' among them (`crates/voxel/src/store/`). A 3D viewer that reads the
-    pyramids is planned. The contract itself, key by key, is on the page
+    curve time, the regions' among them (`crates/voxel/src/store/`). The voxel viewer reads the
+    pyramids ([Viewer](../../viewer.md#the-voxel-viewer)). The contract itself, key by key, is on the page
     [Contracts](../../contracts.md#result3).
 
 A voxel run writes `<out>/result.zarr` and `<out>/summary.json`. One field at one time is large
@@ -76,7 +77,7 @@ of the cells takes the volume of its compartment in the voxel: the hepatocytes' 
 \beta)\, \theta_i\, h^3\) for a state in the cells (\(\beta\) the bile's share, 0 without the
 study's `bile`), the blood volume for one in the blood, the bile volume for one in the voxel's bile
 (`cells.volumes.bile`), and the plain mean for a compartment of a fixed size (the bile and the
-intestinal lumen of the plain gadoxetate model). The properties (pressure, fractions), the MRI
+intestinal lumen of the plain gadoxetate model). The properties (pressure, fractions; the velocities weighted by the tissue fraction), the MRI
 signal and the HU take the plain mean of their finite values, so that a coarser MRI level is the MRI
 at a coarser resolution: level `mri_level` is the MRI volume, each voxel the mean signal of its
 \(2^m\) voxels on a side ([Observation](observation.md#mri-spoiled-gradient-echo)).
@@ -130,7 +131,7 @@ cells' species, the MRI and the CT, and each field's levels and lumen concentrat
 compressed on a pool of as many threads as the run's on a GPU and a quarter of them on the CPU,
 whose steps take every CPU. The run goes on meanwhile: it waits where two output times' levels are
 unwritten, where the other jobs unwritten (the properties while the plan is built) would hold more
-than 16 bytes per voxel of host memory, the four properties' size, and at the end for the last. The
+than 16 bytes per voxel of host memory (four properties), and at the end for the last. The
 first error of a write (a full disk, a directory that cannot be written), or a panic of the writer,
 ends the run with it at its next call to the writer; a run that fails otherwise writes none of the
 jobs still waiting, as it removes the store. On the CPU the transport makes a field's coarse levels

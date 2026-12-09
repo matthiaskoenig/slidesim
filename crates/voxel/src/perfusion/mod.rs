@@ -16,6 +16,7 @@ pub(crate) mod balance;
 pub(crate) mod cpu;
 pub(crate) mod cuda;
 
+pub use cpu::{velocities, velocity};
 pub use cuda::DevicePerfusion;
 pub mod multigrid;
 pub mod tree;

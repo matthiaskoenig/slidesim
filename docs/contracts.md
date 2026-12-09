@@ -963,6 +963,13 @@ The properties of a run: `pressure`, the steady pressure of the tissue (Pa, NaN 
 holds no tissue or is closed off); `lumen_fraction` and `tissue_fraction`, the share of each voxel
 the vessels' lumen and the tissue fill; and in the beads mode only `bead_tag`, the bead each voxel
 lies in (0 none, 1 arterial, 2 portal, 3 venous). Each coarse level of these is the plain mean.
+Then `velocity_x`, `velocity_y` and `velocity_z`, the tissue's Darcy velocity along each axis at
+the voxel's centre (um/s, positive along the axis: the mean of the flows through the voxel's two
+faces along the axis over a face's area `h^2`; NaN outside the tissue and in a voxel a bead
+holds); and with the study's `bile` `pressure_bile`, the bile's steady pressure (Pa, NaN where
+the bile has no tissue), and `velocity_bile_x`, `velocity_bile_y` and `velocity_bile_z`, the
+bile's Darcy velocity. Each coarse level of a velocity is the mean weighted by
+`tissue_fraction`; of `pressure_bile` the plain mean.
 
 The fields of a run are the study's, by their `id` (none may be named `start`, `end`, `radius`,
 `tree` or `flow`, the arrays of `vessels` beside which `vessels/<field>` lies): the concentration

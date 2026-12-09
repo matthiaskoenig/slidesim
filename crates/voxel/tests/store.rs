@@ -966,6 +966,7 @@ fn an_output_error_in_the_background_fails_the_run() {
     let job = OutputJob::Property {
         name: "p".into(),
         values: values.clone(),
+        weight: None,
     };
     let after = writer.submit(job).unwrap_err();
     let finished = writer.finish().unwrap_err();

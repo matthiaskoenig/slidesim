@@ -292,7 +292,9 @@ Then open `https://neuroglancer-demo.appspot.com` in Chrome and add the layer
 layer). Chrome may ask to let the page reach the local network: allow it, the data stays on the
 machine. The `t` axis is the index of the output time, not seconds. The cells' species are
 fields of their own, `fields/cells.<species>/` (`cells.ged` of the gadoxetate model), and the
-properties are under `properties/` (`pressure`, `lumen_fraction`, `tissue_fraction`).
+properties are under `properties/` (`pressure`, `lumen_fraction`, `tissue_fraction`, the
+velocities `velocity_x`, `velocity_y`, `velocity_z`, and with the bile `pressure_bile` and the
+bile's velocities).
 
 **napari** with the plugin `napari-ome-zarr`, from a throwaway environment of uv:
 

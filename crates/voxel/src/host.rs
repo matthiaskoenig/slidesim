@@ -43,7 +43,11 @@ pub struct HostRun {
 pub struct HostPhases {
     /// The perfusion: the problem (its conductances dropped after the solve) and the solve, then
     /// its solution (on a CUDA device without the faces' flows, which the device computes), and the
-    /// store's properties.
+    /// store's properties. The tissue's velocities (12 bytes, [`crate::perfusion::velocities`]),
+    /// made from the conductances before they are dropped, wait from the solve to the writer, and
+    /// with the bile phase through the bile's solve, whose own velocities add 12 more once it is
+    /// done: not counted, the figures measured before them stayed 18 % or more above this
+    /// phase's with the bile (204.0 on the CPU against 172), more than the 24 bytes.
     pub perfusion: u64,
     /// The plan of a field's transport, built from the problem and the solution (its faces and
     /// the order of its sweep) while they are still held, the last field's plan dropping them

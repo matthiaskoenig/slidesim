@@ -44,8 +44,21 @@ pub const SUMMARY_FILE: &str = "summary.json";
 /// imbalance.
 const PERFUSION_RTOL: f64 = 1e-10;
 
-/// The properties of a run's store, in their order; `bead_tag` only with beads.
+/// The properties of a run's store, in their order; `bead_tag` only with beads; then the
+/// tissue's Darcy velocities ([`VELOCITIES`]) and, with the bile phase, [`BILE_PROPERTIES`].
 const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", "bead_tag"];
+
+/// The properties of the tissue's Darcy velocity along x, y and z, um/s
+/// ([`perfusion::velocity`]).
+const VELOCITIES: [&str; 3] = ["velocity_x", "velocity_y", "velocity_z"];
+
+/// The properties of a run with the bile phase: the bile's pressure and its Darcy velocities.
+const BILE_PROPERTIES: [&str; 4] = [
+    "pressure_bile",
+    "velocity_bile_x",
+    "velocity_bile_y",
+    "velocity_bile_z",
+];
 
 /// Runs the voxel study of the file `study_path` and writes `<out>/result.zarr` (`result/3`) and
 /// `<out>/summary.json` (`voxel-summary/1`, also returned), `out` created if missing and the
@@ -435,7 +448,9 @@ fn run_solving_to(
             ),
         };
         let solve = solving.elapsed().as_secs_f64();
-        // The conductances are the solve's alone.
+        // The tissue's velocities from the solve's faces, the store's properties (12 bytes per
+        // voxel until the writer takes them); then the conductances are the solve's alone.
+        let velocities = perfusion::velocities(&problem, &solution.tissue_pa);
         problem.face_g = Default::default();
         let of_phase = |phase: Phase| study.fields.iter().any(|f| f.phase == phase);
         // On a CUDA device the blood's transport flows are built there once from its solve,
@@ -455,6 +470,7 @@ fn run_solving_to(
         // The bile's solve after the blood's, and on a CUDA device the bile's flows from it.
         let mut bile_solve = 0.0;
         let mut bile_flows = None;
+        let mut bile_velocities = None;
         let bile_solution = match &mut bile_problem {
             Some(bile) => {
                 log::info!("voxel run: bile");
@@ -471,6 +487,7 @@ fn run_solving_to(
                     ),
                 };
                 bile_solve = solving.elapsed().as_secs_f64();
+                bile_velocities = Some(perfusion::velocities(bile, &solved.tissue_pa));
                 bile.face_g = Default::default();
                 let dry = secreting.as_ref().map_or(0.0, |s| s.dry_tissue_um3);
                 log::info!(
@@ -495,7 +512,13 @@ fn run_solving_to(
 
         log::info!("voxel run: properties");
         let writing = Instant::now();
+        let bile_properties = match &bile_solution {
+            Some(_) => &BILE_PROPERTIES[..],
+            None => &[],
+        };
         let properties: Vec<String> = (PROPERTIES[..if beads { 4 } else { 3 }].iter())
+            .chain(&VELOCITIES)
+            .chain(bile_properties)
             .map(|p| p.to_string())
             .collect();
         let meta = Result3Meta {
@@ -520,6 +543,16 @@ fn run_solving_to(
             writer.submit(OutputJob::Property {
                 name: name.into(),
                 values,
+                weight: None,
+            })
+        };
+        // A velocity's coarse levels are its means weighted by the tissue's volume.
+        let tissue = Arc::clone(&problem.fractions.tissue);
+        let velocity = |name: &str, values: Vec<f32>| {
+            writer.submit(OutputJob::Property {
+                name: name.into(),
+                values,
+                weight: Some(Arc::clone(&tissue)),
             })
         };
         property(
@@ -534,6 +567,19 @@ fn run_solving_to(
                 problem.bead_tag.iter().map(|&t| f32::from(t)).collect(),
             )?;
         }
+        for (name, values) in VELOCITIES.iter().zip(velocities) {
+            velocity(name, values)?;
+        }
+        if let (Some(solved), Some(velocities)) = (&bile_solution, bile_velocities) {
+            property(
+                BILE_PROPERTIES[0],
+                solved.tissue_pa.iter().map(|&p| p as f32).collect(),
+            )?;
+            for (name, values) in BILE_PROPERTIES[1..].iter().zip(velocities) {
+                velocity(name, values)?;
+            }
+        }
+        drop(tissue);
         let vessels = |graph: VesselGraph, flows: Vec<f64>| {
             writer.submit(OutputJob::Vessels { graph, flows })
         };
