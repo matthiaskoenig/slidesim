@@ -95,19 +95,18 @@ describe('voxel store', () => {
       const data = await store.chunk('ged', level, 2, [bx, 0, 0])
       expect(data).toBeInstanceOf(Float32Array)
       if (!(data instanceof Float32Array)) return
-      // a brick is 64^3 whatever the edge of the grid: voxels past the edge are NaN
+      // a brick is 64^3 float32 whatever the edge of the grid: voxels past the edge are NaN; one
+      // comparison of the whole brick (an expect per voxel is too slow on a loaded machine)
       expect(data.length).toBe(64 ** 3)
-      for (let z = 0; z < 64; z++)
-        for (let y = 0; y < 64; y++)
+      const want = new Float32Array(64 ** 3).fill(NaN)
+      for (let z = 0; z < Math.min(64, dims[2]); z++)
+        for (let y = 0; y < Math.min(64, dims[1]); y++)
           for (let x = 0; x < 64; x++) {
             const gx = 64 * bx + x
-            const v = data[(z * 64 + y) * 64 + x]
-            if (gx < dims[0] && y < dims[1] && z < dims[2]) {
-              expect(v).toBe(value(level, 2, gx, y, z))
-            } else {
-              expect(v).toBeNaN()
-            }
+            if (gx < dims[0]) want[(z * 64 + y) * 64 + x] = value(level, 2, gx, y, z)
           }
+      const differs = data.findIndex((v, i) => !Object.is(v, want[i]))
+      expect(differs).toBe(-1)
     }
   })
 

@@ -11,7 +11,7 @@ const DIMS: Vec3 = [128, 64, 8]
 const W = 128
 const H = 64
 
-export interface VolumeHarness {
+export interface VoxelVolumeHarness {
   init(field: 'linear' | 'constant'): Promise<void>
   upload(level: number, brick: Vec3, absent?: boolean): boolean
   /** RGBA bytes per pixel, row 0 at y = 0. */
@@ -26,7 +26,7 @@ export interface VolumeHarness {
 
 declare global {
   interface Window {
-    volume: VolumeHarness
+    voxelVolume: VoxelVolumeHarness
   }
 }
 
@@ -81,7 +81,7 @@ async function draw(
   return out.buffer
 }
 
-window.volume = {
+window.voxelVolume = {
   async init(kind) {
     device = await acquireDevice()
     atlas = new Atlas(device, 8 * 1024 ** 2)

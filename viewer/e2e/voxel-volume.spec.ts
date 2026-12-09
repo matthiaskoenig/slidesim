@@ -22,8 +22,8 @@ test.afterEach(() => {
 
 async function open(page: Page, field: 'linear' | 'constant'): Promise<void> {
   await page.goto('/e2e/harness/voxel-volume.html')
-  await page.waitForFunction(() => 'volume' in window)
-  await page.evaluate((f) => window.volume.init(f), field)
+  await page.waitForFunction(() => 'voxelVolume' in window)
+  await page.evaluate((f) => window.voxelVolume.init(f), field)
 }
 
 /** The alpha of `n` voxels of opacity `a` each, as a byte. */
@@ -31,9 +31,11 @@ const alphaOf = (a: number, n: number): number => Math.round(255 * (1 - (1 - a) 
 
 test('a_constant_field_composites_to_the_analytic_opacity', async ({ page }) => {
   await open(page, 'constant')
-  await page.evaluate(() => window.volume.upload(0, [0, 0, 0]))
-  await page.evaluate(() => window.volume.upload(0, [1, 0, 0]))
-  const rgba = await page.evaluate(() => window.volume.colours({ mode: 'composite', opacity: 0.1 }))
+  await page.evaluate(() => window.voxelVolume.upload(0, [0, 0, 0]))
+  await page.evaluate(() => window.voxelVolume.upload(0, [1, 0, 0]))
+  const rgba = await page.evaluate(() =>
+    window.voxelVolume.colours({ mode: 'composite', opacity: 0.1 }),
+  )
   const want = alphaOf(0.1, 8)
   for (const [x, y] of [
     [3, 3],
@@ -47,9 +49,9 @@ test('a_constant_field_composites_to_the_analytic_opacity', async ({ page }) => 
 
 test('mip_shows_the_largest_value_on_each_ray', async ({ page }) => {
   await open(page, 'linear')
-  await page.evaluate(() => window.volume.upload(0, [0, 0, 0]))
-  await page.evaluate(() => window.volume.upload(0, [1, 0, 0]))
-  const values = await page.evaluate(() => window.volume.mip())
+  await page.evaluate(() => window.voxelVolume.upload(0, [0, 0, 0]))
+  await page.evaluate(() => window.voxelVolume.upload(0, [1, 0, 0]))
+  const values = await page.evaluate(() => window.voxelVolume.mip())
   for (let y = 0; y < 64; y += 7)
     for (let x = 0; x < 128; x += 5) {
       // the field grows with z: the top voxel's centre, z = 7.5 um
@@ -59,20 +61,22 @@ test('mip_shows_the_largest_value_on_each_ray', async ({ page }) => {
 
 test('nan_regions_are_transparent', async ({ page }) => {
   await open(page, 'constant')
-  await page.evaluate(() => window.volume.upload(0, [0, 0, 0], true))
-  await page.evaluate(() => window.volume.upload(0, [1, 0, 0]))
-  const rgba = await page.evaluate(() => window.volume.colours({ mode: 'composite', opacity: 0.1 }))
+  await page.evaluate(() => window.voxelVolume.upload(0, [0, 0, 0], true))
+  await page.evaluate(() => window.voxelVolume.upload(0, [1, 0, 0]))
+  const rgba = await page.evaluate(() =>
+    window.voxelVolume.colours({ mode: 'composite', opacity: 0.1 }),
+  )
   expect(rgba[(10 * 128 + 10) * 4 + 3]).toBe(0)
   expect(rgba[(10 * 128 + 100) * 4 + 3]).toBeGreaterThan(0)
 })
 
 test('a_clip_box_hides_what_lies_outside', async ({ page }) => {
   await open(page, 'constant')
-  await page.evaluate(() => window.volume.upload(0, [0, 0, 0]))
-  await page.evaluate(() => window.volume.upload(0, [1, 0, 0]))
+  await page.evaluate(() => window.voxelVolume.upload(0, [0, 0, 0]))
+  await page.evaluate(() => window.voxelVolume.upload(0, [1, 0, 0]))
   // the lower half of the grid along z (4 voxels)
   const rgba = await page.evaluate(() =>
-    window.volume.colours({
+    window.voxelVolume.colours({
       mode: 'composite',
       opacity: 0.1,
       clip: { min: [0, 0, 0], max: [128, 64, 4] },
