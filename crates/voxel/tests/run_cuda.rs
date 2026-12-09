@@ -299,12 +299,12 @@ const LEFT: u64 = 64 << 20;
 
 #[test]
 fn a_run_beyond_the_free_memory_is_refused_before_the_perfusion() {
-    // Set 10 trees at 400 um, whose parts on the device need at most 403 MB, the blood's
-    // perfusion solve (above its transport's flows and arrays, 239 MB at the higher of their
-    // build's peak and the sweep's), twelve times the driver pool's step (`POOL_CHUNK`), with
-    // all the device's memory but 64 MiB taken by a buffer of the test: the run is refused with
-    // the solve's need and the free bytes once the problem is assembled, before the perfusion is
-    // solved (no progress line of it), and leaves no output. The free memory is the device's:
+    // Set 10 trees at 400 um, whose parts on the device need at most 302 MB, the transport's
+    // flows and arrays at the higher of their build's peak and the sweep's (above the blood's
+    // perfusion solve, within 64 bytes per voxel), nine times the driver pool's step
+    // (`POOL_CHUNK`), with all the device's memory but 64 MiB taken by a buffer of the test: the
+    // run is refused with the transport's need and the free bytes once the problem is assembled,
+    // before the perfusion is solved (no progress line of it), and leaves no output. The free memory is the device's:
     // the test runs alone (.config/nextest.toml, and `device_alone` among the tests of a process)
     // and needs an idle GPU, which no other process allocates on meanwhile
     // (`CUDA_VISIBLE_DEVICES`).
@@ -327,9 +327,13 @@ fn a_run_beyond_the_free_memory_is_refused_before_the_perfusion() {
     let VoxelError::Memory { part, needed, free } = &error else {
         panic!("not a memory error: {error}");
     };
-    // The run's part of the largest need, the blood's solve: its estimate, not the pool's floor,
-    // is what refuses the run.
-    assert_eq!(part, "the perfusion solve of the blood");
+    // The run's part of the largest need, the transport: its estimate, not the pool's floor, is
+    // what refuses the run.
+    assert_eq!(
+        part,
+        "the transport of field 'ged' (the build of its flows and its arrays, before the depth \
+         of its sweep is known)"
+    );
     assert!(free < needed && *needed > 4 * POOL_CHUNK, "{error}");
     let lines = LINES.lock().unwrap().clone();
     assert_eq!(lines, ["voxel run: setup"]);
@@ -1184,9 +1188,10 @@ fn the_bile_phase_counts_what_it_adds() {
     // Set 10 trees at 400 um with the blood's field over 5 s, in single and in double precision,
     // with the bile phase and its field and without them. The device's peak of the steps grows
     // by what the bile phase adds: the bile's flows and their output's images, the bile field's
-    // transport, and the blood's sink, a value per blood cell of its flows. The engine's count of
-    // those buffers (`flows_buffers`, `output_buffers`, `transport_buffers` with the counts of
-    // the bile's flows built on the device) is at or above what they added and within 2 % of it.
+    // transport, and the blood's sink, the voxels' bits of its source in the blood's flows, a
+    // word per 64 voxels. The engine's count of those buffers (`flows_buffers`, `output_buffers`,
+    // `transport_buffers` with the counts of the bile's flows built on the device) is at or above
+    // what they added and within 2 % of it.
     // The run's early check (`ensure_run_fits` of the problems), the need of its largest part,
     // is at or above the steps' peak of the run with the bile and the peak of the build of the
     // bile's flows beside the blood's.
@@ -1214,11 +1219,7 @@ fn the_bile_phase_counts_what_it_adds() {
                 .unwrap()
                 .counts()
         });
-        let real = match precision {
-            Precision::Single => 4,
-            Precision::Double => 8,
-        };
-        let sink = blood.cells * real;
+        let sink = blood.voxels.div_ceil(64) * 8;
         let counted: u64 = (flows_buffers(&bile, &counts, precision).iter())
             .chain(&output_buffers(&bile))
             .chain(&transport_buffers(&bile, &counts, precision))

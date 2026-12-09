@@ -859,8 +859,10 @@ fn two_gpu_runs_give_the_same_bits() {
 /// equals its emulation on the CPU bit for bit (`gpu_single_sweep_equals_its_emulation_bit_for_
 /// bit`). Re-pinned with the nodes' new values in integers of single precision
 /// (`0x8b9b_e191_4bed_5957` before), whose links' amounts the cells or the tasks book and whose
-/// in-flows' sum the build holds, the emulation alike.
-const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x6a43_1cec_4b87_cbb8;
+/// in-flows' sum the build holds, the emulation alike. Re-pinned on the rebase onto the bile
+/// phase (#65, `0x6a43_1cec_4b87_cbb8` before): this sweep on the tissue fractions with the
+/// biliary tree's lumen carved.
+const SWEEP_TREES_400_FLOAT_BITS: u64 = 0x8fc1_1214_f76d_a1cc;
 
 #[test]
 fn without_sources_the_float_sweep_keeps_its_bits() {
