@@ -1074,11 +1074,11 @@ struct WithBile {
 }
 
 impl WithBile {
-    /// The tissue box ([`tissue_box`]) of every inner voxel at the tissue fraction 0.9 with the
+    /// The tissue box ([`tissue_box`]) of every inner voxel at the tissue fraction 0.875 with the
     /// bile phase of the share [`BILE`] ([`bile_of`]): `ged` and `ged_bile` at `blood` and
     /// `bile` mM, neither flowing nor diffusing, the cells where `cells`, on one thread.
     fn tissue_box(blood: f64, bile: f64, cells: bool, options: VoxelOptions) -> WithBile {
-        let (problem, flow) = tissue_box(|_| f64::from(0.9f32));
+        let (problem, flow) = tissue_box(|_| 0.875);
         let bile_problem = bile_of(&problem);
         let fields = [still_field(blood), still_bile(bile)];
         WithBile::of(
@@ -1202,7 +1202,7 @@ impl WithBile {
 #[test]
 fn the_mri_counts_the_agent_in_bile_with_its_share() {
     one_thread();
-    // Every inner voxel of the box holds tissue 0.9 (phi 0.15, beta 0.005), 2 mM of the agent in
+    // Every inner voxel of the box holds tissue 0.875 (phi 0.15, beta 0.005), 2 mM of the agent in
     // its bile and none in its blood, its lumen (the beads have none) or its cells: its R1 is
     // the tissue's own and r1_bile beta t 2 (r1_bile gadoxetate's measured in bile, 5.6 at 3 T),
     // its R2* the tissue's own (r2*_bile 0), each the CPU's sum in the agents' order, and its
@@ -1241,7 +1241,7 @@ fn assert_bile_signal(protocol: MriProtocol, r1_bile: f64) {
             continue;
         }
         let t = f64::from(tissue[v]);
-        assert_eq!(t, f64::from(0.9f32), "{v}");
+        assert_eq!(t, 0.875, "{v}");
         let r1 = c.r1_0 + r1_bile * (BILE * t) * 2.0;
         let expected = spgr(&c, r1, c.r2s_0);
         assert_eq!(signal[v].to_bits(), expected.to_bits(), "{v}");
