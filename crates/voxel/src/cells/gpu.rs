@@ -226,12 +226,11 @@ impl DeviceCells {
     /// The split step of every cell from `t0` s to `t1` s with the blood `blood` on `flows` and,
     /// with a bile link, the bile `bile` on its flows ([`super::Cells::step`]).
     ///
-    /// Errors: [`VoxelError::Contract`] for the blood of another transport than the cells'
-    /// (other flows, or another field's fixed-point amounts), the bile of another than theirs (or a bile
-    /// without a bile link, none with one); [`VoxelError::CellStep`] naming the voxel of
-    /// the least failing slot (the sweep's order, not the voxels'); [`VoxelError::Solver`] for a
-    /// status the integrator does not define; [`VoxelError::Cuda`] where a launch or a copy
-    /// fails.
+    /// Errors: [`VoxelError::Contract`] for the blood of another transport than the cells' (other
+    /// flows, or another field's fixed-point amounts), the bile of another than theirs (or a bile
+    /// without a bile link, none with one); [`VoxelError::CellStep`] naming the voxel of the least
+    /// failing slot (the sweep's order, not the voxels'); [`VoxelError::Solver`] for a status the
+    /// integrator does not define; [`VoxelError::Cuda`] where a launch or a copy fails.
     pub(crate) fn step(
         &mut self,
         blood: &DeviceBlood,

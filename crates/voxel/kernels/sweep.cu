@@ -38,12 +38,13 @@
 // rows past the last -0, the identity of the addition); the warp of the node's last task to finish
 // combines its tasks' sums in the same tree (`TreeStack`), 32 at a time, and finishes the node (in
 // single precision a node sums no link: the tasks of the stored links add their amounts to the
-// node's and the last finishes it, and walking the balls the cells add them and there are no
-// tasks, see below). Then the boundary faces' amounts (`book_faces`, a thread per face, R27) and the compensation's
-// amount of each brick of the grid and each chunk of the nodes in the shape of reduce.cuh
-// (`book_continuity`, a warp each, through the voxels' slots). The step, the buffers of the values
-// at its start and at its end, and the boundaries' inflow at its start and at its end are read from
-// the device (`Arrays::step`), so one CUDA graph of these launches serves every step. No value is
+// node's and the last finishes it, and walking the balls the cells add them and there are no tasks,
+// see below). Then the boundary faces' amounts (`book_faces`, a thread per face, R27) and the
+// compensation's amount of each brick of the grid and each chunk of the nodes in the shape of
+// reduce.cuh (`book_continuity`, a warp each, through the voxels' slots). The step, the buffers of
+// the values at its start and at its end, and the boundaries' inflow at its start and at its end
+// are read from the device (`Arrays::step`), so one CUDA graph of these launches serves every step.
+// No value is
 // written by two threads, every sum runs in a fixed order and no atomic adds a float (a node's
 // tasks count their finishing with an atomic, but its sum is the same whichever finishes last): a
 // run gives the same bits on every run of the same build on the same device. The engine puts

@@ -200,24 +200,23 @@ pub const CPU_PHASES: HostPhases = HostPhases {
 /// voxels, 32 threads), 53, 26 and 24; set 1000 trees at 100 um (2e8 voxels, 6.7e8 well links,
 /// 32 threads), 68, 33 and 21; and the shipped study of set 10 beads at 100 um (300 s, seven
 /// output times), 53, 26 and 21. The perfusion's phase is the highest; the plan's and the
-/// transport's hold the problem's tissue fraction, the table of the voxels' slots and the
-/// store's writer: the properties waiting to be written while the plan is built (at most
+/// transport's hold the problem's tissue fraction, the table of the voxels' slots and the store's
+/// writer: the properties waiting to be written while the plan is built (at most
 /// [`crate::run::output::QUEUED_BYTES_PER_VOXEL`]), the two page-locked buffers of the output
-/// times' levels ([`crate::transport::PINNED_BUFFERS`], about 10 bytes per voxel at an output
-/// time of every level, level 0 in whole blocks of 16^3 voxels) and the levels it compresses. The buffers stay allocated with the device
-/// ([`crate::cuda::CudaDevice`]) from the first output time to the run's end, across the fields
-/// of a study of several: in its later fields' plans too. The observation's term is the growth
-/// of the steps' peak from set 10 trees at 200 um over 2 s (three output times, 8 threads,
-/// single precision) without cells and without an observation, two runs each, the images made
-/// on the device and only their levels copied from it, as a field's are: with 4 regions, MRI
-/// and CT (no cells) 7.8 and 10.4 bytes per voxel; with the gadoxetate model's cells (four
-/// stored states, their images alone) 8.0 and 7.0; with both 9.5 and 10.2. The perfusion's peak
-/// grew by at most 0.9 and the plan's by at most 1.7: the perfusion's phase stays the highest.
-/// With the bile phase (measured on 2026-12-08, set 10 trees at 200 um, 8 threads, the same
-/// runs as on the CPU, [`CPU_PHASES`]) the perfusion's phase took 90.2 bytes per voxel (65.6
-/// without, the bile's solve after it 75.8), the plan 38.0 and the steps 34.5, with the bile's
-/// field 90.3, 40.9 and 45.6; observed (four regions, MRI and CT) 93.2 with the bile, 68.5
-/// without.
+/// times' levels ([`crate::transport::PINNED_BUFFERS`], about 10 bytes per voxel at an output time
+/// of every level, level 0 in whole blocks of 16^3 voxels) and the levels it compresses. The
+/// buffers stay allocated with the device ([`crate::cuda::CudaDevice`]) from the first output time
+/// to the run's end, across the fields of a study of several: in its later fields' plans too. The
+/// observation's term is the growth of the steps' peak from set 10 trees at 200 um over 2 s (three
+/// output times, 8 threads, single precision) without cells and without an observation, two runs
+/// each, the images made on the device and only their levels copied from it, as a field's are: with
+/// 4 regions, MRI and CT (no cells) 7.8 and 10.4 bytes per voxel; with the gadoxetate model's cells
+/// (four stored states, their images alone) 8.0 and 7.0; with both 9.5 and 10.2. The perfusion's
+/// peak grew by at most 0.9 and the plan's by at most 1.7: the perfusion's phase stays the highest.
+/// With the bile phase (measured on 2026-12-08, set 10 trees at 200 um, 8 threads, the same runs as
+/// on the CPU, [`CPU_PHASES`]) the perfusion's phase took 90.2 bytes per voxel (65.6 without, the
+/// bile's solve after it 75.8), the plan 38.0 and the steps 34.5, with the bile's field 90.3, 40.9
+/// and 45.6; observed (four regions, MRI and CT) 93.2 with the bile, 68.5 without.
 pub const CUDA_PHASES: HostPhases = HostPhases {
     perfusion: 47,
     plan: 23,
