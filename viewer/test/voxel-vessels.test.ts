@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest'
 import { colormaps, sampleColormap } from '../src/gpu/colormap'
-import { treeColour, tubeSet } from '../src/gpu3d/tubes'
+import { MAX_TREES, treeColour, tubeSet, tubesWithin } from '../src/gpu3d/tubes'
 import type { Vessels } from '../src/source/types'
-import { pieceColours } from '../voxel/gpu/vessel-pass'
+import { pieceColours, piecesWithin } from '../voxel/gpu/vessel-pass'
 import { vesselChains } from '../voxel/gpu/vessel-tubes'
 
 const VESSELS: Vessels = {
@@ -135,5 +135,35 @@ describe('the runs of pieces along straight vessels', () => {
         expect(got[0]).toBeCloseTo(want[0] ?? NaN, 9)
       }
     }
+  })
+})
+
+describe('the vessel pieces counted', () => {
+  // the grid's box from 0 to 1000 um; outside it below x = 0
+  const grid = {
+    min: [0, 0, 0] as [number, number, number],
+    max: [1000, 1000, 1000] as [number, number, number],
+  }
+
+  test('the_tubes_counted_are_the_tubes_drawn_at_a_narrowing', () => {
+    // a narrow piece (10 um) 50 um outside the grid, ending where a wide one (100 um) starts:
+    // its tube is a cone to 100 um, which reaches into the grid; a piece of a tree past those
+    // drawn, inside the grid, and a piece of no radius are not drawn
+    const trees = Array.from({ length: MAX_TREES + 1 }, (_, i) => `T${String(i)}`)
+    const vessels: Vessels = {
+      ...pieces([
+        [[-300, 500, 500], [-60, 500, 500], 10, 1],
+        [[-60, 500, 500], [-200, 700, 500], 100, 1],
+        [[100, 100, 100], [200, 100, 100], 20, MAX_TREES],
+        [[300, 300, 300], [400, 300, 300], 0, 0],
+        [[500, 500, 500], [600, 500, 500], 30, 0],
+      ]),
+      trees,
+    }
+    const drawn = tubeSet(vessels, grid)
+    expect(Array.from(drawn.segment)).toEqual([0, 1, 4])
+    expect(tubesWithin(vessels, grid)).toBe(drawn.count)
+    // as lines: every piece of finite ends within the grid, of any tree and radius, none beside it
+    expect(piecesWithin(vessels, grid)).toBe(3)
   })
 })

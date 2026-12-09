@@ -8,11 +8,10 @@
 // outline is: into the iso view's pass among its surfaces, and in the volume view into a pass of
 // their own before the volume, whose rays end at that pass's depth (`VolumeFrame.depth`).
 import { eye, invertMatrix, type Orbit, type Vec3 } from '../../src/gpu3d/orbit'
-import { TubePass, VesselState, type TubeFrame } from '../../src/gpu3d/tubes'
+import { TubePass, tubesWithin, VesselState, type TubeFrame } from '../../src/gpu3d/tubes'
 import type { Box3 } from '../../src/slice/plane'
 import type { Vessels } from '../../src/source/types'
 import { ISO_SAMPLES } from './iso-pass'
-import { piecesWithin } from './vessel-pass'
 import { multiply } from './plane'
 
 /** What a frame draws the tubes with. */
@@ -139,7 +138,9 @@ export class VesselTubes {
   #centre: Vec3 = [0, 0, 0]
   /** The store's vessels and their runs. */
   #chains: { of: Vessels; chains: VesselChains } | undefined
+  /** The pieces of the store's vessels whose tubes reach into the grid, and what they are of. */
   #pieces = 0
+  #piecesOf: { vessels: Vessels; grid: Box3 } | undefined
 
   constructor(device: GPUDevice, format: GPUTextureFormat) {
     this.#pass = new TubePass(device, format, ISO_SAMPLES)
@@ -163,7 +164,11 @@ export class VesselTubes {
     }
     const chains = vessels && this.#chains?.chains
     this.#state.setVessels(chains?.vessels)
-    this.#pieces = vessels ? piecesWithin(vessels, this.#grid) : 0
+    // counted again only for other vessels or another grid (not for new colours)
+    if (this.#piecesOf?.vessels !== vessels || this.#piecesOf?.grid !== this.#grid) {
+      this.#pieces = vessels ? tubesWithin(vessels, this.#grid) : 0
+      this.#piecesOf = vessels ? { vessels, grid: this.#grid } : undefined
+    }
     this.#state.bands =
       chains && colours
         ? {
@@ -180,6 +185,7 @@ export class VesselTubes {
     this.#state.setVessels(undefined)
     this.#state.bands = undefined
     this.#pieces = 0
+    this.#piecesOf = undefined
     this.#pass.upload(this.#state, this.#centre)
   }
 
@@ -188,7 +194,7 @@ export class VesselTubes {
     return this.#state.tubes?.count ?? 0
   }
 
-  /** The pieces of the tubes drawn: those which reach into the grid. */
+  /** The pieces of the tubes drawn: those whose tubes reach into the grid (`tubesWithin`). */
   get pieces(): number {
     return this.#pieces
   }

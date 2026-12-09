@@ -34,21 +34,20 @@ fn fs(in: Out) -> @location(0) vec4f {
 `
 
 /**
- * The pieces of `vessels` which reach into `box` (um): those `tubeSet` keeps of it (numbers
- * finite, a radius above 0), whose box (its ends' widened by its radius) meets `box`.
+ * The pieces of `vessels` drawn as lines within `box` (um): every piece of finite ends (the lines
+ * have no radius, and are drawn of every tree) whose ends' box meets `box`.
  */
 export function piecesWithin(vessels: Vessels, box: Box3): number {
-  const { start, end, radius } = vessels
+  const { start, end } = vessels
   let n = 0
-  for (let k = 0; k < radius.length; k++) {
-    const r = radius[k] ?? NaN
+  for (let k = 0; k < vessels.radius.length; k++) {
     const a = [0, 1, 2].map((x) => start[3 * k + x] ?? NaN)
     const b = [0, 1, 2].map((x) => end[3 * k + x] ?? NaN)
-    if (![...a, ...b, r].every(Number.isFinite) || !(r > 0)) continue
+    if (![...a, ...b].every(Number.isFinite)) continue
     const meets = [0, 1, 2].every(
       (x) =>
-        Math.max(a[x] ?? 0, b[x] ?? 0) + r >= box.min[x as 0] &&
-        Math.min(a[x] ?? 0, b[x] ?? 0) - r <= box.max[x as 0],
+        Math.max(a[x] ?? 0, b[x] ?? 0) >= box.min[x as 0] &&
+        Math.min(a[x] ?? 0, b[x] ?? 0) <= box.max[x as 0],
     )
     if (meets) n++
   }

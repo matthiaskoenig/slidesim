@@ -116,24 +116,85 @@ export interface TubeSet {
   omitted: string[]
 }
 
+/** A segment's tube: its ends and their radii, and the box it reaches into, um. */
+interface Tube {
+  a: [number, number, number]
+  b: [number, number, number]
+  ra: number
+  rb: number
+  from: [number, number, number]
+  to: [number, number, number]
+}
+
 /**
- * The tubes of `vessels` within `box` (none: all of them): the segments whose tube reaches into
- * it (a segment whose numbers are not finite, or whose radius is not above 0, is none), each from
- * its radius at its start to that of the widest segment of its tree which starts where it ends
- * (its own where none does). The trees past the first `MAX_TREES` are left out.
+ * The tubes of `vessels`' segments, one at a time: the widest radius of a segment starting at each
+ * node of each tree, from which `tubeOf` makes each segment's tube.
  */
-export function tubeSet(vessels: Vessels, box?: Box3): TubeSet {
-  const { start, end, radius, tree, trees } = vessels
-  const n = radius.length
+function tubesOf(vessels: Vessels): (k: number, box?: Box3) => Tube | undefined {
+  const { start, end, radius, tree } = vessels
   const key = (points: Float64Array, k: number) =>
     [tree[k], points[3 * k], points[3 * k + 1], points[3 * k + 2]].map(String).join(',')
-  /** The widest radius of a segment starting at each node of each tree. */
   const widest = new Map<string, number>()
-  for (let k = 0; k < n; k++) {
+  for (let k = 0; k < radius.length; k++) {
     const r = radius[k] ?? 0
     const at = key(start, k)
     if (r > (widest.get(at) ?? 0)) widest.set(at, r)
   }
+  return (k, box) => {
+    if ((tree[k] ?? 0) >= MAX_TREES) return undefined
+    const ra = radius[k] ?? NaN
+    const rb = widest.get(key(end, k)) ?? ra
+    const a: [number, number, number] = [
+      start[3 * k] ?? NaN,
+      start[3 * k + 1] ?? NaN,
+      start[3 * k + 2] ?? NaN,
+    ]
+    const b: [number, number, number] = [
+      end[3 * k] ?? NaN,
+      end[3 * k + 1] ?? NaN,
+      end[3 * k + 2] ?? NaN,
+    ]
+    if (![...a, ...b, ra].every(Number.isFinite) || !(ra > 0)) return undefined
+    const reach = Math.max(ra, rb)
+    const from = [0, 1, 2].map((axis) => Math.min(a[axis] ?? 0, b[axis] ?? 0) - reach) as [
+      number,
+      number,
+      number,
+    ]
+    const to = [0, 1, 2].map((axis) => Math.max(a[axis] ?? 0, b[axis] ?? 0) + reach) as [
+      number,
+      number,
+      number,
+    ]
+    if (
+      box &&
+      [0, 1, 2].some((x) => (to[x] ?? 0) < box.min[x as 0] || (from[x] ?? 0) > box.max[x as 0])
+    ) {
+      return undefined
+    }
+    return { a, b, ra, rb, from, to }
+  }
+}
+
+/** The segments of `vessels` `tubeSet` makes a tube of within `box`, counted. */
+export function tubesWithin(vessels: Vessels, box: Box3): number {
+  const tubeOf = tubesOf(vessels)
+  let n = 0
+  for (let k = 0; k < vessels.radius.length; k++) if (tubeOf(k, box)) n++
+  return n
+}
+
+/**
+ * The tubes of `vessels` within `box` (none: all of them): the segments whose tube reaches into
+ * it (a segment whose numbers are not finite, or whose radius is not above 0, is none), each from
+ * its radius at its start to that of the widest segment of its tree which starts where it ends
+ * (its own where none does), its reach the wider of the two. The trees past the first
+ * `MAX_TREES` are left out.
+ */
+export function tubeSet(vessels: Vessels, box?: Box3): TubeSet {
+  const { radius, tree, trees } = vessels
+  const n = radius.length
+  const tubeOf = tubesOf(vessels)
   const geometry = new Float64Array(8 * n)
   const trees_ = new Uint32Array(n)
   const segment = new Uint32Array(n)
@@ -141,29 +202,14 @@ export function tubeSet(vessels: Vessels, box?: Box3): TubeSet {
   const hi = [-Infinity, -Infinity, -Infinity]
   let count = 0
   for (let k = 0; k < n; k++) {
-    if ((tree[k] ?? 0) >= MAX_TREES) continue
-    const ra = radius[k] ?? NaN
-    const rb = widest.get(key(end, k)) ?? ra
-    const a = [start[3 * k] ?? NaN, start[3 * k + 1] ?? NaN, start[3 * k + 2] ?? NaN]
-    const b = [end[3 * k] ?? NaN, end[3 * k + 1] ?? NaN, end[3 * k + 2] ?? NaN]
-    if (![...a, ...b, ra].every(Number.isFinite) || !(ra > 0)) continue
-    const reach = Math.max(ra, rb)
-    const from = [0, 1, 2].map((axis) => Math.min(a[axis] ?? 0, b[axis] ?? 0) - reach)
-    const to = [0, 1, 2].map((axis) => Math.max(a[axis] ?? 0, b[axis] ?? 0) + reach)
-    if (
-      box &&
-      [0, 1, 2].some((x) => (to[x] ?? 0) < box.min[x as 0] || (from[x] ?? 0) > box.max[x as 0])
-    ) {
-      continue
-    }
+    const tube = tubeOf(k, box)
+    if (!tube) continue
+    const { a, b, ra, rb, from, to } = tube
     for (let x = 0; x < 3; x++) {
       lo[x] = Math.min(lo[x] ?? 0, from[x] ?? 0)
       hi[x] = Math.max(hi[x] ?? 0, to[x] ?? 0)
     }
-    geometry.set(
-      [a[0] ?? 0, a[1] ?? 0, a[2] ?? 0, ra, b[0] ?? 0, b[1] ?? 0, b[2] ?? 0, rb],
-      8 * count,
-    )
+    geometry.set([a[0], a[1], a[2], ra, b[0], b[1], b[2], rb], 8 * count)
     trees_[count] = tree[k] ?? 0
     segment[count] = k
     count++
