@@ -14,10 +14,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use voxel::VoxelError;
 use voxel::cells::ModelInfo;
+use voxel::provenance::images::{StudyKeys, cell_state_info};
 use voxel::provenance::{
     RESOLVED_STUDY, command_line, engine_record, infrastructure, input_file, run_inputs, vessel_set,
 };
-use voxel::run::{DeviceChoice, RunOptions, run, run_with};
+use voxel::run::{DeviceChoice, RunOptions, run, run_with, run_with_perfusion_rtol};
 use voxel::store::RESULT_STORE;
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
@@ -25,7 +26,7 @@ use zarrs::filesystem::FilesystemStore;
 mod common;
 
 use common::bile::bile_study;
-use common::cells::{bolus, cells_section, two_links};
+use common::cells::{bolus, cells_section, study_cells, two_links};
 use common::studies::{scratch, shipped_named_study, shipped_study};
 
 #[test]
@@ -611,9 +612,10 @@ const R1_LUMEN: f64 = 7.0;
 
 /// Set 10 trees at 1000 um with the bile phase over 1 s in `dir`: the blood's field `ged` with
 /// the bolus at A's and P's roots, the bile's `ged_bile`, the cells of the variant of the bile
-/// phase linked to both at a split step of 0.5 s, MRI at level 1 and 3 T of `ged` (its cell
-/// species `ged`, its r1 in the lumen [`R1_LUMEN`], the rest the defaults) and of `ged_bile` (the
-/// defaults) and, where `ct`, CT of `ged`. Returns the store's output directory once run on the
+/// phase linked to both at a split step of 0.5 s (its `rtol` given, its `atol` the default), MRI
+/// at level 1 and 3 T with TR given, the rest of the sequence and the tissue the defaults, of `ged`
+/// (its cell species `ged`, its r1 in the lumen [`R1_LUMEN`], the rest the defaults) and of
+/// `ged_bile` (the defaults) and, where `ct`, CT of `ged`. Returns the store's output directory once run on the
 /// CPU.
 fn observed_bile_run(dir: &Path, ct: bool) -> std::path::PathBuf {
     std::fs::create_dir_all(dir).unwrap();
@@ -625,10 +627,14 @@ fn observed_bile_run(dir: &Path, ct: bool) -> std::path::PathBuf {
         cells["species"] = serde_json::to_value(&spec.species).unwrap();
         cells["volumes"]["bile"] = Value::from("Vbi");
         cells["split_step"] = Value::from(0.5);
+        // `atol` left to the contract's default.
+        cells.as_object_mut().unwrap().remove("atol");
         study["cells"] = cells;
+        // TR given at its default's value, T1 and the rest left to the contract.
         let mri = json!({
             "level": 1,
             "field_t": FIELD_T,
+            "tr_s": 0.1,
             "agents": [
                 {"field": "ged", "cell_species": "ged", "r1": {"lumen": R1_LUMEN}},
                 {"field": "ged_bile"},
@@ -709,7 +715,12 @@ fn the_mri_says_where_its_signal_comes_from() {
         ("r1 of ged in blood", blood, ziemian, "Ziemian"),
         ("r1 of ged in lumen of A", R1_LUMEN, None, "the study"),
         ("r1 of ged in lumen of V", R1_LUMEN, None, "the study"),
-        ("r1 of ged in cells", GADOXETATE_R1_CELLS, None, "r1_ged"),
+        (
+            "r1 of ged in cells",
+            GADOXETATE_R1_CELLS,
+            None,
+            "the parameter r1_ged (relaxivity of ged) of the cell model gdeobdtpa_liver_bile",
+        ),
         ("r1 of ged_bile in bile", 5.6, ziemian, "Ziemian"),
         ("r1 of ged_bile in lumen of B", 5.6, ziemian, "Ziemian"),
     ] {
@@ -723,18 +734,31 @@ fn the_mri_says_where_its_signal_comes_from() {
     assert_eq!(protocol.bile_r1(), Some(5.6));
     let r2s = parameter(&info, "r2* of ged_bile in bile");
     assert_eq!((r2s.value, &r2s.source), (0.0, &None));
-    for (name, value, units) in [
-        ("TR", 0.1, "s"),
-        ("TE", 0.005, "s"),
-        ("flip angle", 80.0, "deg"),
-        ("T1", 0.55, "s"),
-        ("T2*", 0.045, "s"),
-        ("M0", 1.0, ""),
-        ("field strength", FIELD_T, "T"),
+    // A value the study's file gives cites the study, one it leaves out the contract's default
+    // and what it is: the gadoxetate model's protocol, the tissue's T1 and T2*.
+    let default = "the default of slidesim's study contract: ";
+    let protocol_default = "of the gadoxetate model's protocol";
+    let tissue =
+        "of the liver tissue without agent of the gadoxetate model, a property of the tissue";
+    for (name, value, units, cites) in [
+        ("TR", 0.1, "s", None),
+        ("field strength", FIELD_T, "T", None),
+        ("TE", 0.005, "s", Some(protocol_default)),
+        ("flip angle", 80.0, "deg", Some(protocol_default)),
+        ("M0", 1.0, "", Some(protocol_default)),
+        ("T1", 0.55, "s", Some(tissue)),
+        ("T2*", 0.045, "s", Some(tissue)),
     ] {
         let p = parameter(&info, name);
         assert_eq!((p.value, p.units.as_str()), (value, units), "{name}");
-        assert_eq!(p.source.as_ref().unwrap().citation, "the study", "{name}");
+        let citation = &p.source.as_ref().unwrap().citation;
+        match cites {
+            None => assert_eq!(citation, "the study", "{name}"),
+            Some(what) => {
+                assert!(citation.starts_with(default), "{name}: {citation}");
+                assert!(citation.ends_with(what), "{name}: {citation}");
+            }
+        }
     }
 }
 
@@ -752,19 +776,15 @@ fn every_image_of_a_store_has_its_description() {
         study["time"]["outputs"] = json!([0.0, 1.0]);
     });
     let beads_out = beads_dir.join("out");
-    run(
-        &beads,
-        &beads_out,
-        &RunOptions::new(DeviceChoice::Cpu, Some(2)),
-    )
-    .unwrap();
+    let options = RunOptions::new(DeviceChoice::Cpu, Some(2));
+    run_with_perfusion_rtol(&beads, &beads_out, &options, 1e-9).unwrap();
     let mut seen = Vec::new();
-    for out in [trees, beads_out] {
-        let (_, meta) = root_attributes(&out);
+    for out in [&trees, &beads_out] {
+        let (_, meta) = root_attributes(out);
         let fields = meta.fields.iter().map(|f| (format!("fields/{f}"), f));
         let properties = (meta.properties.iter()).map(|p| (format!("properties/{p}"), p));
         for (path, name) in fields.chain(properties) {
-            let info = description(&out, &path);
+            let info = description(out, &path);
             assert!(!info.long_name.is_empty(), "{path}");
             assert!(!info.description.is_empty(), "{path}");
             assert!(!info.derivation.method.is_empty(), "{path}");
@@ -782,6 +802,47 @@ fn every_image_of_a_store_has_its_description() {
             seen.push(name.clone());
         }
     }
+    // The trees run: its blood's field in the lumen of A, P and V, its bile's in B's, its
+    // perfusion solved to 1e-10, the bile's fraction the contract's default and its k the
+    // study's.
+    let ged = description(&trees, "fields/ged");
+    let text = "in the lumen of the vessel pieces of A, P and V (vessels/ged)";
+    assert!(ged.description.contains(text), "{}", ged.description);
+    let ged_bile = description(&trees, "fields/ged_bile");
+    let text = "in the lumen of the vessel pieces of B (vessels/ged_bile)";
+    assert!(
+        ged_bile.description.contains(text),
+        "{}",
+        ged_bile.description
+    );
+    let pressure = description(&trees, "properties/pressure").derivation.method;
+    assert!(
+        pressure.contains("relative residual of 1e-10"),
+        "{pressure}"
+    );
+    assert!(pressure.contains("trees A, P and V"), "{pressure}");
+    let bile = description(&trees, "properties/pressure_bile");
+    let citation = |p: &Parameter| p.source.clone().unwrap().citation;
+    assert_eq!(citation(parameter(&bile, "permeability")), "the study");
+    let fraction = citation(parameter(&bile, "bile fraction"));
+    assert!(
+        fraction.starts_with("the default of slidesim's study contract: "),
+        "{fraction}"
+    );
+    assert!(fraction.contains("Blouin"), "{fraction}");
+    assert_eq!(citation(parameter(&ged, "porosity")), "the study");
+    // The beads run: no lumen anywhere, its perfusion solved to 1e-9.
+    let ged = description(&beads_out, "fields/ged");
+    assert!(!ged.description.contains("lumen"), "{}", ged.description);
+    let method = &ged.derivation.method;
+    assert!(!method.contains("vessel pieces"), "{method}");
+    let pressure = description(&beads_out, "properties/pressure")
+        .derivation
+        .method;
+    assert!(pressure.contains("relative residual of 1e-9"), "{pressure}");
+    assert!(pressure.contains("beads"), "{pressure}");
+    let lumen = description(&beads_out, "properties/lumen_fraction");
+    assert!(lumen.description.contains("none"), "{}", lumen.description);
     for name in [
         "ged",
         "ged_bile",
@@ -841,12 +902,19 @@ fn a_cell_state_names_its_sbml_species_and_model() {
         .collect();
     assert_eq!(inputs, ["ged", "ged_bile"]);
     assert_eq!(parameter(&info, "split step").value, 0.5);
+    // The study's file gives `rtol`, not `atol`.
+    let citation = |name: &str| parameter(&info, name).source.clone().unwrap().citation;
+    assert_eq!(citation("relative tolerance"), "the study");
+    assert_eq!(
+        citation("absolute tolerance"),
+        "the default of slidesim's study contract: the cell solver's absolute tolerance"
+    );
 }
 
 #[test]
 fn a_model_without_annotations_says_nothing_more() {
-    // An SBML model with neither MIRIAM references nor an SBO term, its species without a name
-    // and of amounts: its description has its id alone.
+    // An SBML model with neither MIRIAM references nor an SBO term, its species without a name,
+    // one of them an amount: its description has its id alone.
     let sbml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
   <model id="plain" substanceUnits="mole" volumeUnits="litre">
@@ -863,7 +931,15 @@ fn a_model_without_annotations_says_nothing_more() {
     assert_eq!(info.id.as_deref(), Some("plain"));
     assert_eq!((info.name.as_ref(), info.sbo.as_ref()), (None, None));
     assert!(info.references.is_empty());
-    assert_eq!(info.species["a"].units.as_deref(), Some("mole"));
+    // An amount's image holds its concentration, in the units of one, and says so.
+    assert_eq!(info.species["a"].units.as_deref(), Some("mole/litre"));
+    assert!(info.species["a"].amount);
+    assert!(!info.species["b"].amount);
+    let (cells, _) = study_cells();
+    let image = cell_state_info(&info, "a", &cells, &StudyKeys::default());
+    assert_eq!(image.units, "mole/litre");
+    let text = "the image holds its concentration, the amount over the size of its compartment";
+    assert!(image.description.contains(text), "{}", image.description);
     assert_eq!(info.species["b"].units.as_deref(), Some("mole/litre"));
     assert_eq!(info.species["b"].name, None);
     assert_eq!(info.species["b"].compartment, "c");

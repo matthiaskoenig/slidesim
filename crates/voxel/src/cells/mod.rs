@@ -38,7 +38,8 @@ pub use cpu::CpuCells;
 pub(crate) use cpu::{coupled, coupled_terms};
 pub use gpu::DeviceCells;
 pub use model::{
-    CELL_MAX_STEPS, CellCompartment, CellInitial, CellLink, CellModel, ModelInfo, SpeciesInfo,
+    CELL_MAX_STEPS, CellCompartment, CellInitial, CellLink, CellModel, ModelInfo, ParameterInfo,
+    SpeciesInfo,
 };
 
 /// The largest concentration of the bile the cells feed, as a multiple of the blood's largest

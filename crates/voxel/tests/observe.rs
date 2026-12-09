@@ -18,6 +18,7 @@ use voxel::cells::{CellCompartment, CellModel, Cells};
 use voxel::observe::signal::{MriConstants, spgr};
 use voxel::observe::{ImageWeight, LumenMap, Observation};
 use voxel::perfusion::{self, PerfusionSolution};
+use voxel::provenance::images::StudyKeys;
 use voxel::run::{DeviceChoice, RunOptions, SUMMARY_FILE, run};
 use voxel::store::{OutputPlan, RESULT_STORE, Store};
 use voxel::testing::field_infos;
@@ -1480,7 +1481,7 @@ fn a_study_without_mri_has_no_mri_description() {
         ..options(0, true, Vec::new())
     };
     let observed = Observed::set_10("beads", 1000.0, true, without.clone());
-    assert_eq!(observed.observation.mri_info(), None);
+    assert_eq!(observed.observation.mri_info(&StudyKeys::default()), None);
     assert!(observed.observation.mri_agents().is_empty());
     let ct = observed
         .observation
@@ -1505,7 +1506,10 @@ fn a_study_without_mri_has_no_mri_description() {
         ]
     );
     let with = Observed::set_10("beads", 1000.0, true, options(0, true, Vec::new()));
-    let mri = with.observation.mri_info().expect("the MRI's description");
+    let mri = with
+        .observation
+        .mri_info(&StudyKeys::default())
+        .expect("the MRI's description");
     // At level 0, the voxel grid, as the contract has it: no level.
     assert_eq!(mri.derivation.level, None);
 

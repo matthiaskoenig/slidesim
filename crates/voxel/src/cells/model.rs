@@ -147,6 +147,17 @@ pub struct ModelInfo {
     pub sbo: Option<String>,
     /// Each species of the model by its id.
     pub species: BTreeMap<String, SpeciesInfo>,
+    /// Each parameter of the model by its id.
+    pub parameters: BTreeMap<String, ParameterInfo>,
+}
+
+/// A parameter of an SBML model as its file declares it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParameterInfo {
+    /// Its `name`, where it has one.
+    pub name: Option<String>,
+    /// Its `value`, where it has one.
+    pub value: Option<f64>,
 }
 
 /// A species of an SBML model as its file declares it.
@@ -156,16 +167,19 @@ pub struct SpeciesInfo {
     pub name: Option<String>,
     /// The id of its compartment.
     pub compartment: String,
-    /// The units of its value by the ids of their unit definitions: its substance units (its
-    /// own, else the model's) over its compartment's units (the compartment's own, else the
-    /// model's volume units), `mmole/litre`, or the substance units alone for a species of
-    /// `hasOnlySubstanceUnits`; `None` where the file does not say.
+    /// Whether the model holds it as an amount (`hasOnlySubstanceUnits`).
+    pub amount: bool,
+    /// The units of its concentration, which the engine's state and image of it hold whether
+    /// the model holds it as an amount or not, by the ids of their unit definitions: its
+    /// substance units (its own, else the model's) over its compartment's units (the
+    /// compartment's own, else the model's volume units), `mmole/litre`; `None` where the file
+    /// does not say.
     pub units: Option<String>,
 }
 
 impl ModelInfo {
     /// What the SBML text `sbml` says of its model: its id, name, MIRIAM references and SBO term,
-    /// and each species' name, compartment and units.
+    /// each species' name, compartment and units, and each parameter's name and value.
     ///
     /// Errors: [`VoxelError::Cells`] where `sbml` is no XML document with a `model`.
     pub fn read(sbml: &str) -> Result<ModelInfo, VoxelError> {
@@ -198,17 +212,27 @@ impl ModelInfo {
                     .copied()
                     .flatten())
                 .or_else(|| model.attribute("volumeUnits"));
-                let units = match (substance, s.attribute("hasOnlySubstanceUnits")) {
-                    (Some(substance), Some("true" | "1")) => Some(substance.to_string()),
-                    (Some(substance), _) => size.map(|size| format!("{substance}/{size}")),
-                    (None, _) => None,
+                let units = match (substance, size) {
+                    (Some(substance), Some(size)) => Some(format!("{substance}/{size}")),
+                    _ => None,
                 };
+                let amount = matches!(s.attribute("hasOnlySubstanceUnits"), Some("true" | "1"));
                 let info = SpeciesInfo {
                     name: attribute(s, "name"),
                     compartment,
+                    amount,
                     units,
                 };
                 Some((id, info))
+            })
+            .collect();
+        let parameters = (list("listOfParameters"))
+            .filter_map(|p| {
+                let info = ParameterInfo {
+                    name: attribute(p, "name"),
+                    value: p.attribute("value").and_then(|v| v.parse().ok()),
+                };
+                Some((p.attribute("id")?.to_string(), info))
             })
             .collect();
         Ok(ModelInfo {
@@ -217,6 +241,7 @@ impl ModelInfo {
             references: references(model),
             sbo: attribute(model, "sboTerm"),
             species,
+            parameters,
         })
     }
 }

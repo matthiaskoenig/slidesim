@@ -112,11 +112,13 @@ parameters (each with its value, units and source: a citation with its DOI where
 the level it is made at. The run makes each from the values it computes the image with, as it
 makes the image, so the description cannot drift from the computation:
 
-- a field: its concentration in its phase (the blood or the bile), the transport scheme, the flows
+- a field: its concentration in its phase (the blood or the bile) and in the lumen of the vessel
+  pieces of its phase's trees the run has (none with beads), the transport scheme, the flows
   of its phase's Darcy solve and its inflows, the cells' exchange with it, its diffusion
   coefficient, its phase's share of the tissue, its start and the step;
 - a cell state (`cells.<state>`): the SBML species (its id, its name, its compartment and where
-  that lies in a voxel, its units), the model's id and name and the MIRIAM references and the SBO
+  that lies in a voxel, the units of its concentration, which the image holds also of a species
+  the model holds as an amount), the model's id and name and the MIRIAM references and the SBO
   term of its own annotation where it has them (not its creators), the coupling (the fields its
   linked species exchange with) and its split step, tolerances and the study's parameters;
 - `mri` and `ct`: the signal and how it is made, each agent's concentration per compartment it
@@ -124,11 +126,15 @@ makes the image, so the description cannot drift from the computation:
   with their sources ([Observation](observation.md#mri-spoiled-gradient-echo)), the MRI at its
   level;
 - a property: the pressures from their Darcy solves (the viscosity, the permeability, the
-  boundaries' pressures; the bile's secretion and B's root), the velocities from the pressures,
+  boundaries' pressures; the bile's secretion and B's root; the relative residual the run solved
+  them to), the velocities from the pressures,
   the fractions from the 64 samples of a voxel against the vessels' capsules, the bead tags.
 
-A value the run reads from the study cites `the study`: the study as the run loaded it, its
-defaults filled in, which the record's `settings` and `inputs/study.resolved.json` hold. The
+A value the study's file gives cites `the study`; a value it leaves out cites `the default of
+slidesim's study contract` and what that default is (the gadoxetate model's protocol for TR, TE,
+the flip angle and M0, the liver tissue's for T1 and T2*, the bile's from its measurements and
+calibration). The run tells them apart by the keys of the study's file as it read it; the
+record's `settings` and `inputs/study.resolved.json` hold every value, defaults filled in. The
 writer gives each image its description as it makes its group, and the store refuses to finish
 with an image group without one, so a store a run finished describes every image.
 

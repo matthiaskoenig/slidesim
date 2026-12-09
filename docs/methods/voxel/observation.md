@@ -139,8 +139,11 @@ concentration it reads (`ged` in `blood`, in `lumen of A`, `lumen of P` and `lum
 run has those trees, its cell species' image `cells.ged` in `cells`; a field of the bile in `bile`
 and `lumen of B`), \(T_R\), \(T_E\), \(\alpha\), \(\mathcal{S}_0\), \(T_{1,0}\),
 \(T_{2,0}^*\) and the field strength, and each \(r_1\) and \(r_2^*\) with its source: a value of
-the tables above cites Ziemian et al. (2021) with its DOI, the hepatocytes' default the gadoxetate
-model's `r1_ged`, a value the study gives `the study`; the level is the protocol's. The
+the tables above cites Ziemian et al. (2021) with its DOI, the hepatocytes' default the parameter
+`r1_ged` of the loaded cell model by its id where the model has it at 14.6, a value the study's file
+gives `the study`. A value of the sequence or the tissue the file leaves out cites the default of
+the study contract: the gadoxetate model's protocol, or for \(T_{1,0}\) and \(T_{2,0}^*\) the
+liver tissue's without agent. The level is the protocol's. The
 description of `ct` names the agents' concentrations and their attenuations per mM likewise. A
 study without MRI has no image `mri` and no description of one.
 

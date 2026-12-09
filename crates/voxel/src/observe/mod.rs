@@ -47,7 +47,9 @@ use crate::cells::{CellCompartment, CellModel, Cells, PhaseShares};
 use crate::cuda::CudaDevice;
 use crate::cuda::memory::{LumenSizes, ObserveSizes};
 use crate::fractions::tissue_of;
-use crate::provenance::images::{self, Sourced, gadoxetate_model_r1, the_study, ziemian_2021};
+use crate::provenance::images::{
+    self, Sourced, StudyKeys, cells_r1_source, the_study, ziemian_2021,
+};
 use crate::reduce::{Accumulator, Neumaier};
 use crate::store::{OutputPlan, Total};
 use crate::transport::{PendingLevels, Transport};
@@ -368,13 +370,10 @@ impl Observation {
         };
         // The trees whose lumen a field of each phase is in: those of the phase's graph, none
         // with beads.
-        let trees_of = |problem: Option<&PerfusionProblem>| -> Vec<TreeId> {
-            let present = |tree: &TreeId| {
-                (problem.into_iter()).any(|p| p.graph.nodes.iter().any(|n| n.tree == *tree))
-            };
-            TreeId::ALL.into_iter().filter(present).collect()
-        };
-        let trees = [trees_of(Some(problem)), trees_of(bile)];
+        let trees: [Vec<TreeId>; 2] = [
+            images::trees(problem),
+            bile.map_or(Vec::new(), images::trees),
+        ];
         let resolve = |field: usize, cell: Option<&str>, first: [Sourced; 3], second| {
             let f = &fields[field];
             resolve_agent(
@@ -401,7 +400,7 @@ impl Observation {
                         let key = format!("voxel.mri.agents[{i}]");
                         let field = field_of(&key, &a.field)?;
                         let phase = fields[field].phase;
-                        let first = mri_r1(protocol, &a.r1, phase, &key)?;
+                        let first = mri_r1(protocol, &a.r1, phase, model, &key)?;
                         let unset = || Sourced {
                             value: 0.0,
                             source: None,
@@ -499,10 +498,11 @@ impl Observation {
     }
 
     /// The description of the image `mri` ([`images::mri_info`]) from the agents as the
-    /// observation resolved them, the values its signal takes; `None` without MRI.
-    pub fn mri_info(&self) -> Option<ImageInfo> {
+    /// observation resolved them, the values its signal takes, of a study whose file gives the
+    /// keys `keys`; `None` without MRI.
+    pub fn mri_info(&self, keys: &StudyKeys) -> Option<ImageInfo> {
         let (protocol, agents) = self.mri_agents.as_ref()?;
-        Some(images::mri_info(protocol, agents))
+        Some(images::mri_info(protocol, agents, keys))
     }
 
     /// The description of the image `ct` ([`images::ct_info`]) from the agents as the
@@ -771,7 +771,7 @@ impl Observation {
 /// with its source: of the blood in the blood, the lumen and the cells, the blood's given (the
 /// study) or the blood table's at the protocol's field strength ([`MriProtocol::blood_r1`],
 /// Ziemian et al. 2021), the lumen's given or the blood's, the cells' given or
-/// [`GADOXETATE_R1_CELLS`] (the gadoxetate model's); of the bile in the bile and the lumen (and 0
+/// [`GADOXETATE_R1_CELLS`] ([`cells_r1_source`] of the cell model `model`); of the bile in the bile and the lumen (and 0
 /// in the cells it has none of), the bile's given or the bile table's ([`MriProtocol::bile_r1`]),
 /// the lumen's given or the bile's.
 ///
@@ -781,6 +781,7 @@ fn mri_r1(
     protocol: &MriProtocol,
     r1: &Shares,
     phase: Phase,
+    model: Option<&CellModel>,
     key: &str,
 ) -> Result<[Sourced; 3], VoxelError> {
     let (name, given, table) = match phase {
@@ -804,7 +805,7 @@ fn mri_r1(
     let cells = match phase {
         Phase::Blood => Sourced {
             value: GADOXETATE_R1_CELLS,
-            source: Some(gadoxetate_model_r1()),
+            source: Some(cells_r1_source(model.map(|m| &m.info))),
         },
         Phase::Bile => Sourced {
             value: 0.0,

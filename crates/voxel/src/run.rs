@@ -269,6 +269,9 @@ fn run_solving_to(
     // Their bytes kept for the run's record, which digests the bytes the run loaded, as it does
     // the cell model's ([`CellModel::sbml`]).
     let (study, study_bytes) = Study::read(study_path)?;
+    // The keys the study's file gives, which tell its values from its contract's defaults in the
+    // images' descriptions.
+    let study_keys = images::StudyKeys::of(&study_bytes);
     let (scene, scene_bytes) = Scene::read(&study.scene)?;
     check_voxels(&study, &scene)?;
     let MeshSource::Voxels(spec) = &scene.mesh else {
@@ -598,13 +601,20 @@ fn run_solving_to(
         let files: Vec<(&str, &[u8])> = (inputs.files.iter())
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
             .collect();
-        let described = descriptions(&study, cell_model.as_deref(), observation.as_ref());
+        let context = images::RunContext {
+            study: &study,
+            keys: &study_keys,
+            blood_trees: images::trees(&problem),
+            bile_trees: bile_problem.as_ref().map_or(Vec::new(), images::trees),
+            perfusion_rtol,
+        };
+        let described = descriptions(&context, cell_model.as_deref(), observation.as_ref());
         let store = Store::create(out, &grid, &meta, &files, &described)?;
         on_store(&out.join(RESULT_STORE));
         let writer = Writer::new(store, writer_threads(&on, threads.count), queue)?;
         // Each property with its description, made from the perfusion and the bile it is solved
         // with.
-        let info = |name: &str| images::property_info(name, perfusion, study.bile.as_ref());
+        let info = |name: &str| images::property_info(name, &context);
         let property = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
@@ -1104,28 +1114,29 @@ fn node_flows(graph: &VesselGraph, solution: &PerfusionSolution) -> Vec<f64> {
     flows
 }
 
-/// The description of each image of the store besides the properties, by its name: each field of
-/// `study` ([`images::field_info`]), each species state the cells of `model` store
-/// ([`images::cell_state_info`]), and the MRI and the CT of `observation` where it has them,
-/// from its agents as it resolved them.
+/// The description of each image of the store of the run `run` besides the properties, by its
+/// name: each field of its study ([`images::field_info`]), each species state the cells of
+/// `model` store ([`images::cell_state_info`]), and the MRI and the CT of `observation` where it
+/// has them, from its agents as it resolved them.
 fn descriptions(
-    study: &Study,
+    run: &images::RunContext,
     model: Option<&CellModel>,
     observation: Option<&Observation>,
 ) -> BTreeMap<String, ImageInfo> {
-    let fields = (study.fields.iter()).map(|f| (f.id.clone(), images::field_info(f, study)));
+    let study = run.study;
+    let fields = (study.fields.iter()).map(|f| (f.id.clone(), images::field_info(f, run)));
     let cells = match (model, &study.cells, observation) {
         (Some(model), Some(spec), Some(observation)) => (observation.images().into_iter())
             .filter_map(|name| {
                 let state = name.strip_prefix("cells.")?;
-                let info = images::cell_state_info(&model.info, state, spec);
+                let info = images::cell_state_info(&model.info, state, spec, run.keys);
                 Some((name.clone(), info))
             })
             .collect(),
         _ => Vec::new(),
     };
     let signals = (observation.into_iter()).flat_map(|o| {
-        let mri = o.mri_info().map(|info| ("mri".to_string(), info));
+        let mri = o.mri_info(run.keys).map(|info| ("mri".to_string(), info));
         let ct = o.ct_info().map(|info| ("ct".to_string(), info));
         mri.into_iter().chain(ct)
     });
