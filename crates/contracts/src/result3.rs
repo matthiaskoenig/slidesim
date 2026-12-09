@@ -65,8 +65,10 @@ impl Result3Meta {
     /// names of the fields and of the properties each unique among them, none empty and none
     /// holding `/` (a name is a node of the store), no field named as an array of the vessel
     /// pieces (`start`, `end`, `radius`, `tree`, `flow`), beside which `vessels/<field>` holds
-    /// its lumen concentrations, and an `mri_level` exactly beside the image `mri`, at most the
-    /// coarsest level of the grid.
+    /// its lumen concentrations, an `mri_level` exactly beside the image `mri`, at most the
+    /// coarsest level of the grid, and in a record (`provenance`) input files of plain names (none
+    /// empty or holding `/`), each with a SHA-256 of 64 lowercase hex digits and, where it is
+    /// stored, the path of its copy under `inputs/` (relative, no `..`).
     ///
     /// Errors: [`ContractError::UnsupportedVersion`] for another contract,
     /// [`ContractError::Invalid`] naming what is wrong otherwise.
@@ -147,8 +149,65 @@ impl Result3Meta {
                 )));
             }
         }
+        if let Some(provenance) = &self.provenance {
+            let SimulationRecord {
+                study,
+                scene,
+                vessels,
+                cell_model,
+            } = &provenance.simulation;
+            let files = [("study", Some(study)), ("scene", Some(scene))]
+                .into_iter()
+                .chain([
+                    ("vessels", Some(vessels)),
+                    ("cell_model", cell_model.as_ref()),
+                ]);
+            for (what, file) in files {
+                if let Some(file) = file {
+                    check_input(what, file)?;
+                }
+            }
+        }
         Ok(())
     }
+}
+
+/// The directory of a `result/3` store the copies of a run's input files lie in.
+pub const INPUTS_DIR: &str = "inputs";
+
+/// Checks the input file `what` of a record: a plain name, a SHA-256 of 64 lowercase hex digits,
+/// and a copy, where it is stored, under [`INPUTS_DIR`].
+fn check_input(what: &str, file: &InputFile) -> Result<(), ContractError> {
+    let InputFile {
+        name,
+        sha256,
+        stored,
+        ..
+    } = file;
+    if name.is_empty() || name.contains('/') {
+        return Err(invalid(format!(
+            "provenance.simulation.{what}.name: '{name}' is no file name (empty, or holding '/')"
+        )));
+    }
+    let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
+    if !(sha256.len() == 64 && sha256.chars().all(hex)) {
+        return Err(invalid(format!(
+            "provenance.simulation.{what}.sha256: '{sha256}' is no SHA-256 of 64 lowercase hex \
+             digits"
+        )));
+    }
+    if let Some(stored) = stored {
+        let under = (stored.strip_prefix(INPUTS_DIR))
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|rest| !rest.is_empty());
+        if under.is_none() || stored.split('/').any(|part| part == "..") {
+            return Err(invalid(format!(
+                "provenance.simulation.{what}.stored: '{stored}' is no path under {INPUTS_DIR}/ \
+                 (relative, without '..')"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The arrays of the vessel pieces in `vessels` of a `result/3` store, which no field may be
@@ -164,53 +223,6 @@ fn invalid(message: String) -> ContractError {
 /// The JSON schema of [`Result3Meta`], the attributes under the root key `slidesim`.
 pub fn schema_result3() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(Result3Meta)).expect("schema is JSON")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn meta() -> Result3Meta {
-        Result3Meta {
-            contract: RESULT_3_CONTRACT.into(),
-            grid: GridMeta {
-                min_um: [0.0, -1.0, 2.0],
-                voxel_um: 10.0,
-                dims: [3, 4, 5],
-            },
-            times: vec![0.0, 1.0],
-            fields: vec!["ged".into()],
-            properties: vec!["pressure".into(), "tissue_fraction".into()],
-            provenance: None,
-            mri_level: None,
-        }
-    }
-
-    /// A change of the attributes.
-    type Change = fn(&mut Result3Meta);
-
-    #[test]
-    fn attributes_of_another_contract_or_with_bad_values_are_refused() {
-        meta().check().unwrap();
-        let cases: [(&str, Change); 8] = [
-            ("result/2", |m| m.contract = "result/2".into()),
-            ("voxel_um", |m| m.grid.voxel_um = 0.0),
-            ("min_um", |m| m.grid.min_um[1] = f64::NAN),
-            ("dims", |m| m.grid.dims[2] = 0),
-            ("strictly increasing", |m| m.times = vec![1.0, 1.0]),
-            ("'a/b'", |m| m.fields = vec!["a/b".into()]),
-            ("named twice", |m| m.properties.push("pressure".into())),
-            ("an array of the vessel pieces", |m| {
-                m.fields.push("flow".into())
-            }),
-        ];
-        for (needle, change) in cases {
-            let mut m = meta();
-            change(&mut m);
-            let e = m.check().unwrap_err().to_string();
-            assert!(e.contains(needle), "{needle}: {e}");
-        }
-    }
 }
 
 /// The record of a run: its inputs, the engine, the grid and the composition of the tissue, the
@@ -302,24 +314,32 @@ pub struct VoxelsRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompositionRecord {
-    /// The number of voxels with tissue.
+    /// The number of voxels with tissue: a tissue fraction above 0, outside the beads.
     pub tissue_voxels: u64,
-    /// The volume of the tissue in um^3.
+    /// The volume of the tissue in um^3: the tissue fraction times the voxel's volume, summed
+    /// over the voxels with tissue.
     pub tissue_um3: f64,
-    /// The volume of the blood in um^3.
+    /// The volume of the blood in um^3: the tissue's times the porosity of the study's first
+    /// field of the blood phase; 0 without one.
     pub blood_um3: f64,
-    /// The volume of the bile in um^3; `None` without bile.
+    /// The volume of the bile in um^3, the tissue's times the bile's fraction; `None` without
+    /// bile.
     pub bile_um3: Option<f64>,
-    /// The lumen volume of each vessel tree in um^3, by the letter of the tree.
+    /// The lumen volume in um^3 of each vessel tree the run simulates, by the letter of the tree:
+    /// the volumes of its pieces whose midpoint lies in the grid. Empty with beads, which do not
+    /// simulate the trees.
     pub lumen_um3: BTreeMap<String, f64>,
-    /// The number of vessel pieces of each tree, by the letter of the tree.
+    /// The number of vessel pieces of each tree the run simulates, by the letter of the tree;
+    /// empty with beads.
     pub pieces: BTreeMap<String, u64>,
-    /// The number of terminals of each tree, by the letter of the tree.
+    /// The number of terminals of each tree the run simulates, by the letter of the tree; empty
+    /// with beads.
     pub terminals: BTreeMap<String, u64>,
-    /// The number of roots of each tree, by the letter of the tree.
+    /// The number of roots of each tree the run simulates, by the letter of the tree; empty with
+    /// beads.
     pub roots: BTreeMap<String, u64>,
-    /// The number of beads of the vessel lumen.
-    pub beads: u64,
+    /// The number of voxels in the beads of the terminals; 0 with trees.
+    pub bead_voxels: u64,
     /// The number of voxels that secrete into the bile; `None` without bile.
     pub secreting_voxels: Option<u64>,
 }
@@ -488,4 +508,152 @@ pub struct Source {
     pub citation: String,
     /// The DOI; `None` where it has none.
     pub doi: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta() -> Result3Meta {
+        Result3Meta {
+            contract: RESULT_3_CONTRACT.into(),
+            grid: GridMeta {
+                min_um: [0.0, -1.0, 2.0],
+                voxel_um: 10.0,
+                dims: [3, 4, 5],
+            },
+            times: vec![0.0, 1.0],
+            fields: vec!["ged".into()],
+            properties: vec!["pressure".into(), "tissue_fraction".into()],
+            provenance: None,
+            mri_level: None,
+        }
+    }
+
+    /// A change of the attributes.
+    type Change = fn(&mut Result3Meta);
+
+    #[test]
+    fn attributes_of_another_contract_or_with_bad_values_are_refused() {
+        meta().check().unwrap();
+        let cases: [(&str, Change); 8] = [
+            ("result/2", |m| m.contract = "result/2".into()),
+            ("voxel_um", |m| m.grid.voxel_um = 0.0),
+            ("min_um", |m| m.grid.min_um[1] = f64::NAN),
+            ("dims", |m| m.grid.dims[2] = 0),
+            ("strictly increasing", |m| m.times = vec![1.0, 1.0]),
+            ("'a/b'", |m| m.fields = vec!["a/b".into()]),
+            ("named twice", |m| m.properties.push("pressure".into())),
+            ("an array of the vessel pieces", |m| {
+                m.fields.push("flow".into())
+            }),
+        ];
+        for (needle, change) in cases {
+            let mut m = meta();
+            change(&mut m);
+            let e = m.check().unwrap_err().to_string();
+            assert!(e.contains(needle), "{needle}: {e}");
+        }
+    }
+
+    /// The attributes of [`meta`] with a record whose input files are `study.json`, stored, and
+    /// `scene.json`, `set` and `model.xml`, not.
+    fn recorded() -> Result3Meta {
+        let file = |name: &str, stored: Option<&str>| InputFile {
+            name: name.into(),
+            sha256: "0123456789abcdef".repeat(4),
+            bytes: 10,
+            stored: stored.map(String::from),
+        };
+        let provenance = Provenance {
+            simulation: SimulationRecord {
+                study: file("study.json", Some("inputs/study.json")),
+                scene: file("scene.json", None),
+                vessels: file("set", None),
+                cell_model: Some(file("model.xml", None)),
+            },
+            engine: EngineRecord {
+                version: "0.1.0".into(),
+                commit: None,
+                dirty: None,
+                profile: "debug".into(),
+                rustc: "rustc 1.90.0".into(),
+                cuda: true,
+            },
+            voxels: VoxelsRecord {
+                min_um: [0.0, -1.0, 2.0],
+                voxel_um: 10.0,
+                dims: [3, 4, 5],
+                levels: vec![[3, 4, 5]],
+                voxels: 60,
+            },
+            composition: CompositionRecord {
+                tissue_voxels: 60,
+                tissue_um3: 6e4,
+                blood_um3: 6e3,
+                bile_um3: None,
+                lumen_um3: BTreeMap::new(),
+                pieces: BTreeMap::new(),
+                terminals: BTreeMap::new(),
+                roots: BTreeMap::new(),
+                bead_voxels: 0,
+                secreting_voxels: None,
+            },
+            settings: serde_json::json!({}),
+            run: RunRecord {
+                started_utc: "2026-12-09T10:00:00Z".into(),
+                ended_utc: None,
+                command: Vec::new(),
+                threads: 1,
+                ranks: 1,
+            },
+            runtimes: None,
+            infrastructure: InfrastructureRecord {
+                host: "host".into(),
+                os: "Linux".into(),
+                kernel: "7.0.0".into(),
+                cpu: "CPU".into(),
+                cores: 1,
+                memory_bytes: 1,
+                devices: Vec::new(),
+            },
+        };
+        Result3Meta {
+            provenance: Some(provenance),
+            ..meta()
+        }
+    }
+
+    /// A change of the record's input files.
+    type FileChange = fn(&mut SimulationRecord);
+
+    #[test]
+    fn a_record_s_input_files_need_plain_names_digests_and_copies_under_inputs() {
+        recorded().check().unwrap();
+        let cases: [(&str, FileChange); 9] = [
+            ("study.sha256", |s| s.study.sha256.truncate(63)),
+            ("scene.sha256", |s| s.scene.sha256 = "0A".repeat(32)),
+            ("vessels.sha256", |s| s.vessels.sha256 = "g".repeat(64)),
+            ("cell_model.sha256", |s| {
+                s.cell_model.as_mut().unwrap().sha256.push('0')
+            }),
+            ("study.stored", |s| {
+                s.study.stored = Some("study.json".into())
+            }),
+            ("study.stored", |s| {
+                s.study.stored = Some("/inputs/study.json".into())
+            }),
+            ("study.stored", |s| s.study.stored = Some("inputs/".into())),
+            ("scene.stored", |s| {
+                s.scene.stored = Some("inputs/../zarr.json".into())
+            }),
+            ("vessels.name", |s| s.vessels.name = "sets/set".into()),
+        ];
+        for (needle, change) in cases {
+            let mut m = recorded();
+            change(&mut m.provenance.as_mut().unwrap().simulation);
+            let e = m.check().unwrap_err().to_string();
+            assert!(e.contains(needle), "{needle}: {e}");
+        }
+    }
 }

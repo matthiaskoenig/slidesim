@@ -25,9 +25,9 @@ pub use reserved::{RESERVED_TAGS, check_tag_name};
 pub use result::{RESULT_VERSION, RasterMeta, ResultField, ResultMeta, ResultTag, schema_result};
 pub use result3::{
     CompositionRecord, Derivation, DerivationInput, DeviceRecord, EngineRecord, FieldRuntime,
-    GridMeta, ImageInfo, ImageKind, InfrastructureRecord, InputFile, Parameter, Provenance,
-    RESULT_3_CONTRACT, Result3Meta, RunRecord, RuntimesRecord, SimulationRecord, Source,
-    VESSEL_ARRAYS, VoxelsRecord, schema_result3,
+    GridMeta, INPUTS_DIR, ImageInfo, ImageKind, InfrastructureRecord, InputFile, Parameter,
+    Provenance, RESULT_3_CONTRACT, Result3Meta, RunRecord, RuntimesRecord, SimulationRecord,
+    Source, VESSEL_ARRAYS, VoxelsRecord, schema_result3,
 };
 pub use run::{BuildInfo, RunInfo, schema_run, utc_text, without_directories};
 pub use scene::{

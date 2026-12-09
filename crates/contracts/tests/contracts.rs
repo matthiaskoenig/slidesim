@@ -4219,10 +4219,10 @@ fn input_file(name: &str, stored: Option<&str>) -> contracts::InputFile {
 
 fn sample_provenance() -> contracts::Provenance {
     use std::collections::BTreeMap;
-    let trees = |v: u64| BTreeMap::from([("a".to_string(), v), ("v".to_string(), v + 1)]);
+    let trees = |v: u64| BTreeMap::from([("A".to_string(), v), ("V".to_string(), v + 1)]);
     contracts::Provenance {
         simulation: contracts::SimulationRecord {
-            study: input_file("study.json", Some("study.json")),
+            study: input_file("study.json", Some("inputs/study.json")),
             scene: input_file("scene.json", None),
             vessels: input_file("vessels.h5", None),
             cell_model: None,
@@ -4247,12 +4247,12 @@ fn sample_provenance() -> contracts::Provenance {
             tissue_um3: 2.4e10,
             blood_um3: 1.2e9,
             bile_um3: Some(1e8),
-            lumen_um3: BTreeMap::from([("a".to_string(), 1.5e8)]),
+            lumen_um3: BTreeMap::from([("A".to_string(), 1.5e8)]),
             pieces: trees(10),
             terminals: trees(5),
             roots: trees(1),
-            beads: 777,
-            secreting_voxels: None,
+            bead_voxels: 0,
+            secreting_voxels: Some(2_500_000),
         },
         settings: serde_json::json!({"threads": 4, "precision": "single"}),
         run: contracts::RunRecord {
@@ -4316,6 +4316,7 @@ fn a_result3_meta_with_provenance_round_trips() {
     assert!(validator.is_valid(&json), "{json}");
 
     meta.provenance = Some(sample_provenance());
+    meta.check().unwrap();
     let json = serde_json::to_value(&meta).unwrap();
     assert!(json["provenance"]["run"]["ended_utc"].is_null(), "{json}");
     assert!(validator.is_valid(&json), "{json}");

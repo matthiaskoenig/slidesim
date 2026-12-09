@@ -32,7 +32,7 @@ use voxel::cuda::memory::{observe_buffers, observe_bytes};
 use voxel::observe::{ImageWeight, Observation, RegionSums};
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::reduce::{Accumulator, Neumaier};
-use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
+use voxel::run::{DeviceChoice, RunOptions, SUMMARY_FILE, run, run_with};
 use voxel::store::{OutputPlan, RESULT_STORE};
 use voxel::testing::cuda_or_skip;
 use voxel::transport::{Transport, TransportPlan};
@@ -797,7 +797,10 @@ fn image(out: &Path, name: &str) -> Vec<Vec<f32>> {
 fn both_runs(dir: &Path, study: &Path) -> [(VoxelSummary, PathBuf); 2] {
     [("cuda", DeviceChoice::Cuda), ("cpu", DeviceChoice::Cpu)].map(|(name, device)| {
         let out = dir.join(name);
-        (run(study, &out, device, Some(THREADS)).unwrap(), out)
+        (
+            run(study, &out, &RunOptions::new(device, Some(THREADS))).unwrap(),
+            out,
+        )
     })
 }
 
@@ -1270,9 +1273,14 @@ fn a_failed_observation_on_the_device_leaves_no_store() {
     let failing = voxel::testing::fail_device_snapshots();
     let out = dir.join("out");
     let created = AtomicBool::new(false);
-    let error = run_with(&study, &out, DeviceChoice::Cuda, Some(THREADS), |store| {
-        created.store(store.is_dir(), Ordering::Relaxed);
-    })
+    let error = run_with(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+        |store| {
+            created.store(store.is_dir(), Ordering::Relaxed);
+        },
+    )
     .unwrap_err();
     drop(failing);
     let _shared = voxel::testing::device_shared();
@@ -1290,7 +1298,12 @@ fn a_failed_observation_on_the_device_leaves_no_store() {
         !out.join(SUMMARY_FILE).exists(),
         "the failed run left a summary"
     );
-    run(&study, &out, DeviceChoice::Cuda, Some(THREADS)).unwrap();
+    run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+    )
+    .unwrap();
     assert!(out.join(RESULT_STORE).is_dir() && out.join(SUMMARY_FILE).is_file());
 }
 

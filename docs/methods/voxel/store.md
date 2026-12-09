@@ -23,8 +23,12 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
 ([Moore et al. 2021](#references); [Moore et al. 2023](#references); [OME-NGFF 0.5](#references)):
 
 - the root attributes `slidesim` hold the contract (`result/3`), the grid (`min_um`, `voxel_um`,
-  `dims`), the output times, the names of the fields and properties, and `mri_level`, the level
-  of the image `mri` that is the MRI volume (`null` without MRI);
+  `dims`), the output times, the names of the fields and properties, `mri_level`, the level
+  of the image `mri` that is the MRI volume (`null` without MRI), and `provenance`, the record
+  of the run ([The record of a run](#the-record-of-a-run));
+- `inputs/` holds the run's input files as plain files, which a Zarr reader ignores and a viewer
+  fetches by their URL: the study and its scene as written, with cells the cell model, and
+  `study.resolved.json`, the study as the run loaded it;
 - `fields/<name>` (axes `t, z, y, x`) and `properties/<name>` (axes `z, y, x`) are OME-Zarr
   multiscale images: level \(\ell\) is the array named by its number (`0`, `1`, ...), of `float32`
   with fill value NaN, and its coordinate transformations are the scale \(2^\ell h\) and the
@@ -47,6 +51,44 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
   [Cell models](cells.md)); with regions, MRI or CT per region (`all`, the whole grid, first)
   the amounts and the mean concentrations in each compartment, the mean MRI signal and the mean
   attenuation (`region.<r>.*`, [Observation](observation.md#region-curves)).
+
+## The record of a run
+
+A store says what made it, so that a copy of it explains itself without the machine it was
+written on (`crates/voxel/src/provenance/`). The record is written with the store: its fixed parts
+as the store is created, once the perfusion is solved, and its runtimes and its end as the run
+finishes, when the root attributes are written again. A run that fails removes its store, the
+record with it.
+
+- **The inputs** (`simulation`): the study, its scene and the cell model by their file names,
+  each with the SHA-256 and the size of its bytes and the path of its copy under `inputs/`; the
+  vessel set, which can be large, by its directory's name, the size of the files the run reads
+  of it (`graphs/A.arrow`, `P`, `V`, with the bile `B`, and `T`) and the SHA-256 of their
+  listing as `sha256sum graphs/*.arrow` prints it in the set's directory, not stored. The
+  record's `settings` are the study as the run loaded it, its defaults filled in and its paths
+  cut to their file names, the content of `inputs/study.resolved.json`: it loads again from the
+  store, its scene the copy beside it.
+- **The engine** (`engine`): its version, the git commit and whether the source had changes
+  beyond it, read when it was built, its build profile and the Rust compiler.
+- **The grid and its composition** (`voxels`, `composition`): the grid and the dims of each level;
+  the voxels with tissue (a tissue fraction above 0, outside the beads) and the tissue's volume,
+  \(\sum_i \theta_i h^3\) over them in a fixed order, the same on any number of threads; the
+  blood's volume, the tissue's times the porosity of the study's first field of the blood phase,
+  and the bile's, the tissue's times the bile's fraction; per tree the run simulates (none with
+  beads) the lumen volume of its pieces whose midpoint lies in the grid, its pieces, terminals and
+  roots; the voxels in the beads, and with the bile those that secrete.
+- **The run** (`run`, `runtimes`): its start and end (UTC), the command line, each argument with a
+  `/` cut to what follows its last `/`, the threads and the processes; the wall time of each
+  phase of the summary and of each field's plan, steps and output, the most memory the process
+  held in the host's RAM, and on a CUDA device the most bytes the run's buffers held there at
+  once.
+- **The machine** (`infrastructure`): the host's name, operating system, kernel, CPU, all its
+  logical CPUs and its memory, and each CUDA device of the run with the versions of its driver,
+  its CUDA runtime and NVRTC.
+
+The record names no path of the machine: the inputs are named by their files, and the command
+line's arguments are cut as above. The record's `run`, `runtimes` and `infrastructure` differ from
+run to run; the rest of the store is the same byte for byte on any number of threads.
 
 ## The pyramids
 

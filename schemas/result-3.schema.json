@@ -4,14 +4,14 @@
       "additionalProperties": false,
       "description": "What the grid is made of.",
       "properties": {
-        "beads": {
-          "description": "The number of beads of the vessel lumen.",
+        "bead_voxels": {
+          "description": "The number of voxels in the beads of the terminals; 0 with trees.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "bile_um3": {
-          "description": "The volume of the bile in um^3; `None` without bile.",
+          "description": "The volume of the bile in um^3, the tissue's times the bile's fraction; `None` without\nbile.",
           "format": "double",
           "type": [
             "number",
@@ -19,7 +19,7 @@
           ]
         },
         "blood_um3": {
-          "description": "The volume of the blood in um^3.",
+          "description": "The volume of the blood in um^3: the tissue's times the porosity of the study's first\nfield of the blood phase; 0 without one.",
           "format": "double",
           "type": "number"
         },
@@ -28,7 +28,7 @@
             "format": "double",
             "type": "number"
           },
-          "description": "The lumen volume of each vessel tree in um^3, by the letter of the tree.",
+          "description": "The lumen volume in um^3 of each vessel tree the run simulates, by the letter of the tree:\nthe volumes of its pieces whose midpoint lies in the grid. Empty with beads, which do not\nsimulate the trees.",
           "type": "object"
         },
         "pieces": {
@@ -37,7 +37,7 @@
             "minimum": 0,
             "type": "integer"
           },
-          "description": "The number of vessel pieces of each tree, by the letter of the tree.",
+          "description": "The number of vessel pieces of each tree the run simulates, by the letter of the tree;\nempty with beads.",
           "type": "object"
         },
         "roots": {
@@ -46,7 +46,7 @@
             "minimum": 0,
             "type": "integer"
           },
-          "description": "The number of roots of each tree, by the letter of the tree.",
+          "description": "The number of roots of each tree the run simulates, by the letter of the tree; empty with\nbeads.",
           "type": "object"
         },
         "secreting_voxels": {
@@ -64,16 +64,16 @@
             "minimum": 0,
             "type": "integer"
           },
-          "description": "The number of terminals of each tree, by the letter of the tree.",
+          "description": "The number of terminals of each tree the run simulates, by the letter of the tree; empty\nwith beads.",
           "type": "object"
         },
         "tissue_um3": {
-          "description": "The volume of the tissue in um^3.",
+          "description": "The volume of the tissue in um^3: the tissue fraction times the voxel's volume, summed\nover the voxels with tissue.",
           "format": "double",
           "type": "number"
         },
         "tissue_voxels": {
-          "description": "The number of voxels with tissue.",
+          "description": "The number of voxels with tissue: a tissue fraction above 0, outside the beads.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -87,7 +87,7 @@
         "pieces",
         "terminals",
         "roots",
-        "beads"
+        "bead_voxels"
       ],
       "type": "object"
     },

@@ -28,7 +28,8 @@ use voxel::cuda::memory::{
 };
 use voxel::observe::Observation;
 use voxel::run::{
-    DeviceChoice, SUMMARY_FILE, run, run_with, run_with_flows_hook, run_with_perfusion_rtol,
+    DeviceChoice, RunOptions, SUMMARY_FILE, run, run_with, run_with_flows_hook,
+    run_with_perfusion_rtol,
 };
 use voxel::store::{RESULT_STORE, multiscale};
 use voxel::testing::{self, cuda_or_skip, device_pyramid};
@@ -82,6 +83,15 @@ fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
+/// Every file of the store of a run `dir` ([`files`]), its root's metadata without the sections
+/// of the run's record that differ from run to run ([`common::without_run_details`]).
+fn store_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = files(dir);
+    let root = (files.get_mut(Path::new("zarr.json"))).expect("the root's metadata");
+    *root = common::without_run_details(root);
+    files
+}
+
 /// The summary in `out` without its timings, which differ from run to run.
 fn numbers(out: &Path) -> Value {
     let text = std::fs::read_to_string(out.join(SUMMARY_FILE)).unwrap();
@@ -95,14 +105,14 @@ fn numbers(out: &Path) -> Value {
 
 #[test]
 fn a_single_precision_run_is_the_same_on_every_run() {
-    let Some(_dev) = cuda_or_skip() else { return };
+    let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     for mode in ["trees", "beads"] {
         let dir = scratch(mode);
         let study = study(&dir, mode, 1000.0);
         let outs = ["first", "second"].map(|name| dir.join(name));
         for out in &outs {
-            let summary = run(&study, out, DeviceChoice::Cuda, Some(1)).unwrap();
+            let summary = run(&study, out, &RunOptions::new(DeviceChoice::Cuda, Some(1))).unwrap();
             assert_eq!(summary.device.precision, contracts::Precision::Single);
             for transport in &summary.transport {
                 // The trees' well links stored: walking them would take more.
@@ -115,7 +125,7 @@ fn a_single_precision_run_is_the_same_on_every_run() {
                 );
             }
         }
-        let [first, second] = [0, 1].map(|n| files(&outs[n].join(RESULT_STORE)));
+        let [first, second] = [0, 1].map(|n| store_files(&outs[n].join(RESULT_STORE)));
         assert!(first.len() > 10, "{mode}: {} files", first.len());
         assert_eq!(
             first.keys().collect::<Vec<_>>(),
@@ -126,6 +136,17 @@ fn a_single_precision_run_is_the_same_on_every_run() {
             assert!(second[path] == *bytes, "{mode}: {path:?} differs");
         }
         assert_eq!(numbers(&outs[0]), numbers(&outs[1]), "{mode}");
+        // The record names the card and the most the run held on it.
+        let root = std::fs::read(outs[0].join(RESULT_STORE).join("zarr.json")).unwrap();
+        let root: Value = serde_json::from_slice(&root).unwrap();
+        let record: contracts::Provenance =
+            serde_json::from_value(root["attributes"]["slidesim"]["provenance"].clone()).unwrap();
+        let devices = &record.infrastructure.devices;
+        assert_eq!(devices.len(), 1, "{mode}: {devices:?}");
+        assert_eq!(devices[0].name, dev.name(), "{mode}");
+        let runtimes = record.runtimes.expect("the run's runtimes");
+        assert_eq!(runtimes.device_peak_bytes.len(), 1, "{mode}");
+        assert!(runtimes.device_peak_bytes[0] > 0, "{mode}: {runtimes:?}");
 
         // The field at level 0: 0 in the blood at time 0, entering it after, never below 0.
         let storage = Arc::new(FilesystemStore::new(outs[0].join(RESULT_STORE)).unwrap());
@@ -198,7 +219,12 @@ fn a_run_short_of_room_for_the_stored_links_walks_them() {
     assert!(walked < stored, "walking takes fewer bytes");
     let summaries = [(false, "stored"), (true, "walked")].map(|(capped, name)| {
         let _cap = capped.then(|| testing::cap_free_memory(stored + dev.total_memory() / 10 - 1));
-        run(&path, &dir.join(name), DeviceChoice::Cuda, Some(1)).unwrap()
+        run(
+            &path,
+            &dir.join(name),
+            &RunOptions::new(DeviceChoice::Cuda, Some(1)),
+        )
+        .unwrap()
     });
     let [on_the_card, short] = summaries;
     assert_eq!(
@@ -209,7 +235,7 @@ fn a_run_short_of_room_for_the_stored_links_walks_them() {
     let residual = short.transport[0].residual;
     assert!(residual <= 1e-12, "the balance residual {residual:e}");
     let [first, second] =
-        ["stored", "walked"].map(|name| files(&dir.join(name).join(RESULT_STORE)));
+        ["stored", "walked"].map(|name| store_files(&dir.join(name).join(RESULT_STORE)));
     assert_eq!(first, second, "the stores");
     let mut walked_numbers = numbers(&dir.join("walked"));
     walked_numbers["transport"][0]["well_links"] = Value::from("stored");
@@ -225,8 +251,18 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
     let _shared = voxel::testing::device_shared();
     let dir = scratch("time-dt");
     let path = study(&dir, "trees", 1000.0);
-    let on_cuda = run(&path, &dir.join("cuda"), DeviceChoice::Cuda, Some(1)).unwrap();
-    let on_cpu = run(&path, &dir.join("cpu"), DeviceChoice::Cpu, Some(1)).unwrap();
+    let on_cuda = run(
+        &path,
+        &dir.join("cuda"),
+        &RunOptions::new(DeviceChoice::Cuda, Some(1)),
+    )
+    .unwrap();
+    let on_cpu = run(
+        &path,
+        &dir.join("cpu"),
+        &RunOptions::new(DeviceChoice::Cpu, Some(1)),
+    )
+    .unwrap();
     let (g, c) = (&on_cuda.transport[0], &on_cpu.transport[0]);
     let bound = g.bound_dt.expect("set 10 diffuses");
     eprintln!(
@@ -257,7 +293,12 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
     let long_path = dir.join("long.study.json");
     std::fs::write(&long_path, long.to_string()).unwrap();
     let out = dir.join("long");
-    let error = run(&long_path, &out, DeviceChoice::Cuda, Some(1)).unwrap_err();
+    let error = run(
+        &long_path,
+        &out,
+        &RunOptions::new(DeviceChoice::Cuda, Some(1)),
+    )
+    .unwrap_err();
     assert!(matches!(error, VoxelError::Step { .. }), "{error}");
     assert!(!out.join(RESULT_STORE).exists(), "the run wrote a store");
 }
@@ -321,7 +362,7 @@ fn a_run_beyond_the_free_memory_is_refused_before_the_perfusion() {
     let taken = stream.alloc_zeros::<u8>((free - LEFT) as usize).unwrap();
     stream.synchronize().unwrap();
     let left = dev.free_memory().unwrap();
-    let error = run(&study, &out, DeviceChoice::Cuda, Some(1)).unwrap_err();
+    let error = run(&study, &out, &RunOptions::new(DeviceChoice::Cuda, Some(1))).unwrap_err();
     drop(taken);
     eprintln!("{left} bytes free: {error}");
     let VoxelError::Memory { part, needed, free } = &error else {
@@ -365,7 +406,12 @@ fn a_run_counts_the_device_memory_freed_before_it_as_free() {
         kept < free / 2,
         "the pool keeps the freed buffer: {kept} bytes free of {free}"
     );
-    run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(1)).unwrap();
+    run(
+        &study,
+        &dir.join("out"),
+        &RunOptions::new(DeviceChoice::Cuda, Some(1)),
+    )
+    .unwrap();
 }
 
 /// The bits of each value of each level of `levels`.
@@ -490,7 +536,7 @@ fn a_cuda_run_writes_what_its_fields_read() {
         let dir = scratch(&format!("writes-what-it-reads-{mode}"));
         let path = study(&dir, mode, 400.0);
         let out = dir.join("out");
-        run(&path, &out, DeviceChoice::Cuda, Some(1)).unwrap();
+        run(&path, &out, &RunOptions::new(DeviceChoice::Cuda, Some(1))).unwrap();
 
         let study = Study::load(&path).unwrap();
         let (spec, perfusion_spec, _, raw) = set_10(mode, 400.0);
@@ -683,7 +729,12 @@ fn a_cuda_run_in_single_refuses_the_default_cells_rtol_before_the_perfusion() {
         study["voxel"]["mri"]["level"] = Value::from(1);
     });
     let out = dir.join("out");
-    let error = run(&study, &out, DeviceChoice::Cuda, Some(THREADS)).unwrap_err();
+    let error = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+    )
+    .unwrap_err();
     assert!(matches!(error, VoxelError::Contract(_)), "{error}");
     assert!(
         error
@@ -737,10 +788,20 @@ fn a_cuda_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     let study = cells_study(&dir, "trees", 400.0, Precision::Double, &[0.0, 20.0, 60.0]);
     let (gpu_out, cpu_out) = (dir.join("cuda"), dir.join("cpu"));
     let rtol = CELLS_PERFUSION_RTOL;
-    let gpu =
-        run_with_perfusion_rtol(&study, &gpu_out, DeviceChoice::Cuda, Some(THREADS), rtol).unwrap();
-    let cpu =
-        run_with_perfusion_rtol(&study, &cpu_out, DeviceChoice::Cpu, Some(THREADS), rtol).unwrap();
+    let gpu = run_with_perfusion_rtol(
+        &study,
+        &gpu_out,
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+        rtol,
+    )
+    .unwrap();
+    let cpu = run_with_perfusion_rtol(
+        &study,
+        &cpu_out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+        rtol,
+    )
+    .unwrap();
     for (on, summary) in [("GPU", &gpu), ("CPU", &cpu)] {
         let p = &summary.perfusion;
         eprintln!(
@@ -853,7 +914,12 @@ fn a_cuda_run_with_cells_closes_its_balance() {
             let dir = scratch(&format!("cells-balance-{mode}-{precision:?}"));
             let study = cells_study(&dir, mode, 400.0, precision, &[0.0, 20.0, 60.0]);
             let out = dir.join("out");
-            let summary = run(&study, &out, DeviceChoice::Cuda, Some(THREADS)).unwrap();
+            let summary = run(
+                &study,
+                &out,
+                &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+            )
+            .unwrap();
             assert_eq!(summary.device.precision, precision);
             let totals = totals(&out);
             let worst = (totals["ged.residual"].iter()).fold(0.0f64, |m, r| m.max(r.abs()));
@@ -904,7 +970,12 @@ fn a_cuda_run_with_cells_closes_its_balance() {
     }
     doc["voxel"]["inflow"] = Value::from(inflow);
     std::fs::write(&study, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
-    let summary = run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &dir.join("out"),
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+    )
+    .unwrap();
     assert_eq!(summary.transport.len(), 2);
     phases_add_up(&summary.phases, "trees in Single with two fields");
 }
@@ -963,9 +1034,14 @@ fn a_failed_cell_model_on_the_gpu_leaves_no_store() {
         });
         let out = dir.join("out");
         let created = AtomicBool::new(false);
-        let error = run_with(&study, &out, DeviceChoice::Cuda, Some(THREADS), |store| {
-            created.store(store.is_dir(), Ordering::Relaxed);
-        })
+        let error = run_with(
+            &study,
+            &out,
+            &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+            |store| {
+                created.store(store.is_dir(), Ordering::Relaxed);
+            },
+        )
         .unwrap_err();
         eprintln!("{precision:?}: {error}");
         assert!(
@@ -1078,7 +1154,12 @@ fn bytes_of_a_run(case: &BytesCase, with_cells: bool) -> (u64, VoxelSummary, Pat
         doc.as_object_mut().unwrap().remove("cells");
     }
     std::fs::write(&study, doc.to_string()).unwrap();
-    let summary = run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &dir.join("out"),
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+    )
+    .unwrap();
     let (build, steps) = peaks();
     assert!(
         build <= steps,
@@ -1177,7 +1258,12 @@ fn peaks_of_a_bile_run(precision: Precision, with_bile: bool) -> (u64, u64) {
             study["fields"].as_array_mut().unwrap().pop();
         }
     });
-    let summary = run(&study, &dir.join("out"), DeviceChoice::Cuda, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &dir.join("out"),
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+    )
+    .unwrap();
     assert_eq!(summary.perfusion.bile.is_some(), with_bile);
     assert_eq!(summary.transport.len(), 1 + usize::from(with_bile));
     peaks()
@@ -1298,8 +1384,7 @@ fn a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double() {
     let gpu = run_with_flows_hook(
         &study,
         &gpu_out,
-        DeviceChoice::Cuda,
-        Some(THREADS),
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
         rtol,
         &delay,
     )
@@ -1328,8 +1413,13 @@ fn a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double() {
         blood_flows < bile_solve && bile_solve < bile_flows,
         "{lines:#?}"
     );
-    let cpu =
-        run_with_perfusion_rtol(&study, &cpu_out, DeviceChoice::Cpu, Some(THREADS), rtol).unwrap();
+    let cpu = run_with_perfusion_rtol(
+        &study,
+        &cpu_out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+        rtol,
+    )
+    .unwrap();
     assert_eq!(gpu.device.precision, Precision::Double);
     let (g, c) = (&gpu.perfusion, &cpu.perfusion);
     let (gb, cb) = (g.bile.as_ref().unwrap(), c.bile.as_ref().unwrap());
@@ -1449,7 +1539,11 @@ fn a_bile_run_past_its_fixed_point_fails_naming_the_field() {
     let study = two_link_bile_study(&dir, Precision::Single, 60.0);
     let bound = voxel::testing::bound_the_bile(1e-10);
     let out = dir.join("out");
-    let failed = run(&study, &out, DeviceChoice::Cuda, Some(THREADS));
+    let failed = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+    );
     drop(bound);
     let Err(error) = failed else {
         panic!("the run went on past the bile's fixed point: {failed:?}");
@@ -1498,8 +1592,13 @@ fn a_single_bile_run_with_cells_closes_its_balance_and_follows_the_double_run() 
         let study = two_link_bile_study(&dir, precision, 60.0);
         let out = dir.join("out");
         let rtol = CELLS_PERFUSION_RTOL;
-        let summary =
-            run_with_perfusion_rtol(&study, &out, DeviceChoice::Cuda, Some(THREADS), rtol).unwrap();
+        let summary = run_with_perfusion_rtol(
+            &study,
+            &out,
+            &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+            rtol,
+        )
+        .unwrap();
         assert_eq!(summary.device.precision, precision);
         for transport in &summary.transport {
             assert_eq!(
@@ -1607,10 +1706,20 @@ fn a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     let study = two_link_bile_study(&dir, Precision::Double, 60.0);
     let (gpu_out, cpu_out) = (dir.join("cuda"), dir.join("cpu"));
     let rtol = CELLS_PERFUSION_RTOL;
-    let gpu =
-        run_with_perfusion_rtol(&study, &gpu_out, DeviceChoice::Cuda, Some(THREADS), rtol).unwrap();
-    let cpu =
-        run_with_perfusion_rtol(&study, &cpu_out, DeviceChoice::Cpu, Some(THREADS), rtol).unwrap();
+    let gpu = run_with_perfusion_rtol(
+        &study,
+        &gpu_out,
+        &RunOptions::new(DeviceChoice::Cuda, Some(THREADS)),
+        rtol,
+    )
+    .unwrap();
+    let cpu = run_with_perfusion_rtol(
+        &study,
+        &cpu_out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+        rtol,
+    )
+    .unwrap();
     assert_eq!(gpu.device.precision, Precision::Double);
     let (gp, cp) = (&gpu.perfusion, &cpu.perfusion);
     let (gb, cb) = (gp.bile.as_ref().unwrap(), cp.bile.as_ref().unwrap());

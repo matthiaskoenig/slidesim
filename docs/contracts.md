@@ -924,12 +924,12 @@ The record `provenance`, one object per section; `ImageInfo` describes one image
 
 | Section | Keys |
 | --- | --- |
-| `simulation` | `study`, `scene`, `vessels`, `cell_model` (`null` without cells), each `{name, sha256, bytes, stored}`; `stored` is the path of the copy under `inputs/`, or `null` |
+| `simulation` | `study`, `scene`, `vessels`, `cell_model` (`null` without cells), each `{name, sha256, bytes, stored}`: a file name without `/`, the SHA-256 in 64 lowercase hex digits (of the vessel set, a directory, that of the listing `sha256sum graphs/*.arrow` prints in it), the size in bytes, and `stored` the path of the copy under `inputs/` (relative, without `..`) or `null` |
 | `engine` | `version`, `commit` and `dirty` (`null` where unknown), `profile`, `rustc`, `cuda` |
 | `voxels` | `min_um` (um), `voxel_um` (um), `dims`, `levels` (dims per level), `voxels` (count of level 0) |
-| `composition` | `tissue_voxels`, `tissue_um3`, `blood_um3`, `bile_um3` (`null` without bile), per tree letter `lumen_um3`, `pieces`, `terminals`, `roots`, then `beads`, `secreting_voxels` (`null` without bile) |
-| `settings` | the resolved settings of the run, a JSON object |
-| `run` | `started_utc`, `ended_utc` (`null` until the end), `command`, `threads`, `ranks` |
+| `composition` | `tissue_voxels`, `tissue_um3`, `blood_um3`, `bile_um3` (`null` without bile), per tree letter `lumen_um3`, `pieces`, `terminals`, `roots` (the trees the run simulates, none with beads), then `bead_voxels`, `secreting_voxels` (`null` without bile) |
+| `settings` | the study as the run loaded it, its defaults filled in and its paths cut to their file names, as `inputs/study.resolved.json` holds it |
+| `run` | `started_utc`, `ended_utc` (`null` until the end), `command` (each argument with a `/` cut to what follows its last `/`), `threads`, `ranks` |
 | `runtimes` | `null` until the run ends, else `phases` (s per phase), `fields` (`{field, plan_s, steps_s, output_s}` in s), `host_peak_bytes` (`null` if not measured), `device_peak_bytes` per device |
 | `infrastructure` | `host`, `os`, `kernel`, `cpu`, `cores`, `memory_bytes`, `devices` (`{index, name, compute_capability, memory_bytes, driver, cuda_runtime, nvrtc}`) |
 
@@ -954,6 +954,7 @@ The record `provenance`, one object per section; `ImageInfo` describes one image
 | `vessels/<field>` | f32 | `[T, n]` | `[1, 2^20]` | the concentration of the field in the lumen of each piece at each output time in mM; NaN until written |
 | `totals/time` | f64 | `[c]` | all | the times of the time courses in s |
 | `totals/<name>` | f64 | `[c]` | all | a time course at the times of `totals/time`; each name of the attribute `names` of the group `totals` |
+| `inputs/<name>` (a file) | | | | an input file of the run, plain bytes, no Zarr node: the study and the scene as written, with cells the cell model, and `study.resolved.json`, the record's `settings` |
 
 The arrays of `vessels` and `totals` store every chunk written, one of NaN alone too, so that a
 reader over HTTP finds each chunk it asks for; the images store no chunk of NaN alone.

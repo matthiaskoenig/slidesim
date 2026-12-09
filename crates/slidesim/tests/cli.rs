@@ -2455,6 +2455,20 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     );
     // The vessel pieces, for the tubes of a viewer, without a flow in the beads mode.
     assert!(store.join("vessels/start/zarr.json").is_file());
+    // The run's record names the command line without the directories of its paths, and the
+    // study it ran, whose copy the store holds.
+    let record = &meta["provenance"];
+    let name = study.file_name().unwrap().to_str().unwrap();
+    assert_eq!(
+        record["run"]["command"],
+        serde_json::json!(["slidesim", "run", name, "--out", "out", "--device", "cpu"])
+    );
+    assert_eq!(record["simulation"]["study"]["name"], name);
+    assert_eq!(
+        std::fs::read(store.join("inputs").join(name)).unwrap(),
+        std::fs::read(&study).unwrap()
+    );
+    assert!(record["run"]["ended_utc"].is_string(), "{record}");
 }
 
 /// `--device cuda` where no CUDA device opens (none visible: `CUDA_VISIBLE_DEVICES=-1`, on a

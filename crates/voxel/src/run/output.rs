@@ -395,7 +395,7 @@ mod tests {
             mri_level: None,
             provenance: None,
         };
-        Store::create(&out.0, &grid, &meta).unwrap()
+        Store::create(&out.0, &grid, &meta, &[]).unwrap()
     }
 
     /// The property `p` of [`store`]'s grid.

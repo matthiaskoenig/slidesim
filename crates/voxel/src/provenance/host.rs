@@ -44,6 +44,15 @@ impl Host {
     }
 }
 
+/// The most memory the process has held in the host's RAM, in bytes (`VmHWM` of
+/// `/proc/self/status`); `None` where it cannot be read.
+pub(super) fn peak_resident_bytes() -> Option<u64> {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .as_deref()
+        .and_then(|text| kib_of(text, "VmHWM:"))
+}
+
 /// `fact`, or [`UNKNOWN`] where it is missing or empty.
 fn known(fact: Option<&str>) -> String {
     fact.filter(|f| !f.is_empty())
@@ -84,16 +93,19 @@ fn logical_cpus(text: &str) -> Option<usize> {
 
 /// The `MemTotal` of a `/proc/meminfo` `text` in bytes (the file gives kB, kibibytes).
 fn mem_total(text: &str) -> Option<u64> {
-    let line = text
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    kib_of(text, "MemTotal:")
+}
+
+/// The value in bytes of the line `key` (`MemTotal:`, say) of a procfs `text` in kB, kibibytes.
+fn kib_of(text: &str, key: &str) -> Option<u64> {
+    let line = text.lines().find_map(|line| line.strip_prefix(key))?;
     let kib = line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
     kib.checked_mul(1024)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{UNKNOWN, cpu_model, known, logical_cpus, mem_total, pretty_name};
+    use super::{UNKNOWN, cpu_model, kib_of, known, logical_cpus, mem_total, pretty_name};
 
     #[test]
     fn the_cores_are_the_processor_lines() {
@@ -126,6 +138,13 @@ mod tests {
         assert_eq!(mem_total(text), Some(65_588_536 * 1024));
         assert_eq!(mem_total("MemFree: 1 kB\n"), None);
         assert_eq!(mem_total("MemTotal: many kB\n"), None);
+    }
+
+    #[test]
+    fn the_peak_memory_is_vm_hwm_in_bytes() {
+        let text = "VmPeak:\t  900 kB\nVmHWM:\t   12345 kB\nVmRSS:\t  100 kB\n";
+        assert_eq!(kib_of(text, "VmHWM:"), Some(12_345 * 1024));
+        assert_eq!(kib_of("VmRSS:\t 1 kB\n", "VmHWM:"), None);
     }
 
     #[test]

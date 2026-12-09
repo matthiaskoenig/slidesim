@@ -2,7 +2,10 @@
 //! images of the voxel grid on Zarr v3.
 //!
 //! - The root attributes are `{"slidesim": <contracts::Result3Meta>}`: the contract, the grid,
-//!   the output times and the names of the fields and of the properties.
+//!   the output times, the names of the fields and of the properties and, for a run, its record
+//!   (`provenance`), its runtimes and its end added as it finishes ([`Store::finish_with`]).
+//! - `inputs/<name>`: plain files beside the Zarr nodes, which a Zarr reader ignores: the input
+//!   files of a run, by name ([`Store::create`]).
 //! - `fields/<name>` (axes `t, z, y, x`) and `properties/<name>` (`z, y, x`) are multiscale image
 //!   groups (attribute `ome`, version 0.5): level `k` is the array `<k>` of float32, fill NaN,
 //!   whose voxels are `voxel_um * 2^k` wide (the `scale` of the level) and centred `voxel_um *
@@ -39,7 +42,7 @@ pub mod multiscale;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use contracts::{ContractError, GridMeta, Result3Meta, VoxelOptions};
+use contracts::{ContractError, GridMeta, INPUTS_DIR, Result3Meta, RuntimesRecord, VoxelOptions};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use vessels::TreeId;
@@ -231,13 +234,30 @@ fn error(path: &str, e: impl std::fmt::Display) -> VoxelError {
 impl Store {
     /// Makes the store `<out>/result.zarr` of `grid` with the root attributes `meta` (an earlier
     /// store there removed first, `out` created if missing): the groups `fields` with the levels
-    /// of each field (all NaN) and `properties`.
+    /// of each field (all NaN) and `properties`, and each of `inputs`, a name and its bytes, as
+    /// the file `inputs/<name>` (no directory `inputs` without them).
     ///
     /// Errors: [`VoxelError::Contract`] for attributes that are not those of `result/3`
     /// ([`Result3Meta::check`]); [`VoxelError::Store`] for attributes of another grid than
-    /// `grid`, naming both, and where the store cannot be written.
-    pub fn create(out: &Path, grid: &Grid, meta: &Result3Meta) -> Result<Store, VoxelError> {
+    /// `grid`, naming both, for an input whose name is no plain file name (empty, `.`, `..`,
+    /// `zarr.json`, or holding `/`) or that of another, and where the store cannot be written.
+    pub fn create(
+        out: &Path,
+        grid: &Grid,
+        meta: &Result3Meta,
+        inputs: &[(&str, &[u8])],
+    ) -> Result<Store, VoxelError> {
         meta.check()?;
+        for (i, (name, _)) in inputs.iter().enumerate() {
+            let plain = !(name.is_empty() || name.contains('/'))
+                && ![".", "..", "zarr.json"].contains(name);
+            if !plain || inputs[..i].iter().any(|(other, _)| other == name) {
+                return Err(VoxelError::Store(format!(
+                    "the input '{name}' is no plain file name of {INPUTS_DIR}/ (empty, '.', \
+                     '..', 'zarr.json', holding '/', or named twice)"
+                )));
+            }
+        }
         let own = GridMeta {
             min_um: grid.min_um,
             voxel_um: grid.voxel_um,
@@ -277,9 +297,16 @@ impl Store {
             vessels: None,
             totals_written: false,
         };
-        let mut root = Map::new();
-        root.insert("slidesim".into(), json!(meta));
-        store.group("/", root)?;
+        store.write_root()?;
+        if !inputs.is_empty() {
+            let dir = store.dir.join(INPUTS_DIR);
+            std::fs::create_dir(&dir).map_err(|e| error(INPUTS_DIR, e))?;
+            for (name, bytes) in inputs {
+                let path = dir.join(name);
+                std::fs::write(&path, bytes)
+                    .map_err(|e| error(&format!("{INPUTS_DIR}/{name}"), e))?;
+            }
+        }
         store.group("/fields", Map::new())?;
         store.group("/properties", Map::new())?;
         for name in &meta.fields {
@@ -618,6 +645,29 @@ impl Store {
     ///
     /// Errors: [`VoxelError::Store`] naming a property of the attributes not written.
     pub fn finish(self) -> Result<(), VoxelError> {
+        self.check_written()
+    }
+
+    /// Ends the writing as [`Store::finish`] does, the run's record in the root attributes
+    /// completed: its runtimes `runtimes` and its end, now, written there.
+    ///
+    /// Errors: those of [`Store::finish`]; [`VoxelError::Store`] for attributes without a record
+    /// and where the root's attributes cannot be written.
+    pub fn finish_with(mut self, runtimes: RuntimesRecord) -> Result<(), VoxelError> {
+        self.check_written()?;
+        let Some(record) = &mut self.meta.provenance else {
+            return Err(VoxelError::Store(format!(
+                "{}: the attributes hold no record of a run to finish",
+                self.dir.display()
+            )));
+        };
+        record.runtimes = Some(runtimes);
+        record.run.ended_utc = Some(crate::provenance::now_utc());
+        self.write_root()
+    }
+
+    /// Checks that every property of the attributes is written.
+    fn check_written(&self) -> Result<(), VoxelError> {
         if let Some(i) = self.properties_written.iter().position(|w| !w) {
             return Err(VoxelError::Store(format!(
                 "{}: the property '{}' of the attributes is not written",
@@ -626,6 +676,13 @@ impl Store {
             )));
         }
         Ok(())
+    }
+
+    /// Writes the root group with the attributes `{"slidesim": <meta>}`.
+    fn write_root(&self) -> Result<(), VoxelError> {
+        let mut root = Map::new();
+        root.insert("slidesim".into(), json!(self.meta));
+        self.group("/", root)
     }
 
     /// Checks that `values` and `weight` have a value per voxel, and the weights are finite and

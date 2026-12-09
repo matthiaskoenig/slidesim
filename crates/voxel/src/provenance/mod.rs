@@ -1,14 +1,33 @@
-//! What a run's record names of the engine and of the machine the run runs on
-//! (`contracts::EngineRecord`, `contracts::InfrastructureRecord`): the build of the engine, read
-//! when it was compiled (`build.rs`), and the host and its CUDA devices, read where the run runs.
+//! The record of a run (`contracts::Provenance`), which its store holds: the input files and
+//! their digests ([`run_inputs`]), the engine, read when it was compiled (`build.rs`), the grid
+//! and what it is made of ([`composition`]), the command line without directories, and the host
+//! and its CUDA devices, read where the run runs.
 
 #[cfg(test)]
 mod git;
 mod host;
 
-use contracts::{DeviceRecord, EngineRecord, InfrastructureRecord};
+use std::collections::BTreeMap;
+use std::io::{self, Read};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::CudaDevice;
+use contracts::{
+    CompositionRecord, DeviceRecord, EngineRecord, INPUTS_DIR, InfrastructureRecord, InputFile,
+    SimulationRecord, Study, VoxelsRecord,
+};
+use rayon::prelude::*;
+use sha2::{Digest, Sha256};
+use vessels::TreeId;
+
+use crate::bile::Secreting;
+use crate::reduce::{Accumulator, Neumaier, grid_sum};
+use crate::{CudaDevice, Grid, PerfusionProblem, VesselGraph, VoxelError};
+
+/// The name of the resolved study in the store's [`INPUTS_DIR`]: the study as the run loaded it,
+/// its defaults filled in and its paths cut to their file names
+/// ([`Study::without_directories`]), the record's `settings`.
+pub const RESOLVED_STUDY: &str = "study.resolved.json";
 
 /// The engine as it was built: its version, the git commit and dirty state of its source
 /// (`None` outside a git checkout), its build profile and its Rust compiler. The engine is always
@@ -61,4 +80,265 @@ fn device_record(device: &CudaDevice) -> DeviceRecord {
         cuda_runtime,
         nvrtc,
     }
+}
+
+/// The input files of a run as its record and its store take them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunInputs {
+    /// The records of the study, the scene, the vessel set and the cell model.
+    pub simulation: SimulationRecord,
+    /// The study as the run loaded it ([`RESOLVED_STUDY`]), a JSON object.
+    pub settings: serde_json::Value,
+    /// The files the store copies into its [`INPUTS_DIR`], by name: the study and the scene as
+    /// written, the resolved study and, with cells, the cell model as written.
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// The input files of the run of the study `study`, loaded from the file `study_path`, and of
+/// its vessel set in the directory `vessels` ([`vessel_set`]): the study, its scene
+/// (`study.scene`) and its cell model (`cells.model`, relative to the study's directory) read as
+/// written and stored by name, with the resolved study ([`RESOLVED_STUDY`]); the vessel set, of
+/// any size, digested but not stored.
+///
+/// Errors: [`VoxelError::Store`] for a file that cannot be read, and for two files of one name,
+/// which the store cannot hold side by side.
+pub fn run_inputs(
+    study_path: &Path,
+    study: &Study,
+    vessels: &Path,
+) -> Result<RunInputs, VoxelError> {
+    let unread = |path: &Path, e: io::Error| {
+        VoxelError::Store(format!(
+            "cannot read the input file {}: {e}",
+            path.display()
+        ))
+    };
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut stored = |path: &Path| -> Result<InputFile, VoxelError> {
+        let bytes = std::fs::read(path).map_err(|e| unread(path, e))?;
+        let name = file_name(path).map_err(|e| unread(path, e))?;
+        let record = input_of(&name, &bytes, Some(&format!("{INPUTS_DIR}/{name}")));
+        files.push((name, bytes));
+        Ok(record)
+    };
+    let study_record = stored(study_path)?;
+    let scene = stored(&study.scene)?;
+    let cell_model = match &study.cells {
+        Some(cells) => {
+            let dir = study_path.parent().unwrap_or(Path::new(""));
+            Some(stored(&dir.join(&cells.model))?)
+        }
+        None => None,
+    };
+    let vessels = vessel_set(vessels).map_err(|e| unread(vessels, e))?;
+    let settings = serde_json::to_value(study.without_directories()).expect("a study is JSON");
+    let resolved = serde_json::to_string_pretty(&settings).expect("a study is JSON") + "\n";
+    files.push((RESOLVED_STUDY.to_string(), resolved.into_bytes()));
+    for (i, (name, _)) in files.iter().enumerate() {
+        if files[..i].iter().any(|(other, _)| other == name) {
+            return Err(VoxelError::Store(format!(
+                "the run's input files, the study, its scene, its cell model and the resolved \
+                 study, are stored in {INPUTS_DIR}/ by name: two of them are named '{name}'"
+            )));
+        }
+    }
+    Ok(RunInputs {
+        simulation: SimulationRecord {
+            study: study_record,
+            scene,
+            vessels,
+            cell_model,
+        },
+        settings,
+        files,
+    })
+}
+
+/// The record of the file `path`: its name, the SHA-256 and the size of its bytes, and `stored`,
+/// the path of its copy in the store (`None` where it is not stored).
+///
+/// Errors: those of reading the file, and [`io::ErrorKind::InvalidInput`] for a path without a
+/// file name.
+pub fn input_file(path: &Path, stored: Option<&str>) -> io::Result<InputFile> {
+    let bytes = std::fs::read(path)?;
+    Ok(input_of(&file_name(path)?, &bytes, stored))
+}
+
+/// The record of the input file `name` of the bytes `bytes`, its copy in the store at `stored`.
+fn input_of(name: &str, bytes: &[u8], stored: Option<&str>) -> InputFile {
+    InputFile {
+        name: name.to_string(),
+        sha256: hex(&Sha256::digest(bytes)),
+        bytes: bytes.len() as u64,
+        stored: stored.map(str::to_string),
+    }
+}
+
+/// The record of the vessel set in the directory `dir`, a directory not stored: its name, the
+/// total size of the files the run reads of it (`graphs/<tree>.arrow` of the trees A, P, V and,
+/// where the set has it, B, and `graphs/T.arrow`), and the SHA-256 of their listing as
+/// `sha256sum` prints it in the directory, in the order of their names (`sha256sum
+/// graphs/*.arrow | sha256sum` there, for a set of these files alone).
+///
+/// Errors: those of reading the files, and [`io::ErrorKind::InvalidInput`] for a directory
+/// without a name.
+pub fn vessel_set(dir: &Path) -> io::Result<InputFile> {
+    let mut names: Vec<String> = (TreeId::ALL.iter().map(|id| id.letter()))
+        .chain(["T"])
+        .map(|tree| format!("graphs/{tree}.arrow"))
+        .filter(|name| !(name == "graphs/B.arrow" && !dir.join(name).exists()))
+        .collect();
+    names.sort();
+    let mut listing = String::new();
+    let mut bytes = 0;
+    for name in &names {
+        let mut file = std::fs::File::open(dir.join(name))?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0; 1 << 20];
+        loop {
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buffer[..n]);
+            bytes += n as u64;
+        }
+        listing += &format!("{}  {name}\n", hex(&hasher.finalize()));
+    }
+    let named = dir.canonicalize()?;
+    Ok(InputFile {
+        name: file_name(&named)?,
+        sha256: hex(&Sha256::digest(listing.as_bytes())),
+        bytes,
+        stored: None,
+    })
+}
+
+/// The command line `args` as a record holds it, which names no directory of the machine: each
+/// argument with a `/` cut to what follows its last `/` (`/usr/bin/slidesim` is `slidesim`,
+/// `--out=/home/u/out/` is `out`), as the PETSc options of `result/2`
+/// ([`contracts::without_directories`]).
+pub fn command_line(args: &[String]) -> Vec<String> {
+    (args.iter())
+        .map(|arg| {
+            let last = arg.split('/').rfind(|part| !part.is_empty());
+            last.unwrap_or(arg).to_string()
+        })
+        .collect()
+}
+
+/// The time now, UTC, `YYYY-MM-DDTHH:MM:SSZ` ([`contracts::utc_text`]).
+pub fn now_utc() -> String {
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH);
+    contracts::utc_text(seconds.map_or(0, |d| d.as_secs()))
+}
+
+/// The most memory the process has held in the host's RAM so far, in bytes (`VmHWM` of
+/// `/proc/self/status`); `None` where it cannot be read.
+pub fn host_peak_bytes() -> Option<u64> {
+    host::peak_resident_bytes()
+}
+
+/// The record of the voxel grid `grid`: its corner, voxel size and dims, the dims of each level
+/// of its pyramids ([`contracts::level_dims`]) and its voxels.
+pub fn voxels(grid: &Grid) -> VoxelsRecord {
+    VoxelsRecord {
+        min_um: grid.min_um,
+        voxel_um: grid.voxel_um,
+        dims: grid.dims,
+        levels: contracts::level_dims(grid.dims),
+        voxels: grid.len() as u64,
+    }
+}
+
+/// What the grid of the blood's problem `problem` is made of, with the bile's problem `bile` and
+/// the voxels that secrete `secreting` of a run with the bile phase: the voxels with tissue (a
+/// tissue fraction above 0, outside the beads) and the tissue's volume, the sum of the tissue
+/// fraction times the voxel's volume over them (in a fixed order, the same on any number of
+/// threads: [`grid_sum`]); the blood's volume, the tissue's times `blood_porosity` (the porosity
+/// of the study's first field of the blood phase), and the bile's, the tissue's times the bile's
+/// fraction; per tree of the graphs the run simulates (the blood's, and B's with the bile; none
+/// with beads) the lumen volume of its pieces whose midpoint lies in the grid, its pieces,
+/// terminals and roots; the voxels in the beads, and those that secrete.
+///
+/// Runs on the threads of the rayon pool it is called in.
+pub fn composition(
+    problem: &PerfusionProblem,
+    bile: Option<&PerfusionProblem>,
+    secreting: Option<&Secreting>,
+    blood_porosity: f64,
+) -> CompositionRecord {
+    let grid = &problem.grid;
+    let fractions = &problem.fractions;
+    let beads = &problem.bead_tag;
+    let in_bead = |v: usize| beads.get(v).is_some_and(|&tag| tag != 0);
+    let tissue = |v: usize| {
+        (!in_bead(v))
+            .then(|| fractions.tissue(v))
+            .filter(|&t| t > 0.0)
+    };
+    let volume = grid.voxel_um.powi(3);
+    let tissue_um3 = grid_sum::<Neumaier>(grid.dims, |v| {
+        tissue(v as usize).map(|t| f64::from(t) * volume)
+    })
+    .value();
+    let tissue_voxels = (0..grid.len())
+        .into_par_iter()
+        .filter(|&v| tissue(v).is_some())
+        .count() as u64;
+    let mut record = CompositionRecord {
+        tissue_voxels,
+        tissue_um3,
+        blood_um3: blood_porosity * tissue_um3,
+        bile_um3: (bile.and_then(|b| b.bile.as_ref())).map(|b| b.fraction * tissue_um3),
+        lumen_um3: BTreeMap::new(),
+        pieces: BTreeMap::new(),
+        terminals: BTreeMap::new(),
+        roots: BTreeMap::new(),
+        bead_voxels: beads.par_iter().filter(|&&tag| tag != 0).count() as u64,
+        secreting_voxels: secreting.map(|s| {
+            s.voxels
+                .iter()
+                .map(|word| u64::from(word.count_ones()))
+                .sum()
+        }),
+    };
+    for graph in std::iter::once(&problem.graph).chain(bile.map(|b| &b.graph)) {
+        count_trees(graph, &mut record);
+    }
+    record
+}
+
+/// Adds the lumen volume, the pieces, the terminals and the roots of each tree of `graph` to
+/// `record`.
+fn count_trees(graph: &VesselGraph, record: &mut CompositionRecord) {
+    let key = |tree: TreeId| tree.letter().to_string();
+    for node in &graph.nodes {
+        *record.pieces.entry(key(node.tree)).or_default() += 1;
+        let lumen = record.lumen_um3.entry(key(node.tree)).or_default();
+        if node.voxel.is_some() {
+            *lumen += node.volume_um3;
+        }
+    }
+    for terminal in &graph.terminals {
+        *record.terminals.entry(key(terminal.tree)).or_default() += 1;
+    }
+    for root in &graph.roots {
+        *record.roots.entry(key(root.tree)).or_default() += 1;
+    }
+}
+
+/// The last component of `path`, which must have one.
+fn file_name(path: &Path) -> io::Result<String> {
+    (path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| {
+            let message = format!("{} names no file", path.display());
+            io::Error::new(io::ErrorKind::InvalidInput, message)
+        })
+}
+
+/// The bytes `bytes` in lowercase hex digits.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

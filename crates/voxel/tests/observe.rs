@@ -18,7 +18,7 @@ use voxel::cells::{CellCompartment, CellModel, Cells};
 use voxel::observe::signal::{MriConstants, spgr};
 use voxel::observe::{ImageWeight, LumenMap, Observation};
 use voxel::perfusion::{self, PerfusionSolution};
-use voxel::run::{DeviceChoice, SUMMARY_FILE, run};
+use voxel::run::{DeviceChoice, RunOptions, SUMMARY_FILE, run};
 use voxel::store::{OutputPlan, RESULT_STORE, Store};
 use voxel::transport::Transport;
 use voxel::{Fractions, Grid, PerfusionProblem};
@@ -411,7 +411,7 @@ fn an_mri_voxel_is_the_mean_of_its_fine_voxels() {
         levels.iter().flatten().map(|x| x.to_bits()).collect()
     };
     assert_eq!(bits(&ct.levels), bits(&images[1].levels[1..]));
-    let mut store = Store::create(&out, &grid, &meta).unwrap();
+    let mut store = Store::create(&out, &grid, &meta, &[]).unwrap();
     for image in images {
         let name = &image.name;
         assert_eq!(image.weight, ImageWeight::Plain, "{name}");
@@ -925,7 +925,12 @@ fn a_run_writes_the_region_curves_and_the_images() {
     let regions = json!([{"id": "left", "min_um": [0, 0, 0], "max_um": [50000, 100000, 20000]}]);
     let study = observed_study(&dir, "trees", regions, 1);
     let out = dir.join("out");
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
     let root = zarrs::group::Group::open(storage, "/").unwrap();
     let meta: Result3Meta = serde_json::from_value(root.attributes()["slidesim"].clone()).unwrap();
@@ -1005,7 +1010,7 @@ fn a_cells_image_the_cells_do_not_store_is_refused_before_the_outputs() {
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join(SUMMARY_FILE), "earlier").unwrap();
-    let e = run(&study, &out, DeviceChoice::Cpu, Some(1)).unwrap_err();
+    let e = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap_err();
     let message = e.to_string();
     assert!(
         message.contains("voxel.images[0].images: 'cells.nope' is no image of the run")
@@ -1030,7 +1035,7 @@ fn a_cell_species_outside_the_cells_is_refused_before_the_outputs() {
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join(SUMMARY_FILE), "earlier").unwrap();
-    let e = run(&study, &out, DeviceChoice::Cpu, Some(1)).unwrap_err();
+    let e = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap_err();
     let message = e.to_string();
     assert!(
         message.contains("voxel.mri.agents[0].cell_species 'ged_bi'")
@@ -1386,7 +1391,12 @@ fn a_bile_field_has_region_curves_and_images() {
         });
     });
     let out = dir.join("out");
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     let names: Vec<String> = ["amount", "mean"]
         .iter()
         .flat_map(|what| ["bile", "lumen"].map(|c| format!("region.left.ged_bile.{what}.{c}")))

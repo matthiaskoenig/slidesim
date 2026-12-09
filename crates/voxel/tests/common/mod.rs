@@ -215,3 +215,16 @@ pub fn spread_values(n: usize, seed: u64) -> Vec<f64> {
         .map(|d| (d[0] - 0.5) * 10f64.powi((d[1] * 16.0) as i32 - 8))
         .collect()
 }
+
+/// The bytes of the root metadata `root` (`zarr.json`) of a run's store without the sections of
+/// its record that differ from run to run, its `runtimes`, `infrastructure` and `run` (its start
+/// and end, its command line and threads): what two runs of one study write the same.
+pub fn without_run_details(root: &[u8]) -> Vec<u8> {
+    let mut root: serde_json::Value = serde_json::from_slice(root).unwrap();
+    let record = (root["attributes"]["slidesim"]["provenance"].as_object_mut())
+        .expect("a run's store has its record");
+    for section in ["runtimes", "infrastructure", "run"] {
+        assert!(record.remove(section).is_some(), "no section {section}");
+    }
+    serde_json::to_vec(&root).unwrap()
+}

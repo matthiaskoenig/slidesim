@@ -7,7 +7,7 @@ use contracts::Precision;
 use serde_json::Value;
 use voxel::Device;
 use voxel::perfusion;
-use voxel::run::{DeviceChoice, run};
+use voxel::run::{DeviceChoice, RunOptions, run};
 use voxel::store::{RESULT_STORE, multiscale};
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
@@ -114,7 +114,12 @@ fn a_store_without_bile_has_no_bile_properties() {
         study["time"]["outputs"] = serde_json::json!([0.0, 1.0]);
     });
     let out = dir.join("out");
-    run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     let mut expected = vec!["pressure", "lumen_fraction", "tissue_fraction"];
     expected.extend(VELOCITIES);
     assert_eq!(property_names(&out), expected);
@@ -151,7 +156,12 @@ fn the_bile_pressure_property_equals_the_bile_solution() {
     let dir = common::studies::scratch("properties", "bile");
     let study = common::bile::bile_study(&dir, 1000.0, 1.0, &[0.0, 1.0], |_| {});
     let out = dir.join("out");
-    run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     let mut expected = vec!["pressure", "lumen_fraction", "tissue_fraction"];
     expected.extend(VELOCITIES);
     expected.extend(BILE);

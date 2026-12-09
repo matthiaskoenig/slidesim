@@ -11,7 +11,7 @@ use voxel::PerfusionProblem;
 use voxel::bile::{self, Phases, secreting};
 use voxel::partition::Axis;
 use voxel::perfusion::{PerfusionSolution, VolumeSource};
-use voxel::run::{DeviceChoice, run};
+use voxel::run::{DeviceChoice, RunOptions, run};
 use voxel::store::RESULT_STORE;
 use voxel::transport::{Transport, TransportPlan, check_step};
 use zarrs::array::Array;
@@ -743,7 +743,12 @@ fn a_bile_study_runs_on_the_cpu_with_the_excreted_amount_and_the_fluid_balance()
     let dir = common::studies::scratch("bile", "cpu-run");
     let study = bile_study(&dir, 1000.0, 1.0, &[0.0, 10.0, 20.0], |_| {});
     let out = dir.join("out");
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(PARTS_THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(PARTS_THREADS)),
+    )
+    .unwrap();
     let p = &summary.perfusion;
     let tags: Vec<&str> = p.roots.iter().map(|r| r.tag.as_str()).collect();
     assert_eq!(tags, ["A_root", "P_root", "V_root", "B_root"]);
