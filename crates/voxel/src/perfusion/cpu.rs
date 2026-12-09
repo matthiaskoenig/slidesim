@@ -869,7 +869,7 @@ pub fn velocity(problem: &PerfusionProblem, tissue_pa: &[f64], axis: usize) -> V
     let stride = [1, nx, layer][axis];
     let n = grid.dims[axis];
     let face_g = &problem.face_g[axis];
-    let tissue = &problem.fractions.tissue;
+    let fractions = &problem.fractions;
     let area = grid.voxel_um * grid.voxel_um;
     // The flow through the face of voxel `at` towards `+axis`, its position `i` along the axis.
     let flow = |at: usize, i: usize| {
@@ -888,7 +888,7 @@ pub fn velocity(problem: &PerfusionProblem, tissue_pa: &[f64], axis: usize) -> V
         for (m, value) in out.iter_mut().enumerate() {
             let at = m + layer * k;
             let held = problem.bead_tag.get(at).is_some_and(|&t| t != 0);
-            if tissue[at] <= 0.0 || held {
+            if fractions.tissue(at) <= 0.0 || held {
                 continue;
             }
             let i = [m % nx, m / nx, k][axis];

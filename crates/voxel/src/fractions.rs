@@ -176,6 +176,13 @@ impl Fractions {
         self.lumen.par_iter().map(|&m| tissue_of(m)).collect()
     }
 
+    /// The tissue fraction of each voxel ([`tissue_of`]), made in place in one shared
+    /// allocation (4 bytes per voxel, no `Vec` copied into it): a weight the store's writer
+    /// shares across its jobs (a run's velocities, [`crate::perfusion::velocity`]).
+    pub fn tissue_shared(&self) -> Arc<[f32]> {
+        self.lumen.iter().map(|&m| tissue_of(m)).collect()
+    }
+
     /// The lumen fraction of each voxel ([`lumen_of`]), on the threads of the rayon pool it is
     /// called in.
     pub fn lumen_values(&self) -> Vec<f32> {

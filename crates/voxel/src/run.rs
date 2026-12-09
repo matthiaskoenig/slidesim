@@ -549,8 +549,10 @@ fn run_solving_to(
                 weight: None,
             })
         };
-        // A velocity's coarse levels are its means weighted by the tissue's volume.
-        let tissue = Arc::clone(&problem.fractions.tissue);
+        // A velocity's coarse levels are its means weighted by the tissue's volume: the tissue
+        // fractions made once (4 bytes per voxel), shared by the velocities' jobs until the last
+        // is written.
+        let tissue = problem.fractions.tissue_shared();
         let velocity = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
