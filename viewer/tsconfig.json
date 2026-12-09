@@ -24,6 +24,8 @@
   "include": [
     "src/**/*.ts",
     "src/**/*.vue",
+    "voxel/**/*.ts",
+    "voxel/**/*.vue",
     "scripts/**/*.ts",
     "test/**/*.ts",
     "e2e/**/*.ts",
