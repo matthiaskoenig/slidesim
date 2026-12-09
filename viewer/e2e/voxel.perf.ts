@@ -51,6 +51,14 @@ const PLAY_FAST = 10
  */
 const PLAY_LATE_MS = 25
 const PLAY_FRAME_MOST_MS = 50
+/**
+ * A step's frame (the frame the step is seen in and the one after it, the later of the two): the
+ * median of them within 30 ms (about 23 ms measured); and the late frames between steps, at most
+ * 2 in 4 s of them (none measured): a step that grows slower, or late frames drifting in between,
+ * show here before the bound of 50 ms.
+ */
+const PLAY_STEP_FRAME_MEDIAN_MS = 30
+const PLAY_LATE_BETWEEN_PER_S = 0.5
 /** The steps at the fast speed watched, 3 s of them. */
 const PLAY_FAST_STEPS = 30
 
@@ -119,7 +127,7 @@ async function watchSteps(
   count: number,
   timeout: number,
   warmup = false,
-): Promise<{ steps: Step[]; early: number[]; frames: number[] }> {
+): Promise<{ steps: Step[]; early: number[]; frames: number[]; stepped: boolean[] }> {
   return page.evaluate(
     async ({ count, timeout, warmup }) => {
       const v = window.voxelViewer
@@ -128,6 +136,8 @@ async function watchSteps(
       const early: number[] = []
       /** The intervals between the page's frames meanwhile, ms. */
       const frames: number[] = []
+      /** Whether the time changed in each of those frames (a step's frame). */
+      const stepped: boolean[] = []
       let last = performance.now()
       let seen = v.state().time
       const start = performance.now()
@@ -137,13 +147,15 @@ async function watchSteps(
         frames.push(now - last)
         last = now
         const t = v.state().time
+        stepped.push(t !== seen)
         if (t !== seen) {
           seen = t
           if (!v.readyAt(t)) early.push(t)
         }
         const steps = v.playback().steps.filter((s) => s.at > before)
-        if (steps.length >= count) return { steps: steps.slice(0, count), early, frames }
-        if (warmup && steps.length > 1 && v.stats()?.loading === 0) return { steps, early, frames }
+        if (steps.length >= count) return { steps: steps.slice(0, count), early, frames, stepped }
+        if (warmup && steps.length > 1 && v.stats()?.loading === 0)
+          return { steps, early, frames, stepped }
         if (performance.now() - start > timeout) {
           throw new Error(
             `${String(steps.length)} of ${String(count)} steps in ${String(timeout)} ms`,
@@ -436,12 +448,25 @@ for (const [name, store] of [
       // the frames stay smooth while it steps: at most the step's own late, none by a whole frame
       const late = fast.frames.filter((ms) => ms > PLAY_LATE_MS).length
       const most = Math.max(...fast.frames)
+      /** Frame k belongs to a step where the step is seen in it or in the frame before it. */
+      const ofStep = (k: number) => fast.stepped[k] === true || fast.stepped[k - 1] === true
+      const stepFrames: number[] = []
+      fast.stepped.forEach((seen, k) => {
+        if (seen) stepFrames.push(Math.max(fast.frames[k] ?? 0, fast.frames[k + 1] ?? 0))
+      })
+      const between = fast.frames.filter((ms, k) => !ofStep(k) && ms > PLAY_LATE_MS).length
+      const seconds = fast.frames.reduce((a, b) => a + b, 0) / 1000
+      const stepMedian = percentile(stepFrames, 0.5)
       console.log(
-        `frames at ${String(PLAY_FAST)}/s: p50 ${percentile(fast.frames, 0.5).toFixed(1)} ms, p90 ${percentile(fast.frames, 0.9).toFixed(1)} ms, max ${most.toFixed(1)} ms, ${String(late)} of ${String(fast.frames.length)} over ${String(PLAY_LATE_MS)} ms in ${String(fast.steps.length)} steps`,
+        `frames at ${String(PLAY_FAST)}/s: p50 ${percentile(fast.frames, 0.5).toFixed(1)} ms, p90 ${percentile(fast.frames, 0.9).toFixed(1)} ms, max ${most.toFixed(1)} ms, ${String(late)} of ${String(fast.frames.length)} over ${String(PLAY_LATE_MS)} ms in ${String(fast.steps.length)} steps; step frames median ${stepMedian.toFixed(1)} ms, late between steps ${String(between)} in ${seconds.toFixed(1)} s`,
       )
       if (hardware) {
         expect(late, 'late frames while playing').toBeLessThanOrEqual(fast.steps.length)
         expect(most, 'the longest frame while playing').toBeLessThan(PLAY_FRAME_MOST_MS)
+        expect(stepMedian, "the steps' frames").toBeLessThan(PLAY_STEP_FRAME_MEDIAN_MS)
+        expect(between, 'late frames between steps').toBeLessThanOrEqual(
+          Math.ceil(PLAY_LATE_BETWEEN_PER_S * seconds),
+        )
       }
       await viewer.locator('button[name="play"]').click()
       expect(errors).toEqual([])

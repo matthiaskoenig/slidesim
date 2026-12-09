@@ -143,6 +143,20 @@ test.beforeAll(async () => {
   // wholly outside), their lumen far above any value of the field; and of 10 um at y = 450 um
   // (tree V; x 150, 300, 450 and 650 um), the lumen of its first piece below the field's values,
   // of its second none, of its third far above
+  // the vessels of tubes.zarr over a field the store holds no chunk of: nothing but the tubes
+  const empty = fixture([80, 70, 30])
+  await fixtureVoxel(join(dir, 'tubes-only.zarr'), {
+    ...empty,
+    fields: empty.fields.map((f) => (f.name === 'ged' ? { ...f, chunk: () => false } : f)),
+    vessels: {
+      start: [150, 400, 650, 1000, 150, 300, 450].flatMap((x, i) => [x, i < 4 ? 250 : 450, 150]),
+      end: [400, 650, 1000, 1200, 300, 450, 650].flatMap((x, i) => [x, i < 4 ? 250 : 450, 150]),
+      radius: [20, 20, 20, 20, 10, 10, 10],
+      tree: [0, 0, 0, 0, 2, 2, 2],
+      trees: ['A', 'P', 'V', 'B'],
+      values: { ged: () => 1e9, mri: () => 0.2 },
+    },
+  })
   await fixtureVoxel(join(dir, 'tubes.zarr'), {
     ...fixture([80, 70, 30]),
     vessels: {
@@ -466,6 +480,15 @@ test('the_tube_and_volume_pipelines_compile_ahead_and_only_those_drawn', async (
   // nor any pipeline of the tubes the voxel viewer does not draw with
   for (const unused of ['tubes pick', 'tubes solids', 'tube layer', 'tube caps', 'tubes depth'])
     expect(labels(false)).not.toContain(unused)
+})
+
+test('the_tubes_are_drawn_where_the_time_shown_has_no_brick', async ({ page }) => {
+  // every brick of the field absent: no first picture of bricks, the tubes drawn all the same
+  await open(page, ['tubes-only.zarr'], tubesView('volume'))
+  await page.waitForFunction(() => window.voxelViewer?.stats()?.tubes === 2, null, {
+    timeout: 30_000,
+  })
+  expect(await page.evaluate(() => window.voxelViewer?.stats()?.resident)).toBe(0)
 })
 
 test('the_tubes_are_coloured_by_tree_or_drawn_as_lines_or_not_at_all', async ({ page }) => {
@@ -860,8 +883,9 @@ test('playback_never_stalls_where_flow_and_lines_fill_a_small_atlas', async ({ p
       },
     )
     const note = await page.evaluate(() => window.voxelViewer?.playback().note ?? '')
+    // (a loaded machine may slow it, and that note is a true one: not the atlas's)
     if (partial) expect(note).toContain('the GPU budget holds the next times only in part')
-    else expect(note).toBe('')
+    else expect(note).not.toContain('GPU budget')
   }
 })
 

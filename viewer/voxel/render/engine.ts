@@ -217,6 +217,9 @@ const MOVING_MS = 250
 /** The views' wanted bricks kept (`VoxelEngine.#wanted`): the views of a frame and of its times ahead. */
 const WANTED_KEPT = 256
 
+/** The frames after the first drawn by which the tubes are drawn, whatever arrived (1 s at 60 Hz). */
+const TUBES_AFTER_FRAMES = 60
+
 /** The tubes' pipelines the voxel viewer draws with: opaque tubes only (no caps, picks, layer). */
 const TUBE_PIPELINES = ['opaque'] as const
 
@@ -302,6 +305,20 @@ export class VoxelEngine {
   readonly #maxInFlight: number
   /** The bricks the last frame wanted but left out, past what the atlas holds. */
   #cutIds = new Set<string>()
+  /**
+   * The tubes may be drawn: once the first picture is drawn without them (their runs are worked
+   * out on the CPU after it), or no picture of bricks comes, or a while after the first frame.
+   */
+  #tubesOpen = false
+  /** The frame that drew first. */
+  #firstDrawn: number | undefined
+
+  #openTubes(): void {
+    if (this.#tubesOpen) return
+    this.#tubesOpen = true
+    this.#dirty = true
+  }
+
   /** The pipelines of the tubes and of the volume over them are made (`#warm`). */
   #tubesWarm = false
   #flow: { level: number; ms: number; key: string; vertices: number } | undefined
@@ -1027,6 +1044,10 @@ export class VoxelEngine {
   ): void {
     this.#frames++
     const frameStart = performance.now()
+    // the tubes at the latest a while after the first frame drawn, whatever it showed
+    if (this.#firstDrawn !== undefined && this.#frames - this.#firstDrawn >= TUBES_AFTER_FRAMES) {
+      this.#openTubes()
+    }
     let drew = false
     let anyMoving = false
     const levels = new Map<number, number>()
@@ -1132,6 +1153,7 @@ export class VoxelEngine {
     this.#moving = anyMoving
     if (drew) {
       const resident = this.atlas.used > 0
+      this.#firstDrawn ??= this.#frames
       this.device.queue.onSubmittedWorkDone().then(
         () => {
           const now = performance.now()
@@ -1139,8 +1161,11 @@ export class VoxelEngine {
           if (this.#frameMs.length > 600) this.#frameMs.shift()
           if (resident && this.#firstPicture === undefined) {
             this.#firstPicture = now - this.#made
-            // the tubes, left out of it
-            this.#dirty = true
+          }
+          // the tubes, left out of the first picture; and where none comes (every brick of the
+          // time shown absent, a store of vessels only) once nothing more is loading
+          if (resident || (this.#scheduler.loading === 0 && this.#arrived.length === 0)) {
+            this.#openTubes()
           }
         },
         (error: unknown) => {
@@ -1463,7 +1488,7 @@ export class VoxelEngine {
     // none until their pipelines are made (a frame never waits for a compile), nor made before
     // the first picture (the volume alone, at once; the tubes, their runs worked out on the CPU,
     // after it)
-    if (!this.#tubesWarm || this.#firstPicture === undefined) return undefined
+    if (!this.#tubesWarm || !this.#tubesOpen) return undefined
     this.#vesselsFor(p, view)
     const tubes = p.tubes
     if (!tubes || tubes.count === 0) return undefined

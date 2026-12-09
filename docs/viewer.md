@@ -228,7 +228,8 @@ decode them; a fixed GPU atlas (`?budget=` MiB, default 256) holds them, and the
 pixel from the finest brick resident, a coarser one standing in until it arrives. A frame never
 waits for data, and neither the frame's cost nor the memory held grows with the store. While the
 camera moves, the volume draws two levels coarser. The vessels' tubes join the first picture a
-frame after it, their pipelines compiled while the stores open. The view state is kept in the URL (`?v=`).
+frame after it (or, where no brick shows, once nothing more is loading), their pipelines
+compiled while the stores open. The view state is kept in the URL (`?v=`).
 
 Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the hepatobiliary runs of
 set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
@@ -252,7 +253,8 @@ difference above, and no step drawn before every brick of its time has arrived a
 level. Both runs play at 2/s at the level at rest, and keep 10/s at two levels coarser without
 slowing (the brick rate about 200 a second). At 10/s the frame of a step comes about 23 ms after the one
 before it on this GPU (four slices alike), the others at 16.7 ms: the gate allows one frame over
-25 ms a step and none over 50 ms.
+25 ms a step, none over 50 ms, the steps' frames 30 ms at the median and two late frames between
+steps in 4 s (none measured).
 
 Flow lines from 256 seeds of 256 steps take 17 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s); the 200 um and 100 um runs above
