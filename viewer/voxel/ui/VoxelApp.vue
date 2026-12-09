@@ -10,13 +10,13 @@ import { imageOf, type VoxelMeta } from '../store/meta'
 import type { VoxelTotals } from '../store/open'
 import { planeAxes } from '../gpu/plane'
 import { defaultRange, formatNumber, type RangeChoice } from './ranges'
-import { decodeState, type PanelState, type ViewState } from './state'
+import { decodeState, type PanelState, type ViewState, type Zoom } from './state'
 import VoxelPanel from './VoxelPanel.vue'
 
 const props = defineProps<{
   /** The stores' URLs, comma separated. */
   store?: string
-  /** The GPU atlas's budget, MiB (default 1024). */
+  /** The GPU atlas's budget, MiB (default 256). */
   budget?: string
   /** The view state, JSON (`ViewState`). */
   v?: string
@@ -56,6 +56,7 @@ function rangeOf(panel: PanelState): RangeChoice {
 
 function viewOf(panel: PanelState): PanelView {
   const r = rangeOf(panel)
+  const zoom = zoomOf(panel.axis)
   return {
     store: panel.store,
     image: panel.image,
@@ -64,12 +65,26 @@ function viewOf(panel: PanelState): PanelView {
     axis: panel.axis,
     slicePos: state.slice[panel.axis],
     ...(state.orbit ? { orbit: state.orbit } : {}),
-    ...(state.zoom && panel.view === 'slice' ? { zoom: state.zoom } : {}),
+    ...(zoom && panel.view === 'slice' ? { zoom } : {}),
     range: r.range,
     log: r.log,
     colormap: panel.colormap,
     opacity: 0.05,
   }
+}
+
+/** The slice view's zoom along `axis`, its own per axis. */
+function zoomOf(axis: 0 | 1 | 2): Zoom | undefined {
+  return state.zooms?.[String(axis) as '0' | '1' | '2']
+}
+
+function setZoom(axis: 0 | 1 | 2, zoom: Zoom): void {
+  state.zooms = { ...(state.zooms ?? {}), [String(axis)]: zoom }
+}
+
+/** The canvas size of panel `i` in device px, as the engine fits a slice view to it. */
+function panelSize(i: number): [number, number] {
+  return engine.value?.canvasSize(ids[i] ?? -1) ?? [400, 300]
 }
 
 function defaultPanel(store: number): PanelState | undefined {
@@ -87,20 +102,36 @@ function centreSlices(): void {
   }
 }
 
-async function openStores(sources: (string | FileSystemDirectoryHandle)[]): Promise<void> {
+/**
+ * Opens `sources` after the stores already open: each on its own, so that one which fails is
+ * reported and the others open; the panels' store indices (`asked`: the index each source has in
+ * the panels of the URL) are moved to the engine's.
+ */
+async function openStores(
+  sources: (string | FileSystemDirectoryHandle)[],
+  asked: number[] = sources.map((_, i) => metas.value.length + i),
+): Promise<void> {
   const e = engine.value
   if (!e) return
-  error.value = ''
-  try {
-    for (const source of sources) {
+  const errors: string[] = []
+  const moved = new Map<number, number>()
+  for (const [k, source] of sources.entries()) {
+    try {
       const index = await e.addStore(source)
       const meta = e.stores[index]?.meta
-      if (meta) metas.value = [...metas.value, meta]
-      if (typeof source === 'string' && !state.stores.includes(source)) state.stores.push(source)
-      if (typeof source !== 'string') state.stores.push(source.name)
+      if (!meta) continue
+      metas.value = [...metas.value, meta]
+      state.stores.push(typeof source === 'string' ? source : source.name)
+      moved.set(asked[k] ?? index, index)
+    } catch (err) {
+      errors.push(String(err instanceof Error ? err.message : err))
     }
-  } catch (err) {
-    error.value = String(err instanceof Error ? err.message : err)
+  }
+  error.value = errors.join('; ')
+  if (asked.length > 0) {
+    state.panels = state.panels
+      .filter((p) => !asked.includes(p.store) || moved.has(p.store))
+      .map((p) => (moved.has(p.store) ? { ...p, store: moved.get(p.store) ?? p.store } : p))
   }
   state.panels = state.panels.filter((p) => {
     const m = metas.value[p.store]
@@ -114,12 +145,17 @@ async function openStores(sources: (string | FileSystemDirectoryHandle)[]): Prom
   state.time = Math.min(state.time, Math.max(0, times.value.length - 1))
   centreSlices()
   const first = engine.value?.stores[0]
-  if (first) {
-    void first.totals().then((t) => {
-      totals.value = t
-      series.value =
-        t.series.find((s) => s.name.includes('outflow.B_root'))?.name ?? t.series[0]?.name ?? ''
-    })
+  if (first && !totals.value) {
+    first.totals().then(
+      (t) => {
+        totals.value = t
+        series.value =
+          t.series.find((s) => s.name.includes('outflow.B_root'))?.name ?? t.series[0]?.name ?? ''
+      },
+      (err: unknown) => {
+        error.value = `the time courses: ${String(err instanceof Error ? err.message : err)}`
+      },
+    )
   }
 }
 
@@ -167,10 +203,13 @@ function onDrag(i: number, dx: number, dy: number, view: 'volume' | 'slice'): vo
   if (view === 'volume') {
     state.orbit = orbitBy(state.orbit ?? defaultOrbit(gridBox(m), 1), dx, dy)
   } else {
-    const z = state.zoom ?? engine.value?.fitZoom(m, panel.axis, 400, 300)
+    const z = zoomOf(panel.axis) ?? engine.value?.fitZoom(m, panel.axis, ...panelSize(i))
     if (!z) return
     const s = z.umPerPixel * (window.devicePixelRatio || 1)
-    state.zoom = { centre: [z.centre[0] - dx * s, z.centre[1] + dy * s], umPerPixel: z.umPerPixel }
+    setZoom(panel.axis, {
+      centre: [z.centre[0] - dx * s, z.centre[1] + dy * s],
+      umPerPixel: z.umPerPixel,
+    })
   }
 }
 
@@ -181,8 +220,8 @@ function onWheel(i: number, factor: number, view: 'volume' | 'slice'): void {
   if (view === 'volume') {
     state.orbit = zoomBy(state.orbit ?? defaultOrbit(gridBox(m), 1), factor, gridBox(m))
   } else {
-    const z = state.zoom ?? engine.value?.fitZoom(m, panel.axis, 400, 300)
-    if (z) state.zoom = { centre: z.centre, umPerPixel: z.umPerPixel * factor }
+    const z = zoomOf(panel.axis) ?? engine.value?.fitZoom(m, panel.axis, ...panelSize(i))
+    if (z) setZoom(panel.axis, { centre: z.centre, umPerPixel: z.umPerPixel * factor })
   }
 }
 
@@ -203,7 +242,7 @@ async function onPointer(
     return
   }
   const scale = window.devicePixelRatio || 1
-  const z = state.zoom ?? e.fitZoom(m, panel.axis, width * scale, height * scale)
+  const z = zoomOf(panel.axis) ?? e.fitZoom(m, panel.axis, width * scale, height * scale)
   const [u, v] = planeAxes(panel.axis)
   const p: Vec3 = [0, 0, 0]
   p[panel.axis] = state.slice[panel.axis]
@@ -221,9 +260,22 @@ async function onPointer(
   }
 }
 
+/** What the engine reports going wrong: failed bricks, a lost device. */
+const trouble = ref('')
+
 function frame(): void {
   const e = engine.value
-  if (e && metas.value.length > 0) {
+  // a frame that throws is reported and the next one still runs: the loop never stops
+  try {
+    if (e && metas.value.length > 0) drawFrame(e)
+  } catch (err) {
+    error.value = `a frame failed: ${String(err instanceof Error ? err.message : err)}`
+  }
+  raf = requestAnimationFrame(frame)
+}
+
+function drawFrame(e: VoxelEngine): void {
+  {
     const views = new Map<number, PanelView>()
     const prefetch = new Map<number, PanelView>()
     state.panels.forEach((panel, i) => {
@@ -234,9 +286,16 @@ function frame(): void {
         prefetch.set(id, { ...viewOf(panel), time: state.time + 1 })
     })
     e.frame(views, prefetch)
-    levels.value = ids.map((id) => e.levelOf(id))
+    const next = ids.map((id) => e.levelOf(id))
+    if (next.some((l, k) => l !== levels.value[k])) levels.value = next
+    const s = e.stats()
+    const t = s.deviceLost
+      ? `the GPU was lost (${s.deviceLost}): reload, with a smaller ?budget= (MiB) where it repeats`
+      : s.failed > 0
+        ? `${String(s.failed)} bricks failed to load: ${s.lastFailure}`
+        : ''
+    if (t !== trouble.value) trouble.value = t
   }
-  raf = requestAnimationFrame(frame)
 }
 
 watch(playing, (on) => {
@@ -323,9 +382,15 @@ onMounted(async () => {
     error.value = String(err instanceof Error ? err.message : err)
     return
   }
-  const sources = (props.store ?? '').split(',').filter((s) => s.trim() !== '')
+  // the stores of `store`, else those of the view state (a URL of the viewer restores its view)
+  const sources = (props.store ? props.store.split(',') : [...state.stores]).filter(
+    (s) => s.trim() !== '',
+  )
   state.stores = []
-  await openStores(sources)
+  await openStores(
+    sources,
+    sources.map((_, i) => i),
+  )
   window.voxelViewer = hook
   hook.ready = true
   raf = requestAnimationFrame(frame)
@@ -362,6 +427,7 @@ onBeforeUnmount(() => {
       </span>
     </nav>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="trouble" class="error trouble" role="status">{{ trouble }}</p>
     <div v-if="engine" class="panels" :data-count="state.panels.length">
       <VoxelPanel
         v-for="(panel, i) in state.panels"

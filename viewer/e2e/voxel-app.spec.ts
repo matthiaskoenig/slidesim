@@ -4,7 +4,7 @@
 // they cannot share their slices; the probe reads a stored value and its level; the vessels are
 // drawn; the totals plot shows a time course; playback advances the time. The page's test hook
 // `window.voxelViewer` reads its state.
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
@@ -45,6 +45,13 @@ test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-app-'))
   await fixtureVoxel(join(dir, 'a.zarr'), fixture([80, 70, 30]))
   await fixtureVoxel(join(dir, 'b.zarr'), fixture([40, 40, 20]))
+  await fixtureVoxel(join(dir, 'long.zarr'), {
+    ...fixture([80, 70, 30]),
+    times: Array.from({ length: 12 }, (_, t) => 10 * t),
+  })
+  // a store whose first chunk does not decode (a damaged file)
+  await fixtureVoxel(join(dir, 'broken.zarr'), fixture([80, 70, 30]))
+  await writeFile(join(dir, 'broken.zarr', 'fields', 'ged', '1', 'c', '0', '0', '0', '0'), 'nope')
   server = await serve(dir)
 })
 
@@ -112,6 +119,10 @@ test('panels_share_the_time', async ({ page }) => {
   await expect(viewer.locator('canvas')).toHaveCount(4)
   await viewer.locator('input[name="time"]').fill('2')
   await page.waitForFunction(() => window.voxelViewer?.state().time === 2)
+  // every panel draws the new time, the property's too (its bricks are those of time 0)
+  await page.waitForFunction(() => window.voxelViewer?.shownAt(2) === true, null, {
+    timeout: 30_000,
+  })
   await expect(viewer.locator('.time-label')).toHaveText('120 s')
 })
 
@@ -138,7 +149,7 @@ test('the_probe_reads_the_stored_value_and_its_level', async ({ page }) => {
     time: 1,
     slice: [0, 0, 155],
     panels: [{ store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' }],
-    zoom: { centre: [400, 350], umPerPixel: 1 },
+    zooms: { '2': { centre: [400, 350], umPerPixel: 1 } },
   })
   await settled(page)
   // the voxel (12, 34, 15) at its centre: (125, 345, 155) um
@@ -169,4 +180,60 @@ test('playback_advances_the_time', async ({ page }) => {
   await page.waitForFunction(() => (window.voxelViewer?.state().time ?? 0) >= 1, null, {
     timeout: 20_000,
   })
+})
+
+test('stepping_through_many_times_keeps_the_tables_bounded', async ({ page }) => {
+  await open(page, ['long.zarr'])
+  await settled(page)
+  for (let t = 1; t < 12; t++) {
+    await page.evaluate((t) => window.voxelViewer?.setTime(t), t)
+    await page.waitForFunction((t) => window.voxelViewer?.shownAt(t) === true, t, {
+      timeout: 30_000,
+    })
+  }
+  // the tables of the times no longer shown are dropped after about 2 s of frames
+  await page.waitForFunction(() => (window.voxelViewer?.stats()?.tables ?? 99) <= 3, null, {
+    timeout: 30_000,
+  })
+})
+
+test('a_failed_brick_is_shown_to_the_user', async ({ page }) => {
+  await open(page, ['broken.zarr'])
+  await expect(page.locator('slidesim-voxel-viewer').locator('.trouble')).toContainText(
+    'failed to load',
+    { timeout: 30_000 },
+  )
+})
+
+test('a_store_that_fails_does_not_shift_the_others', async ({ page }) => {
+  await open(page, ['missing.zarr', 'a.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [{ store: 1, image: 'mri', view: 'slice', axis: 2, colormap: 'grey' }],
+  })
+  await settled(page)
+  const state = await page.evaluate(() => window.voxelViewer?.state())
+  expect(state?.panels.map((p) => [p.store, p.image])).toEqual([[0, 'mri']])
+  await expect(page.locator('slidesim-voxel-viewer').locator('.error[role="alert"]')).toContainText(
+    'missing.zarr',
+  )
+  // the browser logs the 404s of the missing store itself
+  errors = errors.filter((e) => !/404|Failed to load resource/.test(e))
+})
+
+test('the_view_restores_from_the_url_alone', async ({ page }) => {
+  const v = {
+    stores: [`${server.url}a.zarr`],
+    time: 1,
+    slice: [400, 350, 150],
+    panels: [{ store: 0, image: 'pressure', view: 'slice', axis: 0, colormap: 'magma' }],
+  }
+  await page.goto(`/voxel.html?budget=64&v=${encodeURIComponent(JSON.stringify(v))}`)
+  await page.waitForFunction(() => window.voxelViewer?.ready === true, null, { timeout: 30_000 })
+  await settled(page)
+  const state = await page.evaluate(() => window.voxelViewer?.state())
+  expect(state?.stores).toEqual([`${server.url}a.zarr`])
+  expect(state?.panels.map((p) => p.image)).toEqual(['pressure'])
+  expect(state?.time).toBe(1)
 })

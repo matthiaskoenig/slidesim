@@ -30,7 +30,13 @@ The page's element names that view, and a link to the page with [URL
 parameters](#url-parameters) shows another one of the example:
 
 ```html
-<slidesim-viewer result="example/result.zarr" vars="S,P" time="960" plines="1" arrows="1">
+<slidesim-viewer
+  result="example/result.zarr"
+  vars="S,P"
+  time="960"
+  plines="1"
+  arrows="1"
+>
 </slidesim-viewer>
 ```
 
@@ -105,7 +111,13 @@ model as it was. The store's `run` group also records the simulator commit, mode
 and solver settings. Its element:
 
 ```html
-<slidesim-viewer result="example/result.zarr" vars="SI" time="300" view="3d" slice="z:10500">
+<slidesim-viewer
+  result="example/result.zarr"
+  vars="SI"
+  time="300"
+  view="3d"
+  slice="z:10500"
+>
 </slidesim-viewer>
 ```
 
@@ -139,8 +151,8 @@ as the chunks of a sharded store are read as ranges of its shards) or from a loc
 
 Panels show one image each, a field or a property, as a **volume** (ray marched, the camera turned
 by a drag and zoomed by the wheel) or a **slice** (one plane along x, y or z, panned by a drag and
-zoomed by the wheel). The panels share the time, the camera and the slices; a panel of a store on
-another grid says so and keeps its own. The time slider and **Play** step through the output times.
+zoomed by the wheel). The panels share the time, the camera and the slice positions (um); a panel of
+a store on another grid says so. A slice view's pan and zoom are kept per axis. The time slider and **Play** step through the output times.
 Each panel's legend states its colour range and scale: by default over all output times, from the
 value ranges the store records per level (no voxel read), on a log scale where the typical output
 time spans more than three decades; the **log** box switches it. A pointer over a slice reads the
@@ -160,14 +172,14 @@ Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the h
 set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
 machine's integrated Intel GPU (gen-12lp, Alder Lake):
 
-| Gate | Budget | 200 um | 100 um |
-|---|---|---|---|
-| First picture | 1 s | 0.31 s | 0.33 s |
-| Frame while turning | 16 ms | 6.4 ms | 5.6 ms |
-| New time, coarse | 100 ms | 35 ms | 45 ms |
-| New time, every brick wanted | 1 s | 0.54 s | 0.54 s |
-| Slice move, first frame | 50 ms | 3.8 ms | 10 ms |
-| Slice move, every brick wanted | 0.5 s | 22 ms | 26 ms |
+| Gate                           | Budget | 200 um | 100 um |
+| ------------------------------ | ------ | ------ | ------ |
+| First picture                  | 1 s    | 0.31 s | 0.33 s |
+| Frame while turning            | 16 ms  | 6.4 ms | 5.6 ms |
+| New time, coarse               | 100 ms | 35 ms  | 45 ms  |
+| New time, every brick wanted   | 1 s    | 0.54 s | 0.54 s |
+| Slice move, first frame        | 50 ms  | 3.8 ms | 10 ms  |
+| Slice move, every brick wanted | 0.5 s  | 22 ms  | 26 ms  |
 
 ## What it shows
 
@@ -638,8 +650,12 @@ chunks load beside it). A page embeds it as the viewer's page does:
 
 ```html
 <script type="module" src="viewer/slidesim-viewer.js"></script>
-<slidesim-viewer result="example/result.zarr" vars="S,P" time="960"
-                 style="height: 600px"></slidesim-viewer>
+<slidesim-viewer
+  result="example/result.zarr"
+  vars="S,P"
+  time="960"
+  style="height: 600px"
+></slidesim-viewer>
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
@@ -772,7 +788,6 @@ portal and central veins of the mesh (the tag outlines) lie on the vessels of th
 fitted view and zoomed in on a few vessels near the borders of the tissue, and that no tile borders
 show while zooming through the levels. Screenshots of a real slide stay local: the slide data is
 private.
-
 
 ## Browser support
 

@@ -14,17 +14,37 @@ export class DecodePool {
   readonly #workers: Worker[]
   readonly #busy: number[]
   readonly #pending = new Map<number, Pending>()
+  /** The stores the workers know, for a worker that replaces a crashed one. */
+  readonly #sources = new Map<number, string | FileSystemDirectoryHandle>()
   #next = 1
 
   constructor(size = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1))) {
-    this.#workers = Array.from({ length: size }, (_, w) => {
-      const worker = new DecodeWorker()
-      worker.onmessage = (event: MessageEvent<WorkerReply>) => {
-        this.#settle(w, event.data)
-      }
-      return worker
-    })
+    this.#workers = Array.from({ length: size }, (_, w) => this.#make(w))
     this.#busy = this.#workers.map(() => 0)
+  }
+
+  /** Worker `w`: its replies settle its loads; if it crashes, they fail and a new one takes over. */
+  #make(w: number): Worker {
+    const worker = new DecodeWorker()
+    worker.onmessage = (event: MessageEvent<WorkerReply>) => {
+      this.#settle(w, event.data)
+    }
+    worker.onerror = (event: ErrorEvent) => {
+      event.preventDefault()
+      worker.terminate()
+      for (const [id, p] of this.#pending) {
+        if (p.worker !== w) continue
+        this.#pending.delete(id)
+        p.reject(new Error(`a decoding worker failed: ${event.message}`))
+      }
+      this.#busy[w] = 0
+      const next = this.#make(w)
+      for (const [index, source] of this.#sources) {
+        next.postMessage({ type: 'open', store: index, source } satisfies WorkerRequest)
+      }
+      this.#workers[w] = next
+    }
+    return worker
   }
 
   get size(): number {
@@ -33,6 +53,7 @@ export class DecodePool {
 
   /** Makes store `index` (a URL or a local folder) known to every worker. */
   register(index: number, source: string | FileSystemDirectoryHandle): void {
+    this.#sources.set(index, source)
     const request: WorkerRequest = { type: 'open', store: index, source }
     for (const worker of this.#workers) worker.postMessage(request)
   }

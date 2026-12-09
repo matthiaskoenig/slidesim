@@ -97,9 +97,39 @@ describe('state', () => {
       time: 12,
       slice: [100, 200, 300],
       orbit: { target: [1, 2, 3], yaw: 0.5, pitch: 0.25, distance: 1000 },
-      zoom: { centre: [10, 20], umPerPixel: 2.5 },
+      zooms: { '2': { centre: [10, 20], umPerPixel: 2.5 } },
     }
     expect(decodeState(encodeState(s))).toEqual(s)
+  })
+
+  test('a_panel_of_the_url_with_a_bad_colormap_view_or_axis_is_dropped', () => {
+    const text = JSON.stringify({
+      stores: ['x'],
+      time: 0,
+      slice: [0, 0, 0],
+      panels: [
+        { store: 0, image: 'a', view: 'volume', axis: 2, colormap: 'viridis' },
+        { store: 0, image: 'b', view: 'volume', axis: 2, colormap: 'nope' },
+        { store: 0, image: 'c', view: 'sideways', axis: 2, colormap: 'grey' },
+        { store: 0, image: 'd', view: 'slice', axis: 7, colormap: 'grey' },
+        { store: '0', image: 'e', view: 'slice', axis: 0, colormap: 'grey' },
+      ],
+    })
+    expect(decodeState(text).panels.map((p) => p.image)).toEqual(['a'])
+  })
+
+  test('the_slice_zoom_is_kept_per_axis', () => {
+    const s = decodeState(
+      JSON.stringify({
+        stores: [],
+        time: 0,
+        slice: [0, 0, 0],
+        panels: [],
+        zooms: { '0': { centre: [1, 2], umPerPixel: 3 }, '2': { centre: [4, 5], umPerPixel: 6 } },
+      }),
+    )
+    expect(s.zooms?.['0']).toEqual({ centre: [1, 2], umPerPixel: 3 })
+    expect(s.zooms?.['1']).toBeUndefined()
   })
 
   test('a_broken_url_state_falls_back_to_the_default', () => {

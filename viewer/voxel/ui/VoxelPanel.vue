@@ -54,7 +54,9 @@ const note = computed(() => {
     parts.push('not written at this time')
   }
   if (props.level !== undefined) parts.push(`drawn from level ${String(props.level)}`)
-  if (props.otherGrid) parts.push('another grid: slices and camera not shared')
+  if (props.otherGrid) {
+    parts.push('another grid: the time, the camera and the slice positions (um) are shared')
+  }
   return parts.join('; ')
 })
 
