@@ -601,10 +601,10 @@ Three things bound it:
   its large fronts.
 
 Meeting 40 s asks for a shallower order, fewer and larger fronts (which changes the scheme), or a
-card of a higher double rate and a larger cache. In single precision the buffers of a run held
-during the steps (the run's log line of the steps' peak; the CUDA context and the graph of a step
-aside) take 80.9 bytes per voxel for set 10 trees at 200 um, 80.7 for set 10 with beads at 200 um and
-at 100 um, and 107.1 for set 1000 with trees at 100 um (21.4 GB, of which the table of the links
+card of a higher double rate and a larger cache. Before the limit of 64 bytes per voxel ([In a
+run](#in-a-run)), in single precision the buffers of a run held during the steps (the run's log
+line of the steps' peak; the CUDA context and the graph of a step aside) took 80.9 bytes per voxel
+for set 10 trees at 200 um, 80.7 for set 10 with beads at 200 um and at 100 um, and 107.1 for set 1000 with trees at 100 um (21.4 GB, of which the table of the links
 6.5 GB: 5.4 GB of links at 8 bytes, 0.7 GB of link starts, 4 bytes for each of the 1.8e8 cells
 and one more, and 0.4 GB of the starts of the 1.0e8 segments of the boxes' rows and the
 padding). The output's levels and the
@@ -612,13 +612,14 @@ slot of each voxel take 8.9 of these ([Result store](store.md#writing-while-the-
 the flows hold the slot once per run for the fields' images and the cells, and the budget counts
 it with the output), so the sweep takes 72.0, 71.8, 71.8 and 98.2, and the estimate from the sizes
 of its buffers on the budget's basis, the graph of a step included, 75.7, 72.5 (at 100 um) and
-98.7. Each is at most 100, as the design allows; a transport that is dropped gives its memory back
-to the driver. These studies have no volume source: with one the flows hold 4 more bytes a cell in
-single (8 in double), and the build the voxels' bits of the source, a bit a voxel, while it computes
-the cells' sources. The build's own check counts both, and so does a run's check before the
-perfusion's solve, from its problem's source (the secretion of the bile phase). The least free
-memory of set 1000's run, the minimum of samples of `nvidia-smi` every 100 ms (the CUDA context of
-0.4 GB and the graph included), was about 3.3 GB of the card's 25.3 GB, 13 %.
+98.7. Each was at most 100, as the design then allowed; a transport that is dropped gives its
+memory back to the driver. These studies have no volume source: with one the flows then held 4 more
+bytes a cell in single (8 in double), now the voxels' bits of the source, a byte per 8 voxels, and
+the build the voxels' bits of the source while it computes the cells' sources. The build's own
+check counts them, and so does a run's check before the perfusion's solve, from its problem's
+source (the secretion of the bile phase). The least free memory of set 1000's run, the minimum of
+samples of `nvidia-smi` every 100 ms (the CUDA context of 0.4 GB and the graph included), was
+about 3.3 GB of the card's 25.3 GB, 13 %.
 
 ### The wavefront chain
 
@@ -848,8 +849,13 @@ step on an RTX 4090 of hu-gpu, the engine's live bytes with the output are 61.8 
 1000 walked at 100 um (65.8 before) and 60.4 for the slab of set 1000 at 50 um of [The wavefront
 chain](#the-wavefront-chain), 3.2e8 voxels (64.3 before; 61.1 at the peak since the perfusion),
 which leaves 5.3 GB of the card's 25.3 GB free. Stored, the links of that slab take some 82 bytes
-per voxel (81.6 measured on its part from 45 to 60 mm), 26 GB, more than the card holds. The build of the flows peaks at 48.9 bytes per voxel for set 10 at 200 um in the
-trees mode (measured), 61.6 estimated for set 1000 at 100 um. In double
+per voxel (81.6 measured on its part from 45 to 60 mm), 26 GB, more than the card holds. The build
+of the flows peaks at 48.9 bytes per voxel for set 10 at 200 um in the trees mode (measured), 61.6
+estimated for set 1000 at 100 um. A gate measures every phase of a run against the limit, the
+graph of a step included (`the_device_memory_of_each_phase_stays_within_64_bytes_per_voxel` in
+`tests/memory_cuda.rs`, its table in [Usage](../../usage.md#the-voxel-engine)): set 1000 at 100 um
+with its links walked takes 61.8 bytes per voxel in the perfusion and 62.1 in the build, the
+steps and the output. In double
 the sweep needs some 100 bytes per voxel (an estimate from the sizes of its buffers, not a
 measurement). The output's levels take 9.6 MB more, whatever the grid ([Result
 store](store.md#writing-while-the-transport-steps)). The perfusion's arrays are released when its
