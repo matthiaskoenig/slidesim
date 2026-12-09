@@ -545,6 +545,21 @@ test('the voxel viewer opens its example', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   // on GitHub Pages: a shard's index is read by a suffix range, not by a HEAD's gzipped length
   await page.goto(`${pages.url}slidesim/viewer/voxel/`)
+  await shown(page)
+})
+
+test('the voxel viewer opens a store of another origin', async ({ page }) => {
+  // the page from one server, the store from another (a local viewer and `scripts/serve.ts`, or a
+  // host of the stores): the shard's index by an explicit range, which needs no CORS preflight
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const store = `${server.url}slidesim/viewer/voxel/example/result.zarr`
+  await page.goto(`${pages.url}slidesim/viewer/voxel/?store=${encodeURIComponent(store)}`)
+  await shown(page)
+})
+
+/** The voxel page's title and its example drawn, every brick arrived. */
+async function shown(page: Page): Promise<void> {
   await expect(page).toHaveTitle('Voxel viewer - Viewer - slidesim')
   await expect(page.getByRole('link', { name: 'about the voxel viewer' })).toHaveAttribute(
     'href',
@@ -559,6 +574,8 @@ test('the voxel viewer opens its example', async ({ page }) => {
     null,
     { timeout: 60_000 },
   )
+  const stats = await page.evaluate(() => window.voxelViewer?.stats())
+  expect(stats?.failed).toBe(0)
   const state = await page.evaluate(() => window.voxelViewer?.state())
   expect(state?.panels[0]?.view).toBe('volume')
-})
+}

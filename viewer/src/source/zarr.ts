@@ -7,6 +7,7 @@
 // the store has them (`flow`, `vessels`): no request asks for what may not be there, which a
 // browser would log as an error. Likewise the fixed properties (read whole at the opening), the
 // totals over time and the run information (read when asked for): zarr-info.ts.
+import { indexFetch } from './index-fetch'
 import * as zarr from 'zarrita'
 import type {
   CellTag,
@@ -48,7 +49,7 @@ export async function openZarrResult(
   // reports the gzipped length (docs/viewer.md)
   const store = new zarr.FetchStore(href, {
     useSuffixRequest: true,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
+    fetch: indexFetch(options.fetch),
   })
   const root = zarr.root(store)
   let meta = await readMeta(store, href)

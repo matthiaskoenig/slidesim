@@ -2,6 +2,7 @@
 // over HTTP (zarrita's FetchStore, range requests for the chunks of a shard) or from a local folder
 // (FolderStore). The opening reads the root and each image level's metadata (small JSON files,
 // concurrently); a chunk is read when asked for, as one 64^3 brick of float32.
+import { indexFetch } from '../../src/source/index-fetch'
 import * as zarr from 'zarrita'
 import type { Vessels } from '../../src/source/types'
 import { FolderStore } from './folder-store'
@@ -71,7 +72,7 @@ export async function openVoxelStore(
         // browser asks a range for the file's own bytes (`Accept-Encoding: identity`)
         new zarr.FetchStore(href, {
           useSuffixRequest: true,
-          ...(options.fetch ? { fetch: options.fetch } : {}),
+          fetch: indexFetch(options.fetch),
         })
       : new FolderStore(source)
   const error = (message: string): Error => new Error(`the store at ${href}: ${message}`)
