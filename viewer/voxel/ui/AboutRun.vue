@@ -6,7 +6,6 @@
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { VoxelMeta } from '../store/meta'
 import type { VoxelStore } from '../store/open'
 import {
   commandArgs,
@@ -24,15 +23,16 @@ import { formatDuration } from '../../src/ui/run-info'
 
 const props = defineProps<{
   open: boolean
-  stores: VoxelStore[]
-  names: string[]
+  /** The open stores, each with its name. */
+  stores: { store: VoxelStore; name: string }[]
 }>()
 
 const emit = defineEmits<{ close: [] }>()
 
 const dialog = ref<HTMLDialogElement>()
 const chosen = ref(0)
-const failure = ref('')
+/** Why the download of an input failed, by its path: shown beside its link. */
+const failures = ref<Record<string, string>>({})
 
 watch(
   () => props.open,
@@ -40,7 +40,7 @@ watch(
     const d = dialog.value
     if (!d) return
     if (open && !d.open) {
-      failure.value = ''
+      failures.value = {}
       d.showModal()
     } else if (!open && d.open) {
       d.close()
@@ -49,13 +49,19 @@ watch(
   { flush: 'post' },
 )
 
-const store = computed(() => props.stores[chosen.value])
-const meta = computed<VoxelMeta | undefined>(() => store.value?.meta)
+// the stores changed (one opened): the first one's record, as when the dialog first opens
+watch(
+  () => props.stores,
+  () => {
+    chosen.value = 0
+    failures.value = {}
+  },
+)
+
+const store = computed(() => props.stores[chosen.value]?.store)
+const meta = computed(() => store.value?.meta)
 const record = computed(() => meta.value?.provenance)
 
-const inputs = computed(() => (record.value ? inputRows(record.value) : []))
-const trees = computed(() => (record.value ? treeRows(record.value) : []))
-const phases = computed(() => (record.value ? phaseRows(record.value) : []))
 const settings = computed(() => JSON.stringify(record.value?.settings ?? {}, null, 2))
 
 /** The stored copy of the study as the run loaded it. */
@@ -70,7 +76,7 @@ function fileOf(path: string): string {
 async function download(path: string): Promise<void> {
   const s = store.value
   if (!s) return
-  failure.value = ''
+  failures.value = { ...failures.value, [path]: '' }
   try {
     const blob = await s.input(path)
     const url = URL.createObjectURL(blob)
@@ -82,8 +88,15 @@ async function download(path: string): Promise<void> {
       URL.revokeObjectURL(url)
     }, 10_000)
   } catch (err) {
-    failure.value = String(err instanceof Error ? err.message : err)
+    // the dialog names the store: its URL is left out of the reason
+    const why = String(err instanceof Error ? err.message : err).replace(/^the store at \S+: /, '')
+    failures.value = { ...failures.value, [path]: why }
   }
+}
+
+function onChoose(event: Event): void {
+  chosen.value = Number((event.target as HTMLSelectElement).value)
+  failures.value = {}
 }
 
 /** Closes on a click on the backdrop, outside the dialog's box. */
@@ -102,193 +115,228 @@ function onClick(event: MouseEvent): void {
   >
     <header class="about-head">
       <h2 id="about-title">About this run</h2>
-      <select v-if="names.length > 1" v-model.number="chosen" aria-label="store of the record">
-        <option v-for="(name, i) in names" :key="i" :value="i">{{ name }}</option>
+      <select
+        v-if="stores.length > 1"
+        :value="chosen"
+        aria-label="store of the record"
+        @change="onChoose"
+      >
+        <option v-for="(s, i) in stores" :key="i" :value="i">{{ s.name }}</option>
       </select>
-      <span v-else class="store-name" :title="meta?.href">{{ names[0] }}</span>
+      <span v-else class="store-name" :title="meta?.href">{{ stores[0]?.name }}</span>
       <button type="button" class="close" aria-label="close" @click="emit('close')">×</button>
     </header>
-    <div v-if="!record" class="about-body">
-      <p class="not-recorded" role="note">
-        Not recorded: this store was written before the engine recorded its runs, so it holds
-        neither the record of its run nor the descriptions of its images.
-      </p>
-    </div>
-    <div v-else class="about-body">
-      <p v-if="failure" class="failure" role="alert">{{ failure }}</p>
-      <section class="card wide" data-section="Simulation">
-        <h3>Simulation</h3>
-        <table class="grid-table inputs">
-          <thead>
-            <tr>
-              <th scope="col">Input</th>
-              <th scope="col">File</th>
-              <th scope="col" class="num">Size</th>
-              <th scope="col">SHA-256</th>
-              <th scope="col"><span class="visually-hidden">Copy</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in inputs" :key="row.role" :data-input="row.role">
-              <th scope="row">{{ row.role }}</th>
-              <td class="file">{{ row.file.name }}</td>
-              <td class="num">{{ row.size }}</td>
-              <td class="hash" :title="row.file.sha256">{{ row.file.sha256.slice(0, 16) }}</td>
-              <td class="action">
-                <a
-                  v-if="row.file.stored"
-                  :href="store?.inputUrl(row.file.stored) ?? '#'"
-                  :download="fileOf(row.file.stored)"
-                  @click.prevent="download(row.file.stored)"
-                  >Download</a
-                >
-                <span
-                  v-else
-                  class="soft"
-                  title="the vessel set is large: the store does not copy it"
-                  >not stored</span
-                >
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-
-      <section class="card" data-section="Voxels">
-        <h3>Voxels</h3>
-        <dl class="facts">
-          <template v-for="f in voxelFacts(record)" :key="f.label">
-            <dt>{{ f.label }}</dt>
-            <dd :title="f.title">{{ f.value }}</dd>
-          </template>
-        </dl>
-      </section>
-
-      <section class="card" data-section="Composition">
-        <h3>Composition</h3>
-        <dl class="facts">
-          <template v-for="f in compositionFacts(record)" :key="f.label">
-            <dt>{{ f.label }}</dt>
-            <dd>{{ f.value }}</dd>
-          </template>
-        </dl>
-        <table v-if="trees.length" class="grid-table trees">
-          <thead>
-            <tr>
-              <th scope="col">Tree</th>
-              <th scope="col" class="num">Pieces</th>
-              <th scope="col" class="num">Terminals</th>
-              <th scope="col" class="num">Roots</th>
-              <th scope="col" class="num">Lumen</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="t in trees" :key="t.tree" :data-tree="t.tree">
-              <th scope="row">{{ t.tree }}</th>
-              <td class="num">{{ t.pieces }}</td>
-              <td class="num">{{ t.terminals }}</td>
-              <td class="num">{{ t.roots }}</td>
-              <td class="num">{{ t.lumen }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-
-      <section class="card" data-section="Run">
-        <h3>Run</h3>
-        <dl class="facts">
-          <template v-for="f in runFacts(record)" :key="f.label">
-            <dt>{{ f.label }}</dt>
-            <dd>{{ f.value }}</dd>
-          </template>
-        </dl>
-        <p class="command" aria-label="command line">
-          <template v-for="(arg, k) in commandArgs(record)" :key="k"
-            ><span class="arg">{{ arg }}</span
-            >{{ ' ' }}</template
-          >
+    <!-- the sections exist only while the dialog is open: nothing is computed behind it -->
+    <template v-if="open">
+      <div v-if="!record" class="about-body" tabindex="0">
+        <p class="not-recorded" role="note">
+          Not recorded: this store was written before the engine recorded its runs, so it holds
+          neither the record of its run nor the descriptions of its images.
         </p>
-      </section>
-
-      <section class="card" data-section="Runtimes">
-        <h3>Runtimes</h3>
-        <p v-if="!record.runtimes" class="soft">Not recorded: the run has not ended.</p>
-        <template v-else>
-          <table class="phases">
-            <tbody>
-              <tr v-for="p in phases" :key="p.name" :data-phase="p.name">
-                <th scope="row">{{ p.name }}</th>
-                <td class="bar" aria-hidden="true">
-                  <span :style="{ width: `${String(100 * p.share)}%` }"></span>
-                </td>
-                <td class="num">{{ p.time }}</td>
-              </tr>
-            </tbody>
-          </table>
-          <table v-if="record.runtimes.fields.length" class="grid-table fields">
+      </div>
+      <div v-else class="about-body" tabindex="0" aria-label="the record of the run">
+        <section class="card wide" data-section="Simulation">
+          <h3>Simulation</h3>
+          <table v-if="record.simulation" class="grid-table inputs">
             <thead>
               <tr>
-                <th scope="col">Field</th>
-                <th scope="col" class="num">Plan</th>
-                <th scope="col" class="num">Steps</th>
-                <th scope="col" class="num">Output</th>
+                <th scope="col">Input</th>
+                <th scope="col">File</th>
+                <th scope="col" class="num">Size</th>
+                <th scope="col">SHA-256</th>
+                <th scope="col"><span class="visually-hidden">Copy</span></th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="f in record.runtimes.fields" :key="f.field">
-                <th scope="row">{{ f.field }}</th>
-                <td class="num">{{ formatDuration(f.plan_s) }}</td>
-                <td class="num">{{ formatDuration(f.steps_s) }}</td>
-                <td class="num">{{ formatDuration(f.output_s) }}</td>
+              <tr
+                v-for="row in inputRows(record.simulation)"
+                :key="row.role"
+                :data-input="row.role"
+              >
+                <th scope="row">{{ row.role }}</th>
+                <td class="file">{{ row.file.name }}</td>
+                <td class="num">{{ row.size }}</td>
+                <td class="hash" :title="row.file.sha256">{{ row.file.sha256.slice(0, 16) }}</td>
+                <td class="action">
+                  <template v-if="row.file.stored">
+                    <a
+                      :href="store?.inputUrl(row.file.stored) ?? '#'"
+                      :download="fileOf(row.file.stored)"
+                      @click.prevent="download(row.file.stored)"
+                      >Download</a
+                    >
+                    <span v-if="failures[row.file.stored]" class="failure" role="alert">{{
+                      failures[row.file.stored]
+                    }}</span>
+                  </template>
+                  <span
+                    v-else
+                    class="soft"
+                    title="the vessel set is large: the store does not copy it"
+                    >not stored</span
+                  >
+                </td>
               </tr>
             </tbody>
           </table>
-          <dl class="facts">
-            <template v-for="f in memoryFacts(record)" :key="f.label">
+          <p v-else class="soft section-missing">Not recorded.</p>
+        </section>
+
+        <section class="card" data-section="Voxels">
+          <h3>Voxels</h3>
+          <dl v-if="record.voxels" class="facts">
+            <template v-for="f in voxelFacts(record.voxels)" :key="f.label">
+              <dt>{{ f.label }}</dt>
+              <dd :title="f.title">{{ f.value }}</dd>
+            </template>
+          </dl>
+          <p v-else class="soft section-missing">Not recorded.</p>
+        </section>
+
+        <section class="card" data-section="Composition">
+          <h3>Composition</h3>
+          <template v-if="record.composition">
+            <dl class="facts">
+              <template
+                v-for="f in compositionFacts(record.composition, record.voxels)"
+                :key="f.label"
+              >
+                <dt>{{ f.label }}</dt>
+                <dd>{{ f.value }}</dd>
+              </template>
+            </dl>
+            <table v-if="treeRows(record.composition).length" class="grid-table trees">
+              <thead>
+                <tr>
+                  <th scope="col">Tree</th>
+                  <th scope="col" class="num">Pieces</th>
+                  <th scope="col" class="num">Terminals</th>
+                  <th scope="col" class="num">Roots</th>
+                  <th scope="col" class="num">Lumen</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="t in treeRows(record.composition)" :key="t.tree" :data-tree="t.tree">
+                  <th scope="row">{{ t.tree }}</th>
+                  <td class="num">{{ t.pieces }}</td>
+                  <td class="num">{{ t.terminals }}</td>
+                  <td class="num">{{ t.roots }}</td>
+                  <td class="num">{{ t.lumen }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </template>
+          <p v-else class="soft section-missing">Not recorded.</p>
+        </section>
+
+        <section class="card" data-section="Run">
+          <h3>Run</h3>
+          <template v-if="record.run">
+            <dl class="facts">
+              <template v-for="f in runFacts(record.run, record.runtimes)" :key="f.label">
+                <dt>{{ f.label }}</dt>
+                <dd>{{ f.value }}</dd>
+              </template>
+            </dl>
+            <p class="command" aria-label="command line">
+              <template v-for="(arg, k) in commandArgs(record.run)" :key="k"
+                ><span class="arg">{{ arg }}</span
+                >{{ ' ' }}</template
+              >
+            </p>
+          </template>
+          <p v-else class="soft section-missing">Not recorded.</p>
+        </section>
+
+        <section class="card" data-section="Runtimes">
+          <h3>Runtimes</h3>
+          <p v-if="record.runtimes === null" class="soft section-missing">
+            Not recorded: the run has not ended.
+          </p>
+          <p v-else-if="!record.runtimes" class="soft section-missing">Not recorded.</p>
+          <template v-else>
+            <table class="phases">
+              <tbody>
+                <tr v-for="p in phaseRows(record.runtimes)" :key="p.name" :data-phase="p.name">
+                  <th scope="row">{{ p.name }}</th>
+                  <td class="bar" aria-hidden="true">
+                    <span :style="{ width: `${String(100 * p.share)}%` }"></span>
+                  </td>
+                  <td class="num">{{ p.time }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <table v-if="record.runtimes.fields.length" class="grid-table fields">
+              <thead>
+                <tr>
+                  <th scope="col">Field</th>
+                  <th scope="col" class="num">Plan</th>
+                  <th scope="col" class="num">Steps</th>
+                  <th scope="col" class="num">Output</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="f in record.runtimes.fields" :key="f.field">
+                  <th scope="row">{{ f.field }}</th>
+                  <td class="num">{{ formatDuration(f.plan_s) }}</td>
+                  <td class="num">{{ formatDuration(f.steps_s) }}</td>
+                  <td class="num">{{ formatDuration(f.output_s) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <dl class="facts">
+              <template v-for="f in memoryFacts(record.runtimes)" :key="f.label">
+                <dt>{{ f.label }}</dt>
+                <dd>{{ f.value }}</dd>
+              </template>
+            </dl>
+          </template>
+        </section>
+
+        <section class="card" data-section="Engine">
+          <h3>Engine</h3>
+          <dl v-if="record.engine" class="facts">
+            <template v-for="f in engineFacts(record.engine)" :key="f.label">
+              <dt>{{ f.label }}</dt>
+              <dd :title="f.title">{{ f.value }}</dd>
+            </template>
+          </dl>
+          <p v-else class="soft section-missing">Not recorded.</p>
+        </section>
+
+        <section class="card" data-section="Infrastructure">
+          <h3>Infrastructure</h3>
+          <dl v-if="record.infrastructure" class="facts">
+            <template v-for="(f, k) in infrastructureFacts(record.infrastructure)" :key="k">
               <dt>{{ f.label }}</dt>
               <dd>{{ f.value }}</dd>
             </template>
           </dl>
-        </template>
-      </section>
+          <p v-else class="soft section-missing">Not recorded.</p>
+        </section>
 
-      <section class="card" data-section="Engine">
-        <h3>Engine</h3>
-        <dl class="facts">
-          <template v-for="f in engineFacts(record)" :key="f.label">
-            <dt>{{ f.label }}</dt>
-            <dd :title="f.title">{{ f.value }}</dd>
-          </template>
-        </dl>
-      </section>
-
-      <section class="card" data-section="Infrastructure">
-        <h3>Infrastructure</h3>
-        <dl class="facts">
-          <template v-for="(f, k) in infrastructureFacts(record)" :key="k">
-            <dt>{{ f.label }}</dt>
-            <dd>{{ f.value }}</dd>
-          </template>
-        </dl>
-      </section>
-
-      <section class="card wide" data-section="Settings">
-        <h3>Settings</h3>
-        <p class="soft">
-          The study as the run loaded it, its defaults filled in.
-          <a
-            :href="store?.inputUrl(RESOLVED) ?? '#'"
-            :download="fileOf(RESOLVED)"
-            @click.prevent="download(RESOLVED)"
-            >Download {{ fileOf(RESOLVED) }}</a
-          >
-        </p>
-        <details class="json">
-          <summary>The settings (JSON)</summary>
-          <pre tabindex="0" aria-label="the settings, JSON">{{ settings }}</pre>
-        </details>
-      </section>
-    </div>
+        <section class="card wide" data-section="Settings">
+          <h3>Settings</h3>
+          <p class="soft">
+            The study as the run loaded it, its defaults filled in.
+            <a
+              :href="store?.inputUrl(RESOLVED) ?? '#'"
+              :download="fileOf(RESOLVED)"
+              @click.prevent="download(RESOLVED)"
+              >Download {{ fileOf(RESOLVED) }}</a
+            >
+            <span v-if="failures[RESOLVED]" class="failure" role="alert">{{
+              failures[RESOLVED]
+            }}</span>
+          </p>
+          <details v-if="record.settings" class="json">
+            <summary>The settings (JSON)</summary>
+            <pre tabindex="0" aria-label="the settings, JSON">{{ settings }}</pre>
+          </details>
+          <p v-else class="soft section-missing">Not recorded.</p>
+        </section>
+      </div>
+    </template>
   </dialog>
 </template>
 
@@ -417,11 +465,11 @@ h3 {
 .grid-table tbody tr + tr > * {
   border-top: 1px solid color-mix(in srgb, var(--_line) 60%, transparent);
 }
-.num {
-  text-align: right !important;
+.grid-table .num {
+  text-align: right;
 }
-.file {
-  white-space: normal !important;
+.grid-table .file {
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 .hash {
@@ -429,8 +477,8 @@ h3 {
   font-family: var(--_font-mono);
   font-size: 11px;
 }
-.action {
-  text-align: right !important;
+.grid-table .action {
+  text-align: right;
 }
 .soft {
   color: var(--_fg-soft);
@@ -511,10 +559,24 @@ pre:focus-visible {
   margin: 0;
   color: var(--_fg-soft);
 }
+/* why a download failed, beside its link */
 .failure {
-  grid-column: 1 / -1;
-  margin: 0;
+  display: block;
+  max-width: 28em;
+  margin-left: auto;
   color: var(--_error);
+  font-size: 11px;
+  white-space: normal;
+}
+p > .failure {
+  margin: 4px 0 0;
+}
+.section-missing {
+  margin: 0;
+}
+.about-body:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: -2px;
 }
 .visually-hidden {
   position: absolute;

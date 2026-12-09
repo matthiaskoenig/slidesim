@@ -3,7 +3,16 @@
 // value with its units; the inputs, the vessel trees, the phases and the fields as table rows.
 import { formatDuration } from '../../src/ui/run-info'
 import { formatNumber, grouped } from '../../src/ui/format'
-import type { InputFile, Provenance } from '../store/meta'
+import type {
+  CompositionRecord,
+  EngineRecord,
+  InfrastructureRecord,
+  InputFile,
+  RunRecord,
+  RuntimesRecord,
+  SimulationRecord,
+  VoxelsRecord,
+} from '../store/meta'
 
 /** A fact of the record: its label, its value in words and, where it helps, more in a tooltip. */
 export interface Fact {
@@ -96,8 +105,7 @@ function triple(v: readonly number[]): string {
 }
 
 /** The inputs of the run, the study first, the cell model last where the run has one. */
-export function inputRows(p: Provenance): InputRow[] {
-  const s = p.simulation
+export function inputRows(s: SimulationRecord): InputRow[] {
   const rows: [string, InputFile | null][] = [
     ['Study', s.study],
     ['Scene', s.scene],
@@ -110,8 +118,7 @@ export function inputRows(p: Provenance): InputRow[] {
 }
 
 /** The engine: its version, its commit (and whether the source had changes), build and CUDA. */
-export function engineFacts(p: Provenance): Fact[] {
-  const e = p.engine
+export function engineFacts(e: EngineRecord): Fact[] {
   const commit: Fact =
     e.commit === null
       ? { label: 'Commit', value: 'unknown' }
@@ -130,8 +137,7 @@ export function engineFacts(p: Provenance): Fact[] {
 }
 
 /** The grid: its voxels, their edge, its corner and extent, its levels. */
-export function voxelFacts(p: Provenance): Fact[] {
-  const v = p.voxels
+export function voxelFacts(v: VoxelsRecord): Fact[] {
   const extent = v.dims.map((d) => plain((d * v.voxel_um) / 1000))
   return [
     { label: 'Voxels', value: `${grouped(v.voxels)} (${triple(v.dims)})` },
@@ -149,12 +155,12 @@ export function voxelFacts(p: Provenance): Fact[] {
 }
 
 /** What the grid is made of: the tissue, its blood and bile, the beads and the secreting voxels. */
-export function compositionFacts(p: Provenance): Fact[] {
-  const c = p.composition
+export function compositionFacts(c: CompositionRecord, voxels: VoxelsRecord | undefined): Fact[] {
+  const share = voxels ? ` (${formatShare(c.tissue_voxels, voxels.voxels)})` : ''
   const facts: Fact[] = [
     {
       label: 'Tissue',
-      value: `${grouped(c.tissue_voxels)} voxels (${formatShare(c.tissue_voxels, p.voxels.voxels)})`,
+      value: `${grouped(c.tissue_voxels)} voxels${share}`,
     },
     { label: 'Tissue volume', value: formatVolume(c.tissue_um3) },
     {
@@ -178,8 +184,7 @@ export function compositionFacts(p: Provenance): Fact[] {
 }
 
 /** The vessel trees the run simulates, by their letters (none with beads). */
-export function treeRows(p: Provenance): TreeRow[] {
-  const c = p.composition
+export function treeRows(c: CompositionRecord): TreeRow[] {
   return Object.keys(c.pieces)
     .sort()
     .map((tree) => ({
@@ -199,13 +204,12 @@ function choice(used: string, asked: string): string {
 const DEVICES: Record<string, string> = { auto: 'auto', cpu: 'CPU', cuda: 'CUDA' }
 
 /** The run: when, how long, how started, on how many threads and processes, the device. */
-export function runFacts(p: Provenance): Fact[] {
-  const r = p.run
+export function runFacts(r: RunRecord, runtimes: RuntimesRecord | null | undefined): Fact[] {
   const facts: Fact[] = [
     { label: 'Started', value: formatUtc(r.started_utc) },
     { label: 'Ended', value: r.ended_utc ? formatUtc(r.ended_utc) : 'not yet' },
   ]
-  const total = p.runtimes?.phases.total
+  const total = runtimes?.phases.total
   const seconds =
     total ??
     (r.ended_utc ? (Date.parse(r.ended_utc) - Date.parse(r.started_utc)) / 1000 : Number.NaN)
@@ -226,15 +230,13 @@ export function runFacts(p: Provenance): Fact[] {
 }
 
 /** The arguments of the command line as a shell would take them: one with a space quoted. */
-export function commandArgs(p: Provenance): string[] {
-  return p.run.command.map((a) =>
-    /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`,
-  )
+export function commandArgs(r: RunRecord): string[] {
+  return r.command.map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`))
 }
 
 /** The phases of the run with their wall times and shares of the whole run, in their order. */
-export function phaseRows(p: Provenance): PhaseRow[] {
-  const phases = p.runtimes?.phases ?? {}
+export function phaseRows(r: RuntimesRecord): PhaseRow[] {
+  const phases = r.phases
   const names = Object.keys(phases)
     .filter((n) => n !== 'total')
     .sort((a, b) => {
@@ -250,9 +252,7 @@ export function phaseRows(p: Provenance): PhaseRow[] {
 }
 
 /** The memory the run held at its peak: the host's and each device's. */
-export function memoryFacts(p: Provenance): Fact[] {
-  const r = p.runtimes
-  if (!r) return []
+export function memoryFacts(r: RuntimesRecord): Fact[] {
   const facts: Fact[] = []
   if (r.host_peak_bytes !== null) {
     facts.push({ label: 'Host memory', value: `${formatBytes(r.host_peak_bytes)} at its peak` })
@@ -264,8 +264,7 @@ export function memoryFacts(p: Provenance): Fact[] {
 }
 
 /** The machine: its host, system, CPU and memory, and each GPU the run used with its software. */
-export function infrastructureFacts(p: Provenance): Fact[] {
-  const m = p.infrastructure
+export function infrastructureFacts(m: InfrastructureRecord): Fact[] {
   return [
     { label: 'Host', value: m.host },
     { label: 'System', value: m.os },

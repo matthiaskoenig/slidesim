@@ -16,7 +16,8 @@ import {
 } from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
 import { openZarrResult } from '../src/source/zarr'
-import { openVoxelStore } from '../voxel/store/open'
+import { type ImageInfo, type Provenance, provenanceOf } from '../voxel/store/meta'
+import { inputUrlOf, openVoxelStore } from '../voxel/store/open'
 
 /** An analytic field: exact in float32 for the small integers it takes. */
 const value = (level: number, t: number, x: number, y: number, z: number): number =>
@@ -66,6 +67,28 @@ const RECORDED: VoxelFixture = {
   },
 }
 
+/** A record with damaged sections, as a store of a broken writer could hold it. */
+const DAMAGED: VoxelFixture = (() => {
+  const record = exampleProvenance(FIXTURE.grid) as unknown as Record<
+    string,
+    Record<string, unknown>
+  >
+  delete record.composition?.pieces
+  if (record.engine) record.engine.cuda = 'yes'
+  const fields = record.runtimes?.fields as Record<string, unknown>[] | undefined
+  if (fields?.[0]) fields[0].plan_s = '0.04'
+  const ged = JSON.parse(JSON.stringify(GED_INFO)) as { derivation: { parameters: object[] } }
+  ged.derivation.parameters[0] = { name: 'porosity', value: '0.15', units: '', source: null }
+  return {
+    ...RECORDED,
+    fields: FIXTURE.fields.map((f) => ({
+      ...f,
+      info: f.name === 'ged' ? (ged as unknown as ImageInfo) : MRI_INFO,
+    })),
+    provenance: record as unknown as Provenance,
+  }
+})()
+
 let dir: string
 let server: Served
 let url: string
@@ -75,6 +98,7 @@ beforeAll(async () => {
   await fixtureVoxel(join(dir, 'result.zarr'), FIXTURE)
   await fixtureVoxel(join(dir, 'other.zarr'), { ...FIXTURE, contract: 'result/2' })
   await fixtureVoxel(join(dir, 'recorded.zarr'), RECORDED)
+  await fixtureVoxel(join(dir, 'damaged.zarr'), DAMAGED)
   server = await serve(dir)
   url = `${server.url}result.zarr`
 })
@@ -112,8 +136,48 @@ describe('voxel store', () => {
       fakeDirectory(join(dir, 'recorded.zarr')),
     ]) {
       const store = await openVoxelStore(source)
-      expect(store.meta.provenance).toEqual(exampleProvenance(FIXTURE.grid))
-      expect(store.meta.fields.map((f) => f.info)).toEqual([GED_INFO, MRI_INFO])
+      // values the store's JSON holds, each section read
+      const p = store.meta.provenance
+      expect(p?.simulation?.study).toEqual({
+        name: 'voxel.study.json',
+        sha256: 'd361c8f80f676f89c1f330052c8a10793f7e2cf92468c68baef812719b103e78',
+        bytes: 1938,
+        stored: 'inputs/voxel.study.json',
+      })
+      expect(p?.simulation?.vessels.stored).toBeNull()
+      expect(p?.engine?.commit).toBe('ede008a9dea0d6637c2647cf19f252d2aae97761')
+      expect(p?.engine?.cuda).toBe(true)
+      expect(p?.voxels?.dims).toEqual([70, 66, 40])
+      expect(p?.voxels?.levels).toEqual([
+        [70, 66, 40],
+        [35, 33, 20],
+      ])
+      expect(p?.composition?.pieces).toEqual({ A: 332, B: 394, P: 391, V: 396 })
+      expect(p?.composition?.bile_um3).toBe(938944453125)
+      expect(p?.settings?.version).toBe('study/1')
+      expect(p?.run?.command[0]).toBe('slidesim')
+      expect(p?.run?.precision_used).toBe('double')
+      expect(p?.runtimes?.phases.transport).toBe(27.902938984)
+      expect(p?.runtimes?.fields.map((f) => f.field)).toEqual(['ged', 'ged_bile'])
+      expect(p?.infrastructure?.memory_bytes).toBe(67093458944)
+      expect(p?.infrastructure?.devices).toEqual([])
+      const [ged, mri] = store.meta.fields.map((f) => f.info)
+      expect(ged?.long_name).toBe('ged in the blood')
+      expect(ged?.units).toBe('mM')
+      expect(ged?.derivation.level).toBeNull()
+      expect(mri?.kind).toBe('observation')
+      expect(mri?.units).toBe('')
+      expect(mri?.derivation.level).toBe(1)
+      expect(mri?.derivation.inputs[1]).toEqual({
+        name: 'cells.ged',
+        compartment: 'cells',
+        role: 'agent concentration',
+      })
+      const r1 = mri?.derivation.parameters.find((q) => q.name === 'r1 of ged in blood')
+      expect(r1?.value).toBe(6.4)
+      expect(r1?.units).toBe('1/(mM s)')
+      expect(r1?.source?.doi).toBe('10.1002/nbm.4401')
+      expect(mri?.derivation.parameters.at(-1)?.source).toBeNull()
       // a property without a description reads as one without
       expect(store.meta.properties[0]?.info).toBeUndefined()
       const study = await store.input('inputs/voxel.study.json')
@@ -129,6 +193,40 @@ describe('voxel store', () => {
     )
     const folder = await openVoxelStore(fakeDirectory(join(dir, 'recorded.zarr')))
     expect(folder.inputUrl('inputs/voxel.study.json')).toBeUndefined()
+  })
+
+  test('a_damaged_section_of_a_record_reads_as_not_recorded_the_others_as_written', async () => {
+    const store = await openVoxelStore(`${server.url}damaged.zarr`)
+    const p = store.meta.provenance
+    // composition lacks pieces, engine has a cuda of the wrong type, a field's runtime a string
+    expect(p?.composition).toBeUndefined()
+    expect(p?.engine).toBeUndefined()
+    expect(p?.runtimes).toBeUndefined()
+    expect(p?.voxels?.voxels).toBe(70 * 66 * 40)
+    expect(p?.run?.threads).toBe(4)
+    expect(p?.infrastructure?.host).toBe('mk-op1')
+    // an image whose description has a parameter of the wrong type reads as one without
+    expect(store.meta.fields.map((f) => f.info?.long_name)).toEqual([undefined, 'MRI signal'])
+  })
+
+  test('a_run_not_ended_reads_its_runtimes_as_null', () => {
+    const record = { ...exampleProvenance(FIXTURE.grid), runtimes: null }
+    expect(provenanceOf(record)?.runtimes).toBeNull()
+    expect(provenanceOf({ ...record, runtimes: 'none' })?.runtimes).toBeUndefined()
+    expect(provenanceOf('a record')).toBeUndefined()
+  })
+
+  test('an_input_s_url_keeps_the_store_s_query_and_resolves_against_the_page', () => {
+    expect(inputUrlOf('https://h/a/result.zarr?sig=1', 'inputs/s s.json')).toBe(
+      'https://h/a/result.zarr/inputs/s%20s.json?sig=1',
+    )
+    expect(inputUrlOf('https://h/a/result.zarr/', 'inputs/x.xml')).toBe(
+      'https://h/a/result.zarr/inputs/x.xml',
+    )
+    expect(inputUrlOf('runs/result.zarr', 'inputs/x.xml', 'https://h/viewer/voxel.html?v=1')).toBe(
+      'https://h/viewer/runs/result.zarr/inputs/x.xml',
+    )
+    expect(inputUrlOf('https://h/result.zarr', 'zarr.json')).toBeUndefined()
   })
 
   test('a_store_without_them_reads_as_not_recorded', async () => {

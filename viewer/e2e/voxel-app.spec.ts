@@ -18,6 +18,7 @@ import {
   type FieldFixture,
   type VoxelFixture,
 } from '../scripts/fixture-voxel'
+import type { Provenance } from '../voxel/store/meta'
 import { serve, type Served } from '../scripts/serve'
 
 const value = (level: number, t: number, x: number, y: number, z: number): number =>
@@ -47,12 +48,11 @@ function fixture(dims: [number, number, number]): VoxelFixture {
   }
 }
 
-/** The inputs the recorded store holds. */
+/** The inputs the recorded store holds: its cell model's copy is missing, as a damaged store's. */
 const STORED_INPUTS = {
   'inputs/voxel.study.json': '{"version": "study/1", "scene": "voxel.scene.json"}\n',
   'inputs/voxel.scene.json': '{"version": "scene/1"}\n',
-  'inputs/gdeobdtpa_liver_bile.xml': '<sbml/>\n',
-  'inputs/study.resolved.json': '{"version": "study/1"}\n',
+  'inputs/study.resolved.json': '{"version": "study/1", "time": {"end": 600}}\n',
 }
 
 let dir: string
@@ -102,6 +102,17 @@ test.beforeAll(async () => {
     }),
     provenance: exampleProvenance(recorded.grid),
     inputs: STORED_INPUTS,
+  })
+  // a record with damaged sections: the composition lacks its pieces, the engine's cuda is text
+  const damaged = exampleProvenance(recorded.grid) as unknown as Record<
+    string,
+    Record<string, unknown>
+  >
+  delete damaged.composition?.pieces
+  if (damaged.engine) damaged.engine.cuda = 'yes'
+  await fixtureVoxel(join(dir, 'damaged.zarr'), {
+    ...recorded,
+    provenance: damaged as unknown as Provenance,
   })
   // a store whose first chunk does not decode (a damaged file)
   await fixtureVoxel(join(dir, 'broken.zarr'), fixture([80, 70, 30]))
@@ -555,6 +566,22 @@ test('the_about_panel_shows_the_run_s_record', async ({ page }) => {
   expect(await readFile(await download.path(), 'utf8')).toBe(
     STORED_INPUTS['inputs/voxel.study.json'],
   )
+  // the settings: the study as the run loaded it
+  const [resolved] = await Promise.all([
+    page.waitForEvent('download'),
+    about.getByRole('link', { name: 'Download study.resolved.json' }).click(),
+  ])
+  expect(resolved.suggestedFilename()).toBe('study.resolved.json')
+  expect(await readFile(await resolved.path(), 'utf8')).toBe(
+    STORED_INPUTS['inputs/study.resolved.json'],
+  )
+  // an input whose copy is missing says so beside its own link, nowhere else
+  const model = about.locator('[data-input="Cell model"]')
+  await model.getByRole('link', { name: 'Download' }).click()
+  await expect(model.getByRole('alert')).toHaveText('inputs/gdeobdtpa_liver_bile.xml is missing')
+  await expect(about.getByRole('alert')).toHaveCount(1)
+  // the browser reports the 404 of the missing copy
+  errors = errors.filter((e) => !e.includes('404'))
   await page.keyboard.press('Escape')
   await expect(about).toBeHidden()
 })
@@ -570,8 +597,10 @@ test('the_mri_info_names_its_inputs_and_r1_with_sources', async ({ page }) => {
     ],
   })
   const viewer = page.locator('slidesim-voxel-viewer')
-  // the legend's units are the description's (the arrays have none): the MRI signal has none
-  await expect(viewer.locator('.legend').nth(1)).toContainText('mM')
+  // the legend's units are the description's (the arrays have none): ged's mM, none for the MRI
+  // signal (its range alone)
+  await expect(viewer.locator('.legend').nth(1)).toHaveText(/ mM$/)
+  await expect(viewer.locator('.legend').nth(0)).toHaveText(/^[\d.e-]+ to [\d.e-]+$/)
   await viewer.getByRole('button', { name: 'about mri' }).click()
   const info = viewer.getByRole('dialog', { name: 'about mri' })
   await expect(info).toBeVisible()
@@ -610,4 +639,37 @@ test('an_old_store_says_not_recorded', async ({ page }) => {
   await expect(viewer.getByRole('dialog', { name: 'about ged' })).toContainText('Not recorded')
   // the legend keeps the units of the store's arrays
   await expect(viewer.locator('.legend')).toContainText('mM')
+})
+
+test('a_damaged_section_of_the_record_says_not_recorded_and_the_others_show', async ({ page }) => {
+  await open(page, ['damaged.zarr'])
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await viewer.getByRole('button', { name: 'About this run' }).click()
+  const about = viewer.getByRole('dialog', { name: 'About this run' })
+  await expect(about.locator('[data-section="Composition"]')).toContainText('Not recorded.')
+  await expect(about.locator('[data-section="Engine"]')).toContainText('Not recorded.')
+  await expect(about.locator('[data-section="Voxels"] dd').first()).toHaveText(
+    '168\u202f000 (80 \u00d7 70 \u00d7 30)',
+  )
+  await expect(about.locator('[data-section="Run"] dt')).not.toHaveCount(0)
+  await expect(about.locator('.section-missing')).toHaveCount(2)
+})
+
+test('the_info_opens_and_closes_from_the_keyboard', async ({ page }) => {
+  await open(page, ['recorded.zarr'])
+  const viewer = page.locator('slidesim-voxel-viewer')
+  const button = viewer.getByRole('button', { name: 'about ged' })
+  const info = viewer.getByRole('dialog', { name: 'about ged' })
+  for (const key of ['Enter', ' ']) {
+    await button.focus()
+    await page.keyboard.press(key)
+    await expect(info).toBeVisible()
+    await expect(button).toHaveAttribute('aria-expanded', 'true')
+    // the popover takes the focus, so that it scrolls by the keyboard
+    await expect(info).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(info).toBeHidden()
+    await expect(button).toBeFocused()
+    await expect(button).toHaveAttribute('aria-expanded', 'false')
+  }
 })

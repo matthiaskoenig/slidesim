@@ -186,10 +186,7 @@ export async function openVoxelStore(
   const totals = (): Promise<VoxelTotals> => (totalsRead ??= readTotals(root, openArray, error))
 
   const inputUrl = (path: string): string | undefined =>
-    typeof source === 'string' && isInput(path)
-      ? new URL(path.split('/').map(encodeURIComponent).join('/'), `${href.replace(/\/$/, '')}/`)
-          .href
-      : undefined
+    typeof source === 'string' ? inputUrlOf(href, path) : undefined
 
   const input = async (path: string): Promise<Blob> => {
     if (!isInput(path)) throw error(`${path} is not an input of the run (inputs/<name>)`)
@@ -199,11 +196,29 @@ export async function openVoxelStore(
     } catch (e) {
       throw error(`cannot read ${path}: ${String(e)}`)
     }
-    if (!bytes) throw error(`has no ${path}`)
+    if (!bytes) throw error(`${path} is missing`)
     return new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mediaType(path) })
   }
 
   return { meta, chunk, vessels, vesselValues, totals, inputUrl, input }
+}
+
+/**
+ * The URL of the stored input at `path` of the store at `href` (resolved against `page`, the
+ * viewer's page, where relative), its query kept, as zarrita's FetchStore keeps it for the chunks
+ * (a signed URL); undefined where `path` is not an input (`inputs/<name>`).
+ */
+export function inputUrlOf(
+  href: string,
+  path: string,
+  page: string | undefined = typeof location === 'undefined' ? undefined : location.href,
+): string | undefined {
+  if (!isInput(path)) return undefined
+  const base = new URL(href, page)
+  if (!base.pathname.endsWith('/')) base.pathname += '/'
+  const url = new URL(path.split('/').map(encodeURIComponent).join('/'), base)
+  url.search = base.search
+  return url.href
 }
 
 /** Whether `path` names a file directly under `inputs/` (none of `..` or a directory). */

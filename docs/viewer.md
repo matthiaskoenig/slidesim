@@ -180,7 +180,8 @@ stores, a menu picks one. The `i` beside a panel's image opens the image's descr
 units and kind, what it shows, and its derivation: the method, the level it is made at, its inputs
 and its parameters with their values, units and sources, each source once, numbered, a DOI a link.
 The legend's units are the description's. A store written before the engine recorded its runs
-says "Not recorded" in both places.
+says "Not recorded" in both places; a section of the record not of its contract's shape (a damaged
+store) says so alone, and a download that fails says why beside its link.
 
 The layers over a panel, from the panel's menu and boxes:
 

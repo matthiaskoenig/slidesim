@@ -6,7 +6,7 @@
   image of a store written before the descriptions says so.
 -->
 <script setup lang="ts">
-import { computed, ref, useId } from 'vue'
+import { computed, onBeforeUnmount, ref, useId } from 'vue'
 import { displayUnits } from '../../src/ui/format'
 import type { ImageInfo, Source } from '../store/meta'
 
@@ -89,11 +89,56 @@ function place(): void {
   p.style.bottom = up ? `${String(window.innerHeight - r.top + 6)}px` : ''
 }
 
+/** Places the popover again as the page moves under it; not as the popover scrolls itself. */
+function follow(event: Event): void {
+  if (event.type === 'scroll' && popover.value?.contains(event.target as Node)) return
+  place()
+}
+
 function onToggle(event: Event): void {
   const state = (event as ToggleEvent).newState
-  if (state === 'open') place()
+  if (state === 'open') {
+    place()
+    window.addEventListener('resize', follow)
+    window.addEventListener('scroll', follow, true)
+  } else {
+    const now = focusedInTree()
+    focusInside = now !== null && (popover.value?.contains(now) ?? false)
+    window.removeEventListener('resize', follow)
+    window.removeEventListener('scroll', follow, true)
+  }
   open.value = state === 'open'
 }
+
+/** The element focused in the popover's tree (its shadow root's, inside the element). */
+function focusedInTree(): Element | null {
+  const root = popover.value?.getRootNode() as Document | ShadowRoot | undefined
+  return root?.activeElement ?? null
+}
+
+/** The popover held the focus as it began to close. */
+let focusInside = false
+
+/**
+ * Takes the focus once open, so that it scrolls by the keyboard. Closed, the focus it held goes
+ * back to its button: the browser gives it to the element hosting the viewer's shadow root, the
+ * element the page sees focused, which would lose the reader's place.
+ */
+function onShown(event: Event): void {
+  const p = popover.value
+  if ((event as ToggleEvent).newState === 'open') {
+    p?.focus({ preventScroll: true })
+    return
+  }
+  const now = focusedInTree()
+  if (focusInside && (now === null || (p?.contains(now) ?? false))) button.value?.focus()
+  focusInside = false
+}
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', follow)
+  window.removeEventListener('scroll', follow, true)
+})
 </script>
 
 <template>
@@ -112,10 +157,12 @@ function onToggle(event: Event): void {
     :id="id"
     ref="popover"
     popover="auto"
+    tabindex="0"
     class="info"
     role="dialog"
     :aria-label="`about ${name}`"
     @beforetoggle="onToggle"
+    @toggle="onShown"
   >
     <template v-if="info">
       <header class="info-head">
@@ -204,18 +251,18 @@ function onToggle(event: Event): void {
   flex: none;
   width: 20px;
   height: 20px;
-  padding: 0 !important;
-  border-radius: 50% !important;
-  font-family: Georgia, 'Times New Roman', serif !important;
-  font-size: 12px !important;
+  padding: 0;
+  border-radius: 50%;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 12px;
   font-style: italic;
   font-weight: 600;
   line-height: 1;
-  color: var(--_fg-soft) !important;
+  color: var(--_fg-soft);
 }
 .info-button[aria-expanded='true'] {
-  color: var(--_accent) !important;
-  border-color: var(--_accent) !important;
+  color: var(--_accent);
+  border-color: var(--_accent);
 }
 .info {
   position: fixed;
@@ -232,6 +279,10 @@ function onToggle(event: Event): void {
   font-family: var(--_font);
   font-size: 12.5px;
   line-height: 1.5;
+}
+.info:focus-visible {
+  outline: 2px solid var(--_accent);
+  outline-offset: -2px;
 }
 .info-head {
   display: flex;
@@ -319,8 +370,8 @@ h4 {
 .parameters tbody tr + tr > * {
   border-top: 1px solid color-mix(in srgb, var(--_line) 60%, transparent);
 }
-.num {
-  text-align: right !important;
+.parameters .num {
+  text-align: right;
 }
 .value,
 .param-units,

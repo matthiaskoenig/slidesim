@@ -45,8 +45,11 @@ export interface VoxelMeta {
   properties: VoxelImage[]
   /** The level of `mri` that is the MRI volume, `null` without MRI. */
   mriLevel: number | null
-  /** The record of the run; undefined where the store has none. */
-  provenance?: Provenance
+  /**
+   * The record of the run, its sections as written; a section of a shape other than its contract's
+   * is left out, the others kept. Undefined where the store has none.
+   */
+  provenance?: Partial<Provenance>
 }
 
 // The record of a run and the description of an image as the engine writes them
@@ -248,7 +251,7 @@ export function rootMeta(
   fields: string[]
   properties: string[]
   mriLevel: number | null
-  provenance: Provenance | undefined
+  provenance: Partial<Provenance> | undefined
 } {
   const s = attrs.slidesim as Record<string, unknown> | undefined
   const contract = s?.contract
@@ -290,37 +293,160 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+// The shapes of the record's sections and of an image's description, as their contracts have
+// them: what a section of another shape (a damaged store, a writer of another version) is checked
+// against before the viewer shows it.
+
+/** Whether a value has a shape. */
+type Shape = (v: unknown) => boolean
+
+const str: Shape = (v) => typeof v === 'string'
+const num: Shape = (v) => typeof v === 'number'
+const bool: Shape = (v) => typeof v === 'boolean'
+const nullable =
+  (shape: Shape): Shape =>
+  (v) =>
+    v === null || shape(v)
+const oneOf =
+  (...values: string[]): Shape =>
+  (v) =>
+    typeof v === 'string' && values.includes(v)
+const list =
+  (shape: Shape): Shape =>
+  (v) =>
+    Array.isArray(v) && v.every(shape)
+const tuple =
+  (n: number, shape: Shape): Shape =>
+  (v) =>
+    Array.isArray(v) && v.length === n && v.every(shape)
+/** An object of numbers by name (the vessel trees' maps, the phases). */
+const numbers: Shape = (v) => isObject(v) && Object.values(v).every(num)
+/** An object with at least the keys of `shapes`, each of its shape. */
+const object =
+  (shapes: Record<string, Shape>): Shape =>
+  (v) =>
+    isObject(v) && Object.entries(shapes).every(([key, shape]) => shape(v[key]))
+
+const INPUT_FILE = object({ name: str, sha256: str, bytes: num, stored: nullable(str) })
+
+/** The shape of each section of the record (`Provenance`). */
+const SECTIONS: { [K in keyof Provenance]: Shape } = {
+  simulation: object({
+    study: INPUT_FILE,
+    scene: INPUT_FILE,
+    vessels: INPUT_FILE,
+    cell_model: nullable(INPUT_FILE),
+  }),
+  engine: object({
+    version: str,
+    commit: nullable(str),
+    dirty: nullable(bool),
+    profile: str,
+    rustc: str,
+    cuda: bool,
+  }),
+  voxels: object({
+    min_um: tuple(3, num),
+    voxel_um: num,
+    dims: tuple(3, num),
+    levels: list(tuple(3, num)),
+    voxels: num,
+  }),
+  composition: object({
+    tissue_voxels: num,
+    tissue_um3: num,
+    blood_um3: num,
+    bile_um3: nullable(num),
+    lumen_um3: numbers,
+    pieces: numbers,
+    terminals: numbers,
+    roots: numbers,
+    bead_voxels: num,
+    secreting_voxels: nullable(num),
+  }),
+  settings: isObject,
+  run: object({
+    started_utc: str,
+    ended_utc: nullable(str),
+    command: list(str),
+    threads: num,
+    ranks: num,
+    device_requested: oneOf('auto', 'cpu', 'cuda'),
+    device_used: oneOf('cpu', 'cuda'),
+    precision_requested: oneOf('single', 'double'),
+    precision_used: oneOf('single', 'double'),
+  }),
+  runtimes: nullable(
+    object({
+      phases: numbers,
+      fields: list(object({ field: str, plan_s: num, steps_s: num, output_s: num })),
+      host_peak_bytes: nullable(num),
+      device_peak_bytes: list(num),
+    }),
+  ),
+  infrastructure: object({
+    host: str,
+    os: str,
+    kernel: str,
+    cpu: str,
+    cores: num,
+    memory_bytes: num,
+    devices: list(
+      object({
+        index: num,
+        name: str,
+        compute_capability: tuple(2, num),
+        memory_bytes: num,
+        driver: str,
+        cuda_runtime: nullable(str),
+        nvrtc: nullable(str),
+      }),
+    ),
+  }),
+}
+
+/** The shape of an image's description (`ImageInfo`). */
+const IMAGE_INFO = object({
+  long_name: str,
+  units: str,
+  kind: oneOf('field', 'cell_state', 'observation', 'property'),
+  description: str,
+  derivation: object({
+    method: str,
+    inputs: list(object({ name: str, compartment: nullable(str), role: str })),
+    parameters: list(
+      object({
+        name: str,
+        value: num,
+        units: str,
+        source: nullable(object({ citation: str, doi: nullable(str) })),
+      }),
+    ),
+    level: nullable(num),
+  }),
+})
+
 /**
- * The record of a run from the root's `slidesim.provenance`: undefined where the store has none
- * (written before the engine recorded its runs) or it lacks a section.
+ * The record of a run from the root's `slidesim.provenance`, each section whose shape is its
+ * contract's (a section of another shape is left out, so that it alone reads as not recorded);
+ * undefined where the store has none (written before the engine recorded its runs).
  */
-export function provenanceOf(v: unknown): Provenance | undefined {
+export function provenanceOf(v: unknown): Partial<Provenance> | undefined {
   if (!isObject(v)) return undefined
-  const sections = ['simulation', 'engine', 'voxels', 'composition', 'settings', 'run']
-  const whole =
-    sections.every((key) => isObject(v[key])) &&
-    isObject(v.infrastructure) &&
-    (v.runtimes === null || isObject(v.runtimes))
-  return whole ? (v as unknown as Provenance) : undefined
+  const read: Partial<Record<keyof Provenance, unknown>> = {}
+  for (const key of Object.keys(SECTIONS) as (keyof Provenance)[]) {
+    if (SECTIONS[key](v[key])) read[key] = v[key]
+  }
+  // each section kept is of its contract's shape
+  return read as Partial<Provenance>
 }
 
 /**
  * The description of an image from its group's `slidesim`: undefined where the store has none
- * (written before the engine described its images) or it lacks a part.
+ * (written before the engine described its images) or its shape is not its contract's.
  */
 export function imageInfoOf(v: unknown): ImageInfo | undefined {
-  if (!isObject(v)) return undefined
-  const d = v.derivation
-  const whole =
-    typeof v.long_name === 'string' &&
-    typeof v.units === 'string' &&
-    typeof v.kind === 'string' &&
-    typeof v.description === 'string' &&
-    isObject(d) &&
-    typeof d.method === 'string' &&
-    Array.isArray(d.inputs) &&
-    Array.isArray(d.parameters)
-  return whole ? (v as unknown as ImageInfo) : undefined
+  return IMAGE_INFO(v) ? (v as ImageInfo) : undefined
 }
 
 /** A level from its array's metadata (`shape`, attributes `range`, `units`). */

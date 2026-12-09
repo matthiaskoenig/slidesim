@@ -304,7 +304,9 @@ onBeforeUnmount(() => {
       @wheel="onWheel"
     ></canvas>
     <footer>
-      <span class="legend">{{ formatRange(range.range, range.log) }} {{ units }}</span>
+      <span class="legend"
+        >{{ formatRange(range.range, range.log) }}{{ units ? ` ${units}` : '' }}</span
+      >
       <span class="probe">{{ probe }}</span>
       <span class="panel-note">{{ note }}</span>
     </footer>

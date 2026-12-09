@@ -7,7 +7,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch 
 import { defaultOrbit, orbitBy, zoomBy, type Vec3 } from '../../src/gpu3d/orbit'
 import { gridBox, VELOCITY_IMAGES, VoxelEngine, type PanelView } from '../render/engine'
 import { imageOf, type VoxelMeta } from '../store/meta'
-import type { VoxelStore, VoxelTotals } from '../store/open'
+import type { VoxelTotals } from '../store/open'
 import { planeAxes } from '../gpu/plane'
 import { displayUnits } from '../../src/ui/format'
 import { defaultRange, formatNumber, levelsIn, type RangeChoice } from './ranges'
@@ -54,11 +54,15 @@ let timer: ReturnType<typeof setInterval> | undefined
 const times = computed(() => metas.value[0]?.times ?? [])
 const timeLabel = computed(() => `${formatNumber(times.value[state.time] ?? 0)} s`)
 const storeNames = computed(() => state.stores.map((s) => s.split('/').filter(Boolean).at(-1) ?? s))
-/** The open stores, as the engine holds them: in the order of `metas`. */
-const stores = computed(() =>
+/**
+ * The open stores with their names, for the About panel: the engine's stores, `metas` and
+ * `state.stores` grow together (openStores), one entry per store opened.
+ */
+const aboutStores = computed(() =>
   metas.value.flatMap((_, i) => {
-    const s = engine.value?.stores[i]
-    return s ? [s] : ([] as VoxelStore[])
+    const store = engine.value?.stores[i]
+    const name = storeNames.value[i]
+    return store && name !== undefined ? [{ store, name }] : []
   }),
 )
 
@@ -564,7 +568,7 @@ onBeforeUnmount(() => {
         @pointer="(x, y, w, h) => onPointer(i, x, y, w, h)"
       />
     </div>
-    <AboutRun :open="about" :stores="stores" :names="storeNames" @close="about = false" />
+    <AboutRun :open="about" :stores="aboutStores" @close="about = false" />
     <section v-if="totals && totals.series.length > 0" class="totals">
       <select v-model="series" aria-label="time course">
         <option v-for="s in totals.series" :key="s.name" :value="s.name">{{ s.name }}</option>
