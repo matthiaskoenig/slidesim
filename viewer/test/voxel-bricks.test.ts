@@ -1,0 +1,199 @@
+// The voxel viewer's bricks (voxel/bricks/): which level a view draws, which bricks a slice and a
+// volume want and in which order, and the scheduler that loads them (here with a loader of the
+// test's own, as the worker pool loads them in the browser).
+import { describe, expect, test } from 'vitest'
+import { brickId, type BrickKey } from '../voxel/bricks/key'
+import { BrickScheduler } from '../voxel/bricks/scheduler'
+import { levelFor, wantedForSlice, wantedForVolume } from '../voxel/bricks/want'
+import type { VoxelMeta } from '../voxel/store/meta'
+
+/** A grid of 256 x 192 x 128 voxels of 1 um, a field of 4 levels over 3 times. */
+function meta(written: (level: number, t: number) => boolean = () => true): VoxelMeta {
+  const dims: [number, number, number] = [256, 192, 128]
+  const levels = [0, 1, 2, 3].map((level) => {
+    const f = 2 ** level
+    return {
+      level,
+      shape: [3, Math.ceil(128 / f), Math.ceil(192 / f), Math.ceil(256 / f)],
+      scaleUm: f,
+      ranges: [0, 1, 2].map((t): [number, number] | null => (written(level, t) ? [0, 1] : null)),
+    }
+  })
+  return {
+    href: 'test',
+    grid: { minUm: [0, 0, 0], voxelUm: 1, dims },
+    times: [0, 1, 2],
+    fields: [{ name: 'c', kind: 'field', levels }],
+    properties: [],
+    mriLevel: null,
+  }
+}
+
+describe('levels', () => {
+  test('the_level_for_a_scale_is_the_finest_at_least_one_pixel', () => {
+    const m = meta()
+    expect([0.5, 1, 1.9, 2, 8, 100].map((s) => levelFor(s, m, 'c', 0))).toEqual([0, 0, 0, 1, 3, 3])
+  })
+
+  test('a_level_absent_at_a_time_is_skipped_for_the_coarser', () => {
+    // level 0 written at t = 0 only, level 1 nowhere
+    const m = meta((level, t) => level >= 2 || (level === 0 && t === 0))
+    expect(levelFor(0.5, m, 'c', 0)).toBe(0)
+    expect(levelFor(0.5, m, 'c', 1)).toBe(2)
+    expect(levelFor(2, m, 'c', 1)).toBe(2)
+  })
+})
+
+describe('wanted bricks', () => {
+  const plane = {
+    axis: 2 as const,
+    positionUm: 10,
+    viewBoxUm: [0, 0, 256, 192] as [number, number, number, number],
+    umPerPixel: 1,
+  }
+
+  test('the_slice_wants_its_coarsest_bricks_first_then_finer_nearest_first', () => {
+    const keys = wantedForSlice(plane, meta(), 'c', 0)
+    const levels = keys.map((k) => k.level)
+    // coarsest first: levels never increase along the list
+    expect(levels).toEqual([...levels].sort((a, b) => b - a))
+    expect(levels[0]).toBe(3)
+    expect(levels.at(-1)).toBe(0)
+    // level 0 at z = 10 um: the bricks of z index 0, all 4 x 3 of the plane
+    const fine = keys.filter((k) => k.level === 0)
+    expect(fine.length).toBe(12)
+    expect(fine.every((k) => k.z === 0)).toBe(true)
+    // nearest the view's centre (128, 96) first
+    const d = (k: BrickKey) => Math.hypot(k.x * 64 + 32 - 128, k.y * 64 + 32 - 96)
+    const ds = fine.map(d)
+    expect(ds).toEqual([...ds].sort((a, b) => a - b))
+  })
+
+  test('a_finer_brick_is_wanted_only_under_a_wanted_parent', () => {
+    const keys = wantedForSlice({ ...plane, viewBoxUm: [0, 0, 64, 64] }, meta(), 'c', 0)
+    const ids = new Set(keys.map(brickId))
+    for (const k of keys) {
+      if (k.level === 3) continue
+      const parent = { ...k, level: k.level + 1, x: k.x >> 1, y: k.y >> 1, z: k.z >> 1 }
+      expect(ids.has(brickId(parent))).toBe(true)
+    }
+    expect(keys.filter((k) => k.level === 0).length).toBe(1)
+  })
+
+  test('a_volume_far_away_wants_only_coarse_bricks', () => {
+    const view = { eye: [128, 96, 1e6] as [number, number, number], heightPx: 600 }
+    const keys = wantedForVolume(view, meta(), 'c', 0, 1000)
+    expect(Math.min(...keys.map((k) => k.level))).toBe(3)
+  })
+
+  test('a_volume_close_up_wants_finer_bricks_near_the_eye_within_the_budget', () => {
+    const view = { eye: [128, 96, 140] as [number, number, number], heightPx: 1200 }
+    const keys = wantedForVolume(view, meta(), 'c', 0, 40)
+    expect(keys.length).toBeLessThanOrEqual(40)
+    expect(keys.some((k) => k.level === 0)).toBe(true)
+    const levels = keys.map((k) => k.level)
+    expect(levels).toEqual([...levels].sort((a, b) => b - a))
+  })
+})
+
+describe('scheduler', () => {
+  const key = (x: number): BrickKey => ({ store: 0, image: 'c', level: 0, time: 0, x, y: 0, z: 0 })
+
+  /** A loader whose requests the test settles by hand. */
+  function loader() {
+    const pending = new Map<
+      string,
+      { resolve: (v: Float32Array | 'absent') => void; signal: AbortSignal }
+    >()
+    const calls: string[] = []
+    const load = (k: BrickKey, signal: AbortSignal) =>
+      new Promise<Float32Array | 'absent'>((resolve) => {
+        calls.push(brickId(k))
+        pending.set(brickId(k), { resolve, signal })
+      })
+    return { load, pending, calls }
+  }
+
+  test('at_most_max_in_flight_requests_run', () => {
+    const l = loader()
+    const s = new BrickScheduler({
+      load: l.load,
+      maxInFlight: 2,
+      resident: () => false,
+      onBrick: () => undefined,
+      onFailed: () => undefined,
+    })
+    s.want([key(0), key(1), key(2), key(3)])
+    expect(l.calls.length).toBe(2)
+  })
+
+  test('an_absent_chunk_is_requested_once', async () => {
+    const l = loader()
+    const got: string[] = []
+    const s = new BrickScheduler({
+      load: l.load,
+      maxInFlight: 4,
+      resident: () => false,
+      onBrick: (k, data) => got.push(`${brickId(k)}:${data === 'absent' ? 'absent' : 'data'}`),
+      onFailed: () => undefined,
+    })
+    s.want([key(0)])
+    l.pending.get(brickId(key(0)))?.resolve('absent')
+    await Promise.resolve()
+    await Promise.resolve()
+    s.want([key(0)])
+    s.want([key(0)])
+    expect(l.calls).toEqual([brickId(key(0))])
+    expect(got).toEqual([`${brickId(key(0))}:absent`])
+    expect(s.absent.has(brickId(key(0)))).toBe(true)
+  })
+
+  test('a_brick_no_longer_wanted_is_aborted', () => {
+    const l = loader()
+    const s = new BrickScheduler({
+      load: l.load,
+      maxInFlight: 4,
+      resident: () => false,
+      onBrick: () => undefined,
+      onFailed: () => undefined,
+    })
+    s.want([key(0), key(1)])
+    s.want([key(1), key(2)])
+    expect(l.pending.get(brickId(key(0)))?.signal.aborted).toBe(true)
+    expect(l.pending.get(brickId(key(1)))?.signal.aborted).toBe(false)
+    expect(l.calls).toContain(brickId(key(2)))
+  })
+
+  test('a_resident_brick_is_not_requested', () => {
+    const l = loader()
+    const s = new BrickScheduler({
+      load: l.load,
+      maxInFlight: 4,
+      resident: (id) => id === brickId(key(1)),
+      onBrick: () => undefined,
+      onFailed: () => undefined,
+    })
+    s.want([key(0), key(1)])
+    expect(l.calls).toEqual([brickId(key(0))])
+  })
+
+  test('a_failed_brick_is_reported_and_not_retried_at_once', async () => {
+    const calls: string[] = []
+    const failed: string[] = []
+    const s = new BrickScheduler({
+      load: (k) => {
+        calls.push(brickId(k))
+        return Promise.reject(new Error('broken'))
+      },
+      maxInFlight: 4,
+      resident: () => false,
+      onBrick: () => undefined,
+      onFailed: (k, e) => failed.push(`${brickId(k)}:${e.message}`),
+    })
+    s.want([key(0)])
+    await new Promise((r) => setTimeout(r, 0))
+    s.want([key(0)])
+    expect(failed).toEqual([`${brickId(key(0))}:broken`])
+    expect(calls.length).toBe(1)
+  })
+})

@@ -1,0 +1,301 @@
+// Opens a result/3 store of the voxel engine (docs/methods/voxel/store.md) for the voxel viewer:
+// over HTTP (zarrita's FetchStore, range requests for the chunks of a shard) or from a local folder
+// (FolderStore). The opening reads the root and each image level's metadata (small JSON files,
+// concurrently); a chunk is read when asked for, as one 64^3 brick of float32.
+import * as zarr from 'zarrita'
+import type { Vessels } from '../../src/source/types'
+import { FolderStore } from './folder-store'
+import {
+  BRICK,
+  imageOf,
+  levelMeta,
+  rootMeta,
+  type VoxelImage,
+  type VoxelLevel,
+  type VoxelMeta,
+} from './meta'
+
+/** A time course of `totals/`, over the store's own times (`totals/time`). */
+export interface VoxelSeries {
+  name: string
+  units: string
+  description: string
+  values: Float64Array
+}
+
+export interface VoxelTotals {
+  /** The times of the time courses (the output and the curve times), s. */
+  time: Float64Array
+  series: VoxelSeries[]
+}
+
+export interface VoxelStore {
+  meta: VoxelMeta
+  /**
+   * The brick (`x`, `y`, `z`) of `level` of image `name` at output time index `t` (`null` for a
+   * property): 64^3 float32, x fastest, NaN past the grid's edge; `'absent'` where the store holds
+   * no data there (an all-NaN chunk is not written). Rejects naming the image where it fails.
+   */
+  chunk(
+    name: string,
+    level: number,
+    t: number | null,
+    brick: [number, number, number],
+    signal?: AbortSignal,
+  ): Promise<Float32Array | 'absent'>
+  vessels(): Promise<Vessels | undefined>
+  /** The lumen concentration of each vessel piece at output time index `t`, where stored. */
+  vesselValues(field: string, t: number): Promise<Float32Array | undefined>
+  totals(): Promise<VoxelTotals>
+}
+
+type Store = zarr.FetchStore | FolderStore
+type Root = zarr.Location<Store>
+
+export interface OpenOptions {
+  fetch?: typeof fetch
+}
+
+export async function openVoxelStore(
+  source: string | FileSystemDirectoryHandle,
+  options: OpenOptions = {},
+): Promise<VoxelStore> {
+  const href =
+    typeof source === 'string'
+      ? new URL(source, typeof location === 'undefined' ? undefined : location.href).href
+      : source.name
+  const store: Store =
+    typeof source === 'string'
+      ? new zarr.FetchStore(href, options.fetch ? { fetch: options.fetch } : {})
+      : new FolderStore(source)
+  const error = (message: string): Error => new Error(`the store at ${href}: ${message}`)
+  const root = zarr.root(store)
+  const attrs = await groupAttributes(root, '', error)
+  const head = rootMeta(attrs, error)
+  const T = head.times.length
+
+  const arrays = new Map<string, Promise<zarr.Array<zarr.DataType, Store>>>()
+  const openArray = (path: string): Promise<zarr.Array<zarr.DataType, Store>> => {
+    let found = arrays.get(path)
+    if (!found) {
+      found = zarr.open.v3(root.resolve(path), { kind: 'array' }).catch((e: unknown) => {
+        arrays.delete(path)
+        throw error(`cannot open ${path}: ${String(e)}`)
+      })
+      arrays.set(path, found)
+    }
+    return found
+  }
+
+  const image = async (name: string, kind: 'field' | 'property'): Promise<VoxelImage> => {
+    const group = `${kind === 'field' ? 'fields' : 'properties'}/${name}`
+    const ga = await groupAttributes(root, group, error)
+    const datasets = multiscaleDatasets(ga, group, error)
+    let units: string | undefined
+    const levels: VoxelLevel[] = await Promise.all(
+      datasets.map(async (path, level) => {
+        const array = await openArray(`${group}/${path}`)
+        const la = array.attrs as Record<string, unknown>
+        if (typeof la.units === 'string') units = la.units
+        const shape = array.shape
+        const want = kind === 'field' ? 4 : 3
+        if (shape.length !== want) {
+          throw error(`${group}/${path} has ${String(shape.length)} axes, not ${String(want)}`)
+        }
+        return levelMeta(kind, level, head.grid.voxelUm * 2 ** level, shape, la, T)
+      }),
+    )
+    return { name, kind, levels, ...(units !== undefined ? { units } : {}) }
+  }
+
+  const [fields, properties] = await Promise.all([
+    Promise.all(head.fields.map((n) => image(n, 'field'))),
+    Promise.all(head.properties.map((n) => image(n, 'property'))),
+  ])
+  const meta: VoxelMeta = {
+    href,
+    grid: head.grid,
+    times: head.times,
+    fields,
+    properties,
+    mriLevel: head.mriLevel,
+  }
+
+  const chunk: VoxelStore['chunk'] = async (name, level, t, brick, signal) => {
+    const img = imageOf(meta, name)
+    const lv = img?.levels[level]
+    if (!img || !lv) throw error(`no level ${String(level)} of ${name}`)
+    const group = `${img.kind === 'field' ? 'fields' : 'properties'}/${name}`
+    const array = await openArray(`${group}/${String(level)}`)
+    if (!array.is('float32')) throw error(`${group}/${String(level)} is not float32`)
+    const coords =
+      img.kind === 'field' ? [t ?? 0, brick[2], brick[1], brick[0]] : [...brick].reverse()
+    let got: zarr.Chunk<'float32'>
+    try {
+      got = await array.getChunk(coords, signal ? { signal } : {})
+    } catch (e) {
+      if (signal?.aborted) throw e
+      throw error(
+        `cannot read the chunk ${coords.join(',')} of ${group}/${String(level)}: ${String(e)}`,
+      )
+    }
+    return toBrick(got, lv, brick)
+  }
+
+  let vesselsRead: Promise<Vessels | undefined> | undefined
+  const vessels = (): Promise<Vessels | undefined> =>
+    (vesselsRead ??= readVessels(root, openArray, error))
+
+  const vesselValues = async (field: string, t: number): Promise<Float32Array | undefined> => {
+    let array: zarr.Array<zarr.DataType, Store>
+    try {
+      array = await openArray(`vessels/${field}`)
+    } catch {
+      return undefined
+    }
+    if (!array.is('float32')) return undefined
+    const got = await zarr.get(array, [t, null])
+    return got.data
+  }
+
+  let totalsRead: Promise<VoxelTotals> | undefined
+  const totals = (): Promise<VoxelTotals> => (totalsRead ??= readTotals(root, openArray, error))
+
+  return { meta, chunk, vessels, vesselValues, totals }
+}
+
+/** The chunk as a 64^3 brick: padded with NaN past the grid's edge; all NaN reads `'absent'`. */
+function toBrick(
+  got: zarr.Chunk<'float32'>,
+  level: VoxelLevel,
+  brick: [number, number, number],
+): Float32Array | 'absent' {
+  const n = got.shape.length
+  const d = got.shape[n - 3] ?? 0
+  const h = got.shape[n - 2] ?? 0
+  const w = got.shape[n - 1] ?? 0
+  const sz = got.stride[n - 3] ?? 0
+  const sy = got.stride[n - 2] ?? 0
+  const sx = got.stride[n - 1] ?? 0
+  const s = level.shape
+  const dims = [s[s.length - 1] ?? 0, s[s.length - 2] ?? 0, s[s.length - 3] ?? 0]
+  const out = new Float32Array(BRICK * BRICK * BRICK).fill(NaN)
+  let any = false
+  for (let z = 0; z < Math.min(d, BRICK); z++) {
+    if (brick[2] * BRICK + z >= (dims[2] ?? 0)) break
+    for (let y = 0; y < Math.min(h, BRICK); y++) {
+      if (brick[1] * BRICK + y >= (dims[1] ?? 0)) break
+      for (let x = 0; x < Math.min(w, BRICK); x++) {
+        if (brick[0] * BRICK + x >= (dims[0] ?? 0)) break
+        const v = got.data[z * sz + y * sy + x * sx] ?? NaN
+        out[(z * BRICK + y) * BRICK + x] = v
+        if (v === v) any = true
+      }
+    }
+  }
+  return any ? out : 'absent'
+}
+
+async function groupAttributes(
+  root: Root,
+  path: string,
+  error: (message: string) => Error,
+): Promise<Record<string, unknown>> {
+  try {
+    const group = await zarr.open.v3(path === '' ? root : root.resolve(path), { kind: 'group' })
+    return group.attrs
+  } catch (e) {
+    throw error(`cannot open the group ${path === '' ? '/' : path}: ${String(e)}`)
+  }
+}
+
+/** The paths of an image's levels, finest first, from its OME-Zarr multiscales. */
+function multiscaleDatasets(
+  attrs: Record<string, unknown>,
+  group: string,
+  error: (message: string) => Error,
+): string[] {
+  const ome = attrs.ome as { multiscales?: { datasets?: { path?: unknown }[] }[] } | undefined
+  const datasets = ome?.multiscales?.[0]?.datasets
+  if (!Array.isArray(datasets) || datasets.length === 0) {
+    throw error(`${group} has no OME-Zarr multiscales`)
+  }
+  return datasets.map((d, k) => (typeof d.path === 'string' ? d.path : String(k)))
+}
+
+type OpenArray = (path: string) => Promise<zarr.Array<zarr.DataType, Store>>
+
+async function wholeFloat64(openArray: OpenArray, path: string): Promise<Float64Array> {
+  const array = await openArray(path)
+  if (!array.is('float64')) throw new Error(`${path} is ${array.dtype}, not float64`)
+  return (await zarr.get(array, null)).data
+}
+
+async function readVessels(
+  root: Root,
+  openArray: OpenArray,
+  error: (message: string) => Error,
+): Promise<Vessels | undefined> {
+  let attrs: Record<string, unknown>
+  try {
+    attrs = (await zarr.open.v3(root.resolve('vessels'), { kind: 'group' })).attrs
+  } catch {
+    return undefined
+  }
+  const trees = attrs.trees
+  if (!Array.isArray(trees) || !trees.every((t): t is string => typeof t === 'string')) {
+    throw error('vessels has no attribute trees, the names of the trees')
+  }
+  const [start, end, radius, treeArray] = await Promise.all([
+    wholeFloat64(openArray, 'vessels/start'),
+    wholeFloat64(openArray, 'vessels/end'),
+    wholeFloat64(openArray, 'vessels/radius'),
+    openArray('vessels/tree'),
+  ])
+  let tree: Uint32Array | undefined
+  for (const dtype of ['uint8', 'uint16', 'uint32'] as const) {
+    if (treeArray.is(dtype)) tree = Uint32Array.from((await zarr.get(treeArray, null)).data)
+  }
+  if (!tree) throw error(`vessels/tree is ${treeArray.dtype}, not an unsigned integer`)
+  const n = radius.length
+  if (start.length !== 3 * n || end.length !== 3 * n || tree.length !== n) {
+    throw error('vessels: start, end, radius and tree are of different lengths')
+  }
+  return { start, end, radius, tree, trees }
+}
+
+async function readTotals(
+  root: Root,
+  openArray: OpenArray,
+  error: (message: string) => Error,
+): Promise<VoxelTotals> {
+  let names: string[]
+  try {
+    const attrs = (await zarr.open.v3(root.resolve('totals'), { kind: 'group' })).attrs
+    const n = (attrs as Record<string, unknown>).names
+    names = Array.isArray(n) ? n.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return { time: new Float64Array(), series: [] }
+  }
+  const time = await wholeFloat64(openArray, 'totals/time')
+  const series = await Promise.all(
+    names.map(async (name) => {
+      const array = await openArray(`totals/${name}`)
+      if (!array.is('float64')) throw error(`totals/${name} is not float64`)
+      const values = (await zarr.get(array, null)).data
+      if (values.length !== time.length) {
+        throw error(
+          `totals/${name} has ${String(values.length)} values for ${String(time.length)} times`,
+        )
+      }
+      const a = array.attrs as Record<string, unknown>
+      return {
+        name,
+        units: typeof a.units === 'string' ? a.units : '',
+        description: typeof a.description === 'string' ? a.description : '',
+        values,
+      }
+    }),
+  )
+  return { time, series }
+}

@@ -3,6 +3,7 @@
 [Open the viewer](viewer/app/index.html){ .md-button .md-button--primary }
 [Open the 3D example](viewer/app3d/index.html){ .md-button }
 [Open the vessel tree example](viewer/vessels/index.html){ .md-button }
+[Open the voxel viewer](viewer/voxel/index.html){ .md-button }
 { .button-row }
 
 The viewer (`viewer/`) shows the results of slidesim in the browser: the fields and cell values of
@@ -29,7 +30,13 @@ The page's element names that view, and a link to the page with [URL
 parameters](#url-parameters) shows another one of the example:
 
 ```html
-<slidesim-viewer result="example/result.zarr" vars="S,P" time="960" plines="1" arrows="1">
+<slidesim-viewer
+  result="example/result.zarr"
+  vars="S,P"
+  time="960"
+  plines="1"
+  arrows="1"
+>
 </slidesim-viewer>
 ```
 
@@ -104,7 +111,13 @@ model as it was. The store's `run` group also records the simulator commit, mode
 and solver settings. Its element:
 
 ```html
-<slidesim-viewer result="example/result.zarr" vars="SI" time="300" view="3d" slice="z:10500">
+<slidesim-viewer
+  result="example/result.zarr"
+  vars="SI"
+  time="300"
+  view="3d"
+  slice="z:10500"
+>
 </slidesim-viewer>
 ```
 
@@ -121,6 +134,53 @@ It takes the [URL parameters](#url-parameters) of the other pages:
 [vessels-close]: viewer/vessels/index.html?cam=14000,16000,10500,-45,50,60000
 [vessels-60]: viewer/vessels/index.html?time=60&vars=ged,SI
 [vessels-slice]: viewer/vessels/index.html?view=2d&slice=y:50000&vars=SI
+
+## The voxel viewer
+
+[The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
+element `<slidesim-voxel-viewer>`) shows the `result/3` stores of the voxel engine
+([Result store](methods/voxel/store.md)): the fields over time and the fixed properties of a grid
+of any size. Its page on the site opens a run of the trees study at 1000 um
+(`testdata/studies/voxels/vessels_10_ged_trees.study.json`, 200,000 voxels), which the site's build
+makes.
+
+A store opens from a URL (`?store=`, several comma separated; the server must answer byte ranges,
+as the chunks of a sharded store are read as ranges of its shards) or from a local folder
+(**Open folder**, Chrome and Edge), so that a store of many gigabytes opens without a server.
+`node scripts/serve.ts <directory> <port>` (in `viewer/`) serves a directory with ranges.
+
+Panels show one image each, a field or a property, as a **volume** (ray marched, the camera turned
+by a drag and zoomed by the wheel) or a **slice** (one plane along x, y or z, panned by a drag and
+zoomed by the wheel). The panels share the time, the camera and the slice positions (um); a panel of
+a store on another grid says so. A slice view's pan and zoom are kept per axis. The time slider and **Play** step through the output times.
+Each panel's legend states its colour range and scale: by default over all output times, from the
+value ranges the store records per level (no voxel read), on a log scale where the typical output
+time spans more than three decades; the **log** box switches it. A pointer over a slice reads the
+value under it and the level it is drawn from. A volume panel draws the vessel trees as lines,
+coloured by the lumen concentration of its field. Below the panels a plot shows the time courses
+of `totals/` (the excreted amount at the biliary root first where the store has it).
+
+The viewer streams the pyramids as a slide viewer streams tiles: each frame asks for the bricks
+(64^3 voxels of one level and time) its panels show, the coarsest level first so that every panel
+draws at once, then finer levels down to about one voxel per screen pixel, nearest first; workers
+decode them; a fixed GPU atlas (`?budget=` MiB, default 256) holds them, and the shaders draw each
+pixel from the finest brick resident, a coarser one standing in until it arrives. A frame never
+waits for data, and neither the frame's cost nor the memory held grows with the store. While the
+camera moves, the volume draws two levels coarser. The view state is kept in the URL (`?v=`).
+
+Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the hepatobiliary runs of
+set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
+machine's integrated Intel GPU (gen-12lp, Alder Lake). A new time is gated on the best of three
+new times: the bricks are fetched and decoded on the CPU, which other processes share:
+
+| Gate                           | Budget | 200 um | 100 um |
+| ------------------------------ | ------ | ------ | ------ |
+| First picture                  | 1 s    | 0.31 s | 0.33 s |
+| Frame while turning            | 16 ms  | 6.4 ms | 5.6 ms |
+| New time, coarse               | 100 ms | 43 ms  | 30 ms  |
+| New time, every brick wanted   | 1 s    | 0.35 s | 0.44 s |
+| Slice move, first frame        | 50 ms  | 3.8 ms | 10 ms  |
+| Slice move, every brick wanted | 0.5 s  | 22 ms  | 26 ms  |
 
 ## What it shows
 
@@ -591,8 +651,12 @@ chunks load beside it). A page embeds it as the viewer's page does:
 
 ```html
 <script type="module" src="viewer/slidesim-viewer.js"></script>
-<slidesim-viewer result="example/result.zarr" vars="S,P" time="960"
-                 style="height: 600px"></slidesim-viewer>
+<slidesim-viewer
+  result="example/result.zarr"
+  vars="S,P"
+  time="960"
+  style="height: 600px"
+></slidesim-viewer>
 ```
 
 Its attributes (and properties of the same names) are `result` and `slide`, URLs relative to the
@@ -725,7 +789,6 @@ portal and central veins of the mesh (the tag outlines) lie on the vessels of th
 fitted view and zoomed in on a few vessels near the borders of the tissue, and that no tile borders
 show while zooming through the levels. Screenshots of a real slide stay local: the slide data is
 private.
-
 
 ## Browser support
 
