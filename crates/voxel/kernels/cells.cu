@@ -232,15 +232,21 @@ __device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
             counted.projection = fmax(counted.projection, moved);
         }
     }
+    // The bile's term of the law as the bile holds it after the write-back.
+    double bile_held = 0.0;
     if (bile) {
         // The bile takes the model's bile species as it is: not negative, its amount exact.
         const double after = a.volume * (double)y[CELL_BILE_LINK];
         const REAL ub = after <= 0.0 ? (REAL)0 : (REAL)(after / bile_storage);
         a.bile_u[bs] = ub;
+        bile_held = (double)y[CELL_BILE_LINK];
         if (CELL_SINGLE) {
             const long long written = cell_units(after, a.bile_scale, a.bile_overflow);
             a.bile_amount[bs] = written;
             counted.bile_taken = bile_units - written;
+            // In fixed point the bile holds its rounded amount, which the next split step reads:
+            // the blood takes the rounding, so the voxel's pool keeps it.
+            bile_held = (double)written / a.bile_scale / a.volume;
         }
     }
     double rest = 0.0, w_link = 0.0;
@@ -249,7 +255,7 @@ __device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
         if (k == CELL_LINK) {
             w_link = CELL_LAW_W[i];
         } else {
-            rest += CELL_LAW_W[i] * (double)y[k];
+            rest += CELL_LAW_W[i] * (k == CELL_BILE_LINK ? bile_held : (double)y[k]);
         }
     }
     const double blood = a.volume * (totals[0] - rest) / w_link;

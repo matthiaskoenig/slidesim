@@ -227,7 +227,9 @@ pub enum VoxelError {
     /// concentrations rose far past the largest its scale was set for, so its values cannot be
     /// trusted. Double precision has no fixed point.
     #[error(
-        "the amounts of field '{field}' in single precision left the range of their fixed point          between {from} s and {to} s: its concentrations rose far past {c_max} mM, the largest          its scale holds; run the study in double precision (voxel.precision \"double\")"
+        "the amounts of field '{field}' in single precision left the range of their fixed point \
+         between {from} s and {to} s: its concentrations rose far past {c_max} mM, the largest \
+         its scale holds; run the study in double precision (voxel.precision \"double\")"
     )]
     FixedPoint {
         /// The id of the field.

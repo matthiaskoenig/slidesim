@@ -200,7 +200,9 @@ leaves both linked species alone, the bile takes the model's bile species exactl
 B' = H\, y_b, \qquad u_b' = \frac{B'}{S_b} \quad (0 \text{ where } B' \le 0),
 \]
 
-and the blood the rest of the law, \(A'\) above with \(b\) among the law's other states. In
+and the blood the rest of the law, \(A'\) above with \(b\) among the law's other states (in
+single precision at the amount the bile holds after its write-back below, so the blood takes the
+bile's rounding and the voxel's pool keeps it). In
 single precision on a device the bile's amount is written back as \(\text{rint}(2^{e_b} B')\) in
 the bile transport's fixed point and its exchange booked in its units, as the blood's; the scale
 of that fixed point takes the bile up to 128 times the blood's largest concentration, and an
