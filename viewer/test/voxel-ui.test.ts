@@ -146,6 +146,9 @@ describe('state', () => {
         { store: 0, image: 'c', view: 'iso', axis: 2, colormap: 'grey', iso: ['x'] },
         { store: 0, image: 'd', view: 'slice', axis: 2, colormap: 'grey', lines: 3 },
         { store: 0, image: 'e', view: 'volume', axis: 2, colormap: 'grey', cut: 'yes' },
+        { store: 0, image: 'f', view: 'iso', axis: 2, colormap: 'grey', iso: [] },
+        { store: 0, image: 'g', view: 'iso', axis: 2, colormap: 'grey', iso: [1, 2, 3, 4, 5] },
+        { store: 0, image: 'h', view: 'slice', axis: 2, colormap: 'grey', flow: { lines: 1 } },
       ],
     })
     const panels = decodeState(text).panels

@@ -106,7 +106,9 @@ fn fsLines(in: Out) -> @location(0) vec4f {
   for (var k = 0u; k < min(lines.count, 32u); k++) {
     d = min(d, abs(v - lines.levels[k / 4u][k % 4u]));
   }
-  let coverage = clamp(0.5 * lines.widthPx + 0.5 - d / w, 0.0, 1.0);
+  // a value that does not change across the pixel: on a line only where it is the level itself
+  let px = select(d / w, select(1e9, 0.0, d == 0.0), !(w > 0.0));
+  let coverage = clamp(0.5 * lines.widthPx + 0.5 - px, 0.0, 1.0);
   if (!(coverage > 0.0) || isNan(v)) {
     discard;
   }

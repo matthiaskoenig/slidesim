@@ -70,7 +70,7 @@ export class Arrows {
   ): void {
     const device = this.#device
     const n = Math.min(MAX_ARROWS, grid.counts[0] * grid.counts[1])
-    for (const t of tables) t.sync(device, level, this.#atlas.axes[0], this.#atlas.axes[1])
+    for (const t of tables) t.syncKeeping(device, this.#atlas.axes[0], this.#atlas.axes[1])
     const lineBytes = Math.max(16, n * 6 * 16)
     if (!this.#lines || this.#lines.size < lineBytes) {
       this.#lines?.destroy()
@@ -137,6 +137,11 @@ export class Arrows {
 
   draw(pass: GPURenderPassEncoder, frame: FlowFrame): void {
     if (this.#lines) this.#drawer.draw(pass, this.#lines, this.#count * 6, frame)
+  }
+
+  /** The GPU memory of its buffers, bytes. */
+  get bytes(): number {
+    return (this.#lines?.size ?? 0) + (this.#samples?.size ?? 0)
   }
 
   destroy(): void {

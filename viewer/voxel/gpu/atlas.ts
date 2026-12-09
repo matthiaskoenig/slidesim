@@ -34,6 +34,8 @@ export class PageTable {
   readonly minUm: [number, number, number]
   readonly voxelUm: number
   #dirty = true
+  /** The finest level the last view drawing the table asked for. */
+  #finest = 0
 
   constructor(
     device: GPUDevice,
@@ -88,8 +90,23 @@ export class PageTable {
     return i < 0 ? NOT_RESIDENT : (this.entries[i] ?? NOT_RESIDENT)
   }
 
+  /**
+   * Writes the entries and the uniform as they are, the finest level the last view asked for kept
+   * (a pass that reads levels of its own, the iso-surfaces' and the flow's, so never changes what
+   * the panels draw).
+   */
+  syncKeeping(device: GPUDevice, slotsX: number, slotsY: number): void {
+    this.sync(device, this.#finest, slotsX, slotsY)
+  }
+
+  /** The finest level the last view drawing the table asked for. */
+  get finest(): number {
+    return this.#finest
+  }
+
   /** Writes the entries and the uniform for a view drawing levels from `finest` on. */
   sync(device: GPUDevice, finest: number, slotsX: number, slotsY: number): void {
+    this.#finest = finest
     if (this.#dirty) {
       device.queue.writeBuffer(this.buffer, 0, this.entries)
       this.#dirty = false

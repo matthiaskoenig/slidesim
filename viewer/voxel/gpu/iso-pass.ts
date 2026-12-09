@@ -9,6 +9,8 @@ import { marchingTable } from './marching'
 import drawCode from './shaders/iso.wgsl?raw'
 import marchCode from './shaders/marching-cubes.wgsl?raw'
 
+/** The most bricks one build marches (a dispatch's z of 16 workgroups per brick). */
+export const MAX_ISO_BRICKS = 4095
 /** The most iso values at once. */
 export const MAX_ISO_LEVELS = 4
 /** The most vertices the buffer holds (3 per triangle, 16 bytes each: 48 MiB). */
@@ -45,9 +47,18 @@ export class IsoPass {
   /** The values of the last build, which the draw colours by. */
   #values: number[] = []
 
-  constructor(device: GPUDevice, atlas: Atlas, format: GPUTextureFormat) {
+  /** The vertices the buffer holds, a multiple of 3. */
+  readonly capacity: number
+
+  constructor(
+    device: GPUDevice,
+    atlas: Atlas,
+    format: GPUTextureFormat,
+    capacity: number = ISO_CAPACITY,
+  ) {
     this.#device = device
     this.#atlas = atlas
+    this.capacity = Math.max(3, 3 * Math.floor(capacity / 3))
     const march = device.createShaderModule({
       label: 'voxel marching cubes',
       code: ATLAS_WGSL + marchCode,
@@ -85,19 +96,19 @@ export class IsoPass {
     device.queue.writeBuffer(this.#cases, 0, table)
     this.#vertices = device.createBuffer({
       label: 'voxel iso vertices',
-      size: ISO_CAPACITY * 16,
+      size: this.capacity * 16,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     })
     this.#indirect = device.createBuffer({
       label: 'voxel iso draw',
-      size: 16,
+      size: 32,
       usage:
         GPUBufferUsage.STORAGE |
         GPUBufferUsage.INDIRECT |
         GPUBufferUsage.COPY_DST |
         GPUBufferUsage.COPY_SRC,
     })
-    device.queue.writeBuffer(this.#indirect, 0, new Uint32Array([0, 1, 0, 0]))
+    device.queue.writeBuffer(this.#indirect, 0, new Uint32Array([0, 1, 0, 0, 0, 0, 0, 0]))
     this.#draw = device.createBuffer({
       label: 'voxel iso draw uniform',
       size: DRAW_BYTES,
@@ -118,15 +129,15 @@ export class IsoPass {
   ): void {
     const device = this.#device
     this.#values = values.slice(0, MAX_ISO_LEVELS)
-    table.sync(device, level, this.#atlas.axes[0], this.#atlas.axes[1])
-    device.queue.writeBuffer(this.#indirect, 0, new Uint32Array([0, 1, 0, 0]))
-    const list = bricks.slice(0, 4095)
+    table.syncKeeping(device, this.#atlas.axes[0], this.#atlas.axes[1])
+    device.queue.writeBuffer(this.#indirect, 0, new Uint32Array([0, 1, 0, 0, 0, 0, 0, 0]))
+    const list = bricks.slice(0, MAX_ISO_BRICKS)
     const data = new ArrayBuffer(BUILD_BYTES)
     const u = new Uint32Array(data)
     const f = new Float32Array(data)
     u[0] = level
     u[1] = this.#values.length
-    u[2] = ISO_CAPACITY
+    u[2] = this.capacity
     u[3] = list.length
     f.set(this.#values, 4)
     device.queue.writeBuffer(this.#build, 0, data)
@@ -179,21 +190,30 @@ export class IsoPass {
     device.queue.submit([encoder.finish()])
   }
 
-  /** The vertices the last build made (3 per triangle; at most [`ISO_CAPACITY`]). */
-  async vertexCount(): Promise<number> {
+  /**
+   * The vertices of the last build: drawn (at most [`IsoPass.capacity`]) and made (more where the
+   * buffer was full: the surfaces are cut).
+   */
+  async counts(): Promise<{ drawn: number; made: number }> {
     const device = this.#device
     const count = device.createBuffer({
-      size: 16,
+      size: 32,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     })
     const encoder = device.createCommandEncoder()
-    encoder.copyBufferToBuffer(this.#indirect, 0, count, 0, 16)
+    encoder.copyBufferToBuffer(this.#indirect, 0, count, 0, 32)
     device.queue.submit([encoder.finish()])
     await count.mapAsync(GPUMapMode.READ)
-    const n = new Uint32Array(count.getMappedRange())[0] ?? 0
+    const u = new Uint32Array(count.getMappedRange())
+    const out = { drawn: u[0] ?? 0, made: u[4] ?? 0 }
     count.unmap()
     count.destroy()
-    return n
+    return out
+  }
+
+  /** The vertices the last build drew. */
+  async vertexCount(): Promise<number> {
+    return (await this.counts()).drawn
   }
 
   /** The vertices of the last build (x, y, z, the level's index per vertex), for the tests. */

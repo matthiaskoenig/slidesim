@@ -11,9 +11,19 @@ type Vec3 = [number, number, number]
 const DIMS: Vec3 = [128, 64, 8]
 
 export interface FlowHarness {
-  init(velocity: Vec3): Promise<void>
+  /** `nanFromX`: the velocity NaN (no tissue) from that x on, um. */
+  init(velocity: Vec3, nanFromX?: number): Promise<void>
   /** The segments of the lines through `seeds`: x, y, z, speed per vertex; and the ms taken. */
-  trace(seeds: number[], steps: number, stepUm: number): Promise<{ segments: number[]; ms: number }>
+  trace(
+    seeds: number[],
+    steps: number,
+    stepUm: number,
+    level?: number,
+  ): Promise<{ segments: number[]; ms: number }>
+  /** Syncs x's table for a view drawing from `finest`, as a panel does. */
+  syncFinest(finest: number): void
+  /** The finest level x's table uniform holds now. */
+  finest(): Promise<number>
   /** The velocity sampled at each arrow of the plane z = `z` on a grid of `nu` x `nv` points. */
   arrows(z: number, nu: number, nv: number, spacingUm: number): Promise<number[]>
 }
@@ -29,7 +39,7 @@ let atlas: Atlas | undefined
 let tables: VelocityTables | undefined
 
 window.voxelFlow = {
-  async init(velocity) {
+  async init(velocity, nanFromX = Infinity) {
     device = await acquireDevice()
     atlas = await Atlas.create(device, 8 * 1024 ** 2)
     const gpu = device
@@ -42,21 +52,32 @@ window.voxelFlow = {
         const data = new Float32Array(64 ** 3).fill(NaN)
         for (let z = 0; z < DIMS[2]; z++)
           for (let y = 0; y < DIMS[1]; y++)
-            for (let x = 0; x < 64; x++) data[(z * 64 + y) * 64 + x] = velocity[a] ?? 0
+            for (let x = 0; x < 64; x++) {
+              const inside = bx * 64 + x + 0.5 < nanFromX
+              data[(z * 64 + y) * 64 + x] = inside ? (velocity[a] ?? 0) : NaN
+            }
         atlas.upload(table, 0, [bx, 0, 0], data, 0)
       }
     }
     tables = made
   },
-  async trace(seeds, steps, stepUm) {
+  async trace(seeds, steps, stepUm, level = 0) {
     if (!device || !atlas || !tables) throw new Error('init first')
     const lines = new FlowLines(device, atlas, 'rgba8unorm')
     const start = performance.now()
-    lines.trace(tables, 0, new Float32Array(seeds), steps, stepUm)
+    lines.trace(tables, level, new Float32Array(seeds), steps, stepUm)
     const segments = await lines.read()
     const ms = performance.now() - start
     lines.destroy()
     return { segments: [...segments], ms }
+  },
+  syncFinest(finest) {
+    if (!device || !atlas || !tables) throw new Error('init first')
+    tables[0].sync(device, finest, atlas.axes[0], atlas.axes[1])
+  },
+  finest() {
+    if (!tables) throw new Error('init first')
+    return Promise.resolve(tables[0].finest)
   },
   async arrows(z, nu, nv, spacingUm) {
     if (!device || !atlas || !tables) throw new Error('init first')

@@ -20,10 +20,13 @@ test.afterEach(() => {
   expect(errors).toEqual([])
 })
 
-async function open(page: Page): Promise<void> {
+async function open(page: Page, nanFromX?: number, capacity?: number): Promise<void> {
   await page.goto('/e2e/harness/voxel-iso.html')
   await page.waitForFunction(() => 'voxelIso' in window)
-  await page.evaluate(() => window.voxelIso.init())
+  await page.evaluate(({ nanFromX, capacity }) => window.voxelIso.init(nanFromX, capacity), {
+    nanFromX,
+    capacity,
+  })
 }
 
 /** The triangles of `vertices` (x, y, z, level per vertex). */
@@ -75,5 +78,28 @@ test('the_iso_surface_of_a_linear_field_is_its_plane', async ({ page }) => {
     expect(Math.abs((areas.get(k) ?? 0) - expected) / expected, `level ${String(k)}`).toBeLessThan(
       1e-3,
     )
+  }
+})
+
+test('no_surface_crosses_a_voxel_without_tissue', async ({ page }) => {
+  // no tissue from x = 60 um on: the plane of 40 (x from 44 to 78 um) stops at the last cell
+  // whose corners all hold tissue, x <= 59.5 um
+  await open(page, 60)
+  const { vertices } = await page.evaluate(() => window.voxelIso.build([40]))
+  const all = triangles(vertices)
+  expect(all.length).toBeGreaterThan(50)
+  for (const t of all) for (const p of t.p) expect(p[0]).toBeLessThanOrEqual(59.5 + 1e-4)
+})
+
+test('a_full_buffer_keeps_whole_triangles_of_the_new_build_and_says_so', async ({ page }) => {
+  // a buffer of 300 vertices: the plane of 40 fills it; the plane of 60 built next fills it again,
+  // every vertex on the new plane (none left of the first build), and the build says it was cut
+  await open(page, undefined, 300)
+  await page.evaluate(() => window.voxelIso.build([40]))
+  const { vertices, truncated } = await page.evaluate(() => window.voxelIso.build([60]))
+  expect(truncated).toBe(true)
+  expect(vertices.length).toBe(300 * 4)
+  for (const t of triangles(vertices)) {
+    for (const p of t.p) expect(Math.abs(linear(p) - 60)).toBeLessThan(1e-2)
   }
 })

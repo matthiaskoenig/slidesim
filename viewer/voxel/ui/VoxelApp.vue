@@ -36,6 +36,8 @@ const error = ref('')
 const state = reactive<ViewState>(decodeState(props.v))
 const levels = ref<(number | undefined)[]>([])
 const probes = ref<string[]>([])
+/** What the engine says of each panel's layers (a cut iso-surface). */
+const notes = ref<string[]>([])
 const totals = shallowRef<VoxelTotals>()
 const series = ref('')
 const playing = ref(false)
@@ -347,6 +349,8 @@ function drawFrame(e: VoxelEngine): void {
     e.frame(views, prefetch)
     const next = ids.map((id) => e.levelOf(id))
     if (next.some((l, k) => l !== levels.value[k])) levels.value = next
+    const said = ids.map((id) => e.noteOf(id))
+    if (said.some((n, k) => n !== notes.value[k])) notes.value = said
     const s = e.stats()
     const t = s.deviceLost
       ? `the GPU was lost (${s.deviceLost}): reload, with a smaller ?budget= (MiB) where it repeats`
@@ -410,6 +414,11 @@ const hook = {
   rangeOf: (i: number) => {
     const panel = state.panels[i]
     return panel ? rangeOf(panel).range : undefined
+  },
+  /** Whether panel `i`'s last frame drew iso-surfaces. */
+  isoShown: (i: number) => {
+    const id = ids[i]
+    return id !== undefined && engine.value ? engine.value.isoShown(id) : false
   },
   /** The vertices of panel `i`'s iso-surfaces. */
   isoVertices: async (i: number) => {
@@ -521,10 +530,13 @@ onBeforeUnmount(() => {
         :time="state.time"
         :range="rangeOf(panel)"
         :has-velocity="hasVelocity(panel.store)"
+        :engine-note="notes[i] ?? ''"
+        :plane="state.slice[panel.axis]"
         :iso-levels="panel.view === 'iso' ? (viewOf(panel).iso?.levels ?? []) : []"
         :other-grid="!sameGrid(metas[0], metas[panel.store])"
         :level="levels[i]"
         :probe="probes[i] ?? ''"
+        @plane="(um) => (state.slice[panel.axis] = um)"
         @change="changePanel(i, $event)"
         @remove="removePanel(i)"
         @drag="(dx, dy, view) => onDrag(i, dx, dy, view)"

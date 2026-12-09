@@ -168,12 +168,12 @@ The layers over a panel, from the panel's menu and boxes:
   inside its range, drawn over the slice, a pixel and a half wide at any zoom.
 - **Flow**: the flow lines of the tissue's Darcy velocity (the store's `velocity_x`, `velocity_y`
   and `velocity_z`), traced on the GPU by RK4 through the bricks both ways from 16 x 16 seeds on the
-  slice plane (the panel's axis, also in a volume or iso view), until they leave the tissue;
+  slice plane (the panel's axis and its plane, set in every view), until they leave the tissue;
   coloured by the speed (log, `magma`). On a slice, **arrows** show the velocity's part in the
   plane on a grid of 28 px, their length by the speed. A store written before the velocities were
   stored turns the flow off and says so.
-- **Cut** in a volume or iso view: what lies before the slice plane along the panel's axis is cut
-  away, so the inside shows.
+- **Cut** in a volume or iso view: what lies before the panel's plane along its axis is cut away,
+  so the inside shows; the panel's slider moves the plane.
 
 An iso view builds its surfaces by marching cubes on the GPU over every brick of one level (the
 finest of at most 160 bricks, a coarser one standing in until it has arrived, one level so that
@@ -201,7 +201,7 @@ new times: the bricks are fetched and decoded on the CPU, which other processes 
 | New time, every brick wanted   | 1 s    | 0.35 s | 0.44 s |
 | Slice move, first frame        | 50 ms  | 3.8 ms | 10 ms  |
 | Slice move, every brick wanted | 0.5 s  | 22 ms  | 26 ms  |
-| Iso values changed (best of 3) | 200 ms | 28 ms  |        |
+| Iso values changed (best of 3) | 200 ms | 32 ms  | 82 ms  |
 
 Flow lines from 256 seeds of 256 steps take 17 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s); the 200 um and 100 um runs above

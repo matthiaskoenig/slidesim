@@ -50,6 +50,19 @@ test.beforeAll(async () => {
   const base = fixture([80, 70, 30])
   await fixtureVoxel(join(dir, 'flow.zarr'), {
     ...base,
+    // a field written at the first time only
+    fields: [
+      ...base.fields,
+      { name: 'early', levels: 2, value, written: (_level, t) => t === 0, units: 'mM' },
+    ],
+    ...(base.vessels
+      ? {
+          vessels: {
+            ...base.vessels,
+            values: { ...base.vessels.values, early: (t: number, i: number) => t + i },
+          },
+        }
+      : {}),
     properties: [
       ...(base.properties ?? []),
       { name: 'velocity_x', levels: 2, value: () => 3, units: 'um/s' },
@@ -374,6 +387,92 @@ test('the_cutaway_cuts_the_volume_before_the_slice_plane', async ({ page }) => {
   expect((await page.evaluate(() => window.voxelViewer?.state()))?.panels[0]?.cut).toBe(true)
   expect(await page.evaluate(() => window.voxelViewer?.clipOf(0))).toEqual({
     min: [0, 0, 150],
+    max: [800, 700, 300],
+  })
+})
+
+test('pressure_lines_and_flow_on_one_slice_draw_both', async ({ page }) => {
+  await open(page, ['flow.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [
+      {
+        store: 0,
+        image: 'ged',
+        view: 'slice',
+        axis: 2,
+        colormap: 'grey',
+        lines: 'pressure',
+        flow: { lines: true },
+      },
+    ],
+  })
+  await page.waitForFunction(() => (window.voxelViewer?.stats()?.flow?.vertices ?? 0) > 0, null, {
+    timeout: 30_000,
+  })
+  await page.waitForFunction(() =>
+    (window.voxelViewer?.residentImages() ?? []).includes('pressure'),
+  )
+})
+
+test('an_iso_view_left_frees_its_buffers', async ({ page }) => {
+  await open(page, ['a.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [{ store: 0, image: 'ged', view: 'iso', axis: 2, colormap: 'viridis', iso: [300] }],
+  })
+  await page.waitForFunction(() => window.voxelViewer?.stats()?.iso?.level === 0, null, {
+    timeout: 30_000,
+  })
+  expect(await page.evaluate(() => window.voxelViewer?.stats()?.panelBytes)).toBeGreaterThan(0)
+  await page.evaluate(() => window.voxelViewer?.setPanel(0, { view: 'volume' }))
+  await page.waitForFunction(() => window.voxelViewer?.stats()?.panelBytes === 0, null, {
+    timeout: 10_000,
+  })
+})
+
+test('an_iso_view_of_a_time_not_written_shows_no_old_surfaces', async ({ page }) => {
+  await open(page, ['flow.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [{ store: 0, image: 'early', view: 'iso', axis: 2, colormap: 'viridis', iso: [300] }],
+  })
+  await page.waitForFunction(() => window.voxelViewer?.isoShown(0) === true, null, {
+    timeout: 30_000,
+  })
+  await page.evaluate(() => window.voxelViewer?.setTime(1))
+  await page.waitForFunction(() => window.voxelViewer?.isoShown(0) === false, null, {
+    timeout: 10_000,
+  })
+  await expect(page.locator('slidesim-voxel-viewer').locator('.panel-note')).toContainText(
+    'not written at this time',
+  )
+  // and it stays so
+  await page.waitForTimeout(500)
+  expect(await page.evaluate(() => window.voxelViewer?.isoShown(0))).toBe(false)
+})
+
+test('a_volume_panel_moves_its_cut_plane_along_its_axis', async ({ page }) => {
+  await open(page, ['a.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [{ store: 0, image: 'ged', view: 'volume', axis: 2, colormap: 'viridis', cut: true }],
+  })
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await viewer.locator('select[aria-label="axis"]').selectOption('0')
+  const plane = viewer.locator('input[aria-label="plane position"]')
+  await plane.fill('600')
+  await plane.dispatchEvent('input')
+  const state = await page.evaluate(() => window.voxelViewer?.state())
+  expect(state?.panels[0]?.axis).toBe(0)
+  expect(state?.slice[0]).toBe(600)
+  expect(await page.evaluate(() => window.voxelViewer?.clipOf(0))).toEqual({
+    min: [600, 0, 0],
     max: [800, 700, 300],
   })
 })

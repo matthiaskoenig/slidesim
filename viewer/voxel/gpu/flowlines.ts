@@ -257,7 +257,7 @@ export class FlowLines {
     const device = this.#device
     const n = Math.floor(seeds.length / 3)
     const half = Math.max(1, Math.floor(steps / 2))
-    for (const t of tables) t.sync(device, level, this.#atlas.axes[0], this.#atlas.axes[1])
+    for (const t of tables) t.syncKeeping(device, this.#atlas.axes[0], this.#atlas.axes[1])
     const seedData = new Float32Array(Math.max(1, n) * 4)
     for (let i = 0; i < n; i++) seedData.set(seeds.subarray(3 * i, 3 * i + 3), 4 * i)
     const lineBytes = Math.max(16, n * 2 * half * 2 * 16)
@@ -320,6 +320,11 @@ export class FlowLines {
 
   draw(pass: GPURenderPassEncoder, frame: FlowFrame, depth = false): void {
     if (this.#lines) this.#drawer.draw(pass, this.#lines, this.#count, frame, depth)
+  }
+
+  /** The GPU memory of its buffers, bytes. */
+  get bytes(): number {
+    return (this.#lines?.size ?? 0) + (this.#seeds?.size ?? 0)
   }
 
   destroy(): void {

@@ -262,7 +262,7 @@ jobs:
           (out / "voxel.scene.json").write_text(json.dumps(scene))
           study = json.loads((src / "vessels_10_ged_trees_bile.study.json").read_text())
           study["scene"] = "voxel.scene.json"
-          # the first 10 minutes (the cells on 2 CPU threads take some minutes), outputs every 10 s
+          # the first 10 minutes, outputs every 10 s
           study["time"]["end"] = 600.0
           study["time"]["outputs"] = [float(t) for t in range(0, 601, 10)]
           for image in study["voxel"]["images"]:

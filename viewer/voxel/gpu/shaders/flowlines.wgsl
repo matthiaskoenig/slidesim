@@ -205,7 +205,8 @@ fn arrows(@builtin(global_invocation_id) gid: vec3u) {
   var side = vec3f(0.0);
   side[ua] = -d[va];
   side[va] = d[ua];
-  let len = flow.spacingUm * 0.9 * (0.25 + 0.75 * normalizedSpeed(length(v.xyz)));
+  // the length by the speed in the plane, which the arrow shows (its colour the whole speed)
+  let len = flow.spacingUm * 0.9 * (0.25 + 0.75 * normalizedSpeed(speed));
   let tail = p - 0.5 * len * d;
   let tip = p + 0.5 * len * d;
   let back = tip - 0.35 * len * d;

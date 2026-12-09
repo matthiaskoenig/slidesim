@@ -52,6 +52,15 @@ export function encodeState(state: ViewState): string {
   return JSON.stringify(state)
 }
 
+function isFlow(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null) return false
+  const f = v as Record<string, unknown>
+  return (
+    (f.lines === undefined || typeof f.lines === 'boolean') &&
+    (f.arrows === undefined || typeof f.arrows === 'boolean')
+  )
+}
+
 function isPanel(v: unknown): v is PanelState {
   if (typeof v !== 'object' || v === null) return false
   const p = v as Record<string, unknown>
@@ -65,8 +74,11 @@ function isPanel(v: unknown): v is PanelState {
     (COLORMAP_NAMES as readonly unknown[]).includes(p.colormap) &&
     (p.lines === undefined || typeof p.lines === 'string') &&
     (p.iso === undefined ||
-      (Array.isArray(p.iso) && p.iso.every((l) => typeof l === 'number' && Number.isFinite(l)))) &&
-    (p.flow === undefined || (typeof p.flow === 'object' && p.flow !== null)) &&
+      (Array.isArray(p.iso) &&
+        p.iso.length >= 1 &&
+        p.iso.length <= 4 &&
+        p.iso.every((l) => typeof l === 'number' && Number.isFinite(l)))) &&
+    (p.flow === undefined || isFlow(p.flow)) &&
     (p.cut === undefined || typeof p.cut === 'boolean')
   )
 }

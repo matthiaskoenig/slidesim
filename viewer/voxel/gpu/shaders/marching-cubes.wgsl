@@ -2,7 +2,9 @@
 // cell of eight voxel centres, the cells whose low corner lies in a brick of `bricks`, its corners
 // read across brick borders (voxelAt). A cell with a NaN corner (no tissue) makes nothing. Each
 // level's triangles are appended to `vertices` (x, y, z in um, the level's index) through the
-// vertex count of an indirect draw, until the buffer is full; `finish` caps the count there.
+// vertex count of an indirect draw, whole triangles while the buffer has room (its capacity a
+// multiple of 3, so every vertex below it is this build's); `finish` keeps the count made in
+// `draw[4]` and caps the drawn count at the capacity.
 
 struct Build {
   level: u32,
@@ -16,7 +18,7 @@ struct Build {
 @group(0) @binding(1) var<storage, read> brickList: array<vec4u>;
 @group(0) @binding(2) var<storage, read> cases: array<i32>;
 @group(0) @binding(3) var<storage, read_write> vertices: array<vec4f>;
-@group(0) @binding(4) var<storage, read_write> draw: array<atomic<u32>, 4>;
+@group(0) @binding(4) var<storage, read_write> draw: array<atomic<u32>, 8>;
 
 const CASE_ENTRIES: u32 = 16u;
 
@@ -65,10 +67,7 @@ fn march(@builtin(global_invocation_id) gid: vec3u) {
       n++;
     }
     let base = atomicAdd(&draw[0], n);
-    if (base + n > build.capacity) {
-      continue;
-    }
-    for (var t = 0u; t < n; t++) {
+    for (var t = 0u; t < n && base + (t / 3u) * 3u + 3u <= build.capacity; t++) {
       let e = u32(cases[index * CASE_ENTRIES + t]);
       let a = EDGE_A[e];
       let b = EDGE_B[e];
@@ -79,9 +78,10 @@ fn march(@builtin(global_invocation_id) gid: vec3u) {
   }
 }
 
-// The vertex count capped at the buffer's capacity: the threads past it wrote nothing.
+// The vertices made kept in `draw[4]`, the count drawn capped at the buffer's capacity.
 @compute @workgroup_size(1)
 fn finish() {
   let n = atomicLoad(&draw[0]);
+  atomicStore(&draw[4], n);
   atomicStore(&draw[0], min(n, build.capacity));
 }

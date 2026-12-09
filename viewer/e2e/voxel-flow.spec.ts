@@ -19,10 +19,13 @@ test.afterEach(() => {
   expect(errors).toEqual([])
 })
 
-async function open(page: Page): Promise<void> {
+async function open(page: Page, nanFromX?: number): Promise<void> {
   await page.goto('/e2e/harness/voxel-flow.html')
   await page.waitForFunction(() => 'voxelFlow' in window)
-  await page.evaluate((v) => window.voxelFlow.init(v), VELOCITY)
+  await page.evaluate(({ v, nanFromX }) => window.voxelFlow.init(v, nanFromX), {
+    v: VELOCITY,
+    nanFromX,
+  })
 }
 
 test('a_uniform_channel_s_flow_lines_are_straight', async ({ page }) => {
@@ -80,4 +83,29 @@ test('arrows_equal_the_analytic_velocity', async ({ page }) => {
     }
     expect(samples[4 * i + 3]).toBe(1)
   }
+})
+
+test('flow_lines_stop_where_the_tissue_ends', async ({ page }) => {
+  // no tissue from x = 96 um on: the lines downstream end before it (a voxel's trilinear reach)
+  await open(page, 96)
+  const { segments } = await page.evaluate(() =>
+    window.voxelFlow.trace([80, 32, 4, 60, 20, 4], 128, 0.5),
+  )
+  let drawn = 0
+  for (let i = 0; i < segments.length; i += 4) {
+    if ((segments[i + 3] ?? -1) < 0) continue
+    drawn++
+    expect(segments[i] ?? NaN).toBeLessThan(96)
+  }
+  expect(drawn).toBeGreaterThan(10)
+})
+
+test('tracing_the_flow_leaves_the_tables_finest_level_alone', async ({ page }) => {
+  // a panel draws x's table from level 0; a trace at level 1 must not change what it draws
+  await open(page)
+  await page.evaluate(() => {
+    window.voxelFlow.syncFinest(0)
+  })
+  await page.evaluate(() => window.voxelFlow.trace([20, 20, 4], 8, 1, 1))
+  expect(await page.evaluate(() => window.voxelFlow.finest())).toBe(0)
 })

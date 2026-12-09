@@ -10,9 +10,12 @@ type Vec3 = [number, number, number]
 const DIMS: Vec3 = [128, 64, 8]
 
 export interface IsoHarness {
-  init(): Promise<void>
+  /** `nanFromX`: the field NaN (no tissue) from that x on, um; `capacity`: the pass's vertices. */
+  init(nanFromX?: number, capacity?: number): Promise<void>
   /** Builds the surfaces of `levels` at level 0 from bricks (0 and 1, 0, 0); their vertices. */
-  build(levels: number[]): Promise<{ vertices: number[]; ms: number }>
+  build(
+    levels: number[],
+  ): Promise<{ vertices: number[]; ms: number; made: number; truncated: boolean }>
 }
 
 declare global {
@@ -29,7 +32,7 @@ let pass: IsoPass | undefined
 const linear = (p: Vec3) => 1 + 0.5 * p[0] + 0.25 * p[1] + 0.125 * p[2]
 
 window.voxelIso = {
-  async init() {
+  async init(nanFromX = Infinity, capacity?: number) {
     device = await acquireDevice()
     atlas = await Atlas.create(device, 8 * 1024 ** 2)
     table = new PageTable(device, 'iso', [{ dims: DIMS }, { dims: [64, 32, 4] }], [0, 0, 0], 1)
@@ -40,11 +43,12 @@ window.voxelIso = {
           for (let x = 0; x < 64; x++) {
             const g: Vec3 = [bx * 64 + x, y, z]
             if (g[1] >= DIMS[1] || g[2] >= DIMS[2]) continue
-            data[(z * 64 + y) * 64 + x] = linear([g[0] + 0.5, g[1] + 0.5, g[2] + 0.5])
+            data[(z * 64 + y) * 64 + x] =
+              g[0] + 0.5 < nanFromX ? linear([g[0] + 0.5, g[1] + 0.5, g[2] + 0.5]) : NaN
           }
       atlas.upload(table, 0, [bx, 0, 0], data, 0)
     }
-    pass = new IsoPass(device, atlas, 'rgba8unorm')
+    pass = new IsoPass(device, atlas, 'rgba8unorm', capacity)
   },
   async build(levels) {
     if (!device || !table || !pass) throw new Error('init first')
@@ -54,6 +58,12 @@ window.voxelIso = {
       [1, 0, 0],
     ])
     const vertices = await pass.readVertices()
-    return { vertices: [...vertices], ms: performance.now() - start }
+    const { made } = await pass.counts()
+    return {
+      vertices: [...vertices],
+      ms: performance.now() - start,
+      made,
+      truncated: made > vertices.length / 4,
+    }
   },
 }

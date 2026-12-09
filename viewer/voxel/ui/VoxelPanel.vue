@@ -26,11 +26,16 @@ const props = defineProps<{
   isoLevels: number[]
   /** The store holds the tissue's velocity: the flow can be drawn. */
   hasVelocity: boolean
+  /** What the engine says of the panel's layers. */
+  engineNote: string
+  /** The position of the panel's plane along its axis, um (the slice, the cut, the seeds). */
+  plane: number
 }>()
 
 const emit = defineEmits<{
   change: [panel: PanelState]
   remove: []
+  plane: [um: number]
   pointer: [x: number, y: number, width: number, height: number]
   drag: [dx: number, dy: number, view: PanelViewMode]
   wheel: [factor: number, view: PanelViewMode]
@@ -50,6 +55,15 @@ const units = computed(() => {
   return m ? (imageOf(m, props.panel.image)?.units ?? '') : ''
 })
 
+/** The extent of the grid along the panel's axis, and a voxel's step, um. */
+const axisRange = computed(() => {
+  const m = meta.value
+  if (!m) return { min: 0, max: 1, step: 1 }
+  const a = props.panel.axis
+  const lo = m.grid.minUm[a]
+  return { min: lo, max: lo + m.grid.dims[a] * m.grid.voxelUm, step: m.grid.voxelUm }
+})
+
 const note = computed(() => {
   const parts: string[] = []
   const m = meta.value
@@ -61,6 +75,7 @@ const note = computed(() => {
   if (!props.hasVelocity && (props.panel.flow?.lines || props.panel.flow?.arrows)) {
     parts.push('flow: no velocity in this store (runs before the velocities were stored)')
   }
+  if (props.engineNote) parts.push(props.engineNote)
   if (props.otherGrid) {
     parts.push('another grid: the time, the camera and the slice positions (um) are shared')
   }
@@ -184,7 +199,6 @@ onBeforeUnmount(() => {
         <option value="slice">slice</option>
       </select>
       <select
-        v-if="panel.view === 'slice'"
         :value="panel.axis"
         aria-label="axis"
         @change="change({ axis: Number(($event.target as HTMLSelectElement).value) as 0 | 1 | 2 })"
@@ -193,6 +207,17 @@ onBeforeUnmount(() => {
         <option :value="1">y</option>
         <option :value="2">z</option>
       </select>
+      <input
+        class="plane"
+        type="range"
+        aria-label="plane position"
+        :title="`the ${['x', 'y', 'z'][panel.axis]} plane at ${formatNumber(plane)} um: the slice, the cut, the flow's seeds`"
+        :min="axisRange.min"
+        :max="axisRange.max"
+        :step="axisRange.step"
+        :value="plane"
+        @input="emit('plane', Number(($event.target as HTMLInputElement).value))"
+      />
       <select
         v-if="panel.view === 'slice' && pressures.length > 0"
         :value="panel.lines ?? ''"
@@ -308,6 +333,9 @@ header button {
 }
 .iso {
   width: 12em;
+}
+.plane {
+  width: 7em;
 }
 canvas {
   flex: 1;
