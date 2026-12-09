@@ -232,9 +232,10 @@ permeability](perfusion.md#the-biles-permeability)), what it fixes is their resi
 does not change with the voxel size: a set with more terminals of B puts less bile through each
 and has lower bile pressures at the same \(k\), by the well model.
 The bile's mean residence time in the tissue is \(\beta / s\), about 1040 s, which is why the
-studies of the hepatobiliary phase run 1800 s. The shipped one, `vessels_10_ged_trees_bile.study.json`
-([Example studies](../../examples.md#gadoxetate-on-the-voxel-grid)), keeps the cell studies' inflow,
-ged at 0.5 mM at A's and P's roots for the whole 1800 s: its aim is to show how ged distributes
+studies of the hepatobiliary phase run 1800 s. The shipped one,
+`vessels_10_ged_trees_bile.study.json` ([Example
+studies](../../examples.md#gadoxetate-on-the-voxel-grid)), keeps the cell studies' inflow, ged at
+0.5 mM at A's and P's roots for the whole 1800 s: its aim is to show how ged distributes
 in the tissue, between the blood, the hepatocytes and the bile, under a constant supply, not the
 signal of a bolus as the plasma clears it. The secretion is small against the blood: 0.29
 uL/min per mL of tissue against a perfusion of about 1 mL/min per mL, about \(3 \times 10^{-4}\)
@@ -261,10 +262,11 @@ set 10 at 200 um on an RTX 4090 of hu-gpu, beside the same study without the bil
 `bile`, no `ged_bile` and the model `gdeobdtpa_liver.xml`), and sets 10, 100 and 1000 at 100 um on
 an A100 80 GB each through Slurm (`scripts/slurm/bile.list`, [On a Slurm
 cluster](../../slurm.md#the-hepatobiliary-runs)), each set on its own trees with the calibrated
-perfusion and the bile's defaults (one \(k\) for every set). The 100 um runs write fewer images
-than the shipped study (`scripts/slurm/bile_100um.study.json`, [Store](store.md#the-pyramids)).
-Times in seconds, from `summary.json`; the device's peak is the run's `the steps' peak on the
-device`; the store is `du -sb result.zarr`:
+perfusion and the bile's defaults (one \(k\) for every set). Set 10000 did not run: its
+perfusion does not yet solve in single precision, which is being fixed separately. The 100 um runs
+write fewer images than the shipped study (`scripts/slurm/bile_100um.study.json`,
+[Store](store.md#the-pyramids)). Times in seconds, from `summary.json`; the device's peak is the
+run's `the steps' peak on the device`; the store is `du -sb result.zarr`:
 
 | Run | Voxels | Device peak per voxel | Blood solve | Bile solve | Transport | Cells | Output | Total | Bile pressure | Excreted at 1800 s, of the net uptake | of the inflow | Store |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -292,9 +294,9 @@ Pa on set 1000, the root at 400 Pa.
 
 The gates of the runs:
 
-- **Balance.** The fluid's balance \(Q_A + Q_P = Q_V + Q_B\) within the sum of the two solves'
-  tolerances on every run (at most 1.6e-7 against 4.2e-7, on set 1000), and every field's balance
-  residual at most 8.4e-11 in single precision.
+- **Balance.** The fluid's balance \(Q_A + Q_P = Q_V + Q_B\) within the two solves' tolerances
+  on every run (at most 1.6e-7 against 4.2e-7, on set 1000), and every field's balance residual
+  at most 8.4e-11 in single precision.
 - **Time.** The bile's solve takes at most the blood's: 0.56 against 0.55 s at 200 um, within the
   timings' noise (the run without bile took 1.64 s for the blood's), and 4.0 against 4.8 s, 9.6
   against 10.3 s and 4.9 against 5.3 s at 100 um. The bile field takes about one more advected

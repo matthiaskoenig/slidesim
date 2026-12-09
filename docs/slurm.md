@@ -228,9 +228,13 @@ bile_100um.study.json bile/1000-100um single 100 Rectangle_quad_1000
 ## The hepatobiliary runs
 
 The shipped bile study ([Gadoxetate](methods/voxel/gadoxetate.md)) on vessel sets 10, 100 and
-1000 at 100 um, one A100 80 GB each: a bile run needs some 225 bytes per voxel on the device by
-the run's early check, 45 GB at 100 um, more than an RTX 4090 or an L40S holds. Sets 100 and 1000
-come from the vessel trees' repository, their `graphs/` copied under `VESSELS_DIR`:
+1000 at 100 um, one A100 80 GB each. The run's early check, before the perfusion, counts the
+transport of the two fields with the cells and the observation as the largest need: 37.3 GB for
+set 10, 37.5 GB for set 100 and 44.0 GB for set 1000 (186.6, 187.4 and 220.1 bytes per voxel; set
+1000's well links take the rest), measured from its refusals on an RTX 4090 with 24.8 GB free. The
+runs' peaks stayed below (36.96, 37.10 and 43.63 GB), so each set also fits an L40S of 48 GB, but
+none an RTX 4090. Sets 100 and 1000 come from the vessel trees' repository, their `graphs/` copied
+under `VESSELS_DIR`:
 
 ```bash
 # On the workstation, from the directory of the trees' sets, for sets 100 and 1000:
