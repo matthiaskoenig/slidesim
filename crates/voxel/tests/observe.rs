@@ -1204,10 +1204,26 @@ fn the_mri_counts_the_agent_in_bile_with_its_share() {
     one_thread();
     // Every inner voxel of the box holds tissue 0.9 (phi 0.15, beta 0.005), 2 mM of the agent in
     // its bile and none in its blood, its lumen (the beads have none) or its cells: its R1 is
-    // the tissue's own and r1_bile beta t 2 (r1_bile the blood table's at 3 T), its R2* the
-    // tissue's own (r2*_bile 0), each the CPU's sum in the agents' order, and its signal the
-    // spoiled gradient echo of them, bit for bit. A bead voxel has no signal.
+    // the tissue's own and r1_bile beta t 2 (r1_bile gadoxetate's measured in bile, 5.6 at 3 T),
+    // its R2* the tissue's own (r2*_bile 0), each the CPU's sum in the agents' order, and its
+    // signal the spoiled gradient echo of them, bit for bit. A bead voxel has no signal.
     let protocol = bile_mri(None);
+    assert_eq!(protocol.bile_r1(), Some(5.6));
+    assert_bile_signal(protocol, 5.6);
+}
+
+#[test]
+fn a_studys_own_r1_in_bile_wins_over_the_default() {
+    one_thread();
+    // The bile field's agent gives r1.bile 4.5: the voxels' R1 takes it, not the default 5.6.
+    let mut protocol = bile_mri(None);
+    protocol.agents[1].r1.bile = Some(4.5);
+    assert_bile_signal(protocol, 4.5);
+}
+
+/// The signals of the box of tissue 0.9 with 2 mM of the agent in its bile alone, under
+/// `protocol`, are the spoiled gradient echo of r1 `r1_bile` in the bile, bit for bit.
+fn assert_bile_signal(protocol: MriProtocol, r1_bile: f64) {
     let options = VoxelOptions {
         precision: Precision::Double,
         mri: Some(protocol.clone()),
@@ -1215,7 +1231,6 @@ fn the_mri_counts_the_agent_in_bile_with_its_share() {
     };
     let with_bile = WithBile::tissue_box(0.0, 2.0, false, options);
     let c = MriConstants::of(&protocol);
-    let r1_bile = protocol.blood_r1().unwrap();
     let (signal, _) = with_bile.signals();
     let tissue = &with_bile.problem.fractions.tissue;
     let beads = &with_bile.problem.bead_tag;
@@ -1308,8 +1323,9 @@ fn the_lumen_of_b_is_the_bile_phases_at_the_biles_concentration() {
     one_thread();
     // Set 10 trees with the bile phase: B's lumen is the bile's lumen map's and the rest of a
     // voxel's lumen the blood's, the two shares together its lumen `1 - t`. With 3 mM in B's
-    // pieces and nothing elsewhere, a voxel's R1 is the tissue's own and r1 times its share of
-    // B's lumen times its bile group's concentration: the blood's lumen holds none of it.
+    // pieces and nothing elsewhere, a voxel's R1 is the tissue's own and r1 (the bile's default,
+    // B's lumen taking it) times its share of B's lumen times its bile group's concentration:
+    // the blood's lumen holds none of it.
     let protocol = bile_mri(None);
     let options = VoxelOptions {
         precision: Precision::Double,
@@ -1338,7 +1354,8 @@ fn the_lumen_of_b_is_the_bile_phases_at_the_biles_concentration() {
     eprintln!("{with_b} voxels with B's lumen, {both} with the blood's too");
     assert!(with_b > 100, "{with_b}");
     let c = MriConstants::of(&protocol);
-    let r1 = protocol.blood_r1().unwrap();
+    let r1 = protocol.bile_r1().unwrap();
+    assert_eq!(r1, 5.6);
     let nodes = vec![3.0; with_bile.bile.graph.nodes.len()];
     let (signal, _) = with_bile.signals();
     for (v, &s) in signal.iter().enumerate() {

@@ -3600,6 +3600,33 @@ fn the_mri_defaults_are_the_gadoxetate_models() {
     check_voxels_json(value, &scene).unwrap();
 }
 
+#[test]
+fn the_bile_r1_defaults_to_gadoxetates_measured_in_bile() {
+    // Ziemian et al. 2021, Table 2, rat bile at 37 C: 5.6 at 1.5 T and at 3 T, not the blood's
+    // 8.1 and 6.4.
+    let at = |t: f64| MriProtocol {
+        field_t: Some(t),
+        ..MriProtocol::default()
+    };
+    assert_eq!(at(1.5).bile_r1(), Some(5.6));
+    assert_eq!(at(3.0).bile_r1(), Some(5.6));
+    assert_eq!(at(1.41).bile_r1(), Some(5.6));
+    assert_eq!(at(7.0).bile_r1(), Some(4.3));
+    // Not measured at 4.7 T, and no strength without `field_t` or off the table.
+    assert_eq!(at(4.7).bile_r1(), None);
+    assert_eq!(at(2.0).bile_r1(), None);
+    assert_eq!(MriProtocol::default().bile_r1(), None);
+    for (t, r1) in contracts::ZIEMIAN_2021_BILE_R1 {
+        assert_eq!(at(t).bile_r1(), Some(r1));
+        // Every strength of the bile's table is one the protocol takes.
+        assert!(
+            contracts::ZIEMIAN_2021_BLOOD_R1
+                .iter()
+                .any(|&(f, _)| f == t)
+        );
+    }
+}
+
 // The bile phase.
 
 /// The trees study of set 10 as JSON with a bile section of `k` 1 and the defaults, a bile field
@@ -4065,8 +4092,8 @@ fn a_bile_agent_has_no_cell_species() {
             "{key}: {error}"
         );
     }
-    // The bile field's agent takes its bile and lumen shares; without r1.bile it needs the
-    // field strength, whose blood r1 is its default.
+    // The bile field's agent takes its bile and lumen shares; without r1.bile it needs a field
+    // strength at which gadoxetate's r1 in bile is measured, its default.
     let (mut value, scene) = bile_study_json();
     value["voxel"] = serde_json::json!({"mri": {"field_t": 3.0, "agents": [
         {"field": "ged", "cell_species": "S"},
@@ -4085,6 +4112,32 @@ fn a_bile_agent_has_no_cell_species() {
         {"field": "ged_bile", "r1": {"bile": 6.0}}
     ]}});
     check_voxels_json(value, &scene).unwrap();
+    // At 4.7 T the bile's r1 is not measured: the agent gives its own, which the blood's field
+    // does not need.
+    let error = bile_err(|v| {
+        v["voxel"] = serde_json::json!({"mri": {"field_t": 4.7, "agents": [
+            {"field": "ged", "cell_species": "S"},
+            {"field": "ged_bile"}
+        ]}});
+    });
+    assert!(
+        error.contains("voxel.mri.agents[1].r1.bile is absent")
+            && error.contains("field_t 4.7")
+            && error.contains("[1.41, 1.5, 3, 7] T"),
+        "{error}"
+    );
+    for (t, bile) in [(4.7, Some(6.0)), (7.0, None), (1.5, None)] {
+        let (mut value, scene) = bile_study_json();
+        let mut agent = serde_json::json!({"field": "ged_bile"});
+        if let Some(bile) = bile {
+            agent["r1"] = serde_json::json!({"bile": bile});
+        }
+        value["voxel"] = serde_json::json!({"mri": {"field_t": t, "agents": [
+            {"field": "ged", "cell_species": "S"},
+            agent
+        ]}});
+        check_voxels_json(value, &scene).unwrap();
+    }
 }
 
 #[test]

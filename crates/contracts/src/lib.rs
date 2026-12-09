@@ -45,7 +45,7 @@ pub use summary::{
 pub use voxel::{
     CHUNK, CURVE_TIMES_LIMIT, CtAgent, CtProtocol, DEFAULT_CURVE_DT, GADOXETATE_R1_CELLS,
     ImageOutput, Inflow, MriAgent, MriProtocol, Precision, REGIONS_LIMIT, SINGLE_CELLS_RTOL_MIN,
-    Shares, VoxelField, VoxelOptions, VoxelRegion, VoxelSpec, VoxelTerminals,
+    Shares, VoxelField, VoxelOptions, VoxelRegion, VoxelSpec, VoxelTerminals, ZIEMIAN_2021_BILE_R1,
     ZIEMIAN_2021_BLOOD_R1, check_bile, check_cells_precision, check_fem, check_voxel_bile,
     check_voxel_cells, check_voxel_perfusion, check_voxels, grid_dims, level_dims,
     names_voxel_scene, voxel_field,
