@@ -236,6 +236,7 @@ fn schemas_are_current() {
         ("result-2-run.schema.json", contracts::schema_run()),
         ("summary.schema.json", contracts::schema_summary()),
         ("result-3.schema.json", contracts::schema_result3()),
+        ("image-info.schema.json", contracts::schema_image_info()),
         (
             "voxel-summary-1.schema.json",
             contracts::schema_voxel_summary(),
@@ -4324,7 +4325,9 @@ fn a_result3_meta_with_provenance_round_trips() {
     assert_eq!(back, meta);
 }
 
-/// An image description with its sources round trips and validates; its kind is snake case.
+/// An image description with its sources round trips and validates against its schema
+/// (`schemas/image-info.schema.json`); its kind is snake case; one without its derivation, of
+/// an unknown kind or with an unknown key does not validate.
 #[test]
 fn an_image_info_round_trips_with_its_sources() {
     let info = contracts::ImageInfo {
@@ -4361,6 +4364,28 @@ fn an_image_info_round_trips_with_its_sources() {
     };
     let json = serde_json::to_value(&info).unwrap();
     assert_eq!(json["kind"], "cell_state");
+    let validator = jsonschema::validator_for(&contracts::schema_image_info()).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&json)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    /// A change of a description's JSON.
+    type Change = fn(&mut serde_json::Value);
+    let changes: [(&str, Change); 3] = [
+        ("without its derivation", |j| {
+            j.as_object_mut().unwrap().remove("derivation");
+        }),
+        ("of an unknown kind", |j| j["kind"] = "picture".into()),
+        ("with an unknown key", |j| {
+            j["derivation"]["extra"] = 1.into()
+        }),
+    ];
+    for (what, change) in changes {
+        let mut changed = json.clone();
+        change(&mut changed);
+        assert!(!validator.is_valid(&changed), "{what}: {changed}");
+    }
     let back: contracts::ImageInfo = serde_json::from_value(json).unwrap();
     assert_eq!(back, info);
 }

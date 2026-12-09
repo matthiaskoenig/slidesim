@@ -5,10 +5,10 @@ slidesim reads three versioned contracts and writes four more. Each has one Rust
 and `study/1` (`schemas/scene-1.schema.json`, `schemas/polygons-1.schema.json` and
 `schemas/study-1.schema.json`), and writes `result/2` (`schemas/result-2.schema.json`) and
 `summary.json` (`schemas/summary.schema.json`) of a run of the finite elements, and `result/3`
-(`schemas/result-3.schema.json`) and `voxel-summary/1` (`schemas/voxel-summary-1.schema.json`)
-of a run of the voxel engine (a scene of `mesh.format` `voxels`). slideviz writes `scene/1` and
-`polygons/1` against a copy of the schema, which its tests validate the files against. Unknown
-keys are errors in all of them.
+(`schemas/result-3.schema.json`, its images' descriptions `schemas/image-info.schema.json`) and
+`voxel-summary/1` (`schemas/voxel-summary-1.schema.json`) of a run of the voxel engine (a scene of
+`mesh.format` `voxels`). slideviz writes `scene/1` and `polygons/1` against a copy of the schema,
+which its tests validate the files against. Unknown keys are errors in all of them.
 
 Units throughout: length um, time s, concentration mM, pressure Pa, permeability um^2,
 viscosity Pa*s, velocity um/s; porosity is dimensionless. What is integrated over the mesh takes
@@ -966,7 +966,8 @@ is the mean of the values of level 0 in its block, weighted by a weight per voxe
 has one (a field's blood volume, for instance) and plain otherwise, voxels of NaN left out; NaN
 where no voxel of its block has a weight (or, plain, all are NaN). The sums run in double in a
 fixed order, so a store is the same byte for byte on any number of threads. Each image group has
-the attribute `ome`, `{"version": "0.5", "multiscales": [{"name", "axes", "datasets"}]}`: the
+the attribute `slidesim`, the image's description (`ImageInfo` above, schema
+`schemas/image-info.schema.json`), and the attribute `ome`, `{"version": "0.5", "multiscales": [{"name", "axes", "datasets"}]}`: the
 axes `t` (`time`; fields only), `z`, `y` and `x` (`space`, `micrometer`), and per level
 the dataset of path `"<k>"` with the `scale` `voxel_um * 2^k` on each space axis and the
 `translation` `min_um + voxel_um * 2^k / 2` (z, y, x: the centre of its first voxel). The time

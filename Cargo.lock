@@ -2523,8 +2523,10 @@ version = "0.1.0"
 dependencies = [
  "contracts",
  "cudarc",
+ "jsonschema",
  "log",
  "rayon",
+ "roxmltree",
  "sbmlsim-abi",
  "sbmlsim-c",
  "sbmlsim-engine",

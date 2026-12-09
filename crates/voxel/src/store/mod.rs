@@ -17,7 +17,11 @@
 //!   ([`multiscale`]). Each array is in chunks of 64^3 voxels (one time each), in shards of up to
 //!   4 chunks per space axis, the whole chunks the level needs where fewer
 //!   ([`multiscale::shard_dims`]), the chunks of a shard in C order, zstd level 3 within; a
-//!   chunk of NaN alone is not stored. The arrays' dimension names are their axes. Each level's
+//!   chunk of NaN alone is not stored. The arrays' dimension names are their axes. Each image
+//!   group has the attribute `slidesim`, the description of its image
+//!   ([`contracts::ImageInfo`]: its name for people, units, what it shows and how its values
+//!   come about), given as the group is made; [`Store::finish`] refuses a store with an image
+//!   group without one. Each level's
 //!   attribute `range` is `[min, max]` of its finite values (`null` without one); a field's is
 //!   a list of those per output time, `null` for a time not written. An image is written at an
 //!   output time from a level on to the coarsest, or not at all ([`OutputPlan`]).
@@ -39,10 +43,13 @@
 
 pub mod multiscale;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use contracts::{ContractError, GridMeta, INPUTS_DIR, Result3Meta, RuntimesRecord, VoxelOptions};
+use contracts::{
+    ContractError, GridMeta, INPUTS_DIR, ImageInfo, Result3Meta, RuntimesRecord, VoxelOptions,
+};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use vessels::TreeId;
@@ -52,7 +59,7 @@ use zarrs::array::{
     data_type,
 };
 use zarrs::filesystem::FilesystemStore;
-use zarrs::group::GroupBuilder;
+use zarrs::group::{Group, GroupBuilder};
 
 use crate::{Grid, VesselGraph, VoxelError};
 use contracts::CHUNK;
@@ -234,20 +241,34 @@ fn error(path: &str, e: impl std::fmt::Display) -> VoxelError {
 impl Store {
     /// Makes the store `<out>/result.zarr` of `grid` with the root attributes `meta` (an earlier
     /// store there removed first, `out` created if missing): the groups `fields` with the levels
-    /// of each field (all NaN) and `properties`, and each of `inputs`, a name and its bytes, as
-    /// the file `inputs/<name>` (no directory `inputs` without them).
+    /// of each field (all NaN) and its description of `fields` by its name as its attribute
+    /// `slidesim`, and `properties`, and each of `inputs`, a name and its bytes, as the file
+    /// `inputs/<name>` (no directory `inputs` without them).
     ///
     /// Errors: [`VoxelError::Contract`] for attributes that are not those of `result/3`
     /// ([`Result3Meta::check`]); [`VoxelError::Store`] for attributes of another grid than
-    /// `grid`, naming both, for an input whose name is no name of an input file
+    /// `grid`, naming both, for a field of the attributes without a description in `fields` or a
+    /// description of no field of theirs, for an input whose name is no name of an input file
     /// ([`contracts::is_input_name`]) or that of another, and where the store cannot be written.
     pub fn create(
         out: &Path,
         grid: &Grid,
         meta: &Result3Meta,
         inputs: &[(&str, &[u8])],
+        fields: &BTreeMap<String, ImageInfo>,
     ) -> Result<Store, VoxelError> {
         meta.check()?;
+        if let Some(name) = meta.fields.iter().find(|f| !fields.contains_key(*f)) {
+            return Err(VoxelError::Store(format!(
+                "the field '{name}' of the attributes has no description"
+            )));
+        }
+        if let Some(name) = fields.keys().find(|f| !meta.fields.contains(f)) {
+            return Err(VoxelError::Store(format!(
+                "the description of '{name}' is of no field of the attributes {:?}",
+                meta.fields
+            )));
+        }
         for (i, (name, _)) in inputs.iter().enumerate() {
             if !contracts::is_input_name(name) || inputs[..i].iter().any(|(other, _)| other == name)
             {
@@ -310,7 +331,7 @@ impl Store {
         store.group("/fields", Map::new())?;
         store.group("/properties", Map::new())?;
         for name in &meta.fields {
-            let image = store.image(&format!("/fields/{name}"), name, true)?;
+            let image = store.image(&format!("/fields/{name}"), name, true, &fields[name])?;
             let times = meta.times.len();
             let field = Field {
                 name: name.clone(),
@@ -329,7 +350,7 @@ impl Store {
     /// Writes the property `name` from its value per voxel `values` (in the order of
     /// [`Grid::index`], NaN where it has none), level 0 as given and each coarser level the mean
     /// of its blocks weighted by `weight` (a weight per voxel, finite and >= 0), or the plain
-    /// mean without one.
+    /// mean without one, with its description `info` as its group's attribute `slidesim`.
     ///
     /// Errors: [`VoxelError::Store`] for a property the attributes do not name or one written
     /// before, `values` or `weight` not of a value per voxel, a weight that is negative or not
@@ -337,6 +358,7 @@ impl Store {
     pub fn write_property(
         &mut self,
         name: &str,
+        info: &ImageInfo,
         values: &[f32],
         weight: Option<&[f32]>,
     ) -> Result<(), VoxelError> {
@@ -351,7 +373,7 @@ impl Store {
             return Err(error(&path, "the property is written twice"));
         }
         self.check_values(&path, values, weight)?;
-        let mut image = self.image(&path, name, false)?;
+        let mut image = self.image(&path, name, false, info)?;
         let coarse = multiscale::coarse_levels(&image.dims, values, weight, 1);
         let levels: Vec<&[f32]> = (std::iter::once(values))
             .chain(coarse.iter().map(Vec::as_slice))
@@ -643,7 +665,9 @@ impl Store {
 
     /// Ends the writing.
     ///
-    /// Errors: [`VoxelError::Store`] naming a property of the attributes not written.
+    /// Errors: [`VoxelError::Store`] naming a property of the attributes not written, and an
+    /// image group of the store without its description, the attribute `slidesim` read back
+    /// as a [`contracts::ImageInfo`].
     pub fn finish(self) -> Result<(), VoxelError> {
         self.check_written()
     }
@@ -666,7 +690,8 @@ impl Store {
         self.write_root()
     }
 
-    /// Checks that every property of the attributes is written.
+    /// Checks that every property of the attributes is written and that every image group of
+    /// the store has its description, read back from the store.
     fn check_written(&self) -> Result<(), VoxelError> {
         if let Some(i) = self.properties_written.iter().position(|w| !w) {
             return Err(VoxelError::Store(format!(
@@ -674,6 +699,20 @@ impl Store {
                 self.dir.display(),
                 self.meta.properties[i]
             )));
+        }
+        let fields = self.meta.fields.iter().map(|f| format!("/fields/{f}"));
+        let properties = (self.meta.properties.iter()).map(|p| format!("/properties/{p}"));
+        for path in fields.chain(properties) {
+            let group = Group::open(self.storage.clone(), &path).map_err(|e| error(&path, e))?;
+            let described = (group.attributes().get("slidesim"))
+                .map(|info| serde_json::from_value::<ImageInfo>(info.clone()));
+            match described {
+                Some(Ok(_)) => {}
+                Some(Err(e)) => {
+                    return Err(error(&path, format!("the image's description: {e}")));
+                }
+                None => return Err(error(&path, "the image has no description (slidesim)")),
+            }
         }
         Ok(())
     }
@@ -729,9 +768,16 @@ impl Store {
         group.store_metadata().map_err(|e| error(path, e))
     }
 
-    /// Makes the multiscale image group `path` named `name` and the arrays of its levels, with
-    /// the time axis of the output times for a field (`time`).
-    fn image(&self, path: &str, name: &str, time: bool) -> Result<Image, VoxelError> {
+    /// Makes the multiscale image group `path` named `name` with its description `info` (the
+    /// attribute `slidesim`) and the arrays of its levels, with the time axis of the output times
+    /// for a field (`time`).
+    fn image(
+        &self,
+        path: &str,
+        name: &str,
+        time: bool,
+        info: &ImageInfo,
+    ) -> Result<Image, VoxelError> {
         let dims = contracts::level_dims(self.grid.dims);
         let space = [("z", 2), ("y", 1), ("x", 0)];
         let mut axes = Vec::new();
@@ -779,6 +825,7 @@ impl Store {
                 "datasets": datasets,
             }]}),
         );
+        attributes.insert("slidesim".into(), json!(info));
         self.group(path, attributes)?;
 
         let times = self.meta.times.len() as u64;

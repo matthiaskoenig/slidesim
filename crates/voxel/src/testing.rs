@@ -1,8 +1,9 @@
 //! Helpers of the engine's tests that need a CUDA device, or the crate's inner orders.
 
+use std::collections::BTreeMap;
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use contracts::Precision;
+use contracts::{Derivation, ImageInfo, ImageKind, Precision, Result3Meta};
 
 use crate::cuda::memory::Buffer;
 pub use crate::cuda::wells::WellLinks;
@@ -15,6 +16,30 @@ use crate::transport::{
     BallChunkSums, DeviceFlows, SumParts, SweepOrder, Transport, TransportPlan,
 };
 use crate::{CudaDevice, PerfusionProblem, VoxelError};
+
+/// The description of the image `name` of a test's store, which a test writes by hand.
+pub fn image_info(name: &str) -> ImageInfo {
+    ImageInfo {
+        long_name: name.into(),
+        units: String::new(),
+        kind: ImageKind::Field,
+        description: format!("The image {name} of a test."),
+        derivation: Derivation {
+            method: "written by the test".into(),
+            inputs: Vec::new(),
+            parameters: Vec::new(),
+            level: None,
+        },
+    }
+}
+
+/// The description of each field of `meta` ([`image_info`]), for [`crate::store::Store::create`]
+/// in a test.
+pub fn field_infos(meta: &Result3Meta) -> BTreeMap<String, ImageInfo> {
+    (meta.fields.iter())
+        .map(|name| (name.clone(), image_info(name)))
+        .collect()
+}
 
 /// Voxel `v` of `fractions` of `samples` samples in the lumen: a test's lumen in a voxel of a
 /// problem it assembled.

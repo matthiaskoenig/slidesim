@@ -1,11 +1,13 @@
 //! The record of a run (`contracts::Provenance`), which its store holds: the input files and
 //! their digests ([`run_inputs`]), the engine, read when it was compiled (`build.rs`), the grid
 //! and what it is made of ([`composition`]), the command line without directories, and the host
-//! and its CUDA devices, read where the run runs.
+//! and its CUDA devices, read where the run runs; and the description of each image of the store
+//! ([`images`]).
 
 #[cfg(test)]
 mod git;
 mod host;
+pub mod images;
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};

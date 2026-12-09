@@ -1,15 +1,19 @@
 //! The record of a run ([`voxel::provenance`]): the build of the engine, the host of a run on the
-//! CPU, the input files and their digests, and the record and the input files a run's store
-//! holds.
+//! CPU, the input files and their digests, the record and the input files a run's store holds,
+//! and the description of each of its images.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use contracts::{Provenance, Result3Meta, Study};
+use contracts::{
+    GADOXETATE_R1_CELLS, ImageInfo, ImageKind, MriProtocol, Parameter, Provenance, Result3Meta,
+    Study,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use voxel::VoxelError;
+use voxel::cells::ModelInfo;
 use voxel::provenance::{
     RESOLVED_STUDY, command_line, engine_record, infrastructure, input_file, run_inputs, vessel_set,
 };
@@ -21,6 +25,7 @@ use zarrs::filesystem::FilesystemStore;
 mod common;
 
 use common::bile::bile_study;
+use common::cells::{bolus, cells_section, two_links};
 use common::studies::{scratch, shipped_named_study, shipped_study};
 
 #[test]
@@ -577,4 +582,289 @@ fn a_failed_last_write_of_the_record_leaves_no_store() {
         !out.join("summary.json").exists(),
         "the failed run left a summary"
     );
+}
+
+/// The description of the image group `path` (`fields/mri`) of the store in `out`, its attribute
+/// `slidesim`: valid by the schema `schemas/image-info.schema.json` and read.
+fn description(out: &Path, path: &str) -> ImageInfo {
+    let file = out.join(RESULT_STORE).join(path).join("zarr.json");
+    let group: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let info = &group["attributes"]["slidesim"];
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../schemas/image-info.schema.json")).unwrap();
+    assert_eq!(
+        schema,
+        contracts::schema_image_info(),
+        "the schema is current"
+    );
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator.iter_errors(info).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{path}: {errors:?} in {info}");
+    serde_json::from_value(info.clone()).unwrap()
+}
+
+/// The field strength of the tests' MRI in T.
+const FIELD_T: f64 = 3.0;
+
+/// The r1 of the lumen of A, P and V the tests' study gives the agent `ged`, in 1/(mM s).
+const R1_LUMEN: f64 = 7.0;
+
+/// Set 10 trees at 1000 um with the bile phase over 1 s in `dir`: the blood's field `ged` with
+/// the bolus at A's and P's roots, the bile's `ged_bile`, the cells of the variant of the bile
+/// phase linked to both at a split step of 0.5 s, MRI at level 1 and 3 T of `ged` (its cell
+/// species `ged`, its r1 in the lumen [`R1_LUMEN`], the rest the defaults) and of `ged_bile` (the
+/// defaults) and, where `ct`, CT of `ged`. Returns the store's output directory once run on the
+/// CPU.
+fn observed_bile_run(dir: &Path, ct: bool) -> std::path::PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let (spec, study_dir) = two_links();
+    let model = study_dir.join(&spec.model).canonicalize().unwrap();
+    let study = bile_study(dir, 1000.0, 0.0, &[0.0, 1.0], |study| {
+        let mut cells = cells_section();
+        cells["model"] = Value::from(model.display().to_string());
+        cells["species"] = serde_json::to_value(&spec.species).unwrap();
+        cells["volumes"]["bile"] = Value::from("Vbi");
+        cells["split_step"] = Value::from(0.5);
+        study["cells"] = cells;
+        let mri = json!({
+            "level": 1,
+            "field_t": FIELD_T,
+            "agents": [
+                {"field": "ged", "cell_species": "ged", "r1": {"lumen": R1_LUMEN}},
+                {"field": "ged_bile"},
+            ],
+        });
+        study["voxel"] = json!({"precision": "double", "inflow": bolus("trees"), "mri": mri});
+        if ct {
+            study["voxel"]["ct"] = json!({
+                "hu0": 40.0,
+                "agents": [{"field": "ged", "cell_species": "ged", "k": [25.0, 27.0, 31.0]}],
+            });
+        }
+    });
+    let out = dir.join("out");
+    run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(2))).unwrap();
+    out
+}
+
+/// The parameter `name` of `info`.
+fn parameter<'a>(info: &'a ImageInfo, name: &str) -> &'a Parameter {
+    (info.derivation.parameters.iter())
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("no parameter {name} in {:?}", info.derivation.parameters))
+}
+
+#[test]
+fn the_mri_says_where_its_signal_comes_from() {
+    // The bile study with cells and MRI at 1000 um: the description of `mri` names each agent's
+    // concentration per compartment the signal reads (`ged` in the blood and the lumen of A, P
+    // and V, its cell species in the cells, `ged_bile` in the bile and the lumen of B), the
+    // sequence's parameters, and each r1 the signal takes with its source: the tables of
+    // Ziemian et al. 2021 at 3 T, the gadoxetate model's in the cells, the study's own in the
+    // lumen; its level the protocol's.
+    let dir = scratch("provenance", "mri");
+    let out = observed_bile_run(&dir, false);
+    let info = description(&out, "fields/mri");
+    eprintln!("{}", serde_json::to_string_pretty(&info).unwrap());
+    assert_eq!(info.kind, ImageKind::Observation);
+    assert_eq!(info.derivation.level, Some(1));
+    for text in [
+        "ged in the blood, the lumen of A, the lumen of P, the lumen of V and the cells; ged_bile \
+         in the bile and the lumen of B",
+        "Level 1 is the MRI volume, each of its voxels the mean signal of the 2 x 2 x 2 voxels",
+    ] {
+        assert!(
+            info.description.contains(text),
+            "{text}: {}",
+            info.description
+        );
+    }
+    let inputs: Vec<(&str, &str, &str)> = (info.derivation.inputs.iter())
+        .map(|i| {
+            let compartment = i.compartment.as_deref().unwrap();
+            (i.name.as_str(), compartment, i.role.as_str())
+        })
+        .collect();
+    let read = "agent concentration";
+    assert_eq!(
+        inputs,
+        [
+            ("ged", "blood", read),
+            ("ged", "lumen of A", read),
+            ("ged", "lumen of P", read),
+            ("ged", "lumen of V", read),
+            ("cells.ged", "cells", read),
+            ("ged_bile", "bile", read),
+            ("ged_bile", "lumen of B", read),
+        ]
+    );
+    let ziemian = Some("10.1002/nbm.4401");
+    let protocol = MriProtocol {
+        field_t: Some(FIELD_T),
+        ..MriProtocol::default()
+    };
+    let blood = protocol.blood_r1().unwrap();
+    assert_eq!(blood, 6.4);
+    for (name, value, doi, citation) in [
+        ("r1 of ged in blood", blood, ziemian, "Ziemian"),
+        ("r1 of ged in lumen of A", R1_LUMEN, None, "the study"),
+        ("r1 of ged in lumen of V", R1_LUMEN, None, "the study"),
+        ("r1 of ged in cells", GADOXETATE_R1_CELLS, None, "r1_ged"),
+        ("r1 of ged_bile in bile", 5.6, ziemian, "Ziemian"),
+        ("r1 of ged_bile in lumen of B", 5.6, ziemian, "Ziemian"),
+    ] {
+        let p = parameter(&info, name);
+        assert_eq!(p.value, value, "{name}");
+        assert_eq!(p.units, "1/(mM s)", "{name}");
+        let source = p.source.as_ref().unwrap();
+        assert_eq!(source.doi.as_deref(), doi, "{name}");
+        assert!(source.citation.contains(citation), "{name}: {source:?}");
+    }
+    assert_eq!(protocol.bile_r1(), Some(5.6));
+    let r2s = parameter(&info, "r2* of ged_bile in bile");
+    assert_eq!((r2s.value, &r2s.source), (0.0, &None));
+    for (name, value, units) in [
+        ("TR", 0.1, "s"),
+        ("TE", 0.005, "s"),
+        ("flip angle", 80.0, "deg"),
+        ("T1", 0.55, "s"),
+        ("T2*", 0.045, "s"),
+        ("M0", 1.0, ""),
+        ("field strength", FIELD_T, "T"),
+    ] {
+        let p = parameter(&info, name);
+        assert_eq!((p.value, p.units.as_str()), (value, units), "{name}");
+        assert_eq!(p.source.as_ref().unwrap().citation, "the study", "{name}");
+    }
+}
+
+#[test]
+fn every_image_of_a_store_has_its_description() {
+    // The bile study with cells, MRI and CT at 1000 um, and set 10 with beads (the bead tags):
+    // every field and property of each store has its description, valid by its schema, with a
+    // name, units and a paragraph of what it is.
+    let dir = scratch("provenance", "every-image");
+    let trees = observed_bile_run(&dir.join("trees"), true);
+    let beads_dir = dir.join("beads");
+    std::fs::create_dir_all(&beads_dir).unwrap();
+    let beads = shipped_study(&beads_dir, "beads", 1000.0, |study| {
+        study["time"]["end"] = Value::from(1.0);
+        study["time"]["outputs"] = json!([0.0, 1.0]);
+    });
+    let beads_out = beads_dir.join("out");
+    run(
+        &beads,
+        &beads_out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(2)),
+    )
+    .unwrap();
+    let mut seen = Vec::new();
+    for out in [trees, beads_out] {
+        let (_, meta) = root_attributes(&out);
+        let fields = meta.fields.iter().map(|f| (format!("fields/{f}"), f));
+        let properties = (meta.properties.iter()).map(|p| (format!("properties/{p}"), p));
+        for (path, name) in fields.chain(properties) {
+            let info = description(&out, &path);
+            assert!(!info.long_name.is_empty(), "{path}");
+            assert!(!info.description.is_empty(), "{path}");
+            assert!(!info.derivation.method.is_empty(), "{path}");
+            let (kind, units) = match name.as_str() {
+                "ged" | "ged_bile" => (ImageKind::Field, "mM"),
+                "mri" => (ImageKind::Observation, ""),
+                "ct" => (ImageKind::Observation, "HU"),
+                "pressure" | "pressure_bile" => (ImageKind::Property, "Pa"),
+                "lumen_fraction" | "tissue_fraction" | "bead_tag" => (ImageKind::Property, ""),
+                name if name.starts_with("velocity") => (ImageKind::Property, "um/s"),
+                name if name.starts_with("cells.") => (ImageKind::CellState, "mM"),
+                name => panic!("an image {name} the test does not know"),
+            };
+            assert_eq!((info.kind, info.units.as_str()), (kind, units), "{path}");
+            seen.push(name.clone());
+        }
+    }
+    for name in [
+        "ged",
+        "ged_bile",
+        "cells.ged",
+        "mri",
+        "ct",
+        "pressure",
+        "pressure_bile",
+        "velocity_bile_z",
+        "tissue_fraction",
+        "bead_tag",
+    ] {
+        assert!(seen.iter().any(|s| s == name), "{name} not among {seen:?}");
+    }
+}
+
+#[test]
+fn a_cell_state_names_its_sbml_species_and_model() {
+    // The bile study with cells at 1000 um: the description of `cells.ged` names the SBML
+    // species `ged`, its name and its compartment `Vli` (the hepatocytes), the model's id and
+    // name and its MIRIAM references, the fields the cells exchange with, and the coupling's
+    // split step.
+    let dir = scratch("provenance", "cell-state");
+    let out = observed_bile_run(&dir, false);
+    let info = description(&out, "fields/cells.ged");
+    eprintln!("{}", serde_json::to_string_pretty(&info).unwrap());
+    assert_eq!(info.kind, ImageKind::CellState);
+    assert_eq!(info.units, "mM");
+    assert_eq!(info.long_name, "Gd-EOB-DTPA (liver)");
+    for text in [
+        "species ged (Gd-EOB-DTPA (liver))",
+        "the hepatocytes",
+        "compartment Vli",
+        "SBML model gdeobdtpa_liver_bile (Model for Gd-EOB-DTPA elimination in the liver)",
+    ] {
+        assert!(
+            info.description.contains(text),
+            "{text}: {}",
+            info.description
+        );
+    }
+    let method = &info.derivation.method;
+    for text in [
+        "bqbiol:hasTaxon https://identifiers.org/taxonomy:9606",
+        "bqbiol:occursIn https://identifiers.org/FMA:7197",
+        "its species ged_ext is the amount of the field ged",
+        "its species ged_bi is the amount of the field ged_bile",
+    ] {
+        assert!(method.contains(text), "{text}: {method}");
+    }
+    assert!(!method.contains('@'), "no creator's address: {method}");
+    let inputs: Vec<&str> = info
+        .derivation
+        .inputs
+        .iter()
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(inputs, ["ged", "ged_bile"]);
+    assert_eq!(parameter(&info, "split step").value, 0.5);
+}
+
+#[test]
+fn a_model_without_annotations_says_nothing_more() {
+    // An SBML model with neither MIRIAM references nor an SBO term, its species without a name
+    // and of amounts: its description has its id alone.
+    let sbml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1">
+  <model id="plain" substanceUnits="mole" volumeUnits="litre">
+    <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+    <listOfSpecies>
+      <species id="a" compartment="c" initialAmount="0" hasOnlySubstanceUnits="true"
+               boundaryCondition="false" constant="false"/>
+      <species id="b" compartment="c" initialConcentration="0" hasOnlySubstanceUnits="false"
+               boundaryCondition="false" constant="false"/>
+    </listOfSpecies>
+  </model>
+</sbml>"#;
+    let info = ModelInfo::read(sbml).unwrap();
+    assert_eq!(info.id.as_deref(), Some("plain"));
+    assert_eq!((info.name.as_ref(), info.sbo.as_ref()), (None, None));
+    assert!(info.references.is_empty());
+    assert_eq!(info.species["a"].units.as_deref(), Some("mole"));
+    assert_eq!(info.species["b"].units.as_deref(), Some("mole/litre"));
+    assert_eq!(info.species["b"].name, None);
+    assert_eq!(info.species["b"].compartment, "c");
 }

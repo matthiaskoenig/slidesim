@@ -5,15 +5,16 @@ pub mod output;
 mod steps;
 mod transport;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
-    BileTerminalFlow, CellSolverKind, ContractError, FieldRuntime, GridMeta, MeshOptions,
-    MeshSource, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta, RunRecord, RuntimesRecord,
-    Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource, ThreadsSummary,
-    VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice, VoxelFluidBalance,
+    BileTerminalFlow, CellSolverKind, ContractError, FieldRuntime, GridMeta, ImageInfo,
+    MeshOptions, MeshSource, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta, RunRecord,
+    RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
+    ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice, VoxelFluidBalance,
     VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
     VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision, check_voxels,
 };
@@ -29,7 +30,7 @@ use crate::host::HostRun;
 use crate::observe::{self, Observation};
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
-use crate::provenance;
+use crate::provenance::{self, images};
 use crate::store::{OutputPlan, RESULT_STORE, Store, Total};
 use crate::transport::{DeviceFlows, Transport};
 use crate::{CudaDevice, Device, PerfusionProblem, VesselGraph, VoxelError, host};
@@ -597,12 +598,17 @@ fn run_solving_to(
         let files: Vec<(&str, &[u8])> = (inputs.files.iter())
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
             .collect();
-        let store = Store::create(out, &grid, &meta, &files)?;
+        let described = descriptions(&study, cell_model.as_deref(), observation.as_ref());
+        let store = Store::create(out, &grid, &meta, &files, &described)?;
         on_store(&out.join(RESULT_STORE));
         let writer = Writer::new(store, writer_threads(&on, threads.count), queue)?;
+        // Each property with its description, made from the perfusion and the bile it is solved
+        // with.
+        let info = |name: &str| images::property_info(name, perfusion, study.bile.as_ref());
         let property = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
+                info: info(name),
                 values,
                 weight: None,
             })
@@ -614,6 +620,7 @@ fn run_solving_to(
         let velocity = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
+                info: info(name),
                 values,
                 weight: Some(Arc::clone(&tissue)),
             })
@@ -1095,6 +1102,34 @@ fn node_flows(graph: &VesselGraph, solution: &PerfusionSolution) -> Vec<f64> {
         flows[root.node as usize] = q;
     }
     flows
+}
+
+/// The description of each image of the store besides the properties, by its name: each field of
+/// `study` ([`images::field_info`]), each species state the cells of `model` store
+/// ([`images::cell_state_info`]), and the MRI and the CT of `observation` where it has them,
+/// from its agents as it resolved them.
+fn descriptions(
+    study: &Study,
+    model: Option<&CellModel>,
+    observation: Option<&Observation>,
+) -> BTreeMap<String, ImageInfo> {
+    let fields = (study.fields.iter()).map(|f| (f.id.clone(), images::field_info(f, study)));
+    let cells = match (model, &study.cells, observation) {
+        (Some(model), Some(spec), Some(observation)) => (observation.images().into_iter())
+            .filter_map(|name| {
+                let state = name.strip_prefix("cells.")?;
+                let info = images::cell_state_info(&model.info, state, spec);
+                Some((name.clone(), info))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let signals = (observation.into_iter()).flat_map(|o| {
+        let mri = o.mri_info().map(|info| ("mri".to_string(), info));
+        let ct = o.ct_info().map(|info| ("ct".to_string(), info));
+        mri.into_iter().chain(ct)
+    });
+    fields.chain(cells).chain(signals).collect()
 }
 
 /// The tag of the root of `tree` in the trees mode, where a graph has roots: `A_root`, `P_root`,

@@ -1,0 +1,185 @@
+{
+  "$defs": {
+    "Derivation": {
+      "additionalProperties": false,
+      "description": "How the values of an image come about.",
+      "properties": {
+        "inputs": {
+          "description": "The quantities it takes.",
+          "items": {
+            "$ref": "#/$defs/DerivationInput"
+          },
+          "type": "array"
+        },
+        "level": {
+          "description": "The level of the pyramid the values are made at; `None` where they are made at level 0.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "method": {
+          "description": "The method, in a sentence.",
+          "type": "string"
+        },
+        "parameters": {
+          "description": "The parameters it uses.",
+          "items": {
+            "$ref": "#/$defs/Parameter"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "method",
+        "inputs",
+        "parameters"
+      ],
+      "type": "object"
+    },
+    "DerivationInput": {
+      "additionalProperties": false,
+      "description": "One input of a derivation.",
+      "properties": {
+        "compartment": {
+          "description": "The compartment it is read in, such as `blood`; `None` where it has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "The name of the quantity, such as a field or a property.",
+          "type": "string"
+        },
+        "role": {
+          "description": "What the quantity does in the derivation, such as `numerator` or `weight`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "role"
+      ],
+      "type": "object"
+    },
+    "ImageKind": {
+      "description": "What an image of the store shows.",
+      "oneOf": [
+        {
+          "const": "field",
+          "description": "A concentration field of the study.",
+          "type": "string"
+        },
+        {
+          "const": "cell_state",
+          "description": "A state of the cell model.",
+          "type": "string"
+        },
+        {
+          "const": "observation",
+          "description": "A quantity derived for an imaging protocol, such as MRI or CT.",
+          "type": "string"
+        },
+        {
+          "const": "property",
+          "description": "A property of the tissue, fixed over the run.",
+          "type": "string"
+        }
+      ]
+    },
+    "Parameter": {
+      "additionalProperties": false,
+      "description": "A parameter of a derivation.",
+      "properties": {
+        "name": {
+          "description": "The name of the parameter.",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Source"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the value comes from; `None` where it is a choice of the model."
+        },
+        "units": {
+          "description": "Its units; empty for a unitless value.",
+          "type": "string"
+        },
+        "value": {
+          "description": "Its value, in `units`.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "value",
+        "units"
+      ],
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "description": "The source of a value.",
+      "properties": {
+        "citation": {
+          "description": "The citation.",
+          "type": "string"
+        },
+        "doi": {
+          "description": "The DOI; `None` where it has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "citation"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The description of one image of the store.",
+  "properties": {
+    "derivation": {
+      "$ref": "#/$defs/Derivation",
+      "description": "How its values come about."
+    },
+    "description": {
+      "description": "What the image shows, in a sentence or two.",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/ImageKind",
+      "description": "What the image is."
+    },
+    "long_name": {
+      "description": "The name to show, in plain English.",
+      "type": "string"
+    },
+    "units": {
+      "description": "The units of the values, such as `mM`; empty for a unitless quantity.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "long_name",
+    "units",
+    "kind",
+    "description",
+    "derivation"
+  ],
+  "title": "ImageInfo",
+  "type": "object"
+}

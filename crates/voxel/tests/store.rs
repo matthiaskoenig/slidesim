@@ -15,6 +15,7 @@ use vessels::TreeId;
 use voxel::run::output::{OutputJob, Writer};
 use voxel::run::{DeviceChoice, RunOptions, run, run_with};
 use voxel::store::{OutputPlan, RESULT_STORE, Store, Total, multiscale};
+use voxel::testing::{field_infos, image_info};
 use voxel::transport::PendingLevels;
 use voxel::{Edge, Grid, Node, VesselGraph, VoxelError};
 use zarrs::array::Array;
@@ -66,6 +67,16 @@ fn meta(grid: &Grid, times: &[f64], fields: &[&str], properties: &[&str]) -> Res
     }
 }
 
+/// [`Store::create`] of the store in `out` with the description [`image_info`] of each field.
+fn create(
+    out: &Path,
+    grid: &Grid,
+    meta: &Result3Meta,
+    inputs: &[(&str, &[u8])],
+) -> Result<Store, VoxelError> {
+    Store::create(out, grid, meta, inputs, &field_infos(meta))
+}
+
 /// The JSON of the metadata `zarr.json` of the node `path` (`a/b`) of the store in `out`.
 fn zarr_json(out: &Path, path: &str) -> Value {
     let file = out.join(RESULT_STORE).join(path).join("zarr.json");
@@ -110,8 +121,10 @@ fn pyramid_levels_halve_until_one_chunk() {
     let grid = grid([300, 200, 100]);
     let values = per_voxel(&grid, |[i, j, k]| (i + j + k) as f32);
     on_threads(1, || {
-        let mut store = Store::create(&out, &grid, &meta(&grid, &[], &[], &["p"]), &[]).unwrap();
-        store.write_property("p", &values, None).unwrap();
+        let mut store = create(&out, &grid, &meta(&grid, &[], &[], &["p"]), &[]).unwrap();
+        store
+            .write_property("p", &image_info("p"), &values, None)
+            .unwrap();
         store.finish().unwrap();
     });
     for (level, [nx, ny, nz]) in expected.iter().enumerate() {
@@ -198,9 +211,10 @@ fn coarse_level_is_the_weighted_mean_and_nan_without_weight() {
     let values = per_voxel(&grid, |ijk| if nan(ijk) { f32::NAN } else { value(ijk) });
     let weights = per_voxel(&grid, weight);
     on_threads(1, || {
-        let mut store =
-            Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["plain"]), &[]).unwrap();
-        store.write_property("plain", &values, None).unwrap();
+        let mut store = create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["plain"]), &[]).unwrap();
+        store
+            .write_property("plain", &image_info("plain"), &values, None)
+            .unwrap();
         store
             .write_field("c", 0, &values, Some(&weights), 0)
             .unwrap();
@@ -281,8 +295,10 @@ fn ome_metadata_has_scale_and_translation_per_level() {
     let values = per_voxel(&grid, |[i, j, k]| (i * j + k) as f32);
     on_threads(1, || {
         let mut store =
-            Store::create(&out, &grid, &meta(&grid, &[0.0, 2.5], &["c"], &["p"]), &[]).unwrap();
-        store.write_property("p", &values, None).unwrap();
+            create(&out, &grid, &meta(&grid, &[0.0, 2.5], &["c"], &["p"]), &[]).unwrap();
+        store
+            .write_property("p", &image_info("p"), &values, None)
+            .unwrap();
         store.write_field("c", 1, &values, None, 0).unwrap();
         store.finish().unwrap();
     });
@@ -375,7 +391,7 @@ fn time_axis(name: &str, times: &[f64]) -> (Option<String>, f64, f64) {
     let out = scratch(name);
     let grid = grid([2, 2, 2]);
     on_threads(1, || {
-        let store = Store::create(&out, &grid, &meta(&grid, times, &["c"], &[]), &[]).unwrap();
+        let store = create(&out, &grid, &meta(&grid, times, &["c"], &[]), &[]).unwrap();
         store.finish().unwrap();
     });
     let ome = &zarr_json(&out, "fields/c")["attributes"]["ome"];
@@ -426,9 +442,10 @@ fn shards_hold_up_to_four_chunks_per_axis_clamped_to_the_level() {
     let grid = grid([300, 70, 10]);
     let values = per_voxel(&grid, |[i, j, _]| (i + j) as f32);
     on_threads(1, || {
-        let mut store =
-            Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"]), &[]).unwrap();
-        store.write_property("p", &values, None).unwrap();
+        let mut store = create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"]), &[]).unwrap();
+        store
+            .write_property("p", &image_info("p"), &values, None)
+            .unwrap();
         store.write_field("c", 0, &values, None, 0).unwrap();
         store.finish().unwrap();
     });
@@ -480,9 +497,10 @@ fn a_store_is_the_same_bit_for_bit_on_one_and_eight_threads() {
     let write = |threads: usize, run: usize| {
         let out = scratch(&format!("threads-{threads}-{run}"));
         on_threads(threads, || {
-            let mut store =
-                Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"]), &[]).unwrap();
-            store.write_property("p", &values, None).unwrap();
+            let mut store = create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"]), &[]).unwrap();
+            store
+                .write_property("p", &image_info("p"), &values, None)
+                .unwrap();
             store
                 .write_field("c", 0, &values, Some(&weights), 0)
                 .unwrap();
@@ -517,9 +535,10 @@ fn a_level_written_shard_by_shard_is_the_bytes_of_a_write_of_the_whole_level() {
         }
     });
     on_threads(8, || {
-        let mut store =
-            Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"]), &[]).unwrap();
-        store.write_property("p", &values, None).unwrap();
+        let mut store = create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p"]), &[]).unwrap();
+        store
+            .write_property("p", &image_info("p"), &values, None)
+            .unwrap();
         store.write_field("c", 0, &values, None, 0).unwrap();
         store.finish().unwrap();
     });
@@ -617,7 +636,7 @@ fn vessels_hold_each_piece_with_its_tree_and_flow() {
         terminals: Vec::new(),
     };
     on_threads(1, || {
-        let mut store = Store::create(&out, &grid, &meta(&grid, &[], &[], &[]), &[]).unwrap();
+        let mut store = create(&out, &grid, &meta(&grid, &[], &[], &[]), &[]).unwrap();
         store.write_vessels(&graph, &[2.0, 1.5, -3.0]).unwrap();
         // A flow per node, no fewer.
         let e = store.write_vessels(&graph, &[1.0]).unwrap_err();
@@ -683,8 +702,7 @@ fn an_image_no_entry_selects_stays_nan_with_null_ranges() {
     );
     let values = per_voxel(&grid, |[i, j, k]| (1 + i + j + k) as f32);
     on_threads(1, || {
-        let mut store =
-            Store::create(&out, &grid, &meta(&grid, &times, &["a", "b"], &[]), &[]).unwrap();
+        let mut store = create(&out, &grid, &meta(&grid, &times, &["a", "b"], &[]), &[]).unwrap();
         for name in ["a", "b"] {
             for t in 0..times.len() {
                 if let Some(first) = plan.first(name, t) {
@@ -785,7 +803,7 @@ fn a_first_level_past_the_coarsest_is_refused() {
     let out = scratch("first-past-coarsest");
     let grid = grid([65, 1, 3]);
     let values = per_voxel(&grid, |[i, _, _]| i as f32);
-    let mut store = Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &[]), &[]).unwrap();
+    let mut store = create(&out, &grid, &meta(&grid, &[0.0], &["c"], &[]), &[]).unwrap();
     let e = store.write_field("c", 0, &values, None, 2).unwrap_err();
     assert!(e.to_string().contains("first level 2"), "{e}");
 }
@@ -811,8 +829,7 @@ fn vessel_fields_hold_the_lumen_concentration_per_output_time() {
         terminals: Vec::new(),
     };
     on_threads(1, || {
-        let mut store =
-            Store::create(&out, &grid, &meta(&grid, &[0.0, 5.0], &["ged"], &[]), &[]).unwrap();
+        let mut store = create(&out, &grid, &meta(&grid, &[0.0, 5.0], &["ged"], &[]), &[]).unwrap();
         let e = store.write_vessel_field("ged", 0, &[1.0, 2.0]).unwrap_err();
         assert!(e.to_string().contains("not written yet"), "{e}");
         store.write_vessels(&graph, &[1.0, 1.0]).unwrap();
@@ -852,7 +869,7 @@ fn totals_are_time_courses_over_their_time() {
         values: values.to_vec(),
     };
     on_threads(1, || {
-        let mut store = Store::create(&out, &grid, &meta(&grid, &[], &[], &[]), &[]).unwrap();
+        let mut store = create(&out, &grid, &meta(&grid, &[], &[], &[]), &[]).unwrap();
         // Every total has a value per time, and `time` is one of them.
         let e = (store.write_totals(&[total("a", "mM um^3", &[1.0])])).unwrap_err();
         assert!(e.to_string().contains("time"), "{e}");
@@ -903,25 +920,31 @@ fn a_store_refuses_what_its_attributes_do_not_name() {
     on_threads(1, || {
         // Attributes of another grid.
         let other = self::grid([3, 2, 3]);
-        let e = Store::create(&out, &grid, &meta(&other, &[], &[], &[]), &[]).unwrap_err();
+        let e = create(&out, &grid, &meta(&other, &[], &[], &[]), &[]).unwrap_err();
         assert!(e.to_string().contains("dims"), "{e}");
         // Output times that do not increase.
-        let e = Store::create(&out, &grid, &meta(&grid, &[1.0, 1.0], &[], &[]), &[]).unwrap_err();
+        let e = create(&out, &grid, &meta(&grid, &[1.0, 1.0], &[], &[]), &[]).unwrap_err();
         assert!(e.to_string().contains("times"), "{e}");
 
         let mut store =
-            Store::create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p", "q"]), &[]).unwrap();
-        let e = store.write_property("r", &values, None).unwrap_err();
+            create(&out, &grid, &meta(&grid, &[0.0], &["c"], &["p", "q"]), &[]).unwrap();
+        let e = store
+            .write_property("r", &image_info("r"), &values, None)
+            .unwrap_err();
         assert!(e.to_string().contains("'r'"), "{e}");
-        let e = store.write_property("p", &values[1..], None).unwrap_err();
+        let e = store
+            .write_property("p", &image_info("p"), &values[1..], None)
+            .unwrap_err();
         assert!(e.to_string().contains("12 voxels"), "{e}");
-        let e = (store.write_property("p", &values, Some(&values[1..]))).unwrap_err();
+        let e =
+            (store.write_property("p", &image_info("p"), &values, Some(&values[1..]))).unwrap_err();
         assert!(e.to_string().contains("weight"), "{e}");
         // Weights that are negative or not finite.
         for bad in [-1.0, f32::NAN, f32::INFINITY] {
             let mut weights = values.clone();
             weights[5] = bad;
-            let e = (store.write_property("p", &values, Some(&weights))).unwrap_err();
+            let e =
+                (store.write_property("p", &image_info("p"), &values, Some(&weights))).unwrap_err();
             let e = e.to_string();
             assert!(e.contains(&format!("weight {bad}")), "{bad}: {e}");
             assert!(e.contains("[2, 1, 0]"), "{bad}: {e}");
@@ -941,12 +964,66 @@ fn a_store_refuses_what_its_attributes_do_not_name() {
             .unwrap();
         let e = (store.write_field_levels("c", 0, std::slice::from_ref(&values), 0)).unwrap_err();
         assert!(e.to_string().contains("written twice"), "{e}");
-        store.write_property("p", &values, None).unwrap();
-        let e = store.write_property("p", &values, None).unwrap_err();
+        store
+            .write_property("p", &image_info("p"), &values, None)
+            .unwrap();
+        let e = store
+            .write_property("p", &image_info("p"), &values, None)
+            .unwrap_err();
         assert!(e.to_string().contains("twice"), "{e}");
         // `q` is never written.
         let e = store.finish().unwrap_err();
         assert!(e.to_string().contains("'q'"), "{e}");
+    });
+}
+
+#[test]
+fn every_image_group_holds_its_description_and_a_store_without_one_does_not_finish() {
+    // Each image group of a store has its description as its attribute `slidesim`, as given; a
+    // field without one, or one of no field, stops the store as it is created; and a store one
+    // of whose image groups lost its description refuses to finish, naming the image.
+    let out = scratch("descriptions");
+    let grid = grid([3, 2, 2]);
+    let values = vec![1.0; grid.len()];
+    on_threads(1, || {
+        let attributes = meta(&grid, &[0.0], &["c"], &["p"]);
+        let mut store = create(&out, &grid, &attributes, &[]).unwrap();
+        store
+            .write_property("p", &image_info("p"), &values, None)
+            .unwrap();
+        store.finish().unwrap();
+        for (path, name) in [("fields/c", "c"), ("properties/p", "p")] {
+            let info = &zarr_json(&out, path)["attributes"]["slidesim"];
+            assert_eq!(
+                info,
+                &serde_json::to_value(image_info(name)).unwrap(),
+                "{path}"
+            );
+        }
+
+        let mut without = field_infos(&attributes);
+        without.remove("c");
+        let e = Store::create(&out, &grid, &attributes, &[], &without).unwrap_err();
+        assert!(e.to_string().contains("'c'"), "{e}");
+        let mut other = field_infos(&attributes);
+        other.insert("d".into(), image_info("d"));
+        let e = Store::create(&out, &grid, &attributes, &[], &other).unwrap_err();
+        assert!(e.to_string().contains("'d'"), "{e}");
+
+        let mut store = create(&out, &grid, &attributes, &[]).unwrap();
+        store
+            .write_property("p", &image_info("p"), &values, None)
+            .unwrap();
+        let file = out.join(RESULT_STORE).join("fields/c/zarr.json");
+        let mut group = zarr_json(&out, "fields/c");
+        group["attributes"]
+            .as_object_mut()
+            .unwrap()
+            .remove("slidesim");
+        std::fs::write(&file, group.to_string()).unwrap();
+        let e = store.finish().unwrap_err();
+        assert!(e.to_string().contains("/fields/c"), "{e}");
+        assert!(e.to_string().contains("no description"), "{e}");
     });
 }
 
@@ -958,7 +1035,7 @@ fn a_store_holds_its_inputs_as_plain_files_by_name() {
     let grid = grid([3, 4, 5]);
     let out = scratch("inputs");
     let inputs: [(&str, &[u8]); 2] = [("a.study.json", b"{}"), ("model-1_x.xml", b"<sbml/>")];
-    let store = Store::create(&out, &grid, &meta(&grid, &[], &[], &[]), &inputs).unwrap();
+    let store = create(&out, &grid, &meta(&grid, &[], &[], &[]), &inputs).unwrap();
     store.finish().unwrap();
     for (name, bytes) in inputs {
         let path = out.join(RESULT_STORE).join("inputs").join(name);
@@ -966,14 +1043,14 @@ fn a_store_holds_its_inputs_as_plain_files_by_name() {
     }
     for name in ["", ".hidden", "a b.json", "a/b.json", "..", "zarr.json"] {
         let out = scratch("inputs-refused");
-        let e = Store::create(&out, &grid, &meta(&grid, &[], &[], &[]), &[(name, b"")]);
+        let e = create(&out, &grid, &meta(&grid, &[], &[], &[]), &[(name, b"")]);
         let e = e.unwrap_err().to_string();
         assert!(e.contains(&format!("'{name}'")), "{e}");
         assert!(!out.join(RESULT_STORE).exists(), "{name}: {e}");
     }
     let twice: [(&str, &[u8]); 2] = [("a.json", b""), ("a.json", b"")];
     let out = scratch("inputs-twice");
-    let e = Store::create(&out, &grid, &meta(&grid, &[], &[], &[]), &twice).unwrap_err();
+    let e = create(&out, &grid, &meta(&grid, &[], &[], &[]), &twice).unwrap_err();
     assert!(e.to_string().contains("named twice"), "{e}");
 }
 
@@ -1050,7 +1127,7 @@ fn an_output_error_in_the_background_fails_the_run() {
     let out = scratch("read-only");
     let grid = grid([70, 9, 5]);
     let times = [0.0, 1.0, 2.0, 3.0, 4.0];
-    let store = Store::create(&out, &grid, &meta(&grid, &times, &["c"], &[]), &[]).unwrap();
+    let store = create(&out, &grid, &meta(&grid, &times, &["c"], &[]), &[]).unwrap();
     let field = ReadOnly::new(out.join(RESULT_STORE).join("fields/c"));
     let values = per_voxel(&grid, |[i, j, k]| (i + j + k) as f32);
     let levels = || {
@@ -1073,6 +1150,7 @@ fn an_output_error_in_the_background_fails_the_run() {
         .expect("a submit returns the first job's error");
     let job = OutputJob::Property {
         name: "p".into(),
+        info: image_info("p"),
         values: values.clone(),
         weight: None,
     };

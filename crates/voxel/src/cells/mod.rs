@@ -37,7 +37,9 @@ use crate::transport::{Blood, Transport};
 pub use cpu::CpuCells;
 pub(crate) use cpu::{coupled, coupled_terms};
 pub use gpu::DeviceCells;
-pub use model::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellLink, CellModel};
+pub use model::{
+    CELL_MAX_STEPS, CellCompartment, CellInitial, CellLink, CellModel, ModelInfo, SpeciesInfo,
+};
 
 /// The largest concentration of the bile the cells feed, as a multiple of the blood's largest
 /// (its initial and inflow concentrations), for the scale of the bile's fixed-point amounts in

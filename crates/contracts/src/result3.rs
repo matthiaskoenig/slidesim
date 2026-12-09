@@ -235,6 +235,11 @@ pub fn schema_result3() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(Result3Meta)).expect("schema is JSON")
 }
 
+/// The JSON schema of [`ImageInfo`], the attribute `slidesim` of each image group of the store.
+pub fn schema_image_info() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(ImageInfo)).expect("schema is JSON")
+}
+
 /// The record of a run: its inputs, the engine, the grid and the composition of the tissue, the
 /// settings, the run itself, the runtimes and the machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

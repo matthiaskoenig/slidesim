@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use contracts::ImageInfo;
 use rayon::ThreadPool;
 
 use crate::store::Store;
@@ -21,6 +22,8 @@ pub enum OutputJob {
     Property {
         /// The property's name.
         name: String,
+        /// Its description.
+        info: ImageInfo,
         /// Its value per voxel.
         values: Vec<f32>,
         /// The weight per voxel of its coarse levels' means (shared, not counted against the
@@ -117,9 +120,10 @@ impl OutputJob {
         match self {
             OutputJob::Property {
                 name,
+                info,
                 values,
                 weight,
-            } => store.write_property(&name, &values, weight.as_deref()),
+            } => store.write_property(&name, &info, &values, weight.as_deref()),
             OutputJob::Image { name, time, levels } => {
                 let first = levels.first();
                 let levels = levels.wait()?;
@@ -395,13 +399,15 @@ mod tests {
             mri_level: None,
             provenance: None,
         };
-        Store::create(&out.0, &grid, &meta, &[]).unwrap()
+        let fields = crate::testing::field_infos(&meta);
+        Store::create(&out.0, &grid, &meta, &[], &fields).unwrap()
     }
 
     /// The property `p` of [`store`]'s grid.
     fn property() -> OutputJob {
         OutputJob::Property {
             name: "p".into(),
+            info: crate::testing::image_info("p"),
             values: vec![1.0; 24],
             weight: None,
         }

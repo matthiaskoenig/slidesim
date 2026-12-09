@@ -20,6 +20,7 @@
 //! are disjoint with coefficients `>= 0`, which makes each projection a scaling of its own
 //! states.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -117,6 +118,145 @@ pub struct CellModel {
     /// The SBML text of the model's file as it was read: the run's record digests it and its
     /// store keeps it ([`crate::provenance::run_inputs`]).
     pub sbml: String,
+    /// What the SBML file says of the model and its species, read from `sbml`: the descriptions
+    /// of the cells' images name them ([`crate::provenance::images::cell_state_info`]).
+    pub info: ModelInfo,
+}
+
+/// The SBML namespace of the MIRIAM qualifiers of biology.
+const BQBIOL: &str = "http://biomodels.net/biology-qualifiers/";
+
+/// The SBML namespace of the MIRIAM qualifiers of models.
+const BQMODEL: &str = "http://biomodels.net/model-qualifiers/";
+
+/// The namespace of RDF.
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
+/// What the SBML file of a cell model says of the model and its species ([`ModelInfo::read`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModelInfo {
+    /// The model's `id`, where it has one.
+    pub id: Option<String>,
+    /// The model's `name`, where it has one.
+    pub name: Option<String>,
+    /// The MIRIAM references of the model's own annotation, each its qualifier and its resource,
+    /// `bqbiol:hasTaxon https://identifiers.org/taxonomy:9606`, in the order of the file; the
+    /// creators and dates of the annotation are not references and are left out.
+    pub references: Vec<String>,
+    /// The model's `sboTerm`, where it has one (an SBML element has at most one).
+    pub sbo: Option<String>,
+    /// Each species of the model by its id.
+    pub species: BTreeMap<String, SpeciesInfo>,
+}
+
+/// A species of an SBML model as its file declares it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeciesInfo {
+    /// Its `name`, where it has one.
+    pub name: Option<String>,
+    /// The id of its compartment.
+    pub compartment: String,
+    /// The units of its value by the ids of their unit definitions: its substance units (its
+    /// own, else the model's) over its compartment's units (the compartment's own, else the
+    /// model's volume units), `mmole/litre`, or the substance units alone for a species of
+    /// `hasOnlySubstanceUnits`; `None` where the file does not say.
+    pub units: Option<String>,
+}
+
+impl ModelInfo {
+    /// What the SBML text `sbml` says of its model: its id, name, MIRIAM references and SBO term,
+    /// and each species' name, compartment and units.
+    ///
+    /// Errors: [`VoxelError::Cells`] where `sbml` is no XML document with a `model`.
+    pub fn read(sbml: &str) -> Result<ModelInfo, VoxelError> {
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        };
+        let document = roxmltree::Document::parse_with_options(sbml, options)
+            .map_err(|e| refused(format!("the model is no XML document: {e}")))?;
+        let model = (document.root_element().children())
+            .find(|n| n.has_tag_name("model"))
+            .ok_or_else(|| refused("the SBML document has no model".into()))?;
+        let attribute = |node: roxmltree::Node, name: &str| node.attribute(name).map(String::from);
+        let list = |name: &str| {
+            child(model, name)
+                .into_iter()
+                .flat_map(|l| l.children().filter(|n| n.is_element()))
+        };
+        let compartment_units: BTreeMap<&str, Option<&str>> = (list("listOfCompartments"))
+            .filter_map(|c| Some((c.attribute("id")?, c.attribute("units"))))
+            .collect();
+        let species = (list("listOfSpecies"))
+            .filter_map(|s| {
+                let id = s.attribute("id")?.to_string();
+                let compartment = s.attribute("compartment")?.to_string();
+                let substance =
+                    (s.attribute("substanceUnits")).or_else(|| model.attribute("substanceUnits"));
+                let size = (compartment_units
+                    .get(compartment.as_str())
+                    .copied()
+                    .flatten())
+                .or_else(|| model.attribute("volumeUnits"));
+                let units = match (substance, s.attribute("hasOnlySubstanceUnits")) {
+                    (Some(substance), Some("true" | "1")) => Some(substance.to_string()),
+                    (Some(substance), _) => size.map(|size| format!("{substance}/{size}")),
+                    (None, _) => None,
+                };
+                let info = SpeciesInfo {
+                    name: attribute(s, "name"),
+                    compartment,
+                    units,
+                };
+                Some((id, info))
+            })
+            .collect();
+        Ok(ModelInfo {
+            id: attribute(model, "id"),
+            name: attribute(model, "name"),
+            references: references(model),
+            sbo: attribute(model, "sboTerm"),
+            species,
+        })
+    }
+}
+
+/// The first child element of `node` of the local name `name`.
+fn child<'a, 'input>(
+    node: roxmltree::Node<'a, 'input>,
+    name: &str,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    (node.children()).find(|n| n.is_element() && n.tag_name().name() == name)
+}
+
+/// The MIRIAM references of the own annotation of the SBML element `element`: in the RDF
+/// descriptions of its `metaid` (each, where it has none), each resource of a qualifier of
+/// biology or of models, `bqbiol:<qualifier> <resource>` or `bqmodel:<qualifier> <resource>`.
+fn references(element: roxmltree::Node) -> Vec<String> {
+    let about = element.attribute("metaid").map(|m| format!("#{m}"));
+    let descriptions = (child(element, "annotation").into_iter())
+        .flat_map(|a| a.descendants())
+        .filter(|n| n.has_tag_name((RDF, "Description")))
+        .filter(|d| match &about {
+            Some(about) => d.attribute((RDF, "about")) == Some(about.as_str()),
+            None => true,
+        });
+    let mut references = Vec::new();
+    for description in descriptions {
+        for qualifier in description.children().filter(|n| n.is_element()) {
+            let prefix = match qualifier.tag_name().namespace() {
+                Some(BQBIOL) => "bqbiol",
+                Some(BQMODEL) => "bqmodel",
+                _ => continue,
+            };
+            let name = qualifier.tag_name().name();
+            for resource in (qualifier.descendants()).filter_map(|n| n.attribute((RDF, "resource")))
+            {
+                references.push(format!("{prefix}:{name} {resource}"));
+            }
+        }
+    }
+    references
 }
 
 impl CellModel {
@@ -169,6 +309,7 @@ impl CellModel {
             })
             .collect::<Result<Vec<f64>, VoxelError>>()?;
         let document = sbmlsim_sbml::read(&sbml).map_err(|e| refused(e.to_string()))?;
+        let info = ModelInfo::read(&sbml)?;
         let mut ir = sbmlsim_ir::build(&document).map_err(|e| refused(e.to_string()))?;
         check_study_parameters(&ir, &spec.parameters)?;
         with_study_values(&mut ir, &spec.parameters, &parameters);
@@ -276,6 +417,7 @@ impl CellModel {
             source,
             max_steps: CELL_MAX_STEPS,
             sbml,
+            info,
         })
     }
 
