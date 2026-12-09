@@ -756,12 +756,12 @@ mod tests {
         // transport on its phase's; each with the observation's arrays, the well links in the
         // layout the run takes. With the blood's field alone the run fits in the bytes of its
         // largest part and is refused one byte below, the error naming that part: the blood's
-        // transport at this grid (the solves within 64 bytes per voxel), or the bile's solve
-        // beside the blood's flows where that is the largest, whose blood's phase alone fits;
-        // a bile's solve larger than every other part is the one named. With the bile's field
-        // too the builds and the steps are the largest at this grid: refused one byte below, the
-        // error naming the transport of the fields of both phases. On a pool of TEST_THREADS
-        // threads (.config/nextest.toml).
+        // transport at this grid (the solves within 64 bytes per voxel), with the bile phase and
+        // without it. A bile's solve larger than every other part is the one named, beside the
+        // blood's flows, and the blood's phase alone fits one byte below its need. With the
+        // bile's field too the builds and the steps are the largest at this grid: refused one
+        // byte below, the error naming the transport of the fields of both phases. On a pool of
+        // TEST_THREADS threads (.config/nextest.toml).
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(TEST_THREADS)
             .build()
@@ -847,11 +847,14 @@ mod tests {
                 };
                 let stored = run_need(true) <= run_need(false);
                 // The run names the largest part by its bytes before the pool's steps, the first
-                // of equal ones: with the solves' layout of 64 bytes per voxel the blood's
-                // transport at this grid, else the bile's solve beside the blood's flows.
+                // of equal ones: at this grid the blood's transport, above the bile's solve
+                // beside the blood's flows (the synthetic larger solve below names that one).
                 let solve = *solves(stored).iter().max().unwrap();
                 let transport_bytes = build(&blood, stored).max(steps(stored));
-                let solve_largest = solve >= transport_bytes;
+                assert!(
+                    solve < transport_bytes,
+                    "{precision:?}: the solves' {solve}, the transport's {transport_bytes}"
+                );
                 assert!(need > pool(blood_solve), "{precision:?}");
                 // A bile's solve larger than every other part is the one named, beside the
                 // blood's flows.
@@ -874,7 +877,12 @@ mod tests {
                     0,
                     0,
                 );
-                let Err(VoxelError::Memory { part, .. }) = refused else {
+                let Err(VoxelError::Memory {
+                    part,
+                    needed: larger_need,
+                    ..
+                }) = refused
+                else {
                     panic!("{precision:?}: {refused:?}");
                 };
                 let observing = observe.map_or(
@@ -888,6 +896,18 @@ mod tests {
                          flows{observing}"
                     )
                 );
+                // Without the bile phase the blood's fits one byte below that solve's need.
+                let free = larger_need - 1;
+                let blood_alone = ensure_run_fits(
+                    &blood_need,
+                    None,
+                    None,
+                    observe.as_ref(),
+                    precision,
+                    free,
+                    0,
+                );
+                assert!(blood_alone.is_ok(), "{precision:?}: {blood_alone:?}");
                 let fields = [ged.clone()];
                 let fit = |bile, free| {
                     ensure_fields_fit(
@@ -906,21 +926,19 @@ mod tests {
                     panic!("{precision:?}: {refused:?}");
                 };
                 assert_eq!((needed, free), (need, need - 1));
-                let named = match solve_largest {
-                    true => format!(
-                        "the perfusion solve of the bile beside the blood's transport \
-                         flows{observing}"
-                    ),
-                    false => format!(
-                        "the transport of field 'ged' of the blood{observing} (the build of its \
-                         flows and its arrays, before the depth of its sweep is known)"
-                    ),
+                let transport_part = format!(
+                    "the transport of field 'ged' of the blood{observing} (the build of its flows \
+                     and its arrays, before the depth of its sweep is known)"
+                );
+                assert_eq!(part, transport_part, "{precision:?}");
+                // The blood's transport is the largest part without the bile phase too, named
+                // without its phase.
+                let refused = fit(None, need - 1);
+                let Err(VoxelError::Memory { part, needed, .. }) = refused else {
+                    panic!("{precision:?}: {refused:?}");
                 };
-                assert_eq!(part, named, "{precision:?}");
-                if solve_largest {
-                    // Without the bile phase the blood's fits.
-                    assert!(fit(None, need - 1).is_ok());
-                }
+                let alone = transport_part.replace(" of the blood", "");
+                assert_eq!((part, needed), (alone, need), "{precision:?}");
 
                 // Both fields: the bile's flows held with the blood's through the steps, built
                 // beside them. At 1000 um the builds and the steps are the largest part, named
