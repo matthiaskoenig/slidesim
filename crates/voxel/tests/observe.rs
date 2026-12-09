@@ -390,6 +390,7 @@ fn an_mri_voxel_is_the_mean_of_its_fine_voxels() {
         fields: vec!["mri".into(), "ct".into()],
         properties: Vec::new(),
         mri_level: Some(2),
+        provenance: None,
     };
     // A plan of `ct` alone from level 1: the snapshot makes that image alone, its levels those
     // from level 1 of the whole pyramid.

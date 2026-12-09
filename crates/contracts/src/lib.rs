@@ -23,7 +23,12 @@ pub use error::ContractError;
 pub use polygons::{AreaPolygon, EdgeChain, POLYGONS_VERSION, Polygons, schema_polygons};
 pub use reserved::{RESERVED_TAGS, check_tag_name};
 pub use result::{RESULT_VERSION, RasterMeta, ResultField, ResultMeta, ResultTag, schema_result};
-pub use result3::{GridMeta, RESULT_3_CONTRACT, Result3Meta, VESSEL_ARRAYS, schema_result3};
+pub use result3::{
+    CompositionRecord, Derivation, DerivationInput, DeviceRecord, EngineRecord, FieldRuntime,
+    GridMeta, ImageInfo, ImageKind, InfrastructureRecord, InputFile, Parameter, Provenance,
+    RESULT_3_CONTRACT, Result3Meta, RunRecord, RuntimesRecord, SimulationRecord, Source,
+    VESSEL_ARRAYS, VoxelsRecord, schema_result3,
+};
 pub use run::{BuildInfo, RunInfo, schema_run, utc_text, without_directories};
 pub use scene::{
     AxialSpec, HoleSpec, LengthUnit, LobuleSize, LobuleSpec, MAX_LOBULE_RINGS, MapSpec, MeshSource,

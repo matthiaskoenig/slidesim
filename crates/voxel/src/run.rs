@@ -535,6 +535,7 @@ fn run_solving_to(
             fields: images,
             properties,
             mri_level: options.mri.as_ref().map(|m| m.level),
+            provenance: None,
         };
         // The store is written on threads of its own from here, while the run goes on: the
         // properties wait in the host's memory to be written while the plans are built.

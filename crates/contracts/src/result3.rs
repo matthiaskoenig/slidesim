@@ -6,7 +6,7 @@
 //! a pyramid of float32 levels in shards of 4 x 4 x 4 chunks of 64^3 voxels, the vessel pieces
 //! `vessels/*` and the time courses `totals/*`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,10 @@ pub struct Result3Meta {
     /// grid on a side), one of the grid's levels ([`crate::level_dims`]); `None` (`null`) without
     /// the image.
     pub mri_level: Option<u32>,
+    /// What the run was made of and on: the record of the run. Absent (`None`) where the writer
+    /// keeps no record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Provenance>,
 }
 
 impl Result3Meta {
@@ -177,6 +181,7 @@ mod tests {
             times: vec![0.0, 1.0],
             fields: vec!["ged".into()],
             properties: vec!["pressure".into(), "tissue_fraction".into()],
+            provenance: None,
             mri_level: None,
         }
     }
@@ -206,4 +211,279 @@ mod tests {
             assert!(e.contains(needle), "{needle}: {e}");
         }
     }
+}
+
+/// The record of a run: its inputs, the engine, the grid and the composition of the tissue, the
+/// settings, the run itself, the runtimes and the machine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Provenance {
+    /// The input files of the simulation.
+    pub simulation: SimulationRecord,
+    /// The engine that ran it.
+    pub engine: EngineRecord,
+    /// The voxel grid and its levels.
+    pub voxels: VoxelsRecord,
+    /// What the grid is made of.
+    pub composition: CompositionRecord,
+    /// The settings of the run as the engine resolved them, a JSON object.
+    pub settings: serde_json::Value,
+    /// The run itself: when, how started and with how many threads.
+    pub run: RunRecord,
+    /// The time and memory the run took; `None` while the run has not ended.
+    pub runtimes: Option<RuntimesRecord>,
+    /// The machine the run was on.
+    pub infrastructure: InfrastructureRecord,
+}
+
+/// The input files of a simulation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SimulationRecord {
+    /// The study file.
+    pub study: InputFile,
+    /// The scene file.
+    pub scene: InputFile,
+    /// The vessel network file.
+    pub vessels: InputFile,
+    /// The cell model file; `None` without cells.
+    pub cell_model: Option<InputFile>,
+}
+
+/// One input file of a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InputFile {
+    /// The file name, without its directory.
+    pub name: String,
+    /// The SHA-256 of the content, 64 lowercase hex digits.
+    pub sha256: String,
+    /// The size in bytes.
+    pub bytes: u64,
+    /// The path of the stored copy under `inputs/` of the store; `None` where it is not stored.
+    pub stored: Option<String>,
+}
+
+/// The engine that made a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EngineRecord {
+    /// The version of the engine.
+    pub version: String,
+    /// The git commit it was built from; `None` where unknown.
+    pub commit: Option<String>,
+    /// Whether the working tree had changes beyond the commit; `None` where unknown.
+    pub dirty: Option<bool>,
+    /// The build profile, such as `release`.
+    pub profile: String,
+    /// The version of the Rust compiler.
+    pub rustc: String,
+    /// Whether the engine was built with CUDA.
+    pub cuda: bool,
+}
+
+/// The voxel grid of a run and its levels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VoxelsRecord {
+    /// The lower corner of the grid's box in um, x, y and z.
+    pub min_um: [f64; 3],
+    /// The edge of a voxel in um.
+    pub voxel_um: f64,
+    /// The voxels along x, y and z.
+    pub dims: [usize; 3],
+    /// The voxels along x, y and z of each level of the pyramid, level 0 first.
+    pub levels: Vec<[usize; 3]>,
+    /// The number of voxels of level 0.
+    pub voxels: u64,
+}
+
+/// What the grid is made of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompositionRecord {
+    /// The number of voxels with tissue.
+    pub tissue_voxels: u64,
+    /// The volume of the tissue in um^3.
+    pub tissue_um3: f64,
+    /// The volume of the blood in um^3.
+    pub blood_um3: f64,
+    /// The volume of the bile in um^3; `None` without bile.
+    pub bile_um3: Option<f64>,
+    /// The lumen volume of each vessel tree in um^3, by the letter of the tree.
+    pub lumen_um3: BTreeMap<String, f64>,
+    /// The number of vessel pieces of each tree, by the letter of the tree.
+    pub pieces: BTreeMap<String, u64>,
+    /// The number of terminals of each tree, by the letter of the tree.
+    pub terminals: BTreeMap<String, u64>,
+    /// The number of roots of each tree, by the letter of the tree.
+    pub roots: BTreeMap<String, u64>,
+    /// The number of beads of the vessel lumen.
+    pub beads: u64,
+    /// The number of voxels that secrete into the bile; `None` without bile.
+    pub secreting_voxels: Option<u64>,
+}
+
+/// The run itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RunRecord {
+    /// When the run started, UTC, RFC 3339.
+    pub started_utc: String,
+    /// When the run ended, UTC, RFC 3339; `None` while it has not ended.
+    pub ended_utc: Option<String>,
+    /// The command line, the program first.
+    pub command: Vec<String>,
+    /// The number of threads of one process.
+    pub threads: usize,
+    /// The number of MPI ranks.
+    pub ranks: usize,
+}
+
+/// The time and memory of a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimesRecord {
+    /// The wall-clock time of each phase of the run in s, by the name of the phase.
+    pub phases: BTreeMap<String, f64>,
+    /// The wall-clock time of each field.
+    pub fields: Vec<FieldRuntime>,
+    /// The peak memory of the host in bytes; `None` where not measured.
+    pub host_peak_bytes: Option<u64>,
+    /// The peak memory of each device in bytes, by device index; empty without devices.
+    pub device_peak_bytes: Vec<u64>,
+}
+
+/// The wall-clock time of one field.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FieldRuntime {
+    /// The name of the field.
+    pub field: String,
+    /// The time to plan the field in s.
+    pub plan_s: f64,
+    /// The time of its steps in s.
+    pub steps_s: f64,
+    /// The time to write its output in s.
+    pub output_s: f64,
+}
+
+/// The machine of a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InfrastructureRecord {
+    /// The host name.
+    pub host: String,
+    /// The operating system.
+    pub os: String,
+    /// The kernel version.
+    pub kernel: String,
+    /// The CPU model.
+    pub cpu: String,
+    /// The number of cores.
+    pub cores: usize,
+    /// The memory of the host in bytes.
+    pub memory_bytes: u64,
+    /// The GPUs of the host.
+    pub devices: Vec<DeviceRecord>,
+}
+
+/// One GPU.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceRecord {
+    /// The index of the device.
+    pub index: usize,
+    /// The name of the device.
+    pub name: String,
+    /// The compute capability, major then minor.
+    pub compute_capability: [i32; 2],
+    /// The memory of the device in bytes.
+    pub memory_bytes: u64,
+    /// The driver version.
+    pub driver: String,
+    /// The CUDA runtime version; `None` where unknown.
+    pub cuda_runtime: Option<String>,
+    /// The NVRTC version; `None` where unknown.
+    pub nvrtc: Option<String>,
+}
+
+/// What an image of the store shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageKind {
+    /// A concentration field of the study.
+    Field,
+    /// A state of the cell model.
+    CellState,
+    /// A quantity derived for an imaging protocol, such as MRI or CT.
+    Observation,
+    /// A property of the tissue, fixed over the run.
+    Property,
+}
+
+/// The description of one image of the store.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImageInfo {
+    /// The name to show, in plain English.
+    pub long_name: String,
+    /// The units of the values, such as `mM`; empty for a unitless quantity.
+    pub units: String,
+    /// What the image is.
+    pub kind: ImageKind,
+    /// What the image shows, in a sentence or two.
+    pub description: String,
+    /// How its values come about.
+    pub derivation: Derivation,
+}
+
+/// How the values of an image come about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Derivation {
+    /// The method, in a sentence.
+    pub method: String,
+    /// The quantities it takes.
+    pub inputs: Vec<DerivationInput>,
+    /// The parameters it uses.
+    pub parameters: Vec<Parameter>,
+    /// The level of the pyramid the values are made at; `None` where they are made at level 0.
+    pub level: Option<u32>,
+}
+
+/// One input of a derivation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DerivationInput {
+    /// The name of the quantity, such as a field or a property.
+    pub name: String,
+    /// The compartment it is read in, such as `blood`; `None` where it has none.
+    pub compartment: Option<String>,
+    /// What the quantity does in the derivation, such as `numerator` or `weight`.
+    pub role: String,
+}
+
+/// A parameter of a derivation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Parameter {
+    /// The name of the parameter.
+    pub name: String,
+    /// Its value, in `units`.
+    pub value: f64,
+    /// Its units; empty for a unitless value.
+    pub units: String,
+    /// Where the value comes from; `None` where it is a choice of the model.
+    pub source: Option<Source>,
+}
+
+/// The source of a value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    /// The citation.
+    pub citation: String,
+    /// The DOI; `None` where it has none.
+    pub doi: Option<String>,
 }

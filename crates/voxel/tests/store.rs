@@ -62,6 +62,7 @@ fn meta(grid: &Grid, times: &[f64], fields: &[&str], properties: &[&str]) -> Res
         fields: fields.iter().map(|s| s.to_string()).collect(),
         properties: properties.iter().map(|s| s.to_string()).collect(),
         mri_level: None,
+        provenance: None,
     }
 }
 

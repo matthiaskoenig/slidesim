@@ -916,8 +916,29 @@ multiscale images of the voxel grid on Zarr v3. Its root attributes are `{"slide
 x y z; `voxel_um`; `dims`, the voxels along x, y and z), the output `times` (s, the indices along
 `t` of every field), the names of the images of `fields` and `properties`, in order, and
 `mri_level`, the level of the image `mri` that is the MRI volume (`voxel.mri.level`; given
-exactly with the image, `null` without it; at most the grid's coarsest level). Units: length um,
-time s, pressure Pa, flow um^3/s.
+exactly with the image, `null` without it; at most the grid's coarsest level), and `provenance`,
+the record of the run (`Provenance`; the key is absent where the writer keeps none). Units: length
+um, time s, pressure Pa, flow um^3/s.
+
+The record `provenance`, one object per section; `ImageInfo` describes one image:
+
+| Section | Keys |
+| --- | --- |
+| `simulation` | `study`, `scene`, `vessels`, `cell_model` (`null` without cells), each `{name, sha256, bytes, stored}`; `stored` is the path of the copy under `inputs/`, or `null` |
+| `engine` | `version`, `commit` and `dirty` (`null` where unknown), `profile`, `rustc`, `cuda` |
+| `voxels` | `min_um` (um), `voxel_um` (um), `dims`, `levels` (dims per level), `voxels` (count of level 0) |
+| `composition` | `tissue_voxels`, `tissue_um3`, `blood_um3`, `bile_um3` (`null` without bile), per tree letter `lumen_um3`, `pieces`, `terminals`, `roots`, then `beads`, `secreting_voxels` (`null` without bile) |
+| `settings` | the resolved settings of the run, a JSON object |
+| `run` | `started_utc`, `ended_utc` (`null` until the end), `command`, `threads`, `ranks` |
+| `runtimes` | `null` until the run ends, else `phases` (s per phase), `fields` (`{field, plan_s, steps_s, output_s}` in s), `host_peak_bytes` (`null` if not measured), `device_peak_bytes` per device |
+| `infrastructure` | `host`, `os`, `kernel`, `cpu`, `cores`, `memory_bytes`, `devices` (`{index, name, compute_capability, memory_bytes, driver, cuda_runtime, nvrtc}`) |
+
+| `ImageInfo` key | Meaning |
+| --- | --- |
+| `long_name`, `description` | the name to show and what the image shows |
+| `units` | the units of the values, empty if unitless |
+| `kind` | `field`, `cell_state`, `observation` or `property` |
+| `derivation` | `method`; `inputs` (`{name, compartment, role}`); `parameters` (`{name, value, units, source}`, a source being `{citation, doi}` or `null`); `level` (the pyramid level the values are made at, `null` for level 0) |
 
 | Node | dtype | shape | chunks | Meaning |
 | --- | --- | --- | --- | --- |

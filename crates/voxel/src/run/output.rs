@@ -393,6 +393,7 @@ mod tests {
             fields: vec!["c".into()],
             properties: vec!["p".into()],
             mri_level: None,
+            provenance: None,
         };
         Store::create(&out.0, &grid, &meta).unwrap()
     }
