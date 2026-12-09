@@ -31,8 +31,9 @@ export interface ServeOptions {
   /** The port (default: a free one). */
   port?: number
   /**
-   * Answer as GitHub Pages does: to a request that accepts gzip, the file gzipped
-   * (`Content-Encoding: gzip`), a range of it taken from the gzipped bytes, not from the file's.
+   * Answer as GitHub Pages answers a browser: a whole file (and a HEAD) gzipped where the request
+   * accepts gzip (`Content-Encoding: gzip`, the gzipped length), a range of the file's own bytes
+   * (a browser asks a range with `Accept-Encoding: identity`).
    */
   gzip?: boolean
 }
@@ -74,27 +75,16 @@ export async function serve(root: string, options: ServeOptions = {}): Promise<S
         return
       }
       const accepts = /\bgzip\b/.test(request.headers['accept-encoding'] ?? '')
-      if (options.gzip && accepts) {
+      if (options.gzip && accepts && !request.headers.range) {
         const zipped = gzipSync(await readFile(file))
         const type = TYPES[extname(file)] ?? 'application/octet-stream'
-        const asked = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? '')
-        const n = zipped.length
-        const [start, end] = !asked
-          ? [0, n - 1]
-          : asked[1] === ''
-            ? [Math.max(0, n - Number(asked[2])), n - 1]
-            : [Number(asked[1]), asked[2] === '' ? n - 1 : Math.min(n - 1, Number(asked[2]))]
-        const part = zipped.subarray(start, end + 1)
-        response.writeHead(asked ? 206 : 200, {
-          'Content-Length': part.length,
+        response.writeHead(200, {
+          'Content-Length': zipped.length,
           'Content-Type': type,
           'Content-Encoding': 'gzip',
-          ...(asked
-            ? { 'Content-Range': `bytes ${String(start)}-${String(end)}/${String(n)}` }
-            : {}),
-          'Access-Control-Expose-Headers': 'Content-Range, Content-Encoding',
+          'Access-Control-Expose-Headers': 'Content-Encoding',
         })
-        response.end(request.method === 'HEAD' ? undefined : part)
+        response.end(request.method === 'HEAD' ? undefined : zipped)
         return
       }
       // a range reads its bytes alone: a shard of a store is many megabytes, a chunk a few
