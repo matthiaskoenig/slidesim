@@ -314,7 +314,7 @@ const nullable =
   (shape: Shape): Shape =>
   (v) =>
     v === null || shape(v)
-/** A key the contract does not require (its schema's `required` leaves it out): absent or `shape`. */
+/** A key its contract does not require (not in its schema's `required`): absent, or `shape`. */
 const optional =
   (shape: Shape): Shape =>
   (v) =>

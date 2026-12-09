@@ -220,10 +220,10 @@ const TABLE_FRAMES_KEPT = 120
 const MOVING_MS = 250
 /**
  * A volume at rest that shows bricks of its view draws again for what arrived (more bricks, its
- * tubes) at most this often while bricks still arrive, and at once when the last has: its ray march is the frame's costliest part,
- * and a ray through a fine grid as transparent as a coarse one (`defaultExtinction`) takes all its
- * samples. Drawn every frame, it held the uploads and the decoding back (a new time's every brick
- * at 100 um about 0.3 s later).
+ * tubes) at most this often while bricks still arrive, and at once when the last has: its ray
+ * march is the frame's costliest part, and a ray through a fine grid as transparent as a coarse
+ * one (`defaultExtinction`) takes all its samples. Drawn every frame, it held the uploads and the
+ * decoding back (a new time's every brick at 100 um about 0.3 s later).
  */
 const REFINE_MS = 100
 /** The views' wanted bricks kept (`VoxelEngine.#wanted`): the views of a frame and of its times ahead. */
