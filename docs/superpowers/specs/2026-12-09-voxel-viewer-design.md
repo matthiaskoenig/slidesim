@@ -78,9 +78,13 @@ voxel study, not only the bile runs (user, 2026-12-09).
 
 ## How it is built (decided)
 
-**Packages.** `viewer-core/` (shared: device, colormaps, orbit camera, tubes, legends, plots, probe, frame loop,
-types) and `voxel-viewer/` (the new app). `viewer/` imports the shared pieces instead of its own copies; its
-behaviour and gates stay unchanged.
+**Layout.** The voxel viewer is a second app of the `viewer/` package: its code in `viewer/voxel/`, its own entry
+(`voxel/main.ts`), custom element (`<slidesim-voxel-viewer>`), build output (`dist/slidesim-voxel-viewer.js`) and
+pages, sharing the package's tooling (Vite, vitest, Playwright, lint, CI job). It imports the grid-independent
+modules of `viewer/src/` (WebGPU device sharing, colormaps, orbit camera, vessel tubes, LRU, frame loop, legends,
+plots) directly, so nothing is copied and today's viewer is untouched. (Designer's call at planning, replacing the
+separate `viewer-core/` package and root npm workspace first drafted: the same sharing with no move of today's
+code, no change to CI's install, and one test setup.)
 
 **Store access.** One zarrita store interface with two backends: HTTP with range requests (shard index first, then
 the chunk's byte range) and a local folder (File System Access API, Chrome and Edge). Shard indexes are cached per
@@ -173,8 +177,7 @@ flow lines are straight and its arrows equal the analytic velocity.
 - **Alternative views.** The view modes of today's 3D viewer are offered on voxels: volume, iso-surfaces,
   cutaway, slices with contour lines, arrows, tubes, and the flow toolbar (flow lines, arrows, pressure lines),
   plus a 2D slice view. Grid-independent code is shared; the mesh-based passes get voxel counterparts.
-- **Shared code moves in PR 1.** PR 1 creates `viewer-core/` and switches `viewer/` to import from it at once (an
-  npm workspace at the repository root), so nothing exists twice; `viewer/`'s gates must pass unchanged in that PR.
+- **Shared code is imported, not moved** (see Layout): nothing exists twice, and `viewer/`'s gates stay unchanged.
 - **Deployment as today's viewer.** The voxel viewer builds as a custom element and a standalone page, keeps its
   view state in the URL, gets a docs example page with a small store generated in CI (set 10 bile at 1000 um, a few
   MB), and runs in the existing docs and ci workflows. Large stores open from a local folder or a URL. Today's
@@ -185,7 +188,7 @@ flow lines are straight and its arrows equal the analytic velocity.
   on the voxel count, and the 100 um store exercises the streaming at 200 million voxels.
 - **Velocity as a stored property** rather than derived in the browser from the pressure: the face conductances
   are not stored, so the pressure gradient alone gives the wrong flux.
-- **Phasing.** PR 1: the shared package with `viewer/` moved onto it, the store backends, bricks and the atlas,
+- **Phasing.** PR 1: the store backends, bricks and the atlas,
   volume, slices, time, panels (several stores), tubes, legends, probe, totals, the docs example page. PR 2: the
   engine's velocity and bile pressure properties, iso-surfaces, pressure lines, flow lines, arrows, cutaway, the
   flow toolbar.
