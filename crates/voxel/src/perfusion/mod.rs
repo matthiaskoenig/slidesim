@@ -116,7 +116,7 @@ impl PerfusionSolution {
     pub fn well_flows(&self, problem: &PerfusionProblem, w: usize) -> (Vec<u64>, Vec<f64>) {
         let p = self.node_pa[problem.wells.wells()[w].node as usize];
         let (mut voxels, mut flows) = (Vec::new(), Vec::new());
-        let tissue = &problem.fractions.tissue;
+        let tissue = &problem.fractions;
         problem.wells.for_each_link(w, tissue, |v, g| {
             voxels.push(v as u64);
             flows.push(g * (p - self.tissue_pa[v]));
@@ -268,11 +268,10 @@ fn check_tolerances(tolerances: &Tolerances) -> Result<(), VoxelError> {
 /// converged as [`solve`] is to `rtol`, and on the device the arrays the transport's plan is
 /// built from there ([`DevicePerfusion`], [`crate::transport::DeviceFlows::build`]). The solve
 /// keeps its voxels' pressures on the device (the host's, with the bead voxels at their beads'
-/// pressures and NaN where no unknown) and three buffers of a value per voxel, into which the
-/// problem's face conductances are copied (the solve's operator holds them masked to its
-/// unknowns), 32 bytes per voxel in double, and frees its other buffers. The solution comes
-/// without its faces' flows ([`PerfusionSolution::face_flux`] empty), which the device computes,
-/// and with every other field.
+/// pressures and NaN where no unknown) and the problem's face conductances its operator held, 32
+/// bytes per voxel in double, and frees its other buffers. The solution comes without its faces'
+/// flows ([`PerfusionSolution::face_flux`] empty), which the device computes, and with every
+/// other field.
 ///
 /// Errors: those of [`solve_with`] and of [`DevicePerfusion::upload`].
 pub fn solve_on_device(
@@ -334,11 +333,6 @@ impl Tissue {
         let mut diag = vec![0.0; n];
         let mut held = vec![0.0; n];
         let mut rhs = vec![0.0; n];
-        let bead = |i: usize| problem.bead_tag.get(i).copied().unwrap_or(0);
-        let tissue = &problem.fractions.tissue;
-        let volume = grid.voxel_um.powi(3);
-        let source =
-            |i: usize| (problem.volume_source.as_ref()).map_or(0.0, |s| s.at(i, tissue[i], volume));
         (
             diag.par_chunks_mut(layer),
             held.par_chunks_mut(layer),
@@ -348,30 +342,9 @@ impl Tissue {
             .enumerate()
             .for_each(|(k, (diag, held_out, rhs))| {
                 for n in 0..diag.len() {
-                    let i = n + layer * k;
-                    let q = source(i);
-                    if bead(i) != 0 {
-                        assert!(q == 0.0, "voxel {i} of a bead has a volume source");
-                        continue;
+                    if let Some(row) = Row::of(problem, &well, n + layer * k) {
+                        (diag[n], held_out[n], rhs[n]) = (row.diag, row.terms.held, row.rhs);
                     }
-                    let (mut all, mut held, mut driven) = (0.0, 0.0, 0.0);
-                    for (j, g) in neighbours(grid, &problem.face_g, i) {
-                        all += g;
-                        let tag = bead(j);
-                        if tag != 0 {
-                            held += g;
-                            driven += g * problem.bead_pa[tag as usize];
-                        }
-                    }
-                    diag[n] = all + well.get(i).copied().unwrap_or(0.0);
-                    held_out[n] = held;
-                    // The source's voxels are unknowns ([`crate::bile::secreting`]): a source
-                    // dropped here would be one the flows do not carry.
-                    assert!(
-                        q == 0.0 || diag[n] > 0.0,
-                        "voxel {i} has a volume source but is no unknown"
-                    );
-                    rhs[n] = driven + q;
                 }
             });
         let source = problem.volume_source_total();
@@ -382,6 +355,94 @@ impl Tissue {
             rhs,
             source,
         }
+    }
+}
+
+/// The right-hand side of the tissue block of `problem` alone, [`Tissue::rhs`] with its bits,
+/// `well` the sum of the well conductances of each voxel (empty for none), one layer of voxels at
+/// a time on the threads of the rayon pool.
+pub(crate) fn tissue_rhs(problem: &PerfusionProblem, well: &[f64]) -> Vec<f64> {
+    let [nx, ny, _] = problem.grid.dims;
+    let layer = nx * ny;
+    let mut rhs = vec![0.0; problem.grid.len()];
+    (rhs.par_chunks_mut(layer).enumerate()).for_each(|(k, rhs)| {
+        for (n, value) in rhs.iter_mut().enumerate() {
+            if let Some(row) = Row::of(problem, well, n + layer * k) {
+                *value = row.rhs;
+            }
+        }
+    });
+    rhs
+}
+
+/// The row of a voxel in the tissue block ([`Tissue`]).
+struct Row {
+    /// Its sums over its faces.
+    terms: FaceTerms,
+    /// Its diagonal: its faces' conductances and its wells'.
+    diag: f64,
+    /// Its right-hand side: the flow the beads drive into it and its volume source.
+    rhs: f64,
+}
+
+impl Row {
+    /// The row of voxel `i` of `problem`, `well` the sum of the well conductances of each voxel
+    /// (empty for none); `None` for a bead voxel, which is no unknown.
+    ///
+    /// # Panics
+    ///
+    /// Where a bead voxel, or a voxel that is no unknown, has a volume source.
+    fn of(problem: &PerfusionProblem, well: &[f64], i: usize) -> Option<Row> {
+        let volume = problem.grid.voxel_um.powi(3);
+        let tissue = problem.fractions.tissue(i);
+        let q = (problem.volume_source.as_ref()).map_or(0.0, |s| s.at(i, tissue, volume));
+        if problem.bead_tag.get(i).copied().unwrap_or(0) != 0 {
+            assert!(q == 0.0, "voxel {i} of a bead has a volume source");
+            return None;
+        }
+        let terms = FaceTerms::of(problem, i);
+        let diag = terms.all + well.get(i).copied().unwrap_or(0.0);
+        // The source's voxels are unknowns ([`crate::bile::secreting`]): a source dropped here
+        // would be one the flows do not carry.
+        assert!(
+            q == 0.0 || diag > 0.0,
+            "voxel {i} has a volume source but is no unknown"
+        );
+        Some(Row {
+            terms,
+            diag,
+            rhs: terms.driven + q,
+        })
+    }
+}
+
+/// The sums over the faces of a free voxel ([`Tissue`]'s row of it without its wells), each from
+/// 0 in the order of its faces ([`neighbours`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FaceTerms {
+    /// The conductances of its faces.
+    pub all: f64,
+    /// Those of its faces to bead voxels, whose far side is held.
+    pub held: f64,
+    /// The flow its beads drive into it with it at 0: each face to a bead voxel's conductance
+    /// times the bead's pressure.
+    pub driven: f64,
+}
+
+impl FaceTerms {
+    /// The terms of the free voxel `i` of `problem`.
+    pub(crate) fn of(problem: &PerfusionProblem, i: usize) -> FaceTerms {
+        let bead = |i: usize| problem.bead_tag.get(i).copied().unwrap_or(0);
+        let (mut all, mut held, mut driven) = (0.0, 0.0, 0.0);
+        for (j, g) in neighbours(&problem.grid, &problem.face_g, i) {
+            all += g;
+            let tag = bead(j);
+            if tag != 0 {
+                held += g;
+                driven += g * problem.bead_pa[tag as usize];
+            }
+        }
+        FaceTerms { all, held, driven }
     }
 }
 

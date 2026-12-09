@@ -293,6 +293,7 @@ fn voxel_summary(
             bound_dt: Some(1.0),
             steps: 20,
             depth: 3,
+            well_links: Some(contracts::VoxelWellLinks::Stored),
             courant: 0.5,
             residual: 1e-14,
             timings: contracts::VoxelTransportTimings {
@@ -3013,6 +3014,7 @@ fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
         bound_dt: None,
         steps: 4,
         depth: 1,
+        well_links: None,
         courant: 0.5,
         residual: 0.0,
         timings: contracts::VoxelTransportTimings {
@@ -3031,6 +3033,42 @@ fn a_transport_that_nothing_bounds_writes_its_bound_as_null() {
     };
     let value = serde_json::to_value(&bounded).unwrap();
     assert_eq!(value["bound_dt"], 10.0);
+}
+
+#[test]
+fn a_transport_names_how_its_sweep_holds_the_well_links() {
+    // The well links of a sweep on a CUDA device: `stored` or `walked`, `null` on the CPU and
+    // without wells; each reads back.
+    let transport = contracts::VoxelTransportSummary {
+        field: "ged".into(),
+        phase: contracts::Phase::Blood,
+        dt: 0.25,
+        bound_dt: Some(1.0),
+        steps: 4,
+        depth: 1,
+        well_links: None,
+        courant: 0.5,
+        residual: 0.0,
+        timings: contracts::VoxelTransportTimings {
+            plan: 0.0,
+            steps: 0.0,
+            output: 0.0,
+        },
+    };
+    for (links, named) in [
+        (None, serde_json::Value::Null),
+        (Some(contracts::VoxelWellLinks::Stored), "stored".into()),
+        (Some(contracts::VoxelWellLinks::Walked), "walked".into()),
+    ] {
+        let transport = contracts::VoxelTransportSummary {
+            well_links: links,
+            ..transport.clone()
+        };
+        let value = serde_json::to_value(&transport).unwrap();
+        assert_eq!(value["well_links"], named);
+        let back: contracts::VoxelTransportSummary = serde_json::from_value(value).unwrap();
+        assert_eq!(back, transport);
+    }
 }
 
 /// The beads study of set 10 with a gadoxetate cell section that passes `check_voxel_cells`.

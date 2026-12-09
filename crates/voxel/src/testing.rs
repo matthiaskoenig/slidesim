@@ -5,6 +5,7 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 use contracts::Precision;
 
 use crate::cuda::memory::Buffer;
+pub use crate::cuda::wells::WellLinks;
 use crate::partition::Partition;
 use crate::perfusion::{PerfusionSolution, Tolerances, cpu, cuda};
 use crate::transport::device_plan::address;
@@ -14,6 +15,16 @@ use crate::transport::{
     BallChunkSums, DeviceFlows, SumParts, SweepOrder, Transport, TransportPlan,
 };
 use crate::{CudaDevice, PerfusionProblem, VoxelError};
+
+/// Voxel `v` of `fractions` of `samples` samples in the lumen: a test's lumen in a voxel of a
+/// problem it assembled.
+///
+/// # Panics
+///
+/// Where `v` is no voxel or `samples` passes [`crate::fractions::SAMPLES`].
+pub fn set_lumen_samples(fractions: &mut crate::Fractions, v: usize, samples: u8) {
+    fractions.set_lumen_samples(v, samples);
+}
 
 /// Gives the driver back the device memory `device`'s pool holds beyond its buffers, as a run's
 /// parts do before they allocate ([`CudaDevice::free_memory`] then counts it).
@@ -108,7 +119,8 @@ static DEVICES: RwLock<()> = RwLock::new(());
 /// A test's use of the CUDA devices of its process beside the other tests which share them: a
 /// test which neither measures the devices' free memory nor changes what the engine does for
 /// every test of its process holds it, so that no test which does runs at the same time; the
-/// tests which do ([`fail_device_snapshots`], [`poison_freed_buffers`]) hold [`device_alone`].
+/// tests which do ([`fail_device_snapshots`], [`poison_freed_buffers`], [`cap_free_memory`],
+/// [`rewalk_every_out_link`], [`guard_the_stage`]) hold [`device_alone`].
 /// Tests run as threads of one process under `cargo test`, as processes of their own under
 /// nextest, where the guard waits for nothing. A test takes its guard right after
 /// [`cuda_or_skip`]: opening a device retains the process's primary context and takes a handle
@@ -175,6 +187,70 @@ pub struct FailingSnapshots {
 impl Drop for FailingSnapshots {
     fn drop(&mut self) {
         crate::observe::gpu::FAIL_SNAPSHOTS.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The guard of the staged neighbours' scratch of the CUDA sweeps built while the returned
+/// [`StageGuard`] lives: each allocates past its scratch a guard of as many words as the scratch
+/// holds at most, `2 * 8 * STAGE_CELLS` ([`crate::cuda::memory::STAGE_CELLS`]), and the read of
+/// its state ([`crate::transport::Transport::state`]) fails where a kernel wrote into it. One
+/// test at a time in a process.
+pub fn guard_the_stage() -> StageGuard {
+    let words = (2 * 8 * crate::cuda::memory::STAGE_CELLS) as usize;
+    crate::transport::gpu::STAGE_GUARD.store(words, std::sync::atomic::Ordering::Relaxed);
+    StageGuard(())
+}
+
+/// The guard of [`guard_the_stage`]: while it lives, the CUDA sweeps built guard their staged
+/// neighbours' scratch; dropped, the ones built after do not.
+#[derive(Debug)]
+pub struct StageGuard(());
+
+impl Drop for StageGuard {
+    fn drop(&mut self) {
+        crate::transport::gpu::STAGE_GUARD.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Caps the free memory every CUDA device reports in this process at `bytes` while the guard it
+/// returns lives ([`CudaDevice::free_memory`]): a run then counts its need against no more, as
+/// on a card with less room. One test at a time in a process.
+#[must_use = "the free memory is capped only while the guard lives"]
+pub fn cap_free_memory(bytes: u64) -> FreeMemoryCap {
+    crate::cuda::FREE_MEMORY_CAP.store(bytes, std::sync::atomic::Ordering::Relaxed);
+    FreeMemoryCap(())
+}
+
+/// The guard of [`cap_free_memory`]: while it lives, the devices report at most the bytes capped
+/// free; dropped, what the driver tells.
+#[derive(Debug)]
+pub struct FreeMemoryCap(());
+
+impl Drop for FreeMemoryCap {
+    fn drop(&mut self) {
+        crate::cuda::FREE_MEMORY_CAP.store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Sets the scale of the fixed-point amounts of the bile the cells feed in single precision for
+/// the concentrations up to `c_max` mM, in place of [`crate::cells::BILE_ENRICHMENT`] times the
+/// blood's, for the cells made while the guard it returns lives ([`crate::cells::Cells::new`]):
+/// a tiny `c_max` drives a run's bile out of its fixed point's range. One test at a time in a
+/// process.
+#[must_use = "the bile's bound holds only while the guard lives"]
+pub fn bound_the_bile(c_max: f64) -> BileBound {
+    crate::cells::BILE_BOUND.store(c_max.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    BileBound(())
+}
+
+/// The guard of [`bound_the_bile`]: while it lives, the bile the cells feed takes the bound set;
+/// dropped, [`crate::cells::BILE_ENRICHMENT`] times the blood's.
+#[derive(Debug)]
+pub struct BileBound(());
+
+impl Drop for BileBound {
+    fn drop(&mut self) {
+        crate::cells::BILE_BOUND.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -282,12 +358,13 @@ pub fn device_image(
     let slot = Buffer::from_host(device, &slot)?;
     let stream = device.stream();
     let (word, slot) = (address(&word, stream), address(&slot, stream));
+    // Level 0 on the device, gathered chunk by chunk as a field's of the slots' values, each
+    // voxel its own slot.
+    let image = Buffer::from_host(device, values)?;
+    let u = address(&image, stream);
     let pyramid = Pyramid::new(device, Precision::Single, levels.to_vec(), slot, word)?;
-    let pending = pyramid.image(weight, shares, first, |level0| {
-        // SAFETY: level 0 of the pyramid holds a `float` per voxel of `values`; the pyramid's
-        // kernels, which the stream runs after the copy, read it.
-        unsafe { cudarc::driver::result::memcpy_htod_async(level0, values, stream.cu_stream()) }
-            .map_err(|e| crate::cuda::cuda_error("an image's level 0 to the device", e))
+    let pending = pyramid.image(weight, shares, first, |level0, chunk| {
+        pyramid.gather(u, slot, chunk, level0)
     })?;
     pending.wait()
 }
@@ -304,8 +381,8 @@ pub struct PerfusionTimes {
 }
 
 /// The steady perfusion of `problem` on `device` in `precision` converged to `rtol`
-/// ([`crate::perfusion::solve`] on CUDA, without the faces' flows), with its wall times; with
-/// `from_balls` the voxels' well links found from the balls at each use, not stored.
+/// ([`crate::perfusion::solve`] on CUDA, without the faces' flows), with its wall times; the
+/// voxels' well links come by as `links` says.
 ///
 /// Errors: those of [`crate::perfusion::solve`].
 pub fn perfusion_timed(
@@ -313,11 +390,11 @@ pub fn perfusion_timed(
     device: &CudaDevice,
     precision: Precision,
     rtol: f64,
-    from_balls: bool,
+    links: WellLinks,
 ) -> Result<(PerfusionSolution, PerfusionTimes), VoxelError> {
     let tolerances = Tolerances::new(rtol);
     let (solution, kept, times) =
-        cuda::solve_timed(problem, device, precision, &tolerances, !from_balls)?;
+        cuda::solve_timed(problem, device, precision, &tolerances, links)?;
     drop(kept);
     device.synchronize()?;
     let times = PerfusionTimes {
@@ -355,6 +432,57 @@ pub fn sweep_parts(transport: &Transport) -> Result<SumParts, VoxelError> {
     transport.sum_parts()
 }
 
+/// In single precision on a CUDA device the exponent `e` of the fixed point of `transport` and
+/// each cell's amount in it, a unit `2^-e` mM um^3, in the order of [`Transport::state`]; `None`
+/// in double and on the CPU.
+///
+/// Errors: [`VoxelError::Cuda`] where the copy fails.
+pub fn fixed_amounts(transport: &Transport) -> Result<Option<(i32, Vec<i64>)>, VoxelError> {
+    transport.fixed_amounts()
+}
+
+/// In single precision on a CUDA device the total of every slot of the continuity's fixed-point
+/// amounts of `transport` set to `units` (where a long run's continuity is kept) and its balance's
+/// base moved with them, as if a long run had booked so much continuity; nothing in double and on
+/// the CPU.
+///
+/// Errors: [`VoxelError::Cuda`] where the copy fails.
+pub fn preload_continuity(transport: &mut Transport, units: i64) -> Result<(), VoxelError> {
+    transport.preload_continuity(units)
+}
+
+/// On a CUDA device the graph of a step of `transport` dropped, as the sweep of flows without
+/// cells has none: each step then launches nothing, as there; nothing on the CPU.
+pub fn drop_step_graph(transport: &mut Transport) {
+    transport.drop_step_graph();
+}
+
+/// While the guard lives, the sweeps compiled in single precision keep no link out of a tissue
+/// cell walked from the balls (`sweep.cu`'s `WALKED_OUT` 0): every cell with one walks its balls
+/// again once its value is known, the branch of a cell with more such links than kept.
+pub fn rewalk_every_out_link() -> RewalkGuard {
+    crate::transport::gpu::REWALK.store(true, std::sync::atomic::Ordering::Relaxed);
+    RewalkGuard(())
+}
+
+/// The guard of [`rewalk_every_out_link`].
+#[derive(Debug)]
+pub struct RewalkGuard(());
+
+impl Drop for RewalkGuard {
+    fn drop(&mut self) {
+        crate::transport::gpu::REWALK.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The PTX of the sweep's kernels (`kernels/sweep.cu`) on `device` in `precision`, as a sweep
+/// compiles them.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC fails.
+pub fn sweep_ptx(device: &CudaDevice, precision: Precision) -> Result<String, VoxelError> {
+    crate::transport::gpu::sweep_ptx(device, precision)
+}
+
 /// The rate `q_in / S` of each cell of `transport` in 1/s (0 where its field is not advected), the
 /// parts of the greatest rate its Courant number is taken from, on the CPU or the device it runs
 /// on.
@@ -379,7 +507,8 @@ pub fn sweep_ball_chunks(transport: &Transport) -> Result<BallChunkSums, VoxelEr
 /// [`SweepOrder::of_part`].
 pub fn part_order_in_plan(plan: &TransportPlan, partition: &Partition, part: usize) -> SweepOrder {
     let tissue_part = crate::transport::order::tissue_parts(plan, partition);
-    SweepOrder::of_part_in_plan(plan, &tissue_part, part)
+    let spatial = crate::transport::order::spatial_order(plan).expect("the plan took its keys");
+    SweepOrder::of_part_in_plan(plan, &tissue_part, &spatial, part)
 }
 
 /// Applies `f` to the blood of the tissue cells of `transport` on the CPU, as the cells exchange
@@ -468,7 +597,7 @@ pub fn ball_parts(
     let (flat, sums) = match device {
         Some(device) => cuda::ball_parts(problem, device, (x_t, x_n), term)?,
         None => {
-            let tissue = &problem.fractions.tissue;
+            let tissue = &problem.fractions;
             let mut flat = vec![f64::NAN; wells.sizes().segments as usize];
             for (w, well) in wells.wells().iter().enumerate() {
                 let node = x_n[well.node as usize];
@@ -508,6 +637,15 @@ pub fn ball_parts(
         })
         .collect();
     Ok(BallParts { segments, sums })
+}
+
+/// The tissue fraction of each voxel of the samples `lumen` in the lumen as the perfusion's
+/// kernels on `device` decode it, for the tests against the host's
+/// ([`crate::fractions::tissue_of`]).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, a launch or a copy fails.
+pub fn device_tissue_fractions(device: &CudaDevice, lumen: &[u8]) -> Result<Vec<f32>, VoxelError> {
+    cuda::tissue_fractions(device, lumen)
 }
 
 /// The dot product of `a` and `b`, a value per voxel of a grid of `dims` voxels, on `device` as

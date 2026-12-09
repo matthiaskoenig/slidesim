@@ -1,5 +1,6 @@
 //! The sweep order of the upwind graph ([`SweepOrder`]): the cells in wavefronts of their depth,
-//! each cell after every cell upwind of it, and a flow against its pressures refused.
+//! each cell after every cell upwind of it, each wavefront's tissue cells in the Morton order of
+//! their voxels and then its nodes, and a flow against its pressures refused.
 
 use contracts::{Precision, VoxelOptions};
 use voxel::perfusion::{self, PerfusionSolution};
@@ -62,6 +63,28 @@ fn upwind_pairs(
     pairs
 }
 
+/// The key of each cell of `plan` of `problem` in the order of a wavefront: a tissue cell's the
+/// Morton key of its voxel (bit `b` of i, j and k at 3 b, 3 b + 1 and 3 b + 2, interleaved a bit
+/// at a time here), a node's `u64::MAX` and then its index.
+fn wavefront_keys(problem: &PerfusionProblem, plan: &TransportPlan) -> Vec<(u64, usize)> {
+    let mut keys = vec![(u64::MAX, 0); plan.cells()];
+    for v in 0..problem.grid.len() {
+        if let Some(c) = plan.cell_of_voxel(v) {
+            let ijk = problem.grid.ijk(v);
+            let key = (0..21).fold(0u64, |key, b| {
+                (0..3).fold(key, |key, a| {
+                    key | ((ijk[a] as u64 >> b) & 1) << (3 * b + a)
+                })
+            });
+            keys[c] = (key, 0);
+        }
+    }
+    for (c, key) in keys.iter_mut().enumerate().skip(plan.tissue_cells()) {
+        *key = (u64::MAX, c);
+    }
+    keys
+}
+
 /// The name of the voxel `v` of `problem` as a [`VoxelError::Cycle`] gives it.
 fn voxel_name(problem: &PerfusionProblem, v: usize) -> String {
     let [i, j, k] = problem.grid.ijk(v);
@@ -78,6 +101,7 @@ fn every_upwind_cell_lies_in_an_earlier_wavefront() {
         let order = plan.order();
         let pairs = upwind_pairs(&problem, &flow, &plan);
         let wells = problem.wells.wells().len();
+        let keys = wavefront_keys(&problem, &plan);
         assert!(
             pairs.len() > plan.tissue_cells(),
             "{mode}: {} flows that run",
@@ -98,8 +122,8 @@ fn every_upwind_cell_lies_in_an_earlier_wavefront() {
             let cells = order.wavefront(d);
             assert!(!cells.is_empty(), "{mode}: wavefront {d} is empty");
             assert!(
-                cells.windows(2).all(|p| p[0] < p[1]),
-                "{mode}: wavefront {d} is not ascending"
+                (cells.windows(2)).all(|p| keys[p[0] as usize] < keys[p[1] as usize]),
+                "{mode}: wavefront {d} is not in the Morton order of its voxels, then its nodes"
             );
             for &c in cells {
                 assert!(!seen[c as usize], "{mode}: cell {c} in two wavefronts");
@@ -190,7 +214,10 @@ fn a_field_without_advection_is_one_wavefront() {
     let order = plan.order();
     assert_eq!(order.depth(), 1);
     assert_eq!(order.largest_wavefront(), plan.cells());
-    let all: Vec<u32> = (0..plan.cells() as u32).collect();
+    // Every cell, the tissue cells in the Morton order of their voxels, then the nodes.
+    let keys = wavefront_keys(&problem, &plan);
+    let mut all: Vec<u32> = (0..plan.cells() as u32).collect();
+    all.sort_by_key(|&c| keys[c as usize]);
     assert_eq!(order.wavefront(0), &all[..]);
 }
 

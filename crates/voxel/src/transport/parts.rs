@@ -39,7 +39,7 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use super::PassStats;
-use super::order::{SweepOrder, tissue_parts};
+use super::order::{SweepOrder, spatial_order, tissue_parts};
 use super::pass_loop::{Buffers, PartSweep, step_on_rank};
 use super::plan::{NONE, TransportPlan};
 use super::sweep::{self, Every, Segments, Visit};
@@ -473,13 +473,13 @@ pub(crate) struct CpuPart {
 impl CpuPart {
     /// The part `part` of the sweep that `shared` describes, every cell at the field's initial
     /// concentration.
-    fn new(shared: &Arc<Shared>, part: usize) -> CpuPart {
+    fn new(shared: &Arc<Shared>, spatial: &[u32], part: usize) -> CpuPart {
         let plan = &*shared.plan;
         let partition = &shared.partition;
         let (tissue, nodes) = (plan.tissue_cells, plan.cells() - plan.tissue_cells);
         let own = |c: usize| shared.tissue_part[c] as usize == part;
         let cells: Vec<u32> = (0..tissue as u32).filter(|&c| own(c as usize)).collect();
-        let order = SweepOrder::of_part_in_plan(plan, &shared.tissue_part, part);
+        let order = SweepOrder::of_part_in_plan(plan, &shared.tissue_part, spatial, part);
         let venous = |c: usize| c >= tissue && shared.venous[c - tissue];
         let fronts = Fronts::of(&order, |c| !venous(c));
         let venous_fronts = Fronts::of(&order, venous);
@@ -905,11 +905,13 @@ impl Parts {
         };
         shared.layout = Layout::of(&shared);
         let shared = Arc::new(shared);
+        // The order of a wavefront's cells, the same for every part: sorted once.
+        let spatial = spatial_order(plan).expect("the plan's own order took its keys");
         let blocks = partition.blocks();
         let ranks = (0..partition.cards())
             .map(|card| {
                 let blocks = (card * blocks..(card + 1) * blocks)
-                    .map(|p| CpuPart::new(&shared, p))
+                    .map(|p| CpuPart::new(&shared, &spatial, p))
                     .collect();
                 Mutex::new(Rank {
                     blocks,

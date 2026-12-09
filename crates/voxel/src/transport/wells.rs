@@ -15,7 +15,8 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use super::plan::NONE;
-use crate::Wells;
+use crate::wells::{link_flow_single, split_pressure};
+use crate::{Fractions, Wells};
 
 /// A link of a well between its node and a voxel of its ball, with its flow.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -126,6 +127,55 @@ impl PlanWells {
         }
     }
 
+    /// The flow from its node into the voxel `v` of the link of the well `w` in single precision
+    /// ([`crate::wells::link_flow_single`]), its samples `inside` the ball and the tissue fraction
+    /// `t` (above 0): as f64; 0 without advection.
+    fn q_single(&self, w: usize, v: usize, inside: u32, t: f32) -> f64 {
+        if !self.advected {
+            return 0.0;
+        }
+        let pn = split_pressure(self.node_pa[w]);
+        let pv = split_pressure(self.tissue_pa[v]);
+        f64::from(link_flow_single(self.wells.gw_single(w), inside, t, pn, pv))
+    }
+
+    /// [`PlanWells::of_voxel`] with the flows of single precision ([`PlanWells::q_single`]).
+    pub(crate) fn of_voxel_single(&self, v: usize, tissue: f32, mut f: impl FnMut(WellLink)) {
+        let wells = self.wells.wells();
+        self.wells.for_each_covering_inside(v, tissue, |w, inside| {
+            f(WellLink {
+                well: w as u32,
+                voxel: v as u64,
+                node: wells[w].node,
+                q: self.q_single(w, v, inside, tissue),
+            })
+        });
+    }
+
+    /// [`PlanWells::of_well_in_segments`] with the flows of single precision
+    /// ([`PlanWells::q_single`]).
+    pub(crate) fn of_well_in_segments_single(
+        &self,
+        w: usize,
+        fractions: &Fractions,
+        mut f: impl FnMut(usize, usize, WellLink),
+    ) {
+        let node = self.wells.wells()[w].node;
+        self.wells
+            .for_each_inside_in_segments(w, fractions, |row, segment, v, inside, t| {
+                if t > 0.0 {
+                    let q = self.q_single(w, v, inside, t);
+                    let link = WellLink {
+                        well: w as u32,
+                        voxel: v as u64,
+                        node,
+                        q,
+                    };
+                    f(row, segment, link);
+                }
+            });
+    }
+
     /// Calls `f` with each link of the voxel `v` of the tissue fraction `tissue`, in the order of
     /// the wells.
     pub(crate) fn of_voxel(&self, v: usize, tissue: f32, mut f: impl FnMut(WellLink)) {
@@ -140,11 +190,11 @@ impl PlanWells {
         });
     }
 
-    /// Calls `f` with each link of the well `w` with the voxels' tissue fractions `tissue`, in the
-    /// order of its voxels.
-    pub(crate) fn of_well(&self, w: usize, tissue: &[f32], mut f: impl FnMut(WellLink)) {
+    /// Calls `f` with each link of the well `w` with the voxels' tissue fractions of `fractions`,
+    /// in the order of its voxels.
+    pub(crate) fn of_well(&self, w: usize, fractions: &Fractions, mut f: impl FnMut(WellLink)) {
         let node = self.wells.wells()[w].node;
-        self.wells.for_each_link(w, tissue, |v, g| {
+        self.wells.for_each_link(w, fractions, |v, g| {
             f(WellLink {
                 well: w as u32,
                 voxel: v as u64,
@@ -165,12 +215,12 @@ impl PlanWells {
     pub(crate) fn of_well_in_segments(
         &self,
         w: usize,
-        tissue: &[f32],
+        fractions: &Fractions,
         mut f: impl FnMut(usize, usize, WellLink),
     ) {
         let node = self.wells.wells()[w].node;
         self.wells
-            .for_each_link_in_segments(w, tissue, |row, segment, v, g| {
+            .for_each_link_in_segments(w, fractions, |row, segment, v, g| {
                 f(
                     row,
                     segment,
@@ -191,20 +241,42 @@ impl PlanWells {
 
     /// Calls `f` with each link of the node `n`: its wells in their order, each well's voxels in
     /// theirs.
-    pub(crate) fn of_node(&self, n: usize, tissue: &[f32], mut f: impl FnMut(WellLink)) {
+    pub(crate) fn of_node(&self, n: usize, fractions: &Fractions, mut f: impl FnMut(WellLink)) {
         for &w in self.wells_of_node(n) {
-            self.of_well(w as usize, tissue, &mut f);
+            self.of_well(w as usize, fractions, &mut f);
+        }
+    }
+
+    /// [`PlanWells::of_cell`] with the flows of single precision ([`PlanWells::q_single`]).
+    pub(crate) fn of_cell_single(
+        &self,
+        c: usize,
+        fractions: &Fractions,
+        mut f: impl FnMut(WellLink, bool),
+    ) {
+        if c < self.tissue_cells {
+            let v = self.voxel_of[c] as usize;
+            self.of_voxel_single(v, fractions.tissue(v), |link| f(link, false));
+        } else {
+            for &w in self.wells_of_node(c - self.tissue_cells) {
+                self.of_well_in_segments_single(w as usize, fractions, |_, _, link| f(link, true));
+            }
         }
     }
 
     /// Calls `f` with each well link of the cell `c` in the order of its row, and whether the
     /// cell is the link's node.
-    pub(crate) fn of_cell(&self, c: usize, tissue: &[f32], mut f: impl FnMut(WellLink, bool)) {
+    pub(crate) fn of_cell(
+        &self,
+        c: usize,
+        fractions: &Fractions,
+        mut f: impl FnMut(WellLink, bool),
+    ) {
         if c < self.tissue_cells {
             let v = self.voxel_of[c] as usize;
-            self.of_voxel(v, tissue[v], |link| f(link, false));
+            self.of_voxel(v, fractions.tissue(v), |link| f(link, false));
         } else {
-            self.of_node(c - self.tissue_cells, tissue, |link| f(link, true));
+            self.of_node(c - self.tissue_cells, fractions, |link| f(link, true));
         }
     }
 }

@@ -176,7 +176,8 @@ impl Shared {
 /// rayon pool of its own threads (the chunks' compression), so the store is the same byte for
 /// byte on any number of them. It holds at most [`PINNED_BUFFERS`] output times' levels
 /// unwritten: a field's levels copied from a CUDA device are read into the host's memory as their
-/// job starts, giving their page-locked buffer back for the next output time. The other jobs
+/// job starts, giving their page-locked buffer back for the next output time, and the levels past
+/// those the device made made on the writer's threads ([`PendingLevels::wait`]). The other jobs
 /// wait up to a bound of host bytes ([`QUEUED_BYTES_PER_VOXEL`]). The first error of a job, or
 /// its panic, ends the writing: the run's next call returns it. A writer dropped unfinished (a
 /// failed run) writes none of the jobs still waiting.

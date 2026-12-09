@@ -37,7 +37,7 @@
 
 constexpr u32 OBS_NONE = 0xffffffffu;
 
-// Whether the values are in single precision, with a register per slot.
+// Whether the values are in single precision, with a fixed-point amount per slot.
 constexpr bool OBS_SINGLE = sizeof(REAL) == 4;
 
 // The threads of a block of every kernel, whole warps (`sums` is a warp per brick).
@@ -73,7 +73,9 @@ struct Observe {
     u64 nx, ny, nz;              // the voxels along x, y and z
     const REAL* y;               // per stored state and slot of the blood: the cells' states
     const u32* beads;            // a bit per voxel, set for a bead's; null in the trees mode
-    const u64* fields;           // per field: the addresses of its values and its registers
+    const u64* fields;           // per field: the addresses of its values and its amounts in fixed
+                                 // point (single precision), and the bits of the double scale
+                                 // of the fixed point, 2^e
     double* outside_sums;        // per field: the compensated sums of the pieces outside the box
     double* partials;            // per brick, region and quantity: a compensated sum
     ObservePhase phase[2];       // the blood's and the bile's
@@ -91,15 +93,17 @@ __device__ __forceinline__ u64 obs_thread() { return (u64)blockIdx.x * blockDim.
 
 // The values of field f.
 __device__ __forceinline__ const REAL* field_u(const Observe& a, int f) {
-    return (const REAL*)a.fields[2 * f];
+    return (const REAL*)a.fields[3 * f];
 }
 
-// The amount `S u` of a cell of the storage `s` at slot `slot` of field f, with its register in
-// single precision (the transport's amounts, kernels/sweep.cu).
+// The amount `S u` of a cell of the storage `s` at slot `slot` of field f; in single precision
+// its fixed-point amount over its scale (the transport's amounts, kernels/sweep.cu).
 __device__ __forceinline__ double amount_of(const Observe& a, int f, double s, u32 slot) {
-    double value = s * (double)field_u(a, f)[slot];
-    if (OBS_SINGLE) value = value + ((const double*)a.fields[2 * f + 1])[slot];
-    return value;
+    if (OBS_SINGLE) {
+        const double scale = __longlong_as_double((long long)a.fields[3 * f + 2]);
+        return (double)((const long long*)a.fields[3 * f + 1])[slot] / scale;
+    }
+    return s * (double)field_u(a, f)[slot];
 }
 
 // The place of `key` among the ascending `values[0..n]`, or n where it is none.
@@ -209,7 +213,7 @@ __device__ __forceinline__ VoxelPhase voxel_phase(const Observe& a, u64 v, int p
     const ObservePhase& ph = a.phase[p];
     x.slot = ph.voxel_slot[v];
     // A voxel that is no cell and no bead's has no tissue.
-    x.t = x.slot != OBS_NONE ? (double)__uint_as_float(ph.word[x.slot]) : 0.0;
+    x.t = x.slot != OBS_NONE ? (double)slot_tissue(ph.word[x.slot]) : 0.0;
     // The lumen is transported in the trees mode alone; a voxel all tissue has none.
     if (OBS_TREES && x.t < 1.0) {
         const u64 l = obs_find(ph.lumen_voxels, ph.lumen_n, (u32)v);
@@ -327,7 +331,7 @@ __device__ __forceinline__ void part_quantities(const Observe& a, u64 v, int p, 
         const u64 groups = blood ? b.groups : c.groups;
         const double* group_sums = blood ? b.group_sums : c.group_sums;
         const u32 slot = voxel_slot[v];
-        const double t = slot != OBS_NONE ? (double)__uint_as_float(word[slot]) : 0.0;
+        const double t = slot != OBS_NONE ? (double)slot_tissue(word[slot]) : 0.0;
         const u64 pieces = obs_find(piece_voxels, groups, (u32)v);
         if (slot != OBS_NONE) {
             const double s = OBS_POROSITY[f] * t * OBS_VOLUME;
@@ -444,17 +448,27 @@ extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS)
     }
 }
 
-// The MRI signal (`mri` 1) or the CT attenuation of each of the `voxels` voxels, a thread each:
-// as a `float` to `level` (`f32::NAN`'s bits where it is NaN, the CPU's `as_value`) and in double
-// to `values`, each where it is not null.
+// The MRI signal (`mri` 1) or the CT attenuation of each of the `voxels` voxels in double to
+// `values`, a thread each.
 extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS)
-    signal_level(const Observe a, u64 voxels, u64 mri, float* level, double* values) {
+    signal_values(const Observe a, u64 voxels, u64 mri, double* values) {
     const u64 v = obs_thread();
     if (v >= voxels) return;
-    const double s = voxel_signal(a, v, mri != 0);
-    if (level != nullptr) {
-        const float f = (float)s;
-        level[v] = isnan(f) ? obs_nan_f() : f;
+    values[v] = voxel_signal(a, v, mri != 0);
+}
+
+// Level 0 of the chunk `c` (common.cuh) of the image of the MRI signal (`mri` 1) or the CT
+// attenuation to `level`, a thread per value of the chunk: each voxel's as a `float`, `f32::NAN`'s
+// bits where it is NaN (the CPU's `as_value`) or the voxel is outside the grid.
+extern "C" __global__ void __launch_bounds__(OBSERVE_THREADS)
+    signal_level(const Observe a, const LevelChunk c, u64 mri, float* level) {
+    const u64 t = obs_thread();
+    if (t >= c.count * LEVEL_BLOCK) return;
+    const u64 v = chunk_voxel(c, t);
+    float f = obs_nan_f();
+    if (v != NO_VOXEL) {
+        f = (float)voxel_signal(a, v, mri != 0);
+        if (isnan(f)) f = obs_nan_f();
     }
-    if (values != nullptr) values[v] = s;
+    level[t] = f;
 }

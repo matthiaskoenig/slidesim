@@ -155,22 +155,23 @@ the partition's `MaxMemPerCPU` (`MAX_MEM_PER_CPU`). On some Slurm installations 
 is not enforced, and a job may get more or fewer CPUs than it asked for: `run.log` prints both.
 
 The memory a run needs grows with its voxels ([The voxel engine](usage.md#the-voxel-engine)): on
-the GPU in single precision about 81 bytes per voxel for the transport and 101 with the cells of
-the gadoxetate model, plus the CUDA context (0.4 GB); on the host at least 47 bytes per voxel
+the GPU in single precision at most 64 bytes per voxel for the transport (measured 59.9 to 62.1)
+and some 84 with the cells of the gadoxetate model (20.3 more measured), plus the CUDA context (0.4 GB); on the host at least 47 bytes per voxel
 (a lower bound), measured 66 with cells. For the box of vessel set 10 (100 x 100 x 20 mm), in GB
 of 1e9 bytes:
 
 | Voxel | Voxels | GPU, transport | GPU, with cells | Host, at least | Host with cells, as measured |
 | --- | --- | --- | --- | --- | --- |
-| 1000 um | 2.0e5 | 16 MB | 20 MB | 9.4 MB | 13 MB (0.2 GB measured: the process itself) |
-| 400 um | 3.1e6 | 0.25 GB | 0.32 GB | 0.15 GB | 0.21 GB |
-| 200 um | 2.5e7 | 2.0 GB | 2.5 GB | 1.2 GB | 1.6 GB |
-| 100 um | 2.0e8 | 16.1 GB | 20.1 GB (measured 19.9 GB) | 9.4 GB | 13.1 GB (measured) |
-| 50 um | 1.6e9 | 129 GB | 161 GB | 75 GB | 105 GB |
+| 1000 um | 2.0e5 | 13 MB | 17 MB | 9.4 MB | 13 MB (0.2 GB measured: the process itself) |
+| 400 um | 3.1e6 | 0.20 GB | 0.26 GB | 0.15 GB | 0.21 GB |
+| 200 um | 2.5e7 | 1.6 GB | 2.1 GB | 1.2 GB | 1.6 GB |
+| 100 um | 2.0e8 | 12.8 GB | 16.8 GB | 9.4 GB | 13.1 GB (measured) |
+| 50 um | 1.6e9 | 102 GB | 134 GB | 75 GB | 105 GB |
 
-A 48 GB card (L40S) thus holds about 4.5e8 voxels with cells, an 80 GB card (A100, H100) about
-7.5e8; a grid larger than the card is refused before the solve, naming the bytes needed and free.
-Double precision needs about twice the device memory.
+A 48 GB card (L40S) thus holds about 5e8 voxels with cells and a tenth of it free, an 80 GB card
+(A100, H100) about 8.5e8; a grid larger than the card is refused before the solve, naming the
+bytes needed and free.
+Double precision needs some 100 bytes per voxel for the transport.
 
 ### Measured
 

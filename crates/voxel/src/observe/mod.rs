@@ -39,15 +39,16 @@ use contracts::{
     VoxelLumenCounts, VoxelLumenPhases, VoxelOptions, voxel_field,
 };
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use crate::cells::{CellCompartment, CellModel, Cells, PhaseShares};
 use crate::cuda::CudaDevice;
 use crate::cuda::memory::{LumenSizes, ObserveSizes};
+use crate::fractions::tissue_of;
 use crate::reduce::{Accumulator, Neumaier};
 use crate::store::{OutputPlan, Total};
 use crate::transport::{PendingLevels, Transport};
-use crate::{Grid, PerfusionProblem, VoxelError};
+use crate::{Fractions, Grid, PerfusionProblem, VoxelError};
 
 pub use lumen::LumenMap;
 pub use regions::Regions;
@@ -248,8 +249,8 @@ struct Column {
 pub struct Observation {
     /// The grid.
     grid: Grid,
-    /// The tissue fraction of each voxel, the problem's ([`crate::Fractions::tissue`]).
-    tissue: Arc<[f32]>,
+    /// The voxels' fractions, the problem's.
+    fractions: Fractions,
     /// The bead tag of each voxel with beads; empty in the trees mode.
     beads: Vec<u8>,
     /// The study's fields.
@@ -382,6 +383,7 @@ impl Observation {
             None => None,
         };
         let grid = problem.grid;
+        let fractions = &problem.fractions;
         let with_bile = fields.iter().any(|f| f.phase == Phase::Bile);
         let lumen = if observes(options) {
             let of_bile = match (with_bile, bile) {
@@ -401,7 +403,7 @@ impl Observation {
         let regions = Regions::new(&grid, &options.regions);
         let mut observation = Observation {
             grid,
-            tissue: Arc::clone(&problem.fractions.tissue),
+            fractions: fractions.clone(),
             beads: problem.bead_tag.clone(),
             fields,
             bile_share,
@@ -660,8 +662,8 @@ impl Observation {
         let share = weight.share(self.shares());
         let weights: Option<Vec<f32>> = share.map(|share| {
             use rayon::prelude::*;
-            (self.tissue.par_iter())
-                .map(|&t| (share * f64::from(t)) as f32)
+            (self.fractions.lumen_samples().par_iter())
+                .map(|&m| (share * f64::from(tissue_of(m))) as f32)
                 .collect()
         });
         crate::store::multiscale::levels_from(&dims, values, weights.as_deref(), first)
@@ -859,7 +861,7 @@ impl Snapshot<'_> {
     /// each mean the amount over the compartment's volume (NaN where it is 0); the MRI's and the
     /// CT's the mean over the region's voxels of their finite values. On the threads of the
     /// rayon pool it is called in; the same bits on any number of them. On a CUDA device summed
-    /// there per brick (a blood or lumen amount in single precision with its cell's register)
+    /// there per brick (a blood or lumen amount in single precision its cell's fixed-point amount)
     /// and the bricks combined on the host in the CPU's tree.
     ///
     /// Errors: none on the CPU; [`VoxelError::Cuda`] where a launch or a copy fails.
@@ -986,15 +988,15 @@ impl Snapshot<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, OnceLock};
+    use std::sync::OnceLock;
 
     use super::{CellsOf, ImageWeight, Observation, Regions};
-    use crate::Grid;
+    use crate::{Fractions, Grid};
 
     /// An observation of a grid of 66 x 1 x 1 voxels (two levels, the second of 33 voxels, each
-    /// the block of two) with the tissue fractions `tissue` and cells coupled to a field of
-    /// `porosity`, no regions, MRI or CT.
-    fn observation(tissue: Vec<f32>, porosity: f64) -> Observation {
+    /// the block of two) with the samples `lumen` of each voxel in the lumen and cells coupled to
+    /// a field of `porosity`, no regions, MRI or CT.
+    fn observation(lumen: Vec<u8>, porosity: f64) -> Observation {
         let grid = Grid {
             min_um: [0.0; 3],
             voxel_um: 10.0,
@@ -1002,7 +1004,7 @@ mod tests {
         };
         Observation {
             grid,
-            tissue: Arc::from(tissue),
+            fractions: Fractions::from_lumen_samples(lumen).unwrap(),
             beads: Vec::new(),
             fields: Vec::new(),
             bile_share: 0.0,
@@ -1028,10 +1030,11 @@ mod tests {
         // porosity 0.5 the blood's weights are 0.5 and 0.25, so block 0's mean is
         // (0.5 * 1 + 0.25 * 4) / 0.75 = 2 where the plain mean is 2.5; block 1 the one value;
         // block 2 has no blood, NaN, where the plain mean is 3.5.
-        let mut tissue = vec![1.0f32; 66];
-        tissue[1] = 0.5;
-        tissue[3] = 0.25;
-        (tissue[4], tissue[5]) = (0.0, 0.0);
+        // Tissue 1, 0.5, 0.25 and 0: 0, 32, 48 and 64 of a voxel's 64 samples in the lumen.
+        let mut tissue = vec![0u8; 66];
+        tissue[1] = 32;
+        tissue[3] = 48;
+        (tissue[4], tissue[5]) = (64, 64);
         let mut values = vec![0.0f32; 66];
         values[..6].copy_from_slice(&[1.0, 4.0, f32::NAN, 3.0, 3.0, 4.0]);
         let of = observation(tissue.clone(), 0.5);
@@ -1073,13 +1076,14 @@ mod tests {
         // weights `beta t` are the blood's, so the same means; the hepatocytes' share `1 - phi -
         // beta` is 0, so their image is NaN in every coarse voxel; with the bile's share 0.25
         // they hold a quarter of the tissue, the blood's means again.
-        let mut tissue = vec![1.0f32; 66];
-        tissue[1] = 0.5;
-        tissue[3] = 0.25;
-        (tissue[4], tissue[5]) = (0.0, 0.0);
+        // Tissue 1, 0.5, 0.25 and 0: 0, 32, 48 and 64 of a voxel's 64 samples in the lumen.
+        let mut lumen = vec![0u8; 66];
+        lumen[1] = 32;
+        lumen[3] = 48;
+        (lumen[4], lumen[5]) = (64, 64);
         let mut values = vec![0.0f32; 66];
         values[..6].copy_from_slice(&[1.0, 4.0, f32::NAN, 3.0, 3.0, 4.0]);
-        let mut of = observation(tissue, 0.5);
+        let mut of = observation(lumen, 0.5);
         let blood = of.image_levels(values.clone(), ImageWeight::Blood, 1);
         of.bile_share = 0.5;
         let bile = of.image_levels(values.clone(), ImageWeight::Bile, 1);

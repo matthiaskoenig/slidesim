@@ -1118,8 +1118,12 @@ One Rust definition, `contracts::VoxelSummary` (its documentation has every key)
   curve time is shortened to it), its diffusion bound `bound_dt` (s, `0.45 min S / sum D` over the
   cells, at least `dt`; `null` where nothing diffuses, no cell having a diffusive face, so no bound
   holds), the `steps` taken, the `depth` of the sweep (its wavefronts: the cells of a wavefront
-  solved together after the cells upwind of them), the `courant` number of the step (`dt max (sum
-  Q_in) / S` over the cells with the flows into each, which the implicit sweep allows at any value),
+  solved together after the cells upwind of them), how its sweep on a CUDA device holds the well
+  links of the trees mode, `well_links`: `stored` in compressed rows wherever the card has room for
+  them with a tenth of it free, else `walked` from the wells' balls at each use (fewer bytes per
+  voxel, a slower step); `null` on the CPU and with beads, the `courant` number of the step (`dt
+  max (sum Q_in) / S` over the cells with the flows into each, which the implicit sweep allows at
+  any value),
   the largest balance `residual` over the output and curve times (the totals' `<id>.residual`) and
   its `timings` in s: `plan` (the finite volumes, the order of the sweep, the transport on its
   device; on a CUDA device the first field of each phase with the build of the phase's flows, which

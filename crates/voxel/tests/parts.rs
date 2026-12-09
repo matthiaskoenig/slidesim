@@ -74,13 +74,11 @@ fn box_with_an_empty_part() -> (TransportPlan, Partition) {
 fn box_with_an_empty_part_and(source: Option<VolumeSource>) -> (TransportPlan, Partition) {
     let dims = [48, 4, 4];
     let mut problem = box_with_bead_faces(dims, 100.0, 0.0, 1.0);
-    let mut tissue = problem.fractions.tissue.to_vec();
-    for (v, t) in tissue.iter_mut().enumerate() {
+    for v in 0..problem.grid.len() {
         if problem.grid.ijk(v)[0] < 16 {
-            *t = 0.0;
+            voxel::testing::set_lumen_samples(&mut problem.fractions, v, 64);
         }
     }
-    std::sync::Arc::make_mut(&mut problem.fractions).tissue = tissue.into();
     let device = Device::Cpu { threads: 1 };
     let flow = PerfusionSolution {
         volume_source: source,

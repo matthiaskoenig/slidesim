@@ -249,30 +249,45 @@ one engine thread that lives until the process ends. NVRTC frees its per-thread 
 thread ends, and a thread that ended while the process was exiting corrupted the heap. On the
 GPU:
 
-- the conjugate gradient runs in double precision: its vectors over the tissue and the
-  operator's diagonal and faces are on the device in double, its vectors over the nodes on the
-  host;
-- the V-cycle runs in the study's precision (`voxel.precision`, single by default) with the
-  CPU's rules: the finest level's smoother and residual read the operator's double coefficients
-  in either precision, the coarse levels their own in `REAL`;
+- the conjugate gradient reaches the double precision tolerance: over the tissue its iterate,
+  its residual and the operator's product are on the device in double, its search direction and
+  preconditioned residual in the study's precision (`voxel.precision`, single by default), and
+  the operator's faces in double; its vectors over the nodes are on the host. The operator's
+  kernels recompute a voxel's diagonal from its faces, its bead tag and its wells' links, with
+  the CPU's bits. The right-hand side is 0 but at the free voxels beside the beads' faces, which
+  alone hold it;
+- the V-cycle runs in the study's precision with the CPU's rules: the finest level's smoother
+  and residual read the operator's faces and its diagonal in either precision, the coarse levels
+  their own coefficients in `REAL`. In single precision with wells the diagonal is computed once
+  into a vector in `REAL` where the memory budget has room for it (4 bytes per voxel), the same
+  values: walking each voxel's links at every half sweep took more of the solve than any other
+  step. Its finest right-hand side and iterate (the preconditioned residual) share a vector with
+  the operator's product, which no step of the conjugate gradient needs at the same time;
 - the tree solve stays on the host in double precision; each application of the operator or of
   the preconditioner moves a value per well between the device and the host: the pressure of the
   well's node to the device, where each voxel gathers its links, and the sum of the well's links
   over its ball to the host, a warp per ball whose lanes take two rows of its box at a time, a
   segment of 16 voxels each, and add their terms in the shape of every ball sum
   ([Perfusion](perfusion.md#trees-mode-terminals-as-wells)), the CPU's sum bit for bit;
+- the voxels' tissue fractions, which the links' conductances take, are on the device as the
+  host keeps them, the samples of each voxel in the lumen, a byte per voxel
+  ([Geometry](geometry.md#volume-fractions)), from which each kernel takes the fraction's `float`
+  \(1 - m / 64\) as the host does, bit for bit;
 - the voxels' well links are built once on the device from the balls, in compressed rows: per
   voxel a 32-bit start, per link a 32-bit entry of the ball and the voxel's samples inside it,
   from which the link's conductance \(G w / W\) follows as on the CPU, so the bits do not change
   (4 bytes per voxel and per link, 3.5 GB for the 6.7e8 links of set 1000 in the trees mode at 100
   um). The solve stores them only where a tenth of the card's memory stays free after it, from
-  the memory free when it starts (the CUDA context and other processes taken); else it finds the
-  links from the balls at each use ([no list of links](perfusion.md#trees-mode-terminals-as-wells)),
-  with the same bits, as the room the estimate does not count (the modules, the driver's
-  reservations, other processes) is worth more than the links' speed. Set 1000 at 100 um takes
-  22.9 GB with them in single precision, which of the 24.8 GB free on an RTX 4090 would leave 1.9
-  GB, 7.5 % of its 25.3 GB, and 25.2 GB in double: in both it finds the links from the balls, in
-  19.4 and 21.7 GB;
+  the memory free when it starts (the CUDA context and other processes taken), and in single
+  precision only where it stays within 64 bytes per voxel with them and with its diagonal (which
+  comes first); else it finds the links from
+  the balls at each use ([no list of links](perfusion.md#trees-mode-terminals-as-wells)), with
+  the same bits, as the room the estimate does not count (the modules, the driver's reservations,
+  other processes) is worth more than the links' speed. Set 1000 at 100 um takes 12.4 GB in
+  single precision with its diagonal (61.8 bytes per voxel) and would take about 79 bytes per
+  voxel with its links too, so it finds them from the balls; in double it takes 18.1 GB with them
+  and stores them. Set 10 at 200 um would take about 65 bytes per voxel with its links in single,
+  and finds them from the balls too;
 - the imbalance's check runs on the device but for the nodes' rows: the pressures gathered at the
   bead faces' voxels, the wells' flows and the magnitudes \(\mathcal{M}\) of the tissue and the
   wells summed in the CPU's order; the solution's pressures (NaN outside the unknowns, the beads'
@@ -282,10 +297,11 @@ GPU:
   a dot product sums each fixed brick of \(16^3\) voxels of the grid in a warp (lane \(j\)
   adding every 32nd voxel from \(j\), the lanes merged in order) and combines the bricks in a
   fixed tree, a shape that does not depend on how the grid is cut between cards;
-- the memory a solve needs is computed from the grid before anything is allocated, about 92
-  bytes per voxel in single precision and 103 in double (the measured peaks below, less the CUDA
-  context of about 0.4 GiB, give 91 and 103 at 100 um), with wells their arrays and their links
-  on top, and a problem too large for the device stops with the memory needed and free.
+- the memory a solve needs is computed from the grid before anything is allocated, about 56
+  bytes per voxel in single precision and 71 in double, with wells their arrays (a byte per
+  voxel, 4 more for the diagonal in single precision, and the balls) and their links on top,
+  within the run's limit of 64 bytes per voxel per card in single precision; a problem too large
+  for the device stops with the memory needed and free.
 
 A single-precision preconditioner inside a double-precision Krylov iteration is a form of mixed
 precision iterative refinement ([Göddeke et al. 2007](#references); [Carson and Higham
@@ -328,12 +344,47 @@ set 10 with trees at 200 um takes 31.8 ms with the links stored and 31.5 ms with
 balls, as its balls overlap little, while on set 1000 at 100 um stored links would save about 0.25 s
 of the solve (measured with the links stored by a switch for the test).
 
+With the search direction and the preconditioned residual in single precision, the V-cycle's
+finest vectors in the memory of the operator's product and the right-hand side at the bead faces'
+voxels alone (measured on 2026-12-08, one RTX 4090, 32 host threads, the solve alone, the median of
+15 solves in 5 processes alternating with the build before, 6 in 3 for set 1000), a solve in single
+precision takes 2.63 s for set 10 with beads at 100 um (4.30 s before, 16 iterations either way)
+and 0.38 s for set 10 with trees at 200 um (0.60 s, 8 iterations). Its buffers peak at 56.4 and
+59.5 bytes per voxel (91.4 and 99.6 before). With the diagonal recomputed at every sweep, set
+1000 in the trees mode at 100 um took 7.2 s (7.3 s before, 10 iterations, its links found from
+the balls either way), longer than in double precision, which stores its links: 6.2 s.
+
+With the diagonal kept in single precision and the tissue fractions a byte per voxel (measured
+the same way, 3 solves each), set 1000 at 100 um takes 5.5 s in single precision, 4.42 s of
+it the iterations, against 6.5 s and 5.20 s in double, at 61.8 and 90.7 bytes per voxel; set
+10 with trees at 200 um takes 0.39 s in single and 0.44 s in double, at 60.5 and 76.1 bytes per
+voxel. The kernels of the set 1000 solve on the device (Nsight Systems, the sum over each
+kernel's launches):
+
+| Kernel | Single, diagonal recomputed | Single, diagonal kept | Double, links stored |
+| --- | --- | --- | --- |
+| `half_sweep_fine` (80 launches) | 1994 ms | 642 ms | 1575 ms |
+| `ball_sums_real` (20) | 1052 ms | 1054 ms | 1016 ms |
+| `magnitude_blocks` (5) | 590 ms | 588 ms | 285 ms |
+| `ball_sums` (11) | 581 ms | 583 ms | 581 ms |
+| `apply_real` (10) | 503 ms | 503 ms | 370 ms |
+| `residual_restrict_fine` (10) | 499 ms | 75 ms | 375 ms |
+| `load_b` (10) | 381 ms | 382 ms | 275 ms |
+| `apply` (5) | 239 ms | 240 ms | 185 ms |
+| `store_diagonal` (1) | - | 39 ms | - |
+| All kernels | 6278 ms | 4503 ms | 5261 ms |
+
+The wells' sums over the balls (`ball_sums`, `ball_sums_real`) now take a third of the solve's
+kernels in single precision; the operator's application, the finest right-hand side and the
+magnitudes still walk the links from the balls, where double reads them from their rows.
+
 The GPU agrees with the CPU: the flows out of the beads differ by at most 4.7e-11 of the inflow
 in double precision and 1.3e-10 in single, those of the trees by 2.9e-11 at the roots and 2.3e-14
 at the terminals, and the pressures, stored in single precision, by at most one step of
-single precision. Single precision is only about 1.1 times faster than double end to end: the
-V-cycle is bound by memory bandwidth, and the conjugate gradient's vectors and operator, and the
-finest level's coefficients, stay in double in both.
+single precision. Single precision is faster than double by its narrower vectors, the V-cycle's
+and the conjugate gradient's search direction and preconditioned residual, not by more: the
+V-cycle is bound by memory bandwidth, and the conjugate gradient's iterate, residual and
+operator's product and the finest level's faces stay in double in both.
 
 ## References
 

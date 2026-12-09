@@ -135,16 +135,49 @@ than 16 bytes per voxel of host memory (four properties), and at the end for the
 first error of a write (a full disk, a directory that cannot be written), or a panic of the writer,
 ends the run with it at its next call to the writer; a run that fails otherwise writes none of the
 jobs still waiting, as it removes the store. On the CPU the transport makes a field's coarse levels
-from its level 0 on its own threads. On a GPU they are made on the device, in the order and the
-double precision sums of the host's, from the concentration of each voxel's cell and its blood
-volume fraction \(\phi\, \theta_i\), so they are the host's bits (a NaN concentration of a run that
-diverged too), in a kernel on the sweep's stream after the step of the output time; the levels to be
-written (from the level `voxel.images` gives the field at the time) are
-copied to the host on a stream of their own into one of two page-locked host buffers, while the
-sweep steps on. The writer copies them from the buffer on its threads as it starts their output
-time, which frees the buffer for the next. The levels take some 9 bytes per voxel of device memory (the slot of each
-voxel, which the transport's flows hold once per run, the levels in `float`, the coarse levels' sums
-in double) and the two buffers some 9 bytes per voxel of host memory, kept to the run's end. For set
+from its level 0 on its own threads. On a GPU levels 0 to 4 (`ALIGN_LEVELS`, the alignment of the
+cuts between cards) are made on the device, in the order and the double precision sums of the
+host's, from the concentration of each voxel's cell and its blood volume fraction
+\(\phi\, \theta_i\), so they are the host's bits (a NaN concentration of a run that diverged too),
+in kernels on the sweep's stream after the step of the output time, **a chunk of 256 blocks at
+a time**, no image's level 0 held whole on the device: a block is \(16^3\) voxels of level 0, one
+voxel of level 4. Per chunk its level 0 is gathered from the values of the transport's current
+buffer, which the next step reads and does not write (or written by the image's own kernel: a cell
+state's, the MRI's, the CT's), into a half of a staging buffer of two chunks, its blocks one after
+the other; levels 1 to 4, and level 4's means and weights in double, are made from it a block per
+voxel of level 4 into the block's record in the same half; and both are copied into one of two
+page-locked host buffers on a stream of their own, while the next chunk is made into the other
+half. The kernels of an image run in the order of the engine's stream, before the step after the
+output time, so they read the values and states as everything queued before them left them: the
+order of the one stream, not a wait, is what has the transport's values read before a later step
+writes them. A chunk waits for the copies of the chunk two before it, which read the half of the
+staging buffer it writes, so the steps after the output time start once the last chunk is made,
+the copies of the last two chunks running beside them: they wait for some one copy of level 0
+more per output time than when level 0 was held whole, whatever the number of images, as each
+image already waited for the copy of the image before (its level 0 read from the one buffer). On
+GPU 1 of hu-gpu (2026-12-08, `gpu_output_timings_on_set_10`, medians of ten rounds, two runs) an
+output costs the steps 39.8 ms with set 10 beads at 100 um, where level 0 held whole cost them
+11.4 (its 0.8 GB left the device while the next steps ran), and with trees at 200 um 5.1 ms
+(1.4). A run of seven output times pays some 0.2 s for the 4 bytes per voxel; one of 181 output
+times at 100 um some 6 s, 9 s in a slab of 3.2e8 voxels at 50 um. The levels are read 285 ms
+after the call with beads at 100 um (176 before), 49 ms with trees at 200 um (36): the host now
+places level 0 from its blocks, an index per value, where it copied it before, off the steps'
+path on the writer's threads. Levels 1 to 4 written by the
+kernel straight into the host buffer, mapped into the device's addresses, cost the steps 18 ms
+per output time with set 10 trees at 200 um and 170 ms with beads at 100 um on an RTX 4090 of
+hu-gpu, where the staging costs them 1.3 and 11.3 ms (all the levels on the device cost 1.4 and
+11.9 ms). The levels to be written are those
+from the level `voxel.images` gives the field at the time. The writer reads them from the buffer
+on its threads as it starts their output time, placing level 0 from its blocks and levels 1 to 4
+from the records, which frees the buffer for the next, and makes the levels past 4 from level 4's
+means and weights (`multiscale::levels_past`, the bits of the host's pyramid). The levels take
+9.6 MB of device memory whatever the grid (the staging buffer of two chunks; the slot of each
+voxel is the transport's flows', held once per run), 0.05 bytes per voxel at 100 um where level 0
+in `float` took 4, which keeps a run within 64 bytes per voxel with the sweep (set 10 trees at
+200 um in single precision, the flows, a transport and an output's levels: 59.8 at the peak with
+the graph of a step, 59.9 with a volume source, measured on 2026-12-08), and the two host buffers
+some 10 bytes per voxel of host memory (level 0 in whole blocks, 5.7 % more than its voxels at 100
+um), kept to the run's end. For set
 10 with beads at 100 um on an RTX 4090 (2e8 voxels, about 0.9 GB of levels at an output time, the
 1200 steps of 300 s and seven output times, 32 host threads; measured on 2026-12-07), the run waits
 2.6 s in all for its store: 0.6 s at the output times, 0.3 s for the writer at the end and the rest

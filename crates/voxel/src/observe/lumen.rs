@@ -5,6 +5,7 @@
 use contracts::Phase;
 use rayon::prelude::*;
 
+use crate::fractions::lumen_of;
 use crate::transport::plan::NONE;
 use crate::{Grid, PerfusionProblem, VesselGraph};
 
@@ -62,16 +63,15 @@ impl LumenMap {
     pub fn of(problem: &PerfusionProblem) -> LumenMap {
         let fractions = &problem.fractions;
         let lumen: Vec<(u64, f32)> = match problem.phase {
-            // The lumen and B's share of it are multiples of 1/64, `1 - t` the lumen, so the
-            // blood's share is exact.
-            Phase::Blood => (fractions.tissue.par_iter().enumerate())
-                .filter(|&(_, &t)| t < 1.0)
-                .filter_map(|(v, &t)| {
-                    let share = (1.0 - t) - fractions.bile_lumen_of(v as u64);
+            // The lumen and B's share of it are multiples of 1/64, so the blood's share is exact.
+            Phase::Blood => (fractions.lumen_samples().par_iter().enumerate())
+                .filter(|&(_, &m)| m > 0)
+                .filter_map(|(v, &m)| {
+                    let share = lumen_of(m) - fractions.bile_lumen_of(v as u64);
                     (share > 0.0).then_some((v as u64, share))
                 })
                 .collect(),
-            Phase::Bile => fractions.bile_lumen.clone(),
+            Phase::Bile => fractions.bile_lumen(),
         };
         let graph = &problem.graph;
         let storage: Vec<f64> = graph.nodes.iter().map(|n| n.volume_um3).collect();

@@ -12,28 +12,32 @@ use super::{CudaDevice, cuda_error};
 use crate::VoxelError;
 use crate::transport::PINNED_BUFFERS;
 
-/// A page-locked host buffer and whether a copy holds it ([`Download`]).
+/// The copies of a download the engine's stream can wait for ([`Sink::order_after`]): the last
+/// four queued, the two copies of each of two chunks of an image (`transport::pyramid`).
+const RING: usize = 4;
+
+/// A page-locked host buffer and whether a download holds it ([`Download`]).
 struct Slot {
-    /// The buffer, `None` before the first copy into it and while a copy holds it.
+    /// The buffer, `None` before the first download into it and while one holds it.
     buffer: Option<PinnedHostSlice<f32>>,
-    /// Whether a copy holds it.
+    /// Whether a download holds it.
     lent: bool,
 }
 
-/// The buffers and the last copy queued.
+/// The buffers and the last download queued.
 struct State {
     /// The buffers.
     slots: Vec<Slot>,
-    /// The buffer of the last copy queued, `None` before the first.
+    /// The buffer of the last download queued, `None` before the first.
     last: Option<usize>,
 }
 
-/// The copies of a device's output to the host: a stream of their own, [`PINNED_BUFFERS`]
-/// page-locked host buffers, each lent to one copy at a time ([`Downloads::copy`]), and per
-/// buffer an event after its last copy. A copy starts once the engine's stream has run what was
-/// queued on it before, and the engine's stream waits for the copies before it overwrites what
-/// they read ([`Downloads::order_after_copies`]); the streams are otherwise independent, so the
-/// sweep steps on while a copy runs.
+/// The downloads of a device's output to the host: a stream of their own, [`PINNED_BUFFERS`]
+/// page-locked host buffers, each lent to one download at a time ([`Downloads::download`]), and
+/// per buffer an event after its last copy. A copy starts once the engine's stream has run what
+/// was queued on it before; the engine's stream waits for a copy before it overwrites what the
+/// copy reads ([`Sink::order_after`], [`Downloads::order_after_copies`]); the streams are
+/// otherwise independent, so the sweep steps on while a copy runs.
 pub(crate) struct Downloads {
     /// The context.
     ctx: Arc<CudaContext>,
@@ -41,17 +45,20 @@ pub(crate) struct Downloads {
     stream: Arc<CudaStream>,
     /// Recorded on the engine's stream before each copy, which waits on it.
     ready: CudaEvent,
-    /// Per buffer, recorded after its last copy: a host that waits on it may read the buffer.
+    /// Recorded after each copy of a download, the copy `n` on `copied[n % RING]`.
+    copied: [CudaEvent; RING],
+    /// Per buffer, recorded after its last download: a host that waits on it may read the
+    /// buffer.
     done: Vec<CudaEvent>,
-    /// The buffers and the last copy.
+    /// The buffers and the last download.
     state: Mutex<State>,
     /// Notified when a buffer is given back.
     returned: Condvar,
 }
 
 impl Downloads {
-    /// The copies of the context `ctx`: a stream of their own and their events; the buffers come
-    /// with the first copies into them.
+    /// The downloads of the context `ctx`: a stream of their own and their events; the buffers
+    /// come with the first downloads into them.
     ///
     /// Errors: [`VoxelError::Cuda`] where the driver fails.
     pub(crate) fn new(ctx: &Arc<CudaContext>) -> Result<Downloads, VoxelError> {
@@ -61,10 +68,17 @@ impl Downloads {
         };
         // The host waits for a copy without spinning on a CPU.
         let blocking = sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC;
+        let untimed = sys::CUevent_flags::CU_EVENT_DISABLE_TIMING;
         Ok(Downloads {
             ctx: ctx.clone(),
             stream,
-            ready: event(sys::CUevent_flags::CU_EVENT_DISABLE_TIMING)?,
+            ready: event(untimed)?,
+            copied: [
+                event(untimed)?,
+                event(untimed)?,
+                event(untimed)?,
+                event(untimed)?,
+            ],
             done: (0..PINNED_BUFFERS)
                 .map(|_| event(blocking))
                 .collect::<Result<_, _>>()?,
@@ -86,17 +100,20 @@ impl Downloads {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Queues the copy of the `len` values of `f32` at the device address `src` into a buffer
-    /// lent to it, on the stream of the copies once `engine` (the engine's stream) has run what
-    /// is queued on it now; waits while every buffer is lent. A buffer too small for `len`
-    /// values is made anew, page-locked and cached (not write-combined: the host reads it).
+    /// Queues a download of `len` values of `f32` into a page-locked host buffer lent to it,
+    /// waiting while every buffer is lent: `fill` queues the kernels which make the values on
+    /// `engine` (the engine's stream) and their copies into the buffer ([`Sink`]). A buffer too
+    /// small for `len` values is made anew, cached (not write-combined: the host reads it), once
+    /// the copies into the old one have run; a buffer reused is written by copies after them on
+    /// the same stream.
     ///
-    /// Errors: [`VoxelError::Cuda`] where the allocation, the copy or an event fails.
-    pub(crate) fn copy(
+    /// Errors: those of `fill`; [`VoxelError::Cuda`] where the allocation, a copy or an event
+    /// fails.
+    pub(crate) fn download(
         self: &Arc<Self>,
         engine: &CudaStream,
-        src: u64,
         len: usize,
+        fill: impl FnOnce(&mut Sink<'_>) -> Result<(), VoxelError>,
     ) -> Result<Download, VoxelError> {
         let mut state = self.state();
         let slot = loop {
@@ -112,31 +129,40 @@ impl Downloads {
                 }
             }
         };
+        // A buffer reused is written by copies after those of a download dropped unread on the
+        // same stream; one too small is freed once they have run.
         let mut buffer = match state.slots[slot].buffer.take() {
             Some(buffer) if buffer.len() >= len => buffer,
             old => {
                 if let Some(old) = old {
-                    // A copy into it may still run: it is freed once that has.
-                    self.done[slot]
-                        .synchronize()
+                    (self.done[slot].synchronize())
                         .map_err(|e| cuda_error("a copy to the host", e))?;
                     drop(old);
                 }
-                // SAFETY: the values are written by the copy before the host reads any.
+                // SAFETY: the values are written by the copies before the host reads any.
                 unsafe { self.ctx.alloc_pinned_with_flags::<f32>(len.max(1), 0) }
                     .map_err(|e| cuda_error(&format!("a pinned buffer of {len} values"), e))?
             }
         };
-        let queued = (|| -> Result<(), cudarc::driver::DriverError> {
-            self.ready.record(engine)?;
-            self.stream.wait(&self.ready)?;
-            let host = buffer.as_mut_slice()?;
-            // SAFETY: `src` holds `len` values of the caller's device buffer, which the engine's
-            // stream does not overwrite before the copy has read it (`order_after_copies`); the
-            // host buffer holds at least `len` and is not read or freed before `done` passes.
-            unsafe { result::memcpy_dtoh_async(&mut host[..len], src, self.stream.cu_stream()) }?;
-            self.done[slot].record(&self.stream)
-        })();
+        let queued = (buffer.as_mut_slice())
+            .map_err(|e| cuda_error("a pinned buffer", e))
+            .and_then(|host| {
+                let mut sink = Sink {
+                    downloads: self,
+                    engine,
+                    host: &mut host[..len],
+                    copies: 0,
+                };
+                fill(&mut sink)?;
+                // The download is done once the engine's stream has run what `fill` queued and
+                // the copies have.
+                (|| -> Result<(), cudarc::driver::DriverError> {
+                    self.ready.record(engine)?;
+                    self.stream.wait(&self.ready)?;
+                    self.done[slot].record(&self.stream)
+                })()
+                .map_err(|e| cuda_error("a copy to the host", e))
+            });
         match queued {
             Ok(()) => {
                 state.slots[slot].lent = true;
@@ -149,8 +175,12 @@ impl Downloads {
                 })
             }
             Err(e) => {
+                // A copy `fill` queued may still write the buffer: it is given back once the
+                // streams have run (a failure is theirs, which `e` reports).
+                let _ = engine.synchronize();
+                let _ = self.stream.synchronize();
                 state.slots[slot].buffer = Some(buffer);
-                Err(cuda_error("a copy to the host", e))
+                Err(e)
             }
         }
     }
@@ -176,47 +206,79 @@ impl Drop for Downloads {
     }
 }
 
-/// A copy queued by [`Downloads::copy`], which holds its buffer until it is read
-/// ([`Download::wait`]) or dropped.
+/// The copies of a download being queued ([`Downloads::download`]) into its host buffer.
+pub(crate) struct Sink<'a> {
+    /// The downloads.
+    downloads: &'a Downloads,
+    /// The engine's stream.
+    engine: &'a CudaStream,
+    /// The host buffer.
+    host: &'a mut [f32],
+    /// The copies queued so far.
+    copies: usize,
+}
+
+impl Sink<'_> {
+    /// Queues the copy of the `count` values of `f32` at the device address `src` into the host
+    /// buffer from its value `at`, on the stream of the copies once the engine's stream has run
+    /// what is queued on it now; the copy's number, for [`Sink::order_after`].
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy or an event fails.
+    pub(crate) fn copy(&mut self, src: u64, at: usize, count: usize) -> Result<usize, VoxelError> {
+        let d = self.downloads;
+        let n = self.copies;
+        (|| -> Result<(), cudarc::driver::DriverError> {
+            d.ready.record(self.engine)?;
+            d.stream.wait(&d.ready)?;
+            let host = &mut self.host[at..at + count];
+            // SAFETY: `src` holds `count` values of the caller's device buffer, which the
+            // engine's stream does not overwrite before the copy has read it (`order_after`,
+            // `order_after_copies`); the host buffer is not read or freed before the download's
+            // `done` passes, after this copy.
+            unsafe { result::memcpy_dtoh_async(host, src, d.stream.cu_stream()) }?;
+            d.copied[n % RING].record(&d.stream)
+        })()
+        .map_err(|e| cuda_error("a copy to the host", e))?;
+        self.copies += 1;
+        Ok(n)
+    }
+
+    /// Makes the engine's stream wait, on the device, until the copy `copy` (one of the last
+    /// [`RING`] queued, [`Sink::copy`]) has run: the kernels queued on it after may overwrite what
+    /// it read.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the driver fails.
+    pub(crate) fn order_after(&self, copy: usize) -> Result<(), VoxelError> {
+        debug_assert!(copy < self.copies && copy + RING >= self.copies);
+        (self.engine.wait(&self.downloads.copied[copy % RING]))
+            .map_err(|e| cuda_error("the wait for a copy", e))
+    }
+}
+
+/// A download queued by [`Downloads::download`], which holds its buffer until it is read
+/// ([`Download::read`]) or dropped.
 pub(crate) struct Download {
-    /// The copies.
+    /// The downloads.
     downloads: Arc<Downloads>,
     /// The buffer's slot.
     slot: usize,
     /// The buffer, `None` once given back.
     buffer: Option<PinnedHostSlice<f32>>,
-    /// The values copied.
+    /// The values downloaded.
     len: usize,
 }
 
 impl Download {
-    /// Waits until the copy has run and reads its values, split in parts of `lens` values one
-    /// after the other (their sum the values copied), on the threads of the rayon pool it is
-    /// called in, which also first write the parts' pages; gives the buffer back. On one thread
-    /// the copy of an image's levels at 100 um (0.9 GB) took about 1 s, the writer's thread
-    /// waiting on it for each image.
+    /// Waits until the download has run and reads its values with `read`; gives the buffer back.
     ///
-    /// Errors: [`VoxelError::Cuda`] where the copy, or the work of the engine's stream before
-    /// it, failed.
-    pub(crate) fn wait(self, lens: &[usize]) -> Result<Vec<Vec<f32>>, VoxelError> {
-        debug_assert_eq!(lens.iter().sum::<usize>(), self.len);
+    /// Errors: [`VoxelError::Cuda`] where the download, or the work of the engine's stream
+    /// before it, failed.
+    pub(crate) fn read<T>(self, read: impl FnOnce(&[f32]) -> T) -> Result<T, VoxelError> {
         (self.downloads.done[self.slot].synchronize())
             .map_err(|e| cuda_error("a copy to the host", e))?;
         let buffer = self.buffer.as_ref().expect("held until given back");
-        let values = buffer
-            .as_slice()
-            .map_err(|e| cuda_error("a copy to the host", e))?;
-        let mut parts = Vec::with_capacity(lens.len());
-        let mut at = 0;
-        for &len in lens {
-            let mut part = vec![0.0f32; len];
-            (part.par_chunks_mut(STAGE_CHUNK))
-                .zip(values[at..at + len].par_chunks(STAGE_CHUNK))
-                .for_each(|(d, s)| d.copy_from_slice(s));
-            parts.push(part);
-            at += len;
-        }
-        Ok(parts)
+        let values = (buffer.as_slice()).map_err(|e| cuda_error("a copy to the host", e))?;
+        Ok(read(&values[..self.len]))
     }
 }
 

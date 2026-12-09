@@ -166,7 +166,7 @@ fn report(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Value {
     let grid = &problem.grid;
     let h = grid.voxel_um;
     let voxel_volume = h * h * h;
-    let tissue = &problem.fractions.tissue;
+    let tissue = problem.fractions.tissue_values();
     let trees = [TreeId::A, TreeId::P, TreeId::V];
 
     let mut roots = BTreeMap::new();

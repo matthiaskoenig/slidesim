@@ -38,7 +38,7 @@ use crate::fractions::{SAMPLES, samples_inside, voxel_ranges};
 use crate::partition;
 use crate::problem::well_conductance;
 use crate::reduce::{Plain, tree_combine};
-use crate::{GraphTerminal, Grid, VesselGraph, VoxelError};
+use crate::{Fractions, GraphTerminal, Grid, VesselGraph, VoxelError};
 
 /// The coupling of one terminal node of a tree to the tissue voxels of the ball around its
 /// terminal point (trees mode).
@@ -285,9 +285,35 @@ pub(crate) fn weight(inside: u32, tissue: f32) -> f64 {
     f64::from(inside) / SAMPLES as f64 * f64::from(tissue)
 }
 
+/// A pressure in single precision as a pair of floats `(hi, lo)`: `hi` the pressure `p` rounded
+/// to float, `lo` the rest `p - hi` (exact in double) rounded to float (`wells.cuh`'s
+/// `split_pressure`).
+pub(crate) fn split_pressure(p: f64) -> (f32, f32) {
+    let hi = p as f32;
+    (hi, (p - f64::from(hi)) as f32)
+}
+
+/// The flow from its node into its voxel of a well's link in single precision, `g (p_n - p_v)` in
+/// float from the ball's `G / W` rounded to float once (`gw`), the voxel's weight `inside /
+/// SAMPLES * t` and the pressures' difference from their pairs ([`split_pressure`]), each in this
+/// order: what the single precision sweep walks and stores (`wells.cuh`'s `link_flow_single`, the
+/// same bits). Positive into the voxel, negative into the node, 0 for none.
+pub(crate) fn link_flow_single(
+    gw: f32,
+    inside: u32,
+    t: f32,
+    pn: (f32, f32),
+    pv: (f32, f32),
+) -> f32 {
+    let weight = inside as f32 * (1.0 / SAMPLES as f32) * t;
+    let g = gw * weight;
+    let dp = (pn.0 - pv.0) + (pn.1 - pv.1);
+    g * dp
+}
+
 impl Wells {
-    /// The wells of the terminals of `graph` on `grid` with the tissue fractions `tissue`, the
-    /// tissue's conductivity `sigma` in um^2/(s Pa), the balls' radius `ball_um` and the
+    /// The wells of the terminals of `graph` on `grid` with the tissue fractions of `fractions`,
+    /// the tissue's conductivity `sigma` in um^2/(s Pa), the balls' radius `ball_um` and the
     /// conductance of each terminal `terminal_g` of the trees that have one, by tree
     /// ([`crate::problem::terminal_share`]), a terminal per task on the
     /// threads of the rayon pool: the same bit for bit on any number of them.
@@ -300,7 +326,7 @@ impl Wells {
     pub(crate) fn new(
         grid: &Grid,
         graph: &VesselGraph,
-        tissue: &[f32],
+        fractions: &Fractions,
         sigma: f64,
         ball_um: f64,
         terminal_g: &HashMap<TreeId, f64>,
@@ -312,7 +338,7 @@ impl Wells {
                     grid,
                     t as u32,
                     terminal,
-                    tissue,
+                    fractions,
                     sigma,
                     ball_um,
                     series.copied(),
@@ -411,10 +437,10 @@ impl Wells {
     }
 
     /// Calls `f` with the voxel (its linear index, [`Grid::index`]) and the conductance of each
-    /// link of the well `w` with the voxels' tissue fractions `tissue`, in the order of the
+    /// link of the well `w` with the voxels' tissue fractions of `fractions`, in the order of the
     /// voxels: those of its ball of a weight above 0.
-    pub fn for_each_link(&self, w: usize, tissue: &[f32], mut f: impl FnMut(usize, f64)) {
-        self.for_each_link_in_segments(w, tissue, |_, _, v, g| f(v, g));
+    pub fn for_each_link(&self, w: usize, fractions: &Fractions, mut f: impl FnMut(usize, f64)) {
+        self.for_each_link_in_segments(w, fractions, |_, _, v, g| f(v, g));
     }
 
     /// The number of rows along x of the box of the well `w`'s ball, `size[1] * size[2]`.
@@ -423,18 +449,18 @@ impl Wells {
         sy as usize * sz as usize
     }
 
-    /// The sum over the links of the well `w` with the voxels' tissue fractions `tissue` of the
-    /// term `term(v, g)` of each link's voxel `v` and conductance `g`, in the shape of every ball
-    /// sum ([`ball_sum`]), `sum` its scratch.
+    /// The sum over the links of the well `w` with the voxels' tissue fractions of `fractions` of
+    /// the term `term(v, g)` of each link's voxel `v` and conductance `g`, in the shape of every
+    /// ball sum ([`ball_sum`]), `sum` its scratch.
     pub(crate) fn sum_links(
         &self,
         w: usize,
-        tissue: &[f32],
+        fractions: &Fractions,
         sum: &mut BallSum,
         mut term: impl FnMut(usize, f64) -> f64,
     ) -> f64 {
         sum.start(self.box_rows(w));
-        self.for_each_link_in_segments(w, tissue, |row, segment, v, g| {
+        self.for_each_link_in_segments(w, fractions, |row, segment, v, g| {
             sum.add(row, segment, term(v, g));
         });
         sum.finish()
@@ -446,8 +472,27 @@ impl Wells {
     pub(crate) fn for_each_link_in_segments(
         &self,
         w: usize,
-        tissue: &[f32],
+        fractions: &Fractions,
         mut f: impl FnMut(usize, usize, usize, f64),
+    ) {
+        let well = &self.wells[w];
+        self.for_each_inside_in_segments(w, fractions, |at, segment, v, inside, t| {
+            let w_v = weight(inside, t);
+            if w_v > 0.0 {
+                f(at, segment, v, well.conductance * w_v / well.weight);
+            }
+        });
+    }
+
+    /// Calls `f` with the row, the segment, the voxel, its samples inside the ball and its tissue
+    /// fraction of each voxel of the box of the well `w` with a sample inside its ball, in the
+    /// order of the voxels ([`Wells::for_each_link_in_segments`], which takes those of a weight
+    /// above 0 of them).
+    pub(crate) fn for_each_inside_in_segments(
+        &self,
+        w: usize,
+        fractions: &Fractions,
+        mut f: impl FnMut(usize, usize, usize, u32, f32),
     ) {
         let well = &self.wells[w];
         let [_, sy, sz] = well.size.map(|n| n as usize);
@@ -461,41 +506,38 @@ impl Wells {
                 let base = ox + nx * (oy + y + ny * (oz + z));
                 for x in usize::from(row.first)..usize::from(row.end) {
                     let v = base + x;
-                    let w_v = weight(row.inside(x, samples), tissue[v]);
-                    if w_v > 0.0 {
-                        let segment = (ox + x) / partition::ALIGN;
-                        f(at, segment, v, well.conductance * w_v / well.weight);
-                    }
+                    let segment = (ox + x) / partition::ALIGN;
+                    f(at, segment, v, row.inside(x, samples), fractions.tissue(v));
                 }
             }
         }
     }
 
-    /// The links of the well `w` with the voxels' tissue fractions `tissue`
+    /// The links of the well `w` with the voxels' tissue fractions of `fractions`
     /// ([`Wells::for_each_link`]): its voxels (their positions in the whole grid) and their
     /// conductances, in the order of the voxels.
-    pub fn links(&self, w: usize, tissue: &[f32]) -> (Vec<u64>, Vec<f64>) {
+    pub fn links(&self, w: usize, fractions: &Fractions) -> (Vec<u64>, Vec<f64>) {
         let (mut voxels, mut g) = (Vec::new(), Vec::new());
-        self.for_each_link(w, tissue, |v, g_v| {
+        self.for_each_link(w, fractions, |v, g_v| {
             voxels.push(v as u64);
             g.push(g_v);
         });
         (voxels, g)
     }
 
-    /// The number of links of the well `w` with the voxels' tissue fractions `tissue`.
-    pub fn link_count(&self, w: usize, tissue: &[f32]) -> u64 {
+    /// The number of links of the well `w` with the voxels' tissue fractions of `fractions`.
+    pub fn link_count(&self, w: usize, fractions: &Fractions) -> u64 {
         let mut n = 0;
-        self.for_each_link(w, tissue, |_, _| n += 1);
+        self.for_each_link(w, fractions, |_, _| n += 1);
         n
     }
 
-    /// The number of links of all wells with the voxels' tissue fractions `tissue`, the wells on
-    /// the threads of the rayon pool.
-    pub fn links_total(&self, tissue: &[f32]) -> u64 {
+    /// The number of links of all wells with the voxels' tissue fractions of `fractions`, the wells
+    /// on the threads of the rayon pool.
+    pub fn links_total(&self, fractions: &Fractions) -> u64 {
         (0..self.wells.len())
             .into_par_iter()
-            .map(|w| self.link_count(w, tissue))
+            .map(|w| self.link_count(w, fractions))
             .sum()
     }
 
@@ -503,6 +545,23 @@ impl Wells {
     /// index) of the tissue fraction `tissue`, in the order of the wells: those whose balls hold
     /// a sample of it, where its tissue fraction is above 0.
     pub fn for_each_covering(&self, v: usize, tissue: f32, mut f: impl FnMut(usize, f64)) {
+        self.for_each_covering_inside(v, tissue, |w, inside| {
+            let w_v = weight(inside, tissue);
+            if w_v > 0.0 {
+                f(w, self.conductance(w, w_v));
+            }
+        });
+    }
+
+    /// Calls `f` with the well and the voxel's samples inside its ball of each well whose ball
+    /// holds a sample of the voxel `v` (its linear index), in the order of the wells, where its
+    /// tissue fraction `tissue` is above 0 ([`Wells::for_each_covering`]).
+    pub(crate) fn for_each_covering_inside(
+        &self,
+        v: usize,
+        tissue: f32,
+        mut f: impl FnMut(usize, u32),
+    ) {
         if self.wells.is_empty() || tissue.is_nan() || tissue <= 0.0 {
             return;
         }
@@ -515,14 +574,17 @@ impl Wells {
         for &w in &bins.wells[range] {
             let w = w as usize;
             let inside = self.inside(w, ijk);
-            if inside == 0 {
-                continue;
-            }
-            let w_v = weight(inside, tissue);
-            if w_v > 0.0 {
-                f(w, self.conductance(w, w_v));
+            if inside != 0 {
+                f(w, inside);
             }
         }
+    }
+
+    /// The ball's `G / W` of the well `w` rounded to float once, as the single precision sweep
+    /// walks its links with it ([`link_flow_single`]).
+    pub(crate) fn gw_single(&self, w: usize) -> f32 {
+        let well = &self.wells[w];
+        (well.conductance / well.weight) as f32
     }
 
     /// The wells of each of `nodes` nodes in compressed rows: node `n`'s are
@@ -548,12 +610,12 @@ impl Wells {
 
 #[cfg(test)]
 impl Wells {
-    /// The wells of balls of `ball_um` on `grid` with the tissue fractions `tissue`, each a node,
-    /// its point and its conductance `G`, of the terminals 0, 1, ... in this order: wells of
+    /// The wells of balls of `ball_um` on `grid` with the tissue fractions of `fractions`, each a
+    /// node, its point and its conductance `G`, of the terminals 0, 1, ... in this order: wells of
     /// chosen conductances for the tests.
     pub(crate) fn of_balls(
         grid: &Grid,
-        tissue: &[f32],
+        fractions: &Fractions,
         ball_um: f64,
         balls: &[(u32, [f64; 3], f64)],
     ) -> Wells {
@@ -562,7 +624,7 @@ impl Wells {
         let (mut rows, mut samples, mut links) = (Vec::new(), Vec::new(), 0);
         let mut segment_count = 0;
         for (t, &(node, at_um, g)) in balls.iter().enumerate() {
-            let mut ball = ball_of(grid, (t as u32, node, at_um), g, tissue, ball_um, &error)
+            let mut ball = ball_of(grid, (t as u32, node, at_um), g, fractions, ball_um, &error)
                 .expect("a ball with tissue");
             ball.well.rows = rows.len() as u64;
             ball.well.segments = segment_count;
@@ -605,7 +667,7 @@ fn ball(
     grid: &Grid,
     t: u32,
     terminal: &GraphTerminal,
-    tissue: &[f32],
+    fractions: &Fractions,
     sigma: f64,
     ball_um: f64,
     series: Option<f64>,
@@ -622,7 +684,7 @@ fn ball(
         None => g_well,
     };
     let at = (t, terminal.node, terminal.at_um);
-    ball_of(grid, at, conductance, tissue, ball_um, &error)
+    ball_of(grid, at, conductance, fractions, ball_um, &error)
 }
 
 /// The well of the terminal `t` at the node `node` and the point `at_um` of the conductance
@@ -632,7 +694,7 @@ fn ball_of(
     grid: &Grid,
     (t, node, at_um): (u32, u32, [f64; 3]),
     conductance: f64,
-    tissue: &[f32],
+    fractions: &Fractions,
     ball_um: f64,
     error: &dyn Fn(String) -> VoxelError,
 ) -> Result<Ball, VoxelError> {
@@ -673,13 +735,13 @@ fn ball_of(
                 *count = samples_inside(grid, &sphere, [origin[0] + x, j, k]).count_ones();
             }
             let row = BallRow::of(&counts, samples.len() as u64);
-            for x in usize::from(row.first)..usize::from(row.end) {
-                let inside = counts[x];
+            let (first, end) = (usize::from(row.first), usize::from(row.end));
+            for (x, &inside) in counts.iter().enumerate().take(end).skip(first) {
                 any += u64::from(inside);
                 if !(x >= usize::from(row.inner) && x < usize::from(row.outer)) {
                     samples.push(inside as u8);
                 }
-                let w = weight(inside, tissue[grid.index([origin[0] + x, j, k])]);
+                let w = weight(inside, fractions.tissue(grid.index([origin[0] + x, j, k])));
                 if w > 0.0 {
                     weights.push(w);
                 }
@@ -850,6 +912,57 @@ mod tests {
 
     use super::*;
 
+    /// The sign of `x`: -1, 0 or 1.
+    fn sign(x: f64) -> i32 {
+        if x > 0.0 {
+            1
+        } else if x < 0.0 {
+            -1
+        } else {
+            0
+        }
+    }
+
+    #[test]
+    fn a_single_precision_link_never_flows_against_the_pressures() {
+        // The flow of a link in single precision from the pressures split into pairs of floats
+        // has the sign of the difference of the double pressures or is 0, never the other sign:
+        // at adjacent doubles, adjacent floats and the doubles around them, across a binade's
+        // boundary, with equal high parts, at negative pressures and about 0.
+        let flows = |pn: f64, pv: f64| {
+            let q = link_flow_single(
+                1.0,
+                SAMPLES as u32,
+                1.0,
+                split_pressure(pn),
+                split_pressure(pv),
+            );
+            (sign(f64::from(q)), sign(pn - pv))
+        };
+        let mut pressures = Vec::new();
+        for base in [540.4f64, 1024.0, 1000.0, 1e-3, 0.0, -540.4, -1024.0, 3.0e5] {
+            let float = base as f32;
+            for f in [float, float.next_up(), float.next_down()] {
+                let f = f64::from(f);
+                pressures.extend([f, f.next_up(), f.next_down(), f + f * 2f64.powi(-25)]);
+                pressures.extend([f - f * 2f64.powi(-25), f + f * 2f64.powi(-24)]);
+            }
+        }
+        let (mut zeros, mut pairs) = (0, 0);
+        for &pn in &pressures {
+            for &pv in &pressures {
+                let (single, double) = flows(pn, pv);
+                assert!(
+                    single == double || single == 0,
+                    "the pressures {pn:e} and {pv:e}: the double's sign {double}, single's {single}"
+                );
+                zeros += usize::from(single == 0 && double != 0);
+                pairs += 1;
+            }
+        }
+        eprintln!("{pairs} pairs of pressures, {zeros} links of single precision 0 against double");
+    }
+
     #[test]
     fn bins_refuse_more_wells_listed_than_a_32_bit_offset_holds() {
         assert!(ensure_binned_fits(u64::from(u32::MAX)).is_ok());
@@ -920,9 +1033,9 @@ mod tests {
         // whole nor the serial sum of its terms (terms of one magnitude, whose sums in another
         // order round otherwise).
         let grid = Grid::new([[0.0; 3], [400.0, 300.0, 300.0]], 10.0).unwrap();
-        let tissue: Vec<f32> = (0..grid.len())
-            .map(|v| 0.25 + (v % 7) as f32 / 8.0)
-            .collect();
+        // Tissue fractions 0.25 + (v % 7) / 8: `1 - m/64` of m 48 down to 0 in steps of 8.
+        let lumen: Vec<u8> = (0..grid.len()).map(|v| 48 - 8 * (v % 7) as u8).collect();
+        let tissue = Fractions::from_lumen_samples(lumen).unwrap();
         let wells = Wells::of_balls(&grid, &tissue, 130.0, &[(0, [155.0, 150.0, 150.0], 3.0)]);
         let well = &wells.wells()[0];
         let [ox, sx] = [well.origin[0] as usize, well.size[0] as usize];
@@ -1010,7 +1123,7 @@ mod tests {
             pressure_pa: None,
             flow_um3_per_s: None,
         };
-        let tissue = vec![1.0; grid.len()];
+        let tissue = Fractions::new(&grid, &[], &[], false);
         let Err(error) = ball(&grid, 0, &terminal, &tissue, 1.0, 10.0, None) else {
             panic!("a ball without a sample");
         };

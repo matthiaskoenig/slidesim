@@ -27,9 +27,10 @@
 //!
 //! The CPU runs the sweep in double precision, the reference. A CUDA device runs it a launch per
 //! wavefront, the launches of a step captured once into a CUDA graph, its concentrations in
-//! `float` or `double`: in double the CPU's bits, in single its values within 1e-5 of them and
-//! its balance closed by the cells' registers; the amounts, the boundary's inflow and outflow and
-//! the compensation's amount summed in double in a fixed order.
+//! `float` or `double`: in double the CPU's bits, the amounts, the boundary's inflow and outflow
+//! and the compensation's amount summed in double in a fixed order; in single its values within
+//! 1e-5 of them, computed in `float` alone, and each cell's amount in i64 fixed point, so every
+//! sum of amounts is an integer and the balance closes exactly ([`Transport::fixed_balance`]).
 //!
 //! On the CPU the plan is built on the host ([`TransportPlan`]), per field. On a CUDA device the
 //! plan's flows, the order of its sweep and its rows are built on the device once, from the
@@ -65,6 +66,7 @@ use rayon::ThreadPool;
 use rayon::prelude::*;
 
 use crate::cuda::download::Download;
+use crate::fractions::tissue_of;
 use crate::partition::Partition;
 use crate::store::multiscale;
 use crate::{PerfusionProblem, VoxelError};
@@ -120,8 +122,8 @@ pub struct BoundaryTotals {
 pub const PINNED_BUFFERS: usize = 2;
 
 /// The levels of a field's multiscale image at an output time from a level on
-/// ([`Transport::field_levels`]): made on the CPU, or made on a CUDA device and on their way to
-/// the host.
+/// ([`Transport::field_levels`]): made on the CPU, or made on a CUDA device up to the alignment
+/// and on their way to the host, the coarser ones made there once they have come.
 pub struct PendingLevels {
     /// The first level.
     first: usize,
@@ -133,12 +135,12 @@ pub struct PendingLevels {
 enum Pending {
     /// Made on the host.
     Ready(Vec<Vec<f32>>),
-    /// Copied from the device, each level's values after the last's.
+    /// Copied from the device, where they lie in its host buffer as `layout` says.
     Copied {
         /// The copy.
         download: Download,
-        /// The values of each level.
-        lens: Vec<usize>,
+        /// Where the levels lie in its host buffer.
+        layout: pyramid::Layout,
     },
 }
 
@@ -151,12 +153,16 @@ impl PendingLevels {
         }
     }
 
-    /// The levels from `first` on, of `lens` values each, on their way to the host by
-    /// `download`.
-    pub(crate) fn copied(first: usize, download: Download, lens: Vec<usize>) -> PendingLevels {
+    /// The levels from `first` on, on their way to the host by `download`, lying in its host
+    /// buffer as `layout` says.
+    pub(crate) fn copied(
+        first: usize,
+        download: Download,
+        layout: pyramid::Layout,
+    ) -> PendingLevels {
         PendingLevels {
             first,
-            levels: Pending::Copied { download, lens },
+            levels: Pending::Copied { download, layout },
         }
     }
 
@@ -167,13 +173,15 @@ impl PendingLevels {
 
     /// The levels from [`PendingLevels::first`] on, finest first, each a value per voxel of its
     /// level in the order of [`crate::Grid::index`] over its dims; from a CUDA device once their
-    /// copy has run, its host buffer then free for the next.
+    /// copy has run, read from its host buffer on the threads of the rayon pool this is called
+    /// in (the levels past [`crate::partition::ALIGN_LEVELS`] made there from its means and
+    /// weights, [`multiscale::levels_past`]), the buffer then free for the next.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy, or the device's work before it, failed.
     pub fn wait(self) -> Result<Vec<Vec<f32>>, VoxelError> {
         match self.levels {
             Pending::Ready(levels) => Ok(levels),
-            Pending::Copied { download, lens } => download.wait(&lens),
+            Pending::Copied { download, layout } => download.read(|values| layout.read(values)),
         }
     }
 }
@@ -330,6 +338,9 @@ pub struct Transport {
     steps: u64,
     /// The longest step taken since time 0, in s (0 before the first).
     longest: f64,
+    /// The time in s at which the fixed point was last found within its range
+    /// ([`Transport::check_fixed_point`]), 0 before the first check.
+    checked: f64,
 }
 
 /// A wait until the device has run the launches queued, which [`Transport::advance_with`] passes
@@ -366,9 +377,18 @@ pub(crate) struct DeviceBlood {
     /// The concentration of each slot in mM, in the precision's `REAL`: the buffer of the current
     /// values, which the next step reads.
     pub u: u64,
-    /// The register of each slot in double (single precision alone): the amount in mM um^3 the
-    /// rounding of its value to `float` left out.
-    pub register: u64,
+    /// The amount of each slot in fixed point, an i64 of `1 / scale` mM um^3 (single precision
+    /// alone): what the cells take the blood's amount from and write it back to.
+    pub amount: u64,
+    /// Where the cells book the amounts they take from the blood in fixed point (single precision
+    /// alone): `transport::gpu::CONTINUITY_SLOTS` i64, a warp's sum added to one of them.
+    pub exchanged: u64,
+    /// The scale of the fixed point, `2^e`: an amount in mM um^3 is its units over it (1 in
+    /// double).
+    pub scale: f64,
+    /// The transport's overflow word (single precision alone, else 0): set where an amount the
+    /// cells write back leaves the fixed point's range (`transport::gpu::OVERFLOW_WORD`).
+    pub overflow: u64,
     /// The word of each slot (`u32`).
     pub word: u64,
     /// The slot of each voxel (`u32`, [`plan::NONE`] where it is no cell): the flows' one map
@@ -380,8 +400,45 @@ pub(crate) struct DeviceBlood {
     pub porosity: f64,
     /// The volume of a voxel in um^3.
     pub volume: f64,
-    /// Whether the values are in single precision, with a register per slot.
+    /// Whether the values are in single precision, with a fixed-point amount per slot.
     pub single: bool,
+}
+
+/// What the scale of the fixed-point amounts of a transport of `problem` on the flows `flows` with
+/// the coefficients `coefficients`, the boundaries `boundaries`, the initial concentration
+/// `initial` and the step `dt` follows from ([`gpu::FixedBounds::of`]): the tissue of every
+/// voxel, the nodes' lumen, the flows into the cells across the boundaries (read from the device)
+/// and the volume source, and the largest of the initial and the inflow concentrations.
+///
+/// Errors: [`VoxelError::Cuda`] where the copy of the boundary faces' flows fails.
+fn fixed_bounds(
+    problem: &PerfusionProblem,
+    flows: &FlowsIn,
+    coefficients: &TissueCoefficients,
+    boundaries: &[Boundary],
+    initial: f64,
+    dt: f64,
+) -> Result<gpu::FixedBounds, VoxelError> {
+    let samples = crate::fractions::SAMPLES as u64;
+    let tissue_samples: u64 = (problem.fractions.lumen_samples().par_iter())
+        .map(|&m| samples - u64::from(m))
+        .sum();
+    let lumen: f64 = problem.graph.nodes.iter().map(|n| n.volume_um3).sum();
+    let (inflows, rate) = match flows {
+        FlowsIn::Single(f) => (f.boundary_flows()?, f.source.as_ref().map(|q| q.rate_per_s)),
+        FlowsIn::Double(f) => (f.boundary_flows()?, f.source.as_ref().map(|q| q.rate_per_s)),
+    };
+    let c_max = (boundaries.iter()).fold(initial, |c, b| c.max(b.inflow.max()));
+    Ok(gpu::FixedBounds::of(
+        tissue_samples,
+        coefficients.volume,
+        coefficients.porosity,
+        lumen,
+        inflows,
+        rate.unwrap_or(0.0),
+        dt,
+        c_max,
+    ))
 }
 
 /// Errors: [`VoxelError::Contract`] with `message`.
@@ -471,6 +528,7 @@ impl Transport {
             time: 0.0,
             steps: 0,
             longest: 0.0,
+            checked: 0.0,
         }
     }
 
@@ -523,15 +581,31 @@ impl Transport {
         let dims = problem.grid.dims;
         plan::step_within(&field.id, dt, f64::INFINITY, NO_VOXEL, dims)?;
         let (advect, initial) = (field.advection, field.initial);
+        let bounds = fixed_bounds(
+            problem,
+            &flows.inner,
+            &coefficients,
+            &boundaries,
+            initial,
+            dt,
+        )?;
         let state: Box<dyn gpu::DeviceTransport> = match &flows.inner {
-            FlowsIn::Single(f) => {
-                let sweep = gpu::Sweep::new(f.clone(), coefficients, advect, initial, &field.id)?;
-                Box::new(sweep)
-            }
-            FlowsIn::Double(f) => {
-                let sweep = gpu::Sweep::new(f.clone(), coefficients, advect, initial, &field.id)?;
-                Box::new(sweep)
-            }
+            FlowsIn::Single(f) => Box::new(gpu::Sweep::new(
+                f.clone(),
+                coefficients,
+                advect,
+                initial,
+                bounds,
+                &field.id,
+            )?),
+            FlowsIn::Double(f) => Box::new(gpu::Sweep::new(
+                f.clone(),
+                coefficients,
+                advect,
+                initial,
+                bounds,
+                &field.id,
+            )?),
         };
         let (bound, rate) = state.bounds();
         if dt > bound {
@@ -563,6 +637,7 @@ impl Transport {
             time: 0.0,
             steps: 0,
             longest: 0.0,
+            checked: 0.0,
         })
     }
 
@@ -726,6 +801,26 @@ impl Transport {
         self.depth
     }
 
+    /// Opens the exchange of the blood on a CUDA device for a launch of the cells
+    /// ([`gpu::DeviceTransport::open_exchange`]); nothing on the CPU.
+    ///
+    /// Errors: [`VoxelError::Contract`] where the cells launched since the transport's last step.
+    pub(crate) fn open_exchange(&mut self) -> Result<(), VoxelError> {
+        match &mut self.backend {
+            Backend::Cpu { .. } => Ok(()),
+            Backend::Cuda { state, .. } => state.open_exchange(),
+        }
+    }
+
+    /// How the sweep on a CUDA device holds the well links ([`DeviceFlows::stores_well_links`]);
+    /// `None` on the CPU and without wells.
+    pub fn well_links(&self) -> Option<contracts::VoxelWellLinks> {
+        match &self.backend {
+            Backend::Cpu { .. } => None,
+            Backend::Cuda { flows, .. } => flows.well_links(),
+        }
+    }
+
     /// The Courant number of the step ([`TransportPlan::courant`]): on a CUDA device of the flows
     /// it holds, in its precision.
     pub fn courant(&self) -> f64 {
@@ -788,8 +883,8 @@ impl Transport {
                 first,
                 pool.install(|| {
                     let values = voxel_values(state.u(), plan);
-                    let weights: Vec<f32> = (plan.tissue.par_iter())
-                        .map(|&t| (plan.porosity * f64::from(t)) as f32)
+                    let weights: Vec<f32> = (plan.fractions.lumen_samples().par_iter())
+                        .map(|&m| (plan.porosity * f64::from(tissue_of(m))) as f32)
                         .collect();
                     multiscale::levels_from(&dims, values, Some(&weights), first)
                 }),
@@ -822,20 +917,21 @@ impl Transport {
         }
     }
 
-    /// The register of each cell in mM um^3, in the order of [`Transport::state`]: in single
-    /// precision on a CUDA device the amount the rounding of its concentration to `float` left
-    /// out, so that its amount is its storage times its concentration plus its register; 0 for
-    /// each in double precision, on the CPU as on a device.
+    /// The remainder of each cell's amount over its storage times its concentration in mM um^3,
+    /// in the order of [`Transport::state`]: in single precision on a CUDA device its amount in
+    /// fixed point less `S u` (its storage in double), so that its amount is its storage times its
+    /// concentration plus its remainder; 0 for each in double precision, on the CPU as on a
+    /// device.
     ///
-    /// Errors: [`VoxelError::Cuda`] where the copy from a CUDA device fails.
+    /// Errors: [`VoxelError::Cuda`] where a copy from a CUDA device fails.
     ///
     /// For the tests alone (a voxel's conserved pool checked from outside), not part of the
     /// crate's API.
     #[doc(hidden)]
-    pub fn registers(&self) -> Result<Vec<f64>, VoxelError> {
+    pub fn remainders(&self) -> Result<Vec<f64>, VoxelError> {
         match &self.backend {
             Backend::Cpu { state, .. } => Ok(vec![0.0; state.u().len()]),
-            Backend::Cuda { state, .. } => state.registers(),
+            Backend::Cuda { state, .. } => state.remainders(),
         }
     }
 
@@ -875,6 +971,105 @@ impl Transport {
             Backend::Cuda { state, .. } => state.amounts()?,
         };
         Ok(Amounts { tissue, lumen })
+    }
+
+    /// The balance residual in the units of the fixed-point amounts of single precision on a
+    /// CUDA device: `amount(t) - amount(0) - inflow + outflow - continuity - exchanged`, every
+    /// term an integer sum, so exactly 0 where the step books what it moves; `None` in double
+    /// and on the CPU, whose amounts are floating-point sums.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where a launch or a copy on a CUDA device fails.
+    pub fn fixed_balance(&self) -> Result<Option<i128>, VoxelError> {
+        match &self.backend {
+            Backend::Cpu { .. } => Ok(None),
+            Backend::Cuda { state, .. } => state.fixed_balance(),
+        }
+    }
+
+    /// On a CUDA device the graph of a step dropped, as flows without cells have none, for the
+    /// tests ([`crate::testing::drop_step_graph`]); nothing on the CPU.
+    pub(crate) fn drop_step_graph(&mut self) {
+        if let Backend::Cuda { state, .. } = &mut self.backend {
+            state.drop_graph();
+        }
+    }
+
+    /// Checks that the fixed-point amounts of single precision on a CUDA device stayed within
+    /// their range since time 0 (`transport::gpu::OVERFLOW_WORD`, read from the device): a run
+    /// checks at every stop, its output times and its end among them. Nothing to check in double
+    /// and on the CPU.
+    ///
+    /// Errors: [`VoxelError::FixedPoint`] where an amount left the range, naming the field, the
+    /// time of the last check and the time now, and the largest concentration the scale holds;
+    /// [`VoxelError::Cuda`] where the copy fails.
+    pub fn check_fixed_point(&mut self) -> Result<(), VoxelError> {
+        let Backend::Cuda { state, .. } = &self.backend else {
+            return Ok(());
+        };
+        if state.fixed_overflow()? {
+            return Err(VoxelError::FixedPoint {
+                field: self.field.clone(),
+                from: self.checked,
+                to: self.time,
+                c_max: state.concentration_bound().unwrap_or(f64::NAN),
+            });
+        }
+        self.checked = self.time;
+        Ok(())
+    }
+
+    /// The largest concentration in mM the scale of the fixed-point amounts holds in single
+    /// precision on a CUDA device (1 mM for a field whose initial and inflow concentrations are
+    /// 0); `None` in double and on the CPU.
+    pub(crate) fn concentration_bound(&self) -> Option<f64> {
+        match &self.backend {
+            Backend::Cpu { .. } => None,
+            Backend::Cuda { state, .. } => state.concentration_bound(),
+        }
+    }
+
+    /// In single precision on a CUDA device the scale of the fixed-point amounts set for the
+    /// concentrations up to `c_max` mM, before the first step: for a field the cells feed, whose
+    /// concentrations no initial or inflow value bounds ([`crate::cells::Cells::new`]); nothing in
+    /// double and on the CPU.
+    ///
+    /// Errors: [`VoxelError::Contract`] after the first step, and where the scale refuses `c_max`
+    /// (its exponent out of its range); [`VoxelError::Cuda`] where a copy or a launch fails.
+    pub(crate) fn bound_concentrations(&mut self, c_max: f64) -> Result<(), VoxelError> {
+        if self.steps > 0 {
+            return Err(invalid(format!(
+                "the scale of field '{}' is set before its first step, at {} steps",
+                self.field, self.steps
+            )));
+        }
+        match &mut self.backend {
+            Backend::Cpu { .. } => Ok(()),
+            Backend::Cuda { state, .. } => state.bound_concentrations(c_max),
+        }
+    }
+
+    /// In single precision on a CUDA device the total of every slot of the continuity's amounts set
+    /// to `units` and the base of the balance moved with them, as if a long run had booked so much,
+    /// for the tests of long runs ([`crate::testing::preload_continuity`]); nothing otherwise.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    pub(crate) fn preload_continuity(&mut self, units: i64) -> Result<(), VoxelError> {
+        match &mut self.backend {
+            Backend::Cpu { .. } => Ok(()),
+            Backend::Cuda { state, .. } => state.preload_continuity(units),
+        }
+    }
+
+    /// In single precision on a CUDA device the exponent `e` of the fixed point and each cell's
+    /// amount in it, in the order of [`Transport::state`], for the tests
+    /// ([`crate::testing::fixed_amounts`]); `None` in double and on the CPU.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    pub(crate) fn fixed_amounts(&self) -> Result<Option<(i32, Vec<i64>)>, VoxelError> {
+        match &self.backend {
+            Backend::Cpu { .. } => Ok(None),
+            Backend::Cuda { state, .. } => state.fixed_amounts(),
+        }
     }
 
     /// The rate `q_in / S` of each cell in 1/s, whose greatest times the step is the Courant

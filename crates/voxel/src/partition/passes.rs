@@ -205,7 +205,7 @@ impl<'a> FlowOrder<'a> {
         let a = partition.axis().index();
         let part = |v: usize| layer_part[v / stride[a] % grid.dims[a]];
         let wells = problem.wells.wells();
-        let tissue = &problem.fractions.tissue;
+        let tissue = &problem.fractions;
 
         let mut x_tissue = vec![0u8; tissue_cells];
         let mut x_nodes = vec![0u8; nodes * parts];
@@ -245,12 +245,16 @@ impl<'a> FlowOrder<'a> {
                         from_tissue(v + stride[d], &mut x);
                     }
                 }
-                problem.wells.for_each_covering(v, tissue[v], |w, g| {
-                    let n = wells[w].node as usize;
-                    if g * (flow.node_pa[n] - flow.tissue_pa[v]) > 0.0 && upwind(tissue_cells + n) {
-                        x = x.max(u32::from(x_nodes[n * parts + q]));
-                    }
-                });
+                problem
+                    .wells
+                    .for_each_covering(v, tissue.tissue(v), |w, g| {
+                        let n = wells[w].node as usize;
+                        if g * (flow.node_pa[n] - flow.tissue_pa[v]) > 0.0
+                            && upwind(tissue_cells + n)
+                        {
+                            x = x.max(u32::from(x_nodes[n * parts + q]));
+                        }
+                    });
                 if let Some(u) = against {
                     return Err(self.cycle(u, c));
                 }

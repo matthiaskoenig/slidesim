@@ -202,6 +202,7 @@ impl Worst {
 #[test]
 fn gpu_double_cells_equal_the_cpu_to_1e_10() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     let mut worst_of_all = 0.0f64;
@@ -217,6 +218,7 @@ fn gpu_double_bile_cells_equal_the_cpu_to_1e_10() {
     // The variant of the bile phase, its bile `Vbi` the voxel's share `beta t`: the kernel's
     // third phase and its point without a fixed compartment, on the trees of 1000 um.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (spec, dir) = bile_cells();
     let model = Arc::new(CellModel::load(&spec, &common::cells::fields(), &dir).unwrap());
     assert!(model.bile && model.fixed.is_empty());
@@ -329,6 +331,7 @@ fn bits_of_a_run(
 #[test]
 fn two_gpu_runs_of_the_cells_give_the_same_bits() {
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     for case in cases() {
@@ -340,6 +343,44 @@ fn two_gpu_runs_of_the_cells_give_the_same_bits() {
             eprintln!("{name} in {precision:?}: {} values compared", first.len());
             assert!(first == second, "{name} in {precision:?}: two runs differ");
         }
+    }
+}
+
+#[test]
+fn a_single_precision_run_with_cells_balances_exactly() {
+    // Set 10 in both modes at 1000 and 400 um with the bolus and the gadoxetate cells in single
+    // precision, split steps of 1 s over the minute: the cells write each voxel's blood back
+    // into its fixed-point amount and book what they took in the same units, so the transport's
+    // fixed-point balance is 0 after every split step, and the cells took up agent.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let (model, _) = gadoxetate();
+    let model = Arc::new(model);
+    for case in cases() {
+        let name = case.name();
+        let perfused = Perfused::on(&dev, &case);
+        let mut transport = perfused.gpu(&dev, Precision::Single);
+        let mut cells = Cells::new(
+            Arc::clone(&model),
+            &mut transport,
+            None,
+            0.0,
+            THREADS,
+            Precision::Single,
+        )
+        .unwrap();
+        for s in 0..(END_S / SPLIT) as usize {
+            split_step(&mut transport, &mut cells, SPLIT * s as f64, SPLIT).unwrap();
+            let fixed = transport.fixed_balance().unwrap();
+            assert_eq!(fixed, Some(0), "{name} after split step {s}");
+        }
+        let coupled = cells.amounts().unwrap().coupled;
+        eprintln!(
+            "{name}: {} split steps in single, the fixed-point balance 0 after each; the cells \
+             hold {coupled:.6e} mM um^3",
+            END_S / SPLIT
+        );
+        assert!(coupled > 0.0, "{name}: the cells take up agent");
     }
 }
 
@@ -374,6 +415,7 @@ fn gpu_cells_follow_the_engine() {
     // sbmlsim-core's engine at rtol 1e-10: per state, the largest difference over the voxels
     // relative to the largest value there.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let fractions = tissue_fractions();
     let (gadoxetate, sbml) = gadoxetate();
     let (_, ends) = engine_states(&gadoxetate, &sbml, &fractions, 0.5, 1800.0);
@@ -430,6 +472,7 @@ fn no_concentration_goes_negative_on_the_gpu() {
     // lumen ([`Transport::state`]) and every stored state of the cells ([`Cells::stored`]) are
     // at or above 0.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     let single = Precision::Single;
@@ -460,7 +503,7 @@ fn no_concentration_goes_negative_on_the_gpu() {
             // A tissue voxel off the beads has a cell, its states finite; the others NaN.
             let problem = &perfused.problem;
             let cell = |v: usize| {
-                problem.fractions.tissue[v] > 0.0 && problem.bead_tag.get(v).is_none_or(|&b| b == 0)
+                problem.fractions.tissue(v) > 0.0 && problem.bead_tag.get(v).is_none_or(|&b| b == 0)
             };
             let mut states = f64::INFINITY;
             for values in cells.stored().unwrap() {
@@ -492,9 +535,10 @@ fn no_concentration_goes_negative_on_the_gpu() {
 const DRIFT_UM: f64 = 400.0;
 
 /// The conserved pool of the coupled law of each inner voxel of `problem` in mM um^3: its blood
-/// `S u + R` (the storage `S = porosity t volume`, the concentration `u`, the register `R` of
-/// single precision) and the law's states but the linked ones in the units of the blood, `volume
-/// / w_link sum_{k in law, k not linked} w_k y_k` (with a bile link the bile's part apart).
+/// `S u + R` (the storage `S = porosity t volume`, the concentration `u`, the remainder `R` of its
+/// fixed-point amount in single precision) and the law's states but the linked ones in the units
+/// of the blood, `volume / w_link sum_{k in law, k not linked} w_k y_k` (with a bile link the
+/// bile's part apart).
 fn pools(
     problem: &PerfusionProblem,
     model: &CellModel,
@@ -502,7 +546,7 @@ fn pools(
     cells: &Cells,
 ) -> Vec<f64> {
     let volume = problem.grid.voxel_um.powi(3);
-    let (u, registers) = (transport.state().unwrap(), transport.registers().unwrap());
+    let (u, remainders) = (transport.state().unwrap(), transport.remainders().unwrap());
     let stored = cells.stored().unwrap();
     let w_link = (model.law.iter())
         .find(|&&(k, _)| k == model.blood_link().state)
@@ -511,7 +555,7 @@ fn pools(
     // The tissue cells in the order of their voxels: every inner voxel of the box.
     (inner(problem).into_iter().enumerate())
         .map(|(c, v)| {
-            let t = f64::from(problem.fractions.tissue[v]);
+            let t = f64::from(problem.fractions.tissue(v));
             let storage = POROSITY * t * volume;
             let rest: f64 = (model.law.iter())
                 .filter(|&&(k, _)| !model.is_linked(k))
@@ -520,7 +564,7 @@ fn pools(
                     w * stored[j][v]
                 })
                 .sum();
-            storage * u[c] + registers[c] + volume / w_link * rest
+            storage * u[c] + remainders[c] + volume / w_link * rest
         })
         .collect()
 }
@@ -532,10 +576,11 @@ fn conserved_pools_drift_less_than_1e_6_per_hour_in_single() {
     // at rtol 1e-4, in split steps of 5 s over an hour: the conserved pool of the coupled law of
     // each voxel ([`pools`]) ends within 1e-6 of its start, relative to it, the design's gate;
     // and within 1e-12, the rounding of double: the blood's share is the rest of the pool and
-    // the register keeps what the rounding of the blood to `float` leaves out, so a register
+    // the fixed-point amount keeps what the rounding of the blood to `float` leaves out, so one
     // lost (1.4e-7 measured) or the blood taken from the integrator's own coupled species
     // (1.5e-6) shows above it.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let fractions = tissue_fractions();
     let single = Precision::Single;
     let model = Arc::new(CellModel {
@@ -613,6 +658,7 @@ fn a_failing_cell_model_on_the_gpu_names_its_voxel_and_status_as_the_cpu() {
     // the CPU report the same error. One failing voxel: where several fail the device names the
     // voxel of the lowest slot, the CPU the lowest voxel.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let thin = [3, 2, 2];
     let budget = |max_steps| CellModel {
         max_steps,
@@ -701,6 +747,7 @@ fn the_cells_program_is_cached_per_model() {
     // and the gadoxetate model with another budget of step attempts (another define) on the same
     // device: the first two share their module, every other is a module of its own.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (mut transport, _) = closed_box_on(&dev, Precision::Double, |_| 1.0, |_| {});
     let mut cells_of = |model: CellModel| {
         Cells::new(
@@ -732,8 +779,9 @@ fn the_cells_program_is_cached_per_model() {
 fn the_cells_on_the_gpu_take_the_blood_of_their_transport_in_its_precision() {
     // Cells in another precision than the transport's are refused; cells step with the blood of
     // the transport they were made for alone: not another transport's on other flows, nor one on
-    // the CPU.
+    // the CPU. The transport refused stays as it was, so its own cells then step on it.
     let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     let (mut transport, _) = closed_box_on(&dev, Precision::Double, |_| 1.0, |_| {});
@@ -775,6 +823,75 @@ fn the_cells_on_the_gpu_take_the_blood_of_their_transport_in_its_precision() {
         );
     }
     cells.step(&mut transport, None, 0.0, BOX_SPLIT).unwrap();
+    // A transport refused stays as it was: its own cells step with its blood.
+    let mut theirs = Cells::new(
+        Arc::clone(&model),
+        &mut other,
+        None,
+        0.0,
+        1,
+        Precision::Double,
+    )
+    .unwrap();
+    theirs.step(&mut other, None, 0.0, BOX_SPLIT).unwrap();
+}
+
+#[test]
+fn the_cells_launch_once_per_step_of_their_transport() {
+    // The gadoxetate model on the closed box in single precision: the transport folds what the
+    // cells exchange into its totals at each step, its slots holding one launch's, so a second
+    // split step of the cells before a step of the transport is refused, and after a step the
+    // cells step again; the fixed-point balance stays 0 throughout.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let (gadoxetate, _) = gadoxetate();
+    let model = Arc::new(CellModel {
+        rtol: 1e-4,
+        ..gadoxetate
+    });
+    let precision = Precision::Single;
+    let (mut transport, _) = closed_box_on(&dev, precision, |_| 1.0, |_| {});
+    let mut cells =
+        Cells::new(Arc::clone(&model), &mut transport, None, 0.0, 1, precision).unwrap();
+    transport.advance(BOX_SPLIT / 2.0).unwrap();
+    cells.step(&mut transport, None, 0.0, BOX_SPLIT).unwrap();
+    let error = cells
+        .step(&mut transport, None, 0.0, BOX_SPLIT)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the cells launch once per step of their transport at most: a second launch before the \
+         transport's next step is refused"
+    );
+    assert_eq!(transport.fixed_balance().unwrap(), Some(0));
+    transport.advance(BOX_SPLIT).unwrap();
+    cells
+        .step(&mut transport, None, BOX_SPLIT, 2.0 * BOX_SPLIT)
+        .unwrap();
+    transport.advance(2.0 * BOX_SPLIT).unwrap();
+    assert_eq!(transport.fixed_balance().unwrap(), Some(0));
+}
+
+#[test]
+fn a_step_without_a_graph_still_closes_the_cells_exchange() {
+    // The gadoxetate model on the closed box in single precision, its transport's graph of a step
+    // dropped (`drop_step_graph`), as the sweep of flows without cells has none: a step that
+    // launches nothing still ends the cells' launch of the split step before it, so the next
+    // split step steps.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let (gadoxetate, _) = gadoxetate();
+    let model = Arc::new(CellModel {
+        rtol: 1e-4,
+        ..gadoxetate
+    });
+    let precision = Precision::Single;
+    let (mut transport, _) = closed_box_on(&dev, precision, |_| 1.0, |_| {});
+    let mut cells =
+        Cells::new(Arc::clone(&model), &mut transport, None, 0.0, 1, precision).unwrap();
+    voxel::testing::drop_step_graph(&mut transport);
+    split_step(&mut transport, &mut cells, 0.0, BOX_SPLIT).unwrap();
+    split_step(&mut transport, &mut cells, BOX_SPLIT, BOX_SPLIT).unwrap();
 }
 
 #[test]
@@ -784,6 +901,7 @@ fn the_cells_hold_the_bytes_of_their_buffers_and_give_them_back() {
     // their need per cell (four stored states and the step, 20 bytes) is within the budget of the
     // cells per voxel.
     let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
     let (model, _) = gadoxetate();
     let model = Arc::new(model);
     assert_eq!(
@@ -939,8 +1057,11 @@ fn two_links_in_float_drift_less_than_1e_6_per_hour() {
     // its cell alone) at tissue fractions 0.05 to 1, 0.5 mM of ged in the blood and 0.1 mM in
     // the bile, the variant of the bile phase linked to both, in single precision at rtol 1e-4,
     // in split steps of 5 s over an hour: the conserved pool of the law of the links of each
-    // voxel, its blood and its bile with their registers and the law's other states, ends within
-    // 1e-6 of its start, the design's gate, and within 1e-12, the rounding of double.
+    // voxel, its blood and its bile with the remainders of their fixed-point amounts and the
+    // law's other states, ends within 1e-6 of its start, the design's gate, and within 1e-12, the
+    // rounding of double. The cells write each field's amount back into its own transport's fixed
+    // point and book what they took there, so both transports' fixed-point balances are 0 after
+    // every split step.
     let Some(dev) = cuda_or_skip() else { return };
     let fractions = tissue_fractions();
     let single = Precision::Single;
@@ -969,12 +1090,12 @@ fn two_links_in_float_drift_less_than_1e_6_per_hour() {
     let pools = |blood: &Transport, bile: &Transport, cells: &Cells| -> Vec<f64> {
         let in_blood = pools(&problem, &model, blood, cells);
         let volume = problem.grid.voxel_um.powi(3);
-        let (u, registers) = (bile.state().unwrap(), bile.registers().unwrap());
+        let (u, remainders) = (bile.state().unwrap(), bile.remainders().unwrap());
         (inner(&problem).into_iter().enumerate())
             .map(|(c, v)| {
-                let t = f64::from(problem.fractions.tissue[v]);
+                let t = f64::from(problem.fractions.tissue(v));
                 let storage = BILE * t * volume;
-                in_blood[c] + model.bile_weight() * (storage * u[c] + registers[c])
+                in_blood[c] + model.bile_weight() * (storage * u[c] + remainders[c])
             })
             .collect()
     };
@@ -983,6 +1104,12 @@ fn two_links_in_float_drift_less_than_1e_6_per_hour() {
     for s in 0..(3600.0 / BOX_SPLIT) as usize {
         let t = BOX_SPLIT * s as f64;
         two_link_step(&mut blood, &mut bile, &mut cells, t, BOX_SPLIT).unwrap();
+        assert_eq!(
+            blood.fixed_balance().unwrap(),
+            Some(0),
+            "the blood after {s}"
+        );
+        assert_eq!(bile.fixed_balance().unwrap(), Some(0), "the bile after {s}");
     }
     let end = pools(&blood, &bile, &cells);
     let drift = (start.iter().zip(&end))

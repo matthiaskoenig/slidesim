@@ -3,9 +3,11 @@
 //! between transports, random states, and the couplings of each cell found from the perfusion's
 //! own arrays, of which a test computes what the sweep must give.
 
-use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions};
+use contracts::{Coefficient, FieldSpec, Precision, VoxelOptions, VoxelWellLinks};
+use std::sync::Arc;
 use voxel::partition::{Axis, Partition, layer_weights};
-use voxel::perfusion::{DevicePerfusion, PerfusionSolution, VolumeSource};
+
+use voxel::perfusion::{self, DevicePerfusion, PerfusionSolution, VolumeSource};
 use voxel::transport::{DeviceFlows, Transport, TransportPlan};
 use voxel::{CudaDevice, PerfusionProblem};
 
@@ -92,6 +94,32 @@ pub fn source_channel(n: usize, q0: f64, rate_per_s: f64) -> (PerfusionProblem, 
     (problem, flow)
 }
 
+/// The rate per s of the secretion of the sourced perfusions ([`perfused_on_device`]).
+pub const SECRETION_PER_S: f64 = 1e-4;
+
+/// The perfusion of `problem` solved on `dev` in single precision (tolerance 1e-10), held on the
+/// device for the build of its flows (four buffers of 8 bytes per voxel); where `sourced` with a
+/// secretion of [`SECRETION_PER_S`] on every other voxel, a word of bits per 64 voxels as a bile
+/// run's source, uploaded again with it (the same four buffers).
+pub fn perfused_on_device(
+    problem: &PerfusionProblem,
+    dev: &CudaDevice,
+    sourced: bool,
+) -> DevicePerfusion {
+    let (mut solution, perfusion) =
+        perfusion::solve_on_device(problem, dev, Precision::Single, 1e-10).unwrap();
+    if !sourced {
+        return perfusion;
+    }
+    drop(perfusion);
+    let words = problem.grid.len().div_ceil(64);
+    solution.volume_source = Some(VolumeSource {
+        rate_per_s: SECRETION_PER_S,
+        voxels: Some(Arc::from(vec![0x5555_5555_5555_5555u64; words])),
+    });
+    (DevicePerfusion::upload(problem, &solution, dev).unwrap()).with_precision(Precision::Single)
+}
+
 /// The field of the channels ([`source_channel`]): the gadoxetate field (porosity 0.15) at 0 mM,
 /// advected, held at 1 mM at the arterial bead, with the diffusion coefficient `diffusion`
 /// um^2/s.
@@ -142,7 +170,7 @@ pub fn on_cuda(
     let perfusion = DevicePerfusion::upload(problem, flow, dev)
         .unwrap()
         .with_precision(precision);
-    let flows = DeviceFlows::build(problem, perfusion, dev).unwrap();
+    let flows = DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Stored).unwrap();
     Transport::on_device(&flows, problem, field, options, dt, precision).unwrap()
 }
 
@@ -160,7 +188,7 @@ pub fn fields_on_cuda(
     let perfusion = DevicePerfusion::upload(problem, flow, dev)
         .unwrap()
         .with_precision(precision);
-    let flows = DeviceFlows::build(problem, perfusion, dev).unwrap();
+    let flows = DeviceFlows::build(problem, perfusion, dev, VoxelWellLinks::Stored).unwrap();
     (fields.iter())
         .map(|field| Transport::on_device(&flows, problem, field, options, dt, precision).unwrap())
         .collect()
@@ -220,7 +248,7 @@ pub fn couplings(
     };
     let grid = &problem.grid;
     let open = constant(&field.diffusion) * constant(&field.porosity) * grid.voxel_um;
-    let tissue = &problem.fractions.tissue;
+    let tissue = problem.fractions.tissue_values();
     let hmean = |a: f32, b: f32| {
         let (a, b) = (f64::from(a), f64::from(b));
         if a > 0.0 && b > 0.0 {

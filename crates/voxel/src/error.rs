@@ -222,6 +222,25 @@ pub enum VoxelError {
         /// The passes taken.
         passes: u32,
     },
+    /// The fixed-point amounts of a field in single precision on a CUDA device left their range
+    /// between two checks of a run ([`crate::transport::Transport::check_fixed_point`]): its
+    /// concentrations rose far past the largest its scale was set for, so its values cannot be
+    /// trusted. Double precision has no fixed point.
+    #[error(
+        "the amounts of field '{field}' in single precision left the range of their fixed point \
+         between {from} s and {to} s: its concentrations rose far past {c_max} mM, the largest \
+         its scale holds; run the study in double precision (voxel.precision \"double\")"
+    )]
+    FixedPoint {
+        /// The id of the field.
+        field: String,
+        /// The time of the last check that found the amounts within their range, in s.
+        from: f64,
+        /// The time of the check that found them out of it, in s.
+        to: f64,
+        /// The largest concentration the scale holds, in mM.
+        c_max: f64,
+    },
     /// The exchange between cards failed or was aborted by a rank that failed
     /// ([`crate::partition::Exchange`]).
     #[error("the exchange between cards: {0}")]

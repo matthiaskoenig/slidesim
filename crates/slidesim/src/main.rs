@@ -348,9 +348,14 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
                     Some(bound) => format!("diffusion bound {bound:.3e} s"),
                     None => "nothing diffuses".to_string(),
                 };
+                let links = match t.well_links {
+                    Some(contracts::VoxelWellLinks::Stored) => " (well links stored)",
+                    Some(contracts::VoxelWellLinks::Walked) => " (well links walked)",
+                    None => "",
+                };
                 println!(
-                    "transport of {}: {} steps of {:.3e} s ({bound}), sweep depth {}, Courant \
-                     number {:.3e}, balance residual {:.3e}",
+                    "transport of {}: {} steps of {:.3e} s ({bound}), sweep depth {}{links}, \
+                     Courant number {:.3e}, balance residual {:.3e}",
                     t.field, t.steps, t.dt, t.depth, t.courant, t.residual
                 );
             }

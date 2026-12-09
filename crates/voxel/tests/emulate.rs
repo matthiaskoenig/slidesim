@@ -80,8 +80,8 @@ fn the_parted_sweep_settles_on_the_one_card_bits_in_double() {
 }
 
 /// Set 10 with trees at 400 um in single, cut into 3 slabs along x, `steps` steps: the parted
-/// emulation settles on the one card's bits, in float values, some step crossing the cuts and
-/// some register carrying a rounding.
+/// emulation settles on the one card's bits, in float values and fixed-point amounts, some step
+/// crossing the cuts and some amount carrying a rounding of its value.
 fn settles_on_the_one_card_bits_in_single(steps: usize) {
     let pool = ThreadPoolBuilder::new().num_threads(4).build().unwrap();
     let (problem, flow, field) = set_10_flow_at("trees", 400.0);
@@ -105,9 +105,12 @@ fn settles_on_the_one_card_bits_in_single(steps: usize) {
             state = next;
         }
         assert!(most > 1, "the cuts were crossed: {most} passes");
+        // The amounts in fixed point carry what the values' rounding to float leaves out: some
+        // cell's amount is not the amount of its value.
+        let of_values = whole.with_values(state.u.clone());
         assert!(
-            state.reg.iter().any(|&r| r != 0.0),
-            "a register carries a rounding"
+            state.amount != of_values.amount,
+            "an amount carries a rounding of its value"
         );
     });
 }

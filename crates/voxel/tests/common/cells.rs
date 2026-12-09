@@ -11,6 +11,7 @@ use sbmlsim_c::{CModel, Library};
 use sbmlsim_engine::Stepper;
 use serde_json::{Value, json};
 use voxel::cells::{CellModel, PhaseShares};
+use voxel::fractions::tissue_of;
 use voxel::perfusion::{self, PerfusionSolution};
 use voxel::{Device, PerfusionProblem};
 
@@ -32,10 +33,14 @@ pub const BOX: [usize; 3] = [6, 4, 4];
 /// The edge of a voxel of the tissue box in um.
 pub const VOXEL_UM: f64 = 1000.0;
 
-/// The tissue fractions of 64 voxels, 0.05 to 1, each a `float` (as the grid holds them).
+/// The tissue fractions of 64 voxels, about 0.05 to 1, each a multiple of 1/64 as the grid's
+/// fractions are ([`voxel::Fractions`]): the samples of 64 nearest `0.05 + 0.95 i / 63`.
 pub fn tissue_fractions() -> Vec<f64> {
     (0..64)
-        .map(|i| f64::from((0.05 + 0.95 * i as f64 / 63.0) as f32))
+        .map(|i| {
+            let samples = (64.0 * (0.05 + 0.95 * i as f64 / 63.0)).round() as u8;
+            f64::from(tissue_of(64 - samples))
+        })
         .collect()
 }
 
@@ -47,7 +52,7 @@ pub fn inner(problem: &PerfusionProblem) -> Vec<usize> {
 }
 
 /// The box of [`BOX`] voxels of [`VOXEL_UM`], the `i`-th inner voxel at the tissue fraction
-/// `tissue(i)`, and its perfusion on one thread.
+/// `tissue(i)` (a multiple of 1/64, [`voxel::Fractions`]), and its perfusion on one thread.
 pub fn tissue_box(tissue: impl Fn(usize) -> f64) -> (PerfusionProblem, PerfusionSolution) {
     tissue_box_at(VOXEL_UM, tissue)
 }
@@ -59,8 +64,13 @@ pub fn tissue_box_at(
 ) -> (PerfusionProblem, PerfusionSolution) {
     let mut problem = box_with_bead_faces(BOX, voxel_um, 0.0, 100.0);
     for (i, v) in inner(&problem).into_iter().enumerate() {
-        std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut problem.fractions).tissue)[v] =
-            tissue(i) as f32;
+        let samples = (64.0 * (1.0 - tissue(i))).round() as u8;
+        assert_eq!(
+            f64::from(tissue_of(samples)),
+            tissue(i),
+            "a multiple of 1/64"
+        );
+        voxel::testing::set_lumen_samples(&mut problem.fractions, v, samples);
     }
     let device = Device::Cpu { threads: 1 };
     let flow = perfusion::solve(&problem, &device, Precision::Double, 1e-10).unwrap();

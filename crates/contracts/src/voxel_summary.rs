@@ -4,10 +4,10 @@
 //! perfusion (the flows by the roots, the beads and the terminals, the solver's iterations,
 //! residual and imbalance; with the bile phase the bile's solve and the fluid balance), the
 //! transport of each field (its phase, its step, the step's diffusion bound, the steps taken, the
-//! depth of its sweep, its Courant number, its balance and timings), the
-//! cells coupled to a field (the model, its split steps and their integration), the observation
-//! (the regions of the curves, the MRI's level, the lumen map) and the wall time of each phase.
-//! Units: flows um^3/s, pressures Pa, times s.
+//! depth of its sweep, how it holds the well links, its Courant number, its balance and timings),
+//! the cells coupled to a field (the model, its split steps and their integration), the
+//! observation (the regions of the curves, the MRI's level, the lumen map) and the wall time of
+//! each phase. Units: flows um^3/s, pressures Pa, times s.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -269,6 +269,10 @@ pub struct VoxelTransportSummary {
     /// The depth of the sweep: the wavefronts of the upwind graph of the flows, each a set of
     /// cells solved together after the cells upwind of them.
     pub depth: u64,
+    /// How the sweep on a CUDA device holds the well links of the trees mode: stored wherever
+    /// the card has room for them with a tenth of it free, else walked from the wells' balls;
+    /// `None` (`null`) on the CPU and without wells (the beads mode).
+    pub well_links: Option<VoxelWellLinks>,
     /// The Courant number of the step, `dt max (sum Q_in) / S` over the cells with the flows into
     /// each: how many times its own blood volume the fastest cell takes in during a step, which
     /// the implicit sweep allows at any value.
@@ -281,6 +285,18 @@ pub struct VoxelTransportSummary {
     pub residual: f64,
     /// The wall time of the transport of the field.
     pub timings: VoxelTransportTimings,
+}
+
+/// How the sweep of a voxel run on a CUDA device holds the well links of the trees mode, the
+/// links between the wells' nodes and the voxels of their balls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VoxelWellLinks {
+    /// In compressed rows, each link's flow and cell kept: the faster step.
+    Stored,
+    /// Walked from the wells' balls at each use, a link's flow from the pressures: fewer bytes
+    /// per voxel, a slower step.
+    Walked,
 }
 
 /// The wall time in s of the transport of one field.

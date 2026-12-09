@@ -19,11 +19,31 @@ const WELLS: &str = include_str!("../../kernels/wells.cuh");
 // A voxel's sample count is a byte on the device as on the host.
 const _: () = assert!(SAMPLES <= u8::MAX as usize);
 
+/// The bits of a voxel's link's entry below its well (`wells.cu`'s `INSIDE_BITS`): the voxel's
+/// samples inside the well's ball ([`WellCsr`]).
+pub(crate) const INSIDE_BITS: u32 = 8;
+const _: () = assert!(SAMPLES < 1 << INSIDE_BITS);
+
 /// The source of `kernels/wells.cuh` with the samples per voxel of the host's fractions
 /// ([`SAMPLES`]) as `WELL_SAMPLES`, which the kernels' weights `inside / WELL_SAMPLES * tissue`
 /// divide by.
 pub(crate) fn wells_source() -> String {
     format!("#define WELL_SAMPLES {SAMPLES}u\n{WELLS}")
+}
+
+/// How the perfusion's solve on CUDA comes by the wells' links (the voxels' links in `WellCsr`,
+/// [`crate::WellSizes::links`]), each way with the same bits. The transport's sweep takes its
+/// own layout ([`contracts::VoxelWellLinks`], [`crate::transport::DeviceFlows::build`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WellLinks {
+    /// Found from the balls at each use.
+    FromBalls,
+    /// Stored where the solve keeps them (within its bytes per voxel) and the card has room for
+    /// them with a tenth of it free, else found from the balls: a run's way.
+    WhereKept,
+    /// Stored wherever they fit 32 bits and the solve with them fits the card, whether or not
+    /// the solve keeps them: for the tests of the paths no run takes.
+    Stored,
 }
 
 /// A ball's box and conductance as the kernels read it: `wells.cuh`'s `Ball`.

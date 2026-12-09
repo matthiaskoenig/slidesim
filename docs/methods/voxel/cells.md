@@ -167,8 +167,9 @@ voxel's blood (and with a bile link `ged_bi` its bile), and the exchange with th
 change of the blood's (and the bile's) amount over the step, so the mass balance closes by
 construction. With the voxel's volume \(H = h^3\), its blood volume
 \(S = \phi\, \theta\, H\) and the transport's concentration \(u\), the blood holds the amount \(A =
-S\, u\) (in single precision plus the voxel's register, which keeps what the rounding of \(u\)
-leaves out). The coupled species \(\ell\) of the model starts the step at \(y_\ell = A / H\), the
+S\, u\) (in single precision on a device the transport's amount of the voxel in fixed point,
+[Transport](transport.md#precision-balance-and-determinism), which keeps what the rounding of \(u\)
+leaves out; a few units below 0 taken as 0). The coupled species \(\ell\) of the model starts the step at \(y_\ell = A / H\), the
 other states where the voxel's last step left them, and the total \(T_j = \sum_{k \in j} w_k\,
 y_k\) of every conservation law \(j\) of the model is taken in double before the step, the coupled
 species' term from \(A\) in double. After the integration and the projection below, the blood
@@ -181,19 +182,32 @@ u' = \frac{A'}{S} \quad (0 \text{ where } A' \le 0),
 
 with \(T\) and \(w_k\) the total and the coefficients of that law. The voxel's exchange with its
 cells over the split step is \(A - A'\), and its total of the law is exact by construction to the
-rounding of double.
+rounding of double. In single precision on a device the blood's amount is written back as
+\(\text{rint}(2^e A')\) in the transport's fixed point and the exchange booked in its units, so
+the transport's balance in fixed point stays exactly 0 with the cells. An amount a few units below 0
+(the rounding of a voxel's diffusion where its value is 0) is read as 0: the exchange is still
+booked from the amount as it was, old less new, so the transport's balance stays exact, and the
+blood and the cells together gain those few units, some \(2^{-61}\) of the total amount each time.
 
 **A second link, to the bile.** With a link of the bile species \(b\) to a field of the bile
 phase, the bile of the voxel's storage \(S_b = \beta\, \theta\, H\) and concentration \(u_b\)
-holds \(B = S_b\, u_b\) (with its register in single precision), and \(b\) starts at \(y_b = B /
-H\), its term of \(T\) from \(B\) in double. After the integration and the projection, which
+holds \(B = S_b\, u_b\) (in single precision on a device the bile transport's amount in its own
+fixed point, a few units below 0 read as 0 as the blood's), and \(b\) starts at \(y_b = B / H\),
+its term of \(T\) from \(B\) in double. After the integration and the projection, which
 leaves both linked species alone, the bile takes the model's bile species exactly,
 
 \[
 B' = H\, y_b, \qquad u_b' = \frac{B'}{S_b} \quad (0 \text{ where } B' \le 0),
 \]
 
-and the blood the rest of the law, \(A'\) above with \(b\) among the law's other states. Both
+and the blood the rest of the law, \(A'\) above with \(b\) among the law's other states (in
+single precision at the amount the bile holds after its write-back below, so the blood takes the
+bile's rounding and the voxel's pool keeps it). In
+single precision on a device the bile's amount is written back as \(\text{rint}(2^{e_b} B')\) in
+the bile transport's fixed point and its exchange booked in its units, as the blood's; the scale
+of that fixed point takes the bile up to 128 times the blood's largest concentration, and an
+amount past its range fails the run naming the bile's field ([The transport,
+precision](transport.md#precision-balance-and-determinism)). Both
 species must be in one law, which the load checks (it refuses a bile species in another law than
 the blood's, naming both): the voxel closes through that law. The two fields' transports hold
 their own orders of the tissue voxels; on a CUDA device the cells keep, per voxel of the blood's
@@ -219,9 +233,8 @@ checks), with \(T\) its total before the split step and \(s\) its sum after, the
 than the linked species are scaled by \(T / s\) where \(s > 0\); and the rest of the linked law's
 total goes to the blood, \(A'\) above. In double the projection stays at the rounding; the double
 runs at rtol 1e-6 serve for validation. On the GPU in `float` at rtol 1e-4 (a closed box of 400 um
-voxels, split steps of 5 s, an hour) each voxel's pool of the coupled law, its blood with the
-register of the blood's rounding and the law's states in the cells, moved by at most 2.3e-16 of
-itself: the blood's share is the rest of the total, so the pool closes to the rounding of double;
+voxels, split steps of 5 s, an hour) each voxel's pool of the coupled law, its blood's amount in
+fixed point and the law's states in the cells, moved by at most 2.3e-16 of itself: the blood's share is the rest of the total, so the pool closes to the rounding of double;
 with the blood taken from the integrator's own coupled species instead, it moved 1.5e-6.
 
 ## Performance

@@ -48,7 +48,10 @@
 //!
 //! The cells of a wavefront run in blocks on the threads of the rayon pool, each reading the
 //! values at `t` and the new values of the earlier wavefronts and writing its own: no cell is
-//! written by two threads and no value depends on the threads.
+//! written by two threads and no value depends on the threads. A block takes each part of its
+//! cells' rows over all its cells before the next: the faces ([`face_sums`]), the well links
+//! ([`well_sums`]), then the boundary faces ([`boundary_sums`]) and the new values; each cell's
+//! sums still run in its row's order, as [`sums_in`] takes them for one cell.
 //!
 //! A part of a partition sweeps its cells with the same step ([`sweep_fronts`],
 //! [`super::parts`]): the new values of the cells of other parts upwind of its own stand where
@@ -69,6 +72,9 @@ use crate::wells::BallSum;
 /// The cells of a wavefront a thread of the pool takes at once: a wavefront of at most this many
 /// runs on the calling thread.
 pub(crate) const CELLS_PER_TASK: usize = 64;
+
+// The cells of a block that are due are the bits of a `u64` ([`sweep_fronts`]).
+const _: () = assert!(CELLS_PER_TASK <= u64::BITS as usize);
 
 /// The state of an implicit transport on the CPU.
 #[derive(Debug)]
@@ -91,27 +97,6 @@ pub(crate) struct Sweep {
     /// The boundary faces in the order of their keys, which the totals sum them in
     /// ([`TransportPlan::boundary_order`]).
     face_order: Vec<u32>,
-}
-
-/// What a cell's step reads: the plan, the values at the step's start and at its end, the step,
-/// the boundaries' inflow at the start and at the end, and the sums of the ball segments other
-/// parts hold.
-struct Step<'a, S: Segments> {
-    /// The plan.
-    plan: &'a TransportPlan,
-    /// The values at the step's start.
-    u: &'a [f64],
-    /// The values at the step's end, of the cells of the earlier wavefronts; in a part of a
-    /// partition, at the cells of other parts upwind of its own, the values received from them.
-    next: &'a [AtomicU64],
-    /// The step in s.
-    h: f64,
-    /// The inflow concentration of each boundary at the step's start.
-    start: &'a [f64],
-    /// The inflow concentration of each boundary at the step's end.
-    end: &'a [f64],
-    /// The ball segments summed from their links and those received.
-    segments: &'a S,
 }
 
 /// Where the sums of the segments of a ball's rows come from ([`in_flow_segments`]): a segment of
@@ -202,7 +187,8 @@ pub(crate) fn sums(
 /// [`sums`], a node's in-flows from its ball summed per segment of the ball's rows: the
 /// segments `segments` holds as its own from their links, the others' sums as received, each
 /// segment's sums added to its row's as one term (`-0.0 + s` is `s`), the shape of every ball
-/// sum.
+/// sum. The three parts of a cell's row in their order: [`face_sums`], [`well_sums`],
+/// [`boundary_sums`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sums_in(
     plan: &TransportPlan,
@@ -215,10 +201,49 @@ pub(crate) fn sums_in(
     rows: &mut Rows,
     segments: &impl Segments,
 ) -> Sums {
+    let mut partial = face_sums(plan, c, &old, &ahead, &coefficient);
+    well_sums(plan, c, &ahead, &coefficient, rows, segments, &mut partial);
+    boundary_sums(plan, c, &coefficient, start, end, partial)
+}
+
+/// The sums of a cell's row taken so far, its value at the step's start and where its boundary
+/// faces sit in its row ([`TransportPlan::links`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Partial {
+    /// The in-flows so far.
+    q_in: f64,
+    /// The in-flows times their upwind values so far.
+    adv: f64,
+    /// The diffusion so far.
+    dif: f64,
+    /// The cell's value at the step's start.
+    uc: f64,
+    /// The first of the cell's boundary faces in [`TransportPlan::links`].
+    bounds: usize,
+    /// The end of the cell's row in [`TransportPlan::links`].
+    row_end: usize,
+}
+
+/// The sums over the tissue faces and edges of the cell `c`, the first part of its row
+/// ([`sums_in`]).
+#[inline]
+pub(crate) fn face_sums(
+    plan: &TransportPlan,
+    c: usize,
+    old: &impl Fn(usize) -> f64,
+    ahead: &impl Fn(usize) -> f64,
+    coefficient: &impl Fn(f64) -> f64,
+) -> Partial {
     let uc = old(c);
+    let (from, to) = (plan.offsets[c], plan.offsets[c + 1]);
+    let n_faces = plan.faces.len() as u32;
     let (mut q_in, mut adv, mut dif) = (0.0, 0.0, 0.0);
-    let (faces, bounds) = plan.row(c);
-    for &f in faces {
+    let mut at = from;
+    for &f in &plan.links[from..to] {
+        if f >= n_faces {
+            break;
+        }
+        at += 1;
         let face = &plan.faces[f as usize];
         let (up, down) = (face.up as usize, face.down as usize);
         if down == c && face.flow > 0.0 {
@@ -231,34 +256,81 @@ pub(crate) fn sums_in(
             dif += coefficient(face.diffusive) * (old(other) - uc);
         }
     }
-    if let Some(wells) = &plan.wells {
-        if c < plan.tissue_cells {
-            plan.well_links_of(c, |link, _| {
-                if link.q > 0.0 {
-                    let q = coefficient(link.q);
-                    q_in += q;
-                    adv += q * ahead(plan.other_cell(&link, false) as usize);
-                }
-            });
-        } else {
-            for &w in wells.wells_of_node(c - plan.tissue_cells) {
-                let w = w as usize;
-                let n = wells.box_rows(w);
-                rows.q.start(n);
-                rows.adv.start(n);
-                let own = |v: u64| segments.own(v);
-                in_flow_segments(plan, w, own, &coefficient, &ahead, |s| {
-                    let [q, qu] = s.sums.unwrap_or_else(|| segments.received(w, s.k));
-                    rows.q.add(s.row, s.segment, q);
-                    rows.adv.add(s.row, s.segment, qu);
-                });
-                q_in += rows.q.finish();
-                adv += rows.adv.finish();
+    Partial {
+        q_in,
+        adv,
+        dif,
+        uc,
+        bounds: at,
+        row_end: to,
+    }
+}
+
+/// Adds the sums over the well links of the cell `c` to `partial`, the second part of its row
+/// ([`sums_in`]): a tissue cell's links in the order of the wells, a node's over its wells, each
+/// well's in-flows from its ball per segment of the ball's rows.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn well_sums(
+    plan: &TransportPlan,
+    c: usize,
+    ahead: &impl Fn(usize) -> f64,
+    coefficient: &impl Fn(f64) -> f64,
+    rows: &mut Rows,
+    segments: &impl Segments,
+    partial: &mut Partial,
+) {
+    let Some(wells) = &plan.wells else {
+        return;
+    };
+    let Partial { q_in, adv, .. } = partial;
+    if c < plan.tissue_cells {
+        plan.well_links_of(c, |link, _| {
+            if link.q > 0.0 {
+                let q = coefficient(link.q);
+                *q_in += q;
+                *adv += q * ahead(plan.other_cell(&link, false) as usize);
             }
+        });
+    } else {
+        for &w in wells.wells_of_node(c - plan.tissue_cells) {
+            let w = w as usize;
+            let n = wells.box_rows(w);
+            rows.q.start(n);
+            rows.adv.start(n);
+            let own = |v: u64| segments.own(v);
+            in_flow_segments(plan, w, own, coefficient, ahead, |s| {
+                let [q, qu] = s.sums.unwrap_or_else(|| segments.received(w, s.k));
+                rows.q.add(s.row, s.segment, q);
+                rows.adv.add(s.row, s.segment, qu);
+            });
+            *q_in += rows.q.finish();
+            *adv += rows.adv.finish();
         }
     }
+}
+
+/// The sums of the cell `c` from `partial` and its boundary faces, the last part of its row
+/// ([`sums_in`]), and its volume source.
+#[inline]
+pub(crate) fn boundary_sums(
+    plan: &TransportPlan,
+    c: usize,
+    coefficient: &impl Fn(f64) -> f64,
+    start: &[f64],
+    end: &[f64],
+    partial: Partial,
+) -> Sums {
+    let Partial {
+        mut q_in,
+        mut adv,
+        mut dif,
+        uc,
+        bounds,
+        row_end,
+    } = partial;
     let n_faces = plan.faces.len();
-    for &f in bounds {
+    for &f in &plan.links[bounds..row_end] {
         let face = &plan.boundary_faces[f as usize - n_faces];
         let b = face.boundary as usize;
         if face.flow > 0.0 {
@@ -297,7 +369,7 @@ pub(crate) fn in_flow_segments(
     };
     let mut open: Option<InFlowSegment> = None;
     let mut k = 0;
-    wells.of_well_in_segments(w, &plan.tissue, |row, segment, link| {
+    wells.of_well_in_segments(w, &plan.fractions, |row, segment, link| {
         if link.q >= 0.0 || link.q.is_nan() {
             return;
         }
@@ -349,7 +421,7 @@ pub(crate) fn ball_chunk_sums(plan: &TransportPlan, next: &[f64]) -> super::Ball
             // The open segment and its sums.
             let mut open: Option<(usize, usize)> = None;
             let (mut sq, mut sadv) = (-0.0, -0.0);
-            wells.of_well_in_segments(w as usize, &plan.tissue, |row, segment, link| {
+            wells.of_well_in_segments(w as usize, &plan.fractions, |row, segment, link| {
                 if link.q < 0.0 {
                     if open != Some((row, segment)) {
                         if let Some((r, _)) = open {
@@ -399,30 +471,6 @@ pub(crate) fn new_value(uc: f64, storage: f64, s: Sums, h: f64) -> f64 {
     if value < 0.0 { 0.0 } else { value }
 }
 
-impl<S: Segments> Step<'_, S> {
-    /// The new value of a cell upwind of the one swept: of an earlier wavefront, or received from
-    /// another part.
-    fn ahead(&self, c: usize) -> f64 {
-        f64::from_bits(self.next[c].load(Ordering::Relaxed))
-    }
-
-    /// The new value of the cell `c`, from the new values of the cells upwind of it.
-    fn value(&self, c: usize, rows: &mut Rows) -> f64 {
-        let s = sums_in(
-            self.plan,
-            c,
-            |o| self.u[o],
-            |u| self.ahead(u),
-            |x| x,
-            self.start,
-            self.end,
-            rows,
-            self.segments,
-        );
-        new_value(self.u[c], self.plan.storage[c], s, self.h)
-    }
-}
-
 /// Which cells of its wavefronts a sweep computes, and what it hears of a new value that changed
 /// ([`sweep_fronts`]).
 pub(crate) trait Visit: Sync {
@@ -467,29 +515,52 @@ pub(crate) fn sweep_fronts<'a, V: Visit>(
     visit: &V,
     fronts: impl Iterator<Item = &'a [u32]>,
 ) {
-    let step = Step {
-        plan,
-        u,
-        next,
-        h,
-        start,
-        end,
-        segments,
-    };
     for cells in fronts {
         let run = |rows: &mut Rows, cells: &[u32]| {
-            for &c in cells {
+            // Each part of the cells' rows ([`sums_in`]) over the whole block before the next:
+            // the faces, the well links (none in the beads mode), then the boundary faces and
+            // the new values. The cells of a wavefront read no new value of one another (a
+            // cell's upwind cells lie in earlier wavefronts, [`super::SweepOrder`]), so each
+            // cell's sums run in its row's order, the bits of [`sums_in`]. Each loop stays small
+            // and its own: the faces' loop, the hot one, is no longer shaped by the well links'
+            // code around it, which took the CPU sweep 3 to 7 % slower on set 10 at 400 um.
+            // Which cells are due is taken once, before any new value of the block is written,
+            // and holds for all three parts.
+            let mut partials = [Partial::default(); CELLS_PER_TASK];
+            let partials = &mut partials[..cells.len()];
+            let old = |o: usize| u[o];
+            let ahead = |c: usize| f64::from_bits(next[c].load(Ordering::Relaxed));
+            let coefficient = |x: f64| x;
+            let mut due = 0u64;
+            for (i, (&c, partial)) in cells.iter().zip(partials.iter_mut()).enumerate() {
                 let c = c as usize;
-                if !visit.due(c) {
+                if visit.due(c) {
+                    due |= 1 << i;
+                    *partial = face_sums(plan, c, &old, &ahead, &coefficient);
+                }
+            }
+            let is_due = |i: usize| due & (1 << i) != 0;
+            if plan.wells.is_some() {
+                for (i, (&c, partial)) in cells.iter().zip(partials.iter_mut()).enumerate() {
+                    if is_due(i) {
+                        let c = c as usize;
+                        well_sums(plan, c, &ahead, &coefficient, rows, segments, partial);
+                    }
+                }
+            }
+            for (i, (&c, &partial)) in cells.iter().zip(partials.iter()).enumerate() {
+                if !is_due(i) {
                     continue;
                 }
-                let value = step.value(c, rows).to_bits();
+                let c = c as usize;
+                let s = boundary_sums(plan, c, &coefficient, start, end, partial);
+                let value = new_value(partial.uc, plan.storage[c], s, h).to_bits();
                 // A cell's new value is written by the one thread computing it.
-                if V::TRACKS && step.next[c].load(Ordering::Relaxed) != value {
-                    step.next[c].store(value, Ordering::Relaxed);
+                if V::TRACKS && next[c].load(Ordering::Relaxed) != value {
+                    next[c].store(value, Ordering::Relaxed);
                     visit.changed(c);
                 } else {
-                    step.next[c].store(value, Ordering::Relaxed);
+                    next[c].store(value, Ordering::Relaxed);
                 }
             }
         };

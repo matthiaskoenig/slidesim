@@ -202,7 +202,7 @@ fn longest_path(
     for (w, well) in problem.wells.wells().iter().enumerate() {
         wells_at[well.node as usize].push(w);
     }
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     // The cells upwind of the cell `c`.
     let upwind = |c: usize| -> Vec<usize> {
         let mut up = Vec::new();
@@ -218,12 +218,14 @@ fn longest_path(
                 }
             }
             let wells = problem.wells.wells();
-            problem.wells.for_each_covering(v, tissue[v], |w, g| {
-                let node = wells[w].node as usize;
-                if g * (flow.node_pa[node] - flow.tissue_pa[v]) > 0.0 {
-                    up.push(tissue_cells + node);
-                }
-            });
+            problem
+                .wells
+                .for_each_covering(v, tissue.tissue(v), |w, g| {
+                    let node = wells[w].node as usize;
+                    if g * (flow.node_pa[node] - flow.tissue_pa[v]) > 0.0 {
+                        up.push(tissue_cells + node);
+                    }
+                });
         } else {
             let n = c - tissue_cells;
             for &e in &edges_at[n] {

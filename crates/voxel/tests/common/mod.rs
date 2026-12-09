@@ -3,8 +3,6 @@
 
 #![allow(dead_code)]
 
-use std::sync::Arc;
-
 use contracts::Phase;
 use voxel::perfusion::PerfusionSolution;
 use voxel::{Fractions, Grid, PerfusionProblem, VesselGraph};
@@ -47,7 +45,7 @@ pub struct WellLinks {
 pub fn wells_of(problem: &PerfusionProblem) -> Vec<WellLinks> {
     (problem.wells.wells().iter().enumerate())
         .map(|(w, well)| {
-            let (voxels, g) = problem.wells.links(w, &problem.fractions.tissue);
+            let (voxels, g) = problem.wells.links(w, &problem.fractions);
             WellLinks {
                 terminal: well.terminal,
                 node: well.node,
@@ -154,7 +152,7 @@ pub fn box_with_bead_faces(
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Arc::new(Fractions::new(&grid, &[], &[], false)),
+        fractions: Fractions::new(&grid, &[], &[], false),
         phase: Phase::Blood,
         volume_source: None,
         bile: None,
@@ -202,11 +200,7 @@ pub fn beads_past_32_bit_indices() -> PerfusionProblem {
         wells: Default::default(),
         graph: empty_graph(),
         root_pa: Vec::new(),
-        fractions: Arc::new(Fractions {
-            lumen: Vec::new(),
-            tissue: Vec::new().into(),
-            bile_lumen: Vec::new(),
-        }),
+        fractions: Fractions::from_lumen_samples(Vec::new()).unwrap(),
         phase: Phase::Blood,
         volume_source: None,
         bile: None,

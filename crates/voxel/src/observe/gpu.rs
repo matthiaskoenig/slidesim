@@ -9,12 +9,12 @@
 //!
 //! Its arrays ([`DeviceObservation`], [`crate::cuda::memory::observe_buffers`]), made by
 //! [`Observation::on_device`] (a run's before its perfusion): the host's lumen map of each phase
-//! as it is, with beads a bit per voxel, per field the addresses of its values and registers
-//! (written at each snapshot), per field the amount and volume of each group of its phase's map,
-//! the sums of the pieces outside the box and per fixed brick the sums of each region's
-//! quantities. A snapshot ([`DeviceView`]) takes the transports of each phase on the flows of
-//! their phase (the blood's and the bile's) and computes the groups' amounts and volumes; its
-//! curves sum the quantities per brick on the device, a launch
+//! as it is, with beads a bit per voxel, per field the addresses of its values and fixed-point
+//! amounts and its fixed point's scale (written at each snapshot), per field the amount and volume
+//! of each group of its phase's map, the sums of the pieces outside the box and per fixed brick
+//! the sums of each region's quantities. A snapshot ([`DeviceView`]) takes the transports of each
+//! phase on the flows of their phase (the blood's and the bile's) and computes the groups' amounts
+//! and volumes; its curves sum the quantities per brick on the device, a launch
 //! per region and part of the quantities (each field's, the MRI's, the CT's: no kernel takes
 //! local memory however many regions and fields), and combine the bricks on the host by
 //! [`tree_combine`], the CPU's shape ([`crate::reduce`]), a quantity's column per task of the
@@ -37,6 +37,7 @@ use crate::cuda::{CudaDevice, REDUCE, array, cuda_error, linear, literal};
 use crate::partition::one_card_slab;
 use crate::reduce::{LANES, Neumaier, brick_count, tree_combine};
 use crate::transport::device_plan::{FlowsIn, address, download};
+use crate::transport::pyramid::LevelChunk;
 use crate::transport::{PendingLevels, Transport};
 
 /// Whether every snapshot taking the curves on a device fails: the tests' hook to fail a run in
@@ -108,13 +109,15 @@ struct Kernels {
     outside: CudaFunction,
     /// The sums of the regions' quantities per brick.
     sums: CudaFunction,
-    /// The signal of each voxel, to a level 0 or in double.
+    /// The signal of each voxel in double.
+    signal_values: CudaFunction,
+    /// The signal of each voxel of a chunk of an image's level 0.
     signal_level: CudaFunction,
 }
 
 impl Kernels {
     /// The names of the kernels, in the order of [`Kernels::each`].
-    const NAMES: [&str; 4] = ["groups", "outside", "sums", "signal_level"];
+    const NAMES: [&str; 5] = ["groups", "outside", "sums", "signal_values", "signal_level"];
 
     /// The kernels of the program of `of` on `device` in `precision`, compiled or found.
     ///
@@ -128,18 +131,26 @@ impl Kernels {
         let (name, program) = program(of)?;
         let threads = format!("-DOBSERVE_THREADS={OBSERVE_THREADS}");
         let module = device.module(&name, &program, precision, &[threads.as_str()])?;
-        let [groups, outside, sums, signal_level] = Kernels::NAMES.map(|n| module.function(n));
+        let [groups, outside, sums, signal_values, signal_level] =
+            Kernels::NAMES.map(|n| module.function(n));
         Ok(Kernels {
             groups: groups?,
             outside: outside?,
             sums: sums?,
+            signal_values: signal_values?,
             signal_level: signal_level?,
         })
     }
 
     /// The kernels in the order of [`Kernels::NAMES`].
-    fn each(&self) -> [&CudaFunction; 4] {
-        [&self.groups, &self.outside, &self.sums, &self.signal_level]
+    fn each(&self) -> [&CudaFunction; 5] {
+        [
+            &self.groups,
+            &self.outside,
+            &self.sums,
+            &self.signal_values,
+            &self.signal_level,
+        ]
     }
 }
 
@@ -202,8 +213,8 @@ pub(super) struct DeviceObservation {
     map: Buffer<u32>,
     /// Where each part of `map` starts.
     map_starts: [usize; MAP_PARTS],
-    /// Per field the addresses of its values and its registers, written at each snapshot: held
-    /// by a snapshot while it lives, one at a time.
+    /// Per field the addresses of its values and its amounts and its scale, written at each
+    /// snapshot: held by a snapshot while it lives, one at a time.
     fields: Mutex<Buffer<u64>>,
     /// The sums, one after the other from [`SUM_PARTS`]' starts: per phase, per field of the
     /// phase and group of its map the amount and the volume of its pieces; per field the
@@ -312,7 +323,7 @@ impl DeviceObservation {
                 fields,
             ]
         });
-        let fields_buffer = Buffer::zeros(&device, 2 * fields)?;
+        let fields_buffer = Buffer::zeros(&device, 3 * fields)?;
         let (sum_starts, total) = starts([
             2 * counts[0][1] * counts[0][3],
             2 * counts[1][1] * counts[1][3],
@@ -460,7 +471,7 @@ impl<'a> DeviceView<'a> {
         };
         let stream = on.device.stream();
         let addresses: Vec<u64> = (bloods.iter())
-            .flat_map(|(blood, _)| [blood.u, blood.register])
+            .flat_map(|(blood, _)| [blood.u, blood.amount, blood.scale.to_bits()])
             .collect();
         (stream.memcpy_htod(&addresses, &mut fields.slice))
             .map_err(|e| cuda_error("the fields' addresses to the device", e))?;
@@ -520,7 +531,8 @@ impl<'a> DeviceView<'a> {
             // SAFETY: the argument is the kernels' `Observe`: the flows' arrays of the transports
             // of each phase borrowed for the snapshot, the observation's own of their sizes (a
             // pair of amount and volume per field of the phase and group of its map), the fields'
-            // addresses of a value and a register buffer per slot each; `p` a phase with fields.
+            // addresses of a value and a fixed-point amount buffer per slot each and the bits of
+            // the fixed point's scale; `p` a phase with fields.
             unsafe { builder.launch(linear(threads, OBSERVE_THREADS)) }
                 .map_err(|e| cuda_error("the kernel groups", e))?;
         }
@@ -608,24 +620,18 @@ impl<'a> DeviceView<'a> {
         })
     }
 
-    /// Launches the kernel `signal_level` for the MRI (`mri`) or the CT of every voxel into the
-    /// `float`s at the device address `level` and the doubles at `values` (0 for none).
+    /// Launches the kernel `signal_level` for the MRI (`mri`) or the CT of the voxels of the
+    /// chunk `chunk` of an image's level 0 into the `float`s at the device address `level`.
     ///
     /// Errors: [`VoxelError::Cuda`] where the launch fails.
-    fn signal_level(&self, mri: bool, level: u64, values: u64) -> Result<(), VoxelError> {
+    fn signal_level(&self, mri: bool, chunk: &LevelChunk, level: u64) -> Result<(), VoxelError> {
         let Observed { on, arg, .. } = self.observed();
-        let voxels = self.of.grid.len() as u64;
         let mri = u64::from(mri);
         let mut builder = on.device.stream().launch_builder(&on.k.signal_level);
-        builder
-            .arg(arg)
-            .arg(&voxels)
-            .arg(&mri)
-            .arg(&level)
-            .arg(&values);
+        builder.arg(arg).arg(chunk).arg(&mri).arg(&level);
         // SAFETY: the arguments are the kernel's, in number, type and order; `arg` as the groups'
-        // launch, and `level` and `values` (where not 0) hold a value per voxel of the grid.
-        unsafe { builder.launch(linear(voxels as usize, OBSERVE_THREADS)) }
+        // launch, `chunk` of the grid's level 0, and `level` holds a value of each of its voxels.
+        unsafe { builder.launch(linear(chunk.values(), OBSERVE_THREADS)) }
             .map(|_| ())
             .map_err(|e| cuda_error("the kernel signal_level", e))
     }
@@ -638,7 +644,18 @@ impl<'a> DeviceView<'a> {
         let on = self.observed().on;
         let voxels = self.of.grid.len();
         let values: Buffer<f64> = Buffer::zeros(&on.device, voxels)?;
-        self.signal_level(mri, 0, address(&values, on.device.stream()))?;
+        let Observed { arg, .. } = self.observed();
+        let (n, mri, out) = (
+            voxels as u64,
+            u64::from(mri),
+            address(&values, on.device.stream()),
+        );
+        let mut builder = on.device.stream().launch_builder(&on.k.signal_values);
+        builder.arg(arg).arg(&n).arg(&mri).arg(&out);
+        // SAFETY: the arguments are the kernel's, in number, type and order; `arg` as the groups'
+        // launch, and `out` holds a double per voxel of the grid.
+        unsafe { builder.launch(linear(voxels, OBSERVE_THREADS)) }
+            .map_err(|e| cuda_error("the kernel signal_values", e))?;
         download(
             &on.device,
             &values,
@@ -660,8 +677,8 @@ impl<'a> DeviceView<'a> {
             blood: 0.0,
             bile: 0.0,
         };
-        (flows.pyramid()).image(ImageWeight::Plain, plain, first, |level| {
-            self.signal_level(mri, level, 0)
+        (flows.pyramid()).image(ImageWeight::Plain, plain, first, |level, chunk| {
+            self.signal_level(mri, chunk, level)
         })
     }
 }

@@ -224,9 +224,9 @@ pub(super) struct Stepped {
 /// does; every other field advances from stop to stop, as without cells, so the cells change no
 /// other field's numbers. At every stop it takes each field's totals, with the amounts of the
 /// cells in their field's and with a bile link the bile's field's in the blood's field's balance
-/// ([`Curves::take`], [`Balance`], the tags of its phase), and the observation's curves where it
-/// takes them (of the fields of both phases, [`Observation::at`],
-/// [`crate::observe::Snapshot::curves`]);
+/// ([`Curves::take`], [`Balance`], the tags of its phase), checks each field's fixed point
+/// ([`Transport::check_fixed_point`]) and takes the observation's curves where it takes them (of
+/// the fields of both phases, [`Observation::at`], [`crate::observe::Snapshot::curves`]);
 /// at each output time it submits the observation's images to `writer` one at a time
 /// ([`crate::observe::Snapshot::images`]) and each field's levels ([`Transport::field_levels`],
 /// each coarse level weighted by the volume of the field's phase in its voxels), each image from
@@ -241,7 +241,9 @@ pub(super) struct Stepped {
 /// copied from it at every stop.
 ///
 /// Errors: those of [`Transport::advance_with`], [`Transport::amounts`],
-/// [`Transport::boundary`], [`Transport::field_levels`], [`Transport::nodes`], of the cells
+/// [`Transport::boundary`], [`Transport::check_fixed_point`] (a [`VoxelError::FixedPoint`] where
+/// a field's amounts in single precision left their range), [`Transport::field_levels`],
+/// [`Transport::nodes`], of the cells
 /// ([`Cells::step`], [`Cells::amounts`]: a [`VoxelError::CellStep`] where the cell model of a
 /// voxel fails), of the observation ([`Observation::at`],
 /// [`crate::observe::Snapshot::curves`], [`crate::observe::Snapshot::images`]) and of `writer`.
@@ -360,6 +362,14 @@ pub(super) fn steps(
             field.curves.take(&field.run.transport, of_cells, bile)?;
             field.steps += taking.elapsed();
         }
+        // Every field's fixed point within its range up to the stop (its amounts summed for the
+        // curves just above among the checks), else the run fails here naming the field: at
+        // every stop, the output times and the end among them.
+        for field in &mut fields {
+            let checking = Instant::now();
+            field.run.transport.check_fixed_point()?;
+            field.steps += checking.elapsed();
+        }
         // The observation's fields are the study's, of both phases.
         let transports: Vec<&Transport> = fields.iter().map(|f| &f.run.transport).collect();
         let of_cells = cells.as_ref().map(|cells| &cells.cells);
@@ -450,6 +460,7 @@ pub(super) fn steps(
             bound_dt: bound_dt.is_finite().then_some(bound_dt),
             steps: transport.steps(),
             depth: transport.depth() as u64,
+            well_links: transport.well_links(),
             courant: transport.courant(),
             residual,
             timings: VoxelTransportTimings {

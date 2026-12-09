@@ -2,8 +2,6 @@
 //! sweep over the wavefronts of the upwind graph, the diffusion explicit, at steps up to 100
 //! times the explicit scheme's stable step within the diffusion bound.
 
-use std::sync::Arc;
-
 use contracts::{Coefficient, Condition, FieldSpec, Inflow, Phase, Precision, VoxelOptions};
 use vessels::TreeId;
 use voxel::perfusion::{self, PerfusionSolution, VolumeSource};
@@ -287,7 +285,7 @@ fn a_voxel_without_open_faces_keeps_its_value() {
     let stride = [1, nx, nx * ny];
     for d in 0..3 {
         for w in [centre - stride[d], centre + stride[d]] {
-            Arc::make_mut(&mut Arc::make_mut(&mut problem.fractions).tissue)[w] = 0.0;
+            voxel::testing::set_lumen_samples(&mut problem.fractions, w, 64);
             for e in 0..3 {
                 problem.face_g[e][w] = 0.0;
                 if grid.ijk(w)[e] > 0 {
@@ -490,13 +488,12 @@ fn a_step_above_the_diffusion_bound_is_refused_naming_the_bound() {
 #[test]
 fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
     // Its six faces' harmonic means are `2 t / (1 + t)` of its tissue `t`: `sum D / S = 12 d /
-    // (h^2 (1 + t))`, twice a full voxel's, the worst a partial voxel gets.
+    // (h^2 (1 + t))`, near twice a full voxel's, the worst a partial voxel gets: the least tissue
+    // of a voxel, 1/64, a sample of its 64.
     let h = 100.0;
     let grid = Grid::new([[0.0; 3], [3.0 * h; 3]], h).unwrap();
     let mut fractions = Fractions::new(&grid, &[], &[], false);
-    let mut tissue = vec![1.0; grid.len()];
-    tissue[grid.index([1, 1, 1])] = 1e-6;
-    fractions.tissue = tissue.into();
+    voxel::testing::set_lumen_samples(&mut fractions, grid.index([1, 1, 1]), 63);
     let problem = PerfusionProblem {
         grid,
         face_g: std::array::from_fn(|_| vec![0.0; grid.len()]),
@@ -505,7 +502,7 @@ fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
         wells: Default::default(),
         graph: common::empty_graph(),
         root_pa: Vec::new(),
-        fractions: Arc::new(fractions),
+        fractions,
         phase: Phase::Blood,
         volume_source: None,
         bile: None,
@@ -527,7 +524,7 @@ fn a_thin_tissue_voxel_between_full_ones_bounds_the_step() {
     };
     let field = field(0.0, false, &[], 0.0);
     let plan = plan_of(&problem, &flow, &field, &VoxelOptions::default());
-    let expected = 0.45 * h * h * (1.0 + 1e-6) / (12.0 * 300.0);
+    let expected = 0.45 * h * h * (1.0 + 1.0 / 64.0) / (12.0 * 300.0);
     let bound = on_one_thread(|| plan.bound_dt());
     eprintln!("the bound {bound} s, expected {expected} s");
     assert!(((bound - expected) / expected).abs() <= 1e-9, "{bound}");

@@ -822,6 +822,17 @@
         "timings": {
           "$ref": "#/$defs/VoxelTransportTimings",
           "description": "The wall time of the transport of the field."
+        },
+        "well_links": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoxelWellLinks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the sweep on a CUDA device holds the well links of the trees mode: stored wherever\nthe card has room for them with a tenth of it free, else walked from the wells' balls;\n`None` (`null`) on the CPU and without wells (the beads mode)."
         }
       },
       "required": [
@@ -862,6 +873,21 @@
         "output"
       ],
       "type": "object"
+    },
+    "VoxelWellLinks": {
+      "description": "How the sweep of a voxel run on a CUDA device holds the well links of the trees mode, the\nlinks between the wells' nodes and the voxels of their balls.",
+      "oneOf": [
+        {
+          "const": "stored",
+          "description": "In compressed rows, each link's flow and cell kept: the faster step.",
+          "type": "string"
+        },
+        {
+          "const": "walked",
+          "description": "Walked from the wells' balls at each use, a link's flow from the pressures: fewer bytes\nper voxel, a slower step.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

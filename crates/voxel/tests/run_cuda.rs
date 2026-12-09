@@ -17,20 +17,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLockWriteGuard};
 
-use contracts::{Precision, Study, VoxelPhases, VoxelSummary, voxel_field};
+use contracts::{Precision, Study, VoxelPhases, VoxelSummary, VoxelWellLinks, voxel_field};
 use cudarc::driver::CudaContext;
 use serde_json::{Value, json};
 use voxel::cells::CellModel;
 use voxel::cuda::memory::{
-    CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, POOL_CHUNK, PhaseNeed, cells_bytes, ensure_run_fits,
-    flows_buffers, observe_buffers, observe_bytes, output_buffers, solve_bytes, transport_buffers,
+    BYTES_PER_VOXEL_MAX, CELLS_BYTES_PER_VOXEL_MAX, FlowCounts, POOL_CHUNK, PhaseNeed, cells_bytes,
+    early_need, ensure_run_fits, flows_buffers, observe_buffers, observe_bytes, output_buffers,
+    solve_bytes, transport_buffers,
 };
 use voxel::observe::Observation;
 use voxel::run::{
     DeviceChoice, SUMMARY_FILE, run, run_with, run_with_flows_hook, run_with_perfusion_rtol,
 };
 use voxel::store::{RESULT_STORE, multiscale};
-use voxel::testing::{cuda_or_skip, device_pyramid};
+use voxel::testing::{self, cuda_or_skip, device_pyramid};
 use voxel::transport::{DeviceFlows, PlanSizes, Transport};
 use voxel::{PerfusionProblem, VoxelError, perfusion};
 use zarrs::array::Array;
@@ -42,7 +43,7 @@ use common::bile::bile_study;
 use common::cells::{bolus, cells_section, cubic, two_links};
 use common::reference::{Case, DEFAULT_DT};
 use common::studies;
-use common::sweep::{on_cuda, random_state};
+use common::sweep::{on_cuda, perfused_on_device, random_state};
 use common::transport::{on_one_thread, set_10, set_10_flow_on};
 
 /// The threads of the runs with cells, on the CPU and on the host of a CUDA run.
@@ -104,6 +105,9 @@ fn a_single_precision_run_is_the_same_on_every_run() {
             let summary = run(&study, out, DeviceChoice::Cuda, Some(1)).unwrap();
             assert_eq!(summary.device.precision, contracts::Precision::Single);
             for transport in &summary.transport {
+                // The trees' well links stored: walking them would take more.
+                let stored = (mode == "trees").then_some(VoxelWellLinks::Stored);
+                assert_eq!(transport.well_links, stored, "{mode}: the well links");
                 assert!(
                     transport.residual <= 1e-6,
                     "{mode}: balance residual {:e}",
@@ -148,6 +152,70 @@ fn a_single_precision_run_is_the_same_on_every_run() {
     }
 }
 
+#[test]
+fn a_run_short_of_room_for_the_stored_links_walks_them() {
+    // Set 10 trees at 200 um with balls of 20000 um, some 3 links per voxel, so that walking them
+    // takes fewer bytes than storing them, by more than the pool's step the early check counts
+    // in. On the whole card the run stores the well links; with the device's free memory capped
+    // a byte below the stored need and a tenth of the card (the early check's own count) it
+    // walks them, its balance closed and its summary naming `walked`, and its store and numbers
+    // are the stored run's bit for bit.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let dir = scratch("walked");
+    let path = study(&dir, "trees", 200.0);
+    let scene_path = dir.join("vessels_10_ged_trees.scene.json");
+    let mut scene: Value =
+        serde_json::from_str(&std::fs::read_to_string(&scene_path).unwrap()).unwrap();
+    scene["mesh"]["terminal_ball_um"] = Value::from(20000.0);
+    std::fs::write(&scene_path, scene.to_string()).unwrap();
+    // The early check's needs, from the problem's sizes (its one field, no cells, no curves).
+    let study_spec = Study::load(&path).unwrap();
+    let contracts::MeshSource::Voxels(spec) = contracts::Scene::load(&scene_path).unwrap().mesh
+    else {
+        panic!("not a voxels scene");
+    };
+    let raw = vessels::VesselTrees::load(&spec.path).unwrap();
+    let problem = rayon::ThreadPoolBuilder::new()
+        .num_threads(THREADS)
+        .build()
+        .unwrap()
+        .install(|| PerfusionProblem::assemble(&spec, &study_spec.perfusion.unwrap(), &raw))
+        .unwrap();
+    let sizes = PlanSizes::of(&problem);
+    assert!(
+        study_spec
+            .voxel
+            .as_ref()
+            .is_none_or(|v| v.regions.is_empty() && v.mri.is_none())
+    );
+    let need = |stored| early_need(&sizes, 1, None, None, Precision::Single, stored);
+    let (stored, walked) = (need(true), need(false));
+    eprintln!(
+        "{:.2} links per voxel: stored {stored} bytes, walked {walked}",
+        sizes.well_links as f64 / sizes.voxels as f64
+    );
+    assert!(walked < stored, "walking takes fewer bytes");
+    let summaries = [(false, "stored"), (true, "walked")].map(|(capped, name)| {
+        let _cap = capped.then(|| testing::cap_free_memory(stored + dev.total_memory() / 10 - 1));
+        run(&path, &dir.join(name), DeviceChoice::Cuda, Some(1)).unwrap()
+    });
+    let [on_the_card, short] = summaries;
+    assert_eq!(
+        on_the_card.transport[0].well_links,
+        Some(VoxelWellLinks::Stored)
+    );
+    assert_eq!(short.transport[0].well_links, Some(VoxelWellLinks::Walked));
+    let residual = short.transport[0].residual;
+    assert!(residual <= 1e-12, "the balance residual {residual:e}");
+    let [first, second] =
+        ["stored", "walked"].map(|name| files(&dir.join(name).join(RESULT_STORE)));
+    assert_eq!(first, second, "the stores");
+    let mut walked_numbers = numbers(&dir.join("walked"));
+    walked_numbers["transport"][0]["well_links"] = Value::from("stored");
+    assert_eq!(numbers(&dir.join("stored")), walked_numbers, "the numbers");
+}
+
 /// A run on a CUDA device steps with the study's `time.dt` as the CPU does: the same step, steps,
 /// diffusion bound and sweep depth, the Courant number to 1e-6; a step above a field's diffusion
 /// bound is refused on the device as on the CPU, before the perfusion (no store).
@@ -171,6 +239,9 @@ fn a_cuda_run_steps_with_time_dt_as_the_cpu_and_refuses_a_step_above_the_bound()
         (g.dt, g.steps, g.bound_dt, g.depth),
         (c.dt, c.steps, c.bound_dt, c.depth)
     );
+    // The well links named on the device alone.
+    let stored = Some(VoxelWellLinks::Stored);
+    assert_eq!((g.well_links, c.well_links), (stored, None));
     // The device's Courant number is of its flows in single precision, rounded once from the
     // host's.
     assert!(
@@ -228,15 +299,15 @@ const LEFT: u64 = 64 << 20;
 
 #[test]
 fn a_run_beyond_the_free_memory_is_refused_before_the_perfusion() {
-    // Set 10 trees at 400 um, whose parts on the device need at most 403 MB, the blood's
-    // perfusion solve (above its transport's flows and arrays, 239 MB at the higher of their
-    // build's peak and the sweep's), twelve times the driver pool's step (`POOL_CHUNK`), with
-    // all the device's memory but 64 MiB taken by a buffer of the test: the run is refused with
-    // the solve's need and the free bytes once the problem is assembled, before the perfusion is
-    // solved (no progress line of it), and leaves no output. The free memory is the device's:
-    // the test runs alone (.config/nextest.toml, and `device_alone` among the tests of a process)
-    // and needs an idle GPU, which no other process allocates on meanwhile
-    // (`CUDA_VISIBLE_DEVICES`).
+    // Set 10 trees at 400 um, whose parts on the device need at most 302 MB, the transport's
+    // flows and arrays at the higher of their build's peak and the sweep's (above the blood's
+    // perfusion solve, within 64 bytes per voxel), nine times the driver pool's step
+    // (`POOL_CHUNK`), with all the device's memory but 64 MiB taken by a buffer of the test: the
+    // run is refused with the transport's need and the free bytes once the problem is assembled,
+    // before the perfusion is solved (no progress line of it), and leaves no output. The free
+    // memory is the device's: the test runs alone (.config/nextest.toml, and `device_alone` among
+    // the tests of a process) and needs an idle GPU, which no other process allocates on
+    // meanwhile (`CUDA_VISIBLE_DEVICES`).
     let Some(dev) = cuda_or_skip() else { return };
     let alone = voxel::testing::device_alone();
     keep_lines(&alone);
@@ -256,9 +327,13 @@ fn a_run_beyond_the_free_memory_is_refused_before_the_perfusion() {
     let VoxelError::Memory { part, needed, free } = &error else {
         panic!("not a memory error: {error}");
     };
-    // The run's part of the largest need, the blood's solve: its estimate, not the pool's floor,
-    // is what refuses the run.
-    assert_eq!(part, "the perfusion solve of the blood");
+    // The run's part of the largest need, the transport: its estimate, not the pool's floor, is
+    // what refuses the run.
+    assert_eq!(
+        part,
+        "the transport of field 'ged' (the build of its flows and its arrays, before the depth \
+         of its sweep is known)"
+    );
     assert!(free < needed && *needed > 4 * POOL_CHUNK, "{error}");
     let lines = LINES.lock().unwrap().clone();
     assert_eq!(lines, ["voxel run: setup"]);
@@ -324,15 +399,16 @@ fn host_levels(
 #[test]
 fn the_device_pyramid_equals_the_host_pyramid_bit_for_bit() {
     // Random values with NaN (no cell, or a cell whose value is a NaN of other bits) and weights
-    // with zeros on grids of odd dims, halved down to one voxel (four and seven levels: the
-    // kernel of levels 0 to 2 and the one of each level after), from every first level: the
-    // device's levels are the host's bits, its NaN `f32::NAN`. Then set 10 with beads and with
-    // trees (each voxel's slot word the bits of its tissue fraction) at 400 um (three levels) in
-    // single and double after 40 steps, every level and the coarse ones: the transport's levels
-    // are those of its concentrations and the blood volume fractions, made on the host.
+    // with zeros on grids of odd dims, halved down to one voxel (four and seven levels: all made
+    // on the device, and the device's up to the alignment with the host's after them), from every
+    // first level: the device's levels are the host's bits, its NaN `f32::NAN`. Then set 10
+    // with beads and with trees (each voxel's slot word the bits of its tissue fraction) at 400
+    // um (three levels) in single and double after 40 steps, every level and the coarse ones:
+    // the transport's levels are those of its concentrations and the blood volume fractions,
+    // made on the host.
     let Some(dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
-    for (dims, seed) in [([7, 5, 3], 1), ([37, 21, 13], 2)] {
+    for (dims, seed) in [([7, 5, 3], 1), ([37, 21, 13], 2), ([200, 180, 90], 3)] {
         let mut levels = vec![dims];
         while levels.last().unwrap().iter().any(|&n| n > 1) {
             levels.push(levels.last().unwrap().map(|n: usize| n.div_ceil(2)));
@@ -372,7 +448,7 @@ fn the_device_pyramid_equals_the_host_pyramid_bit_for_bit() {
         let dims = contracts::level_dims(problem.grid.dims);
         assert_eq!(dims.len(), 3);
         let porosity = voxel_field(&field, None).unwrap().porosity;
-        let weights: Vec<f32> = (problem.fractions.tissue.iter())
+        let weights: Vec<f32> = (problem.fractions.tissue_values().iter())
             .map(|&t| (porosity * f64::from(t)) as f32)
             .collect();
         for precision in [Precision::Single, Precision::Double] {
@@ -425,7 +501,8 @@ fn a_cuda_run_writes_what_its_fields_read() {
             let problem = PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap();
             let (_, on_device) =
                 perfusion::solve_on_device(&problem, &dev, Precision::Single, 1e-10).unwrap();
-            let flows = DeviceFlows::build(&problem, on_device, &dev).unwrap();
+            let flows =
+                DeviceFlows::build(&problem, on_device, &dev, VoxelWellLinks::Stored).unwrap();
             (problem, flows)
         });
         let mut transport = Transport::on_device(
@@ -439,7 +516,7 @@ fn a_cuda_run_writes_what_its_fields_read() {
         .unwrap();
         let dims = contracts::level_dims(problem.grid.dims);
         let porosity = voxel_field(field, None).unwrap().porosity;
-        let weights: Vec<f32> = (problem.fractions.tissue.iter())
+        let weights: Vec<f32> = (problem.fractions.tissue_values().iter())
             .map(|&t| (porosity * f64::from(t)) as f32)
             .collect();
         let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
@@ -474,6 +551,90 @@ fn a_cuda_run_writes_what_its_fields_read() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn the_output_stays_within_64_bytes_per_voxel_with_the_sweep() {
+    // Set 10 trees at 200 um in single precision (2.5e7 voxels), the perfusion solved on the
+    // device, without and with a volume source (a secretion on every other voxel): from the
+    // flows built, which hold the run's one pyramid, through ten steps of a transport with an
+    // output's levels made after the fifth (every level, read once the steps are done), the
+    // device holds at most BYTES_PER_VOXEL_MAX bytes per voxel at its peak, the graph of a step
+    // among them: the output's live bytes counted with the sweep's, not beside them.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let (spec, perfusion_spec, field, raw) = set_10("trees", 200.0);
+    let options = Case::named("set10_trees_400um_bolus").options();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(THREADS)
+        .build()
+        .unwrap();
+    let problem =
+        pool.install(|| PerfusionProblem::assemble(&spec, &perfusion_spec, &raw).unwrap());
+    let dims = contracts::level_dims(problem.grid.dims);
+    // A second capture in the process takes the driver's memory the first graph gave back,
+    // which the free memory does not show: the graphs are of the same launches, and the first's
+    // memory counts for both.
+    let mut first_graph = 0;
+    for sourced in [false, true] {
+        let perfusion = pool.install(|| perfused_on_device(&problem, &dev, sourced));
+        let voxels = problem.grid.len() as f64;
+        // The perfusion's pressures and conductances (32 bytes per voxel), which the build frees.
+        let before = dev.live_bytes() - 32 * problem.grid.len() as u64;
+        let flows = pool
+            .install(|| DeviceFlows::build(&problem, perfusion, &dev, VoxelWellLinks::Stored))
+            .unwrap();
+        let sizes = PlanSizes {
+            source: sourced,
+            ..PlanSizes::of(&problem)
+        };
+        let output: u64 = output_buffers(&sizes).iter().sum();
+        dev.reset_peak_bytes();
+        let mut transport = Transport::on_device(
+            &flows,
+            &problem,
+            &field,
+            &options,
+            DEFAULT_DT,
+            Precision::Single,
+        )
+        .unwrap();
+        let mut pending = None;
+        for k in 1..=10 {
+            transport.advance(k as f64 * DEFAULT_DT).unwrap();
+            if k == 5 {
+                pending = Some(transport.field_levels(0).unwrap());
+            }
+        }
+        let levels = pool.install(|| pending.unwrap().wait()).unwrap();
+        assert_eq!(levels.len(), dims.len(), "every level read");
+        let graph = transport.graph_memory().unwrap().max(first_graph);
+        assert!(graph > 0, "the graph's memory measured");
+        first_graph = graph;
+        let peak = dev.peak_bytes() - before + graph;
+        eprintln!(
+            "set 10 trees at 200 um, source {sourced}: {} voxels, the flows, the transport and \
+             the output {peak} bytes at the peak with the graph's {graph} ({:.2} per voxel), the \
+             output's buffers {output} ({:.2} per voxel)",
+            problem.grid.len(),
+            peak as f64 / voxels,
+            output as f64 / voxels,
+        );
+        assert!(
+            peak as f64 / voxels <= BYTES_PER_VOXEL_MAX as f64,
+            "source {sourced}: {:.2} bytes per voxel at the peak, the engine's buffers {:.2} and \
+             the driver's graph {:.2}",
+            peak as f64 / voxels,
+            (peak - graph) as f64 / voxels,
+            graph as f64 / voxels
+        );
+        drop((transport, flows));
+        assert_eq!(
+            dev.live_bytes(),
+            before,
+            "the flows and the transport freed all"
+        );
     }
 }
 
@@ -1027,9 +1188,10 @@ fn the_bile_phase_counts_what_it_adds() {
     // Set 10 trees at 400 um with the blood's field over 5 s, in single and in double precision,
     // with the bile phase and its field and without them. The device's peak of the steps grows
     // by what the bile phase adds: the bile's flows and their output's images, the bile field's
-    // transport, and the blood's sink, a value per blood cell of its flows. The engine's count of
-    // those buffers (`flows_buffers`, `output_buffers`, `transport_buffers` with the counts of
-    // the bile's flows built on the device) is at or above what they added and within 2 % of it.
+    // transport, and the blood's sink, the voxels' bits of its source in the blood's flows, a
+    // word per 64 voxels. The engine's count of those buffers (`flows_buffers`, `output_buffers`,
+    // `transport_buffers` with the counts of the bile's flows built on the device) is at or above
+    // what they added and within 2 % of it.
     // The run's early check (`ensure_run_fits` of the problems), the need of its largest part,
     // is at or above the steps' peak of the run with the bile and the peak of the build of the
     // bile's flows beside the blood's.
@@ -1048,19 +1210,16 @@ fn the_bile_phase_counts_what_it_adds() {
         let added = (with.checked_sub(without)).unwrap_or_else(|| {
             panic!("{precision:?}: the steps' peak with the bile {with} below without {without}")
         });
-        // The counts of the bile's flows, as the run builds them.
+        // The counts of the bile's flows, as the run builds them: its well links stored, as a
+        // run of this grid chooses on an idle card (`ensure_run_fits`).
         let counts = common::bile::on_threads(THREADS, || {
             let (_, on_device) =
                 perfusion::solve_on_device(&phases.bile, &dev, precision, 1e-10).unwrap();
-            DeviceFlows::build(&phases.bile, on_device, &dev)
+            DeviceFlows::build(&phases.bile, on_device, &dev, VoxelWellLinks::Stored)
                 .unwrap()
                 .counts()
         });
-        let real = match precision {
-            Precision::Single => 4,
-            Precision::Double => 8,
-        };
-        let sink = blood.cells * real;
+        let sink = blood.voxels.div_ceil(64) * 8;
         let counted: u64 = (flows_buffers(&bile, &counts, precision).iter())
             .chain(&output_buffers(&bile))
             .chain(&transport_buffers(&bile, &counts, precision))
@@ -1070,7 +1229,6 @@ fn the_bile_phase_counts_what_it_adds() {
         // whole run's, which the check refuses below.
         let need = |problem: &PerfusionProblem, fields| PhaseNeed {
             sizes: PlanSizes::of(problem),
-            beads: false,
             solve: solve_bytes(problem, false, precision).unwrap(),
             fields,
         };
@@ -1080,6 +1238,7 @@ fn the_bile_phase_counts_what_it_adds() {
             None,
             None,
             precision,
+            0,
             0,
         ) {
             Err(VoxelError::Memory { needed, .. }) => needed,
@@ -1253,6 +1412,185 @@ fn a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double() {
     assert!(worst.0 <= 1e-10, "{worst:?}");
 }
 
+/// Set 10 trees at 1000 um with the bile phase and the variant of the gadoxetate model linked to
+/// the blood's field ged and the bile's field ged_bile, the bolus over `end` s with curves every
+/// 10 s in `precision` (the cells at rtol 1e-4 in single, the least it takes, and 1e-6 in
+/// double), in `dir`.
+fn two_link_bile_study(dir: &Path, precision: Precision, end: f64) -> PathBuf {
+    let (spec, study_dir) = two_links();
+    let model = study_dir.join(&spec.model).canonicalize().unwrap();
+    bile_study(dir, 1000.0, 0.0, &[0.0, end / 2.0, end], |study| {
+        let mut cells = cells_section();
+        cells["model"] = Value::from(model.display().to_string());
+        cells["species"] = serde_json::to_value(&spec.species).unwrap();
+        cells["volumes"]["bile"] = Value::from("Vbi");
+        cells["split_step"] = Value::from(5.0);
+        if precision == Precision::Single {
+            cells["rtol"] = Value::from(1e-4);
+        }
+        study["cells"] = cells;
+        study["voxel"] = json!({
+            "precision": precision,
+            "inflow": bolus("trees"),
+            "curve_dt": 10.0,
+        });
+    })
+}
+
+#[test]
+fn a_bile_run_past_its_fixed_point_fails_naming_the_field() {
+    // The bile of `two_link_bile_study` in single with the scale of its fixed point set for 1e-10
+    // mM (`bound_the_bile`), far below what the cells feed it from the bolus of 0.5 mM: the run
+    // fails at a stop with `VoxelError::FixedPoint` naming the field ged_bile, the times between
+    // which its amounts left their range and the remedy, double precision.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let dir = scratch("bile-fixed-point");
+    let study = two_link_bile_study(&dir, Precision::Single, 60.0);
+    let bound = voxel::testing::bound_the_bile(1e-10);
+    let out = dir.join("out");
+    let failed = run(&study, &out, DeviceChoice::Cuda, Some(THREADS));
+    drop(bound);
+    let Err(error) = failed else {
+        panic!("the run went on past the bile's fixed point: {failed:?}");
+    };
+    let message = error.to_string();
+    eprintln!("{message}");
+    let VoxelError::FixedPoint {
+        field,
+        from,
+        to,
+        c_max,
+    } = error
+    else {
+        panic!("another error: {message}");
+    };
+    assert_eq!(field, "ged_bile");
+    assert!(from < to && to <= 60.0, "{from} s to {to} s");
+    assert_eq!(c_max, 1e-10);
+    for part in [
+        "field 'ged_bile'",
+        &format!("between {from} s and {to} s"),
+        "voxel.precision \"double\"",
+    ] {
+        assert!(message.contains(part), "{message:?} lacks {part:?}");
+    }
+}
+
+#[test]
+fn a_single_bile_run_with_cells_closes_its_balance_and_follows_the_double_run() {
+    // `two_link_bile_study` over 60 s on the device in single and in double: in single the bile's
+    // transport takes its fixed point with its volume source, its stored well links (the links
+    // out of the tissue into B's terminals booked after the wavefronts, `book_links_out`), the
+    // two-link cells' exchange into its slots and the observation's amounts, and its scale set
+    // for what the cells feed it (`BILE_ENRICHMENT`). Both phases store their well links; each
+    // field's balance residual, at every curve time and in the summary, is at most 1e-12 (the
+    // bile's is the blood's, the balance of the law over both fields and the cells); no amount
+    // leaves the fixed point's range (the run's check at each stop, which would fail it); and
+    // every total of the store is within SINGLE_BILE_TOLERANCE of the double run's, relative to
+    // the largest magnitude of its time course (the residual absolute, each continuity on the
+    // balance's scale), as the double runs are compared.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let mut outs = Vec::new();
+    for precision in [Precision::Single, Precision::Double] {
+        let dir = scratch(&format!("bile-cells-balance-{precision:?}"));
+        let study = two_link_bile_study(&dir, precision, 60.0);
+        let out = dir.join("out");
+        let rtol = CELLS_PERFUSION_RTOL;
+        let summary =
+            run_with_perfusion_rtol(&study, &out, DeviceChoice::Cuda, Some(THREADS), rtol).unwrap();
+        assert_eq!(summary.device.precision, precision);
+        for transport in &summary.transport {
+            assert_eq!(
+                transport.well_links,
+                Some(VoxelWellLinks::Stored),
+                "{precision:?}: {} of the {} phase",
+                transport.field,
+                transport.phase.name()
+            );
+        }
+        let residuals: Vec<f64> = summary.transport.iter().map(|t| t.residual).collect();
+        let on = totals(&out);
+        let worst = (on["ged.residual"].iter()).fold(0.0f64, |m, r| m.max(r.abs()));
+        eprintln!(
+            "{precision:?}: the residuals of ged and ged_bile {residuals:?}, the worst at a curve \
+             time {worst:.3e}, the bile's amount at the end {:.6e} mM um^3",
+            on["ged_bile.amount.bile"].last().unwrap()
+        );
+        assert_eq!(
+            residuals[0], residuals[1],
+            "{precision:?}: the bile's is the blood's"
+        );
+        assert!(residuals[0] <= 1e-12, "{precision:?}: {residuals:?}");
+        assert!(worst <= 1e-12, "{precision:?}: {worst:e}");
+        assert_eq!(residuals[0], worst, "{precision:?}");
+        assert!(
+            *on["ged_bile.amount.bile"].last().unwrap() > 0.0,
+            "{precision:?}: nothing excreted"
+        );
+        outs.push(on);
+    }
+    let (single, double) = (&outs[0], &outs[1]);
+    assert_eq!(
+        single.keys().collect::<Vec<_>>(),
+        double.keys().collect::<Vec<_>>()
+    );
+    // The balance's scale: the amount at time 0 of both fields and the cells, and what entered
+    // since, at its largest.
+    let start: f64 = [
+        "ged.amount.blood",
+        "ged.amount.lumen",
+        "ged.amount.cells",
+        "ged_bile.amount.bile",
+        "ged_bile.amount.lumen",
+    ]
+    .map(|name| double[name][0])
+    .iter()
+    .sum();
+    let inflows: Vec<&Vec<f64>> = (double.iter())
+        .filter(|(name, _)| name.starts_with("ged.inflow.") || name.starts_with("ged_bile.inflow."))
+        .map(|(_, values)| values)
+        .collect();
+    let balance = (0..double["time"].len())
+        .map(|i| start + inflows.iter().map(|v| v[i]).sum::<f64>())
+        .fold(0.0f64, f64::max);
+    let mut worst = (0.0f64, String::new());
+    for (name, expected) in double {
+        let actual = &single[name];
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        let difference = (actual.iter().zip(expected))
+            .map(|(a, e)| (a - e).abs())
+            .fold(0.0f64, f64::max);
+        let scale = match name.as_str() {
+            "ged.residual" => 1.0,
+            "ged.continuity" | "ged_bile.continuity" => balance,
+            _ => expected.iter().fold(0.0f64, |m, e| m.max(e.abs())),
+        };
+        let relative = match (difference, scale) {
+            (0.0, _) => 0.0,
+            (_, 0.0) => f64::INFINITY,
+            _ => difference / scale,
+        };
+        eprintln!("{name}: largest {scale:.6e}, relative difference {relative:.3e}");
+        if relative >= worst.0 {
+            worst = (relative, name.clone());
+        }
+    }
+    eprintln!(
+        "the largest relative difference of a total, single against double: {:.3e} ({})",
+        worst.0, worst.1
+    );
+    assert!(worst.0 <= SINGLE_BILE_TOLERANCE, "{worst:?}");
+}
+
+/// How far a total of a run with cells in single precision may lie from the double run's,
+/// relative to the largest magnitude of its time course: the gate of the cells in `float` at
+/// rtol 1e-4 against the engine (`gpu_cells_follow_the_engine`, docs/methods/voxel/cells.md),
+/// which the transport's own 1e-5 of single against double
+/// (`gpu_single_sweep_within_1e_5_of_double`) stays below.
+const SINGLE_BILE_TOLERANCE: f64 = 1e-3;
+
 #[test]
 fn a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     // Set 10 trees at 1000 um with the bile phase and the variant of the gadoxetate model linked
@@ -1266,21 +1604,7 @@ fn a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     let Some(_dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let dir = scratch("bile-cells-double");
-    let (spec, study_dir) = two_links();
-    let model = study_dir.join(&spec.model).canonicalize().unwrap();
-    let study = bile_study(&dir, 1000.0, 0.0, &[0.0, 30.0, 60.0], |study| {
-        let mut cells = cells_section();
-        cells["model"] = Value::from(model.display().to_string());
-        cells["species"] = serde_json::to_value(&spec.species).unwrap();
-        cells["volumes"]["bile"] = Value::from("Vbi");
-        cells["split_step"] = Value::from(5.0);
-        study["cells"] = cells;
-        study["voxel"] = json!({
-            "precision": "double",
-            "inflow": bolus("trees"),
-            "curve_dt": 10.0,
-        });
-    });
+    let study = two_link_bile_study(&dir, Precision::Double, 60.0);
     let (gpu_out, cpu_out) = (dir.join("cuda"), dir.join("cpu"));
     let rtol = CELLS_PERFUSION_RTOL;
     let gpu =

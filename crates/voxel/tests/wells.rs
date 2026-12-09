@@ -20,7 +20,7 @@ use common::transport::{on_one_thread, set_10};
 /// conductances sum to its conductance. Returns the voxels with links of several wells.
 fn assert_voxels_find_the_links(problem: &PerfusionProblem, what: &str) -> usize {
     let wells = &problem.wells;
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     let mut by_ball: HashMap<(usize, usize), u64> = HashMap::new();
     for (w, well) in wells.wells().iter().enumerate() {
         let (voxels, g) = wells.links(w, tissue);
@@ -43,7 +43,7 @@ fn assert_voxels_find_the_links(problem: &PerfusionProblem, what: &str) -> usize
     }
     let mut found = 0;
     let mut shared = 0;
-    for (v, &t) in tissue.iter().enumerate() {
+    for (v, &t) in tissue.tissue_values().iter().enumerate() {
         let mut of_voxel = Vec::new();
         wells.for_each_covering(v, t, |w, g| of_voxel.push((w, g.to_bits())));
         assert!(
@@ -85,9 +85,9 @@ fn a_voxel_finds_the_links_of_the_overlapping_and_cut_balls_with_their_bits() {
     assert_eq!(venous.origin[1] + venous.size[1], grid.dims[1] as u32);
     // The arterial balls hold voxels the lumen cuts: some of their links' voxels are partly
     // tissue, and the lumen voxels within them have no link.
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     let (voxels, _) = problem.wells.links(0, tissue);
-    assert!(voxels.iter().any(|&v| tissue[v as usize] < 1.0));
+    assert!(voxels.iter().any(|&v| tissue.tissue(v as usize) < 1.0));
     let ball = &problem.wells.wells()[0];
     let in_box = |v: usize| {
         let ijk = grid.ijk(v);
@@ -96,7 +96,7 @@ fn a_voxel_finds_the_links_of_the_overlapping_and_cut_balls_with_their_bits() {
         })
     };
     let lumen: Vec<u64> = (0..grid.len())
-        .filter(|&v| tissue[v] == 0.0 && in_box(v))
+        .filter(|&v| tissue.tissue(v) == 0.0 && in_box(v))
         .map(|v| v as u64)
         .collect();
     assert!(!lumen.is_empty(), "no voxel wholly lumen in the ball's box");
@@ -111,7 +111,7 @@ fn a_voxel_finds_the_links_of_the_balls_of_set_10_with_their_bits() {
     let problem = on_one_thread(|| PerfusionProblem::assemble(&spec, &perfusion, &raw)).unwrap();
     let shared = assert_voxels_find_the_links(&problem, "set 10 at 400 um");
     let sizes = problem.wells.sizes();
-    let links = on_one_thread(|| problem.wells.links_total(&problem.fractions.tissue));
+    let links = on_one_thread(|| problem.wells.links_total(&problem.fractions));
     assert_eq!(
         sizes.links, links,
         "the links counted as the balls are made"

@@ -101,7 +101,7 @@ impl Cells {
     /// tissue * volume`, then the nodes of their lumen's volume.
     pub fn of_problem(problem: &PerfusionProblem, porosity: f64) -> Cells {
         let volume = problem.grid.voxel_volume_um3();
-        let tissue = &problem.fractions.tissue;
+        let tissue = problem.fractions.tissue_values();
         let bead = |v: usize| problem.bead_tag.get(v).copied().unwrap_or(0);
         let (mut storage, mut voxel_cell) = (Vec::new(), Vec::with_capacity(tissue.len()));
         for (v, &t) in tissue.iter().enumerate() {

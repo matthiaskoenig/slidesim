@@ -19,10 +19,9 @@
 //! beads and the field alone: a run checks every field's step against it before any is built
 //! ([`check_step`]).
 
-use std::sync::Arc;
-
 use contracts::{
-    Condition, ContractError, FieldSpec, VoxelField, VoxelOptions, VoxelTerminals, voxel_field,
+    Condition, ContractError, FieldSpec, Precision, VoxelField, VoxelOptions, VoxelTerminals,
+    voxel_field,
 };
 use rayon::prelude::*;
 
@@ -32,7 +31,7 @@ pub(crate) use super::wells::{PlanWells, WellLink};
 use crate::perfusion::{PerfusionSolution, VolumeSource};
 use crate::problem::{ARTERIAL_BEAD, VENOUS_BEAD, harmonic_mean};
 use crate::wells::BallSum;
-use crate::{Grid, PerfusionProblem, VoxelError, WellSizes};
+use crate::{Fractions, Grid, PerfusionProblem, VoxelError, WellSizes};
 
 /// The index of no cell: a voxel that is no cell, a face without a second upwind cell.
 pub(crate) const NONE: u32 = u32::MAX;
@@ -90,6 +89,12 @@ impl InflowTable {
         InflowTable {
             points: vec![[0.0, c]],
         }
+    }
+
+    /// The largest concentration of the table in mM, the largest of its points' (a piecewise
+    /// linear table takes no other).
+    pub fn max(&self) -> f64 {
+        self.points.iter().fold(0.0, |c, &[_, x]| c.max(x))
     }
 
     /// The concentration in mM at time `t` s.
@@ -246,10 +251,10 @@ pub struct TransportPlan {
     pub(crate) tissue_cells: usize,
     /// The voxels of the grid along x, y and z.
     pub(crate) dims: [usize; 3],
-    /// The tissue fraction of each voxel, of which a tissue cell's storage and its tissue faces'
-    /// diffusive conductances follow ([`TissueCoefficients`]): the problem's
-    /// ([`crate::Fractions::tissue`]), shared by every field's plan and the observation.
-    pub(crate) tissue: Arc<[f32]>,
+    /// The voxels' fractions, of whose tissue fractions a tissue cell's storage and its tissue
+    /// faces' diffusive conductances follow ([`TissueCoefficients`]): the problem's, shared by
+    /// every field's plan and the observation.
+    pub(crate) fractions: Fractions,
     /// The field's porosity: a voxel's blood volume fraction is `porosity * tissue`.
     pub(crate) porosity: f64,
     /// The grid: its voxels' volume and their `(i, j, k)` for the cells coupled to the transport.
@@ -278,6 +283,9 @@ pub struct TransportPlan {
     /// its out-flows carry beyond its in-flows; empty where the perfusion has no source or the
     /// field is not advected.
     pub(crate) source: Vec<f64>,
+    /// The rate of the volume source per s, of which [`TransportPlan::source`] follows; 0 where
+    /// the plan has none.
+    pub(crate) source_rate: f64,
     /// The continuity residual of each cell in um^3/s: the flows out of it less the flows into
     /// it over its faces (the boundary faces among them), each a sum in the order of its faces,
     /// less its volume source. The scheme adds `u_c * continuity_c` to the cell's rate, so a
@@ -325,10 +333,12 @@ pub struct PlanSizes {
     /// The boundaries: the bead tags where the problem has beads, and the roots.
     pub boundaries: u64,
     /// Whether the tissue cells have a volume source ([`TransportPlan::source`], from the
-    /// perfusion's [`VolumeSource`]): the flows on a device hold a `REAL` per cell for it.
+    /// perfusion's [`VolumeSource`]): the flows on a device hold its voxels' bits.
     /// [`PlanSizes::of`] takes the problem's ([`PerfusionProblem::volume_source`]), which its
     /// solve carries into the solution.
     pub source: bool,
+    /// Whether the problem has beads (the beads mode, [`contracts::VoxelTerminals::Beads`]).
+    pub beads: bool,
 }
 
 impl PlanSizes {
@@ -382,9 +392,10 @@ impl PlanSizes {
             edges,
             boundary_faces: links + count(graph.roots.len()),
             boundaries: beads + count(graph.roots.len()),
-            well_links: problem.wells.links_total(&problem.fractions.tissue),
+            well_links: problem.wells.links_total(&problem.fractions),
             wells: problem.wells.sizes(),
             source: problem.volume_source.is_some(),
+            beads: !problem.bead_tag.is_empty(),
         }
     }
 }
@@ -536,7 +547,7 @@ fn diffusion_bound(problem: &PerfusionProblem, coefficients: &TissueCoefficients
     let [nx, ny, nz] = grid.dims;
     let layer = nx * ny;
     let stride = [1, nx, layer];
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     let bead = |v: usize| problem.bead_tag.get(v).copied().unwrap_or(0);
     let free = |v: usize| free(problem, v);
     // The diffusive conductance of the face between the voxels `below` and `above` of a cell,
@@ -544,12 +555,18 @@ fn diffusion_bound(problem: &PerfusionProblem, coefficients: &TissueCoefficients
     // neighbour, a bead link to a bead (0 to a venous bead), no face to a voxel without tissue.
     let face = |below: usize, above: usize, other: usize| -> Option<(f64, bool)> {
         if free(other) {
-            Some((coefficients.diffusive(tissue[below], tissue[above]), false))
+            Some((
+                coefficients.diffusive(tissue.tissue(below), tissue.tissue(above)),
+                false,
+            ))
         } else {
             match bead(other) {
                 0 => None,
                 VENOUS_BEAD => Some((0.0, true)),
-                _ => Some((coefficients.diffusive(tissue[below], tissue[above]), true)),
+                _ => Some((
+                    coefficients.diffusive(tissue.tissue(below), tissue.tissue(above)),
+                    true,
+                )),
             }
         }
     };
@@ -586,7 +603,7 @@ fn diffusion_bound(problem: &PerfusionProblem, coefficients: &TissueCoefficients
                     }
                 }
                 if sum > 0.0 {
-                    let bound = DIFFUSION_SAFETY * coefficients.storage(tissue[v]) / sum;
+                    let bound = DIFFUSION_SAFETY * coefficients.storage(tissue.tissue(v)) / sum;
                     if bound < least.0 {
                         least = (bound, v as u64);
                     }
@@ -716,10 +733,15 @@ impl TransportPlan {
             voxel_cell,
             tissue_cells,
             dims: problem.grid.dims,
-            tissue: Arc::clone(&problem.fractions.tissue),
+            fractions: problem.fractions.clone(),
             porosity: tissue.porosity,
             grid: problem.grid,
             storage,
+            source_rate: if source.is_empty() {
+                0.0
+            } else {
+                flow.volume_source.as_ref().map_or(0.0, |q| q.rate_per_s)
+            },
             source,
             faces,
             tissue_faces: tissue_face_count,
@@ -834,7 +856,7 @@ impl TransportPlan {
                         for &w in wells.wells_of_node(c - self.tissue_cells) {
                             let w = w as usize;
                             scratch.start(wells.box_rows(w));
-                            wells.of_well_in_segments(w, &self.tissue, |row, segment, link| {
+                            wells.of_well_in_segments(w, &self.fractions, |row, segment, link| {
                                 if link.q < 0.0 {
                                     scratch.add(row, segment, link.flow());
                                 }
@@ -883,7 +905,16 @@ impl TransportPlan {
     /// -x, +x, +y, +z, its well links, its bead links; a node's edges, its wells' links, its
     /// roots.
     pub fn upwind_flows(&self) -> Vec<Vec<(Upwind, f64)>> {
+        self.upwind_flows_in(Precision::Double)
+    }
+
+    /// [`TransportPlan::upwind_flows`] as a device's flows in `precision` have them: in single
+    /// each flow rounded to float, the well links' flows those of single precision
+    /// (`wells.cuh`'s `link_flow_single`, in float from the pressures as pairs of floats).
+    pub fn upwind_flows_in(&self, precision: Precision) -> Vec<Vec<(Upwind, f64)>> {
         let n_faces = self.faces.len();
+        let single = precision == Precision::Single;
+        let held = |q: f64| if single { f64::from(q as f32) } else { q };
         (0..self.cells())
             .into_par_iter()
             .map(|c| {
@@ -892,23 +923,40 @@ impl TransportPlan {
                 for &f in faces {
                     let face = &self.faces[f as usize];
                     if face.down as usize == c && face.flow > 0.0 {
-                        into.push((Upwind::Cell(face.up), face.flow));
+                        into.push((Upwind::Cell(face.up), held(face.flow)));
                     }
                 }
-                self.well_links_of(c, |link, node| {
+                let mut link = |link: WellLink, node: bool| {
                     if (node && link.q < 0.0) || (!node && link.q > 0.0) {
-                        into.push((Upwind::Cell(self.other_cell(&link, node)), link.flow()));
+                        let flow = held(link.flow());
+                        into.push((Upwind::Cell(self.other_cell(&link, node)), flow));
                     }
-                });
+                };
+                match (&self.wells, single) {
+                    (Some(wells), true) => wells.of_cell_single(c, &self.fractions, &mut link),
+                    _ => self.well_links_of(c, &mut link),
+                }
                 for &f in bounds {
                     let face = &self.boundary_faces[f as usize - n_faces];
                     if face.flow > 0.0 {
-                        into.push((Upwind::Boundary(face.boundary), face.flow));
+                        into.push((Upwind::Boundary(face.boundary), held(face.flow)));
                     }
                 }
                 into
             })
             .collect()
+    }
+
+    /// The continuity residual of each cell as a device's flows in `precision` hold it: in double
+    /// [`TransportPlan::continuity`]; in single summed from the flows as single precision holds
+    /// them and rounded to float, as a device's build in single precision sums them.
+    pub fn continuity_in(&self, precision: Precision) -> Vec<f64> {
+        match precision {
+            Precision::Double => self.continuity.clone(),
+            Precision::Single => (self.net_outflows_single().into_iter())
+                .map(f64::from)
+                .collect(),
+        }
     }
 
     /// The number of the links into each node whose balls flow into it (a link of its wells
@@ -917,6 +965,12 @@ impl TransportPlan {
     /// ([`crate::transport::FlowsView::segment_links`]): its wells in their order, each box's
     /// segments row after row, each row's left to right; none for another cell.
     pub fn ball_segment_links(&self) -> Vec<Vec<u32>> {
+        self.ball_segment_links_in(Precision::Double)
+    }
+
+    /// [`TransportPlan::ball_segment_links`] as a device's flows in `precision` have them: in
+    /// single of the well links' flows of single precision.
+    pub fn ball_segment_links_in(&self, precision: Precision) -> Vec<Vec<u32>> {
         let Some(wells) = &self.wells else {
             return vec![Vec::new(); self.cells()];
         };
@@ -934,11 +988,16 @@ impl TransportPlan {
                     let per_row = (well.box_segments() as usize) / wells.box_rows(w);
                     let leftmost = well.origin[0] as usize / crate::partition::ALIGN;
                     counts.resize(first + well.box_segments() as usize, 0);
-                    wells.of_well_in_segments(w, &self.tissue, |row, segment, link| {
+                    let mut count = |row: usize, segment: usize, link: WellLink| {
                         if link.q < 0.0 {
                             counts[first + row * per_row + segment - leftmost] += 1;
                         }
-                    });
+                    };
+                    if precision == Precision::Single {
+                        wells.of_well_in_segments_single(w, &self.fractions, &mut count);
+                    } else {
+                        wells.of_well_in_segments(w, &self.fractions, &mut count);
+                    }
                 }
                 if counts.iter().all(|&n| n == 0) {
                     counts.clear();
@@ -970,7 +1029,7 @@ impl TransportPlan {
         let count = |n: usize| n as u64;
         let nodes = self.cells() - self.tissue_cells;
         let (well_links, wells) = match &self.wells {
-            Some(w) => (w.wells.links_total(&self.tissue), w.wells.sizes()),
+            Some(w) => (w.wells.links_total(&self.fractions), w.wells.sizes()),
             None => (0, WellSizes::default()),
         };
         PlanSizes {
@@ -985,6 +1044,9 @@ impl TransportPlan {
             well_links,
             wells,
             source: !self.source.is_empty(),
+            // The beads' boundaries come first where the problem has beads (`boundaries_of`).
+            beads: (self.boundaries.first())
+                .is_some_and(|b| VoxelTerminals::Beads.tags().contains(&b.tag.as_str())),
         }
     }
 
@@ -1000,7 +1062,7 @@ impl TransportPlan {
     /// cell is its node; none without wells.
     pub(crate) fn well_links_of(&self, c: usize, f: impl FnMut(WellLink, bool)) {
         if let Some(wells) = &self.wells {
-            wells.of_cell(c, &self.tissue, f);
+            wells.of_cell(c, &self.fractions, f);
         }
     }
 
@@ -1142,7 +1204,7 @@ impl TransportPlan {
                         for &w in wells.wells_of_node(c - self.tissue_cells) {
                             let w = w as usize;
                             scratch.start(wells.box_rows(w));
-                            wells.of_well_in_segments(w, &self.tissue, |row, segment, link| {
+                            wells.of_well_in_segments(w, &self.fractions, |row, segment, link| {
                                 scratch.add(row, segment, link.flux_into(true, held(link.flow())));
                             });
                             inflow += scratch.finish();
@@ -1217,7 +1279,7 @@ fn check_flow(problem: &PerfusionProblem, flow: &PerfusionSolution) -> Result<()
 
 /// Whether the voxel `v` of `problem` is a cell: free, some tissue and no bead.
 pub(crate) fn free(problem: &PerfusionProblem, v: usize) -> bool {
-    problem.fractions.tissue[v] > 0.0 && problem.bead_tag.get(v).is_none_or(|&t| t == 0)
+    problem.fractions.tissue(v) > 0.0 && problem.bead_tag.get(v).is_none_or(|&t| t == 0)
 }
 
 /// The cell of each voxel of `problem` ([`NONE`] for a bead voxel or a voxel without tissue)
@@ -1263,11 +1325,11 @@ fn storages(
     tissue_cells: usize,
     coefficients: &TissueCoefficients,
 ) -> Result<Vec<f64>, VoxelError> {
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     let mut storage = vec![0.0; tissue_cells];
     for (v, &cell) in voxel_cell.iter().enumerate() {
         if cell != NONE {
-            storage[cell as usize] = coefficients.storage(tissue[v]);
+            storage[cell as usize] = coefficients.storage(tissue.tissue(v));
         }
     }
     for (n, node) in problem.graph.nodes.iter().enumerate() {
@@ -1293,11 +1355,11 @@ fn sources(
     tissue_cells: usize,
     coefficients: &TissueCoefficients,
 ) -> Vec<f64> {
-    let tissue = &problem.fractions.tissue;
     let mut source = vec![0.0; tissue_cells];
     for (v, &cell) in voxel_cell.iter().enumerate() {
         if cell != NONE {
-            source[cell as usize] = volume.at(v, tissue[v], coefficients.volume);
+            let tissue = problem.fractions.tissue(v);
+            source[cell as usize] = volume.at(v, tissue, coefficients.volume);
         }
     }
     source
@@ -1336,7 +1398,7 @@ fn tissue_faces(
     let [nx, ny, nz] = grid.dims;
     let layer = nx * ny;
     let stride = [1, nx, layer];
-    let tissue = &problem.fractions.tissue;
+    let tissue = &problem.fractions;
     let bead = |v: usize| problem.bead_tag.get(v).copied().unwrap_or(0);
     let layers: Vec<(Vec<Face>, Vec<BoundaryFace>)> = (0..nz)
         .into_par_iter()
@@ -1352,7 +1414,7 @@ fn tissue_faces(
                     let q = if advection { flow.face_flux[d][v] } else { 0.0 };
                     let (cv, cw) = (voxel_cell[v], voxel_cell[w]);
                     if cv != NONE && cw != NONE {
-                        let diffusive = coefficients.diffusive(tissue[v], tissue[w]);
+                        let diffusive = coefficients.diffusive(tissue.tissue(v), tissue.tissue(w));
                         faces.push(oriented(FaceKind::tissue(d), (cv, cw), q, diffusive));
                         continue;
                     }
@@ -1371,7 +1433,7 @@ fn tissue_faces(
                     let diffusive = if tag == VENOUS_BEAD {
                         0.0
                     } else {
-                        coefficients.diffusive(tissue[v], tissue[w])
+                        coefficients.diffusive(tissue.tissue(v), tissue.tissue(w))
                     };
                     links.push(BoundaryFace {
                         cell,
@@ -1491,7 +1553,7 @@ pub(crate) mod tests {
                 terminals: Vec::new(),
             },
             root_pa: Vec::new(),
-            fractions: Arc::new(Fractions::new(&grid, &[], &[], false)),
+            fractions: Fractions::new(&grid, &[], &[], false),
             phase: Phase::Blood,
             volume_source: None,
             bile: None,
@@ -1553,7 +1615,7 @@ pub(crate) mod tests {
         let fractions = Fractions::new(&grid, &[], &[], false);
         let centre = |v: usize| grid.centre_um(grid.ijk(v));
         let balls = [(3, centre(3), 1.0), (4, centre(4), 1.0)];
-        let wells = Wells::of_balls(&grid, &fractions.tissue, 30.0, &balls);
+        let wells = Wells::of_balls(&grid, &fractions, 30.0, &balls);
         let problem = PerfusionProblem {
             grid,
             face_g: std::array::from_fn(|_| vec![0.0; n]),
@@ -1562,7 +1624,7 @@ pub(crate) mod tests {
             wells: Arc::new(wells),
             graph,
             root_pa: vec![0.0],
-            fractions: Arc::new(fractions),
+            fractions,
             phase: Phase::Blood,
             volume_source: None,
             bile: None,

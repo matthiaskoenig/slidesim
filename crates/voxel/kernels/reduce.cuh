@@ -262,14 +262,14 @@ __device__ __forceinline__ void block_tree_combine(A* values, unsigned long long
 // carried up unchanged). The transport's ball sums (`sweep.cu`'s balls' tasks 32 rows a block,
 // its rates a row a block) combine their rows' sums with it; `ball_warp_sum` (`wells.cuh`) with
 // its warp's `WarpTreeStack`.
-template <int N>
+template <int N, typename T = double>
 struct TreeStack {
-    double* sums;
+    T* sums;
     unsigned int* blocks;
     unsigned int depth;
 
-    __device__ __forceinline__ void push(const double (&block)[N]) {
-        double v[N];
+    __device__ __forceinline__ void push(const T (&block)[N]) {
+        T v[N];
         for (int i = 0; i < N; ++i) v[i] = block[i];
         unsigned int size = 1;
         while (depth > 0 && blocks[depth - 1] == size) {
@@ -284,8 +284,8 @@ struct TreeStack {
 
     // The sums into `out`: the subtrees from the top down, each the right side of the one below
     // it; 0 for no block (`tree_combine` of none).
-    __device__ __forceinline__ void sum(double (&out)[N]) const {
-        for (int i = 0; i < N; ++i) out[i] = 0.0;
+    __device__ __forceinline__ void sum(T (&out)[N]) const {
+        for (int i = 0; i < N; ++i) out[i] = (T)0;
         if (depth == 0) return;
         for (int i = 0; i < N; ++i) out[i] = sums[N * (depth - 1) + i];
         for (unsigned int j = depth - 1; j > 0; --j) {

@@ -105,6 +105,7 @@ fn a_process_exiting_as_a_pool_thread_that_loaded_kernels_ends_keeps_its_heap_in
         exit_as_the_pool_thread_ends();
     }
     let Some(device) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
     drop(device);
     let exe = std::env::current_exe().unwrap();
     let debug = malloc_debug();
