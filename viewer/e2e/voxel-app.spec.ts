@@ -90,6 +90,18 @@ test.beforeAll(async () => {
     ...fixture([80, 70, 30]),
     times: Array.from({ length: 12 }, (_, t) => 10 * t),
   })
+  // the velocity and the pressure over 12 times
+  const flowing = fixture([80, 70, 30])
+  await fixtureVoxel(join(dir, 'flowlong.zarr'), {
+    ...flowing,
+    times: Array.from({ length: 12 }, (_, t) => 10 * t),
+    properties: [
+      ...(flowing.properties ?? []),
+      { name: 'velocity_x', levels: 2, value: () => 3, units: 'um/s' },
+      { name: 'velocity_y', levels: 2, value: () => 1, units: 'um/s' },
+      { name: 'velocity_z', levels: 2, value: () => 0.5, units: 'um/s' },
+    ],
+  })
   // a dose: nothing at the first time, the most at the third, less after it
   const dose = fixture([80, 70, 30])
   const peak = [0, 2, 5, 1]
@@ -256,8 +268,10 @@ test('the_probe_reads_the_stored_value_and_its_level', async ({ page }) => {
 test('the_vessels_are_drawn_coloured_by_the_lumen_concentration', async ({ page }) => {
   await open(page, ['a.zarr'])
   await settled(page)
-  const s = await page.evaluate(() => window.voxelViewer?.stats())
-  expect(s?.vessels).toBe(2)
+  // the tubes join the picture after its first frame
+  await page.waitForFunction(() => window.voxelViewer?.stats()?.vessels === 2, null, {
+    timeout: 30_000,
+  })
 })
 
 /** The straight vessels of tubes.zarr: their axis's y (um), their radius (um). */
@@ -412,6 +426,47 @@ for (const view of ['volume', 'iso'] as const) {
     expect(await page.evaluate(() => window.voxelViewer?.stats()?.vessels)).toBe(6)
   })
 }
+
+test('the_tube_and_volume_pipelines_compile_ahead_and_only_those_drawn', async ({ page }) => {
+  // every render pipeline the page makes, by label, made at once or ahead
+  await page.addInitScript(() => {
+    const made: { label: string; ahead: boolean }[] = []
+    ;(window as unknown as { pipelines: typeof made }).pipelines = made
+    const proto = GPUDevice.prototype
+    const now = Object.getOwnPropertyDescriptor(proto, 'createRenderPipeline')?.value as (
+      this: GPUDevice,
+      d: GPURenderPipelineDescriptor,
+    ) => GPURenderPipeline
+    const ahead = Object.getOwnPropertyDescriptor(proto, 'createRenderPipelineAsync')?.value as (
+      this: GPUDevice,
+      d: GPURenderPipelineDescriptor,
+    ) => Promise<GPURenderPipeline>
+    proto.createRenderPipeline = function (this: GPUDevice, d) {
+      made.push({ label: d.label ?? '', ahead: false })
+      return now.call(this, d)
+    }
+    proto.createRenderPipelineAsync = function (this: GPUDevice, d) {
+      made.push({ label: d.label ?? '', ahead: true })
+      return ahead.call(this, d)
+    }
+  })
+  const view = tubesView('volume') as { panels: object[] }
+  await open(page, ['tubes.zarr'], { ...view, panels: [view.panels[0], view.panels[0]] })
+  await tubesDrawn(page, 2)
+  const made = await page.evaluate(
+    () => (window as unknown as { pipelines: { label: string; ahead: boolean }[] }).pipelines,
+  )
+  const labels = (ahead: boolean) => made.filter((m) => m.ahead === ahead).map((m) => m.label)
+  // the tubes and the volume over them compiled ahead, not in a frame
+  expect(labels(true).sort()).toEqual(['tubes', 'voxel volume fs 4', 'voxel volume fs_others 4'])
+  expect(labels(false)).not.toContain('tubes')
+  expect(labels(false).filter((l) => l.startsWith('voxel volume fs'))).toEqual([
+    'voxel volume fs 1',
+  ])
+  // nor any pipeline of the tubes the voxel viewer does not draw with
+  for (const unused of ['tubes pick', 'tubes solids', 'tube layer', 'tube caps', 'tubes depth'])
+    expect(labels(false)).not.toContain(unused)
+})
 
 test('the_tubes_are_coloured_by_tree_or_drawn_as_lines_or_not_at_all', async ({ page }) => {
   await open(page, ['tubes.zarr'], tubesView('volume', { vesselColour: 'tree' }))
@@ -590,14 +645,18 @@ test('playback_at_a_speed_steps_at_its_interval', async ({ page }) => {
   })
   const steps = (await page.evaluate(() => window.voxelViewer?.playback().steps)) ?? []
   expect(steps.slice(0, 7).map((s) => s.time)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  // on the beat: the six intervals' mean within 5 % of 500 ms, each within 30 % (a slow frame
+  // of SwiftShader shifts a step, not the beat)
   const intervals = steps.slice(1, 7).map((s, k) => s.at - (steps[k]?.at ?? 0))
+  const mean = intervals.reduce((a, b) => a + b, 0) / intervals.length
+  expect(Math.abs(mean - 500), `${intervals.join(', ')} ms`).toBeLessThan(25)
   for (const ms of intervals)
-    expect(Math.abs(ms - 500), `${intervals.join(', ')} ms`).toBeLessThan(75)
+    expect(Math.abs(ms - 500), `${intervals.join(', ')} ms`).toBeLessThan(150)
   // each step's time had arrived when it was drawn, and no note: the store keeps 2/s
   expect(
     await page.evaluate(() => window.voxelViewer?.readyAt(window.voxelViewer.state().time)),
   ).toBe(true)
-  await expect(viewer.locator('.play-note')).toHaveCount(0)
+  await expect(viewer.locator('.play-note')).toHaveText('')
 })
 
 test('a_store_too_slow_for_the_speed_slows_playback_and_says_so', async ({ page }) => {
@@ -621,15 +680,14 @@ test('a_store_too_slow_for_the_speed_slows_playback_and_says_so', async ({ page 
   await settled(page)
   const viewer = page.locator('slidesim-voxel-viewer')
   await viewer.locator('button[name="play"]').click()
-  await expect(viewer.locator('.play-note')).toContainText(
-    'the store cannot keep 10/s: playing at',
-    {
-      timeout: 20_000,
-    },
-  )
-  await page.waitForFunction(() => (window.voxelViewer?.playback().steps.length ?? 0) >= 5, null, {
-    timeout: 30_000,
+  // waiting first, then the rate of the last steps
+  await expect(viewer.locator('.play-note')).toContainText('the store cannot keep 10/s', {
+    timeout: 20_000,
   })
+  await page.waitForFunction(() => (window.voxelViewer?.playback().steps.length ?? 0) >= 5, null, {
+    timeout: 60_000,
+  })
+  await expect(viewer.locator('.play-note')).toContainText('the store cannot keep 10/s: playing at')
   const steps = (await page.evaluate(() => window.voxelViewer?.playback().steps)) ?? []
   const gaps = steps.slice(1).map((s, k) => s.at - (steps[k]?.at ?? 0))
   // slower than the speed's 100 ms, yet every step's time there when it was drawn
@@ -638,7 +696,227 @@ test('a_store_too_slow_for_the_speed_slows_playback_and_says_so', async ({ page 
     await page.evaluate(() => window.voxelViewer?.readyAt(window.voxelViewer.state().time)),
   ).toBe(true)
   await viewer.locator('button[name="play"]').click()
-  await expect(viewer.locator('.play-note')).toHaveCount(0)
+  await expect(viewer.locator('.play-note')).toHaveText('')
+})
+
+/** Watches the playback note in the page each frame: every text it shows, until `stop()`. */
+async function watchNote(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const seen: string[] = []
+    const w = window as unknown as { notesSeen: string[]; stopNotes: boolean }
+    w.notesSeen = seen
+    w.stopNotes = false
+    const look = () => {
+      const note = window.voxelViewer?.playback().note ?? ''
+      if (note && !seen.includes(note)) seen.push(note)
+      if (!w.stopNotes) requestAnimationFrame(look)
+    }
+    requestAnimationFrame(look)
+  })
+}
+
+async function notesSeen(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const w = window as unknown as { notesSeen: string[]; stopNotes: boolean }
+    w.stopNotes = true
+    return w.notesSeen
+  })
+}
+
+const stepCount = (page: Page) =>
+  page.evaluate(() => window.voxelViewer?.playback().steps.length ?? 0)
+
+test('playback_after_a_hidden_page_says_nothing_of_the_store', async ({ page }) => {
+  await open(page, ['long.zarr'], playing(0, { speed: 2 }))
+  await settled(page)
+  await watchNote(page)
+  await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
+  await page.waitForFunction(() => (window.voxelViewer?.playback().steps.length ?? 0) >= 2)
+  // the page hidden for 3 s (a headless page keeps its frames: hidden as a browser tells it)
+  const hide = (hidden: boolean) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+      Object.defineProperty(document, 'visibilityState', {
+        value: hidden ? 'hidden' : 'visible',
+        configurable: true,
+      })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, hidden)
+  await hide(true)
+  const before = await stepCount(page)
+  await page.waitForTimeout(3000)
+  expect(await stepCount(page)).toBe(before)
+  await hide(false)
+  // on the beat again from the return, with no word of a slow store
+  await page.waitForFunction(
+    (n) => (window.voxelViewer?.playback().steps.length ?? 0) >= n + 5,
+    before,
+    {
+      timeout: 20_000,
+    },
+  )
+  expect(await notesSeen(page)).toEqual([])
+})
+
+test('playback_holds_while_the_time_is_dragged', async ({ page }) => {
+  await open(page, ['long.zarr'], playing(0, { speed: 2 }))
+  await settled(page)
+  await watchNote(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await viewer.locator('button[name="play"]').click()
+  await page.waitForFunction(() => (window.voxelViewer?.playback().steps.length ?? 0) >= 1)
+  const box = await viewer.locator('input[name="time"]').boundingBox()
+  if (!box) throw new Error('no time slider')
+  // held for 2 s on the middle of the times
+  await page.mouse.move(box.x + 4, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 5 })
+  const held = await page.evaluate(() => window.voxelViewer?.state().time ?? -1)
+  const before = await stepCount(page)
+  await page.waitForTimeout(2000)
+  expect(await stepCount(page)).toBe(before)
+  expect(await page.evaluate(() => window.voxelViewer?.state().time)).toBe(held)
+  await page.mouse.up()
+  // played on from where it was let go, with no word of a slow store
+  await page.waitForFunction(
+    (n) => (window.voxelViewer?.playback().steps.length ?? 0) >= n + 3,
+    before,
+    {
+      timeout: 20_000,
+    },
+  )
+  const steps = (await page.evaluate(() => window.voxelViewer?.playback().steps)) ?? []
+  expect(steps.at(before)?.time).toBe(held + 1)
+  expect(await notesSeen(page)).toEqual([])
+})
+
+test('the_playback_note_moves_nothing', async ({ page }) => {
+  // a bar of one row at 1024 px; the note over the panels, of no room of its own
+  await page.setViewportSize({ width: 1024, height: 700 })
+  await page.route(/long\.zarr\/fields\/.*\/c\//, async (route) => {
+    await new Promise((done) => setTimeout(done, 3000))
+    await route.continue()
+  })
+  await open(page, ['long.zarr'], playing(0, { speed: 10 }))
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  const note = viewer.locator('.play-note[role="status"]')
+  await expect(note).toHaveCount(1)
+  await expect(note).toHaveText('')
+  const layout = () =>
+    page.evaluate(() => {
+      const root = document.querySelector('slidesim-voxel-viewer')?.shadowRoot
+      const bar = root?.querySelector('nav.bar')?.getBoundingClientRect()
+      const canvases = [...(root?.querySelectorAll('canvas') ?? [])].map((c) => {
+        const r = c.getBoundingClientRect()
+        return [r.width, r.height]
+      })
+      return { bar: [bar?.width, bar?.height], canvases }
+    })
+  const still = await layout()
+  await viewer.locator('button[name="play"]').click()
+  await expect(note).toContainText('the store cannot keep 10/s', { timeout: 20_000 })
+  expect(await layout()).toEqual(still)
+})
+
+test('playback_never_stalls_where_flow_and_lines_fill_a_small_atlas', async ({ page }) => {
+  // a slice with the pressure lines and the flow lines on: the time shown and the properties
+  // take most of 32 bricks of atlas, the next time at its finest no longer fits beside them
+  for (const [budget, partial] of [
+    ['32', false],
+    ['16', true],
+  ] as const) {
+    const params = new URLSearchParams({
+      store: `${server.url}flowlong.zarr`,
+      budget,
+      v: JSON.stringify(
+        playing(0, {
+          speed: 2,
+          panels: [
+            {
+              store: 0,
+              image: 'ged',
+              view: 'slice',
+              axis: 2,
+              colormap: 'viridis',
+              lines: 'pressure',
+              flow: { lines: true },
+            },
+          ],
+        }),
+      ),
+    })
+    await page.goto(`/voxel.html?${params.toString()}`)
+    await page.waitForFunction(() => window.voxelViewer?.ready === true, null, { timeout: 30_000 })
+    await page.waitForFunction(() => (window.voxelViewer?.stats()?.loading ?? 1) === 0, null, {
+      timeout: 30_000,
+    })
+    await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
+    await page.waitForFunction(
+      () => (window.voxelViewer?.playback().steps.length ?? 0) >= 4,
+      null,
+      {
+        timeout: 20_000,
+      },
+    )
+    const note = await page.evaluate(() => window.voxelViewer?.playback().note ?? '')
+    if (partial) expect(note).toContain('the GPU budget holds the next times only in part')
+    else expect(note).toBe('')
+  }
+})
+
+test('a_store_opened_later_opens_where_its_image_shows_the_most', async ({ page }) => {
+  await page.goto('/voxel.html?budget=64')
+  await page.waitForFunction(() => window.voxelViewer?.ready === true, null, { timeout: 30_000 })
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await viewer.locator('input[type="url"]').fill(`${server.url}dose.zarr`)
+  await viewer.getByRole('button', { name: 'Open', exact: true }).click()
+  await page.waitForFunction(() => (window.voxelViewer?.state().stores.length ?? 0) === 1)
+  expect((await page.evaluate(() => window.voxelViewer?.state()))?.time).toBe(2)
+})
+
+test('play_keeps_the_picture_until_the_first_step', async ({ page }) => {
+  await open(page, ['long.zarr'], playing(0, { speed: 0.5 }))
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  const drawnAt = await page.evaluate(() => window.voxelViewer?.playback().coarser)
+  expect(drawnAt).toBe(0)
+  await viewer.locator('button[name="play"]').click()
+  // the first step 2 s away: the time shown drawn as at rest meanwhile
+  for (let k = 0; k < 5; k++) {
+    expect(await page.evaluate(() => window.voxelViewer?.playback().coarser)).toBe(0)
+    expect(await page.evaluate(() => window.voxelViewer?.playback().steps.length)).toBe(0)
+    await page.waitForTimeout(200)
+  }
+})
+
+test('a_panel_added_while_playing_is_waited_for', async ({ page }) => {
+  await open(page, ['long.zarr'], playing(0, { speed: 2 }))
+  await settled(page)
+  await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
+  // the next time is there for the panel drawn; a panel just added has nothing drawn yet
+  await page.waitForFunction(() => window.voxelViewer?.readyAt(1) === true)
+  const ready = await page.evaluate(() => {
+    const root = document.querySelector('slidesim-voxel-viewer')?.shadowRoot
+    const add = [...(root?.querySelectorAll('button') ?? [])].find(
+      (b) => b.textContent.trim() === 'Add panel',
+    )
+    add?.click()
+    return window.voxelViewer?.readyAt(1)
+  })
+  expect(ready).toBe(false)
+})
+
+test('the_time_bar_reads_as_it_shows', async ({ page }) => {
+  await open(page, ['long.zarr'], playing(3))
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  // Play's state is its name alone (no pressed state beside it); the slider reads in seconds
+  const play = viewer.getByRole('button', { name: 'Play' })
+  await expect(play).not.toHaveAttribute('aria-pressed')
+  await expect(viewer.locator('input[name="time"]')).toHaveAttribute('aria-valuetext', '30 s')
+  await play.click()
+  await expect(viewer.getByRole('button', { name: 'Pause' })).not.toHaveAttribute('aria-pressed')
 })
 
 test('stepping_through_many_times_keeps_the_tables_bounded', async ({ page }) => {

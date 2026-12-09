@@ -165,14 +165,19 @@ starts again at the first time after the last; without it playback stops at the 
 **Play** there starts at the first. Both are kept in the URL. Playing loads the next times ahead
 (a second's worth, up to eight) at the level the speed allows: the finest at which a time's bricks
 arrive within a step at the rate the store has delivered so far, at most two levels coarser than
-at rest; the panels draw that level while playing and refine when paused. The clock steps only
-once every brick of the next time has arrived at that level (and the vessels' lumen values), so
-no frame goes blank or falls back to a coarser level; where the store cannot keep the speed even
-so, playback slows to what it delivers and says so beside **Play**. The bricks are fetched and
-decoded on the CPU, which is what limits the speed; the GPU only draws, and the integrated one of
-the timing gates below plays both reference runs at every speed. A view whose URL names no time
-opens at the time its first panel's image shows the most (its largest value, from the ranges the
-store records): a dose's first time shows nothing but the vessels.
+at rest, and coarser still where the GPU's atlas (`?budget=`) has no room for the next time
+beside the time shown and the properties drawn (the flow's, the pressure lines'); the panels draw
+that level, with half the volume's samples, while playing and refine when paused. The clock steps
+only once every brick of the next time has arrived at that level (and the vessels' lumen values),
+so no frame goes blank or falls back to a coarser level; where the store cannot keep the speed
+even so, playback slows to what it delivers and says so in a note over the panels' corner (the
+rate of its last steps), and where the atlas holds the next times only in part it steps with what
+fits and says so too. It holds while the time slider is dragged and while the page is hidden, and
+goes on from there on its beat. The bricks are fetched and decoded on the CPU, which is what
+limits the speed; the GPU only draws, and the integrated one of the timing gates below plays both
+reference runs at every speed. A view whose URL names no time, and the first store opened into an
+empty viewer, open at the time the first panel's image shows the most (its largest value, from
+the ranges the store records): a dose's first time shows nothing but the vessels.
 Each panel's legend states its colour range and scale: by default over all output times, from the
 value ranges the store records per level (no voxel read), on a log scale where the typical output
 time spans more than three decades; the **log** box switches it. A pointer over a slice reads the
@@ -222,7 +227,8 @@ draws at once, then finer levels down to about one voxel per screen pixel, neare
 decode them; a fixed GPU atlas (`?budget=` MiB, default 256) holds them, and the shaders draw each
 pixel from the finest brick resident, a coarser one standing in until it arrives. A frame never
 waits for data, and neither the frame's cost nor the memory held grows with the store. While the
-camera moves, the volume draws two levels coarser. The view state is kept in the URL (`?v=`).
+camera moves, the volume draws two levels coarser. The vessels' tubes join the first picture a
+frame after it, their pipelines compiled while the stores open. The view state is kept in the URL (`?v=`).
 
 Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the hepatobiliary runs of
 set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
@@ -244,7 +250,9 @@ Playback is gated over 20 steps at 2 output times a second after a warm-up (unti
 the times ahead loaded): each step's interval within 10 % of 500 ms, off by the worst step's
 difference above, and no step drawn before every brick of its time has arrived at the playback's
 level. Both runs play at 2/s at the level at rest, and keep 10/s at two levels coarser without
-slowing (the brick rate about 200 a second).
+slowing (the brick rate about 200 a second). At 10/s the frame of a step comes about 23 ms after the one
+before it on this GPU (four slices alike), the others at 16.7 ms: 3 to 4 % of the frames over
+25 ms, where the gate allows 5 %, and none over 50 ms.
 
 Flow lines from 256 seeds of 256 steps take 17 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s); the 200 um and 100 um runs above

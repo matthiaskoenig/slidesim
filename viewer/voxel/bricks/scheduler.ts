@@ -9,8 +9,8 @@ import { brickId, type BrickKey } from './key'
 export interface SchedulerOptions {
   load: (k: BrickKey, signal: AbortSignal) => Promise<Float32Array | 'absent'>
   maxInFlight: number
-  /** Whether the brick is already on the GPU. */
-  resident: (id: string) => boolean
+  /** Whether the brick (`id`, its key `k`) is already on the GPU. */
+  resident: (id: string, k: BrickKey) => boolean
   onBrick: (k: BrickKey, data: Float32Array | 'absent') => void
   onFailed: (k: BrickKey, error: Error) => void
   /** The clock, ms (default `performance.now`). */
@@ -79,7 +79,7 @@ export class BrickScheduler {
     for (const k of this.#wanted) {
       if (this.#inFlight.size >= maxInFlight) break
       const id = brickId(k)
-      if (this.#inFlight.has(id) || this.absent.has(id) || this.failed.has(id) || resident(id)) {
+      if (this.#inFlight.has(id) || this.absent.has(id) || this.failed.has(id) || resident(id, k)) {
         continue
       }
       this.#start(k, id)
@@ -87,15 +87,23 @@ export class BrickScheduler {
     if (this.#inFlight.size < maxInFlight) this.#fullSince = undefined
   }
 
-  /** A request ended (`id`'s): the time since the last arrival counts where all ran meanwhile. */
-  #ended(id: string): void {
+  /**
+   * A request ended (`id`'s), with a brick's data or not (absent, failed): the time since the last
+   * brick counts where all ran meanwhile. A store's absent chunk answers at once, so only bricks
+   * of data are counted; the time of the others counts towards the next one's.
+   */
+  #ended(id: string, data: boolean): void {
     const now = this.#now()
+    const full = this.#inFlight.size >= this.#options.maxInFlight
+    this.#inFlight.delete(id)
+    if (!data) {
+      if (!full) this.#fullSince = undefined
+      return
+    }
     if (this.#fullSince !== undefined) {
       this.#gaps.push(now - this.#fullSince)
       if (this.#gaps.length > RATE_ARRIVALS) this.#gaps.shift()
     }
-    const full = this.#inFlight.size >= this.#options.maxInFlight
-    this.#inFlight.delete(id)
     this.#fullSince = full ? now : undefined
   }
 
@@ -105,14 +113,14 @@ export class BrickScheduler {
     this.#options.load(k, controller.signal).then(
       (data) => {
         if (this.#inFlight.get(id) !== controller) return
-        this.#ended(id)
+        this.#ended(id, data !== 'absent')
         if (data === 'absent') this.absent.add(id)
         this.#options.onBrick(k, data)
         this.#fill()
       },
       (error: unknown) => {
         if (this.#inFlight.get(id) !== controller) return
-        this.#ended(id)
+        this.#ended(id, false)
         this.failed.add(id)
         this.#options.onFailed(k, error instanceof Error ? error : new Error(String(error)))
         this.#fill()

@@ -265,4 +265,33 @@ describe('scheduler', () => {
     await settle(5, 5000)
     expect(s.rate).toBeCloseTo(1000 / ((10 + 10 + 10 + 870) / 4))
   })
+
+  test('the_rate_counts_bricks_of_data_only', async () => {
+    // an absent chunk answers at once: it is no brick the loading delivered
+    let now = 0
+    const l = loader()
+    const arrived = new Set<string>()
+    const s = new BrickScheduler({
+      load: l.load,
+      maxInFlight: 2,
+      resident: (id) => arrived.has(id),
+      onBrick: (k) => arrived.add(brickId(k)),
+      onFailed: () => undefined,
+      now: () => now,
+    })
+    const settle = async (x: number, at: number, data: boolean) => {
+      now = at
+      l.pending.get(brickId(key(x)))?.resolve(data ? new Float32Array(1) : 'absent')
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+    s.want([0, 1, 2, 3, 4, 5, 6].map(key))
+    await settle(0, 100, true)
+    // two absent ones between bricks 20 ms apart: 50 bricks a second, not 150
+    await settle(1, 101, false)
+    await settle(2, 102, false)
+    await settle(3, 120, true)
+    await settle(4, 140, true)
+    expect(s.rate).toBeCloseTo(50)
+  })
 })

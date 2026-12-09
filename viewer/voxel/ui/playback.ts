@@ -75,16 +75,27 @@ export class PlaybackClock {
     this.#due = late ? now + this.interval : this.#due + this.interval
   }
 
+  /** The beat started again at `now` (ms), the steps before forgotten: after a hold or a jump. */
+  restart(now: number): void {
+    this.#intervals.length = 0
+    this.#last = now
+    this.#due = now + this.interval
+  }
+
   /**
-   * The rate the steps keep at `now` (output times per second) where it falls short of the speed
-   * by more than the late margin: the mean of the last steps' intervals, or the wait for the next
-   * step where that is longer already; undefined while the clock keeps the speed.
+   * The rate the last steps kept (output times per second, the mean of their intervals) where it
+   * falls short of the speed by more than the late margin; undefined while the clock keeps the
+   * speed, or has too few steps to tell. It changes at steps only.
    */
-  slower(now: number): number | undefined {
-    const waiting = now - this.#last
+  slower(): number | undefined {
     const steps = this.#intervals
-    const mean = steps.length > 0 ? steps.reduce((a, b) => a + b, 0) / steps.length : 0
-    const slowest = Math.max(waiting, steps.length === STEPS_KEPT ? mean : 0)
-    return slowest > (1 + LATE) * this.interval ? 1000 / slowest : undefined
+    if (steps.length < STEPS_KEPT) return undefined
+    const mean = steps.reduce((a, b) => a + b, 0) / steps.length
+    return mean > (1 + LATE) * this.interval ? 1000 / mean : undefined
+  }
+
+  /** Whether the next step has waited at `now` (ms) past its beat by more than the late margin. */
+  waiting(now: number): boolean {
+    return now - this.#last > (1 + LATE) * this.interval
   }
 }

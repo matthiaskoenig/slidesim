@@ -5,6 +5,14 @@
 // ending at what each sample shows: twice, the samples of the nearest first, then the others (an
 // outline's), each over its own samples, so that an outline has no halo.
 import { colormaps, COLORMAP_SIZE, type ColormapName } from '../../src/gpu/colormap'
+import {
+  bindGroupLayout,
+  madeRenderPipeline,
+  pipelineLayout,
+  renderPipeline,
+  renderPipelineAsync,
+  shaderModule,
+} from '../../src/gpu/compiled'
 import { invertMatrix, type Vec3 } from '../../src/gpu3d/orbit'
 import { ATLAS_WGSL, Atlas, type PageTable } from './atlas'
 import { ISO_DEPTH, ISO_SAMPLES } from './iso-pass'
@@ -43,8 +51,6 @@ export class VolumePass {
   readonly #pipeline: GPURenderPipeline
   #multisampled: { nearest: GPURenderPipeline; others: GPURenderPipeline } | undefined
   readonly #layouts: [GPUBindGroupLayout, GPUBindGroupLayout]
-  readonly #layout: GPUPipelineLayout
-  readonly #module: GPUShaderModule
   readonly #format: GPUTextureFormat
   readonly #uniform: GPUBuffer
   readonly #colormaps = new Map<ColormapName, GPUTexture>()
@@ -58,28 +64,8 @@ export class VolumePass {
     this.#atlas = atlas
     this.#value = mode === 'value'
     this.#format = format
-    this.#module = device.createShaderModule({
-      label: 'voxel volume',
-      code: ATLAS_WGSL + volumeCode,
-    })
-    const fragment = GPUShaderStage.FRAGMENT
-    this.#layouts = [
-      device.createBindGroupLayout({
-        label: 'voxel volume',
-        entries: [
-          { binding: 0, visibility: fragment, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: fragment, texture: { sampleType: 'float' } },
-          {
-            binding: 2,
-            visibility: fragment,
-            texture: { sampleType: 'depth', multisampled: true },
-          },
-        ],
-      }),
-      Atlas.layout(device, fragment),
-    ]
-    this.#layout = device.createPipelineLayout({ bindGroupLayouts: this.#layouts })
-    this.#pipeline = this.#make('fs', 1)
+    this.#layouts = volumeLayouts(device)
+    this.#pipeline = renderPipeline(device, volumeDescriptor(device, format, this.#value, 'fs', 1))
     this.#uniform = device.createBuffer({
       label: 'voxel volume',
       size: UNIFORM_BYTES,
@@ -95,31 +81,25 @@ export class VolumePass {
     })
   }
 
-  /** The pipeline of fragment entry `entry` into targets of `samples` samples. */
-  #make(entry: string, samples: number): GPURenderPipeline {
-    const format = this.#format
-    return this.#device.createRenderPipeline({
-      label: `voxel volume ${entry} ${String(samples)}`,
-      layout: this.#layout,
-      vertex: { module: this.#module, entryPoint: 'vs' },
-      fragment: {
-        module: this.#module,
-        entryPoint: entry,
-        targets: [
-          this.#value
-            ? { format }
-            : {
-                format,
-                blend: {
-                  color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-                  alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-                },
-              },
-        ],
-      },
-      primitive: { topology: 'triangle-list' },
-      multisample: { count: samples },
-    })
+  /**
+   * Compiles the pipelines of a volume drawn over the tubes (`VolumeFrame.depth`) into targets of
+   * `format` ahead, off the frame's path: the passes take them once made.
+   */
+  static async warm(device: GPUDevice, format: GPUTextureFormat): Promise<void> {
+    await Promise.all(
+      MULTISAMPLED.map((entry) =>
+        renderPipelineAsync(device, volumeDescriptor(device, format, false, entry, ISO_SAMPLES)),
+      ),
+    )
+  }
+
+  /** Whether the pipelines of a volume drawn over the tubes into `format` are made. */
+  static warmed(device: GPUDevice, format: GPUTextureFormat): boolean {
+    return MULTISAMPLED.every(
+      (entry) =>
+        madeRenderPipeline(device, volumeDescriptor(device, format, false, entry, ISO_SAMPLES)) !==
+        undefined,
+    )
   }
 
   #colormap(name: ColormapName): GPUTexture {
@@ -190,10 +170,12 @@ export class VolumePass {
       return
     }
     // the rays of the samples of the nearest solid (or of none), then those of the others
-    this.#multisampled ??= {
-      nearest: this.#make('fs', ISO_SAMPLES),
-      others: this.#make('fs_others', ISO_SAMPLES),
-    }
+    const made = (entry: string) =>
+      renderPipeline(
+        this.#device,
+        volumeDescriptor(this.#device, this.#format, this.#value, entry, ISO_SAMPLES),
+      )
+    this.#multisampled ??= { nearest: made('fs'), others: made('fs_others') }
     pass.setPipeline(this.#multisampled.nearest)
     pass.draw(3)
     pass.setPipeline(this.#multisampled.others)
@@ -204,5 +186,64 @@ export class VolumePass {
     this.#uniform.destroy()
     this.#noDepth.destroy()
     for (const t of this.#colormaps.values()) t.destroy()
+  }
+}
+
+/** The fragment entries of a volume drawn over the tubes: the nearest samples', the others'. */
+const MULTISAMPLED = ['fs', 'fs_others'] as const
+
+/** The bind group layouts of the volume: its uniforms, colormap and depth; the atlas. */
+function volumeLayouts(device: GPUDevice): [GPUBindGroupLayout, GPUBindGroupLayout] {
+  const fragment = GPUShaderStage.FRAGMENT
+  return [
+    bindGroupLayout(device, {
+      label: 'voxel volume',
+      entries: [
+        { binding: 0, visibility: fragment, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: fragment, texture: { sampleType: 'float' } },
+        {
+          binding: 2,
+          visibility: fragment,
+          texture: { sampleType: 'depth', multisampled: true },
+        },
+      ],
+    }),
+    Atlas.layout(device, fragment),
+  ]
+}
+
+/**
+ * The volume's pipeline of fragment entry `entry` into targets of `format` of `samples` samples:
+ * blended over what lies behind, or (`value`) the values written as they are.
+ */
+function volumeDescriptor(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  value: boolean,
+  entry: string,
+  samples: number,
+): GPURenderPipelineDescriptor {
+  const module = shaderModule(device, { label: 'voxel volume', code: ATLAS_WGSL + volumeCode })
+  return {
+    label: `voxel volume ${entry} ${String(samples)}`,
+    layout: pipelineLayout(device, { bindGroupLayouts: volumeLayouts(device) }),
+    vertex: { module, entryPoint: 'vs' },
+    fragment: {
+      module,
+      entryPoint: entry,
+      targets: [
+        value
+          ? { format }
+          : {
+              format,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+                alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+              },
+            },
+      ],
+    },
+    primitive: { topology: 'triangle-list' },
+    multisample: { count: samples },
   }
 }

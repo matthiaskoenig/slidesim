@@ -43,6 +43,15 @@ const PLAY_WARMUP_STEPS = 40
  * slowing itself is the e2e test `a_store_too_slow_for_the_speed_slows_playback_and_says_so`.
  */
 const PLAY_FAST = 10
+/**
+ * The frames while playing at the fastest speed: a frame late by more than half a frame of 60 Hz
+ * (25 ms) is dropped; at most this share of them (a step's frame presents four panels, which on
+ * the integrated GPU takes about 21 ms whatever they draw, four slices too: those are late, not
+ * dropped), and none late by a whole frame.
+ */
+const PLAY_DROPPED_SHARE = 0.05
+const PLAY_DROPPED_MS = 25
+const PLAY_FRAME_MOST_MS = 50
 /** The steps at the fast speed watched, 3 s of them. */
 const PLAY_FAST_STEPS = 30
 
@@ -111,25 +120,31 @@ async function watchSteps(
   count: number,
   timeout: number,
   warmup = false,
-): Promise<{ steps: Step[]; early: number[] }> {
+): Promise<{ steps: Step[]; early: number[]; frames: number[] }> {
   return page.evaluate(
     async ({ count, timeout, warmup }) => {
       const v = window.voxelViewer
       if (!v) throw new Error('no viewer')
       const before = v.playback().steps.at(-1)?.at ?? -1
       const early: number[] = []
+      /** The intervals between the page's frames meanwhile, ms. */
+      const frames: number[] = []
+      let last = performance.now()
       let seen = v.state().time
       const start = performance.now()
       for (;;) {
         await new Promise((done) => requestAnimationFrame(done))
+        const now = performance.now()
+        frames.push(now - last)
+        last = now
         const t = v.state().time
         if (t !== seen) {
           seen = t
           if (!v.readyAt(t)) early.push(t)
         }
         const steps = v.playback().steps.filter((s) => s.at > before)
-        if (steps.length >= count) return { steps: steps.slice(0, count), early }
-        if (warmup && steps.length > 1 && v.stats()?.loading === 0) return { steps, early }
+        if (steps.length >= count) return { steps: steps.slice(0, count), early, frames }
+        if (warmup && steps.length > 1 && v.stats()?.loading === 0) return { steps, early, frames }
         if (performance.now() - start > timeout) {
           throw new Error(
             `${String(steps.length)} of ${String(count)} steps in ${String(timeout)} ms`,
@@ -417,7 +432,17 @@ for (const [name, store] of [
         )
       } else {
         expect(note).toBe('')
-        await expect(viewer.locator('.play-note')).toHaveCount(0)
+        await expect(viewer.locator('.play-note')).toHaveText('')
+      }
+      // the frames stay smooth while it steps: few dropped, none by a whole frame
+      const dropped = fast.frames.filter((ms) => ms > PLAY_DROPPED_MS).length / fast.frames.length
+      const most = Math.max(...fast.frames)
+      console.log(
+        `frames at ${String(PLAY_FAST)}/s: p50 ${percentile(fast.frames, 0.5).toFixed(1)} ms, p90 ${percentile(fast.frames, 0.9).toFixed(1)} ms, max ${most.toFixed(1)} ms, ${(100 * dropped).toFixed(1)} % over ${String(PLAY_DROPPED_MS)} ms`,
+      )
+      if (hardware) {
+        expect(dropped, 'frames dropped while playing').toBeLessThanOrEqual(PLAY_DROPPED_SHARE)
+        expect(most, 'the longest frame while playing').toBeLessThan(PLAY_FRAME_MOST_MS)
       }
       await viewer.locator('button[name="play"]').click()
       expect(errors).toEqual([])

@@ -114,6 +114,15 @@ describe('ranges', () => {
       ),
     ).toBe(0)
     expect(defaultTime(m, 'missing')).toBe(0)
+    // ranges of no finite value: the first time
+    expect(defaultTime(meta([[null, null, null]]), 'c')).toBe(0)
+    // a property has no time of its own
+    const property = meta([[[0, 1]]])
+    const image = property.fields[0]
+    if (!image) throw new Error('no image')
+    expect(
+      defaultTime({ ...property, fields: [], properties: [{ ...image, kind: 'property' }] }, 'c'),
+    ).toBe(0)
   })
 
   test('a_range_is_written_with_its_scale', () => {
@@ -293,14 +302,27 @@ describe('playback', () => {
     for (const at of [510, 1000, 1505, 2000]) clock.stepped(at)
     expect(clock.due(2490)).toBe(false)
     expect(clock.due(2495)).toBe(true)
-    expect(clock.slower(2495)).toBeUndefined()
-    // a step waiting for its bricks: slower while it waits, the beat from it on after
-    expect(clock.slower(2700)).toBeCloseTo(1000 / 700)
+    expect(clock.slower()).toBeUndefined()
+    expect(clock.waiting(2495)).toBe(false)
+    // a step waiting for its bricks: waiting past the margin, the beat from it on after
+    expect(clock.waiting(2700)).toBe(true)
     clock.stepped(3300)
     expect(clock.due(3700)).toBe(false)
     expect(clock.due(3795)).toBe(true)
     for (const at of [4300, 5100, 5900]) clock.stepped(at)
     // the last four intervals: 1300, 1000, 800, 800 ms
-    expect(clock.slower(5950)).toBeCloseTo(1000 / 975)
+    expect(clock.slower()).toBeCloseTo(1000 / 975)
+  })
+
+  test('the_clock_started_again_forgets_a_hold', () => {
+    // steps on time, then a minute hidden (or held by the user): the hold is no slow store
+    const clock = new PlaybackClock(2, 0)
+    for (const at of [500, 1000, 1500, 2000]) clock.stepped(at)
+    clock.restart(62_000)
+    expect(clock.waiting(62_100)).toBe(false)
+    expect(clock.due(62_400)).toBe(false)
+    expect(clock.due(62_500)).toBe(true)
+    for (const at of [62_500, 63_000, 63_500, 64_000]) clock.stepped(at)
+    expect(clock.slower()).toBeUndefined()
   })
 })

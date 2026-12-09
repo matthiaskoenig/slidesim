@@ -69,19 +69,32 @@ const loop = computed({
 /** The playing clock; undefined while paused. */
 let clock: PlaybackClock | undefined
 /**
- * The levels coarser than at rest the times ahead are loaded at while playing, the level the time
- * shown arrived at (drawn at it: a new plan does not change the time shown), and the times loaded
- * ahead.
+ * The levels coarser than at rest the next times are loaded at while playing (the plan's), those
+ * of the times queued ahead (each no finer than it was queued at: a time loaded at one level is not
+ * waited for at a finer one), the level the time shown arrived at (drawn at it: a new plan does not
+ * change the time shown), and the times loaded ahead.
  */
 let coarser = 0
+const queued = new Map<number, number>()
 let shownCoarser = 0
 let ahead = 1
+/** The atlas holds the next times at the plan's level (else they are shown in part). */
+let fits = true
 /** Play pressed at the last time without the loop: the first time is the next. */
 let restart = false
-/** What playback has to say: that it runs slower than its speed, as fast as the store delivers. */
+/** The time playback last stepped to (or started at): another time shown is the user's. */
+let steppedTo = -1
+/** The user drags the time: playback holds until they let go. */
+let scrubbing = false
+/**
+ * What playback has to say: that it runs slower than its speed (the rate of the last steps), that
+ * it waits, or that the atlas holds the next times only in part; changed only when that changes.
+ */
 const playNote = ref('')
 /** The About panel is open. */
 const about = ref(false)
+/** The stores of the page's URL have opened (their panels are made then, once). */
+const opened = ref(false)
 const url = ref('')
 let raf = 0
 let ids: number[] = []
@@ -238,6 +251,7 @@ async function openStores(
 ): Promise<void> {
   const e = engine.value
   if (!e) return
+  const firstStore = metas.value.length === 0
   const errors: string[] = []
   const moved = new Map<number, number>()
   for (const [k, source] of sources.entries()) {
@@ -272,6 +286,11 @@ async function openStores(
     if (p) state.panels.push(p)
   }
   ids = state.panels.map(() => nextId++)
+  // the viewer's first store, its URL naming no time: where its first panel's image shows the
+  // most (a dose's first time shows nothing but the vessels)
+  const panel = state.panels[0]
+  const meta = panel && metas.value[panel.store]
+  if (firstStore && meta && !timeNamed(props.v)) state.time = defaultTime(meta, panel.image)
   state.time = Math.min(state.time, Math.max(0, times.value.length - 1))
   centreSlices()
   const first = engine.value?.stores[0]
@@ -419,11 +438,13 @@ function drawFrame(e: VoxelEngine): void {
   const count = times.value.length
   if (playing.value && clock) play(e, clock, performance.now(), count)
   const views = viewsAt(state.time, playing.value ? shownCoarser : 0)
-  // playing: the next times at the playback's level; at rest the next time's coarse bricks
+  // playing: the next times at their levels; at rest the next time's coarse bricks
   const next = playing.value
-    ? timesAhead(state.time, count, loop.value || restart, ahead).map((t) => viewsAt(t, coarser))
+    ? timesAhead(state.time, count, loop.value || restart, ahead).map((t) =>
+        viewsAt(t, queued.get(t) ?? coarser),
+      )
     : timesAhead(state.time, count, false, 1).map((t) => viewsAt(t, MOVING_LEVELS))
-  e.frame(views, next)
+  e.frame(views, next, { playing: playing.value })
   const shown = ids.map((id) => e.levelOf(id))
   if (shown.some((l, k) => l !== levels.value[k])) levels.value = shown
   const said = ids.map((id) => e.noteOf(id))
@@ -443,29 +464,43 @@ const STEPS_LOGGED = 64
 
 /**
  * Playback at `now` (ms): a step to the next time where one is due and that time has arrived at
- * the playback's level (its bricks, its vessels' values), the plan made again after it; at the
- * last time without the loop it stops. Its note says where it runs slower than its speed.
+ * its level (its bricks, its vessels' values; those the atlas has no room for are not waited
+ * for), the plan made again after it; at the last time without the loop it stops. It holds while
+ * the user drags the time and while the page is hidden. Its note says where it runs slower than
+ * its speed, or shows the next times in part.
  */
 function play(e: VoxelEngine, c: PlaybackClock, now: number, count: number): void {
+  if (scrubbing || document.hidden) return
   const next = nextTime(state.time, count, loop.value || restart)
   if (next === undefined) {
     playing.value = false
     return
   }
-  if (c.due(now) && e.ready(viewsAt(next, coarser))) {
-    state.time = next
-    shownCoarser = coarser
-    restart = false
-    c.stepped(now)
-    steps.push({ time: next, at: now })
-    if (steps.length > STEPS_LOGGED) steps.shift()
-    plan(e)
+  const level = queued.get(next) ?? coarser
+  let partial = false
+  if (c.due(now)) {
+    const views = viewsAt(next, level)
+    if (e.ready(views)) {
+      partial = e.cut(views) > 0
+      steppedTo = next
+      state.time = next
+      shownCoarser = level
+      restart = false
+      c.stepped(now)
+      steps.push({ time: next, at: now })
+      if (steps.length > STEPS_LOGGED) steps.shift()
+      plan(e)
+    }
   }
-  const slower = c.slower(now)
+  const slower = c.slower()
   const note =
-    slower === undefined
-      ? ''
-      : `the store cannot keep ${formatNumber(c.speed)}/s: playing at ${formatNumber(Number(slower.toPrecision(2)))}/s`
+    partial || !fits
+      ? 'the GPU budget holds the next times only in part: open with a larger ?budget= (MiB)'
+      : slower !== undefined
+        ? `the store cannot keep ${formatNumber(c.speed)}/s: playing at ${formatNumber(Number(slower.toPrecision(2)))}/s`
+        : c.waiting(now)
+          ? `the store cannot keep ${formatNumber(c.speed)}/s: waiting for the next time`
+          : ''
   if (note !== playNote.value) playNote.value = note
 }
 
@@ -474,6 +509,7 @@ function plan(e: VoxelEngine): void {
   const k = aheadAt(speed.value)
   const next = timesAhead(state.time, times.value.length, loop.value || restart, k)
   const p = e.playback(
+    viewsAt(state.time, shownCoarser),
     next.map((t) => viewsAt(t)),
     speed.value,
     coarser,
@@ -481,6 +517,21 @@ function plan(e: VoxelEngine): void {
   )
   coarser = p.coarser
   ahead = p.ahead
+  fits = p.fits
+  // a time queued keeps its level unless the plan's is coarser (its bricks are a part of those)
+  const kept = new Set(next.slice(0, ahead))
+  for (const t of [...queued.keys()]) if (!kept.has(t)) queued.delete(t)
+  for (const t of kept) queued.set(t, Math.max(queued.get(t) ?? coarser, coarser))
+}
+
+/** Playback's beat started again from now: after a hold, a time the user chose, a new speed. */
+function restartClock(): void {
+  const e = engine.value
+  if (!playing.value || !clock || !e) return
+  clock.restart(performance.now())
+  steppedTo = state.time
+  playNote.value = ''
+  plan(e)
 }
 
 watch(playing, (on) => {
@@ -488,18 +539,42 @@ watch(playing, (on) => {
   playNote.value = ''
   restart = on && !loop.value && state.time + 1 >= times.value.length
   coarser = 0
+  // the time shown stays as it is drawn until the first step
+  shownCoarser = 0
+  queued.clear()
+  steppedTo = state.time
   clock = on ? new PlaybackClock(speed.value, performance.now()) : undefined
   if (on && e) plan(e)
-  shownCoarser = coarser
 })
 
 watch(speed, (s) => {
-  const e = engine.value
-  if (!playing.value || !e) return
+  if (!playing.value) return
   clock = new PlaybackClock(s, performance.now())
-  playNote.value = ''
-  plan(e)
+  restartClock()
 })
+
+// a time the user chose while playing (the slider's keys, a link): the beat from it on
+watch(
+  () => state.time,
+  (t) => {
+    if (playing.value && t !== steppedTo) {
+      shownCoarser = coarser
+      restartClock()
+    }
+  },
+)
+
+/** The time slider held: playback holds until it is let go. */
+function holdTime(on: boolean): void {
+  if (scrubbing === on) return
+  scrubbing = on
+  if (!on) restartClock()
+}
+
+/** Back from a hidden page: the time it was hidden is not the store's. */
+function onVisibility(): void {
+  if (!document.hidden) restartClock()
+}
 
 watch(
   () => JSON.stringify(state),
@@ -633,17 +708,16 @@ onMounted(async () => {
     sources,
     sources.map((_, i) => i),
   )
-  // a fresh view opens where its first panel's image shows the most (a dose's first time shows
-  // nothing but the vessels)
-  const first = state.panels[0]
-  const meta = first && metas.value[first.store]
-  if (!timeNamed(props.v) && first && meta) state.time = defaultTime(meta, first.image)
+  // the panels made once, with the ids the stores' opening gave them
+  opened.value = true
   window.voxelViewer = hook
   hook.ready = true
   raf = requestAnimationFrame(frame)
+  document.addEventListener('visibilitychange', onVisibility)
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibility)
   cancelAnimationFrame(raf)
   engine.value?.destroy()
 })
@@ -666,12 +740,10 @@ onBeforeUnmount(() => {
         About this run
       </button>
       <span class="time">
-        <span v-if="playNote" class="play-note" role="status">{{ playNote }}</span>
         <button
           type="button"
           name="play"
           class="play"
-          :aria-pressed="playing"
           :disabled="times.length < 2"
           @click="playing = !playing"
         >
@@ -713,13 +785,18 @@ onBeforeUnmount(() => {
           :max="Math.max(0, times.length - 1)"
           step="1"
           aria-label="time"
+          :aria-valuetext="timeLabel"
+          @pointerdown="holdTime(true)"
+          @pointerup="holdTime(false)"
+          @pointercancel="holdTime(false)"
+          @change="holdTime(false)"
         />
         <span class="time-label" :style="{ minWidth: timeLabelWidth }">{{ timeLabel }}</span>
       </span>
     </nav>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="trouble" class="error trouble" role="status">{{ trouble }}</p>
-    <div v-if="engine" class="panels" :data-count="state.panels.length">
+    <div v-if="engine && opened" class="panels" :data-count="state.panels.length">
       <VoxelPanel
         v-for="(panel, i) in state.panels"
         :id="ids[i] ?? -1"
@@ -745,6 +822,8 @@ onBeforeUnmount(() => {
         @wheel="(f, view) => onWheel(i, f, view)"
         @pointer="(x, y, w, h) => onPointer(i, x, y, w, h)"
       />
+      <!-- over the panels, of no room of its own: the panels keep their size as it changes -->
+      <p class="play-note" role="status">{{ playNote }}</p>
     </div>
     <AboutRun :open="about" :stores="aboutStores" @close="about = false" />
     <section v-if="totals && totals.series.length > 0" class="totals">
@@ -863,10 +942,24 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .play-note {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  max-width: calc(100% - 24px);
+  margin: 0;
+  padding: 3px 8px;
   font-size: 12px;
   color: var(--_fg-soft);
+  background: var(--_bg-card);
+  border: 1px solid var(--_line);
+  border-radius: 6px;
+  pointer-events: none;
+}
+.play-note:empty {
+  opacity: 0;
 }
 .panels {
+  position: relative;
   flex: 1;
   display: grid;
   gap: 8px;

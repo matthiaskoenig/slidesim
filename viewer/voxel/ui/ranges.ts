@@ -10,7 +10,24 @@ export interface RangeChoice {
   log: boolean
 }
 
+/** The default ranges worked out, per store and image: the frames ask for them many times. */
+const ranges = new WeakMap<VoxelMeta, Map<string, RangeChoice & { level: number }>>()
+
 export function defaultRange(meta: VoxelMeta, name: string): RangeChoice & { level: number } {
+  let known = ranges.get(meta)
+  if (!known) {
+    known = new Map()
+    ranges.set(meta, known)
+  }
+  let range = known.get(name)
+  if (!range) {
+    range = rangeOf(meta, name)
+    known.set(name, range)
+  }
+  return { ...range, range: [...range.range] }
+}
+
+function rangeOf(meta: VoxelMeta, name: string): RangeChoice & { level: number } {
   const image = imageOf(meta, name)
   if (!image) return { range: [0, 1], log: false, level: 0 }
   const full = image.levels.find((l) => l.ranges.every((r) => r !== null)) ?? image.levels.at(-1)
