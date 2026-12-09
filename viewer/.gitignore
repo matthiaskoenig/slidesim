@@ -1,4 +1,5 @@
-node_modules/
+# also a symlink to another checkout's modules (a worktree)
+node_modules
 dist/
 test-results/
 playwright-report/

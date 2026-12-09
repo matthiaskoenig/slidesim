@@ -12,6 +12,11 @@ import type { AddressInfo } from 'node:net'
 import { open, readFile, stat } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
+import { gzip as gzipCallback } from 'node:zlib'
+
+/** gzip off the event loop: a synchronous one held every connection waiting while it ran. */
+const gzip = promisify(gzipCallback)
 
 export interface Served {
   /** The URL of the directory, with a trailing slash. */
@@ -29,6 +34,13 @@ export interface ServeOptions {
   status?: (path: string) => number | undefined
   /** The port (default: a free one). */
   port?: number
+  /**
+   * Answer as GitHub Pages answers a browser: a whole file (and a HEAD) gzipped where the request
+   * accepts gzip (`Content-Encoding: gzip`, the gzipped length), a range of the file's own bytes
+   * (a browser asks a range with `Accept-Encoding: identity`). It answers before `before` and
+   * `status`, which it ignores.
+   */
+  gzip?: boolean
 }
 
 /** The content types by extension; anything else is `application/octet-stream`. */
@@ -65,6 +77,19 @@ export async function serve(root: string, options: ServeOptions = {}): Promise<S
       const file = await fileOf(base, path)
       if (!file || (request.method !== 'GET' && request.method !== 'HEAD')) {
         response.writeHead(file ? 405 : 404).end()
+        return
+      }
+      const accepts = /\bgzip\b/.test(request.headers['accept-encoding'] ?? '')
+      if (options.gzip && accepts && !request.headers.range) {
+        const zipped = await gzip(await readFile(file))
+        const type = TYPES[extname(file)] ?? 'application/octet-stream'
+        response.writeHead(200, {
+          'Content-Length': zipped.length,
+          'Content-Type': type,
+          'Content-Encoding': 'gzip',
+          'Access-Control-Expose-Headers': 'Content-Encoding',
+        })
+        response.end(request.method === 'HEAD' ? undefined : zipped)
         return
       }
       // a range reads its bytes alone: a shard of a store is many megabytes, a chunk a few

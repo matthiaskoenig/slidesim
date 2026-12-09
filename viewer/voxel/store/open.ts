@@ -66,7 +66,13 @@ export async function openVoxelStore(
       : source.name
   const store: Store =
     typeof source === 'string'
-      ? new zarr.FetchStore(href, options.fetch ? { fetch: options.fetch } : {})
+      ? // a shard's index by a suffix range (`bytes=-n`), not by a HEAD's length: a host that
+        // gzips its files (GitHub Pages) answers a HEAD with the gzipped length, while the
+        // browser asks a range for the file's own bytes (`Accept-Encoding: identity`)
+        new zarr.FetchStore(href, {
+          useSuffixRequest: true,
+          ...(options.fetch ? { fetch: options.fetch } : {}),
+        })
       : new FolderStore(source)
   const error = (message: string): Error => new Error(`the store at ${href}: ${message}`)
   const root = zarr.root(store)

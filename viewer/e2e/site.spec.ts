@@ -76,6 +76,8 @@ let dir: string
 /** The folder GitHub Pages serves: the site under `slidesim/`. */
 let site: string
 let server: Served
+/** The site served as GitHub Pages serves it (`serve`'s `gzip`). */
+let pages: Served
 
 test.beforeAll(async () => {
   test.setTimeout(3 * BUNDLE_MS + 60_000)
@@ -156,10 +158,14 @@ test.beforeAll(async () => {
     pixel: () => SLIDE_RGB,
   })
   server = await serve(join(dir, 'pages'))
+  // the same site as GitHub Pages serves it to a browser: whole files gzipped (their HEAD's
+  // length the gzipped one), ranges of the files' own bytes
+  pages = await serve(join(dir, 'pages'), { gzip: true })
 })
 
 test.afterAll(async () => {
   await server.close()
+  await pages.close()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -537,7 +543,8 @@ test('the vessel example opens in the 3D view', async ({ page }) => {
 test('the voxel viewer opens its example', async ({ page }) => {
   test.setTimeout(120_000)
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.goto(`${server.url}slidesim/viewer/voxel/`)
+  // on GitHub Pages: a shard's index is read by a suffix range, not by a HEAD's gzipped length
+  await page.goto(`${pages.url}slidesim/viewer/voxel/`)
   await expect(page).toHaveTitle('Voxel viewer - Viewer - slidesim')
   await expect(page.getByRole('link', { name: 'about the voxel viewer' })).toHaveAttribute(
     'href',

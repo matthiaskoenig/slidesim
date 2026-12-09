@@ -178,6 +178,25 @@ describe('voxel store', () => {
     expect(await suffix.text()).toBe(whole.slice(-5))
   })
 
+  test('a_host_as_github_pages_gives_a_head_the_gzipped_length_and_a_suffix_the_file_s_bytes', async () => {
+    // the server's Pages mode, as the site test uses it: why a shard's index is read by a suffix
+    const pages = await serve(dir, { gzip: true })
+    try {
+      const key = `${pages.url}result.zarr/zarr.json`
+      const whole = await readFile(join(dir, 'result.zarr', 'zarr.json'))
+      const head = await fetch(key, { method: 'HEAD', headers: { 'Accept-Encoding': 'gzip' } })
+      expect(head.headers.get('content-encoding')).toBe('gzip')
+      expect(Number(head.headers.get('content-length'))).not.toBe(whole.length)
+      const suffix = await fetch(key, {
+        headers: { Range: 'bytes=-5', 'Accept-Encoding': 'identity' },
+      })
+      expect(suffix.status).toBe(206)
+      expect(Buffer.from(await suffix.arrayBuffer())).toEqual(whole.subarray(whole.length - 5))
+    } finally {
+      await pages.close()
+    }
+  })
+
   test('today_s_viewer_refuses_result_3_with_a_link', async () => {
     // the viewer of result/2 names the voxel viewer's page for the store
     await expect(openZarrResult(url)).rejects.toThrow(/voxel viewer \(voxel\.html\?store=/)

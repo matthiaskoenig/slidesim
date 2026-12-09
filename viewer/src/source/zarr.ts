@@ -44,7 +44,12 @@ export async function openZarrResult(
   options: ZarrSourceOptions = {},
 ): Promise<ResultSource> {
   const href = absolute(url)
-  const store = new zarr.FetchStore(href, options.fetch ? { fetch: options.fetch } : {})
+  // a shard's index by a suffix range, not by a HEAD's length: a host that gzips (GitHub Pages)
+  // reports the gzipped length (docs/viewer.md)
+  const store = new zarr.FetchStore(href, {
+    useSuffixRequest: true,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  })
   const root = zarr.root(store)
   let meta = await readMeta(store, href)
   const T = meta.times.length
