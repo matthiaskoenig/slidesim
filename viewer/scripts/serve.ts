@@ -37,7 +37,8 @@ export interface ServeOptions {
   /**
    * Answer as GitHub Pages answers a browser: a whole file (and a HEAD) gzipped where the request
    * accepts gzip (`Content-Encoding: gzip`, the gzipped length), a range of the file's own bytes
-   * (a browser asks a range with `Accept-Encoding: identity`).
+   * (a browser asks a range with `Accept-Encoding: identity`). It answers before `before` and
+   * `status`, which it ignores.
    */
   gzip?: boolean
 }
