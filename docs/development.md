@@ -128,6 +128,25 @@ with `SLIDESIM_POISON_FREED=1 SLIDESIM_REQUIRE_CUDA=1 cargo nextest run -p voxel
 the engine is then set to all ones when it is freed, so a kernel which reads a buffer after its
 free fails its test instead of reading what the memory still held.
 
+To check the engine's device memory accesses, run the CUDA test binaries under NVIDIA's
+compute-sanitizer on hu-gpu, `/usr/local/cuda-13.0/bin/compute-sanitizer` (2025.3.1; the older
+one of Ubuntu's package does not run with driver 580): build them with
+`cargo test -p voxel --no-run`, then, from `crates/voxel`, run each binary cargo prints as
+`Executable` (not through cargo, which the sanitizer would watch instead) on one free card with
+`SLIDESIM_REQUIRE_CUDA=1 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=<card>
+compute-sanitizer --tool memcheck --leak-check full --error-exitcode 99 <binary> --test-threads=1`,
+for the binaries sweep_cuda, perfusion_cuda, run_cuda, device_plan, observe_cuda, cells_cuda,
+bile_cuda, exit_cuda, residual and perfusion and the library's (about 1.5 h together); then
+`--tool racecheck` and `--tool synccheck` on sweep_cuda and observe_cuda and `--tool initcheck` on
+sweep_cuda, device_plan and run_cuda. The ignored (heavy) tests stay out. With one card the
+sanitizer counts one error in cells_cuda, the `CUDA_ERROR_INVALID_DEVICE` of
+`the_cells_refuse_a_bile_on_another_card`'s look for a second card (it then skips); under
+initcheck `the_device_plan_peaks_within_100_bytes_per_voxel` fails, as initcheck's own device
+memory raises the peak it measures (115 bytes per voxel against 86.5 without). Racecheck takes hours
+on a perfusion at 400 um: limit it to the kernels under test with
+`--kernel-name 'regex=^(sums|groups)$'` or leave the solver's out with `--kernel-name-exclude`
+(`--kernel-regex kns=a|b` matches the text `a|b` and checks no kernel).
+
 `.config/nextest.toml` gives each test its CPUs (`threads-required`): one, or for a test which
 starts `mpiexec` or runs on several threads the most processes times threads it runs at once, so
 that on as many test threads as CPUs the tests never take more CPUs than there are (MPI processes
