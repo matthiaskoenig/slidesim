@@ -236,9 +236,8 @@ fn a_tissue_component_without_a_biliary_ball_secretes_nothing() {
     close_plane(&mut problem, axis, layer);
     let beyond = |v: usize| (grid.ijk(v)[axis] >= layer) == above;
     let cut = secreting(&blood, &problem);
-    let tissue = problem.fractions.tissue_values();
     for v in 0..grid.len() {
-        let wet = tissue[v] > 0.0 && !beyond(v);
+        let wet = problem.fractions.tissue(v) > 0.0 && !beyond(v);
         assert_eq!(bit(&cut.voxels, v), wet, "voxel {v}");
     }
     let dry = tissue_um3(&problem, beyond);
@@ -254,11 +253,19 @@ fn a_tissue_component_without_a_biliary_ball_secretes_nothing() {
             assert_eq!(faces[v], 0.0, "voxel {v}, axis {d}");
         }
         let sink = blood_problem.volume_source.as_ref().unwrap();
-        assert_eq!(sink.at(v, tissue[v], volume), 0.0, "voxel {v}");
+        assert_eq!(
+            sink.at(v, bile_problem.fractions.tissue(v), volume),
+            0.0,
+            "voxel {v}"
+        );
     }
     let bile_flow = solve("bile, cut", &bile_problem, &ONE, Precision::Double);
     for (v, p) in bile_flow.tissue_pa.iter().enumerate() {
-        assert_eq!(p.is_nan(), tissue[v] == 0.0 || beyond(v), "voxel {v}: {p}");
+        assert_eq!(
+            p.is_nan(),
+            bile_problem.fractions.tissue(v) == 0.0 || beyond(v),
+            "voxel {v}: {p}"
+        );
     }
     let blood_flow = solve("blood, cut", &blood_problem, &ONE, Precision::Double);
     let secreted = s * tissue_um3(&blood_problem, |v| !beyond(v));
@@ -363,9 +370,8 @@ fn tissue_the_blood_does_not_reach_secretes_nothing() {
         (0..3).all(|d| lowest[d] <= ijk[d] && ijk[d] <= highest[d])
     };
     let cut = secreting(&blood, &problem);
-    let tissue = problem.fractions.tissue_values();
     for v in 0..grid.len() {
-        let wet = tissue[v] > 0.0 && !beyond(v);
+        let wet = problem.fractions.tissue(v) > 0.0 && !beyond(v);
         assert_eq!(bit(&cut.voxels, v), wet, "voxel {v}");
     }
     let dry = tissue_um3(&problem, beyond);
@@ -380,7 +386,7 @@ fn tissue_the_blood_does_not_reach_secretes_nothing() {
     // Inside the box the bile's pressure is an unknown at B's balls alone, with no source.
     let of_bile = links(&bile_problem);
     for (v, p) in bile_flow.tissue_pa.iter().enumerate() {
-        let unknown = tissue[v] > 0.0 && (!beyond(v) || of_bile[v]);
+        let unknown = bile_problem.fractions.tissue(v) > 0.0 && (!beyond(v) || of_bile[v]);
         assert_eq!(!p.is_nan(), unknown, "voxel {v}: {p}");
     }
     let secreted = s * tissue_um3(&bile_problem, |v| !beyond(v));

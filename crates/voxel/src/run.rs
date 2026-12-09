@@ -400,8 +400,7 @@ fn run_solving_to(
                 cells,
                 observe,
                 precision,
-                free,
-                total,
+                [free, total],
             )?;
             // The observation's program built and its arrays made on the device now, before the
             // perfusion: a compiler which fails or arrays which do not fit stop the run before

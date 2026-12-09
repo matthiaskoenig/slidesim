@@ -54,15 +54,14 @@ pub(super) fn phase_tags(terminals: VoxelTerminals, phase: Phase) -> Vec<String>
 
 /// Checks, from the assembled problems before they are solved, the blood's `problem` and with
 /// the bile phase the bile's `bile`, that the run's parts on the device fit its free memory
-/// `free` of its `total` in `precision`, and returns whether their flows store the well links,
-/// which they do wherever that leaves a tenth of the card free ([`ensure_run_fits`]): each
-/// phase's perfusion solve
-/// ([`solve_bytes`]), the build of its flows and the transports of its fields of `fields`, the
-/// bile's solve and build beside the blood's flows, the cells of the cell model `cells` where the
-/// run has them and the observation of the counts `observe` where it takes curves, which the run
-/// makes before the perfusion. Every field's transport has the same cells and faces on its
-/// phase's flows, and the run holds them all at once with the cells and the observation, from
-/// the cells' start to the end of the steps.
+/// `free` of the card's `total` in `precision`, and returns whether their flows store the well
+/// links, which they do wherever that leaves a tenth of the card free ([`ensure_run_fits`]): each
+/// phase's perfusion solve ([`solve_bytes`]), the build of its flows and the transports of its
+/// fields of `fields`, the bile's solve and build beside the blood's flows, the cells of the cell
+/// model `cells` where the run has them and the observation of the counts `observe` where it takes
+/// curves, which the run makes before the perfusion. Every field's transport has the same cells
+/// and faces on its phase's flows, and the run holds them all at once with the cells and the
+/// observation, from the cells' start to the end of the steps.
 ///
 /// Errors: [`VoxelError::Memory`] naming the part of the run of the largest need, the cells and
 /// the observation, where it does not fit.
@@ -73,8 +72,7 @@ pub(super) fn ensure_fields_fit(
     cells: Option<&CellModel>,
     observe: Option<ObserveSizes>,
     precision: Precision,
-    free: u64,
-    total: u64,
+    [free, total]: [u64; 2],
 ) -> Result<bool, VoxelError> {
     let of_phase = |phase: Phase| -> Vec<&str> {
         (fields.iter().filter(|f| f.phase == phase))
@@ -846,7 +844,6 @@ mod tests {
                 );
                 let fields = [ged.clone()];
                 let fit = |bile, free| {
-                    let observe = observe;
                     ensure_fields_fit(
                         blood_problem,
                         bile,
@@ -854,8 +851,7 @@ mod tests {
                         None,
                         observe,
                         precision,
-                        free,
-                        free,
+                        [free, free],
                     )
                 };
                 assert!(fit(Some(bile_problem), need).is_ok());
@@ -902,8 +898,7 @@ mod tests {
                         None,
                         observe,
                         precision,
-                        free,
-                        free,
+                        [free, free],
                     )
                 };
                 assert!(fit(need).is_ok());
