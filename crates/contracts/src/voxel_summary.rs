@@ -5,10 +5,9 @@
 //! residual and imbalance; with the bile phase the bile's solve and the fluid balance), the
 //! transport of each field (its phase, its step, the step's diffusion bound, the steps taken, the
 //! depth of its sweep, how it holds the well links, its Courant number, its balance and timings),
-//! the
-//! cells coupled to a field (the model, its split steps and their integration), the observation
-//! (the regions of the curves, the MRI's level, the lumen map) and the wall time of each phase.
-//! Units: flows um^3/s, pressures Pa, times s.
+//! the cells coupled to a field (the model, its split steps and their integration), the
+//! observation (the regions of the curves, the MRI's level, the lumen map) and the wall time of
+//! each phase. Units: flows um^3/s, pressures Pa, times s.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
