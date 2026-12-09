@@ -1,4 +1,4 @@
-// A static HTTP server of a directory on 127.0.0.1: the tests read their stores and slides over
+// A static HTTP server of a directory on 127.0.0.1 (byte ranges too, as a sharded store is read): the tests read their stores and slides over
 // HTTP with it, as the viewer does, and serve the live page's bundle with it as GitHub Pages
 // would (without the headers of cross-origin isolation); `node scripts/serve.ts <directory>
 // <port>` serves a local store or slide to the viewer (docs/viewer.md) until stopped. GET and
@@ -9,7 +9,7 @@
 // makes likely.
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { readFile, stat } from 'node:fs/promises'
+import { open, readFile, stat } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -67,6 +67,32 @@ export async function serve(root: string, options: ServeOptions = {}): Promise<S
         response.writeHead(file ? 405 : 404).end()
         return
       }
+      // a range reads its bytes alone: a shard of a store is many megabytes, a chunk a few
+      const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? '')
+      if (range && (range[1] !== '' || range[2] !== '') && !options.before && !options.status) {
+        const n = (await stat(file)).size
+        const start = range[1] === '' ? Math.max(0, n - Number(range[2])) : Number(range[1])
+        const end = range[1] === '' || range[2] === '' ? n - 1 : Math.min(n - 1, Number(range[2]))
+        if (start > end || start >= n) {
+          response.writeHead(416, { 'Content-Range': `bytes */${String(n)}` }).end()
+          return
+        }
+        const handle = await open(file, 'r')
+        const part = Buffer.alloc(end - start + 1)
+        try {
+          await handle.read(part, 0, part.length, start)
+        } finally {
+          await handle.close()
+        }
+        response.writeHead(206, {
+          'Content-Length': part.length,
+          'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream',
+          'Content-Range': `bytes ${String(start)}-${String(end)}/${String(n)}`,
+          'Access-Control-Expose-Headers': 'Content-Range',
+        })
+        response.end(request.method === 'HEAD' ? undefined : part)
+        return
+      }
       const body = await readFile(file)
       await options.before?.(path)
       const status = options.status?.(path)
@@ -74,10 +100,28 @@ export async function serve(root: string, options: ServeOptions = {}): Promise<S
         response.writeHead(status).end()
         return
       }
-      response.writeHead(200, {
-        'Content-Length': body.length,
-        'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream',
-      })
+      const type = TYPES[extname(file)] ?? 'application/octet-stream'
+      // a range (`bytes=a-b` or `bytes=-n`), as a sharded store's chunks are read
+      const asked = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? '')
+      if (asked && (asked[1] !== '' || asked[2] !== '')) {
+        const n = body.length
+        const start = asked[1] === '' ? Math.max(0, n - Number(asked[2])) : Number(asked[1])
+        const end = asked[1] === '' || asked[2] === '' ? n - 1 : Math.min(n - 1, Number(asked[2]))
+        if (start > end || start >= n) {
+          response.writeHead(416, { 'Content-Range': `bytes */${String(n)}` }).end()
+          return
+        }
+        const part = body.subarray(start, end + 1)
+        response.writeHead(206, {
+          'Content-Length': part.length,
+          'Content-Type': type,
+          'Content-Range': `bytes ${String(start)}-${String(end)}/${String(n)}`,
+          'Access-Control-Expose-Headers': 'Content-Range',
+        })
+        response.end(request.method === 'HEAD' ? undefined : part)
+        return
+      }
+      response.writeHead(200, { 'Content-Length': body.length, 'Content-Type': type })
       response.end(request.method === 'HEAD' ? undefined : body)
     })().catch((error: unknown) => {
       response.writeHead(500).end(String(error))

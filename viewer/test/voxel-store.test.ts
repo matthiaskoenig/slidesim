@@ -166,6 +166,18 @@ describe('voxel store', () => {
     expect(await store.chunk('ged', 0, 1, [1, 0, 0])).toBe('absent')
   })
 
+  test('the_test_server_answers_a_range_with_206', async () => {
+    // a sharded store reads its chunks as byte ranges of a shard (the engine's stores)
+    const key = `${url}/zarr.json`
+    const whole = await (await fetch(key)).text()
+    const part = await fetch(key, { headers: { Range: 'bytes=2-9' } })
+    expect(part.status).toBe(206)
+    expect(part.headers.get('content-range')).toBe(`bytes 2-9/${String(whole.length)}`)
+    expect(await part.text()).toBe(whole.slice(2, 10))
+    const suffix = await fetch(key, { headers: { Range: 'bytes=-5' } })
+    expect(await suffix.text()).toBe(whole.slice(-5))
+  })
+
   test('today_s_viewer_refuses_result_3_with_a_link', async () => {
     // the viewer of result/2 names the voxel viewer's page for the store
     await expect(openZarrResult(url)).rejects.toThrow(/voxel viewer \(voxel\.html\?store=/)

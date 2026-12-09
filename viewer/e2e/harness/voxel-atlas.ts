@@ -47,7 +47,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 window.atlas = {
   async init(budgetBytes) {
     device = await acquireDevice()
-    atlas = new Atlas(device, budgetBytes)
+    atlas = await Atlas.create(device, budgetBytes)
   },
   table(dims, minUm, voxelUm) {
     if (!device) throw new Error('init first')

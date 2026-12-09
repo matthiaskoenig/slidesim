@@ -103,7 +103,7 @@ async function draw(
 window.slice = {
   async init(kind) {
     device = await acquireDevice()
-    atlas = new Atlas(device, 8 * 1024 ** 2)
+    atlas = await Atlas.create(device, 8 * 1024 ** 2)
     field = fields[kind]
     table = new PageTable(device, 'slice', [{ dims: DIMS }, { dims: [64, 32, 4] }], [0, 0, 0], 1)
   },

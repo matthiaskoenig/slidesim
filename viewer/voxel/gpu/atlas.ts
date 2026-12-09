@@ -126,18 +126,39 @@ export class Atlas {
     { table: PageTable; level: number; brick: [number, number, number] }
   >()
 
-  constructor(device: GPUDevice, budgetBytes: number) {
+  private constructor(device: GPUDevice, texture: GPUTexture, axes: [number, number, number]) {
     this.device = device
-    const layout = slotLayout(budgetBytes)
-    this.axes = layout.axes
-    this.#slots = new SlotAllocator(layout.slots)
-    this.texture = device.createTexture({
-      label: 'voxel atlas',
-      dimension: '3d',
-      format: 'r32float',
-      size: [layout.axes[0] * BRICK, layout.axes[1] * BRICK, layout.axes[2] * BRICK],
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-    })
+    this.texture = texture
+    this.axes = axes
+    this.#slots = new SlotAllocator(axes[0] * axes[1] * axes[2])
+  }
+
+  /**
+   * An atlas of at most `budgetBytes`: where the GPU refuses the texture (out of memory), the
+   * largest half of the budget it accepts, down to one brick.
+   */
+  static async create(device: GPUDevice, budgetBytes: number): Promise<Atlas> {
+    let budget = budgetBytes
+    for (;;) {
+      const { axes } = slotLayout(budget)
+      device.pushErrorScope('out-of-memory')
+      device.pushErrorScope('validation')
+      const texture = device.createTexture({
+        label: 'voxel atlas',
+        dimension: '3d',
+        format: 'r32float',
+        size: [axes[0] * BRICK, axes[1] * BRICK, axes[2] * BRICK],
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      const invalid = await device.popErrorScope()
+      const oom = await device.popErrorScope()
+      const slots = axes[0] * axes[1] * axes[2]
+      if (!invalid && !oom) return new Atlas(device, texture, axes)
+      texture.destroy()
+      if (slots <= 1)
+        throw new Error(`the GPU refuses an atlas of one brick: ${(invalid ?? oom)?.message ?? ''}`)
+      budget = (slots * BRICK ** 3 * 4) / 2
+    }
   }
 
   get slots(): number {

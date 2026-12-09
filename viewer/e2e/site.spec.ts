@@ -23,6 +23,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { PNG } from 'pngjs'
 import { fixtureBox3d, fixtureGrid, writeFixtureResult } from '../scripts/fixture-result'
 import { SLIDE_UM_PER_PX, writeFixtureSlide, type Rgb } from '../scripts/fixture-slide'
+import { fixtureVoxel } from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
 import { tagColour, tagNamesOf } from '../src/gpu/style'
 import { box3 } from '../src/slice/plane'
@@ -41,6 +42,8 @@ const SITE3D_STORE_ENV = 'SLIDESIM_VIEWER_SITE3D_STORE'
  * result.zarr of the release asset the docs workflow downloads), else a 3D fixture standing in for
  * it, with its times and its walls. */
 const VESSELS_STORE_ENV = 'SLIDESIM_VIEWER_SITE_VESSELS_STORE'
+/** The store of the voxel viewer's page (a result/3 store), as the docs workflow bundles it. */
+const VOXEL_STORE_ENV = 'SLIDESIM_VIEWER_SITE_VOXEL_STORE'
 /** The output times of the vessel tree example, s, and the walls of its block. */
 const VESSELS_TIMES = [0, 5, 15, 30, 60, 120, 300]
 const VESSELS_WALLS = ['A_terminal', 'P_terminal', 'V_terminal', 'block']
@@ -104,6 +107,28 @@ test.beforeAll(async () => {
       walls: VESSELS_WALLS.map((name, k) => ({ name, i: 2 * k + 1 })),
     }))
   await bundle(join(site, 'viewer'), 'vessels', vessels)
+  const voxel =
+    process.env[VOXEL_STORE_ENV] ??
+    (await (async () => {
+      const store = join(dir, 'voxel', 'result.zarr')
+      await fixtureVoxel(store, {
+        grid: { minUm: [0, 0, 0], voxelUm: 1000, dims: [100, 100, 20] },
+        times: [0, 60, 120],
+        fields: [{ name: 'ged', levels: 2, value: (_l, t, x) => 0.001 * x * (t + 1), units: 'mM' }],
+        // the vessels and the totals, as every run of the engine writes them
+        vessels: {
+          start: [0, 0, 0],
+          end: [50_000, 50_000, 10_000],
+          radius: [500],
+          tree: [0],
+          trees: ['A', 'P', 'V'],
+          values: { ged: (t) => t },
+        },
+        totals: { time: [0, 60, 120], series: { 'ged.residual': [0, 0, 0] } },
+      })
+      return store
+    })())
+  await bundle(join(site, 'viewer'), 'voxel', voxel)
   await writeFixtureResult(join(site, 'stores/other'), {
     ...grid,
     times: OTHER_TIMES,
@@ -507,4 +532,26 @@ test('the vessel example opens in the 3D view', async ({ page }) => {
   // the example's view stays out of the URL (the fixture's first variable, not the page's, in
   // it)
   expect(new URL(page.url()).search).toBe(real ? '' : '?vars=S')
+})
+
+test('the voxel viewer opens its example', async ({ page }) => {
+  test.setTimeout(120_000)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto(`${server.url}slidesim/viewer/voxel/`)
+  await expect(page).toHaveTitle('Voxel viewer - Viewer - slidesim')
+  await expect(page.getByRole('link', { name: 'about the voxel viewer' })).toHaveAttribute(
+    'href',
+    '../#the-voxel-viewer',
+  )
+  await page.waitForFunction(() => window.voxelViewer?.ready === true, null, { timeout: 60_000 })
+  await page.waitForFunction(
+    () => {
+      const s = window.voxelViewer?.stats()
+      return s?.loading === 0 && s.resident > 0 && s.frames > 0
+    },
+    null,
+    { timeout: 60_000 },
+  )
+  const state = await page.evaluate(() => window.voxelViewer?.state())
+  expect(state?.panels[0]?.view).toBe('volume')
 })

@@ -201,19 +201,16 @@ selection, level 1 at every output time and level 0 at 0, 600, 1200 and 1800 s: 
 
 ## Reading the pyramids
 
-!!! info "Planned"
-
-    A 3D viewer of `result/3` is planned.
-
-A viewer opens a store as it opens an OME-Zarr slide and reads chunks as bricks. Per frame it
+The voxel viewer ([Viewer](../../viewer.md#the-voxel-viewer), `viewer/voxel/`) reads a store this
+way. It opens a store as it opens an OME-Zarr slide and reads chunks as bricks. Per frame it
 picks for each visible region the level whose voxel projects to about one screen pixel, requests
 the missing bricks nearest first and draws with the best bricks already loaded (the coarsest
 level the time holds is loaded first, so a frame never waits): zooming into a region of the
 liver loads finer bricks of that region, as zooming into a slide loads finer tiles. A level the
 time does not hold (`voxel.images` writes the image there from a coarser level) is never
 requested, and at a time that holds no level of an image the image is not drawn: the viewer
-says it is not written at that time. Today's viewer reads `result/2` alone: it refuses a
-`result/3` store, saying it does not read the voxel engine's stores yet.
+says it is not written at that time. The viewer of `result/2` refuses a `result/3` store and names
+the voxel viewer's page for it.
 
 ## References
 

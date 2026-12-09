@@ -44,6 +44,14 @@ export interface PanelView {
 }
 
 export interface EngineStats {
+  /** The durations of the last frames that drew, from their start to the GPU done, ms. */
+  frameMs: number[]
+  /** The times of the last bricks from their request to their arrival, ms. */
+  brickMs: number[]
+  /** When the first frame with a brick resident drew, ms after the engine was made. */
+  firstPicture: number | undefined
+  /** The bytes of the atlas on the GPU. */
+  atlasBytes: number
   /** Bricks on the GPU. */
   resident: number
   /** Bricks in flight. */
@@ -53,6 +61,8 @@ export interface EngineStats {
   /** Vessel pieces drawn in the last frame. */
   vessels: number
   failed: number
+  /** Why the last brick failed. */
+  lastFailure: string
 }
 
 interface PanelGpu {
@@ -65,7 +75,16 @@ interface PanelGpu {
   last: string
   /** The finest level the panel draws now (its note). */
   level: number
+  /** The camera of the last frame: a change starts a move. */
+  cameraKey: string
+  /** While the camera moves (until this time, ms), the volume draws coarser and faster. */
+  movingUntil: number
 }
+
+/** How long after the camera's last change it counts as moving, ms. */
+const MOVING_MS = 250
+/** The levels a moving volume draws coarser than at rest. */
+const MOVING_LEVELS = 2
 
 /** The grid's box, um. */
 export function gridBox(meta: VoxelMeta): Box3 {
@@ -92,16 +111,31 @@ export class VoxelEngine {
   readonly #vesselValues = new Map<string, Float32Array | undefined>()
   readonly #format: GPUTextureFormat
   #frames = 0
+  readonly #frameMs: number[] = []
+  /** How long the last bricks took from their request to their arrival, ms. */
+  readonly #brickMs: number[] = []
+  readonly #made = performance.now()
+  #firstPicture: number | undefined
   #dirty = true
+  /** A camera moved in the last frame. */
+  #moving = false
   #failed = 0
+  #lastFailure = ''
 
-  private constructor(device: GPUDevice, budgetBytes: number) {
+  private constructor(device: GPUDevice, atlas: Atlas) {
     this.device = device
-    this.atlas = new Atlas(device, budgetBytes)
+    this.atlas = atlas
     this.#format = navigator.gpu.getPreferredCanvasFormat()
     this.#pool = new DecodePool()
     this.#scheduler = new BrickScheduler({
-      load: (k, signal) => this.#pool.load(k, signal),
+      load: (k, signal) => {
+        const start = performance.now()
+        return this.#pool.load(k, signal).then((data) => {
+          this.#brickMs.push(performance.now() - start)
+          if (this.#brickMs.length > 400) this.#brickMs.shift()
+          return data
+        })
+      },
       maxInFlight: 2 * this.#pool.size + 2,
       resident: (id) => this.#resident(id),
       onBrick: (k, data) => {
@@ -109,15 +143,16 @@ export class VoxelEngine {
         this.#arrivedIds.add(brickId(k))
         this.#dirty = true
       },
-      onFailed: () => {
+      onFailed: (_k, error) => {
         this.#failed++
+        this.#lastFailure = error.message
       },
     })
   }
 
   static async create(budgetBytes: number): Promise<VoxelEngine> {
     const device = await shareDevice()
-    return new VoxelEngine(device, budgetBytes)
+    return new VoxelEngine(device, await Atlas.create(device, budgetBytes))
   }
 
   async addStore(source: string | FileSystemDirectoryHandle): Promise<number> {
@@ -125,7 +160,8 @@ export class VoxelEngine {
     const index = this.stores.length
     this.stores.push(store)
     this.#sources.push(source)
-    this.#pool.register(index, source)
+    // a URL as the store resolved it: a relative one would resolve against the workers' module
+    this.#pool.register(index, typeof source === 'string' ? store.meta.href : source)
     this.#dirty = true
     return index
   }
@@ -134,12 +170,30 @@ export class VoxelEngine {
     let vessels = 0
     for (const p of this.#panels.values()) vessels = Math.max(vessels, p.vessels.count)
     return {
+      frameMs: [...this.#frameMs],
+      brickMs: [...this.#brickMs],
+      firstPicture: this.#firstPicture,
+      atlasBytes: this.atlas.bytes,
       resident: this.atlas.used,
       loading: this.#scheduler.loading + this.#arrived.length,
       frames: this.#frames,
       vessels,
       failed: this.#failed,
+      lastFailure: this.#lastFailure,
     }
+  }
+
+  /** The bricks of image `image` of store `store` at `time` on the GPU (resident). */
+  residentAt(store: number, image: string, time: number): number {
+    const table = this.#tables.get(this.#tableKey(store, image, time))
+    if (!table) return 0
+    let n = 0
+    table.levels.forEach((l, level) => {
+      for (let z = 0; z < l.bricks[2]; z++)
+        for (let y = 0; y < l.bricks[1]; y++)
+          for (let x = 0; x < l.bricks[0]; x++) if (this.atlas.has(table, level, [x, y, z])) n++
+    })
+    return n
   }
 
   /** The level panel `id` draws now. */
@@ -160,6 +214,8 @@ export class VoxelEngine {
       vesselsKey: '',
       last: '',
       level: 0,
+      cameraKey: '',
+      movingUntil: 0,
     })
     this.#dirty = true
   }
@@ -289,6 +345,9 @@ export class VoxelEngine {
   /** One frame of the panels `views` (by id): wants, uploads, draws. */
   frame(views: Map<number, PanelView>, prefetch: Map<number, PanelView>): void {
     this.#frames++
+    const frameStart = performance.now()
+    let drew = false
+    let anyMoving = false
     const wanted: BrickKey[] = []
     const levels = new Map<number, number>()
     for (const [id, view] of views) {
@@ -305,10 +364,26 @@ export class VoxelEngine {
       wanted.push(...this.#wanted(view, p.canvas.width, p.canvas.height).keys.slice(0, 64))
     }
     const unique = new Map(wanted.map((k) => [brickId(k), k]))
-    this.#scheduler.want([...unique.values()])
-    // uploads within about 6 ms
+    // every panel's coarsest bricks before any panel's finer ones (a stable sort keeps each
+    // level's order: the panels in turn, nearest first), then the next time's
+    const shown = [...unique.values()]
+    const order = new Map(shown.map((k, i) => [k, i]))
+    const now = new Set([...views.values()].map((v) => v.time))
+    shown.sort((a, b) => {
+      const pa = now.has(a.time) ? 0 : 1
+      const pb = now.has(b.time) ? 0 : 1
+      if (pa !== pb) return pa - pb
+      if (a.level !== b.level) return b.level - a.level
+      return (order.get(a) ?? 0) - (order.get(b) ?? 0)
+    })
+    // never more than the atlas holds (with room to turn over): the finest and the next time's
+    // bricks past it wait; coarser levels stand in for them
+    const fit = shown.slice(0, Math.max(1, Math.floor(0.9 * this.atlas.slots)))
+    this.#scheduler.want(fit)
+    // uploads within about 6 ms while a camera moves (the frame stays smooth), 14 ms at rest
     const start = performance.now()
-    while (this.#arrived.length > 0 && performance.now() - start < 6) {
+    const uploadMs = this.#moving ? 6 : 14
+    while (this.#arrived.length > 0 && performance.now() - start < uploadMs) {
       const next = this.#arrived.shift()
       if (!next) break
       this.#arrivedIds.delete(brickId(next.k))
@@ -330,7 +405,7 @@ export class VoxelEngine {
       this.#dirty = true
     }
     // the bricks wanted now are drawn now: they keep their slots
-    for (const k of unique.values()) {
+    for (const k of fit) {
       const table = this.#tables.get(this.#tableKey(k.store, k.image, k.time))
       if (table) this.atlas.touch(table, k.level, [k.x, k.y, k.z], this.#frames)
     }
@@ -339,15 +414,39 @@ export class VoxelEngine {
       if (!p) continue
       const finest = levels.get(id) ?? 0
       p.level = finest
-      const key = JSON.stringify([view, p.canvas.width, p.canvas.height, finest])
+      const camera = JSON.stringify([view.orbit, view.zoom, view.slicePos, view.axis, view.view])
+      const now = performance.now()
+      if (camera !== p.cameraKey) {
+        if (p.cameraKey !== '') p.movingUntil = now + MOVING_MS
+        p.cameraKey = camera
+      }
+      const moving = now < p.movingUntil
+      if (moving) anyMoving = true
+      const key = JSON.stringify([view, p.canvas.width, p.canvas.height, finest, moving])
       if (!this.#dirty && key === p.last) continue
       p.last = key
-      this.#draw(p, view, finest)
+      this.#draw(p, view, finest, moving)
+      drew = true
     }
-    this.#dirty = this.#arrived.length > 0 || this.#scheduler.loading > 0
+    this.#dirty = this.#arrived.length > 0 || this.#scheduler.loading > 0 || anyMoving
+    this.#moving = anyMoving
+    if (drew) {
+      const resident = this.atlas.used > 0
+      this.device.queue.onSubmittedWorkDone().then(
+        () => {
+          const now = performance.now()
+          this.#frameMs.push(now - frameStart)
+          if (this.#frameMs.length > 600) this.#frameMs.shift()
+          if (resident && this.#firstPicture === undefined) this.#firstPicture = now - this.#made
+        },
+        (error: unknown) => {
+          this.#lastFailure = `a frame: ${String(error)}`
+        },
+      )
+    }
   }
 
-  #draw(p: PanelGpu, view: PanelView, finest: number): void {
+  #draw(p: PanelGpu, view: PanelView, finest: number, moving: boolean): void {
     const table = this.table(view.store, view.image, view.time)
     const viewProj = this.viewProj(view, p.canvas.width, p.canvas.height)
     const encoder = this.device.createCommandEncoder({ label: 'voxel frame' })
@@ -380,13 +479,14 @@ export class VoxelEngine {
           table,
           viewProj,
           viewport: [p.canvas.width, p.canvas.height],
-          finest,
+          // moving: coarser levels and a longer step; at rest the finest the view wants
+          finest: moving ? Math.min(table.levels.length - 1, finest + MOVING_LEVELS) : finest,
           range: view.range,
           log: view.log,
           colormap: view.colormap,
           opacity: view.opacity,
           mode: 'composite',
-          moving: false,
+          moving,
         })
       }
     }

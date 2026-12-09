@@ -1,7 +1,8 @@
 // The default colour range of an image: over all output times, from the per-level ranges the store
 // records (no voxel read), of the finest level written at every time (the closest to the data);
-// a log scale where the positive values span more than three decades, its low end at most six
-// decades below the high end.
+// a log scale where the typical output time's positive values span more than three decades (a few
+// early times of tiny values, a bolus arriving, do not decide it), its low end at most six decades
+// below the high end.
 import { imageOf, type VoxelMeta } from '../store/meta'
 
 export interface RangeChoice {
@@ -17,14 +18,21 @@ export function defaultRange(meta: VoxelMeta, name: string): RangeChoice & { lev
   let lo = Infinity
   let hi = -Infinity
   let positive = Infinity
+  // the decades each time spans: a log scale where the typical time spans more than three
+  const spans: number[] = []
   for (const r of full.ranges) {
     if (!r) continue
     lo = Math.min(lo, r[0])
     hi = Math.max(hi, r[1])
-    if (r[0] > 0) positive = Math.min(positive, r[0])
+    if (r[0] > 0) {
+      positive = Math.min(positive, r[0])
+      spans.push(r[1] / r[0])
+    }
   }
   if (!(lo <= hi)) return { range: [0, 1], log: false, level: full.level }
-  if (hi > 0 && positive < Infinity && hi / positive > 1e3) {
+  spans.sort((a, b) => a - b)
+  const typical = spans[Math.floor((spans.length - 1) / 2)] ?? 0
+  if (hi > 0 && positive < Infinity && typical > 1e3) {
     return { range: [Math.max(positive, hi * 1e-6), hi], log: true, level: full.level }
   }
   return { range: [lo, hi === lo ? lo + 1 : hi], log: false, level: full.level }

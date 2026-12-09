@@ -59,6 +59,20 @@ describe('ranges', () => {
     expect(defaultRange(linear, 'c').log).toBe(false)
   })
 
+  test('a_few_early_times_of_tiny_values_do_not_make_it_log', () => {
+    // a bolus arriving: the first times span many decades, most span two
+    const m = meta([
+      [
+        [0, 0],
+        [1e-39, 0.5],
+        [5e-3, 0.5],
+        [4e-3, 0.5],
+        [6e-3, 0.5],
+      ],
+    ])
+    expect(defaultRange(m, 'c')).toEqual({ range: [0, 0.5], log: false, level: 0 })
+  })
+
   test('a_range_is_written_with_its_scale', () => {
     expect(formatRange([5e-7, 0.5], true)).toBe('5e-7 to 0.5 (log)')
     expect(formatRange([0, 0.8], false)).toBe('0 to 0.8')

@@ -16,7 +16,7 @@ export class DecodePool {
   readonly #pending = new Map<number, Pending>()
   #next = 1
 
-  constructor(size = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1))) {
+  constructor(size = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1))) {
     this.#workers = Array.from({ length: size }, (_, w) => {
       const worker = new DecodeWorker()
       worker.onmessage = (event: MessageEvent<WorkerReply>) => {

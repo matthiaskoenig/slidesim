@@ -265,6 +265,22 @@ const hook = {
     const panel = state.panels[i]
     return panel && engine.value ? engine.value.probe(viewOf(panel), p) : undefined
   },
+  /** The timing gates' moves: the time, a slice, the camera turned by `degrees`. */
+  setTime: (t: number) => {
+    state.time = t
+  },
+  setSlice: (axis: 0 | 1 | 2, um: number) => {
+    state.slice[axis] = um
+  },
+  turn: (degrees: number) => {
+    const m = metas.value[0]
+    if (!m) return
+    const o = state.orbit ?? defaultOrbit(gridBox(m), 1)
+    state.orbit = { ...o, yaw: o.yaw + (degrees * Math.PI) / 180 }
+  },
+  /** Every panel's image has a brick of time `t` on the GPU. */
+  shownAt: (t: number) =>
+    state.panels.every((p) => (engine.value?.residentAt(p.store, p.image, t) ?? 0) > 0),
 }
 
 declare global {
@@ -299,9 +315,9 @@ const course = computed(() => {
 
 onMounted(async () => {
   try {
-    const budget = Number(props.budget ?? 1024)
+    const budget = Number(props.budget ?? 256)
     engine.value = await VoxelEngine.create(
-      (Number.isFinite(budget) && budget > 0 ? budget : 1024) * 1024 ** 2,
+      (Number.isFinite(budget) && budget > 0 ? budget : 256) * 1024 ** 2,
     )
   } catch (err) {
     error.value = String(err instanceof Error ? err.message : err)

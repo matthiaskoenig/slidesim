@@ -84,7 +84,7 @@ async function draw(
 window.voxelVolume = {
   async init(kind) {
     device = await acquireDevice()
-    atlas = new Atlas(device, 8 * 1024 ** 2)
+    atlas = await Atlas.create(device, 8 * 1024 ** 2)
     field = fields[kind]
     table = new PageTable(device, 'volume', [{ dims: DIMS }], [0, 0, 0], 1)
   },
