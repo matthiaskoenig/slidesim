@@ -170,14 +170,15 @@ camera moves, the volume draws two levels coarser. The view state is kept in the
 
 Its timing gates (`viewer/e2e/voxel.perf.ts`, the local `perf` project, on the hepatobiliary runs of
 set 10 at 200 um, 25 million voxels, and at 100 um, 200 million voxels, four panels), on this
-machine's integrated Intel GPU (gen-12lp, Alder Lake):
+machine's integrated Intel GPU (gen-12lp, Alder Lake). A new time is gated on the best of three
+new times: the bricks are fetched and decoded on the CPU, which other processes share:
 
 | Gate                           | Budget | 200 um | 100 um |
 | ------------------------------ | ------ | ------ | ------ |
 | First picture                  | 1 s    | 0.31 s | 0.33 s |
 | Frame while turning            | 16 ms  | 6.4 ms | 5.6 ms |
-| New time, coarse               | 100 ms | 35 ms  | 45 ms  |
-| New time, every brick wanted   | 1 s    | 0.54 s | 0.54 s |
+| New time, coarse               | 100 ms | 43 ms  | 30 ms  |
+| New time, every brick wanted   | 1 s    | 0.35 s | 0.44 s |
 | Slice move, first frame        | 50 ms  | 3.8 ms | 10 ms  |
 | Slice move, every brick wanted | 0.5 s  | 22 ms  | 26 ms  |
 
