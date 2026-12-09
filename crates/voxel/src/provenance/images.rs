@@ -108,29 +108,29 @@ fn constant(coefficient: &Coefficient) -> Option<f64> {
 pub fn field_info(field: &FieldSpec, study: &Study) -> ImageInfo {
     let id = field.id.as_str();
     let phase = phase_name(field.phase);
-    let (place, carrier, share) = match field.phase {
+    let (place, trees, carrier, share) = match field.phase {
         Phase::Blood => (
             "the blood of the tissue's sinusoids",
-            "the blood's perfusion, along the vessel pieces of the trees A, P and V and through \
-             the tissue",
+            "A, P and V",
+            "the blood's perfusion",
             constant(&field.porosity).map(|phi| ("porosity", phi)),
         ),
         Phase::Bile => (
             "the bile of the tissue's canaliculi",
-            "the bile's flow, from the secreting tissue through the biliary tree B to its root \
-             B_root",
+            "B",
+            "the bile's flow from the secreting tissue to B's root B_root",
             study.bile.as_ref().map(|b| ("bile fraction", b.fraction)),
         ),
     };
     let moved = if field.advection {
         format!("carried by {carrier} and diffusing in the tissue")
     } else {
-        "diffusing in the tissue, not carried by a flow".to_string()
+        "diffusing in the tissue, carried by no flow".to_string()
     };
     let description = format!(
-        "The concentration of {id} in {place} of each voxel, {moved}, and in the lumen of the \
-         vessel pieces of its phase. A coarse level is the mean of its voxels weighted by their \
-         {phase} volume, the concentration of the {phase} of the block."
+        "The concentration of {id} in {place} of each voxel (the image) and in the lumen of the \
+         vessel pieces of {trees} (vessels/{id}), {moved}. A coarse level is the mean of its \
+         voxels weighted by their {phase} volume, the concentration of the {phase} of the block."
     );
     let mut method = format!(
         "Finite volumes over the voxels of tissue and the vessel pieces: the advection by the \
@@ -354,7 +354,8 @@ fn agent_terms(
 
 /// The description of the image `mri` of `protocol` with its agents `agents` as the observation
 /// resolved them: the spoiled gradient echo, its parameters, and per agent and compartment the
-/// concentration it reads and its r1 and r2* with their sources; at the protocol's level.
+/// concentration it reads and its r1 and r2* with their sources; at the protocol's level (`None`
+/// for level 0, as [`Derivation::level`] has it).
 pub fn mri_info(protocol: &MriProtocol, agents: &[ResolvedAgent]) -> ImageInfo {
     let m = protocol.level;
     let volume = match m {
@@ -405,7 +406,7 @@ pub fn mri_info(protocol: &MriProtocol, agents: &[ResolvedAgent]) -> ImageInfo {
             method,
             inputs,
             parameters,
-            level: Some(m),
+            level: (m > 0).then_some(m),
         },
     }
 }

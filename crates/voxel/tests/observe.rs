@@ -1505,7 +1505,9 @@ fn a_study_without_mri_has_no_mri_description() {
         ]
     );
     let with = Observed::set_10("beads", 1000.0, true, options(0, true, Vec::new()));
-    assert!(with.observation.mri_info().is_some());
+    let mri = with.observation.mri_info().expect("the MRI's description");
+    // At level 0, the voxel grid, as the contract has it: no level.
+    assert_eq!(mri.derivation.level, None);
 
     let dir = dir("without-mri");
     let study = common::studies::shipped_study(&dir, "beads", 1000.0, |study| {
