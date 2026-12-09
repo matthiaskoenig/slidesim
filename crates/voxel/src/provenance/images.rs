@@ -19,9 +19,9 @@ use contracts::{
 use serde_json::Value;
 use vessels::TreeId;
 
-use crate::PerfusionProblem;
 use crate::cells::ModelInfo;
 use crate::observe::{AgentCompartment, ResolvedAgent};
+use crate::{PerfusionProblem, VoxelError};
 
 /// The keys the study's file gives, read from its bytes as the run read them: a value whose key
 /// the file gives is the study's, any other its contract's default.
@@ -79,6 +79,29 @@ pub struct RunContext<'a> {
     pub bile_trees: Vec<TreeId>,
     /// The relative tolerance of the perfusion's solves.
     pub perfusion_rtol: f64,
+    /// The pressure at each root of the blood's trees the solve held (trees mode; none with
+    /// beads), in the order of the graph.
+    pub blood_roots: Vec<RootPressure>,
+}
+
+/// The pressure at a root of a tree a run's solve held.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RootPressure {
+    /// The root's tag, `A_root`.
+    pub tag: String,
+    /// The pressure in Pa.
+    pub pressure_pa: f64,
+    /// Where it comes from: the study where its `perfusion.boundaries` gives the tag, else the
+    /// vessel set's root node ([`vessel_set_root`]).
+    pub source: Source,
+}
+
+/// The source of a root's pressure the study leaves to the vessel set `set`: its root node's.
+pub fn vessel_set_root(set: &str) -> Source {
+    Source {
+        citation: format!("the vessel set {set}, the pressure of its root node"),
+        doi: None,
+    }
 }
 
 impl RunContext<'_> {
@@ -279,14 +302,33 @@ pub fn field_info(field: &FieldSpec, run: &RunContext) -> ImageInfo {
             "the flows of the phase, from its Darcy solve",
         ));
     }
-    let inflows = (study.voxel.iter())
+    // Where the agent enters: each boundary's concentration, and each table of `voxel.inflow`,
+    // which the transport takes at its tag in the boundary's place.
+    let inflows: Vec<&contracts::Inflow> = (study.voxel.iter())
         .flat_map(|v| v.inflow.iter())
-        .filter(|inflow| inflow.field == field.id);
-    for inflow in inflows {
+        .filter(|inflow| inflow.field == field.id)
+        .collect();
+    let mut held = Vec::new();
+    for boundary in &field.boundaries {
+        let contracts::Condition::Dirichlet { value } = boundary.condition else {
+            continue;
+        };
+        let tag = &boundary.tag;
+        let role = if inflows.iter().any(|i| &i.tag == tag) {
+            "the concentration held at the inflow, which voxel.inflow's table at the tag \
+             replaces: the transport takes the table"
+        } else {
+            "the concentration held at the inflow"
+        };
+        inputs.push(input(tag, Some(phase), role));
+        held.push(of_study(format!("concentration at {tag}"), value, "mM"));
+    }
+    for inflow in &inflows {
         inputs.push(input(
             &inflow.tag,
-            None,
-            "the concentration flowing in over time (voxel.inflow)",
+            Some(phase),
+            "the concentration flowing in over time (voxel.inflow), which the transport takes \
+             at the tag",
         ));
     }
     if let Some(cells) = &study.cells {
@@ -308,6 +350,7 @@ pub fn field_info(field: &FieldSpec, run: &RunContext) -> ImageInfo {
     let start = keys.source(&format!("{at}/initial"), "a field starts at 0 mM");
     parameters.push(sourced("initial concentration", field.initial, "mM", start));
     parameters.push(of_study("time step", study.time.dt, "s"));
+    parameters.extend(held);
     ImageInfo {
         long_name: format!("{id} in the {phase}"),
         units: "mM".into(),
@@ -529,7 +572,8 @@ pub fn mri_info(protocol: &MriProtocol, agents: &[ResolvedAgent], keys: &StudyKe
                   blood phi t, the hepatocytes (1 - phi - beta) t, the bile beta t, the lumen of \
                   a tree its share of the voxel's lumen) and C the agent's concentration there \
                   (the field's in the blood and the bile, the cell species' in the hepatocytes, \
-                  the vessel pieces' nearest the voxel in the lumen). Each coarse level is the \
+                  in the lumen the storage-weighted mean of the voxel's group of vessel pieces). \
+                  Each coarse level is the \
                   plain mean of the signals of its block: the signal is averaged, not the \
                   concentrations (docs/methods/voxel/observation.md)."
         .to_string();
@@ -627,16 +671,22 @@ pub fn ct_info(protocol: &CtProtocol, agents: &[ResolvedAgent]) -> ImageInfo {
     }
 }
 
-/// The parameters of the blood's Darcy solve of `perfusion`, which the study gives: the viscosity,
-/// the permeability, each boundary's pressure and each tree's conductance below its terminals.
-fn blood_parameters(perfusion: &contracts::Perfusion) -> Vec<Parameter> {
+/// The parameters of the blood's Darcy solve of `perfusion` with the pressures `roots` at the
+/// trees' roots: the viscosity, the permeability, each boundary's pressure but a root's, each
+/// root's pressure with its source and each tree's conductance below its terminals.
+fn blood_parameters(perfusion: &contracts::Perfusion, roots: &[RootPressure]) -> Vec<Parameter> {
     let mut parameters = vec![of_study("viscosity", perfusion.viscosity, "Pa s")];
     if let Some(k) = constant(&perfusion.k_across) {
         parameters.push(of_study("permeability", k, "um^2"));
     }
-    for boundary in &perfusion.boundaries {
+    let boundaries = (perfusion.boundaries.iter()).filter(|b| roots.iter().all(|r| r.tag != b.tag));
+    for boundary in boundaries {
         let name = format!("pressure at {}", boundary.tag);
         parameters.push(of_study(name, boundary.pressure, "Pa"));
+    }
+    for root in roots {
+        let name = format!("pressure at {}", root.tag);
+        parameters.push(sourced(name, root.pressure_pa, "Pa", root.source.clone()));
     }
     for (tree, total) in &perfusion.terminal_conductance_total_um3_per_s_pa {
         let name = format!("conductance below the terminals of {}", tree.letter());
@@ -709,15 +759,13 @@ fn bile_parameters(bile: &Bile, keys: &StudyKeys) -> Vec<Parameter> {
 /// `velocity_bile_x`, `_y`, `_z` (their definition), `lumen_fraction` and `tissue_fraction` (how
 /// the vessel pieces are rasterized, none with beads) and `bead_tag`.
 ///
-/// # Panics
-///
-/// Where `name` is no property of a run's store, a property of the bile without the study's
-/// bile, or the study has no perfusion.
-pub fn property_info(name: &str, run: &RunContext) -> ImageInfo {
-    let perfusion = (run.study.perfusion.as_ref()).expect("a voxel study has its perfusion");
-    let of_bile = || {
-        (run.study.bile.as_ref()).unwrap_or_else(|| panic!("the property {name} needs the bile"))
-    };
+/// Errors: [`VoxelError::Store`] for a name of no property of a run's store, a property of the
+/// bile of a study without the bile, and a study without perfusion.
+pub fn property_info(name: &str, run: &RunContext) -> Result<ImageInfo, VoxelError> {
+    let refused =
+        |why: &str| VoxelError::Store(format!("the property '{name}' has no description: {why}"));
+    let perfusion = (run.study.perfusion.as_ref()).ok_or_else(|| refused("no perfusion"))?;
+    let of_bile = || (run.study.bile.as_ref()).ok_or_else(|| refused("the study has no bile"));
     let beads = run.blood_trees.is_empty();
     let fraction = |what: &str, description: String| {
         let method = if beads {
@@ -741,15 +789,23 @@ pub fn property_info(name: &str, run: &RunContext) -> ImageInfo {
             derivation: Derivation {
                 method,
                 inputs: Vec::new(),
-                parameters: vec![Parameter {
-                    name: "samples per voxel".into(),
-                    value: 64.0,
-                    units: String::new(),
-                    source: None,
-                }],
+                parameters: (!beads)
+                    .then(|| Parameter {
+                        name: "samples per voxel".into(),
+                        value: 64.0,
+                        units: String::new(),
+                        source: None,
+                    })
+                    .into_iter()
+                    .collect(),
                 level: None,
             },
         }
+    };
+    let held = if beads {
+        " and in a voxel a bead holds"
+    } else {
+        ""
     };
     let velocity = |phase: Phase, axis: &str| {
         let of = phase_name(phase);
@@ -760,8 +816,8 @@ pub fn property_info(name: &str, run: &RunContext) -> ImageInfo {
             kind: ImageKind::Property,
             description: format!(
                 "The Darcy velocity of the {of} in the tissue at the centre of each voxel along \
-                 +{axis}, NaN outside the tissue and in a voxel a bead holds. A coarse level is \
-                 the mean of its voxels weighted by their tissue fraction."
+                 +{axis}, NaN outside the tissue{held}. A coarse level is the mean of its voxels \
+                 weighted by their tissue fraction."
             ),
             derivation: Derivation {
                 method: format!(
@@ -780,6 +836,11 @@ pub fn property_info(name: &str, run: &RunContext) -> ImageInfo {
         }
     };
     let rtol = run.perfusion_rtol;
+    let unknowns = if beads {
+        "the voxels"
+    } else {
+        "the voxels and the nodes"
+    };
     let carried = if beads {
         "held at the pressures of the beads at the terminals of A, P and V (bead_tag)".to_string()
     } else {
@@ -789,7 +850,7 @@ pub fn property_info(name: &str, run: &RunContext) -> ImageInfo {
             tree_list(&run.blood_trees)
         )
     };
-    match name {
+    let info = match name {
         "pressure" => ImageInfo {
             long_name: "Pressure of the blood".into(),
             units: "Pa".into(),
@@ -802,7 +863,7 @@ pub fn property_info(name: &str, run: &RunContext) -> ImageInfo {
                 method: format!(
                     "The steady Darcy flow of the blood through the tissue, a porous medium of \
                      the permeability k and the viscosity mu over its tissue fraction, {carried}; \
-                     solved for the pressures of the voxels and the nodes by the preconditioned \
+                     solved for the pressures of {unknowns} by the preconditioned \
                      conjugate gradient to a relative residual of {rtol:e} \
                      (docs/methods/voxel/perfusion.md)."
                 ),
@@ -811,7 +872,7 @@ pub fn property_info(name: &str, run: &RunContext) -> ImageInfo {
                     None,
                     "the share of each voxel the blood flows through",
                 )],
-                parameters: blood_parameters(perfusion),
+                parameters: blood_parameters(perfusion, &run.blood_roots),
                 level: None,
             },
         },
@@ -835,7 +896,7 @@ pub fn property_info(name: &str, run: &RunContext) -> ImageInfo {
                     None,
                     "the share of each voxel the bile flows through",
                 )],
-                parameters: bile_parameters(of_bile(), run.keys),
+                parameters: bile_parameters(of_bile()?, run.keys),
                 level: None,
             },
         },
@@ -843,7 +904,7 @@ pub fn property_info(name: &str, run: &RunContext) -> ImageInfo {
         "velocity_y" => velocity(Phase::Blood, "y"),
         "velocity_z" => velocity(Phase::Blood, "z"),
         "velocity_bile_x" | "velocity_bile_y" | "velocity_bile_z" => {
-            of_bile();
+            of_bile()?;
             velocity(Phase::Bile, &name[name.len() - 1..])
         }
         "lumen_fraction" => fraction(
@@ -882,6 +943,7 @@ pub fn property_info(name: &str, run: &RunContext) -> ImageInfo {
                 level: None,
             },
         },
-        _ => panic!("no property of a run's store is named {name}"),
-    }
+        _ => return Err(refused("no property of a run's store is named so")),
+    };
+    Ok(info)
 }

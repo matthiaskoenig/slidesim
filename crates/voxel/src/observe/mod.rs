@@ -48,7 +48,7 @@ use crate::cuda::CudaDevice;
 use crate::cuda::memory::{LumenSizes, ObserveSizes};
 use crate::fractions::tissue_of;
 use crate::provenance::images::{
-    self, Sourced, StudyKeys, cells_r1_source, the_study, ziemian_2021,
+    self, Sourced, StudyKeys, cells_r1_source, contract_default, the_study, ziemian_2021,
 };
 use crate::reduce::{Accumulator, Neumaier};
 use crate::store::{OutputPlan, Total};
@@ -401,9 +401,12 @@ impl Observation {
                         let field = field_of(&key, &a.field)?;
                         let phase = fields[field].phase;
                         let first = mri_r1(protocol, &a.r1, phase, model, &key)?;
+                        // An r2* the study gives none of: the agent's T2* shortening left out.
                         let unset = || Sourced {
                             value: 0.0,
-                            source: None,
+                            source: Some(contract_default(
+                                "an agent's r2*, 0: the agent's shortening of T2* left out",
+                            )),
                         };
                         let second = sourced(&a.r2s, phase, [unset(), unset(), unset()]);
                         let agent = Agent {

@@ -578,6 +578,10 @@ fn run_solving_to(
                 command,
                 threads: threads.count,
                 ranks: 1,
+                device_requested: device,
+                device_used: used,
+                precision_requested: precision,
+                precision_used: on.precision_used(precision),
             },
             runtimes: None,
             infrastructure: provenance::infrastructure(&devices),
@@ -607,6 +611,22 @@ fn run_solving_to(
             blood_trees: images::trees(&problem),
             bile_trees: bile_problem.as_ref().map_or(Vec::new(), images::trees),
             perfusion_rtol,
+            blood_roots: (problem.graph.roots.iter().zip(&problem.root_pa))
+                .map(|(root, &pressure_pa)| {
+                    let tag = format!("{}_root", root.tree.letter());
+                    let given = perfusion.boundaries.iter().any(|b| b.tag == tag);
+                    let source = if given {
+                        images::the_study()
+                    } else {
+                        images::vessel_set_root(&inputs.simulation.vessels.name)
+                    };
+                    images::RootPressure {
+                        tag,
+                        pressure_pa,
+                        source,
+                    }
+                })
+                .collect(),
         };
         let described = descriptions(&context, cell_model.as_deref(), observation.as_ref());
         let store = Store::create(out, &grid, &meta, &files, &described)?;
@@ -618,7 +638,7 @@ fn run_solving_to(
         let property = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
-                info: info(name),
+                info: info(name)?,
                 values,
                 weight: None,
             })
@@ -630,7 +650,7 @@ fn run_solving_to(
         let velocity = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
-                info: info(name),
+                info: info(name)?,
                 values,
                 weight: Some(Arc::clone(&tissue)),
             })

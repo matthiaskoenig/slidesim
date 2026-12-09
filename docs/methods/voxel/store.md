@@ -62,21 +62,27 @@ as the store is created, once the perfusion is solved, and its runtimes and its 
 finishes, when the root attributes are written again. A run that fails removes its store, the
 record with it.
 
-- **The inputs** (`simulation`): the study, its scene and the cell model by their file names,
-  each with the SHA-256 and the size of the bytes of its file as the run read it (the study and
-  the scene those the run loaded) and the path of its copy under `inputs/`; the vessel set,
-  which can be large, by its directory's name, the size of the files the run reads of it
-  (`graphs/A.arrow`, `P`, `V`, with the bile `B`, and `T`) and the SHA-256 of their listing as
-  `sha256sum graphs/*.arrow` prints it in the set's directory, not stored. The copies of the
-  study and the scene have each of their paths (the study's `scene` and `cells.model`, the
-  parts of its PETSc options with a `/`, the scene's mesh and maps) cut to its file name, the
-  rest as written: they name no directory of the machine, and the stored study loads with the
-  stored scene beside it. Their digests are of the original files, not of the copies. The cell
-  model is copied as written. An input's name is of ASCII letters, digits, `.`, `_` and `-`,
-  does not start with `.` and is not `zarr.json`; a run of another one stops before it writes
-  anything, asking to rename it. The record's `settings` are the study as the run loaded it,
-  its defaults filled in and its paths cut to their file names, the content of
+- **The inputs** (`simulation`): the study, its scene and the cell model by their own file
+  names, whatever they are, each with the SHA-256 and the size of the bytes of its file as the
+  run read it (the study and the scene those the run loaded) and the path of its copy under
+  `inputs/`; the vessel set, which can be large, by its directory's name, the size of the files
+  the run reads of it (`graphs/A.arrow`, `P`, `V`, `B` where the set has it, bile phase or not,
+  and `T`) and the SHA-256 of their listing as `sha256sum` prints it in the set's directory (that
+  of `sha256sum graphs/*.arrow` for a set of exactly these files), not stored. A copy has a plain
+  name of its own: the file's name with each character but ASCII letters, digits, `.`, `_` and
+  `-` and a leading `.` made `_`, and `-2`, `-3`, ... before its first `.` where two copies
+  would share it (`my plain.study.json` is stored as `my_plain.study.json`). The copies of the
+  study and the scene have each of their paths (the study's `scene` and `cells.model`, the parts
+  of its PETSc options with a `/`, the scene's mesh and maps) cut to its file name, the study's
+  scene and cell model named by their copies, the rest as written: they name no directory of the
+  machine, and the stored study loads with the stored scene and model beside it. Their digests
+  are of the original files, not of the copies. The cell model is copied as written. The
+  record's `settings` are the study as the run loaded it, written back by its contract (which
+  leaves out what it writes no default of: a field's `porosity` 1, a missing `voxel` section, an
+  MRI agent's absent `r1`), its paths cut as in the copies, the content of
   `inputs/study.resolved.json`: it loads again from the store, its scene the copy beside it.
+  What the run resolved beyond the study is in `run` (the device and the precision asked for and
+  used) and in the images' descriptions, each value with its source.
 - **The engine** (`engine`): its version, the git commit and whether the source had changes
   beyond it, read when it was built, its build profile and the Rust compiler.
 - **The grid and its composition** (`voxels`, `composition`): the grid and the dims of each level;
@@ -87,7 +93,9 @@ record with it.
   beads) the lumen volume of its pieces whose midpoint lies in the grid, its pieces, terminals and
   roots; the voxels in the beads, and with the bile those that secrete.
 - **The run** (`run`, `runtimes`): its start and end (UTC), the command line, each argument with a
-  `/` cut to what follows its last `/`, the threads and the processes; the wall time of each phase
+  `/` cut to what follows its last `/`, the threads and the processes, the device asked for and
+  the one used, and the precision the study asks for and the one the run computed in (double on
+  the CPU); the wall time of each phase
   of the summary as the store finishes (the summary's `output` and `total` also hold the last
   write of the record) and of each field's plan, steps and output, the most memory the process
   held in the host's RAM, and on a CUDA device the most bytes the run's buffers held there at

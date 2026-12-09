@@ -27,7 +27,8 @@ pub use result3::{
     CompositionRecord, Derivation, DerivationInput, DeviceRecord, EngineRecord, FieldRuntime,
     GridMeta, INPUTS_DIR, ImageInfo, ImageKind, InfrastructureRecord, InputFile, Parameter,
     Provenance, RESULT_3_CONTRACT, Result3Meta, RunRecord, RuntimesRecord, SimulationRecord,
-    Source, VESSEL_ARRAYS, VoxelsRecord, is_input_name, schema_image_info, schema_result3,
+    Source, VESSEL_ARRAYS, VoxelsRecord, is_file_name, is_input_name, schema_image_info,
+    schema_result3,
 };
 pub use run::{BuildInfo, RunInfo, schema_run, utc_text, without_directories};
 pub use scene::{

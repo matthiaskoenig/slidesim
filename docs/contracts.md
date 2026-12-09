@@ -924,14 +924,14 @@ The record `provenance`, one object per section; `ImageInfo` describes one image
 
 | Section | Keys |
 | --- | --- |
-| `simulation` | `study`, `scene`, `vessels`, `cell_model` (`null` without cells), each `{name, sha256, bytes, stored}`: a file name of ASCII letters, digits, `.`, `_` and `-`, not starting with `.` and not `zarr.json`, the SHA-256 in 64 lowercase hex digits and the size in bytes of the original file as the run read it (of the vessel set, a directory, the digest of the listing `sha256sum graphs/*.arrow` prints in it), and `stored` the path `inputs/<name>` of the copy or `null` |
+| `simulation` | `study`, `scene`, `vessels`, `cell_model` (`null` without cells), each `{name, sha256, bytes, stored}`: the file's own name (any name but empty, `.`, `..` or one with `/` or a NUL), the SHA-256 in 64 lowercase hex digits and the size in bytes of the original file as the run read it (of the vessel set, a directory, the digest of the listing of `graphs/A.arrow`, `P`, `V`, `B` where the set has it, and `T` as `sha256sum` prints it in the set, the digest of `sha256sum graphs/*.arrow` for a set of exactly these files), and `stored` the path `inputs/<copy>` of the copy or `null`, `<copy>` a name of ASCII letters, digits, `.`, `_` and `-`, not starting with `.` and not `zarr.json`: the file's name with every other character and a leading `.` made `_`, and `-2`, `-3`, ... before its first `.` where two copies would share it |
 | `engine` | `version`, `commit` and `dirty` (`null` where unknown), `profile`, `rustc`, `cuda` |
 | `voxels` | `min_um` (um), `voxel_um` (um), `dims`, `levels` (dims per level), `voxels` (count of level 0) |
 | `composition` | `tissue_voxels`, `tissue_um3`, `blood_um3`, `bile_um3` (`null` without bile), per tree letter `lumen_um3`, `pieces`, `terminals`, `roots` (the trees the run simulates, none with beads), then `bead_voxels`, `secreting_voxels` (`null` without bile) |
-| `settings` | the study as the run loaded it, its defaults filled in and its paths cut to their file names, as `inputs/study.resolved.json` holds it |
-| `run` | `started_utc`, `ended_utc` (`null` until the end), `command` (each argument with a `/` cut to what follows its last `/`), `threads`, `ranks` |
+| `settings` | the study as the run loaded it, written back by its contract, which leaves out what it writes no default of (a field's `porosity` 1, a missing `voxel` section, an MRI agent's absent `r1`), its paths cut to their file names and its scene and cell model named by their copies in `inputs/`, as `inputs/study.resolved.json` holds it; what the run resolved beyond the study is in `run` (the device and the precision) and in the images' descriptions (each value with its source) |
+| `run` | `started_utc`, `ended_utc` (`null` until the end), `command` (each argument with a `/` cut to what follows its last `/`), `threads`, `ranks`, `device_requested` (`auto`, `cpu` or `cuda`) and `device_used` (`cpu` or `cuda`), `precision_requested` (the study's `voxel.precision`) and `precision_used` (`double` on the CPU, the study's on a GPU) |
 | `runtimes` | `null` until the run ends, else `phases` (s per phase), `fields` (`{field, plan_s, steps_s, output_s}` in s), `host_peak_bytes` (`null` if not measured), `device_peak_bytes` per device |
-| `infrastructure` | `host`, `os`, `kernel`, `cpu`, `cores`, `memory_bytes`, `devices` (`{index, name, compute_capability, memory_bytes, driver, cuda_runtime, nvrtc}`) |
+| `infrastructure` | `host`, `os`, `kernel`, `cpu`, `cores`, `memory_bytes`, `devices`, the CUDA devices the run used, none on the CPU (`{index, name, compute_capability, memory_bytes, driver, cuda_runtime, nvrtc}`) |
 
 | `ImageInfo` key | Meaning |
 | --- | --- |
@@ -954,36 +954,36 @@ The record `provenance`, one object per section; `ImageInfo` describes one image
 | `vessels/<field>` | f32 | `[T, n]` | `[1, 2^20]` | the concentration of the field in the lumen of each piece at each output time in mM; NaN until written |
 | `totals/time` | f64 | `[c]` | all | the times of the time courses in s |
 | `totals/<name>` | f64 | `[c]` | all | a time course at the times of `totals/time`; each name of the attribute `names` of the group `totals` |
-| `inputs/<name>` (a file) | | | | an input file of the run, plain bytes, no Zarr node: the study and the scene with each of their paths cut to its file name (the rest as written; the record's digest is of the original file), with cells the cell model as written, and `study.resolved.json`, the record's `settings` |
+| `inputs/<name>` (a file) | | | | an input file of the run by the name of its copy (`stored` of the record), plain bytes, no Zarr node: the study and the scene with each of their paths cut to its file name and the study's scene and cell model named by their copies (the rest as written; the record's digest is of the original file), with cells the cell model as written, and `study.resolved.json`, the record's `settings` |
 
 The arrays of `vessels` and `totals` store every chunk written, one of NaN alone too, so that a
 reader over HTTP finds each chunk it asks for; the images store no chunk of NaN alone.
 
-The images: level 0 is the voxel grid (`nx_0, ny_0, nz_0` the grid's `dims`), each next level
-halves every axis rounding up, and the last level is the first whose image fits one chunk of 64
-voxels per axis. A coarse voxel is the block of up to 8 voxels of the level before it; its value
-is the mean of the values of level 0 in its block, weighted by a weight per voxel where the image
-has one (a field's blood volume, for instance) and plain otherwise, voxels of NaN left out; NaN
-where no voxel of its block has a weight (or, plain, all are NaN). The sums run in double in a
-fixed order, so a store is the same byte for byte on any number of threads. Each image group has
-the attribute `slidesim`, the image's description (`ImageInfo` above, schema
-`schemas/image-info.schema.json`), and the attribute `ome`, `{"version": "0.5", "multiscales": [{"name", "axes", "datasets"}]}`: the
-axes `t` (`time`; fields only), `z`, `y` and `x` (`space`, `micrometer`), and per level
-the dataset of path `"<k>"` with the `scale` `voxel_um * 2^k` on each space axis and the
-`translation` `min_um + voxel_um * 2^k / 2` (z, y, x: the centre of its first voxel). The time
-axis is in seconds (unit `second`) where the output times are uniform (equal steps to a
-relative 1e-9): its scale is the step and its translation the first time; one output time has
-scale 1 and its time as translation; otherwise, as with the shipped studies' 0, 5, 15, 30, 60,
-120 and 300 s, the axis is the index of the output time (scale 1, translation 0) and has no
-`unit` (OME-NGFF 0.5 makes it optional), so a viewer does not show the indices as seconds; the
-times are those of the root attributes (`slidesim.times`). The arrays' `dimension_names` are
-their axes; they hold float32 with the fill value NaN, the codec `sharding_indexed` (the index at the end with
-`crc32c`, the chunks of a shard in C order), each chunk `bytes` (little endian) and `zstd` level
-3; a chunk of NaN alone is not stored. A shard holds up to 4 chunks per space axis, no more than
-the level needs: `s_a = min(256, ceil(n_a / 64) * 64)` voxels along the axis `a` of `n_a` voxels
-of the level, so a small level is not padded to 256^3. Each level has the attribute `range`: of a
-property `[min, max]` of its finite values (`null` without one), of a field a list of those per
-output time, `null` for a time not written.
+The images: level 0 is the voxel grid (`nx_0, ny_0, nz_0` the grid's `dims`), each next level halves
+every axis rounding up, and the last level is the first whose image fits one chunk of 64 voxels per
+axis. A coarse voxel is the block of up to 8 voxels of the level before it; its value is the mean of
+the values of level 0 in its block, weighted by a weight per voxel where the image has one (a
+field's blood volume, for instance) and plain otherwise, voxels of NaN left out; NaN where no voxel
+of its block has a weight (or, plain, all are NaN). The sums run in double in a fixed order, so a
+store is the same byte for byte on any number of threads. Each image group has the attribute
+`slidesim`, the image's description (`ImageInfo` above, schema `schemas/image-info.schema.json`),
+and the attribute `ome`, `{"version": "0.5", "multiscales": [{"name", "axes", "datasets"}]}`: the
+axes `t` (`time`; fields only), `z`, `y` and `x` (`space`, `micrometer`), and per level the dataset
+of path `"<k>"` with the `scale` `voxel_um * 2^k` on each space axis and the `translation` `min_um +
+voxel_um * 2^k / 2` (z, y, x: the centre of its first voxel). The time axis is in seconds (unit
+`second`) where the output times are uniform (equal steps to a relative 1e-9): its scale is the step
+and its translation the first time; one output time has scale 1 and its time as translation;
+otherwise, as with the shipped studies' 0, 5, 15, 30, 60, 120 and 300 s, the axis is the index of
+the output time (scale 1, translation 0) and has no `unit` (OME-NGFF 0.5 makes it optional), so a
+viewer does not show the indices as seconds; the times are those of the root attributes
+(`slidesim.times`). The arrays' `dimension_names` are their axes; they hold float32 with the fill
+value NaN, the codec `sharding_indexed` (the index at the end with `crc32c`, the chunks of a shard
+in C order), each chunk `bytes` (little endian) and `zstd` level 3; a chunk of NaN alone is not
+stored. A shard holds up to 4 chunks per space axis, no more than the level needs: `s_a = min(256,
+ceil(n_a / 64) * 64)` voxels along the axis `a` of `n_a` voxels of the level, so a small level is
+not padded to 256^3. Each level has the attribute `range`: of a property `[min, max]` of its finite
+values (`null` without one), of a field a list of those per output time, `null` for a time not
+written.
 
 The properties of a run: `pressure`, the steady pressure of the tissue (Pa, NaN in a voxel that
 holds no tissue or is closed off); `lumen_fraction` and `tissue_fraction`, the share of each voxel

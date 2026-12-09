@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ContractError;
+use crate::{ContractError, DeviceChoice, Precision, VoxelDevice};
 
 /// The contract of the store, the value of [`Result3Meta::contract`].
 pub const RESULT_3_CONTRACT: &str = "result/3";
@@ -66,9 +66,9 @@ impl Result3Meta {
     /// holding `/` (a name is a node of the store), no field named as an array of the vessel
     /// pieces (`start`, `end`, `radius`, `tree`, `flow`), beside which `vessels/<field>` holds
     /// its lumen concentrations, an `mri_level` exactly beside the image `mri`, at most the
-    /// coarsest level of the grid, and in a record (`provenance`) input files named as
-    /// [`is_input_name`] says, each with a SHA-256 of 64 lowercase hex digits and, where it is
-    /// stored, the path of its copy, `inputs/<name>`.
+    /// coarsest level of the grid, and in a record (`provenance`) input files named by file names
+    /// ([`is_file_name`]), each with a SHA-256 of 64 lowercase hex digits and, where it is
+    /// stored, the path of its copy, `inputs/<name>`, `<name>` as [`is_input_name`] says.
     ///
     /// Errors: [`ContractError::UnsupportedVersion`] for another contract,
     /// [`ContractError::Invalid`] naming what is wrong otherwise.
@@ -183,9 +183,16 @@ pub fn is_input_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && name.chars().all(plain) && name != "zarr.json"
 }
 
-/// Checks the input file `what` of a record: a name of an input file ([`is_input_name`]), a
-/// SHA-256 of 64 lowercase hex digits, and a copy, where it is stored, in [`INPUTS_DIR`] by such a
-/// name.
+/// Whether `name` is the name of a file as a user may give it: not empty, not `.` or `..`, and
+/// without `/` or a NUL. A record names its input files so, by the names they have; their copies
+/// in [`INPUTS_DIR`] have names of their own ([`is_input_name`]).
+pub fn is_file_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
+}
+
+/// Checks the input file `what` of a record: a file name ([`is_file_name`]), a SHA-256 of 64
+/// lowercase hex digits, and a copy, where it is stored, in [`INPUTS_DIR`] by the name of an
+/// input file ([`is_input_name`]).
 fn check_input(what: &str, file: &InputFile) -> Result<(), ContractError> {
     let InputFile {
         name,
@@ -193,10 +200,10 @@ fn check_input(what: &str, file: &InputFile) -> Result<(), ContractError> {
         stored,
         ..
     } = file;
-    if !is_input_name(name) {
+    if !is_file_name(name) {
         return Err(invalid(format!(
-            "provenance.simulation.{what}.name: '{name}' is no name of an input file (ASCII \
-             letters, digits, '.', '_' and '-', not starting with '.', not 'zarr.json')"
+            "provenance.simulation.{what}.name: '{name}' is no file name (not empty, not '.' or \
+             '..', without '/' or a NUL)"
         )));
     }
     let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
@@ -253,7 +260,9 @@ pub struct Provenance {
     pub voxels: VoxelsRecord,
     /// What the grid is made of.
     pub composition: CompositionRecord,
-    /// The settings of the run as the engine resolved them, a JSON object.
+    /// The study as the run loaded it, written back by its contract (which leaves out what it
+    /// writes no default of), its paths cut to their file names; what the run resolved beyond it
+    /// is in `run` and in the images' descriptions. A JSON object.
     pub settings: serde_json::Value,
     /// The run itself: when, how started and with how many threads.
     pub run: RunRecord,
@@ -373,6 +382,14 @@ pub struct RunRecord {
     pub threads: usize,
     /// The number of MPI ranks.
     pub ranks: usize,
+    /// The device asked for, `auto` by default.
+    pub device_requested: DeviceChoice,
+    /// The device the run computed on: with `auto`, CUDA where a device opened, else the CPU.
+    pub device_used: VoxelDevice,
+    /// The precision the study asks for (`voxel.precision`).
+    pub precision_requested: Precision,
+    /// The precision the run computed in: always `double` on the CPU, the study's on a GPU.
+    pub precision_used: Precision,
 }
 
 /// The time and memory of a run.
@@ -420,7 +437,7 @@ pub struct InfrastructureRecord {
     pub cores: usize,
     /// The memory of the host in bytes.
     pub memory_bytes: u64,
-    /// The GPUs of the host.
+    /// The CUDA devices the run used, none on the CPU (not every GPU of the host).
     pub devices: Vec<DeviceRecord>,
 }
 
@@ -621,6 +638,10 @@ mod tests {
                 command: Vec::new(),
                 threads: 1,
                 ranks: 1,
+                device_requested: DeviceChoice::Cpu,
+                device_used: VoxelDevice::Cpu,
+                precision_requested: Precision::Single,
+                precision_used: Precision::Double,
             },
             runtimes: None,
             infrastructure: InfrastructureRecord {
@@ -668,6 +689,22 @@ mod tests {
     type FileChange = fn(&mut SimulationRecord);
 
     #[test]
+    fn a_record_names_its_inputs_by_the_names_they_have() {
+        // A name a user gives, with spaces, letters beyond ASCII or a leading dot, is a file name;
+        // its copy has a plain name of its own.
+        let mut m = recorded();
+        let simulation = &mut m.provenance.as_mut().unwrap().simulation;
+        simulation.study.name = "my plain.study.json".into();
+        simulation.scene.name = ".scene (v2).json".into();
+        simulation.vessels.name = "Leber_\u{fc} set 10".into();
+        simulation.cell_model.as_mut().unwrap().name = "zarr.json".into();
+        m.check().unwrap();
+        for name in ["", ".", "..", "a/b", "a\0b"] {
+            assert!(!is_file_name(name), "{name:?}");
+        }
+    }
+
+    #[test]
     fn a_record_s_input_files_need_plain_names_digests_and_copies_under_inputs() {
         recorded().check().unwrap();
         let cases: [(&str, FileChange); 14] = [
@@ -688,10 +725,10 @@ mod tests {
                 s.scene.stored = Some("inputs/../zarr.json".into())
             }),
             ("vessels.name", |s| s.vessels.name = "sets/set".into()),
-            ("study.name", |s| s.study.name = "my study.json".into()),
-            ("scene.name", |s| s.scene.name = ".scene.json".into()),
+            ("study.name", |s| s.study.name = String::new()),
+            ("scene.name", |s| s.scene.name = "..".into()),
             ("cell_model.name", |s| {
-                s.cell_model.as_mut().unwrap().name = "zarr.json".into()
+                s.cell_model.as_mut().unwrap().name = "a\0b.xml".into()
             }),
             ("study.stored", |s| {
                 s.study.stored = Some("inputs/sub/study.json".into())

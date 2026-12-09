@@ -14,9 +14,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use voxel::VoxelError;
 use voxel::cells::ModelInfo;
-use voxel::provenance::images::{StudyKeys, cell_state_info};
+use voxel::provenance::images::{RunContext, StudyKeys, cell_state_info, property_info};
 use voxel::provenance::{
-    RESOLVED_STUDY, command_line, engine_record, infrastructure, input_file, run_inputs, vessel_set,
+    RESOLVED_STUDY, command_line, engine_record, infrastructure, input_file, run_inputs,
+    stored_name, vessel_set,
 };
 use voxel::run::{DeviceChoice, RunOptions, run, run_with, run_with_perfusion_rtol};
 use voxel::store::RESULT_STORE;
@@ -534,21 +535,62 @@ fn a_study_with_cells_is_stored_without_directories() {
 }
 
 #[test]
-fn an_input_beyond_plain_names_stops_the_run_before_its_outputs() {
-    // A study file named with a space: the run stops before it writes anything, naming the file
-    // and the names an input file of the store may have.
-    let dir = scratch("provenance", "plain-names");
-    let study = shipped_study(&dir, "beads", 1000.0, |_| {});
-    let spaced = dir.join("a study.json");
+fn an_input_of_any_name_runs_and_its_copy_has_a_plain_name_of_its_own() {
+    // A study named with a space and its scene named as the study's copy would be: the record
+    // names each by its own name, the store holds the copies by plain names of their own, the
+    // scene's taking a suffix, and the stored study names the stored scene, beside which it
+    // loads.
+    let dir = scratch("provenance", "any-names");
+    let study = shipped_study(&dir, "beads", 1000.0, |study| {
+        study["time"]["end"] = Value::from(1.0);
+        study["time"]["outputs"] = json!([0.0, 1.0]);
+        study["scene"] = Value::from("my_plain.json");
+    });
+    std::fs::rename(
+        dir.join("vessels_10_ged_beads.scene.json"),
+        dir.join("my_plain.json"),
+    )
+    .unwrap();
+    let spaced = dir.join("my plain.json");
     std::fs::rename(&study, &spaced).unwrap();
     let out = dir.join("out");
-    let error = run(&spaced, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap_err();
-    eprintln!("{error}");
-    assert!(matches!(error, VoxelError::Store(_)), "{error}");
-    let message = error.to_string();
-    assert!(message.contains("'a study.json'"), "{message}");
-    assert!(message.contains("ASCII letters"), "{message}");
-    assert!(!out.exists(), "the run wrote its outputs");
+    run(&spaced, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap();
+    let (_, record) = record(&out);
+    let simulation = &record.simulation;
+    assert_eq!(simulation.study.name, "my plain.json");
+    assert_eq!(
+        simulation.study.stored.as_deref(),
+        Some("inputs/my_plain.json")
+    );
+    assert_eq!(simulation.scene.name, "my_plain.json");
+    assert_eq!(
+        simulation.scene.stored.as_deref(),
+        Some("inputs/my_plain-2.json")
+    );
+    let inputs = out.join(RESULT_STORE).join("inputs");
+    let stored = Study::load(inputs.join("my_plain.json")).unwrap();
+    assert_eq!(stored.scene, inputs.join("my_plain-2.json"));
+    contracts::Scene::load(&stored.scene).unwrap();
+    let resolved: Value =
+        serde_json::from_slice(&std::fs::read(inputs.join(RESOLVED_STUDY)).unwrap()).unwrap();
+    assert_eq!(resolved["scene"], "my_plain-2.json");
+}
+
+#[test]
+fn a_copy_s_name_is_plain_and_its_own() {
+    let taken = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    for (name, others, copy) in [
+        ("study.json", &[][..], "study.json"),
+        ("my plain.study.json", &[], "my_plain.study.json"),
+        (".hidden.json", &[], "_hidden.json"),
+        ("Leber_\u{fc}.xml", &[], "Leber__.xml"),
+        ("zarr.json", &["zarr.json"], "zarr-2.json"),
+        ("a b.json", &["a_b.json", "a_b-2.json"], "a_b-3.json"),
+    ] {
+        let got = stored_name(name, &taken(others));
+        assert_eq!(got, copy, "{name}");
+        assert!(contracts::is_input_name(&got), "{got}");
+    }
 }
 
 #[test]
@@ -733,7 +775,13 @@ fn the_mri_says_where_its_signal_comes_from() {
     }
     assert_eq!(protocol.bile_r1(), Some(5.6));
     let r2s = parameter(&info, "r2* of ged_bile in bile");
-    assert_eq!((r2s.value, &r2s.source), (0.0, &None));
+    // An r2* the study gives none of is the contract's default 0.
+    assert_eq!(r2s.value, 0.0);
+    let citation = &r2s.source.as_ref().unwrap().citation;
+    assert!(
+        citation.starts_with("the default of slidesim's study contract: an agent's r2*"),
+        "{citation}"
+    );
     // A value the study's file gives cites the study, one it leaves out the contract's default
     // and what it is: the gadoxetate model's protocol, the tissue's T1 and T2*.
     let default = "the default of slidesim's study contract: ";
@@ -843,6 +891,27 @@ fn every_image_of_a_store_has_its_description() {
     assert!(pressure.contains("beads"), "{pressure}");
     let lumen = description(&beads_out, "properties/lumen_fraction");
     assert!(lumen.description.contains("none"), "{}", lumen.description);
+    assert!(
+        lumen.derivation.parameters.is_empty(),
+        "no samples where none are taken"
+    );
+    assert!(
+        pressure.contains("pressures of the voxels by"),
+        "{pressure}"
+    );
+    let velocity = description(&beads_out, "properties/velocity_x").description;
+    assert!(velocity.contains("a bead holds"), "{velocity}");
+    // The shipped beads study brings ged in at its beads' tags, held at 0.5 mM.
+    for tag in ["A_terminal", "P_terminal"] {
+        let held = (ged.derivation.inputs.iter())
+            .find(|i| i.name == tag)
+            .unwrap_or_else(|| panic!("{tag}: {:?}", ged.derivation.inputs));
+        assert_eq!(held.role, "the concentration held at the inflow");
+        assert_eq!(
+            parameter(&ged, &format!("concentration at {tag}")).value,
+            0.5
+        );
+    }
     for name in [
         "ged",
         "ged_bile",
@@ -856,6 +925,84 @@ fn every_image_of_a_store_has_its_description() {
         "bead_tag",
     ] {
         assert!(seen.iter().any(|s| s == name), "{name} not among {seen:?}");
+    }
+}
+
+#[test]
+fn a_shipped_study_says_where_its_agent_enters_and_what_drives_its_blood() {
+    // The shipped trees study as it is, but over 1 s, on the CPU: `ged` enters held at 0.5 mM at
+    // A's and P's roots, the blood's pressure names each root's pressure the solve held, V's
+    // from the study and A's and P's from the vessel set's root nodes, and the record says the
+    // device and the precision asked for and used.
+    let dir = scratch("provenance", "shipped");
+    let study = shipped_study(&dir, "trees", 1000.0, |study| {
+        study["time"]["end"] = Value::from(1.0);
+        study["time"]["outputs"] = json!([0.0, 1.0]);
+    });
+    let out = dir.join("out");
+    let summary = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(2))).unwrap();
+    let ged = description(&out, "fields/ged");
+    for tag in ["A_root", "P_root"] {
+        let held = (ged.derivation.inputs.iter())
+            .find(|i| i.name == tag)
+            .unwrap_or_else(|| panic!("{tag}: {:?}", ged.derivation.inputs));
+        assert_eq!(held.compartment.as_deref(), Some("blood"));
+        assert_eq!(held.role, "the concentration held at the inflow");
+        let p = parameter(&ged, &format!("concentration at {tag}"));
+        assert_eq!((p.value, p.units.as_str()), (0.5, "mM"));
+        assert_eq!(p.source.as_ref().unwrap().citation, "the study");
+    }
+    let pressure = description(&out, "properties/pressure");
+    let (_, record) = record(&out);
+    let set = &record.simulation.vessels.name;
+    for root in &summary.perfusion.roots {
+        let p = parameter(&pressure, &format!("pressure at {}", root.tag));
+        assert_eq!(p.value, root.pressure_pa, "{}", root.tag);
+        let citation = &p.source.as_ref().unwrap().citation;
+        let expected = match root.tag.as_str() {
+            "V_root" => "the study".to_string(),
+            _ => format!("the vessel set {set}, the pressure of its root node"),
+        };
+        assert_eq!(citation, &expected, "{}", root.tag);
+    }
+    let tags: Vec<&str> = summary
+        .perfusion
+        .roots
+        .iter()
+        .map(|r| r.tag.as_str())
+        .collect();
+    assert_eq!(tags, ["A_root", "P_root", "V_root"]);
+    let velocity = description(&out, "properties/velocity_x").description;
+    assert!(!velocity.contains("bead"), "{velocity}");
+    let run = &record.run;
+    assert_eq!(run.device_requested, contracts::DeviceChoice::Cpu);
+    assert_eq!(run.device_used, contracts::VoxelDevice::Cpu);
+    assert_eq!(run.precision_requested, contracts::Precision::Single);
+    assert_eq!(run.precision_used, contracts::Precision::Double);
+    assert_eq!(run.threads, 2);
+}
+
+#[test]
+fn a_property_of_no_description_is_an_error() {
+    // A name of no property of a run's store, or a property of the bile of a study without it:
+    // an error, not a panic.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/studies/voxels/vessels_10_ged_trees.study.json");
+    let study = Study::load(path).unwrap();
+    let keys = StudyKeys::default();
+    let context = RunContext {
+        study: &study,
+        keys: &keys,
+        blood_trees: Vec::new(),
+        bile_trees: Vec::new(),
+        perfusion_rtol: 1e-10,
+        blood_roots: Vec::new(),
+    };
+    property_info("pressure", &context).unwrap();
+    for name in ["velocity_w", "pressure_bile"] {
+        let error = property_info(name, &context).unwrap_err();
+        assert!(matches!(error, VoxelError::Store(_)), "{error}");
+        assert!(error.to_string().contains(name), "{error}");
     }
 }
 

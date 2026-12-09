@@ -4262,6 +4262,10 @@ fn sample_provenance() -> contracts::Provenance {
             command: vec!["slidesim".into(), "run".into()],
             threads: 4,
             ranks: 1,
+            device_requested: contracts::DeviceChoice::Auto,
+            device_used: contracts::VoxelDevice::Cuda,
+            precision_requested: contracts::Precision::Single,
+            precision_used: contracts::Precision::Single,
         },
         runtimes: Some(contracts::RuntimesRecord {
             phases: BTreeMap::from([("plan".to_string(), 1.5)]),
