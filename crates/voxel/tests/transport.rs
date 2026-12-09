@@ -10,7 +10,7 @@ use contracts::{Phase, Precision, Study, VoxelOptions};
 use serde_json::Value;
 use vessels::TreeId;
 use voxel::perfusion::{self, PerfusionSolution};
-use voxel::run::{DeviceChoice, run};
+use voxel::run::{DeviceChoice, RunOptions, run};
 use voxel::store::RESULT_STORE;
 use voxel::transport::{InflowTable, Transport, TransportPlan};
 use voxel::{Fractions, Grid, PerfusionProblem, VoxelError};
@@ -421,7 +421,7 @@ fn outputs_and_curve_times_the_step_does_not_divide_are_hit_exactly() {
         study["voxel"] = serde_json::json!({"curve_dt": 1.0});
     });
     let out = dir.join("out");
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(1)).unwrap();
+    let summary = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap();
     let [transport] = summary.transport.as_slice() else {
         panic!("one field: {:?}", summary.transport);
     };
@@ -438,7 +438,7 @@ fn outputs_and_curve_times_the_step_does_not_divide_are_hit_exactly() {
         study["time"]["outputs"] = serde_json::json!([0.0, 3.0]);
         study["voxel"] = serde_json::json!({"curve_dt": 0.5});
     });
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(1)).unwrap();
+    let summary = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap();
     let transport = &summary.transport[0];
     assert_eq!(total(&out, "time"), [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]);
     assert_eq!((transport.dt, transport.steps), (1.0, 6));
@@ -462,7 +462,7 @@ fn each_field_of_a_study_is_checked_against_its_own_diffusion_bound() {
         study["time"]["outputs"] = serde_json::json!([0.0, 3.0]);
     });
     let out = dir.join("out");
-    let error = run(&study, &out, DeviceChoice::Cpu, Some(1)).unwrap_err();
+    let error = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap_err();
     eprintln!("{error}");
     let VoxelError::Step {
         field, dt, bound, ..
@@ -480,7 +480,7 @@ fn each_field_of_a_study_is_checked_against_its_own_diffusion_bound() {
         study["time"]["end"] = Value::from(3.0);
         study["time"]["outputs"] = serde_json::json!([0.0, 3.0]);
     });
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(1)).unwrap();
+    let summary = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap();
     let transport = &summary.transport[0];
     assert!(
         transport

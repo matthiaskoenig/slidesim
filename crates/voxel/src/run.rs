@@ -5,16 +5,18 @@ pub mod output;
 mod steps;
 mod transport;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
 use contracts::{
-    BileTerminalFlow, CellSolverKind, ContractError, GridMeta, MeshOptions, MeshSource, Phase,
-    RESULT_3_CONTRACT, Result3Meta, Scene, SolverOptions, Study, TagFlow, TerminalFlow,
-    ThreadsSource, ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice,
-    VoxelFluidBalance, VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary,
-    VoxelPhases, VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision, check_voxels,
+    BileTerminalFlow, CellSolverKind, ContractError, FieldRuntime, GridMeta, ImageInfo,
+    MeshOptions, MeshSource, Phase, Provenance, RESULT_3_CONTRACT, Result3Meta, RunRecord,
+    RuntimesRecord, Scene, SolverOptions, Study, TagFlow, TerminalFlow, ThreadsSource,
+    ThreadsSummary, VOXEL_SUMMARY_VERSION, VoxelBileSummary, VoxelDevice, VoxelFluidBalance,
+    VoxelObservationSummary, VoxelObservationTimings, VoxelPerfusionSummary, VoxelPhases,
+    VoxelSummary, VoxelTerminals, VoxelWellLinks, check_cells_precision, check_voxels,
 };
 use rayon::ThreadPoolBuilder;
 use vessels::{TreeId, VesselTrees};
@@ -28,6 +30,7 @@ use crate::host::HostRun;
 use crate::observe::{self, Observation};
 use crate::perfusion::{self, PerfusionSolution};
 use crate::problem::terminal_tree;
+use crate::provenance::{self, images};
 use crate::store::{OutputPlan, RESULT_STORE, Store, Total};
 use crate::transport::{DeviceFlows, Transport};
 use crate::{CudaDevice, Device, PerfusionProblem, VesselGraph, VoxelError, host};
@@ -67,28 +70,28 @@ const BILE_PROPERTIES: [&str; 4] = [
 /// fails after removes what it wrote of its own store).
 ///
 /// The run takes the study and its scene (`format: "voxels"`, checked against the study by
-/// [`check_voxels`]) first, before it opens a device, so their errors are the run's whatever
-/// `device` asks for; with them the cell model of the study's `cells` ([`CellModel::load`]),
-/// built for the device once it is known (on the CPU on the host, [`CellModel::host_library`];
-/// on a CUDA device by NVRTC); then the vessel set. It assembles the perfusion problem and solves
-/// it on `device` ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device where
-/// it opens and else the CPU, with a line on stderr saying why) with `threads` host threads (else
-/// [`THREADS_ENV`], else the CPUs the process may use), in the study's `voxel.precision` on CUDA
-/// and in double on the CPU. With the bile phase (`bile`) it assembles the bile's problem beside
-/// the blood's, both with the secretion ([`crate::bile::beside`]), and solves it after the
-/// blood's, on a CUDA device once the blood's transport flows are built there (their build frees
-/// the blood's solve's arrays), the bile's flows built from it. Then it builds the transport of
-/// every field of the study on the problem and the flows of its phase ([`Phase`]), on the same
-/// device and in the same precision, and with cells the cells of every tissue voxel of
-/// their field on that device and in that precision ([`Cells::new`]), and steps them together
-/// from time 0 to `time.end`: the implicit sweep in steps of `time.dt` (each field's step
-/// checked against its diffusion bound once the problem is assembled, before the perfusion is
-/// solved), stopping at every output and curve time, the step before a stop shortened to it;
-/// with cells Strang splitting, in split steps at the multiples of `cells.split_step` from time
-/// 0, a stop ending the last before it (an output time inside a split step ends it; the curve
-/// step is a whole multiple of the split step, so curve times end none early), each half a split
-/// step of the cells' field, the cells over the whole split step and the other half; every other
-/// field advances from stop to stop, as without cells. It writes the store:
+/// [`check_voxels`]) first, before it opens a device, so their errors are the run's whatever device
+/// `options` ask for; with them the cell model of the study's `cells` ([`CellModel::load`]), built
+/// for the device once it is known (on the CPU on the host, [`CellModel::host_library`]; on a CUDA
+/// device by NVRTC); then the vessel set. It assembles the perfusion problem and solves it on the
+/// device of `options` ([`DeviceChoice::Cuda`] CUDA device 0, [`DeviceChoice::Auto`] that device
+/// where it opens and else the CPU, with a line on stderr saying why) with their threads as host
+/// threads (else [`THREADS_ENV`], else the CPUs the process may use), in the study's
+/// `voxel.precision` on CUDA and in double on the CPU. With the bile phase (`bile`) it assembles
+/// the bile's problem beside the blood's, both with the secretion ([`crate::bile::beside`]), and
+/// solves it after the blood's, on a CUDA device once the blood's transport flows are built there
+/// (their build frees the blood's solve's arrays), the bile's flows built from it. Then it builds
+/// the transport of every field of the study on the problem and the flows of its phase ([`Phase`]),
+/// on the same device and in the same precision, and with cells the cells of every tissue voxel of
+/// their field on that device and in that precision ([`Cells::new`]), and steps them together from
+/// time 0 to `time.end`: the implicit sweep in steps of `time.dt` (each field's step checked
+/// against its diffusion bound once the problem is assembled, before the perfusion is solved),
+/// stopping at every output and curve time, the step before a stop shortened to it; with cells
+/// Strang splitting, in split steps at the multiples of `cells.split_step` from time 0, a stop
+/// ending the last before it (an output time inside a split step ends it; the curve step is a whole
+/// multiple of the split step, so curve times end none early), each half a split step of the cells'
+/// field, the cells over the whole split step and the other half; every other field advances from
+/// stop to stop, as without cells. It writes the store:
 ///
 /// - the properties `pressure` (the tissue's, Pa, NaN in a voxel without one), `lumen_fraction`
 ///   and `tissue_fraction` (each voxel's share, 1), and with beads `bead_tag` (the bead each
@@ -122,15 +125,20 @@ const BILE_PROPERTIES: [&str; 4] = [
 ///   `amount(0) + inflow`, the amount being that in the phase, the lumen and the cells; with
 ///   cells, after their field's, the field's amount in the
 ///   cells and the amount of each species state the cells store; and with `voxel.regions`,
-///   `voxel.mri` or `voxel.ct` the curves of the regions ([`Observation::names`]).
+///   `voxel.mri` or `voxel.ct` the curves of the regions ([`Observation::names`]);
+/// - the run's record ([`crate::provenance`]) in the root attributes, its fixed parts as the
+///   store is created and its runtimes and end as the run finishes ([`Store::finish_with`]), and
+///   the input files under `inputs/` ([`provenance::run_inputs`]), the command line of `options`
+///   without its directories ([`provenance::command_line`]).
 ///
 /// Every step but the summary's file runs on a rayon pool of the run's threads, but the store's
 /// writing: from the properties on it runs on a thread of its own, its chunks compressed on a
 /// pool of as many threads on a CUDA device and a quarter of them on the CPU, while the run goes
 /// on ([`output::Writer`]), and on a CUDA device the levels of each output time are made on the
 /// device and copied from it while the transport steps on ([`Transport::field_levels`]). The
-/// store and the numbers of the summary (but its timings) are the same on any number of threads,
-/// and on a CUDA device the same on every run of the same build.
+/// store (but its record's `run`, `runtimes` and `infrastructure`) and the numbers of the summary
+/// (but its timings) are the same on any number of threads, and on a CUDA device the same on
+/// every run of the same build.
 ///
 /// The observation (the regions' curves, the MRI and the CT, the cells' images) of the fields of
 /// both phases runs where the transport does: on a CUDA device its sums and images are made there
@@ -166,10 +174,33 @@ const BILE_PROPERTIES: [&str; 4] = [
 pub fn run(
     study_path: &Path,
     out: &Path,
-    device: DeviceChoice,
-    threads: Option<usize>,
+    options: &RunOptions,
 ) -> Result<VoxelSummary, VoxelError> {
-    run_with(study_path, out, device, threads, |_| {})
+    run_with(study_path, out, options, |_| {})
+}
+
+/// How a voxel run runs, and how it was started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOptions {
+    /// The device asked for.
+    pub device: DeviceChoice,
+    /// The host threads asked for: `None` for [`THREADS_ENV`], else the CPUs the process may use.
+    pub threads: Option<usize>,
+    /// The command line that started the run, the program first, for the run's record
+    /// ([`crate::provenance::command_line`] cuts its directories); empty for a run started by
+    /// other code than a command.
+    pub command: Vec<String>,
+}
+
+impl RunOptions {
+    /// A run on `device` with `threads` host threads, started by other code than a command.
+    pub fn new(device: DeviceChoice, threads: Option<usize>) -> RunOptions {
+        RunOptions {
+            device,
+            threads,
+            command: Vec::new(),
+        }
+    }
 }
 
 /// [`run`], calling `on_store` with the path of the store on the run's thread once the store is
@@ -179,19 +210,10 @@ pub fn run(
 pub fn run_with(
     study_path: &Path,
     out: &Path,
-    device: DeviceChoice,
-    threads: Option<usize>,
+    options: &RunOptions,
     on_store: impl FnOnce(&Path) + Send,
 ) -> Result<VoxelSummary, VoxelError> {
-    run_solving_to(
-        study_path,
-        out,
-        device,
-        threads,
-        PERFUSION_RTOL,
-        on_store,
-        &|_| {},
-    )
+    run_solving_to(study_path, out, options, PERFUSION_RTOL, on_store, &|_| {})
 }
 
 /// [`run`] with the perfusion solved to the relative tolerance `perfusion_rtol` (its residual
@@ -205,19 +227,10 @@ pub fn run_with(
 pub fn run_with_perfusion_rtol(
     study_path: &Path,
     out: &Path,
-    device: DeviceChoice,
-    threads: Option<usize>,
+    options: &RunOptions,
     perfusion_rtol: f64,
 ) -> Result<VoxelSummary, VoxelError> {
-    run_solving_to(
-        study_path,
-        out,
-        device,
-        threads,
-        perfusion_rtol,
-        |_| {},
-        &|_| {},
-    )
+    run_solving_to(study_path, out, options, perfusion_rtol, |_| {}, &|_| {})
 }
 
 /// [`run_with_perfusion_rtol`], calling `on_flows` with the phase as each build of a phase's
@@ -229,20 +242,11 @@ pub fn run_with_perfusion_rtol(
 pub fn run_with_flows_hook(
     study_path: &Path,
     out: &Path,
-    device: DeviceChoice,
-    threads: Option<usize>,
+    options: &RunOptions,
     perfusion_rtol: f64,
     on_flows: &(dyn Fn(Phase) + Sync),
 ) -> Result<VoxelSummary, VoxelError> {
-    run_solving_to(
-        study_path,
-        out,
-        device,
-        threads,
-        perfusion_rtol,
-        |_| {},
-        on_flows,
-    )
+    run_solving_to(study_path, out, options, perfusion_rtol, |_| {}, on_flows)
 }
 
 /// [`run_with`] with the perfusion solved to `perfusion_rtol`, calling `on_flows` as each build
@@ -250,18 +254,25 @@ pub fn run_with_flows_hook(
 fn run_solving_to(
     study_path: &Path,
     out: &Path,
-    device: DeviceChoice,
-    threads: Option<usize>,
+    options: &RunOptions,
     perfusion_rtol: f64,
     on_store: impl FnOnce(&Path) + Send,
     on_flows: &(dyn Fn(Phase) + Sync),
 ) -> Result<VoxelSummary, VoxelError> {
     let started = Instant::now();
+    let started_utc = provenance::now_utc();
     log::info!("voxel run: setup");
-    let threads = run_threads(threads)?;
+    let device = options.device;
+    let threads = run_threads(options.threads)?;
+    let command = provenance::command_line(&options.command);
     // The study first: its own error comes before any of the device.
-    let study = Study::load(study_path)?;
-    let scene = Scene::load(&study.scene)?;
+    // Their bytes kept for the run's record, which digests the bytes the run loaded, as it does
+    // the cell model's ([`CellModel::sbml`]).
+    let (study, study_bytes) = Study::read(study_path)?;
+    // The keys the study's file gives, which tell its values from its contract's defaults in the
+    // images' descriptions.
+    let study_keys = images::StudyKeys::of(&study_bytes);
+    let (scene, scene_bytes) = Scene::read(&study.scene)?;
     check_voxels(&study, &scene)?;
     let MeshSource::Voxels(spec) = &scene.mesh else {
         unreachable!("check_voxels refuses a scene of another format");
@@ -346,6 +357,17 @@ fn run_solving_to(
     };
     host::ensure_host_fits(&host_run, &on, host::available_host_memory())?;
     let mut raw = Some(VesselTrees::load(&spec.path)?);
+    // The input files of the run's record and its store, read once the vessel set is.
+    let model_bytes = cell_model.as_ref().map(|model| model.sbml.as_bytes());
+    let inputs = provenance::run_inputs(
+        study_path,
+        &study,
+        &study_bytes,
+        &scene_bytes,
+        model_bytes,
+        &spec.path,
+    )?;
+    drop((study_bytes, scene_bytes));
     prepare_out(out)?;
     let pool = (ThreadPoolBuilder::new().num_threads(threads.count).build())
         .map_err(|e| VoxelError::Solver(format!("a pool of {} threads: {e}", threads.count)))?;
@@ -454,8 +476,13 @@ fn run_solving_to(
         // shared by every field of the blood phase; their build frees the solve's arrays, so
         // before the bile's solve. Its wall time is the plan's of the phase's first field.
         let (mut blood_build, mut bile_build) = (0.0, 0.0);
+        // The most bytes the run's buffers held on the device at once, for its record: the
+        // device's peak read before each of its restarts (the builds of the flows, the steps)
+        // and after the steps.
+        let mut device_peak = 0;
         let blood_flows = match (&on, on_device) {
             (Device::Cuda(gpu), Some(perfusion)) if of_phase(Phase::Blood) => {
+                device_peak = gpu.peak_bytes();
                 let building = Instant::now();
                 on_flows(Phase::Blood);
                 let built = device_flows(&problem, perfusion, gpu, Phase::Blood, stores_links)?;
@@ -497,6 +524,7 @@ fn run_solving_to(
                 if let (Device::Cuda(gpu), Some(on_device)) = (&on, on_device)
                     && of_phase(Phase::Bile)
                 {
+                    device_peak = device_peak.max(gpu.peak_bytes());
                     let building = Instant::now();
                     on_flows(Phase::Bile);
                     bile_flows = Some(device_flows(
@@ -524,6 +552,40 @@ fn run_solving_to(
             .chain(bile_properties)
             .map(|p| p.to_string())
             .collect();
+        // The run's record: its fixed parts now, its runtimes and its end as it finishes.
+        let devices: Vec<&CudaDevice> = match &on {
+            Device::Cuda(gpu) => vec![gpu],
+            Device::Cpu { .. } => Vec::new(),
+        };
+        let blood_porosity = match study.fields.iter().find(|f| f.phase == Phase::Blood) {
+            Some(field) => contracts::voxel_field(field, study.bile.as_ref())?.porosity,
+            None => 0.0,
+        };
+        let record = Provenance {
+            simulation: inputs.simulation.clone(),
+            engine: provenance::engine_record(),
+            voxels: provenance::voxels(&grid),
+            composition: provenance::composition(
+                &problem,
+                bile_problem.as_ref(),
+                secreting.as_ref(),
+                blood_porosity,
+            ),
+            settings: inputs.settings.clone(),
+            run: RunRecord {
+                started_utc,
+                ended_utc: None,
+                command,
+                threads: threads.count,
+                ranks: 1,
+                device_requested: device,
+                device_used: used,
+                precision_requested: precision,
+                precision_used: on.precision_used(precision),
+            },
+            runtimes: None,
+            infrastructure: provenance::infrastructure(&devices),
+        };
         let meta = Result3Meta {
             contract: RESULT_3_CONTRACT.to_string(),
             grid: GridMeta {
@@ -535,16 +597,48 @@ fn run_solving_to(
             fields: images,
             properties,
             mri_level: options.mri.as_ref().map(|m| m.level),
+            provenance: Some(record),
         };
         // The store is written on threads of its own from here, while the run goes on: the
         // properties wait in the host's memory to be written while the plans are built.
         let queue = output::QUEUED_BYTES_PER_VOXEL.saturating_mul(voxels);
-        let store = Store::create(out, &grid, &meta)?;
+        let files: Vec<(&str, &[u8])> = (inputs.files.iter())
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        let context = images::RunContext {
+            study: &study,
+            keys: &study_keys,
+            blood_trees: images::trees(&problem),
+            bile_trees: bile_problem.as_ref().map_or(Vec::new(), images::trees),
+            perfusion_rtol,
+            blood_roots: (problem.graph.roots.iter().zip(&problem.root_pa))
+                .map(|(root, &pressure_pa)| {
+                    let tag = format!("{}_root", root.tree.letter());
+                    let given = perfusion.boundaries.iter().any(|b| b.tag == tag);
+                    let source = if given {
+                        images::the_study()
+                    } else {
+                        images::vessel_set_root(&inputs.simulation.vessels.name)
+                    };
+                    images::RootPressure {
+                        tag,
+                        pressure_pa,
+                        source,
+                    }
+                })
+                .collect(),
+        };
+        let described = descriptions(&context, cell_model.as_deref(), observation.as_ref());
+        let store = Store::create(out, &grid, &meta, &files, &described)?;
         on_store(&out.join(RESULT_STORE));
         let writer = Writer::new(store, writer_threads(&on, threads.count), queue)?;
+        // Each property with its description, made from the perfusion and the bile it is solved
+        // with.
+        let info = |name: &str| images::property_info(name, &context);
         let property = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
+                info: info(name)?,
                 values,
                 weight: None,
             })
@@ -556,6 +650,7 @@ fn run_solving_to(
         let velocity = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
+                info: info(name)?,
                 values,
                 weight: Some(Arc::clone(&tissue)),
             })
@@ -673,6 +768,7 @@ fn run_solving_to(
         if let Device::Cuda(gpu) = &on {
             // The steps' peak from here: the flows, every field's transport, the cells and what
             // the steps allocate.
+            device_peak = device_peak.max(gpu.peak_bytes());
             gpu.reset_peak_bytes();
         }
         let mut fields = Vec::with_capacity(study.fields.len());
@@ -763,6 +859,7 @@ fn run_solving_to(
         let stepped = steps(&run, fields, cells, &writer)?;
         if let Device::Cuda(gpu) = &on {
             let peak = gpu.peak_bytes();
+            device_peak = device_peak.max(peak);
             log::info!(
                 "voxel run: the steps' peak on the device: {peak} bytes held, {:.1} per voxel \
                  (the flows, the fields' transports and outputs, the cells)",
@@ -777,8 +874,22 @@ fn run_solving_to(
         let (mut store, waited) = writer.finish()?;
         log::info!("voxel run: the run waited {waited:.3} s for the store's writer");
         store.write_totals(&totals)?;
-        store.finish()?;
+        let phases = |output: f64| VoxelPhases {
+            setup,
+            perfusion: solve,
+            bile: bile_solve,
+            transport: stepped.transport_time,
+            cells: stepped.cells_time,
+            observation: observation_setup + stepped.curves_time + stepped.volumes_time,
+            output,
+            total: started.elapsed().as_secs_f64(),
+        };
+        // The record's runtimes as the store finishes; the summary's output and total also hold
+        // the last write of the record.
+        let finishing = phases(output + writing.elapsed().as_secs_f64());
+        store.finish_with(runtimes(&finishing, &stepped.transport, &on, device_peak))?;
         output += writing.elapsed().as_secs_f64();
+        let phases = phases(output);
 
         let summary = VoxelSummary {
             version: VOXEL_SUMMARY_VERSION.to_string(),
@@ -803,16 +914,7 @@ fn run_solving_to(
                         volumes: stepped.volumes_time,
                     },
                 }),
-            phases: VoxelPhases {
-                setup,
-                perfusion: solve,
-                bile: bile_solve,
-                transport: stepped.transport_time,
-                cells: stepped.cells_time,
-                observation: observation_setup + stepped.curves_time + stepped.volumes_time,
-                output,
-                total: started.elapsed().as_secs_f64(),
-            },
+            phases,
         };
         let path = out.join(SUMMARY_FILE);
         let text = serde_json::to_string_pretty(&summary).expect("a summary is JSON") + "\n";
@@ -830,6 +932,34 @@ fn run_solving_to(
         }
     }
     ran
+}
+
+/// The runtimes of a run's record: the wall times of its phases `phases` and of each field's
+/// transport `transport` (its plan, its steps and its output), the host's peak memory so far, and
+/// on a CUDA device (`on`) the most bytes its buffers held there at once, `device_peak`.
+fn runtimes(
+    phases: &VoxelPhases,
+    transport: &[contracts::VoxelTransportSummary],
+    on: &Device,
+    device_peak: u64,
+) -> RuntimesRecord {
+    let phases = serde_json::to_value(phases).expect("the phases are JSON");
+    RuntimesRecord {
+        phases: serde_json::from_value(phases).expect("the phases are numbers by name"),
+        fields: (transport.iter())
+            .map(|t| FieldRuntime {
+                field: t.field.clone(),
+                plan_s: t.timings.plan,
+                steps_s: t.timings.steps,
+                output_s: t.timings.output,
+            })
+            .collect(),
+        host_peak_bytes: provenance::host_peak_bytes(),
+        device_peak_bytes: match on {
+            Device::Cuda(_) => vec![device_peak],
+            Device::Cpu { .. } => Vec::new(),
+        },
+    }
 }
 
 /// The steady flows of a phase as the plans of its fields take them, each held until the plan
@@ -1002,6 +1132,35 @@ fn node_flows(graph: &VesselGraph, solution: &PerfusionSolution) -> Vec<f64> {
         flows[root.node as usize] = q;
     }
     flows
+}
+
+/// The description of each image of the store of the run `run` besides the properties, by its
+/// name: each field of its study ([`images::field_info`]), each species state the cells of
+/// `model` store ([`images::cell_state_info`]), and the MRI and the CT of `observation` where it
+/// has them, from its agents as it resolved them.
+fn descriptions(
+    run: &images::RunContext,
+    model: Option<&CellModel>,
+    observation: Option<&Observation>,
+) -> BTreeMap<String, ImageInfo> {
+    let study = run.study;
+    let fields = (study.fields.iter()).map(|f| (f.id.clone(), images::field_info(f, run)));
+    let cells = match (model, &study.cells, observation) {
+        (Some(model), Some(spec), Some(observation)) => (observation.images().into_iter())
+            .filter_map(|name| {
+                let state = name.strip_prefix("cells.")?;
+                let info = images::cell_state_info(&model.info, state, spec, run.keys);
+                Some((name.clone(), info))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let signals = (observation.into_iter()).flat_map(|o| {
+        let mri = o.mri_info(run.keys).map(|info| ("mri".to_string(), info));
+        let ct = o.ct_info().map(|info| ("ct".to_string(), info));
+        mri.into_iter().chain(ct)
+    });
+    fields.chain(cells).chain(signals).collect()
 }
 
 /// The tag of the root of `tree` in the trees mode, where a graph has roots: `A_root`, `P_root`,

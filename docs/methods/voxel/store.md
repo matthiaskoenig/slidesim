@@ -23,8 +23,12 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
 ([Moore et al. 2021](#references); [Moore et al. 2023](#references); [OME-NGFF 0.5](#references)):
 
 - the root attributes `slidesim` hold the contract (`result/3`), the grid (`min_um`, `voxel_um`,
-  `dims`), the output times, the names of the fields and properties, and `mri_level`, the level
-  of the image `mri` that is the MRI volume (`null` without MRI);
+  `dims`), the output times, the names of the fields and properties, `mri_level`, the level
+  of the image `mri` that is the MRI volume (`null` without MRI), and `provenance`, the record
+  of the run ([The record of a run](#the-record-of-a-run));
+- `inputs/` holds the run's input files as plain files, which a Zarr reader ignores and a viewer
+  fetches by their URL: the study and its scene with their paths cut to their file names, with
+  cells the cell model as written, and `study.resolved.json`, the study as the run loaded it;
 - `fields/<name>` (axes `t, z, y, x`) and `properties/<name>` (axes `z, y, x`) are OME-Zarr
   multiscale images: level \(\ell\) is the array named by its number (`0`, `1`, ...), of `float32`
   with fill value NaN, and its coordinate transformations are the scale \(2^\ell h\) and the
@@ -33,6 +37,8 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
   are uniform, and otherwise, as with the shipped studies' 0, 5, 15, 30, 60, 120 and 300 s, the
   index of the output time (scale 1, translation 0) and has no `unit`, so that a viewer does not
   show the indices as seconds; the times are those of the root attributes `slidesim.times`;
+  each image group's attribute `slidesim` is its description
+  ([The description of an image](#the-description-of-an-image));
 - the fields are the study's by their ids, then with cells `cells.<state>` per species state the
   cells store, then with `voxel.mri` the image `mri` and with `voxel.ct` the image `ct`
   ([Observation](observation.md));
@@ -47,6 +53,98 @@ follow OME-Zarr 0.5, the next-generation file format of the Open Microscopy Envi
   [Cell models](cells.md)); with regions, MRI or CT per region (`all`, the whole grid, first)
   the amounts and the mean concentrations in each compartment, the mean MRI signal and the mean
   attenuation (`region.<r>.*`, [Observation](observation.md#region-curves)).
+
+## The record of a run
+
+A store says what made it, so that a copy of it explains itself without the machine it was
+written on (`crates/voxel/src/provenance/`). The record is written with the store: its fixed parts
+as the store is created, once the perfusion is solved, and its runtimes and its end as the run
+finishes, when the root attributes are written again. A run that fails removes its store, the
+record with it.
+
+- **The inputs** (`simulation`): the study, its scene and the cell model by their own file
+  names, whatever they are, each with the SHA-256 and the size of the bytes of its file as the
+  run read it (the study and the scene those the run loaded) and the path of its copy under
+  `inputs/`; the vessel set, which can be large, by its directory's name, the size of the files
+  the run reads of it (`graphs/A.arrow`, `P`, `V`, `B` where the set has it, bile phase or not,
+  and `T`) and the SHA-256 of their listing as `sha256sum` prints it in the set's directory (that
+  of `sha256sum graphs/*.arrow` for a set of exactly these files), not stored. A copy has a plain
+  name of its own: the file's name with each character but ASCII letters, digits, `.`, `_` and
+  `-` and a leading `.` made `_`, and `-2`, `-3`, ... before its first `.` where two copies
+  would share it (`my plain.study.json` is stored as `my_plain.study.json`). The copies of the
+  study and the scene have each of their paths (the study's `scene` and `cells.model`, the parts
+  of its PETSc options with a `/`, the scene's mesh and maps) cut to its file name, the study's
+  scene and cell model named by their copies, the rest as written: they name no directory of the
+  machine, and the stored study loads with the stored scene and model beside it. Their digests
+  are of the original files, not of the copies. The cell model is copied as written. The
+  record's `settings` are the study as the run loaded it, written back by its contract (which
+  leaves out what it writes no default of: a field's `porosity` 1, a missing `voxel` section, an
+  MRI agent's absent `r1`), its paths cut as in the copies, the content of
+  `inputs/study.resolved.json`: it loads again from the store, its scene the copy beside it.
+  What the run resolved beyond the study is in `run` (the device and the precision asked for and
+  used) and in the images' descriptions, each value with its source.
+- **The engine** (`engine`): its version, the git commit and whether the source had changes
+  beyond it, read when it was built, its build profile and the Rust compiler.
+- **The grid and its composition** (`voxels`, `composition`): the grid and the dims of each level;
+  the voxels with tissue (a tissue fraction above 0, outside the beads) and the tissue's volume,
+  \(\sum_i \theta_i h^3\) over them in a fixed order, the same on any number of threads; the
+  blood's volume, the tissue's times the porosity of the study's first field of the blood phase,
+  and the bile's, the tissue's times the bile's fraction; per tree the run simulates (none with
+  beads) the lumen volume of its pieces whose midpoint lies in the grid, its pieces, terminals and
+  roots; the voxels in the beads, and with the bile those that secrete.
+- **The run** (`run`, `runtimes`): its start and end (UTC), the command line, each argument with a
+  `/` cut to what follows its last `/`, the threads and the processes, the device asked for and
+  the one used, and the precision the study asks for and the one the run computed in (double on
+  the CPU); the wall time of each phase
+  of the summary as the store finishes (the summary's `output` and `total` also hold the last
+  write of the record) and of each field's plan, steps and output, the most memory the process
+  held in the host's RAM, and on a CUDA device the most bytes the run's buffers held there at
+  once.
+- **The machine** (`infrastructure`): the host's name, operating system, kernel, CPU, all its
+  logical CPUs and its memory, and each CUDA device of the run with the versions of its driver,
+  its CUDA runtime and NVRTC.
+
+The record and the copies of the inputs name no path of the machine: the inputs are named by their
+files, the copies' paths and the command line's arguments are cut as above. The record's `run`,
+`runtimes` and `infrastructure` differ from run to run; the rest of the store is the same byte for
+byte on any number of threads.
+
+## The description of an image
+
+Each image says what it is, in its group's attribute `slidesim` (`ImageInfo`, schema
+`schemas/image-info.schema.json`; `crates/voxel/src/provenance/images.rs`): the name to show
+(`long_name`), its `units`, its `kind` (a field, a cell state, an observation or a property), a
+paragraph of what it shows (`description`), and its `derivation`: the method, the inputs (the
+fields, images and properties it is made from, each in its compartment and with its role), the
+parameters (each with its value, units and source: a citation with its DOI where it has one) and
+the level it is made at. The run makes each from the values it computes the image with, as it
+makes the image, so the description cannot drift from the computation:
+
+- a field: its concentration in its phase (the blood or the bile) and in the lumen of the vessel
+  pieces of its phase's trees the run has (none with beads), the transport scheme, the flows
+  of its phase's Darcy solve and its inflows, the cells' exchange with it, its diffusion
+  coefficient, its phase's share of the tissue, its start and the step;
+- a cell state (`cells.<state>`): the SBML species (its id, its name, its compartment and where
+  that lies in a voxel, the units of its concentration, which the image holds also of a species
+  the model holds as an amount), the model's id and name and the MIRIAM references and the SBO
+  term of its own annotation where it has them (not its creators), the coupling (the fields its
+  linked species exchange with) and its split step, tolerances and the study's parameters;
+- `mri` and `ct`: the signal and how it is made, each agent's concentration per compartment it
+  reads (the blood, the lumen of each tree the run has, the cells, the bile) and its coefficients
+  with their sources ([Observation](observation.md#mri-spoiled-gradient-echo)), the MRI at its
+  level;
+- a property: the pressures from their Darcy solves (the viscosity, the permeability, the
+  boundaries' pressures; the bile's secretion and B's root; the relative residual the run solved
+  them to), the velocities from the pressures,
+  the fractions from the 64 samples of a voxel against the vessels' capsules, the bead tags.
+
+A value the study's file gives cites `the study`; a value it leaves out cites `the default of
+slidesim's study contract` and what that default is (the gadoxetate model's protocol for TR, TE,
+the flip angle and M0, the liver tissue's for T1 and T2*, the bile's from its measurements and
+calibration). The run tells them apart by the keys of the study's file as it read it; the
+record's `settings` and `inputs/study.resolved.json` hold every value, defaults filled in. The
+writer gives each image its description as it makes its group, and the store refuses to finish
+with an image group without one, so a store a run finished describes every image.
 
 ## The pyramids
 

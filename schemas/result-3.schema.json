@@ -1,5 +1,249 @@
 {
   "$defs": {
+    "CompositionRecord": {
+      "additionalProperties": false,
+      "description": "What the grid is made of.",
+      "properties": {
+        "bead_voxels": {
+          "description": "The number of voxels in the beads of the terminals; 0 with trees.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bile_um3": {
+          "description": "The volume of the bile in um^3, the tissue's times the bile's fraction; `None` without\nbile.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "blood_um3": {
+          "description": "The volume of the blood in um^3: the tissue's times the porosity of the study's first\nfield of the blood phase; 0 without one.",
+          "format": "double",
+          "type": "number"
+        },
+        "lumen_um3": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "The lumen volume in um^3 of each vessel tree the run simulates, by the letter of the tree:\nthe volumes of its pieces whose midpoint lies in the grid. Empty with beads, which do not\nsimulate the trees.",
+          "type": "object"
+        },
+        "pieces": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "The number of vessel pieces of each tree the run simulates, by the letter of the tree;\nempty with beads.",
+          "type": "object"
+        },
+        "roots": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "The number of roots of each tree the run simulates, by the letter of the tree; empty with\nbeads.",
+          "type": "object"
+        },
+        "secreting_voxels": {
+          "description": "The number of voxels that secrete into the bile; `None` without bile.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "terminals": {
+          "additionalProperties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "The number of terminals of each tree the run simulates, by the letter of the tree; empty\nwith beads.",
+          "type": "object"
+        },
+        "tissue_um3": {
+          "description": "The volume of the tissue in um^3: the tissue fraction times the voxel's volume, summed\nover the voxels with tissue.",
+          "format": "double",
+          "type": "number"
+        },
+        "tissue_voxels": {
+          "description": "The number of voxels with tissue: a tissue fraction above 0, outside the beads.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tissue_voxels",
+        "tissue_um3",
+        "blood_um3",
+        "lumen_um3",
+        "pieces",
+        "terminals",
+        "roots",
+        "bead_voxels"
+      ],
+      "type": "object"
+    },
+    "DeviceChoice": {
+      "description": "The device a voxel run asks for (`slidesim run --device`).",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "A CUDA device where one opens, else the CPU. The default.",
+          "type": "string"
+        },
+        {
+          "const": "cpu",
+          "description": "The CPU reference, in double precision.",
+          "type": "string"
+        },
+        {
+          "const": "cuda",
+          "description": "A CUDA device; a run without one is an error.",
+          "type": "string"
+        }
+      ]
+    },
+    "DeviceRecord": {
+      "additionalProperties": false,
+      "description": "One GPU.",
+      "properties": {
+        "compute_capability": {
+          "description": "The compute capability, major then minor.",
+          "items": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "cuda_runtime": {
+          "description": "The version of the CUDA runtime (`libcudart`) the system offers, which the engine does not\nuse for its kernels: NVRTC compiles them (`nvrtc`); `None` where no `libcudart` loads.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driver": {
+          "description": "The driver version.",
+          "type": "string"
+        },
+        "index": {
+          "description": "The index of the device.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memory_bytes": {
+          "description": "The memory of the device in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The name of the device.",
+          "type": "string"
+        },
+        "nvrtc": {
+          "description": "The version of NVRTC, which compiles the engine's kernels; `None` where unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "index",
+        "name",
+        "compute_capability",
+        "memory_bytes",
+        "driver"
+      ],
+      "type": "object"
+    },
+    "EngineRecord": {
+      "additionalProperties": false,
+      "description": "The engine that made a run.",
+      "properties": {
+        "commit": {
+          "description": "The git commit it was built from; `None` where unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cuda": {
+          "description": "Whether the engine was built with CUDA.",
+          "type": "boolean"
+        },
+        "dirty": {
+          "description": "Whether the working tree had changes beyond the commit; `None` where unknown.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "profile": {
+          "description": "The build profile, such as `release`.",
+          "type": "string"
+        },
+        "rustc": {
+          "description": "The version of the Rust compiler.",
+          "type": "string"
+        },
+        "version": {
+          "description": "The version of the engine.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "profile",
+        "rustc",
+        "cuda"
+      ],
+      "type": "object"
+    },
+    "FieldRuntime": {
+      "additionalProperties": false,
+      "description": "The wall-clock time of one field.",
+      "properties": {
+        "field": {
+          "description": "The name of the field.",
+          "type": "string"
+        },
+        "output_s": {
+          "description": "The time to write its output in s.",
+          "format": "double",
+          "type": "number"
+        },
+        "plan_s": {
+          "description": "The time to plan the field in s.",
+          "format": "double",
+          "type": "number"
+        },
+        "steps_s": {
+          "description": "The time of its steps in s.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "field",
+        "plan_s",
+        "steps_s",
+        "output_s"
+      ],
+      "type": "object"
+    },
     "GridMeta": {
       "additionalProperties": false,
       "description": "The voxel grid of a store, as `voxel::Grid` holds it: voxel `(i, j, k)` spans `min_um + [i, i\n+ 1) * voxel_um` along x, and alike along y and z.",
@@ -36,6 +280,377 @@
         "min_um",
         "voxel_um",
         "dims"
+      ],
+      "type": "object"
+    },
+    "InfrastructureRecord": {
+      "additionalProperties": false,
+      "description": "The machine of a run.",
+      "properties": {
+        "cores": {
+          "description": "The host's logical CPUs, all of them, not only those the run used: the threads the run\nuses are in its run record.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cpu": {
+          "description": "The CPU model.",
+          "type": "string"
+        },
+        "devices": {
+          "description": "The CUDA devices the run used, none on the CPU (not every GPU of the host).",
+          "items": {
+            "$ref": "#/$defs/DeviceRecord"
+          },
+          "type": "array"
+        },
+        "host": {
+          "description": "The host name.",
+          "type": "string"
+        },
+        "kernel": {
+          "description": "The kernel version.",
+          "type": "string"
+        },
+        "memory_bytes": {
+          "description": "The memory of the host in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "os": {
+          "description": "The operating system.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "os",
+        "kernel",
+        "cpu",
+        "cores",
+        "memory_bytes",
+        "devices"
+      ],
+      "type": "object"
+    },
+    "InputFile": {
+      "additionalProperties": false,
+      "description": "One input file of a run.",
+      "properties": {
+        "bytes": {
+          "description": "The size in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The file name, without its directory.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "The SHA-256 of the content, 64 lowercase hex digits.",
+          "type": "string"
+        },
+        "stored": {
+          "description": "The path of the stored copy under `inputs/` of the store; `None` where it is not stored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "sha256",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "Precision": {
+      "description": "The floating point precision of the voxel engine's states and kernels on a GPU\n(`voxel.precision`). The CPU reference always computes in double whatever is asked, and the\nGPU's single and double precision are checked against it; sums of amounts and balances are\ndouble on both.",
+      "oneOf": [
+        {
+          "const": "single",
+          "description": "32-bit states, the default.",
+          "type": "string"
+        },
+        {
+          "const": "double",
+          "description": "64-bit states.",
+          "type": "string"
+        }
+      ]
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "description": "The record of a run: its inputs, the engine, the grid and the composition of the tissue, the\nsettings, the run itself, the runtimes and the machine.",
+      "properties": {
+        "composition": {
+          "$ref": "#/$defs/CompositionRecord",
+          "description": "What the grid is made of."
+        },
+        "engine": {
+          "$ref": "#/$defs/EngineRecord",
+          "description": "The engine that ran it."
+        },
+        "infrastructure": {
+          "$ref": "#/$defs/InfrastructureRecord",
+          "description": "The machine the run was on."
+        },
+        "run": {
+          "$ref": "#/$defs/RunRecord",
+          "description": "The run itself: when, how started and with how many threads."
+        },
+        "runtimes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RuntimesRecord"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The time and memory the run took; `None` while the run has not ended."
+        },
+        "settings": {
+          "description": "The study as the run loaded it, written back by its contract (which leaves out what it\nwrites no default of), its paths cut to their file names; what the run resolved beyond it\nis in `run` and in the images' descriptions. A JSON object."
+        },
+        "simulation": {
+          "$ref": "#/$defs/SimulationRecord",
+          "description": "The input files of the simulation."
+        },
+        "voxels": {
+          "$ref": "#/$defs/VoxelsRecord",
+          "description": "The voxel grid and its levels."
+        }
+      },
+      "required": [
+        "simulation",
+        "engine",
+        "voxels",
+        "composition",
+        "settings",
+        "run",
+        "infrastructure"
+      ],
+      "type": "object"
+    },
+    "RunRecord": {
+      "additionalProperties": false,
+      "description": "The run itself.",
+      "properties": {
+        "command": {
+          "description": "The command line, the program first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "device_requested": {
+          "$ref": "#/$defs/DeviceChoice",
+          "description": "The device asked for, `auto` by default."
+        },
+        "device_used": {
+          "$ref": "#/$defs/VoxelDevice",
+          "description": "The device the run computed on: with `auto`, CUDA where a device opened, else the CPU."
+        },
+        "ended_utc": {
+          "description": "When the run ended, UTC, RFC 3339; `None` while it has not ended.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "precision_requested": {
+          "$ref": "#/$defs/Precision",
+          "description": "The precision the study asks for (`voxel.precision`)."
+        },
+        "precision_used": {
+          "$ref": "#/$defs/Precision",
+          "description": "The precision the run computed in: always `double` on the CPU, the study's on a GPU."
+        },
+        "ranks": {
+          "description": "The number of MPI ranks.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started_utc": {
+          "description": "When the run started, UTC, RFC 3339.",
+          "type": "string"
+        },
+        "threads": {
+          "description": "The number of threads of one process.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "started_utc",
+        "command",
+        "threads",
+        "ranks",
+        "device_requested",
+        "device_used",
+        "precision_requested",
+        "precision_used"
+      ],
+      "type": "object"
+    },
+    "RuntimesRecord": {
+      "additionalProperties": false,
+      "description": "The time and memory of a run.",
+      "properties": {
+        "device_peak_bytes": {
+          "description": "The peak memory of each device in bytes, by device index; empty without devices.",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "fields": {
+          "description": "The wall-clock time of each field.",
+          "items": {
+            "$ref": "#/$defs/FieldRuntime"
+          },
+          "type": "array"
+        },
+        "host_peak_bytes": {
+          "description": "The peak memory of the host in bytes; `None` where not measured.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "phases": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "description": "The wall-clock time of each phase of the run in s, by the name of the phase.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "phases",
+        "fields",
+        "device_peak_bytes"
+      ],
+      "type": "object"
+    },
+    "SimulationRecord": {
+      "additionalProperties": false,
+      "description": "The input files of a simulation.",
+      "properties": {
+        "cell_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The cell model file; `None` without cells."
+        },
+        "scene": {
+          "$ref": "#/$defs/InputFile",
+          "description": "The scene file."
+        },
+        "study": {
+          "$ref": "#/$defs/InputFile",
+          "description": "The study file."
+        },
+        "vessels": {
+          "$ref": "#/$defs/InputFile",
+          "description": "The vessel network file."
+        }
+      },
+      "required": [
+        "study",
+        "scene",
+        "vessels"
+      ],
+      "type": "object"
+    },
+    "VoxelDevice": {
+      "description": "The device a voxel run ran on.",
+      "oneOf": [
+        {
+          "const": "cpu",
+          "description": "The CPU reference.",
+          "type": "string"
+        },
+        {
+          "const": "cuda",
+          "description": "A CUDA device.",
+          "type": "string"
+        }
+      ]
+    },
+    "VoxelsRecord": {
+      "additionalProperties": false,
+      "description": "The voxel grid of a run and its levels.",
+      "properties": {
+        "dims": {
+          "description": "The voxels along x, y and z.",
+          "items": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "levels": {
+          "description": "The voxels along x, y and z of each level of the pyramid, level 0 first.",
+          "items": {
+            "items": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "min_um": {
+          "description": "The lower corner of the grid's box in um, x, y and z.",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "voxel_um": {
+          "description": "The edge of a voxel in um.",
+          "format": "double",
+          "type": "number"
+        },
+        "voxels": {
+          "description": "The number of voxels of level 0.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "min_um",
+        "voxel_um",
+        "dims",
+        "levels",
+        "voxels"
       ],
       "type": "object"
     }
@@ -75,6 +690,17 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "provenance": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Provenance"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What the run was made of and on: the record of the run. Absent (`None`) where the writer\nkeeps no record."
     },
     "times": {
       "description": "The output times in s, strictly increasing: the indices along `t` of every field.",

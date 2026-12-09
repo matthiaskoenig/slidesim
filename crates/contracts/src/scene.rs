@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ContractError, VoxelSpec, base_dir, check_version, read_json, resolve};
+use crate::{ContractError, VoxelSpec, base_dir, check_version, read_json_bytes, resolve};
 
 pub const SCENE_VERSION: &str = "scene/1";
 
@@ -650,8 +650,14 @@ impl LobuleSpec {
 impl Scene {
     /// Load and validate a scene file; the mesh path is resolved to an absolute path.
     pub fn load(path: impl AsRef<Path>) -> Result<Scene, ContractError> {
+        Self::read(path).map(|(loaded, _)| loaded)
+    }
+
+    /// [`Scene::load`], with the bytes of the file it loaded.
+    pub fn read(path: impl AsRef<Path>) -> Result<(Scene, Vec<u8>), ContractError> {
         let path = path.as_ref();
-        Self::from_value(read_json(path)?, path)
+        let (value, bytes) = read_json_bytes(path)?;
+        Ok((Self::from_value(value, path)?, bytes))
     }
 
     /// Validate a parsed scene; `origin` is the file it came from.

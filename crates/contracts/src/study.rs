@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ContractError, Scene, VoxelOptions, base_dir, check_version, read_json, resolve};
+use crate::{
+    ContractError, Scene, VoxelOptions, base_dir, check_version, read_json_bytes, resolve,
+};
 
 pub const STUDY_VERSION: &str = "study/1";
 
@@ -860,8 +862,14 @@ fn finite(what: &str, x: f64) -> Result<(), ContractError> {
 impl Study {
     /// Load and validate a study file; `scene` is resolved to an absolute path.
     pub fn load(path: impl AsRef<Path>) -> Result<Study, ContractError> {
+        Self::read(path).map(|(loaded, _)| loaded)
+    }
+
+    /// [`Study::load`], with the bytes of the file it loaded.
+    pub fn read(path: impl AsRef<Path>) -> Result<(Study, Vec<u8>), ContractError> {
         let path = path.as_ref();
-        Self::from_value(read_json(path)?, path)
+        let (value, bytes) = read_json_bytes(path)?;
+        Ok((Self::from_value(value, path)?, bytes))
     }
 
     /// Validate a parsed study; `origin` is the file it came from.

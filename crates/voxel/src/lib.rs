@@ -21,6 +21,7 @@ pub mod observe;
 pub mod partition;
 pub mod perfusion;
 pub mod problem;
+pub mod provenance;
 pub mod reduce;
 pub mod run;
 pub mod store;

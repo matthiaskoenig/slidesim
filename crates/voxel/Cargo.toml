@@ -10,8 +10,9 @@ publish = false
 contracts = { path = "../contracts" }
 # The CUDA driver API and NVRTC, both loaded at run time (no CUDA toolkit to build, and a build
 # that runs without NVIDIA, which then has no CUDA device); the bindings of CUDA 12.0, hu-gpu's
-# toolkit, which newer drivers serve too.
-cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
+# toolkit, which newer drivers serve too. The runtime only for its version in a run's record,
+# where a `libcudart` loads.
+cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "runtime", "dynamic-loading", "cuda-12000"] }
 # The Arrow reader and the geometry of the trees, without the mesher's domain (the feature `mesh`),
 # which would bring in PETSc: the voxel engine is free of it.
 vessels = { path = "../vessels", default-features = false }
@@ -26,6 +27,10 @@ sbmlsim-c.workspace = true
 # unit of its volumes.
 sbmlsim-ir.workspace = true
 sbmlsim-sbml.workspace = true
+# The SBML file's own description of a cell model, which sbmlsim-core's reader leaves out: the
+# model's MIRIAM references and SBO term and its species' names, for the descriptions of the
+# store's images.
+roxmltree = "0.20"
 # The solves' progress per iteration at the debug level, for whichever logger the caller installs.
 log = "0.4"
 serde_json = "1"
@@ -42,6 +47,8 @@ zarrs = { version = "0.23.14", default-features = false, features = ["filesystem
 vessels = { path = "../vessels", default-features = false, features = ["fixture"] }
 # The engine of sbmlsim-core on the C target, the reference the tests hold the cell model to.
 sbmlsim-engine.workspace = true
+# The descriptions of a store's images validated against their schema.
+jsonschema = { version = "0.30", default-features = false }
 
 # Built as a test too: its test holds the JSON it prints to the keys the calibration script reads.
 [[example]]

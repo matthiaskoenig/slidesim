@@ -18,8 +18,10 @@ use voxel::cells::{CellCompartment, CellModel, Cells};
 use voxel::observe::signal::{MriConstants, spgr};
 use voxel::observe::{ImageWeight, LumenMap, Observation};
 use voxel::perfusion::{self, PerfusionSolution};
-use voxel::run::{DeviceChoice, SUMMARY_FILE, run};
+use voxel::provenance::images::StudyKeys;
+use voxel::run::{DeviceChoice, RunOptions, SUMMARY_FILE, run};
 use voxel::store::{OutputPlan, RESULT_STORE, Store};
+use voxel::testing::field_infos;
 use voxel::transport::Transport;
 use voxel::{Fractions, Grid, PerfusionProblem};
 use zarrs::array::Array;
@@ -390,6 +392,7 @@ fn an_mri_voxel_is_the_mean_of_its_fine_voxels() {
         fields: vec!["mri".into(), "ct".into()],
         properties: Vec::new(),
         mri_level: Some(2),
+        provenance: None,
     };
     // A plan of `ct` alone from level 1: the snapshot makes that image alone, its levels those
     // from level 1 of the whole pyramid.
@@ -410,7 +413,7 @@ fn an_mri_voxel_is_the_mean_of_its_fine_voxels() {
         levels.iter().flatten().map(|x| x.to_bits()).collect()
     };
     assert_eq!(bits(&ct.levels), bits(&images[1].levels[1..]));
-    let mut store = Store::create(&out, &grid, &meta).unwrap();
+    let mut store = Store::create(&out, &grid, &meta, &[], &field_infos(&meta)).unwrap();
     for image in images {
         let name = &image.name;
         assert_eq!(image.weight, ImageWeight::Plain, "{name}");
@@ -924,7 +927,12 @@ fn a_run_writes_the_region_curves_and_the_images() {
     let regions = json!([{"id": "left", "min_um": [0, 0, 0], "max_um": [50000, 100000, 20000]}]);
     let study = observed_study(&dir, "trees", regions, 1);
     let out = dir.join("out");
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     let storage = Arc::new(FilesystemStore::new(out.join(RESULT_STORE)).unwrap());
     let root = zarrs::group::Group::open(storage, "/").unwrap();
     let meta: Result3Meta = serde_json::from_value(root.attributes()["slidesim"].clone()).unwrap();
@@ -1004,7 +1012,7 @@ fn a_cells_image_the_cells_do_not_store_is_refused_before_the_outputs() {
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join(SUMMARY_FILE), "earlier").unwrap();
-    let e = run(&study, &out, DeviceChoice::Cpu, Some(1)).unwrap_err();
+    let e = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap_err();
     let message = e.to_string();
     assert!(
         message.contains("voxel.images[0].images: 'cells.nope' is no image of the run")
@@ -1029,7 +1037,7 @@ fn a_cell_species_outside_the_cells_is_refused_before_the_outputs() {
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join(SUMMARY_FILE), "earlier").unwrap();
-    let e = run(&study, &out, DeviceChoice::Cpu, Some(1)).unwrap_err();
+    let e = run(&study, &out, &RunOptions::new(DeviceChoice::Cpu, Some(1))).unwrap_err();
     let message = e.to_string();
     assert!(
         message.contains("voxel.mri.agents[0].cell_species 'ged_bi'")
@@ -1385,7 +1393,12 @@ fn a_bile_field_has_region_curves_and_images() {
         });
     });
     let out = dir.join("out");
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     let names: Vec<String> = ["amount", "mean"]
         .iter()
         .flat_map(|what| ["bile", "lumen"].map(|c| format!("region.left.ged_bile.{what}.{c}")))
@@ -1454,4 +1467,81 @@ fn a_bile_field_has_region_curves_and_images() {
         }
     }
     assert!(checked > 1000, "{checked}");
+}
+
+#[test]
+fn a_study_without_mri_has_no_mri_description() {
+    // Set 10 with beads at 1000 um, cells and CT but no MRI: the observation has no MRI
+    // description, its CT's names the agent's concentration in the blood and in the cells (the
+    // beads have no lumen) with the study's attenuations; with MRI it has one. A run of the study
+    // over 1 s writes no image `mri`, its `ct` described.
+    one_thread();
+    let without = VoxelOptions {
+        mri: None,
+        ..options(0, true, Vec::new())
+    };
+    let observed = Observed::set_10("beads", 1000.0, true, without.clone());
+    assert_eq!(observed.observation.mri_info(&StudyKeys::default()), None);
+    assert!(observed.observation.mri_agents().is_empty());
+    let ct = observed
+        .observation
+        .ct_info()
+        .expect("the CT's description");
+    let inputs: Vec<(&str, Option<&str>)> = (ct.derivation.inputs.iter())
+        .map(|i| (i.name.as_str(), i.compartment.as_deref()))
+        .collect();
+    assert_eq!(
+        inputs,
+        [("ged", Some("blood")), ("cells.ged", Some("cells"))]
+    );
+    let k: Vec<(&str, f64)> = (ct.derivation.parameters.iter())
+        .map(|p| (p.name.as_str(), p.value))
+        .collect();
+    assert_eq!(
+        k,
+        [
+            ("hu0", HU0),
+            ("k of ged in blood", K[0]),
+            ("k of ged in cells", K[2])
+        ]
+    );
+    let with = Observed::set_10("beads", 1000.0, true, options(0, true, Vec::new()));
+    let mri = with
+        .observation
+        .mri_info(&StudyKeys::default())
+        .expect("the MRI's description");
+    // At level 0, the voxel grid, as the contract has it: no level.
+    assert_eq!(mri.derivation.level, None);
+
+    let dir = dir("without-mri");
+    let study = common::studies::shipped_study(&dir, "beads", 1000.0, |study| {
+        study["cells"] = common::cells::cells_section();
+        study["time"]["end"] = Value::from(1.0);
+        study["time"]["outputs"] = json!([0.0, 1.0]);
+        let mut voxel = serde_json::to_value(&without).unwrap();
+        voxel["precision"] = Value::from("double");
+        study["voxel"] = voxel;
+    });
+    let out = dir.join("out");
+    run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
+    let store = out.join(RESULT_STORE);
+    let root: Value =
+        serde_json::from_str(&std::fs::read_to_string(store.join("zarr.json")).unwrap()).unwrap();
+    let fields = &root["attributes"]["slidesim"]["fields"];
+    assert_eq!(fields[0], "ged", "{fields}");
+    assert_eq!(fields.as_array().unwrap().last().unwrap(), "ct", "{fields}");
+    assert!(
+        !fields.as_array().unwrap().contains(&json!("mri")),
+        "{fields}"
+    );
+    assert!(!store.join("fields/mri").exists());
+    let ct: Value =
+        serde_json::from_str(&std::fs::read_to_string(store.join("fields/ct/zarr.json")).unwrap())
+            .unwrap();
+    assert_eq!(ct["attributes"]["slidesim"]["long_name"], "CT attenuation");
 }

@@ -35,16 +35,21 @@ pub mod regions;
 pub mod signal;
 
 use contracts::{
-    ContractError, FieldSpec, GADOXETATE_R1_CELLS, MriProtocol, Phase, Precision, Shares,
-    VoxelLumenCounts, VoxelLumenPhases, VoxelOptions, voxel_field,
+    ContractError, CtProtocol, FieldSpec, GADOXETATE_R1_CELLS, ImageInfo, MriProtocol, Phase,
+    Precision, Shares, VoxelLumenCounts, VoxelLumenPhases, VoxelOptions, voxel_field,
 };
 
 use std::sync::OnceLock;
+
+use vessels::TreeId;
 
 use crate::cells::{CellCompartment, CellModel, Cells, PhaseShares};
 use crate::cuda::CudaDevice;
 use crate::cuda::memory::{LumenSizes, ObserveSizes};
 use crate::fractions::tissue_of;
+use crate::provenance::images::{
+    self, Sourced, StudyKeys, cells_r1_source, contract_default, the_study, ziemian_2021,
+};
 use crate::reduce::{Accumulator, Neumaier};
 use crate::store::{OutputPlan, Total};
 use crate::transport::{PendingLevels, Transport};
@@ -221,6 +226,33 @@ struct Agent {
     second: [f64; 3],
 }
 
+/// An agent of a protocol as the observation resolved it, for the description of its image
+/// ([`images::mri_info`], [`images::ct_info`]): its field and each compartment of a voxel the
+/// run has it in, in the order of the signal's terms.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedAgent {
+    /// The id of its field.
+    pub field: String,
+    /// Its compartments: for a field of the blood the blood, the lumen of each of the trees A, P
+    /// and V the run has (none with beads) and, with its cell species, the cells; for a field of
+    /// the bile the bile and the lumen of B.
+    pub compartments: Vec<AgentCompartment>,
+}
+
+/// A compartment of a voxel an agent is in, its concentration and its coefficients there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentCompartment {
+    /// The compartment: `blood`, `cells`, `bile` or the lumen of a tree, `lumen of A`.
+    pub compartment: String,
+    /// The quantity whose concentration the agent has there: the field's id, in the cells
+    /// the image of its cell species, `cells.<species>`.
+    pub input: String,
+    /// The r1 (MRI) or the attenuation per mM (CT) there, in 1/(mM s) or HU/mM.
+    pub first: Sourced,
+    /// The r2* there (MRI), in 1/(mM s); `None` for CT.
+    pub second: Option<Sourced>,
+}
+
 /// The cells as the observation sees them.
 #[derive(Debug, Clone)]
 struct CellsOf {
@@ -267,6 +299,10 @@ pub struct Observation {
     mri: Option<(MriConstants, Vec<Agent>)>,
     /// The CT's attenuation without agent and its agents.
     ct: Option<(f64, Vec<Agent>)>,
+    /// The MRI's protocol and its agents as resolved, for its image's description.
+    mri_agents: Option<(MriProtocol, Vec<ResolvedAgent>)>,
+    /// The CT's protocol and its agents as resolved, for its image's description.
+    ct_agents: Option<(CtProtocol, Vec<ResolvedAgent>)>,
     /// The MRI's level.
     mri_level: Option<u32>,
     /// The cells, where the study has them.
@@ -332,6 +368,22 @@ impl Observation {
             }
             None => None,
         };
+        // The trees whose lumen a field of each phase is in: those of the phase's graph, none
+        // with beads.
+        let trees: [Vec<TreeId>; 2] = [
+            images::trees(problem),
+            bile.map_or(Vec::new(), images::trees),
+        ];
+        let resolve = |field: usize, cell: Option<&str>, first: [Sourced; 3], second| {
+            let f = &fields[field];
+            resolve_agent(
+                f,
+                &trees[phase_index(f.phase)],
+                cell.map(|species| format!("cells.{species}")),
+                first,
+                second,
+            )
+        };
         let cell_of = |key: &str, species: &Option<String>| match (species, model) {
             (None, _) => Ok(None),
             (Some(species), Some(model)) => cell_state(model, key, species).map(Some),
@@ -339,27 +391,44 @@ impl Observation {
                 "{key}.cell_species '{species}': the study has no cells"
             ))),
         };
+        let mut mri_agents = None;
         let mri = match &options.mri {
             Some(protocol) => {
+                let mut resolved = Vec::new();
                 let agents = (protocol.agents.iter().enumerate())
                     .map(|(i, a)| {
                         let key = format!("voxel.mri.agents[{i}]");
                         let field = field_of(&key, &a.field)?;
                         let phase = fields[field].phase;
-                        Ok(Agent {
+                        let first = mri_r1(protocol, &a.r1, phase, model, &key)?;
+                        // An r2* the study gives none of: the agent's T2* shortening left out.
+                        let unset = || Sourced {
+                            value: 0.0,
+                            source: Some(contract_default(
+                                "an agent's r2*, 0: the agent's shortening of T2* left out",
+                            )),
+                        };
+                        let second = sourced(&a.r2s, phase, [unset(), unset(), unset()]);
+                        let agent = Agent {
                             field,
                             cell: cell_of(&key, &a.cell_species)?,
-                            first: mri_r1(protocol, &a.r1, phase, &key)?,
-                            second: shares(&a.r2s, phase, [0.0; 3]),
-                        })
+                            first: first.clone().map(|s| s.value),
+                            second: second.clone().map(|s| s.value),
+                        };
+                        let cell = a.cell_species.as_deref();
+                        resolved.push(resolve(field, cell, first, Some(second)));
+                        Ok(agent)
                     })
                     .collect::<Result<Vec<_>, VoxelError>>()?;
+                mri_agents = Some((protocol.clone(), resolved));
                 Some((MriConstants::of(protocol), agents))
             }
             None => None,
         };
+        let mut ct_agents = None;
         let ct = match &options.ct {
             Some(protocol) => {
+                let mut resolved = Vec::new();
                 let agents = (protocol.agents.iter().enumerate())
                     .map(|(i, a)| {
                         let key = format!("voxel.ct.agents[{i}]");
@@ -370,14 +439,21 @@ impl Observation {
                                 a.field
                             )));
                         }
-                        Ok(Agent {
+                        let agent = Agent {
                             field,
                             cell: cell_of(&key, &a.cell_species)?,
                             first: a.k,
                             second: [0.0; 3],
-                        })
+                        };
+                        let k = a.k.map(|value| Sourced {
+                            value,
+                            source: Some(the_study()),
+                        });
+                        resolved.push(resolve(field, a.cell_species.as_deref(), k, None));
+                        Ok(agent)
                     })
                     .collect::<Result<Vec<_>, VoxelError>>()?;
+                ct_agents = Some((protocol.clone(), resolved));
                 Some((protocol.hu0, agents))
             }
             None => None,
@@ -411,6 +487,8 @@ impl Observation {
             regions,
             mri,
             ct,
+            mri_agents,
+            ct_agents,
             mri_level: options.mri.as_ref().map(|m| m.level),
             cells,
             columns: Vec::new(),
@@ -420,6 +498,28 @@ impl Observation {
             observation.columns = observation.make_columns();
         }
         Ok(observation)
+    }
+
+    /// The description of the image `mri` ([`images::mri_info`]) from the agents as the
+    /// observation resolved them, the values its signal takes, of a study whose file gives the
+    /// keys `keys`; `None` without MRI.
+    pub fn mri_info(&self, keys: &StudyKeys) -> Option<ImageInfo> {
+        let (protocol, agents) = self.mri_agents.as_ref()?;
+        Some(images::mri_info(protocol, agents, keys))
+    }
+
+    /// The description of the image `ct` ([`images::ct_info`]) from the agents as the
+    /// observation resolved them; `None` without CT.
+    pub fn ct_info(&self) -> Option<ImageInfo> {
+        let (protocol, agents) = self.ct_agents.as_ref()?;
+        Some(images::ct_info(protocol, agents))
+    }
+
+    /// The MRI's agents as the observation resolved them: each compartment of a voxel the run
+    /// has it in, the concentration it reads there and its r1 and r2* with their sources; empty
+    /// without MRI.
+    pub fn mri_agents(&self) -> &[ResolvedAgent] {
+        self.mri_agents.as_ref().map_or(&[], |(_, agents)| agents)
     }
 
     /// The phases' shares of the tissue: the blood's that of the cells' field (1 without cells),
@@ -670,12 +770,13 @@ impl Observation {
     }
 }
 
-/// The r1 of an agent of `protocol` of a field of `phase` in its compartments from its `r1`: of
-/// the blood in the blood, the lumen and the cells, the blood's given or the blood table's at the
-/// protocol's field strength ([`MriProtocol::blood_r1`]), the lumen's given or the blood's, the
-/// cells' given or [`GADOXETATE_R1_CELLS`]; of the bile in the bile and the lumen (and 0 in the
-/// cells it has none of), the bile's given or the bile table's ([`MriProtocol::bile_r1`]), the
-/// lumen's given or the bile's.
+/// The r1 of an agent of `protocol` of a field of `phase` in its compartments from its `r1`, each
+/// with its source: of the blood in the blood, the lumen and the cells, the blood's given (the
+/// study) or the blood table's at the protocol's field strength ([`MriProtocol::blood_r1`],
+/// Ziemian et al. 2021), the lumen's given or the blood's, the cells' given or
+/// [`GADOXETATE_R1_CELLS`] ([`cells_r1_source`] of the cell model `model`); of the bile in the
+/// bile and the lumen (and 0 in the cells it has none of), the bile's given or the bile table's
+/// ([`MriProtocol::bile_r1`]), the lumen's given or the bile's.
 ///
 /// Errors: [`VoxelError::Contract`] where neither gives the phase's own (the study's check
 /// refuses it as the study loads).
@@ -683,40 +784,115 @@ fn mri_r1(
     protocol: &MriProtocol,
     r1: &Shares,
     phase: Phase,
+    model: Option<&CellModel>,
     key: &str,
-) -> Result<[f64; 3], VoxelError> {
+) -> Result<[Sourced; 3], VoxelError> {
     let (name, given, table) = match phase {
         Phase::Blood => ("blood", r1.blood, protocol.blood_r1()),
         Phase::Bile => ("bile", r1.bile, protocol.bile_r1()),
     };
-    let own = given.or(table).ok_or_else(|| {
+    let study = |value| Sourced {
+        value,
+        source: Some(the_study()),
+    };
+    let tabled = |value| Sourced {
+        value,
+        source: Some(ziemian_2021()),
+    };
+    let own = (given.map(study)).or(table.map(tabled)).ok_or_else(|| {
         invalid(format!(
             "{key}.r1.{name}: absent, and voxel.mri.field_t is no field strength of the {name}'s \
              table"
         ))
     })?;
     let cells = match phase {
-        Phase::Blood => GADOXETATE_R1_CELLS,
-        Phase::Bile => 0.0,
+        Phase::Blood => Sourced {
+            value: GADOXETATE_R1_CELLS,
+            source: Some(cells_r1_source(model.map(|m| &m.info))),
+        },
+        Phase::Bile => Sourced {
+            value: 0.0,
+            source: None,
+        },
     };
-    Ok(shares(r1, phase, [own, r1.lumen.unwrap_or(own), cells]))
+    Ok(sourced(r1, phase, [own.clone(), own, cells]))
 }
 
-/// The values of `shares` in the compartments of a field of `phase`, each absent one its default
-/// of `defaults`: in the blood, the lumen and the cells for the blood, in the bile, the lumen and
-/// none (0) for the bile.
-fn shares(shares: &Shares, phase: Phase, defaults: [f64; 3]) -> [f64; 3] {
+/// The values of `shares` in the compartments of a field of `phase`, each given one from the
+/// study, each absent one its default of `defaults`: in the blood, the lumen and the cells for
+/// the blood, in the bile, the lumen and none (0) for the bile.
+fn sourced(shares: &Shares, phase: Phase, defaults: [Sourced; 3]) -> [Sourced; 3] {
+    let given = |value: Option<f64>, default: Sourced| match value {
+        Some(value) => Sourced {
+            value,
+            source: Some(the_study()),
+        },
+        None => default,
+    };
+    let [own, lumen, cells] = defaults;
     match phase {
         Phase::Blood => [
-            shares.blood.unwrap_or(defaults[0]),
-            shares.lumen.unwrap_or(defaults[1]),
-            shares.cells.unwrap_or(defaults[2]),
+            given(shares.blood, own),
+            given(shares.lumen, lumen),
+            given(shares.cells, cells),
         ],
         Phase::Bile => [
-            shares.bile.unwrap_or(defaults[0]),
-            shares.lumen.unwrap_or(defaults[1]),
-            0.0,
+            given(shares.bile, own),
+            given(shares.lumen, lumen),
+            Sourced {
+                value: 0.0,
+                source: None,
+            },
         ],
+    }
+}
+
+/// The agent of the field `field`, in the lumen of `trees` (its phase's), with the image of its
+/// cell species `cell` and its coefficients `first` and `second` (where the protocol has them)
+/// in the order of the signal's terms: the blood (or the bile), the lumen and the cells.
+fn resolve_agent(
+    field: &ObservedField,
+    trees: &[TreeId],
+    cell: Option<String>,
+    first: [Sourced; 3],
+    second: Option<[Sourced; 3]>,
+) -> ResolvedAgent {
+    let id = &field.id;
+    let [own, lumen, cells] = first;
+    let [own2, lumen2, cells2] = match second {
+        Some(second) => second.map(Some),
+        None => [None, None, None],
+    };
+    let compartment = |compartment: String, input: &str, first, second| AgentCompartment {
+        compartment,
+        input: input.to_string(),
+        first,
+        second,
+    };
+    let mut compartments = vec![compartment(
+        phase_name(field.phase).to_string(),
+        id,
+        own,
+        own2,
+    )];
+    for tree in trees {
+        let name = format!("lumen of {}", tree.letter());
+        compartments.push(compartment(name, id, lumen.clone(), lumen2.clone()));
+    }
+    if let Some(cell) = cell {
+        compartments.push(compartment("cells".into(), &cell, cells, cells2));
+    }
+    ResolvedAgent {
+        field: id.clone(),
+        compartments,
+    }
+}
+
+/// The name of a phase.
+fn phase_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Blood => "blood",
+        Phase::Bile => "bile",
     }
 }
 
@@ -1012,6 +1188,8 @@ mod tests {
             regions: Regions::new(&grid, &[]),
             mri: None,
             ct: None,
+            mri_agents: None,
+            ct_agents: None,
             mri_level: None,
             cells: Some(CellsOf {
                 porosity,

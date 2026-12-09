@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use contracts::{Precision, Scene, Study, VoxelSummary, check_voxels};
 use serde_json::{Value, json};
 use voxel::VoxelError;
-use voxel::run::{DeviceChoice, SUMMARY_FILE, run, run_with};
+use voxel::run::{DeviceChoice, RunOptions, SUMMARY_FILE, run, run_with};
 use voxel::store::RESULT_STORE;
 use zarrs::array::Array;
 use zarrs::filesystem::FilesystemStore;
@@ -93,7 +93,12 @@ fn a_coupled_run_closes_its_balance_to_1e_12() {
     for mode in ["beads", "trees"] {
         let study = cells_study(&dir, mode, 0.25, 5.0, &[0.0, 20.0, 60.0], 5.0);
         let out = dir.join(mode);
-        let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+        let summary = run(
+            &study,
+            &out,
+            &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+        )
+        .unwrap();
         let worst = worst_residual(&out);
         eprintln!("{mode}: the worst residual {worst:.3e}");
         assert!(worst <= 1e-12, "{mode}: {worst}");
@@ -148,7 +153,12 @@ fn agent_in_the_cells_at_time_0_counts_in_the_balance() {
         study["voxel"] = json!({"precision": "double", "curve_dt": 5.0});
     });
     let out = dir.join("out");
-    run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     let cells = total(&out, "ged.amount.cells");
     let blood = total(&out, "ged.amount.blood");
     assert!(cells[0] > 0.0 && blood[0] == 0.0, "{cells:?} {blood:?}");
@@ -193,7 +203,12 @@ fn outputs_inside_a_split_step_end_it() {
     let (dt, split_step, outputs) = (0.25, 5.0, [0.0, 0.3, 1.7, 5.0]);
     let study = cells_study(&dir, "beads", dt, split_step, &outputs, 5.0);
     let out = dir.join("out");
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     assert_eq!(total(&out, "time"), outputs);
     let (mut split_steps, mut steps) = (0u64, 0u64);
     for stop in outputs.windows(2) {
@@ -244,7 +259,12 @@ fn the_split_error_falls_with_the_split_step() {
         }
         std::fs::write(&study, doc.to_string()).unwrap();
         let out = dir.join(format!("split-{split_step}"));
-        let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+        let summary = run(
+            &study,
+            &out,
+            &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+        )
+        .unwrap();
         assert_eq!(summary.transport[0].steps, 160);
         let worst = worst_residual(&out);
         assert!(worst <= 1e-12, "split step {split_step}: {worst}");
@@ -294,7 +314,12 @@ fn the_cells_leave_the_other_fields_alone() {
         study.set_file_name(format!("{name}.study.json"));
         std::fs::write(&study, doc.to_string()).unwrap();
         let out = dir.join(name);
-        let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+        let summary = run(
+            &study,
+            &out,
+            &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+        )
+        .unwrap();
         (summary, out)
     };
     let (with, with_out) = two_fields(true);
@@ -345,9 +370,14 @@ fn a_failed_cell_model_leaves_no_store() {
     });
     let out = dir.join("out");
     let created = AtomicBool::new(false);
-    let error = run_with(&study, &out, DeviceChoice::Cpu, Some(THREADS), |store| {
-        created.store(store.is_dir(), Ordering::Relaxed);
-    })
+    let error = run_with(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+        |store| {
+            created.store(store.is_dir(), Ordering::Relaxed);
+        },
+    )
     .unwrap_err();
     eprintln!("{error}");
     assert!(
@@ -371,7 +401,12 @@ fn the_summary_of_a_run_with_cells_reads_back() {
     let dir = dir("summary");
     let study = cells_study(&dir, "beads", 0.25, 5.0, &[0.0, 5.0], 5.0);
     let out = dir.join("out");
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     let text = std::fs::read_to_string(out.join(SUMMARY_FILE)).unwrap();
     let read: VoxelSummary = serde_json::from_str(&text).unwrap();
     assert_eq!(read, summary);
@@ -428,7 +463,12 @@ fn the_shipped_cell_studies_run_on_the_cpu_at_1000_um() {
             study["voxel"]["mri"]["level"] = Value::from(1);
         });
         let out = dir.join(mode);
-        let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+        let summary = run(
+            &study,
+            &out,
+            &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+        )
+        .unwrap();
         let worst = worst_residual(&out);
         eprintln!("{mode}: the worst residual {worst:.3e}");
         assert!(worst <= 1e-12, "{mode}: {worst}");
@@ -494,7 +534,12 @@ fn a_cells_study_with_default_settings_runs_on_the_cpu() {
     let loaded = Study::load(&study).unwrap();
     assert_eq!(loaded.voxel.as_ref().unwrap().precision, Precision::Single);
     let out = dir.join("out");
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     assert_eq!(summary.device.precision, Precision::Double);
     let cells = summary.cells.expect("the summary has the cells");
     assert_eq!((cells.rtol, cells.atol), (1e-6, 1e-9));
@@ -544,7 +589,12 @@ fn a_bile_study_with_cells_balances_to_1e_12() {
         });
     });
     let out = dir.join("run");
-    let summary = run(&study, &out, DeviceChoice::Cpu, Some(THREADS)).unwrap();
+    let summary = run(
+        &study,
+        &out,
+        &RunOptions::new(DeviceChoice::Cpu, Some(THREADS)),
+    )
+    .unwrap();
     let worst = worst_residual(&out);
     eprintln!("the worst residual of the law over both fields and the cells {worst:.3e}");
     let fields: Vec<&str> = summary.transport.iter().map(|t| t.field.as_str()).collect();

@@ -301,7 +301,17 @@ fn voxel_command(args: &RunArgs) -> ExitCode {
     let device = args.device.map_or(DeviceChoice::Auto, DeviceChoice::from);
     let threads = args.threads.map(NonZeroUsize::get);
     progress::install();
-    match voxel::run::run(&args.study, &args.out, device, threads) {
+    // The command line for the run's record, which cuts its directories; an argument that is no
+    // UTF-8 (a path, say) with each byte that is none replaced (U+FFFD).
+    let command = (std::env::args_os())
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let options = voxel::run::RunOptions {
+        device,
+        threads,
+        command,
+    };
+    match voxel::run::run(&args.study, &args.out, &options) {
         Ok(summary) => {
             let p = &summary.perfusion;
             // The device and the precision as the summary spells them.

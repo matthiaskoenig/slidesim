@@ -132,6 +132,21 @@ relaxivities of the commercial agents in water and plasma from 0.47 to 4.7 T, an
 solvent and the field strength of a relaxivity must match the protocol: protein binding, which
 gadoxetate shows, changes both dependencies.
 
+**Where the signal comes from.** The image `mri` says it in its description
+([The description of an image](store.md#the-description-of-an-image)), made from the agents as the
+observation resolves them, the values the signal takes: per agent and compartment the
+concentration it reads (`ged` in `blood`, in `lumen of A`, `lumen of P` and `lumen of V` where the
+run has those trees, its cell species' image `cells.ged` in `cells`; a field of the bile in `bile`
+and `lumen of B`), \(T_R\), \(T_E\), \(\alpha\), \(\mathcal{S}_0\), \(T_{1,0}\),
+\(T_{2,0}^*\) and the field strength, and each \(r_1\) and \(r_2^*\) with its source: a value of
+the tables above cites Ziemian et al. (2021) with its DOI, the hepatocytes' default the parameter
+`r1_ged` of the loaded cell model by its id where the model has it at 14.6, a value the study's file
+gives `the study`. A value of the sequence or the tissue the file leaves out cites the default of
+the study contract: the gadoxetate model's protocol, or for \(T_{1,0}\) and \(T_{2,0}^*\) the
+liver tissue's without agent. The level is the protocol's. The
+description of `ct` names the agents' concentrations and their attenuations per mM likewise. A
+study without MRI has no image `mri` and no description of one.
+
 ## CT: linear Hounsfield units
 
 An iodinated or gadolinium agent raises the attenuation of a voxel in proportion to its

@@ -236,6 +236,7 @@ fn schemas_are_current() {
         ("result-2-run.schema.json", contracts::schema_run()),
         ("summary.schema.json", contracts::schema_summary()),
         ("result-3.schema.json", contracts::schema_result3()),
+        ("image-info.schema.json", contracts::schema_image_info()),
         (
             "voxel-summary-1.schema.json",
             contracts::schema_voxel_summary(),
@@ -627,6 +628,7 @@ fn result3_meta_takes_the_mri_level() {
         fields: fields.iter().map(|f| f.to_string()).collect(),
         properties: vec!["pressure".into()],
         mri_level,
+        provenance: None,
     };
     let schema = contracts::schema_result3();
     assert_eq!(
@@ -4205,4 +4207,189 @@ fn the_finite_elements_refuse_the_bile_phase() {
         error.ends_with("cells.volumes.bile: the finite elements have no bile phase"),
         "{error}"
     );
+}
+
+fn input_file(name: &str, stored: Option<&str>) -> contracts::InputFile {
+    contracts::InputFile {
+        name: name.into(),
+        sha256: "0".repeat(64),
+        bytes: 1234,
+        stored: stored.map(String::from),
+    }
+}
+
+fn sample_provenance() -> contracts::Provenance {
+    use std::collections::BTreeMap;
+    let trees = |v: u64| BTreeMap::from([("A".to_string(), v), ("V".to_string(), v + 1)]);
+    contracts::Provenance {
+        simulation: contracts::SimulationRecord {
+            study: input_file("study.json", Some("inputs/study.json")),
+            scene: input_file("scene.json", None),
+            vessels: input_file("vessels.h5", None),
+            cell_model: None,
+        },
+        engine: contracts::EngineRecord {
+            version: "0.1.0".into(),
+            commit: Some("8f0ee8b8".into()),
+            dirty: Some(false),
+            profile: "release".into(),
+            rustc: "1.90.0".into(),
+            cuda: true,
+        },
+        voxels: contracts::VoxelsRecord {
+            min_um: [0.0; 3],
+            voxel_um: 20.0,
+            dims: [250, 250, 50],
+            levels: vec![[250, 250, 50], [125, 125, 25]],
+            voxels: 3_125_000,
+        },
+        composition: contracts::CompositionRecord {
+            tissue_voxels: 3_000_000,
+            tissue_um3: 2.4e10,
+            blood_um3: 1.2e9,
+            bile_um3: Some(1e8),
+            lumen_um3: BTreeMap::from([("A".to_string(), 1.5e8)]),
+            pieces: trees(10),
+            terminals: trees(5),
+            roots: trees(1),
+            bead_voxels: 0,
+            secreting_voxels: Some(2_500_000),
+        },
+        settings: serde_json::json!({"threads": 4, "precision": "single"}),
+        run: contracts::RunRecord {
+            started_utc: "2026-12-09T10:00:00Z".into(),
+            ended_utc: None,
+            command: vec!["slidesim".into(), "run".into()],
+            threads: 4,
+            ranks: 1,
+            device_requested: contracts::DeviceChoice::Auto,
+            device_used: contracts::VoxelDevice::Cuda,
+            precision_requested: contracts::Precision::Single,
+            precision_used: contracts::Precision::Single,
+        },
+        runtimes: Some(contracts::RuntimesRecord {
+            phases: BTreeMap::from([("plan".to_string(), 1.5)]),
+            fields: vec![contracts::FieldRuntime {
+                field: "ged".into(),
+                plan_s: 0.5,
+                steps_s: 10.0,
+                output_s: 0.25,
+            }],
+            host_peak_bytes: None,
+            device_peak_bytes: vec![1 << 30],
+        }),
+        infrastructure: contracts::InfrastructureRecord {
+            host: "hu-gpu".into(),
+            os: "Linux".into(),
+            kernel: "7.0.0".into(),
+            cpu: "EPYC".into(),
+            cores: 256,
+            memory_bytes: 2 << 40,
+            devices: vec![contracts::DeviceRecord {
+                index: 0,
+                name: "RTX 4090".into(),
+                compute_capability: [8, 9],
+                memory_bytes: 24 << 30,
+                driver: "575".into(),
+                cuda_runtime: Some("12.9".into()),
+                nvrtc: None,
+            }],
+        },
+    }
+}
+
+/// The record of a run rides in the root attributes of `result/3`, round trips, validates against
+/// the schema and is absent from the JSON where the writer keeps none.
+#[test]
+fn a_result3_meta_with_provenance_round_trips() {
+    let mut meta = contracts::Result3Meta {
+        contract: contracts::RESULT_3_CONTRACT.into(),
+        grid: contracts::GridMeta {
+            min_um: [0.0; 3],
+            voxel_um: 20.0,
+            dims: [250, 250, 50],
+        },
+        times: vec![0.0, 60.0],
+        fields: vec!["ged".into()],
+        properties: vec!["pressure".into()],
+        mri_level: None,
+        provenance: None,
+    };
+    let json = serde_json::to_value(&meta).unwrap();
+    assert!(json.get("provenance").is_none(), "{json}");
+    let validator = jsonschema::validator_for(&contracts::schema_result3()).unwrap();
+    assert!(validator.is_valid(&json), "{json}");
+
+    meta.provenance = Some(sample_provenance());
+    meta.check().unwrap();
+    let json = serde_json::to_value(&meta).unwrap();
+    assert!(json["provenance"]["run"]["ended_utc"].is_null(), "{json}");
+    assert!(validator.is_valid(&json), "{json}");
+    let back: contracts::Result3Meta = serde_json::from_value(json).unwrap();
+    assert_eq!(back, meta);
+}
+
+/// An image description with its sources round trips and validates against its schema
+/// (`schemas/image-info.schema.json`); its kind is snake case; one without its derivation, of
+/// an unknown kind or with an unknown key does not validate.
+#[test]
+fn an_image_info_round_trips_with_its_sources() {
+    let info = contracts::ImageInfo {
+        long_name: "Gadoxetate in the cells".into(),
+        units: "mM".into(),
+        kind: contracts::ImageKind::CellState,
+        description: "The concentration in the hepatocytes.".into(),
+        derivation: contracts::Derivation {
+            method: "Mean over the cell compartment".into(),
+            inputs: vec![contracts::DerivationInput {
+                name: "ged".into(),
+                compartment: Some("cell".into()),
+                role: "numerator".into(),
+            }],
+            parameters: vec![
+                contracts::Parameter {
+                    name: "r1".into(),
+                    value: 6.9,
+                    units: "1/(mM*s)".into(),
+                    source: Some(contracts::Source {
+                        citation: "A paper".into(),
+                        doi: Some("10.1000/xyz".into()),
+                    }),
+                },
+                contracts::Parameter {
+                    name: "choice".into(),
+                    value: 1.0,
+                    units: String::new(),
+                    source: None,
+                },
+            ],
+            level: Some(2),
+        },
+    };
+    let json = serde_json::to_value(&info).unwrap();
+    assert_eq!(json["kind"], "cell_state");
+    let validator = jsonschema::validator_for(&contracts::schema_image_info()).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&json)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    /// A change of a description's JSON.
+    type Change = fn(&mut serde_json::Value);
+    let changes: [(&str, Change); 3] = [
+        ("without its derivation", |j| {
+            j.as_object_mut().unwrap().remove("derivation");
+        }),
+        ("of an unknown kind", |j| j["kind"] = "picture".into()),
+        ("with an unknown key", |j| {
+            j["derivation"]["extra"] = 1.into()
+        }),
+    ];
+    for (what, change) in changes {
+        let mut changed = json.clone();
+        change(&mut changed);
+        assert!(!validator.is_valid(&changed), "{what}: {changed}");
+    }
+    let back: contracts::ImageInfo = serde_json::from_value(json).unwrap();
+    assert_eq!(back, info);
 }
