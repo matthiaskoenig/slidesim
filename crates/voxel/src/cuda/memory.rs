@@ -578,9 +578,10 @@ fn voxel_slots_bytes(sizes: &PlanSizes) -> u64 {
 /// conductance and its inflow and outflow, 16 bytes each (compensated sums, in single i128 of
 /// fixed point); in double per brick of the grid and per chunk of the nodes ([`crate::reduce`])
 /// the compensation's sum, in single the continuity's slots and the cells' exchange's
-/// (`CONTINUITY_SLOTS` i64 each, and an i128 total each); the amounts' partial sum per brick and
-/// chunk; per node its value gathered; the step's buffer; the staged neighbours of two wavefronts
-/// of at most [`STAGE_CELLS`] cells, 32 bytes a cell ([`stage_words`]).
+/// (`CONTINUITY_SLOTS` i64 each, and an i128 total each), the continuity's with the fixed
+/// point's overflow word after them; the amounts' partial sum per brick and chunk; per node its
+/// value gathered; the step's buffer; the staged neighbours of two wavefronts of at most
+/// [`STAGE_CELLS`] cells, 32 bytes a cell ([`stage_words`]).
 pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Precision) -> Vec<u64> {
     let real = real_bytes(precision);
     let bytes = |n: u64, size: u64| n.max(1).saturating_mul(size);
@@ -588,8 +589,9 @@ pub fn transport_buffers(sizes: &PlanSizes, counts: &FlowCounts, precision: Prec
     let parts = grid_bricks(s.dims).saturating_add(reduce::chunks(s.nodes as usize) as u64);
     let slots = crate::transport::gpu::CONTINUITY_SLOTS as u64;
     let (amount, even, task_sums, continuity, exchanged) = match precision {
-        // The slots, an i64 each, and their totals, an i128 each; no task sums.
-        Precision::Single => (s.cells, s.nodes, 0, 3 * slots, 3 * slots),
+        // The slots, an i64 each, and their totals, an i128 each, the continuity's with the
+        // overflow word after them; no task sums.
+        Precision::Single => (s.cells, s.nodes, 0, 3 * slots + 1, 3 * slots),
         Precision::Double => (
             1,
             1,

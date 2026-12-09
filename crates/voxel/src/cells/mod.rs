@@ -27,6 +27,7 @@ mod gpu;
 pub mod model;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use contracts::{ContractError, Precision};
 
@@ -37,6 +38,27 @@ pub use cpu::CpuCells;
 pub(crate) use cpu::{coupled, coupled_terms};
 pub use gpu::DeviceCells;
 pub use model::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellLink, CellModel};
+
+/// The largest concentration of the bile the cells feed, as a multiple of the blood's largest
+/// (its initial and inflow concentrations), for the scale of the bile's fixed-point amounts in
+/// single precision ([`Transport::bound_concentrations`]): no initial or inflow value bounds the
+/// bile, whose agent the cells concentrate from the blood.
+///
+/// Measured: the shipped gadoxetate study of set 10 with the bile phase (0.5 mM at A_root and
+/// P_root for 1800 s, single precision, 2026-12-08: 200 um on an RTX 4090 and 100 um on an A100)
+/// holds 27.2 mM in the bile at its end, 54 times the blood's 0.5 mM, still rising by about
+/// 0.011 mM/s; 128 times holds 2.4 times that, the same infusion for about twice as long. The
+/// scale keeps every amount, sum and step's amount within 2^61 at `c_max` everywhere, and its
+/// overflow word trips at 2^62 ([`Transport::check_fixed_point`]), so past this bound a run fails
+/// naming the field rather than going on with wrong values; a cell or a part of the sums holds a
+/// small share of the field's storage, so the bound is far from reached before then. The cost
+/// is the resolution of the bile's fixed point: 6 bits against the 1 mM a field with no initial
+/// and inflow concentration takes, with a 0.5 mM blood.
+pub const BILE_ENRICHMENT: f64 = 128.0;
+
+/// For the tests, the bits of the largest concentration of the bile the cells feed in mM in
+/// place of [`BILE_ENRICHMENT`]'s ([`crate::testing::bound_the_bile`]); 0 for none.
+pub(crate) static BILE_BOUND: AtomicU64 = AtomicU64::new(0);
 
 /// The amounts in the cells, in mM um^3 (times [`LITRES_PER_UM3`] in mmol, [`physical`]), each a
 /// sum over the voxels per fixed brick of the grid ([`crate::reduce::grid_sum`] of
@@ -167,6 +189,17 @@ impl Cells {
             }
         };
         let mut bile = bile;
+        // The bile's scale in single precision for what the cells feed it, before its first step.
+        if let (Some(bile), Some(blood)) = (bile.as_mut(), transport.concentration_bound()) {
+            let own = bile.concentration_bound().unwrap_or(0.0);
+            let tests = f64::from_bits(BILE_BOUND.load(Ordering::Relaxed));
+            let c_max = if tests > 0.0 {
+                tests
+            } else {
+                own.max(BILE_ENRICHMENT * blood)
+            };
+            bile.bound_concentrations(c_max)?;
+        }
         let bile_blood = bile.as_mut().map(|b| b.blood());
         match (transport.blood(), bile_blood) {
             (Blood::Cpu { plan, .. }, bile) => {

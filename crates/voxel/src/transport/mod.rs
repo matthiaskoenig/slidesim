@@ -338,6 +338,9 @@ pub struct Transport {
     steps: u64,
     /// The longest step taken since time 0, in s (0 before the first).
     longest: f64,
+    /// The time in s at which the fixed point was last found within its range
+    /// ([`Transport::check_fixed_point`]), 0 before the first check.
+    checked: f64,
 }
 
 /// A wait until the device has run the launches queued, which [`Transport::advance_with`] passes
@@ -383,6 +386,9 @@ pub(crate) struct DeviceBlood {
     /// The scale of the fixed point, `2^e`: an amount in mM um^3 is its units over it (1 in
     /// double).
     pub scale: f64,
+    /// The transport's overflow word (single precision alone, else 0): set where an amount the
+    /// cells write back leaves the fixed point's range (`transport::gpu::OVERFLOW_WORD`).
+    pub overflow: u64,
     /// The word of each slot (`u32`).
     pub word: u64,
     /// The slot of each voxel (`u32`, [`plan::NONE`] where it is no cell): the flows' one map
@@ -522,6 +528,7 @@ impl Transport {
             time: 0.0,
             steps: 0,
             longest: 0.0,
+            checked: 0.0,
         }
     }
 
@@ -630,6 +637,7 @@ impl Transport {
             time: 0.0,
             steps: 0,
             longest: 0.0,
+            checked: 0.0,
         })
     }
 
@@ -975,6 +983,60 @@ impl Transport {
         match &self.backend {
             Backend::Cpu { .. } => Ok(None),
             Backend::Cuda { state, .. } => state.fixed_balance(),
+        }
+    }
+
+    /// Checks that the fixed-point amounts of single precision on a CUDA device stayed within
+    /// their range since time 0 (`transport::gpu::OVERFLOW_WORD`, read from the device): a run
+    /// checks at every stop, its output times and its end among them. Nothing to check in double
+    /// and on the CPU.
+    ///
+    /// Errors: [`VoxelError::FixedPoint`] where an amount left the range, naming the field, the
+    /// time of the last check and the time now, and the largest concentration the scale holds;
+    /// [`VoxelError::Cuda`] where the copy fails.
+    pub fn check_fixed_point(&mut self) -> Result<(), VoxelError> {
+        let Backend::Cuda { state, .. } = &self.backend else {
+            return Ok(());
+        };
+        if state.fixed_overflow()? {
+            return Err(VoxelError::FixedPoint {
+                field: self.field.clone(),
+                from: self.checked,
+                to: self.time,
+                c_max: state.concentration_bound().unwrap_or(f64::NAN),
+            });
+        }
+        self.checked = self.time;
+        Ok(())
+    }
+
+    /// The largest concentration in mM the scale of the fixed-point amounts holds in single
+    /// precision on a CUDA device (1 mM for a field whose initial and inflow concentrations are
+    /// 0); `None` in double and on the CPU.
+    pub(crate) fn concentration_bound(&self) -> Option<f64> {
+        match &self.backend {
+            Backend::Cpu { .. } => None,
+            Backend::Cuda { state, .. } => state.concentration_bound(),
+        }
+    }
+
+    /// In single precision on a CUDA device the scale of the fixed-point amounts set for the
+    /// concentrations up to `c_max` mM, before the first step: for a field the cells feed, whose
+    /// concentrations no initial or inflow value bounds ([`crate::cells::Cells::new`]); nothing in
+    /// double and on the CPU.
+    ///
+    /// Errors: [`VoxelError::Contract`] after the first step, and where the scale refuses `c_max`
+    /// (its exponent out of its range); [`VoxelError::Cuda`] where a copy or a launch fails.
+    pub(crate) fn bound_concentrations(&mut self, c_max: f64) -> Result<(), VoxelError> {
+        if self.steps > 0 {
+            return Err(invalid(format!(
+                "the scale of field '{}' is set before its first step, at {} steps",
+                self.field, self.steps
+            )));
+        }
+        match &mut self.backend {
+            Backend::Cpu { .. } => Ok(()),
+            Backend::Cuda { state, .. } => state.bound_concentrations(c_max),
         }
     }
 

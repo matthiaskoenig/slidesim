@@ -202,7 +202,10 @@ B' = H\, y_b, \qquad u_b' = \frac{B'}{S_b} \quad (0 \text{ where } B' \le 0),
 
 and the blood the rest of the law, \(A'\) above with \(b\) among the law's other states. In
 single precision on a device the bile's amount is written back as \(\text{rint}(2^{e_b} B')\) in
-the bile transport's fixed point and its exchange booked in its units, as the blood's. Both
+the bile transport's fixed point and its exchange booked in its units, as the blood's; the scale
+of that fixed point takes the bile up to 128 times the blood's largest concentration, and an
+amount past its range fails the run naming the bile's field ([The transport,
+precision](transport.md#precision-balance-and-determinism)). Both
 species must be in one law, which the load checks (it refuses a bile species in another law than
 the blood's, naming both): the voxel closes through that law. The two fields' transports hold
 their own orders of the tissue voxels; on a CUDA device the cells keep, per voxel of the blood's

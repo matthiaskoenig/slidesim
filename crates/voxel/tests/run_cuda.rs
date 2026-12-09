@@ -1412,6 +1412,71 @@ fn a_cuda_bile_run_equals_the_cpu_run_to_1e_10_in_double() {
     assert!(worst.0 <= 1e-10, "{worst:?}");
 }
 
+/// Set 10 trees at 1000 um with the bile phase and the variant of the gadoxetate model linked to
+/// the blood's field ged and the bile's field ged_bile, the bolus over `end` s with curves every
+/// 10 s in `precision` (the cells at rtol 1e-4 in single, the least it takes, and 1e-6 in
+/// double), in `dir`.
+fn two_link_bile_study(dir: &Path, precision: Precision, end: f64) -> PathBuf {
+    let (spec, study_dir) = two_links();
+    let model = study_dir.join(&spec.model).canonicalize().unwrap();
+    bile_study(dir, 1000.0, 0.0, &[0.0, end / 2.0, end], |study| {
+        let mut cells = cells_section();
+        cells["model"] = Value::from(model.display().to_string());
+        cells["species"] = serde_json::to_value(&spec.species).unwrap();
+        cells["volumes"]["bile"] = Value::from("Vbi");
+        cells["split_step"] = Value::from(5.0);
+        if precision == Precision::Single {
+            cells["rtol"] = Value::from(1e-4);
+        }
+        study["cells"] = cells;
+        study["voxel"] = json!({
+            "precision": precision,
+            "inflow": bolus("trees"),
+            "curve_dt": 10.0,
+        });
+    })
+}
+
+#[test]
+fn a_bile_run_past_its_fixed_point_fails_naming_the_field() {
+    // The bile of `two_link_bile_study` in single with the scale of its fixed point set for 1e-10
+    // mM (`bound_the_bile`), far below what the cells feed it from the bolus of 0.5 mM: the run
+    // fails at a stop with `VoxelError::FixedPoint` naming the field ged_bile, the times between
+    // which its amounts left their range and the remedy, double precision.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let _alone = voxel::testing::device_alone();
+    let dir = scratch("bile-fixed-point");
+    let study = two_link_bile_study(&dir, Precision::Single, 60.0);
+    let bound = voxel::testing::bound_the_bile(1e-10);
+    let out = dir.join("out");
+    let failed = run(&study, &out, DeviceChoice::Cuda, Some(THREADS));
+    drop(bound);
+    let Err(error) = failed else {
+        panic!("the run went on past the bile's fixed point: {failed:?}");
+    };
+    let message = error.to_string();
+    eprintln!("{message}");
+    let VoxelError::FixedPoint {
+        field,
+        from,
+        to,
+        c_max,
+    } = error
+    else {
+        panic!("another error: {message}");
+    };
+    assert_eq!(field, "ged_bile");
+    assert!(from < to && to <= 60.0, "{from} s to {to} s");
+    assert_eq!(c_max, 1e-10);
+    for part in [
+        "field 'ged_bile'",
+        &format!("between {from} s and {to} s"),
+        "voxel.precision \"double\"",
+    ] {
+        assert!(message.contains(part), "{message:?} lacks {part:?}");
+    }
+}
+
 #[test]
 fn a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     // Set 10 trees at 1000 um with the bile phase and the variant of the gadoxetate model linked
@@ -1425,21 +1490,7 @@ fn a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     let Some(_dev) = cuda_or_skip() else { return };
     let _shared = voxel::testing::device_shared();
     let dir = scratch("bile-cells-double");
-    let (spec, study_dir) = two_links();
-    let model = study_dir.join(&spec.model).canonicalize().unwrap();
-    let study = bile_study(&dir, 1000.0, 0.0, &[0.0, 30.0, 60.0], |study| {
-        let mut cells = cells_section();
-        cells["model"] = Value::from(model.display().to_string());
-        cells["species"] = serde_json::to_value(&spec.species).unwrap();
-        cells["volumes"]["bile"] = Value::from("Vbi");
-        cells["split_step"] = Value::from(5.0);
-        study["cells"] = cells;
-        study["voxel"] = json!({
-            "precision": "double",
-            "inflow": bolus("trees"),
-            "curve_dt": 10.0,
-        });
-    });
+    let study = two_link_bile_study(&dir, Precision::Double, 60.0);
     let (gpu_out, cpu_out) = (dir.join("cuda"), dir.join("cpu"));
     let rtol = CELLS_PERFUSION_RTOL;
     let gpu =

@@ -232,6 +232,28 @@ impl Drop for FreeMemoryCap {
     }
 }
 
+/// Sets the scale of the fixed-point amounts of the bile the cells feed in single precision for
+/// the concentrations up to `c_max` mM, in place of [`crate::cells::BILE_ENRICHMENT`] times the
+/// blood's, for the cells made while the guard it returns lives ([`crate::cells::Cells::new`]):
+/// a tiny `c_max` drives a run's bile out of its fixed point's range. One test at a time in a
+/// process.
+#[must_use = "the bile's bound holds only while the guard lives"]
+pub fn bound_the_bile(c_max: f64) -> BileBound {
+    crate::cells::BILE_BOUND.store(c_max.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    BileBound(())
+}
+
+/// The guard of [`bound_the_bile`]: while it lives, the bile the cells feed takes the bound set;
+/// dropped, [`crate::cells::BILE_ENRICHMENT`] times the blood's.
+#[derive(Debug)]
+pub struct BileBound(());
+
+impl Drop for BileBound {
+    fn drop(&mut self) {
+        crate::cells::BILE_BOUND.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The environment variable which, set to `1`, makes a test that needs a CUDA device fail where
 /// none opens instead of skipping: set on the machines with a GPU (hu-gpu).
 pub const REQUIRE_CUDA_ENV: &str = "SLIDESIM_REQUIRE_CUDA";

@@ -143,7 +143,10 @@ const PROPERTIES: [&str; 4] = ["pressure", "lumen_fraction", "tissue_fraction", 
 /// ([`crate::cuda::memory::ensure_run_fits`]) once the problem is assembled and before the
 /// perfusion is solved, else from each one's whole need before it allocates;
 /// [`VoxelError::CellStep`] where the cell model of a voxel fails in a split step, naming the
-/// voxel, the split step and the reason; and every error of [`PerfusionProblem::assemble`],
+/// voxel, the split step and the reason; [`VoxelError::FixedPoint`] on a CUDA device in single
+/// precision where a field's amounts left the range of their fixed point, at the first stop after
+/// (an output time, a curve time or the end), naming the field and the times between which it
+/// happened; and every error of [`PerfusionProblem::assemble`],
 /// [`crate::bile::beside`], [`perfusion::solve`], [`Cells`],
 /// [`crate::transport::TransportPlan::new`], [`crate::transport::TransportPlan::with_step`],
 /// [`crate::transport::Transport`], [`Store`] and its writer ([`output::Writer`]).

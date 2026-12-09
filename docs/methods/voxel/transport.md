@@ -746,7 +746,24 @@ of the kernels) is refused, naming them. The totals over a run grow with its ste
 a boundary face's, and the continuity's and the cells' exchange's, whose `i64` slots take one step's
 amounts and are folded into their totals at the step's end, so no run is long enough to wrap them
 (a test puts a long run's continuity into the slots first). A state set from outside above
-\(c_{\max}\) lowers \(e\), the totals so far shifted with it. Every amount a step moves is the integer
+\(c_{\max}\) lowers \(e\), the totals so far shifted with it.
+
+The bound \(c \le c_{\max}\) holds for a field alone by the maximum principle, but not for a
+field the cells feed: the bile, initial 0 and without an inflow, takes what the cells concentrate
+from the blood. Its \(c_{\max}\) is therefore 128 times the blood's (`BILE_ENRICHMENT`, the
+cells' setup): the shipped gadoxetate study (0.5 mM for 1800 s) holds 27.2 mM in the bile at its
+end, 54 times the blood's, still rising by about 0.011 mM/s, so the bound covers the same
+infusion for about twice as long, at the cost of 6 bits of the bile's resolution against the 1
+mM default. The bound is checked, not assumed: a kernel sets an overflow word where an integer of
+the fixed point reaches \(2^{62}\) in magnitude, twice the scale's bound (a step's
+\(\text{rint}(k\, x)\), whose `__float2ll_rn` would saturate to the same wrong integer on both
+cells of the amount, the balance closing on wrong values; a cell's amount as a step reads and
+writes it, after the integer atomics of the others; the amounts the cells write back; a part's
+sum of the amounts wrapping its `i64`), and a run reads it at every stop, its output times and
+its end among them, failing with an error that names the field, the times between which it
+happened and the remedy, double precision. A cell or a part holds a small share of the field's
+storage, so the word trips only far past \(c_{\max}\); the check costs a comparison per
+integer. Every amount a step moves is the integer
 \(\text{rint}(k\, x)\) of its float term \(x\) and \(k = \Delta t\, 2^e\), and the two cells it
 moves between compute it from the same float operands:
 

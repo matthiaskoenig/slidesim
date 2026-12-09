@@ -198,6 +198,29 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// since the last step.
     fn open_exchange(&mut self) -> Result<(), VoxelError>;
 
+    /// Whether an integer of the fixed point left its range since time 0 ([`OVERFLOW_WORD`]): the
+    /// field's concentrations went far past the largest its scale was set for
+    /// ([`DeviceTransport::concentration_bound`]), so its amounts and values cannot be trusted;
+    /// `false` in double, which has no fixed point.
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    fn fixed_overflow(&self) -> Result<bool, VoxelError>;
+
+    /// In single precision the largest concentration in mM the scale of the fixed point holds
+    /// ([`FixedBounds::c_max`], 1 mM where it is 0, as [`fixed_scale`] takes it); `None` in
+    /// double.
+    fn concentration_bound(&self) -> Option<f64>;
+
+    /// In single precision the scale of the fixed point set anew for the concentrations up to
+    /// `c_max` mM ([`fixed_scale`]), above or below the one it had: the totals so far shifted to
+    /// it and the cells' amounts taken anew from their values, so the balance stays closed.
+    /// Nothing in double.
+    ///
+    /// Errors: [`VoxelError::Contract`] where the scale refuses `c_max` ([`fixed_scale`]) or a
+    /// total so far does not fit the finer scale; [`VoxelError::Cuda`] where a copy or a launch
+    /// fails.
+    fn bound_concentrations(&mut self, c_max: f64) -> Result<(), VoxelError>;
+
     /// The first tissue cell, by the index of its voxel, whose sink its in-flow cannot carry at
     /// the step `dt` s (`S_c + dt (q_in + Q_c) <= 0`, the host's `TransportPlan::with_step`): its
     /// voxel, its in-flow and its source in um^3/s as the device holds them; `None` where every
@@ -374,6 +397,14 @@ pub(crate) const CONTINUITY_SLOTS: usize = 1024;
 /// i64 each that the step's warps add to, then each slot's total, an i128 of two words, that the
 /// end of each step folds the slot into (`sweep.cu`'s `fold_slots`).
 const SLOT_WORDS: usize = 3 * CONTINUITY_SLOTS;
+
+/// The word of the continuity's buffer in single precision after its slots and totals: the
+/// overflow word (`sweep.cu`'s `OVERFLOW_WORD`), which a kernel sets to 1 where an integer of the
+/// fixed point leaves the range the scale was set for (2^62 in magnitude, twice the scale's 2^61):
+/// a step's amount `rint(k x)` (which `__float2ll_rn` would saturate), a cell's amount as a step
+/// reads it and writes it, the cells' write-back of a blood's or a bile's amount, or a part's sum
+/// of the amounts wrapping its i64. Never cleared: [`DeviceTransport::fixed_overflow`].
+pub(crate) const OVERFLOW_WORD: usize = SLOT_WORDS;
 
 /// The words of the step's buffer before the boundaries' inflows (`sweep.cu`'s `STEP_HEAD`): the
 /// step and the addresses of the values at its start and end, in single precision also `2^e` and
@@ -732,7 +763,8 @@ impl<R: Real> Sweep<R> {
             }),
             false => None,
         };
-        let continuity_words = if single { SLOT_WORDS } else { 2 * parts };
+        // In single the overflow word after the slots and their totals.
+        let continuity_words = if single { OVERFLOW_WORD + 1 } else { 2 * parts };
         let mut sweep = Sweep {
             device: device.clone(),
             k,
@@ -1019,30 +1051,58 @@ impl<R: Real> Sweep<R> {
         x as f64 * 2f64.powi(-e)
     }
 
-    /// The fixed point lowered to take the concentrations up to `c_max` (single precision):
-    /// every total in fixed point shifted right by the bits the scale loses (an arithmetic shift,
-    /// which rounds down; the base of the balance is taken anew after it), and the constants
-    /// rewritten. Nothing where the scale takes `c_max` already.
+    /// The fixed point lowered to take the concentrations up to `c_max` (single precision,
+    /// [`Sweep::rescale`]). Nothing where the scale takes `c_max` already.
     ///
-    /// Errors: [`VoxelError::Cuda`] where a copy fails.
+    /// Errors: those of [`Sweep::rescale`].
     fn take_concentrations(&mut self, c_max: f64) -> Result<(), VoxelError> {
+        match self.fixed {
+            Some(fixed) if c_max > fixed.bounds.c_max => self.rescale(c_max),
+            _ => Ok(()),
+        }
+    }
+
+    /// The fixed point set to take the concentrations up to `c_max` (single precision): every
+    /// total in fixed point shifted by the bits the scale loses or gains (right, an arithmetic
+    /// shift which rounds down; left only where no bit leaves the i128; the base of the balance
+    /// is taken anew after it), and the constants rewritten. The cells' amounts are the caller's
+    /// to take anew ([`Sweep::start_amounts`]).
+    ///
+    /// Errors: [`VoxelError::Contract`] where the scale refuses `c_max` ([`fixed_scale`]) or a
+    /// total does not fit the finer scale; [`VoxelError::Cuda`] where a copy fails.
+    fn rescale(&mut self, c_max: f64) -> Result<(), VoxelError> {
         let Some(fixed) = self.fixed else {
             return Ok(());
         };
-        if c_max <= fixed.bounds.c_max {
-            return Ok(());
-        }
         let bounds = FixedBounds {
             c_max,
             ..fixed.bounds
         };
         let e = fixed_scale(&bounds)?;
-        let shift = (fixed.e - e).max(0) as u32;
-        if shift > 0 {
+        // Each total at the new scale: right by the bits lost, left by those gained.
+        let shift = fixed.e - e;
+        let at = |x: i128| -> Result<i128, VoxelError> {
+            match shift {
+                0.. => Ok(x >> shift),
+                _ => {
+                    let y = x.checked_shl((-shift) as u32).filter(|y| y >> -shift == x);
+                    y.ok_or_else(|| {
+                        VoxelError::Contract(contracts::ContractError::Invalid(format!(
+                            "the fixed point of single precision: a total so far of {x} units \
+                             does not fit the scale 2^-{e} of the concentrations up to {c_max} mM"
+                        )))
+                    })
+                }
+            }
+        };
+        if shift != 0 {
             let (inflow, outflow) = self.fixed_faces()?;
             let stream = self.device.stream().clone();
             for (totals, buffer) in [(inflow, &mut self.inflow), (outflow, &mut self.outflow)] {
-                let words: Vec<f64> = totals.iter().flat_map(|&x| words_of(x >> shift)).collect();
+                let mut words = Vec::with_capacity(2 * totals.len());
+                for &x in &totals {
+                    words.extend(words_of(at(x)?));
+                }
                 (stream.memcpy_htod(&words, &mut buffer.slice))
                     .map_err(|e| cuda_error("the boundary's amounts to the device", e))?;
             }
@@ -1050,13 +1110,21 @@ impl<R: Real> Sweep<R> {
                 let what = "the fixed point's slots";
                 let words = download(&self.device, buffer, 0..SLOT_WORDS, what)?;
                 let (slots, totals) = words.split_at(CONTINUITY_SLOTS);
-                let mut shifted: Vec<f64> = (slots.iter())
-                    .map(|w| f64::from_bits(((w.to_bits() as i64) >> shift) as u64))
-                    .collect();
-                shifted.extend(
-                    (totals.as_chunks::<2>().0.iter())
-                        .flat_map(|w| words_of(i128_of(w[0], w[1]) >> shift)),
-                );
+                // A slot holds a step's amounts, 0 between steps where the scale changes.
+                let mut shifted = Vec::with_capacity(SLOT_WORDS);
+                for w in slots {
+                    let x = at(i128::from(w.to_bits() as i64))?;
+                    let slot = i64::try_from(x).map_err(|_| {
+                        VoxelError::Contract(contracts::ContractError::Invalid(format!(
+                            "the fixed point of single precision: a slot of {x} units does not \
+                             fit the scale 2^-{e}"
+                        )))
+                    })?;
+                    shifted.push(f64::from_bits(slot as u64));
+                }
+                for w in totals.as_chunks::<2>().0 {
+                    shifted.extend(words_of(at(i128_of(w[0], w[1]))?));
+                }
                 (stream.memcpy_htod(&shifted, &mut buffer.slice))
                     .map_err(|e| cuda_error("the fixed point's slots to the device", e))?;
             }
@@ -1588,6 +1656,39 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         Ok(Some((voxel as usize, values[0], values[1])))
     }
 
+    fn fixed_overflow(&self) -> Result<bool, VoxelError> {
+        if self.fixed.is_none() {
+            return Ok(false);
+        }
+        let what = "the fixed point's overflow word";
+        let word = download(
+            &self.device,
+            &self.continuity,
+            OVERFLOW_WORD..OVERFLOW_WORD + 1,
+            what,
+        )?;
+        Ok(word[0].to_bits() != 0)
+    }
+
+    fn concentration_bound(&self) -> Option<f64> {
+        (self.fixed).map(|f| {
+            if f.bounds.c_max > 0.0 {
+                f.bounds.c_max
+            } else {
+                1.0
+            }
+        })
+    }
+
+    fn bound_concentrations(&mut self, c_max: f64) -> Result<(), VoxelError> {
+        if self.fixed.is_none() {
+            return Ok(());
+        }
+        self.rescale(c_max)?;
+        self.start_amounts()?;
+        self.device.synchronize()
+    }
+
     fn open_exchange(&mut self) -> Result<(), VoxelError> {
         if self.exchange_open {
             return Err(VoxelError::Contract(contracts::ContractError::Invalid(
@@ -1607,6 +1708,10 @@ impl<R: Real> DeviceTransport for Sweep<R> {
             amount: address(&self.amount, stream),
             exchanged: address(&self.exchanged, stream),
             scale: 2f64.powi(self.fixed.map_or(0, |f| f.e)),
+            overflow: match self.fixed {
+                Some(_) => address(&self.continuity, stream) + 8 * OVERFLOW_WORD as u64,
+                None => 0,
+            },
             word: self.arrays.word,
             voxel_slot: address(&self.flows.voxel_slots, stream),
             slots: self.flows.cells as u64,

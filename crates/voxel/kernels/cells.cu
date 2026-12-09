@@ -88,8 +88,19 @@ struct Cells {
     double bile_scale;       // the bile's fixed point's units per mM um^3 (single alone)
     long long* bile_exchanged;  // the bile's transport's slots of the exchange (single alone)
     const u32* bile_slot;  // per slot: the bile's slot of its voxel (with a bile link)
+    u64* overflow;         // the blood's transport's overflow word (single precision alone)
+    u64* bile_overflow;    // the bile's transport's overflow word (single precision alone)
 };
-static_assert(sizeof(Cells) == 19 * 8, "the Rust CellsArg");
+static_assert(sizeof(Cells) == 21 * 8, "the Rust CellsArg");
+
+// The units of the amount `x` mM um^3 at the scale `scale`, `rint(x scale)`, the word `overflow`
+// set where they are not within 2^62 in magnitude (`sweep.cu`'s `FIXED_RANGE`: the cells fed the
+// field past the concentrations its scale was set for), where `llrint` would saturate or wrap.
+__device__ __forceinline__ long long cell_units(double x, double scale, u64* overflow) {
+    const double y = x * scale;
+    if (!(fabs(y) < 0x1p62)) *overflow = 1;
+    return llrint(y);
+}
 
 // The size of the compartment of the stored state j in a cell of the tissue fraction t, in units
 // of the voxel's volume: the blood's `blood t`, the hepatocytes' `(1 - blood - bile) t`, the
@@ -227,7 +238,7 @@ __device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
         const REAL ub = after <= 0.0 ? (REAL)0 : (REAL)(after / bile_storage);
         a.bile_u[bs] = ub;
         if (CELL_SINGLE) {
-            const long long written = llrint(after * a.bile_scale);
+            const long long written = cell_units(after, a.bile_scale, a.bile_overflow);
             a.bile_amount[bs] = written;
             counted.bile_taken = bile_units - written;
         }
@@ -245,7 +256,7 @@ __device__ Counted couple_cell(const Cells& a, u64 s, float t32) {
     const REAL u = blood <= 0.0 ? (REAL)0 : (REAL)(blood / storage);
     a.u[s] = u;
     if (CELL_SINGLE) {
-        const long long written = llrint(blood * a.scale);
+        const long long written = cell_units(blood, a.scale, a.overflow);
         a.amount[s] = written;
         counted.taken = units - written;
     }

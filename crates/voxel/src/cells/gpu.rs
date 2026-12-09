@@ -80,10 +80,12 @@ struct CellsArg {
     bile_scale: f64,
     bile_exchanged: u64,
     bile_slot: u64,
+    overflow: u64,
+    bile_overflow: u64,
 }
 
-// The kernels' `Cells` holds 19 fields of 8 bytes.
-const _: () = assert!(std::mem::size_of::<CellsArg>() == 19 * 8);
+// The kernels' `Cells` holds 21 fields of 8 bytes.
+const _: () = assert!(std::mem::size_of::<CellsArg>() == 21 * 8);
 
 // SAFETY: plain old data of the kernels' `Cells`, field for field.
 unsafe impl DeviceRepr for CellsArg {}
@@ -548,10 +550,12 @@ impl<R: CellsReal> GpuCells<R> {
     fn arg(&self, blood: Option<&DeviceBlood>, bile: Option<&DeviceBlood>, span: f64) -> CellsArg {
         let stream = self.device.stream();
         let at = |b: Option<&DeviceBlood>| {
-            b.map_or((0, 0, 1.0, 0), |b| (b.u, b.amount, b.scale, b.exchanged))
+            b.map_or((0, 0, 1.0, 0, 0), |b| {
+                (b.u, b.amount, b.scale, b.exchanged, b.overflow)
+            })
         };
-        let (u, amount, scale, exchanged) = at(blood);
-        let (bile_u, bile_amount, bile_scale, bile_exchanged) = at(bile);
+        let (u, amount, scale, exchanged, overflow) = at(blood);
+        let (bile_u, bile_amount, bile_scale, bile_exchanged, bile_overflow) = at(bile);
         CellsArg {
             slots: self.flows.cells as u64,
             blood: self.shares.blood,
@@ -572,6 +576,8 @@ impl<R: CellsReal> GpuCells<R> {
             bile_scale,
             bile_exchanged,
             bile_slot: (self.bile.as_ref()).map_or(0, |b| address(&b.slot, stream)),
+            overflow,
+            bile_overflow,
         }
     }
 

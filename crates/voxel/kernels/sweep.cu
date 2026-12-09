@@ -649,6 +649,18 @@ constexpr u32 STEP_HEAD = SINGLE ? 5 : 3;
 // wrap it. The cells' exchange keeps its slots and totals alike.
 constexpr u32 CONTINUITY_SLOTS = 1024;
 
+// The word after the continuity's slots and totals in single precision, set to 1 where an integer
+// of the fixed point leaves its range (`FIXED_RANGE`), never cleared: the host reads it at every
+// stop of a run and fails the run (`transport::gpu::OVERFLOW_WORD`).
+constexpr u32 OVERFLOW_WORD = 3 * CONTINUITY_SLOTS;
+
+// The range of the fixed point's integers: the scale keeps every amount, sum and step's amount
+// within 2^61 (`fixed_scale`), so one at 2^62 or past it in magnitude means a concentration far
+// past the scale's `c_max` (the cells feed a field beyond it), on its way to wrapping an i64 or to
+// saturating `__float2ll_rn` (whose 0x8000000000000000 both cells of an amount would book alike,
+// the balance closing on wrong values).
+constexpr long long FIXED_RANGE = 1ll << 62;
+
 // The constants of a step in single precision, from the step's buffer.
 struct Fixed {
     float h;          // the step in s
@@ -657,6 +669,7 @@ struct Fixed {
     float inv_two_e;  // 2^-e
     float sv;         // a tissue cell's storage per tissue fraction, porosity volume
     float src;        // a tissue cell's volume source per tissue fraction, rate volume
+    u64* overflow;    // the word set where an integer leaves the range (`OVERFLOW_WORD`)
 };
 
 // The low and the high float of the word `w`.
@@ -666,8 +679,9 @@ __device__ __forceinline__ float high_float(u64 w) { return __uint_as_float((u32
 // The step's constants in single precision.
 __device__ __forceinline__ Fixed fixed_of(const Arrays& a) {
     const u64 w0 = a.step[0], w3 = a.step[3], w4 = a.step[4];
-    return {low_float(w0), high_float(w0), low_float(w3), high_float(w3), low_float(w4),
-            high_float(w4)};
+    return {low_float(w0),  high_float(w0), low_float(w3),
+            high_float(w3), low_float(w4),  high_float(w4),
+            (u64*)a.continuity + OVERFLOW_WORD};
 }
 
 // The boundary `b`'s inflow concentration at the step's start and at its end in single precision.
@@ -678,9 +692,32 @@ __device__ __forceinline__ float inflow_end_f(const Arrays& a, u32 b) {
     return low_float(a.step[STEP_HEAD + a.boundaries + b]);
 }
 
-// The units of the float amount `x` at the scale `k`: `rint(k x)`, the product in float rounded
-// to the nearest integer, ties to even.
-__device__ __forceinline__ long long units(float x, float k) { return __float2ll_rn(x * k); }
+// The units of the float amount `v` at the scale `k`: `rint(k v)`, the product in float rounded
+// to the nearest integer, ties to even; the overflow word set where the product is not within
+// `FIXED_RANGE` (or not finite), which `__float2ll_rn` would saturate.
+__device__ __forceinline__ long long units(const Fixed& x, float v, float k) {
+    const float y = v * k;
+    if (!(fabsf(y) < (float)FIXED_RANGE)) *x.overflow = 1;
+    return __float2ll_rn(y);
+}
+
+// Whether the integer `n` of the fixed point is within `FIXED_RANGE` in magnitude.
+__device__ __forceinline__ bool in_range(long long n) {
+    return (unsigned long long)n + (unsigned long long)FIXED_RANGE <
+           2ull * (unsigned long long)FIXED_RANGE;
+}
+
+// `s + n` in two's complement, `wrapped` set where the sum wraps past the i64's range.
+__device__ __forceinline__ long long add_checked(long long s, long long n, bool& wrapped) {
+    const long long r = (long long)((unsigned long long)s + (unsigned long long)n);
+    wrapped |= ((s ^ r) & (n ^ r)) < 0;
+    return r;
+}
+
+// The overflow word set where the amount `n` is not within `FIXED_RANGE`.
+__device__ __forceinline__ void check_range(const Fixed& x, long long n) {
+    if (!in_range(n)) *x.overflow = 1;
+}
 
 // Takes `units` from the amount of the slot `s` (an integer atomic, whose sum has no order).
 __device__ __forceinline__ void take_from(const Arrays& a, u64 s, long long units) {
@@ -712,7 +749,7 @@ __device__ __forceinline__ float volume_source_f(const u64* voxels, float src, u
 __device__ __forceinline__ float new_value_fixed(const Fixed& x, float uc, long long amount,
                                                  float storage, float q_out, float adv,
                                                  float dif) {
-    const long long held = units(storage * uc, x.two_e);
+    const long long held = units(x, storage * uc, x.two_e);
     const float r = (float)(amount - held) * x.inv_two_e;
     float increment = x.h * ((adv + dif) - q_out * uc);
     increment = increment + r;
@@ -785,7 +822,7 @@ struct InUnits {
     long long moved, even;
 };
 __device__ __forceinline__ InUnits in_units(const Fixed& x, float q, float w, float un) {
-    return {units(q * w, x.k), units(q * un, x.k)};
+    return {units(x, q * w, x.k), units(x, q * un, x.k)};
 }
 
 // Books a link of the flow `flow` (positive) from a tissue cell of the new value `value` into the
@@ -847,12 +884,12 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
             q_in += into;
             const float f = into * nn[k];
             adv += f;
-            num += units(f, x.k);
+            num += units(x, f, x.k);
         }
         if (d[k] > 0.0f) {
             const float f = d[k] * (un[k] - uc);
             dif += f;
-            num += units(f, x.k);
+            num += units(x, f, x.k);
         }
     }
     // The well links, in the order of the wells: the node's amount taken from it.
@@ -862,7 +899,7 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
         q_in += ql;
         const float f = ql * next[from];
         adv += f;
-        const long long moved = units(f, x.k);
+        const long long moved = units(x, f, x.k);
         num += moved;
         take_from(a, from, moved);
     }
@@ -884,7 +921,7 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
                               q_in += ql;
                               const float f = ql * next[slot];
                               adv += f;
-                              const long long moved = units(f, x.k);
+                              const long long moved = units(x, f, x.k);
                               num += moved;
                               take_from(a, slot, moved);
                           } else if (ql < 0.0f) {
@@ -910,12 +947,12 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
             q_in += qf;
             const float g = qf * inflow_end_f(a, b);
             adv += g;
-            num += units(g, x.k);
+            num += units(x, g, x.k);
         }
         if (df > 0.0f) {
             const float g = df * (inflow_start_f(a, b) - uc);
             dif += g;
-            num += units(g, x.k);
+            num += units(x, g, x.k);
         }
     }
     const float q_out = sourced ? q_in + source : q_in;
@@ -928,7 +965,7 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
     for (int k = 0; k < 6; ++k) {
         if (nb[k] == NONE) continue;
         const float into = k < 3 ? q[k] : -q[k];
-        if (into < 0.0f) out += units((-into) * value, x.k);
+        if (into < 0.0f) out += units(x, (-into) * value, x.k);
     }
     if constexpr (WALKED) {
         if (outs > WALKED_OUT) {
@@ -947,8 +984,12 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
             }
         }
     }
-    const long long continuity = ADVECT ? units(residual * value, x.k) : 0;
-    a.amount[s] = num - out + continuity;
+    const long long continuity = ADVECT ? units(x, residual * value, x.k) : 0;
+    const long long after = num - out + continuity;
+    // The amount as the step found it (others' integer atomics included) and as it leaves it.
+    check_range(x, amount);
+    check_range(x, after);
+    a.amount[s] = after;
     return continuity;
 }
 
@@ -995,13 +1036,18 @@ __device__ long long node_fixed(const Arrays& a, const Fixed& x, u64 s, u64 n, c
         node_inflows_fixed(a, x, n, true, uc, next, num, even);
     }
     const float storage = a.node_storage[n];
-    const long long held = units(storage * uc, x.two_e);
+    const long long held = units(x, storage * uc, x.two_e);
     const float increment = (float)(num - held - even) * x.inv_two_e;
     const float den = storage + x.h * q_in;
     float value = uc + increment / den;
     if (value < 0.0f) value = 0.0f;
     next[s] = value;
-    const long long continuity = ADVECT ? units(a.residual[s] * value, x.k) : 0;
+    const long long continuity = ADVECT ? units(x, a.residual[s] * value, x.k) : 0;
+    // The node's amount with its links' (the integer atomics of the cells or its tasks) and its
+    // in-flows', its even amount, and the amount it leaves.
+    check_range(x, num);
+    check_range(x, even);
+    check_range(x, num + continuity);
     a.amount[s] = num + continuity;
     return continuity;
 }
@@ -1222,15 +1268,15 @@ __device__ __forceinline__ void book_face_fixed(const Arrays& a, u64 f) {
     const float d = a.bound_diffusive[f];
     long long in = 0, out = 0;
     if (q > 0.0f) {
-        in += units(q * inflow_end_f(a, b), x.k);
+        in += units(x, q * inflow_end_f(a, b), x.k);
     } else if (q < 0.0f) {
-        const long long moved = units((-q) * ((const float*)a.step[2])[s], x.k);
+        const long long moved = units(x, (-q) * ((const float*)a.step[2])[s], x.k);
         out += moved;
         take_from(a, s, moved);
     }
     if (d > 0.0f) {
         const float uc = ((const float*)a.step[1])[s];
-        const long long moved = units(d * (inflow_start_f(a, b) - uc), x.k);
+        const long long moved = units(x, d * (inflow_start_f(a, b) - uc), x.k);
         if (moved >= 0) {
             in += moved;
         } else {
@@ -1365,7 +1411,10 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     const u32 lane = threadIdx.x % LANES;
     if (w >= parts_of(p)) return;
     if constexpr (SINGLE) {
+        // Every amount within the range, and the part's sum without a wrap (`add_checked`),
+        // else the overflow word set.
         long long sum = 0;
+        bool out_of_range = false;
         if (w < p.bricks) {
             const unsigned long long dims[3] = {p.nx, p.ny, p.nz};
             unsigned int origin[3];
@@ -1374,15 +1423,25 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
                 unsigned long long v;
                 if (!brick_voxel(origin, dims, q, &v)) continue;
                 const u32 s = p.voxel_slot[v];
-                if (s != NONE) sum += a.amount[s];
+                if (s == NONE) continue;
+                const long long amount = a.amount[s];
+                out_of_range |= !in_range(amount);
+                sum = add_checked(sum, amount, out_of_range);
             }
         } else {
             const u64 first = (w - p.bricks) * REDUCE_BRICK_VOXELS;
             for (u64 n = first + lane; n < first + REDUCE_BRICK_VOXELS && n < p.nodes; n += LANES) {
-                sum += a.amount[p.node_slots[n]];
+                const long long amount = a.amount[p.node_slots[n]];
+                out_of_range |= !in_range(amount);
+                sum = add_checked(sum, amount, out_of_range);
             }
         }
-        for (u32 off = 16; off > 0; off >>= 1) sum += __shfl_down_sync(FULL, sum, off);
+        for (u32 off = 16; off > 0; off >>= 1) {
+            sum = add_checked(sum, __shfl_down_sync(FULL, sum, off), out_of_range);
+        }
+        if (__any_sync(FULL, out_of_range) && lane == 0) {
+            *((u64*)a.continuity + OVERFLOW_WORD) = 1;
+        }
         if (lane != 0) return;
         ((long long*)out)[2 * w] = sum;
         ((long long*)out)[2 * w + 1] = 0;
@@ -1412,8 +1471,10 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
         const float value = ((const float*)a.step[2])[s];
         long long out = 0;
         const u32 end = start[i + 1];
-        for (u32 e = start[i]; e < end; ++e) out += units((float)flow[e] * value, x.k);
-        a.amount[s] -= out;
+        for (u32 e = start[i]; e < end; ++e) out += units(x, (float)flow[e] * value, x.k);
+        const long long after = a.amount[s] - out;
+        check_range(x, after);
+        a.amount[s] = after;
     }
 }
 
@@ -1439,7 +1500,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) set_amounts(const Ar
     const u32 w = a.word[s];
     const float storage =
         (w & NODE) ? (float)a.node_storage[w & ~(NODE | BALL)] : x.sv * slot_tissue(w);
-    a.amount[s] = units(storage * (float)u[s], x.two_e);
+    a.amount[s] = units(x, storage * (float)u[s], x.two_e);
 }
 
 // The values `u` of the slots `slots[0..n]` into `out`: the nodes' values, a thread each.
