@@ -1705,3 +1705,38 @@ fn a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     );
     assert!(worst.0 <= 1e-10, "{worst:?}");
 }
+
+/// A device's record names the card, its compute capability and memory, the driver as
+/// `major.minor` and the NVRTC the engine compiles its kernels with.
+#[test]
+fn a_device_record_names_its_card_and_versions() {
+    let Some(dev) = cuda_or_skip() else { return };
+    let machine = voxel::provenance::infrastructure(&[&dev]);
+    assert_eq!(machine.devices.len(), 1);
+    let card = &machine.devices[0];
+    eprintln!("{card:?}");
+    assert_eq!(card.index, dev.ordinal());
+    assert!(!card.name.is_empty());
+    assert!(
+        card.compute_capability >= [7, 0],
+        "{:?}",
+        card.compute_capability
+    );
+    assert_eq!(card.memory_bytes, dev.total_memory());
+    let major_minor = |v: &str| {
+        let mut parts = v.split('.');
+        let ok = |p: Option<&str>| {
+            p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        };
+        ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+    };
+    assert!(major_minor(&card.driver), "{}", card.driver);
+    if let Some(runtime) = &card.cuda_runtime {
+        assert!(major_minor(runtime), "{runtime}");
+    }
+    let nvrtc = card
+        .nvrtc
+        .as_deref()
+        .expect("the NVRTC the device compiles with");
+    assert!(major_minor(nvrtc), "{nvrtc}");
+}

@@ -10,8 +10,9 @@ publish = false
 contracts = { path = "../contracts" }
 # The CUDA driver API and NVRTC, both loaded at run time (no CUDA toolkit to build, and a build
 # that runs without NVIDIA, which then has no CUDA device); the bindings of CUDA 12.0, hu-gpu's
-# toolkit, which newer drivers serve too.
-cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-12000"] }
+# toolkit, which newer drivers serve too. The runtime only for its version in a run's record,
+# where a `libcudart` loads.
+cudarc = { version = "0.19.10", default-features = false, features = ["std", "driver", "nvrtc", "runtime", "dynamic-loading", "cuda-12000"] }
 # The Arrow reader and the geometry of the trees, without the mesher's domain (the feature `mesh`),
 # which would bring in PETSc: the voxel engine is free of it.
 vessels = { path = "../vessels", default-features = false }

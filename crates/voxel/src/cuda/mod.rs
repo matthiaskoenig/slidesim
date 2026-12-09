@@ -247,6 +247,22 @@ impl CudaDevice {
         self.inner.total
     }
 
+    /// The versions of the CUDA driver, of the CUDA runtime and of the NVRTC the engine compiles
+    /// its kernels with, each `major.minor` (`"13.0"`). The driver's is `"unknown"` where it
+    /// cannot tell it; the runtime's is `None` where no `libcudart` loads (the engine runs on the
+    /// driver API, without the runtime), NVRTC's where NVRTC fails.
+    pub fn versions(&self) -> (String, Option<String>, Option<String>) {
+        let mut driver = 0;
+        // SAFETY: the driver writes the integer; it is loaded, since the device opened.
+        let driver = unsafe { cudarc::driver::sys::cuDriverGetVersion(&mut driver) }
+            .result()
+            .map_or_else(|_| "unknown".to_string(), |()| cuda_version(driver));
+        let nvrtc = nvrtc_facts()
+            .ok()
+            .map(|facts| format!("{}.{}", facts.version.0, facts.version.1));
+        (driver, runtime_version(), nvrtc)
+    }
+
     /// The device's UUID as NVML and `nvidia-smi` name it, `GPU-` and its 16 bytes in hex,
     /// grouped 4-2-2-2-6.
     ///
@@ -574,6 +590,29 @@ fn nvrtc_facts() -> Result<&'static NvrtcFacts, VoxelError> {
         })
     })??;
     Ok(FACTS.get_or_init(|| facts))
+}
+
+/// A CUDA version as the driver and the runtime give it, `1000 * major + 10 * minor`, as
+/// `major.minor`.
+fn cuda_version(version: i32) -> String {
+    format!("{}.{}", version / 1000, version % 1000 / 10)
+}
+
+/// The version of the CUDA runtime `libcudart` loads as, read once for the process; `None` where
+/// none loads or it fails.
+fn runtime_version() -> Option<String> {
+    static VERSION: OnceLock<Option<String>> = OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            // SAFETY: it only tries to load the library, and drops it.
+            if !unsafe { cudarc::runtime::sys::is_culib_present() } {
+                return None;
+            }
+            cudarc::runtime::result::version::get_runtime_version()
+                .ok()
+                .map(cuda_version)
+        })
+        .clone()
 }
 
 /// The virtual architecture to compile for on a device of compute capability `capability`: the
