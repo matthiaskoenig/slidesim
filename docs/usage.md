@@ -482,7 +482,10 @@ measured 4.0 to 9.6 on set 10 at 200 um without cells, 2.1 to 6.0 with them, and
 1000 with them, where the run's phases hold all the same, and 6 on a GPU, measured 7.0 to 10.4 on
 set 10 with trees at 200 um; `bile` adds its problem and solve to the perfusion, at least 32 bytes
 per voxel on the CPU and 22 with a GPU, measured 35.8 and 24.6 on set 10 at 200 um, so the
-perfusion peaks at 204 and 90 there, and a field of the bile phase adds a field's transport); a
+perfusion peaks at 204 and 90 there, and a field of the bile phase adds a field's transport; the
+store's velocities, 12 bytes per voxel from the solve to the writer and 24 with the bile, are in
+the GPU's figures, measured with them at 52.3 to 57.6 bytes per voxel and 76.0 with the bile on
+set 10 and set 1000, and add to the CPU's bile solve alone, 216.6 there, below its plan); a
 grid the host has too little memory for is refused before the vessel
 set is read. The well links of the trees mode take no host memory that grows with them: the CPU's
 sweep finds them from the terminals' balls, and a GPU builds their table on the device. On one RTX
