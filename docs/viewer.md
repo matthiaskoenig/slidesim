@@ -147,7 +147,8 @@ build makes.
 A store opens from a URL (`?store=`, several comma separated; the server must answer byte ranges,
 as the chunks of a sharded store are read as ranges of its shards) or from a local folder
 (**Open folder**, Chrome and Edge), so that a store of many gigabytes opens without a server.
-`node scripts/serve.ts <directory> <port>` (in `viewer/`) serves a directory with ranges.
+`node scripts/serve.ts <directory> <port>` (in `viewer/`) serves a directory with ranges. A host may gzip its files, as GitHub Pages does: the viewer reads a shard's index by a
+suffix range (`bytes=-n`), never by the length a `HEAD` reports, which is the gzipped one there.
 
 Panels show one image each, a field or a property, as a **volume** (ray marched, the camera turned
 by a drag and zoomed by the wheel), as **iso-surfaces** (up to four values, typed in the panel's

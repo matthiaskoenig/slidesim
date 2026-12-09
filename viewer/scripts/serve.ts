@@ -12,6 +12,7 @@ import type { AddressInfo } from 'node:net'
 import { open, readFile, stat } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { gzipSync } from 'node:zlib'
 
 export interface Served {
   /** The URL of the directory, with a trailing slash. */
@@ -29,6 +30,11 @@ export interface ServeOptions {
   status?: (path: string) => number | undefined
   /** The port (default: a free one). */
   port?: number
+  /**
+   * Answer as GitHub Pages does: to a request that accepts gzip, the file gzipped
+   * (`Content-Encoding: gzip`), a range of it taken from the gzipped bytes, not from the file's.
+   */
+  gzip?: boolean
 }
 
 /** The content types by extension; anything else is `application/octet-stream`. */
@@ -65,6 +71,30 @@ export async function serve(root: string, options: ServeOptions = {}): Promise<S
       const file = await fileOf(base, path)
       if (!file || (request.method !== 'GET' && request.method !== 'HEAD')) {
         response.writeHead(file ? 405 : 404).end()
+        return
+      }
+      const accepts = /\bgzip\b/.test(request.headers['accept-encoding'] ?? '')
+      if (options.gzip && accepts) {
+        const zipped = gzipSync(await readFile(file))
+        const type = TYPES[extname(file)] ?? 'application/octet-stream'
+        const asked = /^bytes=(\d*)-(\d*)$/.exec(request.headers.range ?? '')
+        const n = zipped.length
+        const [start, end] = !asked
+          ? [0, n - 1]
+          : asked[1] === ''
+            ? [Math.max(0, n - Number(asked[2])), n - 1]
+            : [Number(asked[1]), asked[2] === '' ? n - 1 : Math.min(n - 1, Number(asked[2]))]
+        const part = zipped.subarray(start, end + 1)
+        response.writeHead(asked ? 206 : 200, {
+          'Content-Length': part.length,
+          'Content-Type': type,
+          'Content-Encoding': 'gzip',
+          ...(asked
+            ? { 'Content-Range': `bytes ${String(start)}-${String(end)}/${String(n)}` }
+            : {}),
+          'Access-Control-Expose-Headers': 'Content-Range, Content-Encoding',
+        })
+        response.end(request.method === 'HEAD' ? undefined : part)
         return
       }
       // a range reads its bytes alone: a shard of a store is many megabytes, a chunk a few

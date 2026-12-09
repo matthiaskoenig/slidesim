@@ -155,7 +155,8 @@ test.beforeAll(async () => {
     name: 'small',
     pixel: () => SLIDE_RGB,
   })
-  server = await serve(join(dir, 'pages'))
+  // as GitHub Pages serves the site: gzipped, and a range of the gzipped bytes
+  server = await serve(join(dir, 'pages'), { gzip: true })
 })
 
 test.afterAll(async () => {
