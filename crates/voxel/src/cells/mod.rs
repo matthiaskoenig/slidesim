@@ -41,8 +41,8 @@ pub use model::{CELL_MAX_STEPS, CellCompartment, CellInitial, CellLink, CellMode
 
 /// The largest concentration of the bile the cells feed, as a multiple of the blood's largest
 /// (its initial and inflow concentrations), for the scale of the bile's fixed-point amounts in
-/// single precision ([`Transport::bound_concentrations`]): no initial or inflow value bounds the
-/// bile, whose agent the cells concentrate from the blood.
+/// single precision, set when the cells are made ([`Cells::new`]): no initial or inflow value
+/// bounds the bile, whose agent the cells concentrate from the blood.
 ///
 /// Measured: the shipped gadoxetate study of set 10 with the bile phase (0.5 mM at A_root and
 /// P_root for 1800 s, single precision, 2026-12-08: 200 um on an RTX 4090 and 100 um on an A100)
