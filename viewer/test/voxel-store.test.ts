@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 import { fixtureVoxel, levelDims, type VoxelFixture } from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
+import { openZarrResult } from '../src/source/zarr'
 import { openVoxelStore } from '../voxel/store/open'
 
 /** An analytic field: exact in float32 for the small integers it takes. */
@@ -163,6 +164,11 @@ describe('voxel store', () => {
     if (!(data instanceof Float32Array)) throw new Error('no data')
     expect(data[(1 * 64 + 2) * 64 + 3]).toBe(value(0, 0, 3, 2, 1))
     expect(await store.chunk('ged', 0, 1, [1, 0, 0])).toBe('absent')
+  })
+
+  test('today_s_viewer_refuses_result_3_with_a_link', async () => {
+    // the viewer of result/2 names the voxel viewer's page for the store
+    await expect(openZarrResult(url)).rejects.toThrow(/voxel viewer \(voxel\.html\?store=/)
   })
 
   const REAL = '/datam2/workspaces/slidesim-bile-runs/bile-200um/result.zarr'

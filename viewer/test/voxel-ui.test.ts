@@ -1,0 +1,95 @@
+// The voxel viewer's view state (voxel/ui/state.ts) and default colour ranges (voxel/ui/ranges.ts).
+import { describe, expect, test } from 'vitest'
+import type { VoxelImage, VoxelMeta } from '../voxel/store/meta'
+import { defaultRange, formatRange } from '../voxel/ui/ranges'
+import { decodeState, defaultState, encodeState, type ViewState } from '../voxel/ui/state'
+
+function meta(levels: ([number, number] | null)[][]): VoxelMeta {
+  const image: VoxelImage = {
+    name: 'c',
+    kind: 'field',
+    levels: levels.map((ranges, level) => ({
+      level,
+      shape: [ranges.length, 8, 8, 8],
+      scaleUm: 2 ** level,
+      ranges,
+    })),
+  }
+  return {
+    href: 'x',
+    grid: { minUm: [0, 0, 0], voxelUm: 1, dims: [8, 8, 8] },
+    times: levels[0]?.map((_, t) => t) ?? [],
+    fields: [image],
+    properties: [],
+    mriLevel: null,
+  }
+}
+
+describe('ranges', () => {
+  test('the_default_range_is_over_all_times_from_the_finest_full_level', () => {
+    // level 0 at the first time only; levels 1 and 2 at every time: the finest of those, level 1,
+    // whose means are closest to the data (level 2's are narrower), over all times
+    const m = meta([
+      [[0, 0.9], null, null],
+      [
+        [0, 0.6],
+        [0.1, 0.8],
+        [0.2, 0.7],
+      ],
+      [
+        [0, 0.5],
+        [0.1, 0.6],
+        [0.2, 0.6],
+      ],
+    ])
+    expect(defaultRange(m, 'c')).toEqual({ range: [0, 0.8], log: false, level: 1 })
+  })
+
+  test('log_is_the_default_past_three_decades', () => {
+    const m = meta([
+      [
+        [0, 0],
+        [1e-30, 0.5],
+        [4e-6, 0.5],
+      ],
+    ])
+    // the smallest positive low, but no more than six decades below the high
+    expect(defaultRange(m, 'c')).toEqual({ range: [5e-7, 0.5], log: true, level: 0 })
+    const linear = meta([[[0, 1], [0.5, 2], null]])
+    expect(defaultRange(linear, 'c').log).toBe(false)
+  })
+
+  test('a_range_is_written_with_its_scale', () => {
+    expect(formatRange([5e-7, 0.5], true)).toBe('5e-7 to 0.5 (log)')
+    expect(formatRange([0, 0.8], false)).toBe('0 to 0.8')
+  })
+})
+
+describe('state', () => {
+  test('the_url_state_round_trips', () => {
+    const s: ViewState = {
+      stores: ['http://a/result.zarr', 'http://b/result.zarr'],
+      panels: [
+        { store: 0, image: 'ged', view: 'volume', axis: 2, colormap: 'viridis' },
+        {
+          store: 1,
+          image: 'mri',
+          view: 'slice',
+          axis: 0,
+          colormap: 'grey',
+          range: { range: [0, 1], log: false },
+        },
+      ],
+      time: 12,
+      slice: [100, 200, 300],
+      orbit: { target: [1, 2, 3], yaw: 0.5, pitch: 0.25, distance: 1000 },
+      zoom: { centre: [10, 20], umPerPixel: 2.5 },
+    }
+    expect(decodeState(encodeState(s))).toEqual(s)
+  })
+
+  test('a_broken_url_state_falls_back_to_the_default', () => {
+    expect(decodeState('not json')).toEqual(defaultState([]))
+    expect(decodeState(undefined)).toEqual(defaultState([]))
+  })
+})

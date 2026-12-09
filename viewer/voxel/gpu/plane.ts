@@ -48,3 +48,39 @@ export function orthoFromAbove(minUm: Vec3, dims: Vec3, voxelUm: number): Float3
   m[14] = (z0 + depth) / depth
   return m
 }
+
+/**
+ * The view-projection of a 2D slice view: the plane normal to `axis` around `centre` (its u and v,
+ * um) at `umPerPixel`, on a target of `width` x `height` px, depth 0.5.
+ */
+export function orthoForView(
+  axis: 0 | 1 | 2,
+  centre: [number, number],
+  umPerPixel: number,
+  width: number,
+  height: number,
+): Float32Array {
+  const [u, v] = planeAxes(axis)
+  const su = 2 / (width * umPerPixel)
+  const sv = 2 / (height * umPerPixel)
+  const m = new Float32Array(16)
+  m[u * 4 + 0] = su
+  m[v * 4 + 1] = sv
+  m[12] = -su * centre[0]
+  m[13] = -sv * centre[1]
+  m[14] = 0.5
+  m[15] = 1
+  return m
+}
+
+/** `a b` of two column-major 4 x 4 matrices. */
+export function multiply(a: Float32Array, b: Float32Array): Float32Array {
+  const out = new Float32Array(16)
+  for (let c = 0; c < 4; c++)
+    for (let r = 0; r < 4; r++) {
+      let s = 0
+      for (let k = 0; k < 4; k++) s += (a[k * 4 + r] ?? 0) * (b[c * 4 + k] ?? 0)
+      out[c * 4 + r] = s
+    }
+  return out
+}

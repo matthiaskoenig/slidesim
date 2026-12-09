@@ -103,3 +103,22 @@ test('a_full_atlas_gives_the_slot_of_the_least_recently_drawn_to_the_parent_s_fa
   ] as const)
   expect(got.map(([, level]) => level)).toEqual([-1, 0, 0])
 })
+
+test('a_sample_across_a_brick_border_interpolates_its_neighbours', async ({ page }) => {
+  const t = await open(page)
+  await page.evaluate((t) => window.atlas.upload(t, 0, [0, 0, 0]), t)
+  await page.evaluate((t) => window.atlas.upload(t, 0, [1, 0, 0]), t)
+  await page.evaluate((t) => window.atlas.upload(t, 0, [0, 1, 0]), t)
+  await page.evaluate((t) => window.atlas.upload(t, 0, [1, 1, 0]), t)
+  // between voxel 63 and 64 along x (two bricks), and across x and y at once: the linear field
+  const points: Vec3[] = [
+    [MIN[0] + 64 * H, MIN[1] + 10.5 * H, MIN[2] + 3.5 * H],
+    [MIN[0] + 63.75 * H, MIN[1] + 64.25 * H, MIN[2] + 7.5 * H],
+  ]
+  const got = await page.evaluate(([t, p]) => window.atlas.sample(t, 0, p), [t, points] as const)
+  got.forEach(([value, level], i) => {
+    expect(level).toBe(0)
+    const want = field(points[i] ?? [NaN, NaN, NaN])
+    expect(Math.abs(value - want)).toBeLessThan(1e-5 * Math.abs(want))
+  })
+})

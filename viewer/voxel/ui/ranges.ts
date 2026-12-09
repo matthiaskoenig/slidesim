@@ -1,0 +1,44 @@
+// The default colour range of an image: over all output times, from the per-level ranges the store
+// records (no voxel read), of the finest level written at every time (the closest to the data);
+// a log scale where the positive values span more than three decades, its low end at most six
+// decades below the high end.
+import { imageOf, type VoxelMeta } from '../store/meta'
+
+export interface RangeChoice {
+  range: [number, number]
+  log: boolean
+}
+
+export function defaultRange(meta: VoxelMeta, name: string): RangeChoice & { level: number } {
+  const image = imageOf(meta, name)
+  if (!image) return { range: [0, 1], log: false, level: 0 }
+  const full = image.levels.find((l) => l.ranges.every((r) => r !== null)) ?? image.levels.at(-1)
+  if (!full) return { range: [0, 1], log: false, level: 0 }
+  let lo = Infinity
+  let hi = -Infinity
+  let positive = Infinity
+  for (const r of full.ranges) {
+    if (!r) continue
+    lo = Math.min(lo, r[0])
+    hi = Math.max(hi, r[1])
+    if (r[0] > 0) positive = Math.min(positive, r[0])
+  }
+  if (!(lo <= hi)) return { range: [0, 1], log: false, level: full.level }
+  if (hi > 0 && positive < Infinity && hi / positive > 1e3) {
+    return { range: [Math.max(positive, hi * 1e-6), hi], log: true, level: full.level }
+  }
+  return { range: [lo, hi === lo ? lo + 1 : hi], log: false, level: full.level }
+}
+
+/** A number in a few significant digits, without trailing zeros (`5e-7`, `0.8`). */
+export function formatNumber(v: number): string {
+  if (v === 0) return '0'
+  const a = Math.abs(v)
+  if (a >= 1e-3 && a < 1e5) return String(Number(v.toPrecision(3)))
+  const [m, e] = v.toExponential(2).split('e')
+  return `${String(Number(m))}e${String(Number(e))}`
+}
+
+export function formatRange(range: [number, number], log: boolean): string {
+  return `${formatNumber(range[0])} to ${formatNumber(range[1])}${log ? ' (log)' : ''}`
+}

@@ -528,7 +528,7 @@ describe('the source of a result/2 store', () => {
       JSON.stringify({ ...root, attributes: { slidesim: { contract: 'result/3' } } }),
     )
     await expect(openZarrResult(`${server.url}other/result.zarr`)).rejects.toThrow(
-      /a result\/3 store of the voxel engine, which this viewer does not read yet/,
+      /a result\/3 store of the voxel engine, which this viewer does not read: open it in the voxel viewer/,
     )
   })
 

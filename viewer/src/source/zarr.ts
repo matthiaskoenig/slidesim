@@ -268,8 +268,8 @@ async function readMeta(store: Store, href: string): Promise<ResultMeta> {
   if (voxel?.contract === 'result/3') {
     throw storeError(
       href,
-      'a result/3 store of the voxel engine, which this viewer does not read yet (its viewer is ' +
-        'planned)',
+      'a result/3 store of the voxel engine, which this viewer does not read: open it in the ' +
+        `voxel viewer (voxel.html?store=${encodeURIComponent(href)})`,
     )
   }
   if ((meta.version as string | undefined) === 'result/1') {

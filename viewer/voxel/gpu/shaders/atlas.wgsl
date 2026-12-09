@@ -42,8 +42,24 @@ fn texel(origin: vec3i, l: vec3i) -> f32 {
   return textureLoad(atlasTex, origin + l, 0).r;
 }
 
+// The value of voxel `iv` of level `L` from its brick wherever it lies; NaN where its brick is not
+// resident or absent (a neighbour across a brick border).
+fn voxelAt(L: u32, iv: vec3i) -> f32 {
+  let d = vtab.dims[L];
+  let c = clamp(iv, vec3i(0), vec3i(d.xyz) - vec3i(1));
+  let b = vec3u(c) / BRICK;
+  let nb = (d.xyz + vec3u(BRICK - 1u)) / BRICK;
+  let entry = pages[d.w + b.x + nb.x * (b.y + nb.y * b.z)];
+  if (entry == ABSENT || entry == NOT_RESIDENT) {
+    return nanValue();
+  }
+  return texel(slotOrigin(entry), c - vec3i(b * BRICK));
+}
+
 // The value at `p` (um) and the level it came from; level -1 where no level holds it (outside the
-// grid, or nothing loaded yet), the value NaN where the store holds no data.
+// grid, or nothing loaded yet), the value NaN where the store holds no data. Trilinear between the
+// eight voxel centres around `p`, across brick borders; the nearest voxel where a neighbour has no
+// value.
 fn sampleVoxel(p: vec3f) -> vec2f {
   for (var L = vtab.finest; L < vtab.levels; L++) {
     let d = vtab.dims[L];
@@ -65,34 +81,33 @@ fn sampleVoxel(p: vec3f) -> vec2f {
     }
     let origin = slotOrigin(entry);
     let first = vec3i(b * BRICK);
-    // the last voxel of this brick within the level
-    let lastLocal = min(vec3i(i32(BRICK) - 1), vec3i(d.xyz) - first - vec3i(1));
     let nearest = texel(origin, iv - first);
-    let local = q - vec3f(first);
-    let fl = floor(local);
-    let l0 = clamp(vec3i(fl), vec3i(0), lastLocal);
-    let l1 = clamp(vec3i(fl) + vec3i(1), vec3i(0), lastLocal);
-    // at a brick's border the neighbour lies in another brick: the nearest voxel instead
-    if (any(vec3i(fl) < vec3i(0)) || any(vec3i(fl) + vec3i(1) > lastLocal)) {
-      return vec2f(nearest, f32(L));
+    let fl = floor(q);
+    let f = q - fl;
+    let l0 = vec3i(fl);
+    let l1 = l0 + vec3i(1);
+    // the eight voxels in this brick when they all lie in it, else each from its own brick
+    let lastLocal = min(vec3i(i32(BRICK) - 1), vec3i(d.xyz) - first - vec3i(1));
+    let inside = all(l0 - first >= vec3i(0)) && all(l1 - first <= lastLocal);
+    var c: array<f32, 8>;
+    for (var k = 0u; k < 8u; k++) {
+      let o = vec3i(i32(k & 1u), i32((k >> 1u) & 1u), i32((k >> 2u) & 1u));
+      let v = l0 + o;
+      if (inside) {
+        c[k] = texel(origin, v - first);
+      } else {
+        c[k] = voxelAt(L, v);
+      }
     }
-    let f = local - fl;
-    let c000 = texel(origin, vec3i(l0.x, l0.y, l0.z));
-    let c100 = texel(origin, vec3i(l1.x, l0.y, l0.z));
-    let c010 = texel(origin, vec3i(l0.x, l1.y, l0.z));
-    let c110 = texel(origin, vec3i(l1.x, l1.y, l0.z));
-    let c001 = texel(origin, vec3i(l0.x, l0.y, l1.z));
-    let c101 = texel(origin, vec3i(l1.x, l0.y, l1.z));
-    let c011 = texel(origin, vec3i(l0.x, l1.y, l1.z));
-    let c111 = texel(origin, vec3i(l1.x, l1.y, l1.z));
-    if (isNan(c000) || isNan(c100) || isNan(c010) || isNan(c110) || isNan(c001) || isNan(c101) ||
-        isNan(c011) || isNan(c111)) {
-      return vec2f(nearest, f32(L));
+    for (var k = 0u; k < 8u; k++) {
+      if (isNan(c[k])) {
+        return vec2f(nearest, f32(L));
+      }
     }
-    let x00 = mix(c000, c100, f.x);
-    let x10 = mix(c010, c110, f.x);
-    let x01 = mix(c001, c101, f.x);
-    let x11 = mix(c011, c111, f.x);
+    let x00 = mix(c[0], c[1], f.x);
+    let x10 = mix(c[2], c[3], f.x);
+    let x01 = mix(c[4], c[5], f.x);
+    let x11 = mix(c[6], c[7], f.x);
     let v = mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
     return vec2f(v, f32(L));
   }
