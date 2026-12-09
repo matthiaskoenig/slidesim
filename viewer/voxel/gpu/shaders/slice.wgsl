@@ -77,3 +77,38 @@ fn fs(in: Out) -> @location(0) vec4f {
   let index = i32(floor(t * 255.0 + 0.5));
   return vec4f(textureLoad(colormap, vec2i(index, 0), 0).rgb, 1.0);
 }
+
+// The iso-lines of an image on the slice (pressure lines): drawn in a pass of their own over the
+// slice, from the image's page table bound in place of the slice's. A pixel is covered where the
+// value lies within half the line's width (in pixels, by the value's screen-space change) of a
+// level, antialiased over one pixel; NaN and pixels away from every level are left clear.
+struct Lines {
+  colour: vec4f,
+  count: u32,
+  widthPx: f32,
+  pad0: u32,
+  pad1: u32,
+  levels: array<vec4f, 8>,
+}
+
+@group(0) @binding(2) var<uniform> lines: Lines;
+
+@fragment
+fn fsLines(in: Out) -> @location(0) vec4f {
+  var p = in.world;
+  if (slice.axis == 0u) { p.x = slice.position; }
+  else if (slice.axis == 1u) { p.y = slice.position; }
+  else { p.z = slice.position; }
+  let v = sampleVoxel(p).x;
+  // the value's change per pixel, in uniform control flow before any branch
+  let w = fwidth(v);
+  var d = 3.4e38;
+  for (var k = 0u; k < min(lines.count, 32u); k++) {
+    d = min(d, abs(v - lines.levels[k / 4u][k % 4u]));
+  }
+  let coverage = clamp(0.5 * lines.widthPx + 0.5 - d / w, 0.0, 1.0);
+  if (!(coverage > 0.0) || isNan(v)) {
+    discard;
+  }
+  return vec4f(lines.colour.rgb, lines.colour.a * coverage);
+}

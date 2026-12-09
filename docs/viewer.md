@@ -140,9 +140,9 @@ It takes the [URL parameters](#url-parameters) of the other pages:
 [The voxel viewer](viewer/voxel/index.html) (`viewer/voxel/`, its page `viewer/voxel.html`, the
 element `<slidesim-voxel-viewer>`) shows the `result/3` stores of the voxel engine
 ([Result store](methods/voxel/store.md)): the fields over time and the fixed properties of a grid
-of any size. Its page on the site opens a run of the trees study at 1000 um
-(`testdata/studies/voxels/vessels_10_ged_trees.study.json`, 200,000 voxels), which the site's build
-makes.
+of any size. Its page on the site opens a run of the hepatobiliary trees study at 1000 um
+(`testdata/studies/voxels/vessels_10_ged_trees_bile.study.json`, 200,000 voxels), which the site's
+build makes.
 
 A store opens from a URL (`?store=`, several comma separated; the server must answer byte ranges,
 as the chunks of a sharded store are read as ranges of its shards) or from a local folder
@@ -150,15 +150,35 @@ as the chunks of a sharded store are read as ranges of its shards) or from a loc
 `node scripts/serve.ts <directory> <port>` (in `viewer/`) serves a directory with ranges.
 
 Panels show one image each, a field or a property, as a **volume** (ray marched, the camera turned
-by a drag and zoomed by the wheel) or a **slice** (one plane along x, y or z, panned by a drag and
-zoomed by the wheel). The panels share the time, the camera and the slice positions (um); a panel of
-a store on another grid says so. A slice view's pan and zoom are kept per axis. The time slider and **Play** step through the output times.
+by a drag and zoomed by the wheel), as **iso-surfaces** (up to four values, typed in the panel's
+field; by default three inside its range) or as a **slice** (one plane along x, y or z, panned by a
+drag and zoomed by the wheel). The panels share the time, the camera and the slice positions (um);
+a panel of a store on another grid says so. A slice view's pan and zoom are kept per axis. The time
+slider and **Play** step through the output times.
 Each panel's legend states its colour range and scale: by default over all output times, from the
 value ranges the store records per level (no voxel read), on a log scale where the typical output
 time spans more than three decades; the **log** box switches it. A pointer over a slice reads the
 value under it and the level it is drawn from. A volume panel draws the vessel trees as lines,
 coloured by the lumen concentration of its field. Below the panels a plot shows the time courses
 of `totals/` (the excreted amount at the biliary root first where the store has it).
+
+The layers over a panel, from the panel's menu and boxes:
+
+- **Pressure lines** on a slice: the iso-lines of `pressure` (or `pressure_bile`) at twelve values
+  inside its range, drawn over the slice, a pixel and a half wide at any zoom.
+- **Flow**: the flow lines of the tissue's Darcy velocity (the store's `velocity_x`, `velocity_y`
+  and `velocity_z`), traced on the GPU by RK4 through the bricks both ways from 16 x 16 seeds on the
+  slice plane (the panel's axis, also in a volume or iso view), until they leave the tissue;
+  coloured by the speed (log, `magma`). On a slice, **arrows** show the velocity's part in the
+  plane on a grid of 28 px, their length by the speed. A store written before the velocities were
+  stored turns the flow off and says so.
+- **Cut** in a volume or iso view: what lies before the slice plane along the panel's axis is cut
+  away, so the inside shows.
+
+An iso view builds its surfaces by marching cubes on the GPU over every brick of one level (the
+finest of at most 160 bricks, a coarser one standing in until it has arrived, one level so that
+the surfaces have no seams), again when the time, the level or the values change; the flow is
+traced at a level of at most 64 bricks the same way.
 
 The viewer streams the pyramids as a slide viewer streams tiles: each frame asks for the bricks
 (64^3 voxels of one level and time) its panels show, the coarsest level first so that every panel
@@ -181,6 +201,11 @@ new times: the bricks are fetched and decoded on the CPU, which other processes 
 | New time, every brick wanted   | 1 s    | 0.35 s | 0.44 s |
 | Slice move, first frame        | 50 ms  | 3.8 ms | 10 ms  |
 | Slice move, every brick wanted | 0.5 s  | 22 ms  | 26 ms  |
+| Iso values changed (best of 3) | 200 ms | 28 ms  |        |
+
+Flow lines from 256 seeds of 256 steps take 17 ms on the same GPU (the harness's channel, best of
+three; the first trace of a page also compiles its shader, 0.6 s); the 200 um and 100 um runs above
+were written before the stores held velocities.
 
 ## What it shows
 

@@ -246,8 +246,9 @@ jobs:
           rm "$dir/store.tar"
           python3 scripts/examples/check_vessels_store.py "$dir/result.zarr"
       - name: Run the voxel viewer's example
-        # The voxel engine on testdata/studies/voxels/vessels_10_ged_trees.study.json at 1000 um
-        # (200,000 voxels, a few MB of store), on the CPU: the store of the voxel viewer's page.
+        # The voxel engine on testdata/studies/voxels/vessels_10_ged_trees_bile.study.json at 1000 um
+        # over its first 600 s
+        # (200,000 voxels, about 30 MB of store, 50 s), on the CPU: the store of the voxel viewer's page.
         run: |
           dir="$RUNNER_TEMP/voxelstudy"
           mkdir -p "$dir"
@@ -259,8 +260,20 @@ jobs:
           scene["mesh"]["voxel_um"] = 1000.0
           scene["mesh"]["path"] = str((src / scene["mesh"]["path"]).resolve())
           (out / "voxel.scene.json").write_text(json.dumps(scene))
-          study = json.loads((src / "vessels_10_ged_trees.study.json").read_text())
+          study = json.loads((src / "vessels_10_ged_trees_bile.study.json").read_text())
           study["scene"] = "voxel.scene.json"
+          # the first 10 minutes (the cells on 2 CPU threads take some minutes), outputs every 10 s
+          study["time"]["end"] = 600.0
+          study["time"]["outputs"] = [float(t) for t in range(0, 601, 10)]
+          for image in study["voxel"]["images"]:
+              if "times" in image:
+                  image["times"] = [t for t in image["times"] if t <= 600]
+          study["cells"]["model"] = str((src / study["cells"]["model"]).resolve())
+          # the grid of 1000 um has two levels: the MRI at the coarser, the images' too
+          study["voxel"]["mri"]["level"] = 1
+          for image in study["voxel"]["images"]:
+              if "level" in image:
+                  image["level"] = min(image["level"], 1)
           (out / "voxel.study.json").write_text(json.dumps(study))
           PY
           target/release/slidesim run "$dir/voxel.study.json" --out "$RUNNER_TEMP/voxel" \

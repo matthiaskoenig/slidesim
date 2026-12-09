@@ -32,6 +32,14 @@ export interface SliceHarness {
     log: boolean
     colormap: ColormapName
   }): Promise<number[]>
+  /** Only the iso-lines of `levels` of the field, drawn over a clear picture: alpha per pixel. */
+  lines(view: {
+    axis: 0 | 1 | 2
+    positionUm: number
+    width: number
+    height: number
+    levels: number[]
+  }): Promise<number[]>
 }
 
 declare global {
@@ -171,5 +179,23 @@ window.slice = {
       })
     })
     return [...new Uint8Array(bytes)]
+  },
+  async lines(view) {
+    if (!device || !atlas || !table) throw new Error('init first')
+    const shown = table
+    const pass = new SlicePass(device, atlas, 'rgba8unorm', 'colour')
+    const viewProj = orthoForPlane(view.axis, [0, 0, 0], DIMS, 1)
+    const bytes = await draw('rgba8unorm', view.width, view.height, 4, (p) => {
+      pass.drawLines(p, {
+        table: shown,
+        axis: view.axis,
+        positionUm: view.positionUm,
+        viewProj,
+        finest: 0,
+        levels: view.levels,
+      })
+    })
+    const rgba = new Uint8Array(bytes)
+    return Array.from({ length: view.width * view.height }, (_, i) => rgba[4 * i + 3] ?? 0)
   },
 }

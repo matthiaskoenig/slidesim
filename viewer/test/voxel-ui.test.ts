@@ -1,7 +1,7 @@
 // The voxel viewer's view state (voxel/ui/state.ts) and default colour ranges (voxel/ui/ranges.ts).
 import { describe, expect, test } from 'vitest'
 import type { VoxelImage, VoxelMeta } from '../voxel/store/meta'
-import { defaultRange, formatRange } from '../voxel/ui/ranges'
+import { defaultRange, formatRange, levelsIn } from '../voxel/ui/ranges'
 import { decodeState, defaultState, encodeState, type ViewState } from '../voxel/ui/state'
 
 function meta(levels: ([number, number] | null)[][]): VoxelMeta {
@@ -73,6 +73,14 @@ describe('ranges', () => {
     expect(defaultRange(m, 'c')).toEqual({ range: [0, 0.5], log: false, level: 0 })
   })
 
+  test('the_levels_of_lines_and_iso_surfaces_lie_evenly_inside_the_range', () => {
+    // n levels between the range's ends, the ends left out: evenly, or by decades on a log range
+    expect(levelsIn({ range: [0, 100], log: false }, 4)).toEqual([20, 40, 60, 80])
+    const log = levelsIn({ range: [1, 1e4], log: true }, 3)
+    expect(log.map((l) => Math.round(Math.log10(l) * 1e9) / 1e9)).toEqual([1, 2, 3])
+    expect(levelsIn({ range: [5, 5], log: false }, 3)).toEqual([])
+  })
+
   test('a_range_is_written_with_its_scale', () => {
     expect(formatRange([5e-7, 0.5], true)).toBe('5e-7 to 0.5 (log)')
     expect(formatRange([0, 0.8], false)).toBe('0 to 0.8')
@@ -116,6 +124,36 @@ describe('state', () => {
       ],
     })
     expect(decodeState(text).panels.map((p) => p.image)).toEqual(['a'])
+  })
+
+  test('a_panel_keeps_its_lines_iso_levels_and_flow_layers', () => {
+    const text = JSON.stringify({
+      stores: ['x'],
+      time: 0,
+      slice: [0, 0, 0],
+      panels: [
+        { store: 0, image: 'a', view: 'iso', axis: 2, colormap: 'viridis', iso: [1, 2] },
+        {
+          store: 0,
+          image: 'b',
+          view: 'slice',
+          axis: 2,
+          colormap: 'grey',
+          lines: 'pressure',
+          flow: { lines: true, arrows: true },
+          cut: true,
+        },
+        { store: 0, image: 'c', view: 'iso', axis: 2, colormap: 'grey', iso: ['x'] },
+        { store: 0, image: 'd', view: 'slice', axis: 2, colormap: 'grey', lines: 3 },
+        { store: 0, image: 'e', view: 'volume', axis: 2, colormap: 'grey', cut: 'yes' },
+      ],
+    })
+    const panels = decodeState(text).panels
+    expect(panels.map((p) => p.image)).toEqual(['a', 'b'])
+    expect(panels[0]?.iso).toEqual([1, 2])
+    expect(panels[1]?.lines).toBe('pressure')
+    expect(panels[1]?.flow).toEqual({ lines: true, arrows: true })
+    expect(panels[1]?.cut).toBe(true)
   })
 
   test('the_slice_zoom_is_kept_per_axis', () => {

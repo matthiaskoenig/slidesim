@@ -5,12 +5,18 @@
 // streams the bricks each panel wants; this component keeps the view state and the frame loop.
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { defaultOrbit, orbitBy, zoomBy, type Vec3 } from '../../src/gpu3d/orbit'
-import { gridBox, VoxelEngine, type PanelView } from '../render/engine'
+import { gridBox, VELOCITY_IMAGES, VoxelEngine, type PanelView } from '../render/engine'
 import { imageOf, type VoxelMeta } from '../store/meta'
 import type { VoxelTotals } from '../store/open'
 import { planeAxes } from '../gpu/plane'
-import { defaultRange, formatNumber, type RangeChoice } from './ranges'
-import { decodeState, type PanelState, type ViewState, type Zoom } from './state'
+import { defaultRange, formatNumber, levelsIn, type RangeChoice } from './ranges'
+import {
+  decodeState,
+  type PanelState,
+  type PanelViewMode,
+  type ViewState,
+  type Zoom,
+} from './state'
 import VoxelPanel from './VoxelPanel.vue'
 
 const props = defineProps<{
@@ -70,7 +76,60 @@ function viewOf(panel: PanelState): PanelView {
     log: r.log,
     colormap: panel.colormap,
     opacity: 0.05,
+    ...(panel.view === 'slice' && panel.lines ? linesOf(panel, panel.lines) : {}),
+    ...flowOf(panel),
+    ...clipOf(panel),
+    ...(panel.view === 'iso' ? { iso: { levels: panel.iso ?? levelsIn(r, ISO_LEVELS) } } : {}),
   }
+}
+
+/** The pressure lines' levels: evenly inside the default range of their image. */
+const LINE_LEVELS = 12
+/** The iso-surfaces of an iso view without levels of its own. */
+const ISO_LEVELS = 3
+
+/** Whether store `i` holds the tissue's velocity (velocity_x, velocity_y and velocity_z). */
+function hasVelocity(i: number): boolean {
+  const m = metas.value[i]
+  return m !== undefined && VELOCITY_IMAGES.every((name) => imageOf(m, name) !== undefined)
+}
+
+/**
+ * The flow of `panel` where it asks for it and its store has a velocity: the speed's range from
+ * the components' ranges (the largest speed they allow, down three decades), drawn log.
+ */
+function flowOf(panel: PanelState): Pick<PanelView, 'flow'> {
+  const flow = panel.flow
+  const m = metas.value[panel.store]
+  if (!flow || !(flow.lines || flow.arrows) || !m || !hasVelocity(panel.store)) return {}
+  const most = VELOCITY_IMAGES.map((name) => {
+    const r = defaultRange(m, name).range
+    return Math.max(Math.abs(r[0]), Math.abs(r[1]))
+  })
+  const hi = Math.hypot(...most) || 1
+  return {
+    flow: {
+      lines: flow.lines === true,
+      arrows: flow.arrows === true && panel.view === 'slice',
+      range: [hi * 1e-3, hi],
+    },
+  }
+}
+
+/** The cutaway of a volume or iso panel: the grid's box from the slice plane along its axis on. */
+function clipOf(panel: PanelState): Pick<PanelView, 'clip'> {
+  const m = metas.value[panel.store]
+  if (!panel.cut || panel.view === 'slice' || !m) return {}
+  const box = gridBox(m)
+  const min = [...box.min] as Vec3
+  min[panel.axis] = Math.max(min[panel.axis], state.slice[panel.axis])
+  return { clip: { min, max: [...box.max] as Vec3 } }
+}
+
+function linesOf(panel: PanelState, image: string): Pick<PanelView, 'lines'> {
+  const m = metas.value[panel.store]
+  if (!m || !imageOf(m, image)) return {}
+  return { lines: { image, levels: levelsIn(defaultRange(m, image), LINE_LEVELS) } }
 }
 
 /** The slice view's zoom along `axis`, its own per axis. */
@@ -196,11 +255,11 @@ function changePanel(i: number, panel: PanelState): void {
   state.panels[i] = panel
 }
 
-function onDrag(i: number, dx: number, dy: number, view: 'volume' | 'slice'): void {
+function onDrag(i: number, dx: number, dy: number, view: PanelViewMode): void {
   const panel = state.panels[i]
   const m = panel ? metas.value[panel.store] : undefined
   if (!panel || !m) return
-  if (view === 'volume') {
+  if (view !== 'slice') {
     state.orbit = orbitBy(state.orbit ?? defaultOrbit(gridBox(m), 1), dx, dy)
   } else {
     const z = zoomOf(panel.axis) ?? engine.value?.fitZoom(m, panel.axis, ...panelSize(i))
@@ -213,11 +272,11 @@ function onDrag(i: number, dx: number, dy: number, view: 'volume' | 'slice'): vo
   }
 }
 
-function onWheel(i: number, factor: number, view: 'volume' | 'slice'): void {
+function onWheel(i: number, factor: number, view: PanelViewMode): void {
   const panel = state.panels[i]
   const m = panel ? metas.value[panel.store] : undefined
   if (!panel || !m) return
-  if (view === 'volume') {
+  if (view !== 'slice') {
     state.orbit = zoomBy(state.orbit ?? defaultOrbit(gridBox(m), 1), factor, gridBox(m))
   } else {
     const z = zoomOf(panel.axis) ?? engine.value?.fitZoom(m, panel.axis, ...panelSize(i))
@@ -337,6 +396,28 @@ const hook = {
     const o = state.orbit ?? defaultOrbit(gridBox(m), 1)
     state.orbit = { ...o, yaw: o.yaw + (degrees * Math.PI) / 180 }
   },
+  /** Changes panel `i` as its menus would. */
+  setPanel: (i: number, patch: Partial<PanelState>) => {
+    const panel = state.panels[i]
+    if (panel) state.panels[i] = { ...panel, ...patch }
+  },
+  /** Panel `i`'s cutaway box, um. */
+  clipOf: (i: number) => {
+    const panel = state.panels[i]
+    return panel ? clipOf(panel).clip : undefined
+  },
+  /** Panel `i`'s colour range. */
+  rangeOf: (i: number) => {
+    const panel = state.panels[i]
+    return panel ? rangeOf(panel).range : undefined
+  },
+  /** The vertices of panel `i`'s iso-surfaces. */
+  isoVertices: async (i: number) => {
+    const id = ids[i]
+    return id === undefined || !engine.value ? 0 : engine.value.isoVertices(id)
+  },
+  /** The images with a brick on the GPU. */
+  residentImages: () => engine.value?.residentImages() ?? [],
   /** Every panel's image has a brick of time `t` on the GPU. */
   shownAt: (t: number) =>
     state.panels.every((p) => (engine.value?.residentAt(p.store, p.image, t) ?? 0) > 0),
@@ -439,6 +520,8 @@ onBeforeUnmount(() => {
         :store-names="storeNames"
         :time="state.time"
         :range="rangeOf(panel)"
+        :has-velocity="hasVelocity(panel.store)"
+        :iso-levels="panel.view === 'iso' ? (viewOf(panel).iso?.levels ?? []) : []"
         :other-grid="!sameGrid(metas[0], metas[panel.store])"
         :level="levels[i]"
         :probe="probes[i] ?? ''"

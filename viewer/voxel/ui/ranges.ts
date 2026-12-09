@@ -50,3 +50,17 @@ export function formatNumber(v: number): string {
 export function formatRange(range: [number, number], log: boolean): string {
   return `${formatNumber(range[0])} to ${formatNumber(range[1])}${log ? ' (log)' : ''}`
 }
+
+/**
+ * `n` levels evenly inside `choice`'s range, its ends left out (evenly in the logarithm on a log
+ * range): the pressure lines' and the iso-surfaces' default levels. None for an empty range.
+ */
+export function levelsIn(choice: RangeChoice, n: number): number[] {
+  const [lo, hi] = choice.range
+  if (!(hi > lo) || n < 1) return []
+  if (choice.log && lo > 0) {
+    const [a, b] = [Math.log10(lo), Math.log10(hi)]
+    return Array.from({ length: n }, (_, k) => 10 ** (a + ((k + 1) * (b - a)) / (n + 1)))
+  }
+  return Array.from({ length: n }, (_, k) => lo + ((k + 1) * (hi - lo)) / (n + 1))
+}

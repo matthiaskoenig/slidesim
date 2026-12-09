@@ -4,7 +4,13 @@
 import { describe, expect, test } from 'vitest'
 import { brickId, type BrickKey } from '../voxel/bricks/key'
 import { BrickScheduler } from '../voxel/bricks/scheduler'
-import { levelFor, wantedForSlice, wantedForVolume } from '../voxel/bricks/want'
+import {
+  isoLevel,
+  levelFor,
+  wantedForIso,
+  wantedForSlice,
+  wantedForVolume,
+} from '../voxel/bricks/want'
 import type { VoxelMeta } from '../voxel/store/meta'
 
 /** A grid of 256 x 192 x 128 voxels of 1 um, a field of 4 levels over 3 times. */
@@ -93,6 +99,36 @@ describe('wanted bricks', () => {
     expect(keys.some((k) => k.level === 0)).toBe(true)
     const levels = keys.map((k) => k.level)
     expect(levels).toEqual([...levels].sort((a, b) => b - a))
+  })
+})
+
+describe('iso bricks', () => {
+  test('the_iso_level_is_the_finest_whose_bricks_fit_the_budget', () => {
+    // bricks per level of 256 x 192 x 128 voxels: 4 x 3 x 2 = 24, then 2 x 2 x 1 = 4, 1, 1
+    expect(isoLevel(meta(), 'c', 0, 24)).toBe(0)
+    expect(isoLevel(meta(), 'c', 0, 23)).toBe(1)
+    expect(isoLevel(meta(), 'c', 0, 1)).toBe(2)
+    // a level not written at the time is skipped
+    expect(
+      isoLevel(
+        meta((level) => level !== 0),
+        'c',
+        0,
+        24,
+      ),
+    ).toBe(1)
+  })
+
+  test('an_iso_view_wants_every_brick_of_its_levels_coarsest_first', () => {
+    const keys = wantedForIso(meta(), 'c', 0, 4)
+    expect(keys.map((k) => k.level)).toEqual([3, 2, 1, 1, 1, 1])
+    const finest = keys.filter((k) => k.level === 1).map((k) => [k.x, k.y, k.z])
+    expect(finest).toEqual([
+      [0, 0, 0],
+      [1, 0, 0],
+      [0, 1, 0],
+      [1, 1, 0],
+    ])
   })
 })
 

@@ -21,6 +21,7 @@ const NEW_TIME_FULL_MS = 1000
 const NEW_TIMES = [120, 60, 150]
 const SLICE_COARSE_MS = 50
 const SLICE_FULL_MS = 500
+const ISO_CHANGE_MS = 200
 const ATLAS_MIB = 256
 
 /** Four panels: the volume and three slices of the agent in blood, cells, bile and the MRI. */
@@ -161,6 +162,38 @@ for (const [name, store] of [
       gate(moved.first, SLICE_COARSE_MS, 'slice move, first frame')
       gate(moved.full, SLICE_FULL_MS, 'slice move, full')
 
+      // iso-surfaces: the volume panel turned into an iso view, its level's bricks loaded; then
+      // new values on the resident bricks, from the change to the surfaces built (best of 3)
+      await page.evaluate(() => window.voxelViewer?.setPanel(0, { view: 'iso' }))
+      await page.waitForFunction(() => window.voxelViewer?.stats()?.iso !== undefined, null, {
+        timeout: 60_000,
+      })
+      await until(page, 'loaded', 60_000)
+      const [lo, hi] = (await page.evaluate(() => window.voxelViewer?.rangeOf(0))) ?? [0, 1]
+      const changes: number[] = []
+      for (const k of [1, 2, 3]) {
+        const values = [lo + ((hi - lo) * k) / 5, lo + ((hi - lo) * (k + 1)) / 5]
+        changes.push(
+          await page.evaluate(async (values) => {
+            const v = window.voxelViewer
+            if (!v) throw new Error('no viewer')
+            const start = performance.now()
+            v.setPanel(0, { iso: values })
+            const key = JSON.stringify(values)
+            while (!(v.stats()?.iso?.key ?? '').includes(key)) {
+              if (performance.now() - start > 30_000) throw new Error('no iso build')
+              await new Promise((done) => requestAnimationFrame(done))
+            }
+            return performance.now() - start
+          }, values),
+        )
+      }
+      const iso = await page.evaluate(() => window.voxelViewer?.stats()?.iso)
+      console.log(
+        `iso: level ${String(iso?.level)}, builds ${changes.map((c) => c.toFixed(1)).join(', ')} ms`,
+      )
+      gate(Math.min(...changes), ISO_CHANGE_MS, 'iso change (best of 3)')
+
       const stats = await page.evaluate(() => window.voxelViewer?.stats())
       const bricks = [...(stats?.brickMs ?? [])].sort((a, b) => a - b)
       console.log(
@@ -178,3 +211,32 @@ for (const [name, store] of [
     }
   })
 }
+
+test('flow_lines_from_256_seeds_take_under_200_ms', async ({ baseURL }) => {
+  // the harness's uniform channel (e2e/harness/voxel-flow.ts), 16 x 16 seeds on a plane, 256
+  // steps each (half each way): from the trace's start to its lines read back
+  test.setTimeout(120_000)
+  const { browser, adapter, hardware } = await launchChromium(
+    `${baseURL ?? ''}/e2e/harness/slice.html`,
+  )
+  try {
+    const page = await browser.newPage()
+    await page.goto(`${baseURL ?? ''}/e2e/harness/voxel-flow.html`)
+    await page.waitForFunction(() => 'voxelFlow' in window)
+    await page.evaluate(() => window.voxelFlow.init([2, 1, 0.5]))
+    const seeds: number[] = []
+    for (let j = 0; j < 16; j++)
+      for (let i = 0; i < 16; i++) seeds.push(4 + 7.5 * i, 2 + 3.75 * j, 4)
+    const times: number[] = []
+    for (let round = 0; round < 3; round++) {
+      times.push((await page.evaluate((s) => window.voxelFlow.trace(s, 256, 0.5), seeds)).ms)
+    }
+    const best = Math.min(...times)
+    console.log(
+      `flow lines, 256 seeds (${adapter ?? 'no adapter'}): ${times.map((t) => t.toFixed(1)).join(', ')} ms, budget 200 ms`,
+    )
+    if (hardware) expect(best).toBeLessThan(200)
+  } finally {
+    await browser.close()
+  }
+})

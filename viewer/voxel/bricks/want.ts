@@ -170,3 +170,48 @@ export function wantedForVolume(
     level = finer
   }
 }
+
+/**
+ * The level an iso view of `image` at `t` builds its surfaces at: the finest held level of at most
+ * `maxBricks` bricks (one level over the whole grid, so the surfaces have no seams between
+ * levels), else the coarsest held one.
+ */
+export function isoLevel(meta: VoxelMeta, image: string, t: number, maxBricks: number): number {
+  const img = imageOf(meta, image)
+  const held = heldLevels(meta, image, t).sort((a, b) => a - b)
+  for (const level of held) {
+    const lv = img?.levels[level]
+    if (!lv) continue
+    const n = levelBricks(lv)
+    if (n[0] * n[1] * n[2] <= maxBricks) return level
+  }
+  return held.at(-1) ?? 0
+}
+
+/**
+ * The bricks an iso view wants: every brick of each held level from the coarsest to
+ * [`isoLevel`]'s, coarsest first (a coarser level's surfaces stand in until the finer level is
+ * whole), each level in z, y, x order.
+ */
+export function wantedForIso(
+  meta: VoxelMeta,
+  image: string,
+  t: number,
+  maxBricks: number,
+): BrickKey[] {
+  const img = imageOf(meta, image)
+  if (!img) return []
+  const finest = isoLevel(meta, image, t, maxBricks)
+  const time = img.kind === 'field' ? t : 0
+  const out: BrickKey[] = []
+  for (const level of heldLevels(meta, image, t).sort((a, b) => b - a)) {
+    if (level < finest) break
+    const lv = img.levels[level]
+    if (!lv) continue
+    const n = levelBricks(lv)
+    for (let z = 0; z < n[2]; z++)
+      for (let y = 0; y < n[1]; y++)
+        for (let x = 0; x < n[0]; x++) out.push({ store: 0, image, level, time, x, y, z })
+  }
+  return out
+}

@@ -8,6 +8,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
+import { PNG } from 'pngjs'
 import { fixtureVoxel, type VoxelFixture } from '../scripts/fixture-voxel'
 import { serve, type Served } from '../scripts/serve'
 
@@ -45,6 +46,17 @@ test.beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'slidesim-voxel-app-'))
   await fixtureVoxel(join(dir, 'a.zarr'), fixture([80, 70, 30]))
   await fixtureVoxel(join(dir, 'b.zarr'), fixture([40, 40, 20]))
+  // a store with the tissue's velocity: 3, 1 and 0.5 um/s everywhere
+  const base = fixture([80, 70, 30])
+  await fixtureVoxel(join(dir, 'flow.zarr'), {
+    ...base,
+    properties: [
+      ...(base.properties ?? []),
+      { name: 'velocity_x', levels: 2, value: () => 3, units: 'um/s' },
+      { name: 'velocity_y', levels: 2, value: () => 1, units: 'um/s' },
+      { name: 'velocity_z', levels: 2, value: () => 0.5, units: 'um/s' },
+    ],
+  })
   await fixtureVoxel(join(dir, 'long.zarr'), {
     ...fixture([80, 70, 30]),
     times: Array.from({ length: 12 }, (_, t) => 10 * t),
@@ -236,4 +248,132 @@ test('the_view_restores_from_the_url_alone', async ({ page }) => {
   expect(state?.stores).toEqual([`${server.url}a.zarr`])
   expect(state?.panels.map((p) => p.image)).toEqual(['pressure'])
   expect(state?.time).toBe(1)
+})
+
+test('an_iso_panel_builds_its_surfaces_at_the_finest_whole_level', async ({ page }) => {
+  // the field ged at levels 300 and 500 (1 + x + 3 y + 7 z at level 0 and time 0 spans 1 to 490
+  // over 80 x 70 x 30 voxels, so only the plane of 300 exists): the grid's two bricks along x at
+  // level 0 are few enough, so the surface is built there and the canvas shows it; new levels
+  // build it again
+  await open(page, ['a.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [
+      { store: 0, image: 'ged', view: 'iso', axis: 2, colormap: 'viridis', iso: [300, 500] },
+    ],
+  })
+  await page.waitForFunction(() => window.voxelViewer?.stats()?.iso?.level === 0, null, {
+    timeout: 30_000,
+  })
+  const vertices = await page.evaluate(() => window.voxelViewer?.isoVertices(0))
+  expect(vertices).toBeGreaterThan(300)
+  // the canvas shows the surface: pixels far from the page's background
+  const png = PNG.sync.read(
+    await page.locator('slidesim-voxel-viewer').locator('canvas').screenshot(),
+  )
+  let shown = 0
+  for (let i = 0; i < png.data.length; i += 4) {
+    const [r, g, b] = [png.data[i] ?? 0, png.data[i + 1] ?? 0, png.data[i + 2] ?? 0]
+    if (r < 120 && g > 40 && b > 40) shown++
+  }
+  const lit = shown / (png.width * png.height)
+  expect(lit).toBeGreaterThan(0.02)
+  // the panel's field of values: typed in, the surfaces built again
+  const values = page.locator('slidesim-voxel-viewer').locator('input[aria-label="iso values"]')
+  await expect(values).toHaveValue('300, 500')
+  await values.fill('200')
+  await values.press('Enter')
+  expect((await page.evaluate(() => window.voxelViewer?.state()))?.panels[0]?.iso).toEqual([200])
+  await page.waitForFunction(
+    () => (window.voxelViewer?.stats()?.iso?.key ?? '').includes('[200]'),
+    null,
+    { timeout: 30_000 },
+  )
+})
+
+test('pressure_lines_are_drawn_on_a_slice', async ({ page }) => {
+  await open(page, ['a.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [
+      { store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'grey', lines: 'pressure' },
+    ],
+  })
+  await settled(page)
+  // the menu shows the lines, and the pressure's bricks are resident
+  await expect(
+    page.locator('slidesim-voxel-viewer').locator('select[aria-label="lines"]'),
+  ).toHaveValue('pressure')
+  await page.waitForFunction(() =>
+    (window.voxelViewer?.residentImages() ?? []).includes('pressure'),
+  )
+})
+
+test('flow_lines_and_arrows_are_drawn_from_the_store_s_velocity', async ({ page }) => {
+  await open(page, ['flow.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [
+      {
+        store: 0,
+        image: 'ged',
+        view: 'slice',
+        axis: 2,
+        colormap: 'grey',
+        flow: { lines: true, arrows: true },
+      },
+    ],
+  })
+  // 16 x 16 seeds on the plane, lines traced through the velocity's bricks once they arrived
+  await page.waitForFunction(() => (window.voxelViewer?.stats()?.flow?.vertices ?? 0) > 0, null, {
+    timeout: 30_000,
+  })
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await expect(viewer.locator('input[aria-label="flow lines"]')).toBeChecked()
+  await expect(viewer.locator('input[aria-label="arrows"]')).toBeChecked()
+  await expect(viewer.locator('.panel-note')).not.toContainText('no velocity')
+})
+
+test('a_store_without_velocities_turns_flow_off_with_a_note', async ({ page }) => {
+  await open(page, ['a.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [
+      {
+        store: 0,
+        image: 'ged',
+        view: 'slice',
+        axis: 2,
+        colormap: 'grey',
+        flow: { lines: true, arrows: true },
+      },
+    ],
+  })
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await expect(viewer.locator('input[aria-label="flow lines"]')).toBeDisabled()
+  await expect(viewer.locator('input[aria-label="flow lines"]')).not.toBeChecked()
+  await expect(viewer.locator('.panel-note')).toContainText('no velocity in this store')
+  expect(await page.evaluate(() => window.voxelViewer?.stats()?.flow)).toBeUndefined()
+})
+
+test('the_cutaway_cuts_the_volume_before_the_slice_plane', async ({ page }) => {
+  await open(page, ['a.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [{ store: 0, image: 'ged', view: 'volume', axis: 2, colormap: 'viridis' }],
+  })
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await viewer.locator('input[aria-label="cut"]').check()
+  expect((await page.evaluate(() => window.voxelViewer?.state()))?.panels[0]?.cut).toBe(true)
+  expect(await page.evaluate(() => window.voxelViewer?.clipOf(0))).toEqual({
+    min: [0, 0, 150],
+    max: [800, 700, 300],
+  })
 })
