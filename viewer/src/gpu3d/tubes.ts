@@ -91,8 +91,8 @@ export interface VesselHit {
 /**
  * Colours along the segments of a result's trees (`VesselState.bands`): segment k's bands are
  * those from `first[k]` to `first[k + 1]` (none: the colour of its tree), band j in `colour[j]`
- * (RGBA8 sRGB, red the low byte) at `at[j]` along the segment (0 its start, 1 its end; rising),
- * the colour between two bands mixed linearly, before the first and after the last theirs.
+ * (RGBA8 sRGB, red the low byte) from `at[j]` along the segment (0 its start, 1 its end; rising)
+ * to the next band's `at`, the first's from the segment's start.
  */
 export interface Bands {
   /** `[n + 1]`. */

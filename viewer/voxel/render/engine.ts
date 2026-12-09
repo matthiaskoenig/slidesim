@@ -25,9 +25,9 @@ import { FlowLines, FLOW_STEPS, type VelocityTables } from '../gpu/flowlines'
 import { ISO_DEPTH, ISO_SAMPLES, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
 import { multiply, orthoForView, planeAxes } from '../gpu/plane'
 import { SlicePass } from '../gpu/slice-pass'
-import { pieceColours, VesselPass } from '../gpu/vessel-pass'
+import { pieceColours, piecesWithin, VesselPass } from '../gpu/vessel-pass'
 import { VesselTubes } from '../gpu/vessel-tubes'
-import { VolumePass } from '../gpu/volume-pass'
+import { VolumePass, type VolumeFrame } from '../gpu/volume-pass'
 import { imageOf, levelDims, type VoxelMeta } from '../store/meta'
 import { openVoxelStore, type VoxelStore } from '../store/open'
 
@@ -102,8 +102,10 @@ interface PanelGpu {
   canvas: HTMLCanvasElement
   slice: SlicePass
   volume: VolumePass
-  /** The vessels as lines, and as tubes (made at the panel's first tubes). */
+  /** The vessels as lines (and how many of them reach into the grid), and as tubes (made at the
+   * panel's first tubes, kept as its views change). */
   vessels: VesselPass
+  linesWithin: number
   tubes?: VesselTubes
   /** What the vessels were last set of (their key), and the key being read. */
   vesselsKey: string
@@ -330,6 +332,7 @@ export class VoxelEngine {
       vessels: new VesselPass(this.device, this.#format),
       vesselsKey: '',
       vesselsPending: '',
+      linesWithin: 0,
       drawn: { pieces: 0, tubes: 0 },
       last: '',
       level: 0,
@@ -804,17 +807,47 @@ export class VoxelEngine {
     }
     const encoder = this.device.createCommandEncoder({ label: 'voxel frame' })
     const canvas = p.context.getCurrentTexture().createView()
-    // the volume's tubes first, multisampled, resolved into the canvas: the volume is drawn over
-    // them, its rays ending at their depth
+    const volumeFrame = (t: PageTable, m: Float32Array): VolumeFrame => ({
+      table: t,
+      viewProj: m,
+      viewport: [p.canvas.width, p.canvas.height],
+      // moving: coarser levels and a longer step; at rest the finest the view wants
+      finest: moving ? Math.min(t.levels.length - 1, finest + MOVING_LEVELS) : finest,
+      range: view.range,
+      log: view.log,
+      colormap: view.colormap,
+      opacity: view.opacity,
+      mode: 'composite',
+      moving,
+      ...(view.clip ? { clip: view.clip } : {}),
+    })
+    // the volume's tubes first, multisampled; the volume over them in their target, each sample's
+    // ray ending at what it shows of them; resolved into the canvas
     const tubes =
       view.view === 'volume' && table && viewProj ? this.#tubesFor(p, view, viewProj) : undefined
-    let solids: GPUTexture | undefined
-    if (tubes) {
-      const first = this.#beginMultisampled(encoder, p, canvas, true)
+    // a slice, or a volume without tubes, draws nothing multisampled
+    if (!tubes) this.#dropTargets(p)
+    if (tubes && table && viewProj) {
+      const first = this.#beginMultisampled(encoder, p, undefined, true)
       tubes.encode(first)
       first.end()
-      solids = p.targets?.depth
       p.drawn = { pieces: tubes.pieces, tubes: tubes.count }
+      const targets = p.targets
+      if (targets) {
+        const over = encoder.beginRenderPass({
+          label: 'voxel volume over the tubes',
+          colorAttachments: [
+            {
+              view: targets.colour.createView(),
+              resolveTarget: canvas,
+              loadOp: 'load',
+              storeOp: 'discard',
+            },
+          ],
+        })
+        p.volume.draw(over, { ...volumeFrame(table, viewProj), depth: targets.depth })
+        over.end()
+      }
     }
     const pass = encoder.beginRenderPass({
       colorAttachments: [
@@ -852,25 +885,13 @@ export class VoxelEngine {
         }
         this.#drawFlow(p, view, pass, viewProj, false)
       } else {
-        if (this.#linesFor(p, view)) {
-          p.vessels.draw(pass, viewProj, this.#keptBox(view))
-          p.drawn.pieces = p.vessels.count
+        if (!tubes) {
+          if (this.#linesFor(p, view)) {
+            p.vessels.draw(pass, viewProj, this.#keptBox(view))
+            p.drawn.pieces = p.linesWithin
+          }
+          p.volume.draw(pass, volumeFrame(table, viewProj))
         }
-        p.volume.draw(pass, {
-          table,
-          viewProj,
-          viewport: [p.canvas.width, p.canvas.height],
-          // moving: coarser levels and a longer step; at rest the finest the view wants
-          finest: moving ? Math.min(table.levels.length - 1, finest + MOVING_LEVELS) : finest,
-          range: view.range,
-          log: view.log,
-          colormap: view.colormap,
-          opacity: view.opacity,
-          mode: 'composite',
-          moving,
-          ...(view.clip ? { clip: view.clip } : {}),
-          ...(solids ? { depth: solids } : {}),
-        })
         this.#drawFlow(p, view, pass, viewProj, false)
       }
     }
@@ -880,13 +901,13 @@ export class VoxelEngine {
 
   /**
    * Begins a pass of panel `p`'s multisampled targets (`ISO_SAMPLES` samples, made again at a new
-   * size), cleared, resolved into `canvas`; `keepDepth`: its depth kept for a later pass (the
-   * volume's rays end at it).
+   * size), cleared, resolved into `canvas` (none: its colour kept for a later pass); `keepDepth`:
+   * its depth kept for a later pass (the volume's rays end at it).
    */
   #beginMultisampled(
     encoder: GPUCommandEncoder,
     p: PanelGpu,
-    canvas: GPUTextureView,
+    canvas: GPUTextureView | undefined,
     keepDepth = false,
   ): GPURenderPassEncoder {
     const { width, height } = p.canvas
@@ -910,9 +931,9 @@ export class VoxelEngine {
       colorAttachments: [
         {
           view: p.targets.colour.createView(),
-          resolveTarget: canvas,
+          ...(canvas ? { resolveTarget: canvas } : {}),
           loadOp: 'clear',
-          storeOp: 'discard',
+          storeOp: canvas ? 'discard' : 'store',
           clearValue: [0, 0, 0, 0],
         },
       ],
@@ -936,16 +957,15 @@ export class VoxelEngine {
   #release(p: PanelGpu, view: PanelView): void {
     const tubes = view.view !== 'slice' && view.vessels?.style === 'tubes'
     const lines = view.view !== 'slice' && view.vessels?.style === 'lines'
-    if (!tubes && p.tubes) {
-      p.tubes.destroy()
-      delete p.tubes
+    // the tubes' buffers given back, the pass kept (its pipelines are the device's anyway)
+    if (!tubes && p.tubes && p.tubes.count > 0) {
+      p.tubes.clear()
       p.vesselsKey = ''
     }
     if (!lines && p.vessels.count > 0) {
       p.vessels.set(undefined, undefined)
       p.vesselsKey = ''
     }
-    if (view.view !== 'iso' && !tubes) this.#dropTargets(p)
     if (view.view !== 'iso' && p.iso) {
       p.iso.destroy()
       delete p.iso
@@ -1067,7 +1087,7 @@ export class VoxelEngine {
       }
       if (this.#linesFor(p, view)) {
         p.vessels.draw(pass, viewProj, this.#keptBox(view), true)
-        p.drawn.pieces = p.vessels.count
+        p.drawn.pieces = p.linesWithin
       }
       this.#drawFlow(p, view, pass, viewProj, true)
     }
@@ -1161,6 +1181,7 @@ export class VoxelEngine {
           p.tubes.set(v, grid, colours)
         } else {
           p.vessels.set(v, colours)
+          p.linesWithin = v ? piecesWithin(v, grid) : 0
         }
         this.#dirty = true
       },

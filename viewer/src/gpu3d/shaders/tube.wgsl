@@ -26,9 +26,9 @@
 // join) have the same depth and a see-through one is blended once.
 //
 // Lit as the surface (surface.wgsl): Lambert on the normal towards the camera's light, plus the
-// ambient; coloured along it by its bands where it has some (`bands`: the voxel viewer's lumen
-// concentrations, mixed linearly between two), else by its tree (`colours`); premultiplied at
-// `opacity`. The trees shown are the bits of `trees`: another tree's box is a point, no fragments.
+// ambient; coloured along it by its bands where it has some (`bands`: the voxel viewer's pieces
+// of a run, each in its lumen concentration's colour), else by its tree (`colours`); premultiplied
+// at `opacity`. The trees shown are the bits of `trees`: another tree's box is a point, no fragments.
 //
 // `vs_pick` and `fs_pick` draw a pick, as surface.wgsl does (renderer3d.ts): the depth of the
 // tube's point at the picked pixel (where it is, not where it is lifted to) and the id
@@ -81,7 +81,8 @@ struct Tube {
   band_count: u32,
 }
 
-// a colour along a tube: RGBA8 sRGB (red the low byte), at `at` along it (0 its start, 1 its end)
+// a colour along a tube: RGBA8 sRGB (red the low byte), from `at` along it (0 its start, 1 its end)
+// to the next band's
 struct Band {
   at: f32,
   colour: u32,
@@ -603,15 +604,14 @@ fn covered(in: Varyings) -> Covered {
   return Covered(hit, mask, depth);
 }
 
-// The colour of tube `t` at `point` (relative to the mesh's centre): its tree's, or that of its
-// bands there (the two about it mixed by where it lies between them; past either end, the end's).
+// The colour of tube `t` at `point` (relative to the mesh's centre): its tree's, or that of its band
+// there (the last which starts at or before it; before the first, the first's).
 fn colour_at(t: Tube, point: vec3f) -> vec3f {
   if (t.band_count == 0u) {
     return colours[t.tree].rgb;
   }
   let axis = t.b - t.a;
-  let s = clamp(dot(point - t.a, axis) / max(dot(axis, axis), 1e-30), 0.0, 1.0);
-  // the last band at or before s (the first, where none is)
+  let s = dot(point - t.a, axis) / max(dot(axis, axis), 1e-30);
   var lo = 0u;
   var hi = t.band_count - 1u;
   while (lo < hi) {
@@ -622,10 +622,7 @@ fn colour_at(t: Tube, point: vec3f) -> vec3f {
       hi = mid - 1u;
     }
   }
-  let here = bands[t.band_first + lo];
-  let next = bands[t.band_first + min(lo + 1u, t.band_count - 1u)];
-  let f = clamp((s - here.at) / max(next.at - here.at, 1e-30), 0.0, 1.0);
-  return mix(unpack4x8unorm(here.colour).rgb, unpack4x8unorm(next.colour).rgb, f);
+  return unpack4x8unorm(bands[t.band_first + lo].colour).rgb;
 }
 
 @fragment

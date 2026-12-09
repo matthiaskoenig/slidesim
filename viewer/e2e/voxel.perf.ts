@@ -15,6 +15,14 @@ const STORE_100 = process.env.SLIDESIM_VOXEL_STORE_100
 
 const FIRST_PICTURE_MS = 1000
 const TURN_MS = 16
+/**
+ * The turning's warm-up, its first frames until no brick is loading (the coarser levels a moving
+ * view draws arrive meanwhile): the 90th percentile of their times, a looser bound (on this
+ * machine's integrated GPU about 30 to 34 ms over about 40 frames, the machine loaded).
+ */
+const TURN_WARMUP_P90_MS = 60
+/** The most frames of the warm-up. */
+const TURN_WARMUP_FRAMES = 600
 const NEW_TIME_COARSE_MS = 100
 const NEW_TIME_FULL_MS = 1000
 /** The times stepped to, three for the best of (not the next time: the viewer prefetches it). */
@@ -41,8 +49,35 @@ function view(dims: [number, number, number], voxelUm: number): object {
 }
 
 function median(values: number[]): number {
+  return percentile(values, 0.5)
+}
+
+/** The value of `values` at fraction `q` of them, sorted (the lower of two). */
+function percentile(values: number[], q: number): number {
   const sorted = [...values].sort((a, b) => a - b)
-  return sorted[Math.floor((sorted.length - 1) / 2)] ?? NaN
+  return sorted[Math.floor((sorted.length - 1) * q)] ?? NaN
+}
+
+/**
+ * Turns the camera by 2 degrees a frame, for `frames` frames, or (`until loaded`) until no brick
+ * is loading (at most `TURN_WARMUP_FRAMES`); the times of the frames drawn meanwhile, from their
+ * start to the GPU done.
+ */
+async function turnFrames(page: Page, frames: number | 'until loaded'): Promise<number[]> {
+  const before = await page.evaluate(() => window.voxelViewer?.stats()?.frameMs.length ?? 0)
+  await page.evaluate(
+    async ({ frames, most }) => {
+      for (let k = 0; k < (frames === 'until loaded' ? most : frames); k++) {
+        window.voxelViewer?.turn(2)
+        await new Promise((done) => requestAnimationFrame(done))
+        if (frames === 'until loaded' && k > 0 && window.voxelViewer?.stats()?.loading === 0) break
+      }
+    },
+    { frames, most: TURN_WARMUP_FRAMES },
+  )
+  // the last frames' GPU work done
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 100)))
+  return page.evaluate((n) => (window.voxelViewer?.stats()?.frameMs ?? []).slice(n), before)
 }
 
 /** What the gates wait for in the page. */
@@ -111,18 +146,17 @@ for (const [name, store] of [
       gate(first, FIRST_PICTURE_MS, 'first picture')
       await until(page, 'loaded', 120_000)
 
-      // turning: a step per frame, the frames' times from their start to the GPU done
-      const before = await page.evaluate(() => window.voxelViewer?.stats()?.frameMs.length ?? 0)
-      await page.evaluate(async () => {
-        for (let k = 0; k < 90; k++) {
-          window.voxelViewer?.turn(2)
-          await new Promise((done) => requestAnimationFrame(done))
-        }
-      })
-      const turned = await page.evaluate(
-        (n) => (window.voxelViewer?.stats()?.frameMs ?? []).slice(n),
-        before,
+      // turning: a step per frame, the frames' times from their start to the GPU done; first
+      // until the bricks of the moving view have arrived (the warm-up, its own looser bound),
+      // then 90 frames
+      const warmup = await turnFrames(page, 'until loaded')
+      console.log(`warm-up frames: ${warmup.map((ms) => ms.toFixed(0)).join(' ')}`)
+      gate(
+        percentile(warmup, 0.9),
+        TURN_WARMUP_P90_MS,
+        `turning's warm-up, 4 panels (p90 of ${String(warmup.length)} frames)`,
       )
+      const turned = await turnFrames(page, 90)
       gate(median(turned), TURN_MS, `turning, 4 panels (median of ${String(turned.length)} frames)`)
 
       // a new time: coarse, then everything wanted; the fetches and the decoding run on the CPU,

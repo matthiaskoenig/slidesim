@@ -116,21 +116,26 @@ test.beforeAll(async () => {
   })
   // a store whose first chunk does not decode (a damaged file)
   await fixtureVoxel(join(dir, 'broken.zarr'), fixture([80, 70, 30]))
-  // two straight vessels along x in the plane z = 150 um, each of two pieces (x 150 to 400 um and
-  // 400 to 650 um): of radius 20 um at y = 250 um (tree A), their lumen far above any value of
-  // the field; and of 10 um at y = 450 um (tree V), the lumen of its first piece below the field's
-  // values, of its second far above
+  // two straight vessels along x in the plane z = 150 um, of pieces in a line: of radius 20 um at
+  // y = 250 um (tree A; x 150, 400, 650, 1000 and 1200 um, past the grid's 800, its last piece
+  // wholly outside), their lumen far above any value of the field; and of 10 um at y = 450 um
+  // (tree V; x 150, 300, 450 and 650 um), the lumen of its first piece below the field's values,
+  // of its second none, of its third far above
   await fixtureVoxel(join(dir, 'tubes.zarr'), {
     ...fixture([80, 70, 30]),
     vessels: {
-      start: [150, 250, 150, 400, 250, 150, 150, 450, 150, 400, 450, 150],
-      end: [400, 250, 150, 650, 250, 150, 400, 450, 150, 650, 450, 150],
-      radius: [20, 20, 10, 10],
-      tree: [0, 0, 2, 2],
+      start: [150, 400, 650, 1000, 150, 300, 450].flatMap((x, i) => [x, i < 4 ? 250 : 450, 150]),
+      end: [400, 650, 1000, 1200, 300, 450, 650].flatMap((x, i) => [x, i < 4 ? 250 : 450, 150]),
+      radius: [20, 20, 20, 20, 10, 10, 10],
+      tree: [0, 0, 0, 0, 2, 2, 2],
       trees: ['A', 'P', 'V', 'B'],
-      values: { ged: (_t, i) => (i === 2 ? 0 : 1e9), mri: () => 0.2 },
+      values: { ged: (_t, i) => (i === 4 ? 0 : i === 5 ? NaN : 1e9), mri: () => 0.2 },
     },
   })
+  // a store without vessels
+  const plain = fixture([80, 70, 30])
+  delete plain.vessels
+  await fixtureVoxel(join(dir, 'plain.zarr'), plain)
   await writeFile(join(dir, 'broken.zarr', 'fields', 'ged', '1', 'c', '0', '0', '0', '0'), 'nope')
   server = await serve(dir)
 })
@@ -374,14 +379,27 @@ for (const view of ['volume', 'iso'] as const) {
       expect(middle[0]).toBeGreaterThan(150)
       expect(middle[2]).toBeLessThan(100)
     }
-    // the first piece of tree V: the bottom of viridis, purple; between the pieces' middles mixed
-    const purple = pixel(png, await screenOf(page, [275, 450, 150]))
-    expect(purple[0]).toBeLessThan(120)
-    expect(purple[2]).toBeGreaterThan(60)
-    expect(purple[1]).toBeLessThan(60)
-    const between = pixel(png, await screenOf(page, [400, 450, 150]))
-    expect(between[1]).toBeGreaterThan(purple[1] + 40)
-    expect(between[1]).toBeLessThan(200)
+    // tree V piece by piece, up to the joints: the bottom of viridis (purple), the tree's blue
+    // where the piece has no lumen value, the top of viridis (yellow); no piece's colour runs into
+    // its neighbour's
+    for (const x of [160, 225, 290]) {
+      const purple = pixel(png, await screenOf(page, [x, 450, 150]))
+      expect(purple[0]).toBeLessThan(110)
+      expect(purple[1]).toBeLessThan(40)
+      expect(purple[2]).toBeLessThan(120)
+    }
+    for (const x of [310, 375, 440]) {
+      const blue = pixel(png, await screenOf(page, [x, 450, 150]))
+      expect(blue[0]).toBeLessThan(100)
+      expect(blue[2]).toBeGreaterThan(150)
+    }
+    for (const x of [460, 550, 640]) {
+      const yellow = pixel(png, await screenOf(page, [x, 450, 150]))
+      expect(yellow[0]).toBeGreaterThan(150)
+      expect(yellow[2]).toBeLessThan(100)
+    }
+    // the pieces drawn: those which reach into the grid
+    expect(await page.evaluate(() => window.voxelViewer?.stats()?.vessels)).toBe(6)
   })
 }
 
@@ -404,7 +422,7 @@ test('the_tubes_are_coloured_by_tree_or_drawn_as_lines_or_not_at_all', async ({ 
   await menu.selectOption('lines')
   await page.waitForFunction(() => {
     const s = window.voxelViewer?.stats()
-    return s?.tubes === 0 && s.vessels === 4
+    return s?.tubes === 0 && s.vessels === 6
   })
   expect((await page.evaluate(() => window.voxelViewer?.state()))?.panels[0]?.vessels).toBe('lines')
   await menu.selectOption('none')
@@ -440,7 +458,7 @@ test('the_cutaway_cuts_the_tubes', async ({ page }) => {
     expect(distance(cut, background)).toBeLessThan(8)
   }
   await page.evaluate(() => window.voxelViewer?.setPanel(0, { vessels: 'lines' }))
-  await page.waitForFunction(() => window.voxelViewer?.stats()?.vessels === 4)
+  await page.waitForFunction(() => window.voxelViewer?.stats()?.vessels === 6)
   await tubesDrawn(page, 0)
   png = await canvasShot(page)
   for (const { y } of TUBES) {
@@ -449,6 +467,28 @@ test('the_cutaway_cuts_the_tubes', async ({ page }) => {
     )
     expect(mostDifferent(png, await screenOf(page, [300, y, 150]), background, 2)).toBeLessThan(8)
   }
+})
+
+test('a_volume_view_without_tubes_keeps_no_multisampled_targets', async ({ page }) => {
+  // an iso view (multisampled) of a store without vessels, turned into a volume view: nothing
+  // multisampled is drawn there, nothing is kept
+  await open(page, ['plain.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [{ store: 0, image: 'ged', view: 'iso', axis: 2, colormap: 'viridis', iso: [300] }],
+  })
+  await page.waitForFunction(() => window.voxelViewer?.stats()?.iso?.level === 0, null, {
+    timeout: 30_000,
+  })
+  await expect(
+    page.locator('slidesim-voxel-viewer').locator('select[aria-label="vessels"]'),
+  ).toBeDisabled()
+  await page.evaluate(() => window.voxelViewer?.setPanel(0, { view: 'volume' }))
+  await page.waitForFunction(() => window.voxelViewer?.stats()?.panelBytes === 0, null, {
+    timeout: 10_000,
+  }) // the store's missing vessels, asked for
+  errors = errors.filter((e) => !/404|Failed to load resource/.test(e))
 })
 
 test('the_totals_plot_shows_a_time_course', async ({ page }) => {

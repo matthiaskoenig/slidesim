@@ -4,6 +4,7 @@
 // a box (the grid's, or the cutaway's), as the tubes are.
 import { sampleColormap, colormaps, type ColormapName } from '../../src/gpu/colormap'
 import { treeColour } from '../../src/gpu3d/tubes'
+import type { Box3 } from '../../src/slice/plane'
 import type { Vessels } from '../../src/source/types'
 import { ISO_DEPTH, ISO_SAMPLES } from './iso-pass'
 
@@ -31,6 +32,28 @@ fn fs(in: Out) -> @location(0) vec4f {
   return in.colour;
 }
 `
+
+/**
+ * The pieces of `vessels` which reach into `box` (um): those `tubeSet` keeps of it (numbers
+ * finite, a radius above 0), whose box (its ends' widened by its radius) meets `box`.
+ */
+export function piecesWithin(vessels: Vessels, box: Box3): number {
+  const { start, end, radius } = vessels
+  let n = 0
+  for (let k = 0; k < radius.length; k++) {
+    const r = radius[k] ?? NaN
+    const a = [0, 1, 2].map((x) => start[3 * k + x] ?? NaN)
+    const b = [0, 1, 2].map((x) => end[3 * k + x] ?? NaN)
+    if (![...a, ...b, r].every(Number.isFinite) || !(r > 0)) continue
+    const meets = [0, 1, 2].every(
+      (x) =>
+        Math.max(a[x] ?? 0, b[x] ?? 0) + r >= box.min[x as 0] &&
+        Math.min(a[x] ?? 0, b[x] ?? 0) - r <= box.max[x as 0],
+    )
+    if (meets) n++
+  }
+  return n
+}
 
 /**
  * The colour of each piece of `vessels`, RGBA8 sRGB packed (red the low byte, alpha 255): by

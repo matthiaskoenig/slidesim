@@ -2,7 +2,7 @@
 // on a grid of 128 x 64 x 8 voxels of 1 um, bricks from a field of the position, and a volume pass
 // (voxel/gpu/volume-pass.ts) seen from above, orthographically, into an offscreen target, read back;
 // and a vessel's tube (voxel/gpu/vessel-tubes.ts) in it, seen from above in perspective, the volume
-// drawn over it with the tube's depth, as the viewer's volume view draws them.
+// drawn over it in its multisampled target with its depth, as the viewer's volume view draws them.
 import { acquireDevice } from '../../src/gpu/device'
 import { PITCH_LIMIT, projMatrix, viewMatrix, type Orbit } from '../../src/gpu3d/orbit'
 import type { Box3 } from '../../src/slice/plane'
@@ -29,11 +29,12 @@ export interface VoxelVolumeHarness {
   /** The largest value along each pixel's ray (value mode), row 0 at y = 0. */
   mip(): Promise<number[]>
   /**
-   * RGBA bytes of a short tube of tree A (radius 2 um, from (62, 32, 7) to (66, 32, 7) um) seen
+   * RGBA bytes of a short tube of tree A (radius 2 um, from (62, 32, 8) to (66, 32, 8) um: on the grid's top, which cuts its upper half) seen
    * from straight above, 40 um above the grid's middle, in the middle of the picture; `volume`:
-   * with the volume (white, 0.3 per voxel) drawn over it, ending at its depth.
+   * with the volume (white, 0.3 per voxel) drawn over it, ending at its depth; `behind`: with a
+   * tube of tree V under it (radius 2.5 um, from (64, 20, 3) to (64, 44, 3) um), across it.
    */
-  overTube(options: { volume: boolean }): Promise<number[]>
+  overTube(options: { volume: boolean; behind?: boolean }): Promise<number[]>
 }
 
 declare global {
@@ -167,7 +168,7 @@ window.voxelVolume = {
     const f = new Float32Array(bytes)
     return Array.from({ length: W * H }, (_, i) => f[2 * i] ?? NaN)
   },
-  async overTube({ volume }) {
+  async overTube({ volume, behind = false }) {
     if (!device || !atlas || !table) throw new Error('init first')
     const gpu = device
     const shown = table
@@ -175,11 +176,11 @@ window.voxelVolume = {
     const tubes = new VesselTubes(gpu, 'rgba8unorm')
     tubes.set(
       {
-        start: Float64Array.of(62, 32, 7),
-        end: Float64Array.of(66, 32, 7),
-        radius: Float64Array.of(2),
-        tree: Uint32Array.of(0),
-        trees: ['A'],
+        start: Float64Array.of(62, 32, 8, ...(behind ? [64, 20, 3] : [])),
+        end: Float64Array.of(66, 32, 8, ...(behind ? [64, 44, 3] : [])),
+        radius: Float64Array.of(2, ...(behind ? [2.5] : [])),
+        tree: Uint32Array.of(0, ...(behind ? [2] : [])),
+        trees: ['A', 'P', 'V'],
       },
       grid,
       undefined,
@@ -207,9 +208,10 @@ window.voxelVolume = {
         colorAttachments: [
           {
             view: colour.createView(),
-            resolveTarget: view,
+            // with the volume, resolved after it
+            ...(volume ? {} : { resolveTarget: view }),
             loadOp: 'clear',
-            storeOp: 'discard',
+            storeOp: volume ? 'store' : 'discard',
             clearValue: [0, 0, 0, 0],
           },
         ],
@@ -224,7 +226,9 @@ window.voxelVolume = {
       first.end()
       if (!volume) return
       const over = encoder.beginRenderPass({
-        colorAttachments: [{ view, loadOp: 'load', storeOp: 'store' }],
+        colorAttachments: [
+          { view: colour.createView(), resolveTarget: view, loadOp: 'load', storeOp: 'discard' },
+        ],
       })
       pass.draw(over, {
         table: shown,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { colormaps, sampleColormap } from '../src/gpu/colormap'
-import { treeColour } from '../src/gpu3d/tubes'
+import { treeColour, tubeSet } from '../src/gpu3d/tubes'
 import type { Vessels } from '../src/source/types'
 import { pieceColours } from '../voxel/gpu/vessel-pass'
 import { vesselChains } from '../voxel/gpu/vessel-tubes'
@@ -54,7 +54,7 @@ function pieces(list: [number[], number[], number, number][]): Vessels {
 }
 
 describe('the runs of pieces along straight vessels', () => {
-  test('pieces_in_a_line_of_one_radius_are_one_run_their_middles_along_it', () => {
+  test('pieces_in_a_line_of_one_radius_are_one_run_their_starts_along_it', () => {
     // given out of order: the run follows the pieces from its first
     const chains = vesselChains(
       pieces([
@@ -67,7 +67,7 @@ describe('the runs of pieces along straight vessels', () => {
     expect(Array.from(chains.vessels.radius)).toEqual([50])
     expect(Array.from(chains.first)).toEqual([0, 2])
     expect(Array.from(chains.pieces)).toEqual([1, 0])
-    expect(Array.from(chains.at)).toEqual([0.125, 0.625])
+    expect(Array.from(chains.at)).toEqual([0, 0.25])
   })
 
   test('a_branch_a_bend_a_new_radius_or_another_tree_ends_a_run', () => {
@@ -93,5 +93,47 @@ describe('the runs of pieces along straight vessels', () => {
       Array.from(chains.pieces.subarray(chains.first[r], chains.first[r + 1])),
     )
     expect(runs).toEqual([[0, 1], [2], [3], [4], [5], [6], [7], [8], [9]])
+  })
+
+  test('the_runs_tubes_have_the_radii_of_the_pieces_tubes_everywhere', () => {
+    // along x: ten pieces of 100 um then one of 50 um (a narrowing); along y: five of 80 um to a
+    // branch of 60 and 40 um; along z: four of 30 um, the last at the end of its tree
+    const list: [number[], number[], number, number][] = []
+    for (let k = 0; k < 10; k++) list.push([[200 * k, 0, 0], [200 * (k + 1), 0, 0], 100, 0])
+    list.push([[2000, 0, 0], [2200, 0, 0], 50, 0])
+    for (let k = 0; k < 5; k++) list.push([[0, 5000 + 100 * k, 0], [0, 5100 + 100 * k, 0], 80, 1])
+    list.push([[0, 5500, 0], [0, 5600, 0], 60, 1])
+    list.push([[0, 5500, 0], [100, 5500, 0], 40, 1])
+    for (let k = 0; k < 4; k++) list.push([[0, 0, 9000 + 50 * k], [0, 0, 9050 + 50 * k], 30, 2])
+    const vessels = pieces(list)
+    const each = tubeSet(vessels)
+    const runs = tubeSet(vesselChains(vessels).vessels)
+    /** The radius at `p` of the tube of `set` whose axis holds it (between its ends' radii). */
+    const radiusAt = (set: ReturnType<typeof tubeSet>, p: number[]): number[] => {
+      const found: number[] = []
+      for (let k = 0; k < set.count; k++) {
+        const g = Array.from(set.geometry.subarray(8 * k, 8 * k + 8))
+        const a = g.slice(0, 3)
+        const b = g.slice(4, 7)
+        const ab = [0, 1, 2].map((i) => (b[i] ?? 0) - (a[i] ?? 0))
+        const ap = [0, 1, 2].map((i) => (p[i] ?? 0) - (a[i] ?? 0))
+        const length2 = ab.reduce((sum, v) => sum + v * v, 0)
+        const t = ab.reduce((sum, v, i) => sum + v * (ap[i] ?? 0), 0) / length2
+        const off = Math.hypot(...ap.map((v, i) => v - t * (ab[i] ?? 0)))
+        if (t >= 0 && t <= 1 && off < 1e-6)
+          found.push((g[3] ?? 0) + t * ((g[7] ?? 0) - (g[3] ?? 0)))
+      }
+      return found
+    }
+    for (const [a, b] of list) {
+      for (const f of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+        const p = [0, 1, 2].map((i) => (a[i] ?? 0) + f * ((b[i] ?? 0) - (a[i] ?? 0)))
+        const want = radiusAt(each, p)
+        const got = radiusAt(runs, p)
+        expect(want).toHaveLength(1)
+        expect(got).toHaveLength(1)
+        expect(got[0]).toBeCloseTo(want[0] ?? NaN, 9)
+      }
+    }
   })
 })

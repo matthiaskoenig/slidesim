@@ -2,9 +2,9 @@
 // (src/gpu3d/tubes.ts), lit round cones of their radii joined without a gap, cut by the grid's box
 // and the cutaway's (with caps where they cut). A store's pieces are short beside their radii
 // (about 200 um long, up to some mm wide): a run of them along one straight vessel is drawn as one
-// tube (`vesselChains`), coloured along it by its pieces' colours (`pieceColours`: by the lumen
-// concentration, or the tree), each at its middle, mixed between two; a tube of each piece would
-// draw the same pixels tens of times over. They are drawn with `ISO_SAMPLES` samples, as their
+// tube (`vesselChains`), coloured along it piece by piece (`pieceColours`: by the lumen
+// concentration, or the tree; a piece's value is one, as the lines show it); a tube of each piece
+// would draw the same pixels tens of times over. They are drawn with `ISO_SAMPLES` samples, as their
 // outline is: into the iso view's pass among its surfaces, and in the volume view into a pass of
 // their own before the volume, whose rays end at that pass's depth (`VolumeFrame.depth`).
 import { eye, invertMatrix, type Orbit, type Vec3 } from '../../src/gpu3d/orbit'
@@ -12,6 +12,7 @@ import { TubePass, VesselState, type TubeFrame } from '../../src/gpu3d/tubes'
 import type { Box3 } from '../../src/slice/plane'
 import type { Vessels } from '../../src/source/types'
 import { ISO_SAMPLES } from './iso-pass'
+import { piecesWithin } from './vessel-pass'
 import { multiply } from './plane'
 
 /** What a frame draws the tubes with. */
@@ -33,16 +34,17 @@ export interface VesselChains {
   /** The pieces of run k in their order: `pieces[first[k]]` to `pieces[first[k + 1] - 1]`. */
   first: Uint32Array
   pieces: Uint32Array
-  /** The middle of each piece of `pieces` along its run (0 its start, 1 its end). */
+  /** The start of each piece of `pieces` along its run (0 the run's start, 1 its end). */
   at: Float32Array
 }
 
 /**
  * The runs of `vessels`' pieces along straight vessels: a piece and the next one are of the same
  * run where it is the only piece of its tree starting where it ends and the next the only one
- * ending there, of the same radius, and in the same direction (to a part in 1e9). A tree's joints
- * (where pieces branch, or their radii or directions change) end its runs, so that a run's tube is
- * that of its pieces, as `tubeSet` makes them.
+ * ending there, of the same radius, and in the same direction (to a part in 1e9), and the next is
+ * no cone: `tubeSet` makes a piece a cone to the widest piece starting at its end, so that one which
+ * ends where the radius changes or the tree branches is a run of its own. So a run's tube has the
+ * radii of its pieces' tubes everywhere: a cylinder where they are, the cone where one is.
  */
 export function vesselChains(vessels: Vessels): VesselChains {
   const { start, end, radius, tree } = vessels
@@ -60,6 +62,14 @@ export function vesselChains(vessels: Vessels): VesselChains {
     ending.set(to, (ending.get(to) ?? 0) + 1)
   }
   const axis = (k: number) => [0, 1, 2].map((a) => (end[3 * k + a] ?? 0) - (start[3 * k + a] ?? 0))
+  /** The widest radius of the pieces starting at each point of each tree (as `tubeSet`'s). */
+  const widest = new Map<string, number>()
+  for (let k = 0; k < n; k++) {
+    const at = key(start, k)
+    if ((radius[k] ?? 0) > (widest.get(at) ?? 0)) widest.set(at, radius[k] ?? 0)
+  }
+  /** Whether piece k's tube is a cone: the widest piece at its end is of another radius. */
+  const cone = (k: number) => (widest.get(key(end, k)) ?? radius[k]) !== radius[k]
   /** The next piece of each piece's run, or -1. */
   const next = new Int32Array(n).fill(-1)
   const follows = new Uint8Array(n)
@@ -67,7 +77,7 @@ export function vesselChains(vessels: Vessels): VesselChains {
     const to = key(end, k)
     const after = starting.get(to)
     const j = after?.length === 1 && ending.get(to) === 1 ? (after[0] ?? -1) : -1
-    if (j < 0 || j === k || radius[j] !== radius[k]) continue
+    if (j < 0 || j === k || radius[j] !== radius[k] || cone(j)) continue
     const [u, v] = [axis(k), axis(j)]
     const dot = (u[0] ?? 0) * (v[0] ?? 0) + (u[1] ?? 0) * (v[1] ?? 0) + (u[2] ?? 0) * (v[2] ?? 0)
     const lengths = Math.hypot(...u) * Math.hypot(...v)
@@ -86,12 +96,11 @@ export function vesselChains(vessels: Vessels): VesselChains {
     let total = 0
     for (let k = head; k >= 0 && !seen[k]; k = next[k] ?? -1) {
       seen[k] = 1
-      const length = Math.hypot(...axis(k))
-      along.push(total + length / 2)
-      total += length
+      along.push(total)
+      total += Math.hypot(...axis(k))
       pieces.push(k)
     }
-    for (const middle of along) at.push(total > 0 ? middle / total : 0.5)
+    for (const where of along) at.push(total > 0 ? where / total : 0)
     return from
   }
   for (let k = 0; k < n; k++) if (!follows[k]) run(k)
@@ -130,6 +139,7 @@ export class VesselTubes {
   #centre: Vec3 = [0, 0, 0]
   /** The store's vessels and their runs. */
   #chains: { of: Vessels; chains: VesselChains } | undefined
+  #pieces = 0
 
   constructor(device: GPUDevice, format: GPUTextureFormat) {
     this.#pass = new TubePass(device, format, ISO_SAMPLES)
@@ -153,6 +163,7 @@ export class VesselTubes {
     }
     const chains = vessels && this.#chains?.chains
     this.#state.setVessels(chains?.vessels)
+    this.#pieces = vessels ? piecesWithin(vessels, this.#grid) : 0
     this.#state.bands =
       chains && colours
         ? {
@@ -164,19 +175,22 @@ export class VesselTubes {
     this.#pass.upload(this.#state, this.#centre)
   }
 
+  /** No tubes: their buffers given back. */
+  clear(): void {
+    this.#state.setVessels(undefined)
+    this.#state.bands = undefined
+    this.#pieces = 0
+    this.#pass.upload(this.#state, this.#centre)
+  }
+
   /** The tubes drawn: the runs of pieces which reach into the grid. */
   get count(): number {
     return this.#state.tubes?.count ?? 0
   }
 
-  /** The pieces of the tubes drawn. */
+  /** The pieces of the tubes drawn: those which reach into the grid. */
   get pieces(): number {
-    const set = this.#state.tubes
-    const first = this.#chains?.chains.first
-    if (!set || !first) return 0
-    let n = 0
-    for (const run of set.segment) n += (first[run + 1] ?? 0) - (first[run] ?? 0)
-    return n
+    return this.#pieces
   }
 
   /** Writes the uniforms of a frame of `view`: call it before its draws. */

@@ -1,7 +1,9 @@
 // Draws the volume of the voxel grid (shaders/volume.wgsl): a ray per pixel through the atlas,
-// composited front to back or as maximum intensity, clipped to a box, ending at the depth of what
-// is drawn before it (the vessels' tubes, `VolumeFrame.depth`); premultiplied colour, so it blends
-// over what lies behind (the tubes, the background).
+// composited front to back or as maximum intensity, clipped to a box; premultiplied colour, so it
+// blends over what lies behind (the tubes, the background). With the depth of what is drawn before
+// it (the vessels' tubes, `VolumeFrame.depth`) it is drawn into their multisampled target, its rays
+// ending at what each sample shows: twice, the samples of the nearest first, then the others (an
+// outline's), each over its own samples, so that an outline has no halo.
 import { colormaps, COLORMAP_SIZE, type ColormapName } from '../../src/gpu/colormap'
 import { invertMatrix, type Vec3 } from '../../src/gpu3d/orbit'
 import { ATLAS_WGSL, Atlas, type PageTable } from './atlas'
@@ -24,9 +26,10 @@ export interface VolumeFrame {
   /** While the view moves: half the samples. */
   moving: boolean
   /**
-   * The depth of the solids drawn before the volume (the tubes' pass): of the target's size,
-   * `ISO_SAMPLES` samples, `ISO_DEPTH`, of the same `viewProj`. A ray ends where it meets them
-   * (where they cover half of its pixel's samples); none: at the far plane.
+   * The depth of the solids drawn before the volume (the tubes' pass), of the same `viewProj`:
+   * `ISO_DEPTH`, `ISO_SAMPLES` samples, of the target's size; the target then is of
+   * `ISO_SAMPLES` samples too. A sample's ray ends at its solid; none: at the far plane (a
+   * target of one sample).
    */
   depth?: GPUTexture
 }
@@ -36,7 +39,13 @@ const UNIFORM_BYTES = 64 + 16 * 4 + 16 + 16
 export class VolumePass {
   readonly #device: GPUDevice
   readonly #atlas: Atlas
+  /** One sample; `ISO_SAMPLES`, the nearest samples' rays and the others' (`VolumeFrame.depth`). */
   readonly #pipeline: GPURenderPipeline
+  #multisampled: { nearest: GPURenderPipeline; others: GPURenderPipeline } | undefined
+  readonly #layouts: [GPUBindGroupLayout, GPUBindGroupLayout]
+  readonly #layout: GPUPipelineLayout
+  readonly #module: GPUShaderModule
+  readonly #format: GPUTextureFormat
   readonly #uniform: GPUBuffer
   readonly #colormaps = new Map<ColormapName, GPUTexture>()
   readonly #groups = new WeakMap<PageTable, GPUBindGroup>()
@@ -48,17 +57,54 @@ export class VolumePass {
     this.#device = device
     this.#atlas = atlas
     this.#value = mode === 'value'
-    const module = device.createShaderModule({
+    this.#format = format
+    this.#module = device.createShaderModule({
       label: 'voxel volume',
       code: ATLAS_WGSL + volumeCode,
     })
-    this.#pipeline = device.createRenderPipeline({
+    const fragment = GPUShaderStage.FRAGMENT
+    this.#layouts = [
+      device.createBindGroupLayout({
+        label: 'voxel volume',
+        entries: [
+          { binding: 0, visibility: fragment, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: fragment, texture: { sampleType: 'float' } },
+          {
+            binding: 2,
+            visibility: fragment,
+            texture: { sampleType: 'depth', multisampled: true },
+          },
+        ],
+      }),
+      Atlas.layout(device, fragment),
+    ]
+    this.#layout = device.createPipelineLayout({ bindGroupLayouts: this.#layouts })
+    this.#pipeline = this.#make('fs', 1)
+    this.#uniform = device.createBuffer({
       label: 'voxel volume',
-      layout: 'auto',
-      vertex: { module, entryPoint: 'vs' },
+      size: UNIFORM_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    this.#noDepth = device.createTexture({
+      label: 'voxel volume no depth',
+      size: [1, 1],
+      format: ISO_DEPTH,
+      sampleCount: ISO_SAMPLES,
+      // a multisampled texture is a target as well
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+    })
+  }
+
+  /** The pipeline of fragment entry `entry` into targets of `samples` samples. */
+  #make(entry: string, samples: number): GPURenderPipeline {
+    const format = this.#format
+    return this.#device.createRenderPipeline({
+      label: `voxel volume ${entry} ${String(samples)}`,
+      layout: this.#layout,
+      vertex: { module: this.#module, entryPoint: 'vs' },
       fragment: {
-        module,
-        entryPoint: 'fs',
+        module: this.#module,
+        entryPoint: entry,
         targets: [
           this.#value
             ? { format }
@@ -72,19 +118,7 @@ export class VolumePass {
         ],
       },
       primitive: { topology: 'triangle-list' },
-    })
-    this.#uniform = device.createBuffer({
-      label: 'voxel volume',
-      size: UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    })
-    this.#noDepth = device.createTexture({
-      label: 'voxel volume no depth',
-      size: [1, 1],
-      format: ISO_DEPTH,
-      sampleCount: ISO_SAMPLES,
-      // a multisampled texture is a target as well
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+      multisample: { count: samples },
     })
   }
 
@@ -136,7 +170,7 @@ export class VolumePass {
     this.#device.queue.writeBuffer(this.#uniform, 0, data)
     const group0 = this.#device.createBindGroup({
       label: 'voxel volume',
-      layout: this.#pipeline.getBindGroupLayout(0),
+      layout: this.#layouts[0],
       entries: [
         { binding: 0, resource: { buffer: this.#uniform } },
         { binding: 1, resource: this.#colormap(frame.colormap).createView() },
@@ -145,12 +179,24 @@ export class VolumePass {
     })
     let group1 = this.#groups.get(table)
     if (!group1) {
-      group1 = this.#atlas.bindGroup(this.#pipeline.getBindGroupLayout(1), table)
+      group1 = this.#atlas.bindGroup(this.#layouts[1], table)
       this.#groups.set(table, group1)
     }
-    pass.setPipeline(this.#pipeline)
     pass.setBindGroup(0, group0)
     pass.setBindGroup(1, group1)
+    if (!frame.depth) {
+      pass.setPipeline(this.#pipeline)
+      pass.draw(3)
+      return
+    }
+    // the rays of the samples of the nearest solid (or of none), then those of the others
+    this.#multisampled ??= {
+      nearest: this.#make('fs', ISO_SAMPLES),
+      others: this.#make('fs_others', ISO_SAMPLES),
+    }
+    pass.setPipeline(this.#multisampled.nearest)
+    pass.draw(3)
+    pass.setPipeline(this.#multisampled.others)
     pass.draw(3)
   }
 
