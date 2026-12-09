@@ -762,8 +762,17 @@ writes it, after the integer atomics of the others; the amounts the cells write 
 sum of the amounts wrapping its `i64`), and a run reads it at every stop, its output times and
 its end among them, failing with an error that names the field, the times between which it
 happened and the remedy, double precision. A cell or a part holds a small share of the field's
-storage, so the word trips only far past \(c_{\max}\); the check costs a comparison per
-integer. Every amount a step moves is the integer
+storage, so the word trips only far past \(c_{\max}\). A thread keeps its checks in registers and
+sets the word once, at its kernel's end: a store at each check had cost a third of the step on
+set 1000 trees at 100 um (149.6 ms against 111.6). On the wavefronts' chain the products of many
+terms are checked by one sum each of them is at most (a sum in float of terms at least 0 is at
+least each, and a rounding is monotonic, so the sum's product with \(k\) is at least theirs): a
+tissue cell's in-flows over its faces and the magnitudes of its diffusion over the faces below it
+(the cell above a face takes the same product with its sign flipped and checks it). A cell's
+out-flows are not checked where they leave it: each is the in-flow of the cell downwind, which
+checks it. A node checks each product of its in-flows, the sums' additions on its chain of loads
+costing more than the checks. Every amount a
+step moves is the integer
 \(\text{rint}(k\, x)\) of its float term \(x\) and \(k = \Delta t\, 2^e\), and the two cells it
 moves between compute it from the same float operands:
 

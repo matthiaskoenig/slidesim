@@ -661,7 +661,8 @@ constexpr u32 OVERFLOW_WORD = 3 * CONTINUITY_SLOTS;
 // the balance closing on wrong values).
 constexpr long long FIXED_RANGE = 1ll << 62;
 
-// The constants of a step in single precision, from the step's buffer.
+// The constants of a step in single precision, from the step's buffer, and the thread's record of
+// the fixed point's range.
 struct Fixed {
     float h;          // the step in s
     float k;          // h 2^e: a float amount `x` moves `rint(k x)` units
@@ -669,7 +670,11 @@ struct Fixed {
     float inv_two_e;  // 2^-e
     float sv;         // a tissue cell's storage per tissue fraction, porosity volume
     float src;        // a tissue cell's volume source per tissue fraction, rate volume
-    u64* overflow;    // the word set where an integer leaves the range (`OVERFLOW_WORD`)
+    // The thread's checks of the range, in registers, branch-free, which the kernel turns into the
+    // overflow word once, at its end (`flag_range`): a store to the word at each check took the
+    // step on set 1000 trees at 100 um from 111.6 ms to 149.6.
+    u32 most;  // the largest bits of a checked float product's magnitude (`bound`; NaN above all)
+    u32 high;  // the OR of the checked amounts' high words, offset by 2^62's (`check_range`)
 };
 
 // The low and the high float of the word `w`.
@@ -680,8 +685,7 @@ __device__ __forceinline__ float high_float(u64 w) { return __uint_as_float((u32
 __device__ __forceinline__ Fixed fixed_of(const Arrays& a) {
     const u64 w0 = a.step[0], w3 = a.step[3], w4 = a.step[4];
     return {low_float(w0),  high_float(w0), low_float(w3),
-            high_float(w3), low_float(w4),  high_float(w4),
-            (u64*)a.continuity + OVERFLOW_WORD};
+            high_float(w3), low_float(w4),  high_float(w4), 0u, 0u};
 }
 
 // The boundary `b`'s inflow concentration at the step's start and at its end in single precision.
@@ -692,13 +696,26 @@ __device__ __forceinline__ float inflow_end_f(const Arrays& a, u32 b) {
     return low_float(a.step[STEP_HEAD + a.boundaries + b]);
 }
 
-// The units of the float amount `v` at the scale `k`: `rint(k v)`, the product in float rounded
-// to the nearest integer, ties to even; the overflow word set where the product is not within
-// `FIXED_RANGE` (or not finite), which `__float2ll_rn` would saturate.
-__device__ __forceinline__ long long units(const Fixed& x, float v, float k) {
+// The product `v k` in float checked: `x.most` raised to its magnitude's bits, which order as the
+// magnitudes do (a NaN's above every number's), so the product is within `FIXED_RANGE` (and
+// finite) where `x.most` stays below the bits of 2^62 (`flag_range`).
+__device__ __forceinline__ float bound(Fixed& x, float v, float k) {
     const float y = v * k;
-    if (!(fabsf(y) < (float)FIXED_RANGE)) *x.overflow = 1;
-    return __float2ll_rn(y);
+    x.most = max(x.most, __float_as_uint(y) & 0x7fffffffu);
+    return y;
+}
+
+// The units of the float amount `v` at the scale `k`: `rint(k v)`, the product in float rounded
+// to the nearest integer, ties to even, checked (`bound`): `__float2ll_rn` would saturate one
+// not within `FIXED_RANGE`.
+__device__ __forceinline__ long long units(Fixed& x, float v, float k) {
+    return __float2ll_rn(bound(x, v, k));
+}
+
+// `units` unchecked, for a product checked where another thread computes it (`tissue_fixed`'s
+// out-flows).
+__device__ __forceinline__ long long units_unchecked(float v, float k) {
+    return __float2ll_rn(v * k);
 }
 
 // Whether the integer `n` of the fixed point is within `FIXED_RANGE` in magnitude.
@@ -714,9 +731,18 @@ __device__ __forceinline__ long long add_checked(long long s, long long n, bool&
     return r;
 }
 
-// The overflow word set where the amount `n` is not within `FIXED_RANGE`.
-__device__ __forceinline__ void check_range(const Fixed& x, long long n) {
-    if (!in_range(n)) *x.overflow = 1;
+// The amount `n` checked: `x.high` takes the high word of `n + 2^62`, whose bit 31 is set where
+// `n` is not within `FIXED_RANGE` (`in_range`; the low word of 2^62 is 0, so no carry enters it).
+__device__ __forceinline__ void check_range(Fixed& x, long long n) {
+    x.high |= (u32)(((unsigned long long)n + (unsigned long long)FIXED_RANGE) >> 32);
+}
+
+// The overflow word set where a check of the thread failed (`Fixed::most`, `Fixed::high`): once,
+// at the end of a kernel, after its last check.
+__device__ __forceinline__ void flag_range(const Arrays& a, const Fixed& x) {
+    if (x.most >= __float_as_uint((float)FIXED_RANGE) || (x.high >> 31) != 0) {
+        ((u64*)a.continuity)[OVERFLOW_WORD] = 1;
+    }
 }
 
 // Takes `units` from the amount of the slot `s` (an integer atomic, whose sum has no order).
@@ -746,7 +772,7 @@ __device__ __forceinline__ float volume_source_f(const u64* voxels, float src, u
 // the out-flows `q_out` and the sums `adv` and `dif`: `uc + (h (adv + dif - q_out uc) + r) / (S
 // + h q_out)`, 0 below 0, `r = (A_c - rint(2^e S uc)) 2^-e` the remainder of its amount over its
 // storage times its value.
-__device__ __forceinline__ float new_value_fixed(const Fixed& x, float uc, long long amount,
+__device__ __forceinline__ float new_value_fixed(Fixed& x, float uc, long long amount,
                                                  float storage, float q_out, float adv,
                                                  float dif) {
     const long long held = units(x, storage * uc, x.two_e);
@@ -821,7 +847,7 @@ __device__ __forceinline__ void walk_covering(const Walk& wk, u32 i, u32 j, u32 
 struct InUnits {
     long long moved, even;
 };
-__device__ __forceinline__ InUnits in_units(const Fixed& x, float q, float w, float un) {
+__device__ __forceinline__ InUnits in_units(Fixed& x, float q, float w, float un) {
     return {units(x, q * w, x.k), units(x, q * un, x.k)};
 }
 
@@ -829,7 +855,7 @@ __device__ __forceinline__ InUnits in_units(const Fixed& x, float q, float w, fl
 // node `n` in slot `slot` of the value `un` at the step's start in single precision (`in_units`):
 // its units added to the node's amount and returned (the cell takes them from its own), and their
 // even part added to the node's even amount (integer atomics, whose sums have no order).
-__device__ __forceinline__ long long book_link_out(const Arrays& a, const Fixed& x, float flow,
+__device__ __forceinline__ long long book_link_out(const Arrays& a, Fixed& x, float flow,
                                                    float value, u32 n, u32 slot, float un) {
     const InUnits in = in_units(x, flow, value, un);
     atomicAdd((unsigned long long*)&a.amount[slot], (unsigned long long)in.moved);
@@ -845,7 +871,7 @@ __device__ __forceinline__ long long book_link_out(const Arrays& a, const Fixed&
 // 26.1), the cell books its links into their nodes (`book_link_out`), each node's amounts the
 // cells' sum (no node walks its balls).
 template <bool ADVECT, bool WALKED = false>
-__device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v, float ts,
+__device__ long long tissue_fixed(const Arrays& a, Fixed& x, u64 s, u32 v, float ts,
                                   const Around& around, const float* u, float* next) {
     const u64 C = a.cells;
     const float uc = u[s];
@@ -872,7 +898,7 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
         un[k] = u[other];
         nn[k] = next[other];
     }
-    float q_in = 0.0f, adv = 0.0f, dif = 0.0f;
+    float q_in = 0.0f, adv = 0.0f, dif = 0.0f, below = 0.0f;
     long long num = amount;
     // The tissue faces, in the order of the row; the bead links after the well links.
 #pragma unroll
@@ -884,14 +910,28 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
             q_in += into;
             const float f = into * nn[k];
             adv += f;
-            num += units(x, f, x.k);
+            num += units_unchecked(f, x.k);
         }
         if (d[k] > 0.0f) {
             const float f = d[k] * (un[k] - uc);
             dif += f;
-            num += units(x, f, x.k);
+            num += units_unchecked(f, x.k);
+            if (k < 3) below += fabsf(f);
         }
     }
+    // The faces' products checked at once, by a sum each is at most: a sum in float of terms at
+    // least 0 is at least each of them, as its product with `k` is at least theirs (a rounding is
+    // monotonic), and NaN where one is. The in-flows' `f`, a positive flow times a value (which no
+    // step takes below 0), are summed in `adv`; the diffusion's, `d (un - uc)`, in magnitude in
+    // `below` over the faces below the cell alone: the cell across a face above takes the same
+    // product with its sign flipped (the same `d`, the values swapped), and checks it there. The
+    // out-flows' products, each the in-flow of the cell downwind, which checks it, are not checked
+    // here. Within `c_max` the in-flows move at most what `fixed_scale` allows a face (2^60
+    // units: a cell's in-flow is at most the field's) and the diffusion a small share of it, so the
+    // sum leaves the range only far past `c_max`, as the products would. One check on the
+    // wavefronts' chain in place of up to eighteen: with a check of each the step on set 10 trees
+    // at 200 um took 22.8 ms in place of 21.7.
+    bound(x, adv + below, x.k);
     // The well links, in the order of the wells: the node's amount taken from it.
     for (u32 e = links; e < links_end; ++e) {
         const float ql = a.link_flow[e];
@@ -959,13 +999,14 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
     const float value = new_value_fixed(x, uc, amount, x.sv * ts, q_out, adv, dif);
     next[s] = value;
     // The amounts the cell's own out-flows carry at its new value: its tissue faces', each the
-    // `into` of the cell downwind (`-into` here) times this value as it computes it.
+    // `into` of the cell downwind (`-into` here) times this value as it computes it, the same
+    // float product as that cell's in-flow, which it checks (above): unchecked here.
     long long out = 0;
 #pragma unroll
     for (int k = 0; k < 6; ++k) {
         if (nb[k] == NONE) continue;
         const float into = k < 3 ? q[k] : -q[k];
-        if (into < 0.0f) out += units(x, (-into) * value, x.k);
+        if (into < 0.0f) out += units_unchecked((-into) * value, x.k);
     }
     if constexpr (WALKED) {
         if (outs > WALKED_OUT) {
@@ -996,7 +1037,7 @@ __device__ long long tissue_fixed(const Arrays& a, const Fixed& x, u64 s, u32 v,
 // The in-flows of the node `n` of the value `uc` at the step's start over its edges (`roots`
 // false) or its roots (true) in single precision: each one's units added to `num` (an edge's
 // taken from its upwind node) and its units at the node's own value to `even`.
-__device__ __forceinline__ void node_inflows_fixed(const Arrays& a, const Fixed& x, u64 n,
+__device__ __forceinline__ void node_inflows_fixed(const Arrays& a, Fixed& x, u64 n,
                                                    bool roots, float uc, const float* next,
                                                    long long& num, long long& even) {
     const u32 from = roots ? a.node_split[n] : a.node_start[n];
@@ -1023,7 +1064,7 @@ __device__ __forceinline__ void node_inflows_fixed(const Arrays& a, const Fixed&
 // node needs no sum of its links in float (which only a walk of its balls would give). Its
 // out-flows' amounts the cells downwind and the boundary faces take.
 template <bool ADVECT>
-__device__ long long node_fixed(const Arrays& a, const Fixed& x, u64 s, u64 n, const float* u,
+__device__ long long node_fixed(const Arrays& a, Fixed& x, u64 s, u64 n, const float* u,
                                 float* next) {
     const float uc = u[s];
     long long num = __ldcg(&a.amount[s]), even = 0;
@@ -1059,7 +1100,7 @@ __device__ long long node_fixed(const Arrays& a, const Fixed& x, u64 s, u64 n, c
 // step's start, summed over the warp and added to the node's amount and even amount
 // (`book_link_out`'s); then by the warp of the node's task that finishes last, the node
 // (`node_fixed`). Returns the node's continuity's amount in lane 0 of that warp, else 0.
-__device__ long long ball_task_fixed(const Arrays& a, const Fixed& x, u32 t, u32 lane,
+__device__ long long ball_task_fixed(const Arrays& a, Fixed& x, u32 t, u32 lane,
                                      const float* u, float* next) {
     const BallTask task = a.tasks[t];
     const u64 s = task.slot, n = a.word[s] & ~(NODE | BALL);
@@ -1115,7 +1156,7 @@ __device__ __forceinline__ void wavefront_fixed(const Arrays& a, u32 start, u32 
                                                 u32* stage_out, u32 stage_stride,
                                                 u32 next_start, u32 next_cells, u32 t,
                                                 u32 task_threads) {
-    const Fixed x = fixed_of(a);
+    Fixed x = fixed_of(a);
     const float* u = (const float*)a.step[1];
     float* next = (float*)a.step[2];
     const u32 cell_threads = (cells + 31) / 32 * 32;
@@ -1143,6 +1184,7 @@ __device__ __forceinline__ void wavefront_fixed(const Arrays& a, u32 start, u32 
         const u32 task = (t - cell_threads) / 32;
         continuity = ball_task_fixed(a, x, task_first + task, threadIdx.x % 32, u, next);
     }
+    flag_range(a, x);
     book_warp(continuity, (long long*)a.continuity);
 }
 
@@ -1227,7 +1269,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) still(const Arrays a
     if constexpr (SINGLE) {
         // No continuity: nothing flows. The amounts of the diffusion between the cells.
         if (s >= a.cells) return;
-        const Fixed x = fixed_of(a);
+        Fixed x = fixed_of(a);
         const float* u = (const float*)a.step[1];
         float* next = (float*)a.step[2];
         const u32 w = a.word[s], v = a.voxel[s];
@@ -1236,6 +1278,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) still(const Arrays a
         } else {
             node_fixed<false>(a, x, s, w & ~(NODE | BALL), u, next);
         }
+        flag_range(a, x);
     } else {
         if (s >= a.cells) return;
         const double h = step_h(a);
@@ -1262,7 +1305,7 @@ __device__ __forceinline__ void add_i128(u64* p, long long x) {
 // here), and its diffusion from the values at the step's start, each the cell's own to the unit,
 // added to the face's totals, an i128 each.
 __device__ __forceinline__ void book_face_fixed(const Arrays& a, u64 f) {
-    const Fixed x = fixed_of(a);
+    Fixed x = fixed_of(a);
     const u32 s = a.bound_cell[f], b = a.bound_of[f];
     const float q = a.advect ? (float)a.bound_flow[f] : 0.0f;
     const float d = a.bound_diffusive[f];
@@ -1285,6 +1328,7 @@ __device__ __forceinline__ void book_face_fixed(const Arrays& a, u64 f) {
     }
     add_i128((u64*)a.inflow + 2 * f, in);
     add_i128((u64*)a.outflow + 2 * f, out);
+    flag_range(a, x);
 }
 
 // The amounts of the step at each boundary face, a thread each: the CPU's `Sweep::book`; in
@@ -1440,7 +1484,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
             sum = add_checked(sum, __shfl_down_sync(FULL, sum, off), out_of_range);
         }
         if (__any_sync(FULL, out_of_range) && lane == 0) {
-            *((u64*)a.continuity + OVERFLOW_WORD) = 1;
+            ((u64*)a.continuity)[OVERFLOW_WORD] = 1;
         }
         if (lane != 0) return;
         ((long long*)out)[2 * w] = sum;
@@ -1466,7 +1510,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
     if constexpr (SINGLE) {
         const u64 i = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
         if (i >= n) return;
-        const Fixed x = fixed_of(a);
+        Fixed x = fixed_of(a);
         const u32 s = cells[i];
         const float value = ((const float*)a.step[2])[s];
         long long out = 0;
@@ -1475,6 +1519,7 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS)
         const long long after = a.amount[s] - out;
         check_range(x, after);
         a.amount[s] = after;
+        flag_range(a, x);
     }
 }
 
@@ -1496,11 +1541,12 @@ extern "C" __global__ void __launch_bounds__(SWEEP_THREADS) set_amounts(const Ar
                                                                         const REAL* u) {
     const u64 s = (u64)blockIdx.x * SWEEP_THREADS + threadIdx.x;
     if (s >= a.cells) return;
-    const Fixed x = fixed_of(a);
+    Fixed x = fixed_of(a);
     const u32 w = a.word[s];
     const float storage =
         (w & NODE) ? (float)a.node_storage[w & ~(NODE | BALL)] : x.sv * slot_tissue(w);
     a.amount[s] = units(x, storage * (float)u[s], x.two_e);
+    flag_range(a, x);
 }
 
 // The values `u` of the slots `slots[0..n]` into `out`: the nodes' values, a thread each.
