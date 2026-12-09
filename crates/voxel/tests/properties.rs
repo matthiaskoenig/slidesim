@@ -73,7 +73,7 @@ fn a_uniform_channel_writes_its_analytic_velocity_at_every_level() {
     let u = -SIGMA * (high - low) / ((dims[0] - 1) as f64 * h);
     let levels = contracts::level_dims(dims);
     assert_eq!(levels.len(), 3);
-    let tissue = problem.fractions.tissue.to_vec();
+    let tissue = problem.fractions.tissue_values();
     for (axis, expected) in [(0, u), (1, 0.0), (2, 0.0)] {
         let level_0 = perfusion::velocity(&problem, &solution.tissue_pa, axis);
         let coarse = multiscale::coarse_levels(&levels, &level_0, Some(&tissue), 1);

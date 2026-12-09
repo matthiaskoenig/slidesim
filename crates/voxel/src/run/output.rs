@@ -71,8 +71,10 @@ pub enum OutputJob {
 
 /// The host bytes per voxel of the grid the jobs which hold no output time's levels (the
 /// properties, the vessels, the lumen concentrations) may hold while they wait to be written
-/// ([`Writer::submit`]): the four properties of a run (pressure, lumen and tissue fractions, bead
-/// tags, 4 bytes per voxel each) wait without holding the run up.
+/// ([`Writer::submit`]): four properties of a run (4 bytes per voxel each) wait without holding
+/// the run up. A run submits its velocities first, which it holds from its solves anyway (12
+/// bytes per voxel, 24 with the bile), and then makes each other property (the pressures, the
+/// lumen and tissue fractions, the bead tags) once the queue has room for it.
 pub const QUEUED_BYTES_PER_VOXEL: u64 = 16;
 
 impl OutputJob {

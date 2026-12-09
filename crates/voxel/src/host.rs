@@ -46,8 +46,11 @@ pub struct HostPhases {
     /// store's properties. The tissue's velocities (12 bytes, [`crate::perfusion::velocities`]),
     /// made from the conductances before they are dropped, wait from the solve to the writer, and
     /// with the bile phase through the bile's solve, whose own velocities add 12 more once it is
-    /// done: not counted, the figures measured before them stayed 18 % or more above this
-    /// phase's with the bile (204.0 on the CPU against 172), more than the 24 bytes.
+    /// done; the writer takes them first, with their weight (the tissue fractions, 4 bytes), and
+    /// frees them before it takes the properties made for it. They are in the figures: on a CUDA
+    /// device they made this phase the run's peak, measured with them ([`CUDA_PHASES`]); on the
+    /// CPU they add to the bile's solve alone (216.6 bytes per voxel against 204.5 on set 10
+    /// trees at 200 um, measured on 2026-12-09), below the plan's phase (238.1).
     pub perfusion: u64,
     /// The plan of a field's transport, built from the problem and the solution (its faces and
     /// the order of its sweep) while they are still held, the last field's plan dropping them
@@ -221,6 +224,17 @@ pub const CPU_PHASES: HostPhases = HostPhases {
 /// on the CPU, [`CPU_PHASES`]) the perfusion's phase took 90.2 bytes per voxel (65.6 without, the
 /// bile's solve after it 75.8), the plan 38.0 and the steps 34.5, with the bile's field 90.3, 40.9
 /// and 45.6; observed (four regions, MRI and CT) 93.2 with the bile, 68.5 without.
+///
+/// With the fractions as their samples and the solves within 64 bytes per voxel, and the store's
+/// velocities (measured on 2026-12-09 on an RTX 4090 in single precision, two runs each within
+/// 1 % of each other, the steps' within 9 %), the run's peak is the
+/// properties' or, with the bile, the bile's solve: 57.5 bytes per voxel for set 10 trees and
+/// 57.6 for set 10 beads at 200 um (8 threads), 52.3 for set 10 beads and 54.8 for set 1000 trees
+/// at 100 um (32 threads), and 76.0 for set 10 trees at 200 um with the bile, with its field too.
+/// The figures are 10.1 % and 9.2 % below the least of them, as the phases' are. Without the
+/// velocities the same runs peaked at 38.3 to 48.2 and 68.0, below the figures, which were
+/// measured before this layout; with them unordered, before the run's properties in the writer's
+/// queue, at 55.8 to 64.4 and 84.2, the plan and the steps holding them too.
 pub const CUDA_PHASES: HostPhases = HostPhases {
     perfusion: 47,
     plan: 23,

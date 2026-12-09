@@ -549,8 +549,10 @@ fn run_solving_to(
                 weight: None,
             })
         };
-        // A velocity's coarse levels are its means weighted by the tissue's volume.
-        let tissue = Arc::clone(&problem.fractions.tissue);
+        // A velocity's coarse levels are its means weighted by the tissue's volume: the tissue
+        // fractions made once (4 bytes per voxel), shared by the velocities' jobs until the last
+        // is written.
+        let tissue = problem.fractions.tissue_shared();
         let velocity = |name: &str, values: Vec<f32>| {
             writer.submit(OutputJob::Property {
                 name: name.into(),
@@ -558,6 +560,18 @@ fn run_solving_to(
                 weight: Some(Arc::clone(&tissue)),
             })
         };
+        // The velocities first: made with the solves, they are held anyway, and written first
+        // they and their weight are freed before the properties made here wait in the queue
+        // beside them, and before the plans.
+        for (name, values) in VELOCITIES.iter().zip(velocities) {
+            velocity(name, values)?;
+        }
+        if let Some(velocities) = bile_velocities {
+            for (name, values) in BILE_PROPERTIES[1..].iter().zip(velocities) {
+                velocity(name, values)?;
+            }
+        }
+        drop(tissue);
         property(
             "pressure",
             solution.tissue_pa.iter().map(|&p| p as f32).collect(),
@@ -570,19 +584,12 @@ fn run_solving_to(
                 problem.bead_tag.iter().map(|&t| f32::from(t)).collect(),
             )?;
         }
-        for (name, values) in VELOCITIES.iter().zip(velocities) {
-            velocity(name, values)?;
-        }
-        if let (Some(solved), Some(velocities)) = (&bile_solution, bile_velocities) {
+        if let Some(solved) = &bile_solution {
             property(
                 BILE_PROPERTIES[0],
                 solved.tissue_pa.iter().map(|&p| p as f32).collect(),
             )?;
-            for (name, values) in BILE_PROPERTIES[1..].iter().zip(velocities) {
-                velocity(name, values)?;
-            }
         }
-        drop(tissue);
         let vessels = |graph: VesselGraph, flows: Vec<f64>| {
             writer.submit(OutputJob::Vessels { graph, flows })
         };
