@@ -669,10 +669,11 @@ impl Observation {
 }
 
 /// The r1 of an agent of `protocol` of a field of `phase` in its compartments from its `r1`: of
-/// the blood in the blood, the lumen and the cells, the blood's given or the table's at the
-/// protocol's field strength, the lumen's given or the blood's, the cells' given or
-/// [`GADOXETATE_R1_CELLS`]; of the bile in the bile and the lumen (and 0 in the cells it has
-/// none of), the bile's given or the table's, the lumen's given or the bile's.
+/// the blood in the blood, the lumen and the cells, the blood's given or the blood table's at the
+/// protocol's field strength ([`MriProtocol::blood_r1`]), the lumen's given or the blood's, the
+/// cells' given or [`GADOXETATE_R1_CELLS`]; of the bile in the bile and the lumen (and 0 in the
+/// cells it has none of), the bile's given or the bile table's ([`MriProtocol::bile_r1`]), the
+/// lumen's given or the bile's.
 ///
 /// Errors: [`VoxelError::Contract`] where neither gives the phase's own (the study's check
 /// refuses it as the study loads).
@@ -682,13 +683,14 @@ fn mri_r1(
     phase: Phase,
     key: &str,
 ) -> Result<[f64; 3], VoxelError> {
-    let (name, given) = match phase {
-        Phase::Blood => ("blood", r1.blood),
-        Phase::Bile => ("bile", r1.bile),
+    let (name, given, table) = match phase {
+        Phase::Blood => ("blood", r1.blood, protocol.blood_r1()),
+        Phase::Bile => ("bile", r1.bile, protocol.bile_r1()),
     };
-    let own = (given.or_else(|| protocol.blood_r1())).ok_or_else(|| {
+    let own = given.or(table).ok_or_else(|| {
         invalid(format!(
-            "{key}.r1.{name}: absent, and voxel.mri.field_t is no field strength of the table"
+            "{key}.r1.{name}: absent, and voxel.mri.field_t is no field strength of the {name}'s \
+             table"
         ))
     })?;
     let cells = match phase {

@@ -415,6 +415,16 @@ pub struct VoxelRegion {
 pub const ZIEMIAN_2021_BLOOD_R1: [(f64, f64); 5] =
     [(1.41, 7.5), (1.5, 8.1), (3.0, 6.4), (4.7, 6.4), (7.0, 6.2)];
 
+/// Gadoxetate's r1 in rat bile at 37 C per field strength: pairs `(field in T, r1 in 1/(mM
+/// s))`, transcribed from Table 2 of Ziemian et al. 2021 (NMR Biomed 34:e4401,
+/// doi:10.1002/nbm.4401), the row `Bile` (ex vivo bile of wild-type rats from the cannulated
+/// bile duct, measured at 37 +- 3 C): 5.6 +- 0.4 at 1.41, 1.5 and 3 T, not determined at 4.7 T,
+/// 4.3 +- 0.6 at 7 T. The authors find it equal to the urine's and the water's: bile is nearly
+/// free of protein, so gadoxetate is unbound in it. No r1 in human bile is measured; its
+/// plausible range is 4.5 to 6. For comparison, human whole blood at 37 C has 7.2 at 1.5 T and
+/// 5.5 at 3 T (Shen et al. 2015, Invest Radiol 50:330-338, doi:10.1097/RLI.0000000000000132).
+pub const ZIEMIAN_2021_BILE_R1: [(f64, f64); 4] = [(1.41, 5.6), (1.5, 5.6), (3.0, 5.6), (7.0, 4.3)];
+
 /// The relaxivity r1 of the cell model's gadoxetate in the tissue's compartments, in 1/(mM s):
 /// the model's `r1_ged`.
 pub const GADOXETATE_R1_CELLS: f64 = 14.6;
@@ -449,7 +459,9 @@ pub struct MriProtocol {
     #[serde(default)]
     pub level: u32,
     /// The field strength in T, one of the strengths of [`ZIEMIAN_2021_BLOOD_R1`]: the blood's
-    /// r1 of every agent without `r1.blood`. Required where an agent leaves `r1.blood` out.
+    /// r1 of every agent without `r1.blood` and the bile's ([`ZIEMIAN_2021_BILE_R1`]) of every
+    /// agent without `r1.bile`. Required where an agent leaves the r1 of its phase out, and for
+    /// the bile's one of the bile table's strengths.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_t: Option<f64>,
     /// The repetition time in s, finite and > 0 (default 0.1).
@@ -495,9 +507,19 @@ impl MriProtocol {
     /// Gadoxetate's r1 in blood at `field_t` from [`ZIEMIAN_2021_BLOOD_R1`], in 1/(mM s); `None`
     /// where `field_t` is absent or not one of the table's strengths.
     pub fn blood_r1(&self) -> Option<f64> {
+        self.r1_of(&ZIEMIAN_2021_BLOOD_R1)
+    }
+
+    /// Gadoxetate's r1 in bile at `field_t` from [`ZIEMIAN_2021_BILE_R1`], in 1/(mM s); `None`
+    /// where `field_t` is absent or not one of the table's strengths (4.7 T among them).
+    pub fn bile_r1(&self) -> Option<f64> {
+        self.r1_of(&ZIEMIAN_2021_BILE_R1)
+    }
+
+    /// The r1 of `table` at `field_t`.
+    fn r1_of(&self, table: &[(f64, f64)]) -> Option<f64> {
         let t = self.field_t?;
-        ZIEMIAN_2021_BLOOD_R1
-            .iter()
+        (table.iter())
             .find(|&&(field, _)| field == t)
             .map(|&(_, r1)| r1)
     }
@@ -519,10 +541,11 @@ pub struct MriAgent {
     pub cell_species: Option<String>,
     /// The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`
     /// for a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each
-    /// other one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile each the
-    /// blood table's at `field_t` ([`MriProtocol::blood_r1`]; the bile's never an agent's own
-    /// `r1.blood`, which a field of the bile phase does not take), lumen the blood's or the
-    /// bile's.
+    /// other one refused). Defaults, gadoxetate's for every agent: cells
+    /// [`GADOXETATE_R1_CELLS`], blood the blood table's at `field_t`
+    /// ([`MriProtocol::blood_r1`]), bile the bile table's at `field_t`
+    /// ([`MriProtocol::bile_r1`]), lumen the blood's or the bile's. A study of another agent
+    /// gives its own `blood` or `bile`.
     #[serde(default)]
     pub r1: Shares,
     /// The r2* in 1/(mM s) per compartment of the field's phase, as `r1`. Default 0 in each: the
@@ -546,9 +569,8 @@ pub struct Shares {
     /// In the cells, for a field of the blood phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cells: Option<f64>,
-    /// In the bile of the tissue, for a field of the bile phase; default for `r1` the blood
-    /// table's r1 at `field_t` ([`MriProtocol::blood_r1`]), never an agent's own `r1.blood`, and
-    /// 0 for `r2s`.
+    /// In the bile of the tissue, for a field of the bile phase; default for `r1` gadoxetate's
+    /// measured in bile at `field_t` ([`MriProtocol::bile_r1`]), and 0 for `r2s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bile: Option<f64>,
 }
@@ -867,6 +889,21 @@ impl VoxelOptions {
                         "voxel.mri.field_t is absent while voxel.mri.agents[{n}].r1.{own} is: \
                          give field_t, one of [{}] T, or r1.{own}",
                         strengths()
+                    )));
+                }
+                if phase == Phase::Bile
+                    && own_r1.is_none()
+                    && let Some(t) = mri.field_t
+                    && mri.bile_r1().is_none()
+                {
+                    let measured = (ZIEMIAN_2021_BILE_R1.iter())
+                        .map(|(t, _)| t.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Err(invalid(format!(
+                        "voxel.mri.agents[{n}].r1.bile is absent, and gadoxetate's r1 in bile is \
+                         not measured at voxel.mri.field_t {t} (Ziemian et al. 2021 measured it \
+                         at [{measured}] T): give r1.bile"
                     )));
                 }
                 for (what, shares) in [("r1", &a.r1), ("r2s", &a.r2s)] {

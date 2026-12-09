@@ -648,7 +648,7 @@
         "r1": {
           "$ref": "#/$defs/Shares",
           "default": {},
-          "description": "The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`\nfor a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each\nother one refused). Defaults: cells [`GADOXETATE_R1_CELLS`], blood and bile each the\nblood table's at `field_t` ([`MriProtocol::blood_r1`]; the bile's never an agent's own\n`r1.blood`, which a field of the bile phase does not take), lumen the blood's or the\nbile's."
+          "description": "The r1 in 1/(mM s) per compartment of the field's phase: `blood`, `lumen` and `cells`\nfor a field of the blood phase, `bile` and `lumen` for a field of the bile phase (each\nother one refused). Defaults, gadoxetate's for every agent: cells\n[`GADOXETATE_R1_CELLS`], blood the blood table's at `field_t`\n([`MriProtocol::blood_r1`]), bile the bile table's at `field_t`\n([`MriProtocol::bile_r1`]), lumen the blood's or the bile's. A study of another agent\ngives its own `blood` or `bile`."
         },
         "r2s": {
           "$ref": "#/$defs/Shares",
@@ -673,7 +673,7 @@
           "type": "array"
         },
         "field_t": {
-          "description": "The field strength in T, one of the strengths of [`ZIEMIAN_2021_BLOOD_R1`]: the blood's\nr1 of every agent without `r1.blood`. Required where an agent leaves `r1.blood` out.",
+          "description": "The field strength in T, one of the strengths of [`ZIEMIAN_2021_BLOOD_R1`]: the blood's\nr1 of every agent without `r1.blood` and the bile's ([`ZIEMIAN_2021_BILE_R1`]) of every\nagent without `r1.bile`. Required where an agent leaves the r1 of its phase out, and for\nthe bile's one of the bile table's strengths.",
           "format": "double",
           "type": [
             "number",
@@ -1025,7 +1025,7 @@
       "description": "A value per compartment of a voxel: the blood of its tissue, the lumen of its vessels, its\ncells and the bile of its tissue; each absent one takes its default.",
       "properties": {
         "bile": {
-          "description": "In the bile of the tissue, for a field of the bile phase; default for `r1` the blood\ntable's r1 at `field_t` ([`MriProtocol::blood_r1`]), never an agent's own `r1.blood`, and\n0 for `r2s`.",
+          "description": "In the bile of the tissue, for a field of the bile phase; default for `r1` gadoxetate's\nmeasured in bile at `field_t` ([`MriProtocol::bile_r1`]), and 0 for `r2s`.",
           "format": "double",
           "type": [
             "number",
