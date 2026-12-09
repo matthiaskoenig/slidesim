@@ -33,3 +33,18 @@ export function orthoForPlane(
   m[15] = 1
   return m
 }
+
+/**
+ * An orthographic view of the whole grid seen from above (+z towards the viewer): x right, y up,
+ * clip depth 0 at the grid's top (z max) and 1 at its bottom, so a ray from depth 0 to 1 crosses
+ * the grid along -z.
+ */
+export function orthoFromAbove(minUm: Vec3, dims: Vec3, voxelUm: number): Float32Array {
+  const m = orthoForPlane(2, minUm, dims, voxelUm)
+  const z0 = minUm[2]
+  const depth = dims[2] * voxelUm
+  // clip.z = (z0 + depth - z) / depth
+  m[10] = -1 / depth
+  m[14] = (z0 + depth) / depth
+  return m
+}
