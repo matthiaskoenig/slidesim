@@ -1478,6 +1478,120 @@ fn a_bile_run_past_its_fixed_point_fails_naming_the_field() {
 }
 
 #[test]
+fn a_single_bile_run_with_cells_closes_its_balance_and_follows_the_double_run() {
+    // `two_link_bile_study` over 60 s on the device in single and in double: in single the bile's
+    // transport takes its fixed point with its volume source, its stored well links (the links
+    // out of the tissue into B's terminals booked after the wavefronts, `book_links_out`), the
+    // two-link cells' exchange into its slots and the observation's amounts, and its scale set
+    // for what the cells feed it (`BILE_ENRICHMENT`). Both phases store their well links; each
+    // field's balance residual, at every curve time and in the summary, is at most 1e-12 (the
+    // bile's is the blood's, the balance of the law over both fields and the cells); no amount
+    // leaves the fixed point's range (the run's check at each stop, which would fail it); and
+    // every total of the store is within SINGLE_BILE_TOLERANCE of the double run's, relative to
+    // the largest magnitude of its time course (the residual absolute, each continuity on the
+    // balance's scale), as the double runs are compared.
+    let Some(_dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let mut outs = Vec::new();
+    for precision in [Precision::Single, Precision::Double] {
+        let dir = scratch(&format!("bile-cells-balance-{precision:?}"));
+        let study = two_link_bile_study(&dir, precision, 60.0);
+        let out = dir.join("out");
+        let rtol = CELLS_PERFUSION_RTOL;
+        let summary =
+            run_with_perfusion_rtol(&study, &out, DeviceChoice::Cuda, Some(THREADS), rtol).unwrap();
+        assert_eq!(summary.device.precision, precision);
+        for transport in &summary.transport {
+            assert_eq!(
+                transport.well_links,
+                Some(VoxelWellLinks::Stored),
+                "{precision:?}: {} of the {} phase",
+                transport.field,
+                transport.phase.name()
+            );
+        }
+        let residuals: Vec<f64> = summary.transport.iter().map(|t| t.residual).collect();
+        let on = totals(&out);
+        let worst = (on["ged.residual"].iter()).fold(0.0f64, |m, r| m.max(r.abs()));
+        eprintln!(
+            "{precision:?}: the residuals of ged and ged_bile {residuals:?}, the worst at a curve \
+             time {worst:.3e}, the bile's amount at the end {:.6e} mM um^3",
+            on["ged_bile.amount.bile"].last().unwrap()
+        );
+        assert_eq!(
+            residuals[0], residuals[1],
+            "{precision:?}: the bile's is the blood's"
+        );
+        assert!(residuals[0] <= 1e-12, "{precision:?}: {residuals:?}");
+        assert!(worst <= 1e-12, "{precision:?}: {worst:e}");
+        assert_eq!(residuals[0], worst, "{precision:?}");
+        assert!(
+            *on["ged_bile.amount.bile"].last().unwrap() > 0.0,
+            "{precision:?}: nothing excreted"
+        );
+        outs.push(on);
+    }
+    let (single, double) = (&outs[0], &outs[1]);
+    assert_eq!(
+        single.keys().collect::<Vec<_>>(),
+        double.keys().collect::<Vec<_>>()
+    );
+    // The balance's scale: the amount at time 0 of both fields and the cells, and what entered
+    // since, at its largest.
+    let start: f64 = [
+        "ged.amount.blood",
+        "ged.amount.lumen",
+        "ged.amount.cells",
+        "ged_bile.amount.bile",
+        "ged_bile.amount.lumen",
+    ]
+    .map(|name| double[name][0])
+    .iter()
+    .sum();
+    let inflows: Vec<&Vec<f64>> = (double.iter())
+        .filter(|(name, _)| name.starts_with("ged.inflow.") || name.starts_with("ged_bile.inflow."))
+        .map(|(_, values)| values)
+        .collect();
+    let balance = (0..double["time"].len())
+        .map(|i| start + inflows.iter().map(|v| v[i]).sum::<f64>())
+        .fold(0.0f64, f64::max);
+    let mut worst = (0.0f64, String::new());
+    for (name, expected) in double {
+        let actual = &single[name];
+        assert_eq!(actual.len(), expected.len(), "{name}");
+        let difference = (actual.iter().zip(expected))
+            .map(|(a, e)| (a - e).abs())
+            .fold(0.0f64, f64::max);
+        let scale = match name.as_str() {
+            "ged.residual" => 1.0,
+            "ged.continuity" | "ged_bile.continuity" => balance,
+            _ => expected.iter().fold(0.0f64, |m, e| m.max(e.abs())),
+        };
+        let relative = match (difference, scale) {
+            (0.0, _) => 0.0,
+            (_, 0.0) => f64::INFINITY,
+            _ => difference / scale,
+        };
+        eprintln!("{name}: largest {scale:.6e}, relative difference {relative:.3e}");
+        if relative >= worst.0 {
+            worst = (relative, name.clone());
+        }
+    }
+    eprintln!(
+        "the largest relative difference of a total, single against double: {:.3e} ({})",
+        worst.0, worst.1
+    );
+    assert!(worst.0 <= SINGLE_BILE_TOLERANCE, "{worst:?}");
+}
+
+/// How far a total of a run with cells in single precision may lie from the double run's,
+/// relative to the largest magnitude of its time course: the gate of the cells in `float` at
+/// rtol 1e-4 against the engine (`gpu_cells_follow_the_engine`, docs/methods/voxel/cells.md),
+/// which the transport's own 1e-5 of single against double
+/// (`gpu_single_sweep_within_1e_5_of_double`) stays below.
+const SINGLE_BILE_TOLERANCE: f64 = 1e-3;
+
+#[test]
 fn a_cuda_bile_run_with_cells_equals_the_cpu_run_to_1e_10_in_double() {
     // Set 10 trees at 1000 um with the bile phase and the variant of the gadoxetate model linked
     // to the blood's field ged and the bile's field ged_bile, the bolus over 60 s in double, on
