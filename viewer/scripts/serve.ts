@@ -12,7 +12,11 @@ import type { AddressInfo } from 'node:net'
 import { open, readFile, stat } from 'node:fs/promises'
 import { extname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { gzipSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { gzip as gzipCallback } from 'node:zlib'
+
+/** gzip off the event loop: a synchronous one held every connection waiting while it ran. */
+const gzip = promisify(gzipCallback)
 
 export interface Served {
   /** The URL of the directory, with a trailing slash. */
@@ -76,7 +80,7 @@ export async function serve(root: string, options: ServeOptions = {}): Promise<S
       }
       const accepts = /\bgzip\b/.test(request.headers['accept-encoding'] ?? '')
       if (options.gzip && accepts && !request.headers.range) {
-        const zipped = gzipSync(await readFile(file))
+        const zipped = await gzip(await readFile(file))
         const type = TYPES[extname(file)] ?? 'application/octet-stream'
         response.writeHead(200, {
           'Content-Length': zipped.length,

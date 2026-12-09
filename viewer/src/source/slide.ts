@@ -126,7 +126,12 @@ const UNITS: Record<string, number> = {
  */
 export async function openSlide(url: string, options: SlideOptions = {}): Promise<SlideSource> {
   const href = absolute(url).replace(/\/+$/, '')
-  const store = new zarr.FetchStore(href, options.fetch ? { fetch: options.fetch } : {})
+  // a shard's index by a suffix range, not by a HEAD's length: a host that gzips (GitHub Pages)
+  // reports the gzipped length (docs/viewer.md)
+  const store = new zarr.FetchStore(href, {
+    useSuffixRequest: true,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  })
   const fail = (message: string) => new Error(`the slide at ${href}: ${message}`)
 
   // the version by the root's metadata: Zarr v3 (zarr.json), else v2 (.zattrs)
