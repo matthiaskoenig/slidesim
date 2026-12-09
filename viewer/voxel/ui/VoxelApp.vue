@@ -9,6 +9,7 @@ import { gridBox, VELOCITY_IMAGES, VoxelEngine, type PanelView } from '../render
 import { imageOf, type VoxelMeta } from '../store/meta'
 import type { VoxelStore, VoxelTotals } from '../store/open'
 import { planeAxes } from '../gpu/plane'
+import { displayUnits } from '../../src/ui/format'
 import { defaultRange, formatNumber, levelsIn, type RangeChoice } from './ranges'
 import {
   decodeState,
@@ -586,7 +587,8 @@ onBeforeUnmount(() => {
         />
       </svg>
       <span v-if="course" class="course-range">
-        {{ formatNumber(course.lo) }} to {{ formatNumber(course.hi) }} {{ course.units }}
+        {{ formatNumber(course.lo) }} to {{ formatNumber(course.hi) }}
+        {{ displayUnits(course.units) }}
       </span>
     </section>
   </div>
