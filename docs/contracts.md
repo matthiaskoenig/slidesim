@@ -934,6 +934,9 @@ time s, pressure Pa, flow um^3/s.
 | `totals/time` | f64 | `[c]` | all | the times of the time courses in s |
 | `totals/<name>` | f64 | `[c]` | all | a time course at the times of `totals/time`; each name of the attribute `names` of the group `totals` |
 
+The arrays of `vessels` and `totals` store every chunk written, one of NaN alone too, so that a
+reader over HTTP finds each chunk it asks for; the images store no chunk of NaN alone.
+
 The images: level 0 is the voxel grid (`nx_0, ny_0, nz_0` the grid's `dims`), each next level
 halves every axis rounding up, and the last level is the first whose image fits one chunk of 64
 voxels per axis. A coarse voxel is the block of up to 8 voxels of the level before it; its value
@@ -963,6 +966,13 @@ The properties of a run: `pressure`, the steady pressure of the tissue (Pa, NaN 
 holds no tissue or is closed off); `lumen_fraction` and `tissue_fraction`, the share of each voxel
 the vessels' lumen and the tissue fill; and in the beads mode only `bead_tag`, the bead each voxel
 lies in (0 none, 1 arterial, 2 portal, 3 venous). Each coarse level of these is the plain mean.
+Then `velocity_x`, `velocity_y` and `velocity_z`, the tissue's Darcy velocity along each axis at
+the voxel's centre (um/s, positive along the axis: the mean of the flows through the voxel's two
+faces along the axis over a face's area `h^2`; NaN outside the tissue and in a voxel a bead
+holds); and with the study's `bile` `pressure_bile`, the bile's steady pressure (Pa, NaN where
+the bile has no tissue), and `velocity_bile_x`, `velocity_bile_y` and `velocity_bile_z`, the
+bile's Darcy velocity. Each coarse level of a velocity is the mean weighted by
+`tissue_fraction`; of `pressure_bile` the plain mean.
 
 The fields of a run are the study's, by their `id` (none may be named `start`, `end`, `radius`,
 `tree` or `flow`, the arrays of `vessels` beside which `vessels/<field>` lies): the concentration

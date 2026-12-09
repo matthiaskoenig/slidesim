@@ -116,3 +116,33 @@ test('a_log_range_maps_decades_evenly', async ({ page }) => {
   // past the range: clamped to its end
   expect(grey(112)).toBe(255)
 })
+
+test('pressure_lines_on_a_slice_lie_on_the_level_set', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => window.slice.upload(0, [0, 0, 0]))
+  await page.evaluate(() => window.slice.upload(0, [1, 0, 0]))
+  // the lines of the levels 10, 30 and 50 of the linear field on the plane z = 3.5 um, drawn alone
+  // over a transparent picture, 256 x 128 px (2 px per um): each pixel a line covers lies within
+  // a line's width of a level, every level has its line, and pixels far from every level are
+  // clear
+  const levels = [10, 30, 50]
+  const alpha = await page.evaluate(
+    (levels) => window.slice.lines({ axis: 2, positionUm: 3.5, width: 256, height: 128, levels }),
+    levels,
+  )
+  const hits = new Map<number, number>(levels.map((l) => [l, 0]))
+  for (let y = 0; y < 128; y++)
+    for (let x = 0; x < 256; x++) {
+      const a = alpha[y * 256 + x] ?? 0
+      const v = linear([(x + 0.5) / 2, (y + 0.5) / 2, 3.5])
+      // the field changes by about 0.28 per pixel (its gradient 0.5, 0.25 at 2 px per um)
+      const nearest = levels.reduce((m, l) => (Math.abs(v - l) < Math.abs(v - m) ? l : m))
+      const px = Math.abs(v - nearest) / 0.28
+      if (a > 0) {
+        expect(px, `pixel ${String(x)}, ${String(y)}: ${String(v)}`).toBeLessThan(2.5)
+        if (a > 128) hits.set(nearest, (hits.get(nearest) ?? 0) + 1)
+      }
+      if (px > 3) expect(a, `pixel ${String(x)}, ${String(y)}`).toBe(0)
+    }
+  for (const [level, n] of hits) expect(n, `level ${String(level)}`).toBeGreaterThan(50)
+})

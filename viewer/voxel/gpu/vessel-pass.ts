@@ -3,6 +3,7 @@
 // where the store has it, else by its tree.
 import { sampleColormap, colormaps, type ColormapName } from '../../src/gpu/colormap'
 import type { Vessels } from '../../src/source/types'
+import { ISO_DEPTH } from './iso-pass'
 
 const SHADER = /* wgsl */ `
 struct Frame { viewProj: mat4x4f }
@@ -30,6 +31,9 @@ const TREE_COLOURS: [number, number, number, number][] = [
 export class VesselPass {
   readonly #device: GPUDevice
   readonly #pipeline: GPURenderPipeline
+  readonly #depthPipeline: GPURenderPipeline
+  readonly #bindLayout: GPUBindGroupLayout
+  readonly #layout: GPUPipelineLayout
   readonly #uniform: GPUBuffer
   readonly #group: GPUBindGroup
   #positions: GPUBuffer | undefined
@@ -39,19 +43,39 @@ export class VesselPass {
   constructor(device: GPUDevice, format: GPUTextureFormat) {
     this.#device = device
     const module = device.createShaderModule({ label: 'voxel vessels', code: SHADER })
-    this.#pipeline = device.createRenderPipeline({
+    this.#bindLayout = device.createBindGroupLayout({
       label: 'voxel vessels',
-      layout: 'auto',
-      vertex: {
-        module,
-        entryPoint: 'vs',
-        buffers: [
-          { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] },
-          { arrayStride: 16, attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x4' }] },
-        ],
-      },
-      fragment: { module, entryPoint: 'fs', targets: [{ format }] },
-      primitive: { topology: 'line-list' },
+      entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } }],
+    })
+    this.#layout = device.createPipelineLayout({ bindGroupLayouts: [this.#bindLayout] })
+    const pipeline = (depth: GPUDepthStencilState | undefined) =>
+      device.createRenderPipeline({
+        label: depth ? 'voxel vessels with depth' : 'voxel vessels',
+        layout: this.#layout,
+        vertex: {
+          module,
+          entryPoint: 'vs',
+          buffers: [
+            {
+              arrayStride: 12,
+              attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+            },
+            {
+              arrayStride: 16,
+              attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x4' }],
+            },
+          ],
+        },
+        fragment: { module, entryPoint: 'fs', targets: [{ format }] },
+        primitive: { topology: 'line-list' },
+        ...(depth ? { depthStencil: depth } : {}),
+      })
+    this.#pipeline = pipeline(undefined)
+    // the vessels among the iso-surfaces: depth tested against them
+    this.#depthPipeline = pipeline({
+      format: ISO_DEPTH,
+      depthWriteEnabled: true,
+      depthCompare: 'less',
     })
     this.#uniform = device.createBuffer({
       label: 'voxel vessels',
@@ -59,7 +83,7 @@ export class VesselPass {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     })
     this.#group = device.createBindGroup({
-      layout: this.#pipeline.getBindGroupLayout(0),
+      layout: this.#bindLayout,
       entries: [{ binding: 0, resource: { buffer: this.#uniform } }],
     })
   }
@@ -120,10 +144,11 @@ export class VesselPass {
     this.#count = n
   }
 
-  draw(pass: GPURenderPassEncoder, viewProj: Float32Array): void {
+  /** Draws the vessels; `depth`: into a pass with an [`ISO_DEPTH`] attachment, depth tested. */
+  draw(pass: GPURenderPassEncoder, viewProj: Float32Array, depth = false): void {
     if (!this.#positions || !this.#colours || this.#count === 0) return
     this.#device.queue.writeBuffer(this.#uniform, 0, viewProj as Float32Array<ArrayBuffer>)
-    pass.setPipeline(this.#pipeline)
+    pass.setPipeline(depth ? this.#depthPipeline : this.#pipeline)
     pass.setBindGroup(0, this.#group)
     pass.setVertexBuffer(0, this.#positions)
     pass.setVertexBuffer(1, this.#colours)

@@ -849,6 +849,61 @@ pub(crate) fn face_fluxes(problem: &PerfusionProblem, tissue_pa: &[f64]) -> [Vec
     })
 }
 
+/// The Darcy velocity along `axis` at the centre of each voxel of `problem` with the voxels'
+/// pressures `tissue_pa`, um/s, a value per voxel: the mean of the flows through the voxel's two
+/// faces along the axis (each `g (p_v - p_w)` towards `+axis`, as `PerfusionSolution::face_flux`
+/// holds them, 0 through a closed face and past the grid) over a face's area `h^2`, so positive
+/// along `+axis`; NaN outside the tissue (a tissue fraction of 0) and in a voxel a bead holds at
+/// its pressure, where the vessel holds the blood. Rounded to `f32` once made; on the threads of
+/// the rayon pool, one layer of voxels at a time, the same on any number of them.
+///
+/// # Panics
+///
+/// Where `axis` is not 0, 1 or 2, or `tissue_pa` is not a value per voxel.
+pub fn velocity(problem: &PerfusionProblem, tissue_pa: &[f64], axis: usize) -> Vec<f32> {
+    let grid = &problem.grid;
+    assert!(axis < 3, "the axis {axis} is not 0, 1 or 2");
+    assert_eq!(tissue_pa.len(), grid.len(), "a pressure per voxel");
+    let [nx, ny, _] = grid.dims;
+    let layer = nx * ny;
+    let stride = [1, nx, layer][axis];
+    let n = grid.dims[axis];
+    let face_g = &problem.face_g[axis];
+    let tissue = &problem.fractions.tissue;
+    let area = grid.voxel_um * grid.voxel_um;
+    // The flow through the face of voxel `at` towards `+axis`, its position `i` along the axis.
+    let flow = |at: usize, i: usize| {
+        let g = face_g[at];
+        if g != 0.0 && i + 1 < n {
+            g * (tissue_pa[at] - tissue_pa[at + stride])
+        } else {
+            0.0
+        }
+    };
+    let mut v = vec![f32::NAN; grid.len()];
+    if layer == 0 {
+        return v;
+    }
+    v.par_chunks_mut(layer).enumerate().for_each(|(k, out)| {
+        for (m, value) in out.iter_mut().enumerate() {
+            let at = m + layer * k;
+            let held = problem.bead_tag.get(at).is_some_and(|&t| t != 0);
+            if tissue[at] <= 0.0 || held {
+                continue;
+            }
+            let i = [m % nx, m / nx, k][axis];
+            let into = if i > 0 { flow(at - stride, i - 1) } else { 0.0 };
+            *value = (0.5 * (into + flow(at, i)) / area) as f32;
+        }
+    });
+    v
+}
+
+/// The Darcy velocities along x, y and z ([`velocity`]).
+pub fn velocities(problem: &PerfusionProblem, tissue_pa: &[f64]) -> [Vec<f32>; 3] {
+    std::array::from_fn(|axis| velocity(problem, tissue_pa, axis))
+}
+
 /// Each well's node and the sum of its links' conductances ([`crate::Well::total`]), which the
 /// tree solve holds its node by ([`TreeSolver::new`]).
 pub(crate) fn held(problem: &PerfusionProblem) -> Vec<(u32, f64)> {

@@ -18,8 +18,11 @@ import type { Vessels } from '../../src/source/types'
 import { brickId, type BrickKey } from '../bricks/key'
 import { DecodePool } from '../bricks/pool'
 import { BrickScheduler } from '../bricks/scheduler'
-import { levelFor, wantedForSlice, wantedForVolume } from '../bricks/want'
-import { Atlas, MAX_LEVELS, PageTable } from '../gpu/atlas'
+import { isoLevel, levelFor, wantedForIso, wantedForSlice, wantedForVolume } from '../bricks/want'
+import { Atlas, MAX_LEVELS, NOT_RESIDENT, ABSENT, PageTable } from '../gpu/atlas'
+import { Arrows } from '../gpu/arrows'
+import { FlowLines, FLOW_STEPS, type VelocityTables } from '../gpu/flowlines'
+import { ISO_DEPTH, IsoPass, MAX_ISO_BRICKS } from '../gpu/iso-pass'
 import { multiply, orthoForView, planeAxes } from '../gpu/plane'
 import { SlicePass } from '../gpu/slice-pass'
 import { VesselPass } from '../gpu/vessel-pass'
@@ -31,7 +34,7 @@ export interface PanelView {
   store: number
   image: string
   time: number
-  view: 'volume' | 'slice'
+  view: 'volume' | 'slice' | 'iso'
   axis: 0 | 1 | 2
   /** The slice's position along its normal, um. */
   slicePos: number
@@ -41,7 +44,18 @@ export interface PanelView {
   log: boolean
   colormap: ColormapName
   opacity: number
+  /** A slice's iso-lines of an image of the same store (the pressure lines) at `levels`. */
+  lines?: { image: string; levels: number[] }
+  /** The iso view's levels of the image. */
+  iso?: { levels: number[] }
+  /** The flow of the store's velocity: lines from seeds on the slice plane, arrows on a slice. */
+  flow?: { lines: boolean; arrows: boolean; range: [number, number] }
+  /** The cutaway: the box kept of the volume and the iso-surfaces, um. */
+  clip?: { min: Vec3; max: Vec3 }
 }
+
+/** The velocity's properties, x, y and z. */
+export const VELOCITY_IMAGES = ['velocity_x', 'velocity_y', 'velocity_z'] as const
 
 export interface EngineStats {
   /** The durations of the last frames that drew, from their start to the GPU done, ms. */
@@ -67,6 +81,12 @@ export interface EngineStats {
   tables: number
   /** Why the GPU device was lost, where it was. */
   deviceLost: string | undefined
+  /** The last iso-surfaces' build: its level and its time on the GPU, ms. */
+  iso: { level: number; ms: number; key: string } | undefined
+  /** The last flow lines' trace: its level, its time on the GPU (ms) and its vertices. */
+  flow: { level: number; ms: number; key: string; vertices: number } | undefined
+  /** The GPU memory of the panels' own passes (iso-surfaces, depth, flow), bytes. */
+  panelBytes: number
 }
 
 interface PanelGpu {
@@ -85,7 +105,35 @@ interface PanelGpu {
   cameraKey: string
   /** While the camera moves (until this time, ms), the volume draws coarser and faster. */
   movingUntil: number
+  /** The iso-surfaces, made at the panel's first iso view. */
+  iso?: IsoPass
+  /** What the iso-surfaces were last built of; the table and the level they show. */
+  isoKey: string
+  isoTable?: string
+  isoLevel?: number
+  /** The last frame drew the iso-surfaces. */
+  isoShown: boolean
+  /** Why the iso-surfaces are not whole, where they are not. */
+  isoNote: string
+  /** The depth of the iso view, the canvas's size. */
+  depth?: GPUTexture
+  /** The flow lines and the arrows, made at the panel's first flow. */
+  flowLines?: FlowLines
+  arrows?: Arrows
+  /** What the flow lines and the arrows were last made of. */
+  flowKey: string
+  arrowsKey: string
 }
+
+/** The most bricks of the level the flow is traced at (per component). */
+const FLOW_BRICKS = 64
+/** The seeds of the flow lines along each in-plane axis of the plane. */
+const FLOW_SEEDS = 16
+/** The arrows' spacing on the screen, px. */
+const ARROW_PX = 28
+
+/** The most bricks of the level an iso view builds its surfaces at. */
+const ISO_BRICKS = 160
 
 /** The lumen values of the vessels kept (store, field and time each). */
 const VESSEL_VALUES_KEPT = 16
@@ -136,6 +184,8 @@ export class VoxelEngine {
   #failed = 0
   #lastFailure = ''
   #deviceLost: string | undefined
+  #iso: { level: number; ms: number; key: string } | undefined
+  #flow: { level: number; ms: number; key: string; vertices: number } | undefined
 
   private constructor(device: GPUDevice, atlas: Atlas) {
     this.device = device
@@ -200,6 +250,9 @@ export class VoxelEngine {
       lastFailure: this.#lastFailure,
       tables: this.#tables.size,
       deviceLost: this.#deviceLost,
+      iso: this.#iso,
+      flow: this.#flow,
+      panelBytes: this.#panelBytes(),
     }
   }
 
@@ -216,6 +269,22 @@ export class VoxelEngine {
           for (let x = 0; x < l.bricks[0]; x++) if (this.atlas.has(table, level, [x, y, z])) n++
     })
     return n
+  }
+
+  /** The vertices of panel `id`'s iso-surfaces (0 before its first build). */
+  async isoVertices(id: number): Promise<number> {
+    return (await this.#panels.get(id)?.iso?.vertexCount()) ?? 0
+  }
+
+  /** The images with a brick on the GPU, by name. */
+  residentImages(): string[] {
+    const out = new Set<string>()
+    for (const table of this.#tables.values()) {
+      if (table.entries.some((e) => e !== NOT_RESIDENT && e !== ABSENT)) {
+        out.add(table.key.split('/')[1] ?? '')
+      }
+    }
+    return [...out]
   }
 
   /** The size of panel `id`'s canvas, device px. */
@@ -245,6 +314,11 @@ export class VoxelEngine {
       level: 0,
       cameraKey: '',
       movingUntil: 0,
+      isoKey: '',
+      isoShown: false,
+      isoNote: '',
+      flowKey: '',
+      arrowsKey: '',
     })
     this.#dirty = true
   }
@@ -255,6 +329,10 @@ export class VoxelEngine {
     p.slice.destroy()
     p.volume.destroy()
     p.vessels.destroy()
+    p.iso?.destroy()
+    p.depth?.destroy()
+    p.flowLines?.destroy()
+    p.arrows?.destroy()
     this.#panels.delete(id)
   }
 
@@ -309,6 +387,8 @@ export class VoxelEngine {
     const time = img?.kind === 'property' ? 0 : view.time
     let keys: BrickKey[]
     let finest: number
+    // the bricks of other images the view draws (its lines'), after its own
+    const extra: BrickKey[] = []
     if (view.view === 'slice') {
       const zoom = view.zoom ?? this.fitZoom(meta, view.axis, width, height)
       const [w, h] = [width * zoom.umPerPixel, height * zoom.umPerPixel]
@@ -329,6 +409,31 @@ export class VoxelEngine {
         view.time,
       )
       finest = levelFor(zoom.umPerPixel, meta, view.image, view.time)
+      // the lines' image on the same plane, after the image's own bricks
+      const lines = view.lines && imageOf(meta, view.lines.image)
+      if (view.lines && lines) {
+        const lineTime = lines.kind === 'property' ? 0 : view.time
+        const more = wantedForSlice(
+          {
+            axis: view.axis,
+            positionUm: view.slicePos,
+            viewBoxUm: [
+              zoom.centre[0] - w / 2,
+              zoom.centre[1] - h / 2,
+              zoom.centre[0] + w / 2,
+              zoom.centre[1] + h / 2,
+            ],
+            umPerPixel: zoom.umPerPixel,
+          },
+          meta,
+          view.lines.image,
+          view.time,
+        )
+        extra.push(...more.map((k) => ({ ...k, store: view.store, time: lineTime })))
+      }
+    } else if (view.view === 'iso') {
+      keys = wantedForIso(meta, view.image, view.time, ISO_BRICKS)
+      finest = isoLevel(meta, view.image, view.time, ISO_BRICKS)
     } else {
       const orbit = view.orbit ?? defaultOrbit(gridBox(meta), width / Math.max(1, height))
       keys = wantedForVolume(
@@ -341,7 +446,140 @@ export class VoxelEngine {
       finest = keys.reduce((m, k) => Math.min(m, k.level), Infinity)
       if (!Number.isFinite(finest)) finest = 0
     }
-    return { keys: keys.map((k) => ({ ...k, store: view.store, time })), finest }
+    keys = [...keys.map((k) => ({ ...k, store: view.store, time })), ...extra]
+    if (view.flow && (view.flow.lines || view.flow.arrows)) {
+      for (const name of VELOCITY_IMAGES) {
+        if (!imageOf(meta, name)) continue
+        keys.push(
+          ...wantedForIso(meta, name, 0, FLOW_BRICKS).map((k) => ({ ...k, store: view.store })),
+        )
+      }
+    }
+    return { keys, finest }
+  }
+
+  /**
+   * The finest level from `from` of `tables` at which every brick of each has arrived (resident
+   * or absent); none while a level of each is still loading.
+   */
+  #wholeLevel(tables: PageTable[], from: number): number | undefined {
+    const first = tables[0]
+    if (!first) return undefined
+    for (let l = Math.max(0, from); l < first.levels.length; l++) {
+      const whole = tables.every((table) => {
+        const lv = table.levels[l]
+        if (!lv) return false
+        const [nx, ny, nz] = lv.bricks
+        for (let z = 0; z < nz; z++)
+          for (let y = 0; y < ny; y++)
+            for (let x = 0; x < nx; x++) {
+              if (table.get(l, [x, y, z]) === NOT_RESIDENT) return false
+            }
+        return true
+      })
+      if (whole) return l
+    }
+    return undefined
+  }
+
+  /** The velocity's tables of panel `view`'s store, where it has one. */
+  #velocity(view: PanelView): VelocityTables | undefined {
+    const tables = VELOCITY_IMAGES.map((name) => this.table(view.store, name, 0))
+    const [x, y, z] = tables
+    return x && y && z ? [x, y, z] : undefined
+  }
+
+  /**
+   * The flow of panel `p` drawn into `pass`: its lines traced again where the plane, the level
+   * or the store changed, its arrows (a slice) again where the view did; `depth` among the
+   * iso-surfaces.
+   */
+  #drawFlow(
+    p: PanelGpu,
+    view: PanelView,
+    pass: GPURenderPassEncoder,
+    viewProj: Float32Array,
+    depth: boolean,
+  ): void {
+    const flow = view.flow
+    const store = this.stores[view.store]
+    const tables = flow && this.#velocity(view)
+    if (!flow || !store || !tables) return
+    const meta = store.meta
+    const from = isoLevel(meta, VELOCITY_IMAGES[0], 0, FLOW_BRICKS)
+    const level = this.#wholeLevel(tables, from)
+    if (level === undefined) return
+    const frame = { viewProj, range: flow.range, log: true, colormap: 'magma' as const }
+    if (flow.lines) {
+      p.flowLines ??= new FlowLines(this.device, this.atlas, this.#format)
+      const key = JSON.stringify([view.store, level, view.axis, view.slicePos])
+      if (key !== p.flowKey) {
+        p.flowKey = key
+        const box = gridBox(meta)
+        const [u, v] = planeAxes(view.axis)
+        const seeds = new Float32Array(FLOW_SEEDS * FLOW_SEEDS * 3)
+        for (let j = 0; j < FLOW_SEEDS; j++)
+          for (let i = 0; i < FLOW_SEEDS; i++) {
+            const at = 3 * (j * FLOW_SEEDS + i)
+            seeds[at + view.axis] = view.slicePos
+            const [u0, u1] = [box.min[u] ?? 0, box.max[u] ?? 0]
+            const [v0, v1] = [box.min[v] ?? 0, box.max[v] ?? 0]
+            seeds[at + u] = u0 + ((i + 0.5) / FLOW_SEEDS) * (u1 - u0)
+            seeds[at + v] = v0 + ((j + 0.5) / FLOW_SEEDS) * (v1 - v0)
+          }
+        // a step of half the level's voxel: about a voxel's worth of line per two steps
+        const stepUm = 0.5 * meta.grid.voxelUm * 2 ** level
+        const start = performance.now()
+        p.flowLines.trace(tables, level, seeds, FLOW_STEPS, stepUm)
+        this.device.queue.onSubmittedWorkDone().then(
+          () => {
+            this.#flow = {
+              level,
+              ms: performance.now() - start,
+              key,
+              vertices: p.flowLines?.count ?? 0,
+            }
+          },
+          (error: unknown) => {
+            this.#lastFailure = `the flow lines: ${String(error)}`
+          },
+        )
+      }
+      p.flowLines.draw(pass, frame, depth)
+    }
+    if (flow.arrows && view.view === 'slice') {
+      p.arrows ??= new Arrows(this.device, this.atlas, this.#format)
+      const zoom = view.zoom ?? this.fitZoom(meta, view.axis, p.canvas.width, p.canvas.height)
+      const spacing = ARROW_PX * zoom.umPerPixel
+      const counts: [number, number] = [
+        Math.min(128, Math.ceil(p.canvas.width / ARROW_PX)),
+        Math.min(128, Math.ceil(p.canvas.height / ARROW_PX)),
+      ]
+      const origin: [number, number] = [
+        zoom.centre[0] - ((counts[0] - 1) / 2) * spacing,
+        zoom.centre[1] - ((counts[1] - 1) / 2) * spacing,
+      ]
+      const key = JSON.stringify([
+        view.store,
+        level,
+        view.axis,
+        view.slicePos,
+        origin,
+        spacing,
+        flow.range,
+      ])
+      if (key !== p.arrowsKey) {
+        p.arrowsKey = key
+        p.arrows.build(
+          tables,
+          level,
+          { axis: view.axis, positionUm: view.slicePos, origin, spacingUm: spacing, counts },
+          flow.range,
+          true,
+        )
+      }
+      p.arrows.draw(pass, frame)
+    }
   }
 
   /** The zoom of a slice view that shows the whole plane. */
@@ -474,7 +712,8 @@ export class VoxelEngine {
       const p = this.#panels.get(id)
       if (!p) continue
       const finest = levels.get(id) ?? 0
-      p.level = finest
+      // an iso view draws the level its surfaces were built at
+      p.level = view.view === 'iso' ? (p.isoLevel ?? finest) : finest
       const camera = JSON.stringify([view.orbit, view.zoom, view.slicePos, view.axis, view.view])
       const now = performance.now()
       if (camera !== p.cameraKey) {
@@ -508,8 +747,13 @@ export class VoxelEngine {
   }
 
   #draw(p: PanelGpu, view: PanelView, finest: number, moving: boolean): void {
+    this.#release(p, view)
     const table = this.table(view.store, view.image, view.time)
     const viewProj = this.viewProj(view, p.canvas.width, p.canvas.height)
+    if (view.view === 'iso') {
+      this.#drawIso(p, view, finest, table, viewProj)
+      return
+    }
     const encoder = this.device.createCommandEncoder({ label: 'voxel frame' })
     const pass = encoder.beginRenderPass({
       colorAttachments: [
@@ -533,6 +777,19 @@ export class VoxelEngine {
           log: view.log,
           colormap: view.colormap,
         })
+        const lines = view.lines
+        const linesTable = lines && this.table(view.store, lines.image, view.time)
+        if (lines && linesTable) {
+          p.slice.drawLines(pass, {
+            table: linesTable,
+            axis: view.axis,
+            positionUm: view.slicePos,
+            viewProj,
+            finest: Math.min(finest, linesTable.levels.length - 1),
+            levels: lines.levels,
+          })
+        }
+        this.#drawFlow(p, view, pass, viewProj, false)
       } else {
         this.#vesselsFor(p, view)
         p.vessels.draw(pass, viewProj)
@@ -548,8 +805,157 @@ export class VoxelEngine {
           opacity: view.opacity,
           mode: 'composite',
           moving,
+          ...(view.clip ? { clip: view.clip } : {}),
         })
+        this.#drawFlow(p, view, pass, viewProj, false)
       }
+    }
+    pass.end()
+    this.device.queue.submit([encoder.finish()])
+  }
+
+  /** Gives back the GPU memory of the passes panel `p` no longer draws with `view`. */
+  #release(p: PanelGpu, view: PanelView): void {
+    if (view.view !== 'iso' && (p.iso || p.depth)) {
+      p.iso?.destroy()
+      p.depth?.destroy()
+      delete p.iso
+      delete p.depth
+      delete p.isoTable
+      delete p.isoLevel
+      p.isoKey = ''
+      p.isoShown = false
+      p.isoNote = ''
+    }
+    if (!view.flow?.lines && p.flowLines) {
+      p.flowLines.destroy()
+      delete p.flowLines
+      p.flowKey = ''
+    }
+    if (!(view.flow?.arrows && view.view === 'slice') && p.arrows) {
+      p.arrows.destroy()
+      delete p.arrows
+      p.arrowsKey = ''
+    }
+  }
+
+  /** The GPU memory of the panels' own passes (iso-surfaces, depth, flow), bytes. */
+  #panelBytes(): number {
+    let bytes = 0
+    for (const p of this.#panels.values()) {
+      if (p.iso) bytes += p.iso.capacity * 16
+      if (p.depth) bytes += p.depth.width * p.depth.height * 4
+      bytes += (p.flowLines?.bytes ?? 0) + (p.arrows?.bytes ?? 0)
+    }
+    return bytes
+  }
+
+  /** Whether panel `id`'s last frame drew iso-surfaces. */
+  isoShown(id: number): boolean {
+    return this.#panels.get(id)?.isoShown ?? false
+  }
+
+  /** What panel `id`'s layers have to say (a cut iso-surface). */
+  noteOf(id: number): string {
+    return this.#panels.get(id)?.isoNote ?? ''
+  }
+
+  /**
+   * The iso view of panel `p`: its surfaces built at the finest level from `finest` up whose bricks
+   * have all arrived (a coarser one stands in meanwhile; one level, so no seams), again where the
+   * image, the time, that level or the values change; then drawn with the vessels, depth tested.
+   */
+  #drawIso(
+    p: PanelGpu,
+    view: PanelView,
+    finest: number,
+    table: PageTable | undefined,
+    viewProj: Float32Array | undefined,
+  ): void {
+    const store = this.stores[view.store]
+    const { width, height } = p.canvas
+    if (p.depth?.width !== width || p.depth.height !== height) {
+      p.depth?.destroy()
+      p.depth = this.device.createTexture({
+        label: 'voxel iso depth',
+        size: [width, height],
+        format: ISO_DEPTH,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      })
+    }
+    p.iso ??= new IsoPass(this.device, this.atlas, this.#format)
+    const iso = p.iso
+    const values = view.iso?.levels ?? []
+    if (table && store) {
+      // the finest whole level: every brick arrived (resident or absent)
+      const level = this.#wholeLevel([table], finest)
+      const key = JSON.stringify([table.key, level, values])
+      if (level !== undefined && key !== p.isoKey) {
+        p.isoKey = key
+        p.isoTable = table.key
+        p.isoLevel = level
+        const lv = table.levels[level]
+        const n = (lv?.dims ?? [0, 0, 0]).map((d) => Math.ceil(d / 64))
+        const bricks: [number, number, number][] = []
+        for (let z = 0; z < (n[2] ?? 0); z++)
+          for (let y = 0; y < (n[1] ?? 0); y++)
+            for (let x = 0; x < (n[0] ?? 0); x++) {
+              if (table.get(level, [x, y, z]) !== ABSENT) bricks.push([x, y, z])
+            }
+        const start = performance.now()
+        iso.build(table, values, level, bricks.slice(0, MAX_ISO_BRICKS))
+        const built = level
+        const cut = bricks.length > MAX_ISO_BRICKS
+        this.device.queue.onSubmittedWorkDone().then(
+          () => {
+            this.#iso = { level: built, ms: performance.now() - start, key }
+            return iso.counts().then((c) => {
+              p.isoNote =
+                c.made > c.drawn || cut
+                  ? `iso-surfaces cut at ${String(c.drawn / 3)} triangles: fewer values, or a smaller grid`
+                  : ''
+              this.#dirty = true
+            })
+          },
+          (error: unknown) => {
+            this.#lastFailure = `the iso-surfaces: ${String(error)}`
+          },
+        )
+      }
+    }
+    const encoder = this.device.createCommandEncoder({ label: 'voxel iso frame' })
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view: p.context.getCurrentTexture().createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: [0, 0, 0, 0],
+        },
+      ],
+      depthStencilAttachment: {
+        view: p.depth.createView(),
+        depthClearValue: 1,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'discard',
+      },
+    })
+    // the surfaces of the table shown now only: an older time's or image's are not drawn while
+    // the new ones load (nor ever for a time the image is not written at)
+    p.isoShown = viewProj !== undefined && store !== undefined && p.isoTable === table?.key
+    if (viewProj && store && p.isoShown) {
+      const orbit = view.orbit ?? defaultOrbit(gridBox(store.meta), width / Math.max(1, height))
+      iso.draw(pass, {
+        viewProj,
+        eye: eye(orbit),
+        range: view.range,
+        log: view.log,
+        colormap: view.colormap,
+        ...(view.clip ? { clip: view.clip } : {}),
+      })
+      this.#vesselsFor(p, view)
+      p.vessels.draw(pass, viewProj, true)
+      this.#drawFlow(p, view, pass, viewProj, true)
     }
     pass.end()
     this.device.queue.submit([encoder.finish()])

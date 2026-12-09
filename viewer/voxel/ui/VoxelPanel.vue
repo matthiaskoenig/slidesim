@@ -7,8 +7,8 @@ import { COLORMAP_NAMES, type ColormapName } from '../../src/gpu/colormap'
 import type { VoxelEngine } from '../render/engine'
 import type { VoxelMeta } from '../store/meta'
 import { heldAt, imageOf } from '../store/meta'
-import { formatRange, type RangeChoice } from './ranges'
-import type { PanelState } from './state'
+import { formatNumber, formatRange, type RangeChoice } from './ranges'
+import type { PanelState, PanelViewMode } from './state'
 
 const props = defineProps<{
   id: number
@@ -22,14 +22,23 @@ const props = defineProps<{
   otherGrid: boolean
   level: number | undefined
   probe: string
+  /** The iso view's values (its own, else the defaults inside the range). */
+  isoLevels: number[]
+  /** The store holds the tissue's velocity: the flow can be drawn. */
+  hasVelocity: boolean
+  /** What the engine says of the panel's layers. */
+  engineNote: string
+  /** The position of the panel's plane along its axis, um (the slice, the cut, the seeds). */
+  plane: number
 }>()
 
 const emit = defineEmits<{
   change: [panel: PanelState]
   remove: []
+  plane: [um: number]
   pointer: [x: number, y: number, width: number, height: number]
-  drag: [dx: number, dy: number, view: 'volume' | 'slice']
-  wheel: [factor: number, view: 'volume' | 'slice']
+  drag: [dx: number, dy: number, view: PanelViewMode]
+  wheel: [factor: number, view: PanelViewMode]
 }>()
 
 const canvas = ref<HTMLCanvasElement>()
@@ -46,6 +55,15 @@ const units = computed(() => {
   return m ? (imageOf(m, props.panel.image)?.units ?? '') : ''
 })
 
+/** The extent of the grid along the panel's axis, and a voxel's step, um. */
+const axisRange = computed(() => {
+  const m = meta.value
+  if (!m) return { min: 0, max: 1, step: 1 }
+  const a = props.panel.axis
+  const lo = m.grid.minUm[a]
+  return { min: lo, max: lo + m.grid.dims[a] * m.grid.voxelUm, step: m.grid.voxelUm }
+})
+
 const note = computed(() => {
   const parts: string[] = []
   const m = meta.value
@@ -54,6 +72,10 @@ const note = computed(() => {
     parts.push('not written at this time')
   }
   if (props.level !== undefined) parts.push(`drawn from level ${String(props.level)}`)
+  if (!props.hasVelocity && (props.panel.flow?.lines || props.panel.flow?.arrows)) {
+    parts.push('flow: no velocity in this store (runs before the velocities were stored)')
+  }
+  if (props.engineNote) parts.push(props.engineNote)
   if (props.otherGrid) {
     parts.push('another grid: the time, the camera and the slice positions (um) are shared')
   }
@@ -62,6 +84,37 @@ const note = computed(() => {
 
 function change(patch: Partial<PanelState>): void {
   emit('change', { ...props.panel, ...patch })
+}
+
+/** The pressures of the store a slice can show the iso-lines of. */
+const pressures = computed(() =>
+  (meta.value?.properties ?? []).map((p) => p.name).filter((n) => n.startsWith('pressure')),
+)
+
+function onLines(event: Event): void {
+  const lines = (event.target as HTMLSelectElement).value
+  const rest: PanelState = { ...props.panel }
+  if (lines) rest.lines = lines
+  else delete rest.lines
+  emit('change', rest)
+}
+
+/** Sets the iso values from a list of numbers; an empty or bad list goes back to the defaults. */
+function onIso(event: Event): void {
+  const text = (event.target as HTMLInputElement).value
+  const values = text
+    .split(/[\s,;]+/)
+    .filter((t) => t !== '')
+    .map(Number)
+  const rest: PanelState = { ...props.panel }
+  if (values.length > 0 && values.every((v) => Number.isFinite(v))) rest.iso = values.slice(0, 4)
+  else delete rest.iso
+  emit('change', rest)
+}
+
+/** Turns a flow layer on or off. */
+function onFlow(layer: 'lines' | 'arrows', on: boolean): void {
+  change({ flow: { ...props.panel.flow, [layer]: on } })
 }
 
 function onImage(event: Event): void {
@@ -139,13 +192,13 @@ onBeforeUnmount(() => {
       <select
         :value="panel.view"
         aria-label="view"
-        @change="change({ view: ($event.target as HTMLSelectElement).value as 'volume' | 'slice' })"
+        @change="change({ view: ($event.target as HTMLSelectElement).value as PanelViewMode })"
       >
         <option value="volume">volume</option>
+        <option value="iso">iso-surfaces</option>
         <option value="slice">slice</option>
       </select>
       <select
-        v-if="panel.view === 'slice'"
         :value="panel.axis"
         aria-label="axis"
         @change="change({ axis: Number(($event.target as HTMLSelectElement).value) as 0 | 1 | 2 })"
@@ -154,6 +207,35 @@ onBeforeUnmount(() => {
         <option :value="1">y</option>
         <option :value="2">z</option>
       </select>
+      <input
+        class="plane"
+        type="range"
+        aria-label="plane position"
+        :title="`the ${['x', 'y', 'z'][panel.axis]} plane at ${formatNumber(plane)} um: the slice, the cut, the flow's seeds`"
+        :min="axisRange.min"
+        :max="axisRange.max"
+        :step="axisRange.step"
+        :value="plane"
+        @input="emit('plane', Number(($event.target as HTMLInputElement).value))"
+      />
+      <select
+        v-if="panel.view === 'slice' && pressures.length > 0"
+        :value="panel.lines ?? ''"
+        aria-label="lines"
+        title="iso-lines of a pressure on the slice"
+        @change="onLines"
+      >
+        <option value="">no lines</option>
+        <option v-for="name in pressures" :key="name" :value="name">{{ name }} lines</option>
+      </select>
+      <input
+        v-if="panel.view === 'iso'"
+        class="iso"
+        :value="isoLevels.map((v) => formatNumber(v)).join(', ')"
+        aria-label="iso values"
+        title="the values of the iso-surfaces, up to four"
+        @change="onIso"
+      />
       <select
         :value="panel.colormap"
         aria-label="colormap"
@@ -161,6 +243,40 @@ onBeforeUnmount(() => {
       >
         <option v-for="name in COLORMAP_NAMES" :key="name" :value="name">{{ name }}</option>
       </select>
+      <label
+        :title="hasVelocity ? 'flow lines through the slice plane' : 'no velocity in this store'"
+      >
+        <input
+          type="checkbox"
+          aria-label="flow lines"
+          :disabled="!hasVelocity"
+          :checked="hasVelocity && panel.flow?.lines === true"
+          @change="onFlow('lines', ($event.target as HTMLInputElement).checked)"
+        />
+        flow
+      </label>
+      <label
+        v-if="panel.view === 'slice'"
+        :title="hasVelocity ? 'arrows of the velocity' : 'no velocity in this store'"
+      >
+        <input
+          type="checkbox"
+          aria-label="arrows"
+          :disabled="!hasVelocity"
+          :checked="hasVelocity && panel.flow?.arrows === true"
+          @change="onFlow('arrows', ($event.target as HTMLInputElement).checked)"
+        />
+        arrows
+      </label>
+      <label v-if="panel.view !== 'slice'" title="cut away what lies before the slice plane">
+        <input
+          type="checkbox"
+          aria-label="cut"
+          :checked="panel.cut === true"
+          @change="change({ cut: ($event.target as HTMLInputElement).checked })"
+        />
+        cut
+      </label>
       <label class="log">
         <input
           type="checkbox"
@@ -214,6 +330,12 @@ footer {
 }
 header button {
   margin-left: auto;
+}
+.iso {
+  width: 12em;
+}
+.plane {
+  width: 7em;
 }
 canvas {
   flex: 1;

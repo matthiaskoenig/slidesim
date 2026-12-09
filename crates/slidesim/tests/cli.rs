@@ -2421,9 +2421,25 @@ fn voxel_study_runs_without_petsc_and_writes_result_3() {
     assert_eq!(meta["contract"], "result/3");
     assert_eq!(
         meta["properties"],
-        serde_json::json!(["pressure", "lumen_fraction", "tissue_fraction", "bead_tag"])
+        serde_json::json!([
+            "pressure",
+            "lumen_fraction",
+            "tissue_fraction",
+            "bead_tag",
+            "velocity_x",
+            "velocity_y",
+            "velocity_z"
+        ])
     );
-    for property in ["pressure", "lumen_fraction", "tissue_fraction", "bead_tag"] {
+    for property in [
+        "pressure",
+        "lumen_fraction",
+        "tissue_fraction",
+        "bead_tag",
+        "velocity_x",
+        "velocity_y",
+        "velocity_z",
+    ] {
         let level_0 = store.join("properties").join(property).join("0");
         assert!(level_0.join("zarr.json").is_file(), "{level_0:?}");
     }
@@ -3196,7 +3212,14 @@ fn a_voxel_run_replaces_the_outputs_of_an_earlier_one() {
         serde_json::from_str(&std::fs::read_to_string(store.join("zarr.json")).unwrap()).unwrap();
     assert_eq!(
         root["attributes"]["slidesim"]["properties"],
-        serde_json::json!(["pressure", "lumen_fraction", "tissue_fraction"])
+        serde_json::json!([
+            "pressure",
+            "lumen_fraction",
+            "tissue_fraction",
+            "velocity_x",
+            "velocity_y",
+            "velocity_z"
+        ])
     );
 
     // A mistake the study and the scene tell alone stops the run before it reads the vessel set

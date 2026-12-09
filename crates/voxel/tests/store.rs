@@ -769,8 +769,12 @@ fn vessel_fields_hold_the_lumen_concentration_per_output_time() {
             let e = store.write_vessel_field(name, time, values).unwrap_err();
             assert!(e.to_string().contains(needle), "{needle}: {e}");
         }
+        // NaN alone (the beads mode's lumen) written as a chunk too: a reader finds it
+        store.write_vessel_field("ged", 0, &[f32::NAN; 2]).unwrap();
         store.finish().unwrap();
     });
+    let chunk = out.join(RESULT_STORE).join("vessels/ged/c/0/0");
+    assert!(chunk.is_file(), "{chunk:?}");
     let (shape, values) = read::<f32>(&out, "/vessels/ged");
     assert_eq!(shape, [2, 2]);
     assert!(values[..2].iter().all(|v| v.is_nan()), "{values:?}");
@@ -806,13 +810,24 @@ fn totals_are_time_courses_over_their_time() {
             .write_totals(&[
                 total("time", "s", &[0.0, 1.0, 2.0]),
                 total("ged.amount", "mM um^3", &[1.0, 2.0, 4.0]),
+                total("region.none.mean", "mM", &[f64::NAN; 3]),
             ])
             .unwrap();
         store.finish().unwrap();
     });
+    // A time course of NaN alone (a region without the phase) has its chunk too: a reader over
+    // HTTP finds every chunk it asks for, without a 404 for the fill value.
+    let chunk = out.join(RESULT_STORE).join("totals/region.none.mean/c/0");
+    assert!(chunk.is_file(), "{chunk:?}");
+    assert!(
+        read::<f64>(&out, "/totals/region.none.mean")
+            .1
+            .iter()
+            .all(|v| v.is_nan())
+    );
     assert_eq!(
         zarr_json(&out, "totals")["attributes"]["names"],
-        json!(["ged.amount"])
+        json!(["ged.amount", "region.none.mean"])
     );
     assert_eq!(read::<f64>(&out, "/totals/time").1, [0.0, 1.0, 2.0]);
     assert_eq!(read::<f64>(&out, "/totals/ged.amount").1, [1.0, 2.0, 4.0]);
@@ -966,6 +981,7 @@ fn an_output_error_in_the_background_fails_the_run() {
     let job = OutputJob::Property {
         name: "p".into(),
         values: values.clone(),
+        weight: None,
     };
     let after = writer.submit(job).unwrap_err();
     let finished = writer.finish().unwrap_err();

@@ -5,15 +5,26 @@ import { COLORMAP_NAMES, type ColormapName } from '../../src/gpu/colormap'
 import type { Orbit } from '../../src/gpu3d/orbit'
 import type { RangeChoice } from './ranges'
 
+/** A panel's view: the volume, a slice, or iso-surfaces in 3D. */
+export type PanelViewMode = 'volume' | 'slice' | 'iso'
+
 export interface PanelState {
   store: number
   image: string
-  view: 'volume' | 'slice'
+  view: PanelViewMode
   /** The slice's normal: 0 x, 1 y, 2 z. */
   axis: 0 | 1 | 2
   colormap: ColormapName
   /** A pinned range; else the image's default. */
   range?: RangeChoice
+  /** The image whose iso-lines a slice shows (the pressure lines), by name. */
+  lines?: string
+  /** The iso-surfaces' levels of the iso view; else levels inside the range. */
+  iso?: number[]
+  /** The flow layers: flow lines from seeds on the slice plane, arrows of the velocity. */
+  flow?: { lines?: boolean; arrows?: boolean }
+  /** The cutaway of the volume and the iso-surfaces: what lies before the slice plane is cut. */
+  cut?: boolean
 }
 
 export interface ViewState {
@@ -41,6 +52,15 @@ export function encodeState(state: ViewState): string {
   return JSON.stringify(state)
 }
 
+function isFlow(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null) return false
+  const f = v as Record<string, unknown>
+  return (
+    (f.lines === undefined || typeof f.lines === 'boolean') &&
+    (f.arrows === undefined || typeof f.arrows === 'boolean')
+  )
+}
+
 function isPanel(v: unknown): v is PanelState {
   if (typeof v !== 'object' || v === null) return false
   const p = v as Record<string, unknown>
@@ -49,9 +69,17 @@ function isPanel(v: unknown): v is PanelState {
     Number.isInteger(p.store) &&
     p.store >= 0 &&
     typeof p.image === 'string' &&
-    (p.view === 'volume' || p.view === 'slice') &&
+    (p.view === 'volume' || p.view === 'slice' || p.view === 'iso') &&
     (p.axis === 0 || p.axis === 1 || p.axis === 2) &&
-    (COLORMAP_NAMES as readonly unknown[]).includes(p.colormap)
+    (COLORMAP_NAMES as readonly unknown[]).includes(p.colormap) &&
+    (p.lines === undefined || typeof p.lines === 'string') &&
+    (p.iso === undefined ||
+      (Array.isArray(p.iso) &&
+        p.iso.length >= 1 &&
+        p.iso.length <= 4 &&
+        p.iso.every((l) => typeof l === 'number' && Number.isFinite(l)))) &&
+    (p.flow === undefined || isFlow(p.flow)) &&
+    (p.cut === undefined || typeof p.cut === 'boolean')
   )
 }
 

@@ -16,12 +16,16 @@ use crate::{VesselGraph, VoxelError};
 
 /// What the writer writes to the store, each by the call of its store.
 pub enum OutputJob {
-    /// A property, every coarse level the plain mean ([`Store::write_property`]).
+    /// A property, every coarse level the mean weighted by `weight` or the plain mean
+    /// ([`Store::write_property`]).
     Property {
         /// The property's name.
         name: String,
         /// Its value per voxel.
         values: Vec<f32>,
+        /// The weight per voxel of its coarse levels' means (shared, not counted against the
+        /// queue: the run holds it anyway), or `None` for the plain mean.
+        weight: Option<Arc<[f32]>>,
     },
     /// The levels of an image of `fields` at an output time ([`Store::write_field_levels`]): a
     /// field's, a cell state's or a signal's, once they have come ([`PendingLevels::wait`]).
@@ -109,7 +113,11 @@ impl OutputJob {
     /// Errors: those of the store's call, and of [`PendingLevels::wait`].
     fn write(self, store: &mut Store) -> Result<(), VoxelError> {
         match self {
-            OutputJob::Property { name, values } => store.write_property(&name, &values, None),
+            OutputJob::Property {
+                name,
+                values,
+                weight,
+            } => store.write_property(&name, &values, weight.as_deref()),
             OutputJob::Image { name, time, levels } => {
                 let first = levels.first();
                 let levels = levels.wait()?;
@@ -391,6 +399,7 @@ mod tests {
         OutputJob::Property {
             name: "p".into(),
             values: vec![1.0; 24],
+            weight: None,
         }
     }
 

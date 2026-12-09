@@ -551,7 +551,9 @@ impl Store {
             let array = Array::open(self.storage.clone(), &path).map_err(|e| error(&path, e))?;
             let t = time_index as u64;
             let subset = ArraySubset::new_with_ranges(&[t..t + 1, 0..values.len() as u64]);
-            (array.store_array_subset_opt(&subset, values, &codec_options()))
+            // stored when NaN too (the beads mode's lumen): a reader finds every written time
+            let options = codec_options().with_store_empty_chunks(true);
+            (array.store_array_subset_opt(&subset, values, &options))
                 .map_err(|e| error(&path, e))?;
         }
         vessels.written[f][time_index] = true;
@@ -767,7 +769,8 @@ impl Store {
     }
 
     /// Writes the array `path` of the rows `values` of shape `shape` (`[n]` or `[n, m]`), f64 or
-    /// u8, in chunks of [`VESSEL_ROWS`] rows, with the attributes `attributes` (an object).
+    /// u8, in chunks of [`VESSEL_ROWS`] rows, every chunk stored (one of the fill value alone too),
+    /// with the attributes `attributes` (an object).
     fn rows<T: Element>(
         &self,
         path: &str,
@@ -785,8 +788,11 @@ impl Store {
         let array = (builder.build(self.storage.clone(), path)).map_err(|e| error(path, e))?;
         store_metadata(&array).map_err(|e| error(path, e))?;
         if !values.is_empty() {
+            // every chunk stored, of the fill value too: the rows are small, and a reader over
+            // HTTP (the viewer) so finds every chunk it asks for, never a 404 for a NaN course
             let subset = array.subset_all();
-            (array.store_array_subset_opt(&subset, values, &codec_options()))
+            let options = codec_options().with_store_empty_chunks(true);
+            (array.store_array_subset_opt(&subset, values, &options))
                 .map_err(|e| error(path, e))?;
         }
         Ok(())
