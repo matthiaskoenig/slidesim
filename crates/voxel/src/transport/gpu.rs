@@ -124,6 +124,13 @@ pub(crate) trait DeviceTransport: std::fmt::Debug + Send + Sync {
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
     fn preload_continuity(&mut self, units: i64) -> Result<(), VoxelError>;
 
+    /// The value of the first tissue cell set to NaN on the device, its amount kept, past the
+    /// checks of [`DeviceTransport::set_state`], as a value gone wrong in a step would be, for
+    /// the tests ([`crate::testing::poison_a_value`]).
+    ///
+    /// Errors: [`VoxelError::Cuda`] where the copy fails.
+    fn poison_a_value(&mut self) -> Result<(), VoxelError>;
+
     /// The concentration of each voxel in mM, NaN where it is no cell.
     ///
     /// Errors: [`VoxelError::Cuda`] where the copy fails.
@@ -390,6 +397,51 @@ pub(crate) fn sweep_ptx(
     let (source, options) = sweep_source();
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
     device.ptx("sweep", &source, precision, &options)
+}
+
+/// The checks of the fixed point's range of the single sweep on `device` on their own
+/// (`sweep.cu`'s `range_checks`): per case `(v, k, amount)` whether the check of the product
+/// `v k` or of the amount fails, as a kernel's thread would set the overflow word, for the tests
+/// ([`crate::testing::fixed_range_checks`]).
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, the launch or a copy fails.
+pub(crate) fn fixed_range_checks(
+    device: &CudaDevice,
+    cases: &[(f32, f32, i64)],
+) -> Result<Vec<bool>, VoxelError> {
+    let (source, options) = sweep_source();
+    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+    let module = device.module("sweep", &source, contracts::Precision::Single, &options)?;
+    let range_checks = module.function("range_checks")?;
+    let v: Vec<f32> = cases.iter().map(|c| c.0).collect();
+    let k: Vec<f32> = cases.iter().map(|c| c.1).collect();
+    let amount: Vec<i64> = cases.iter().map(|c| c.2).collect();
+    let (v, k, amount) = (
+        Buffer::from_host(device, &v)?,
+        Buffer::from_host(device, &k)?,
+        Buffer::from_host(device, &amount)?,
+    );
+    let failed = Buffer::<u32>::zeros(device, cases.len())?;
+    let stream = device.stream();
+    let n = cases.len() as u64;
+    let (v, k, amount, out) = (
+        address(&v, stream),
+        address(&k, stream),
+        address(&amount, stream),
+        address(&failed, stream),
+    );
+    launch!(
+        stream,
+        range_checks,
+        linear(cases.len(), SWEEP_THREADS),
+        &v,
+        &k,
+        &amount,
+        &n,
+        &out
+    )?;
+    let failed = download(device, &failed, 0..cases.len(), "the range checks")?;
+    Ok(failed.into_iter().map(|f| f != 0).collect())
 }
 
 /// The slots of the continuity's amounts and of the amounts the cells exchange in single
@@ -1482,6 +1534,17 @@ impl<R: Real> DeviceTransport for Sweep<R> {
         self.device.synchronize()
     }
 
+    fn poison_a_value(&mut self) -> Result<(), VoxelError> {
+        let s = self.flows.cell_slots()[0] as usize;
+        let mut value = (self.u[self.current].slice).slice_mut(s..s + 1);
+        (self
+            .device
+            .stream()
+            .memcpy_htod(&[R::from_f64(f64::NAN)], &mut value))
+        .map_err(|e| cuda_error("a NaN to the device", e))?;
+        self.device.synchronize()
+    }
+
     fn fixed_balance(&self) -> Result<Option<i128>, VoxelError> {
         let Some(fixed) = self.fixed else {
             return Ok(None);
@@ -1815,6 +1878,93 @@ mod tests {
                 error.contains(what) && error.contains("the storage"),
                 "{b:?}: {error}"
             );
+        }
+    }
+
+    /// The next value of a xorshift sequence.
+    fn next(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    /// A float at least 0 from `state`: 0, the least subnormal, or a random mantissa at a random
+    /// exponent from 2^-140 to 2^120 (subnormals among them), now and then infinite or NaN where
+    /// `special`.
+    fn term(state: &mut u64, special: bool) -> f32 {
+        let r = next(state);
+        match r % 64 {
+            0 => 0.0,
+            1 => f32::from_bits(1),
+            2 if special => f32::INFINITY,
+            3 if special => f32::NAN,
+            _ => {
+                let mantissa = 1.0 + (r >> 40) as f32 / (1u64 << 24) as f32;
+                mantissa * 2f32.powi(((r >> 8) % 261) as i32 - 140)
+            }
+        }
+    }
+
+    /// `sweep.cu`'s `bound`: the bits of the magnitude of the product `v k` in float.
+    fn bound(v: f32, k: f32) -> u32 {
+        (v * k).to_bits() & 0x7fff_ffff
+    }
+
+    #[test]
+    fn the_sums_of_the_sweeps_checks_bound_every_product_they_stand_for() {
+        // `sweep.cu` checks the products of a tissue cell's faces by one sum (`tissue_fixed`):
+        // in float, as the kernels compute it (round to nearest, no fused multiply-add,
+        // `--fmad=false`), a sum of terms at least 0 in any order bounds each term, and its
+        // product with any `k > 0` each term's, in `bound`'s bits, which order as the magnitudes
+        // do and put NaN above all, so the sum fails the check where a term would: NaN or
+        // infinite where one is, at 2^62 or past it where one is. A diffusion's product, which
+        // the cell above a face checks for the cell below, is the same magnitude with the values
+        // swapped. `check_range`'s high word holds bit 31 exactly where an amount is not within
+        // 2^62 in magnitude.
+        let limit = (2f32.powi(62)).to_bits();
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for case in 0..200_000 {
+            let special = case % 8 == 0;
+            let n = 1 + (next(&mut state) % 9) as usize;
+            let terms: Vec<f32> = (0..n).map(|_| term(&mut state, special)).collect();
+            let k = term(&mut state, false).max(f32::MIN_POSITIVE);
+            let sum = terms.iter().fold(0.0f32, |s, t| s + t);
+            let covered = bound(sum, k);
+            for &t in &terms {
+                let each = bound(t, k);
+                assert!(each <= covered, "{terms:?} k {k:e}: {t:e}");
+                assert!(each < limit || covered >= limit, "{terms:?} k {k:e}: {t:e}");
+            }
+            let (d, a, b) = (
+                term(&mut state, false),
+                term(&mut state, false),
+                term(&mut state, false),
+            );
+            assert_eq!(
+                bound(d * (a - b), k),
+                bound(d * (b - a), k),
+                "{d:e} {a:e} {b:e}"
+            );
+        }
+        let high = |n: i64| ((n as u64).wrapping_add(1 << 62) >> 32) as u32;
+        for n in [
+            0,
+            1,
+            -1,
+            (1 << 62) - 1,
+            -(1 << 62),
+            i64::MAX,
+            i64::MIN,
+            1 << 62,
+        ] {
+            let within = (-(1i64 << 62)..(1i64 << 62)).contains(&n);
+            assert_eq!(high(n) >> 31 == 0, within, "{n}");
+        }
+        for _ in 0..200_000 {
+            let n = next(&mut state) as i64 >> (next(&mut state) % 64);
+            let within = (-(1i64 << 62)..(1i64 << 62)).contains(&n);
+            assert_eq!(high(n) >> 31 == 0, within, "{n}");
         }
     }
 }

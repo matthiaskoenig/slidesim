@@ -463,6 +463,108 @@ fn gpu_single_keeps_a_constant_field_and_the_range() {
     }
 }
 
+#[test]
+fn the_range_checks_fail_exactly_past_the_fixed_points_range() {
+    // The single sweep's checks of the fixed point's range on the device, on their own
+    // (`sweep.cu`'s `bound`, `check_range` and `range_failed`): a float product `v k` fails from
+    // 2^62 in magnitude on (2^62 itself and the infinities among them) and where it is NaN, the
+    // largest float below 2^62 passes; an amount fails outside [-2^62, 2^62), its edges exact.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let r = 2f32.powi(62);
+    let below = f32::from_bits(r.to_bits() - 1);
+    let n = 1i64 << 62;
+    let cases: [((f32, f32, i64), bool); 20] = [
+        ((0.0, 1.0, 0), false),
+        ((below, 1.0, 0), false),
+        ((-below, 1.0, 0), false),
+        ((r, 1.0, 0), true),
+        ((-r, 1.0, 0), true),
+        ((2f32.powi(61), 2.0, 0), true),
+        ((below, 2.0, 0), true),
+        ((f32::INFINITY, 1.0, 0), true),
+        ((f32::NEG_INFINITY, 1.0, 0), true),
+        ((f32::NAN, 1.0, 0), true),
+        ((1.0, f32::NAN, 0), true),
+        ((0.0, f32::INFINITY, 0), true),
+        ((0.0, 1.0, n - 1), false),
+        ((0.0, 1.0, -n), false),
+        ((0.0, 1.0, n), true),
+        ((0.0, 1.0, -n - 1), true),
+        ((0.0, 1.0, i64::MAX), true),
+        ((0.0, 1.0, i64::MIN), true),
+        ((0.0, 1.0, 1 << 61), false),
+        ((0.0, 1.0, -(1 << 61)), false),
+    ];
+    let inputs: Vec<(f32, f32, i64)> = cases.iter().map(|c| c.0).collect();
+    let failed = testing::fixed_range_checks(&dev, &inputs).unwrap();
+    for ((input, expected), failed) in cases.iter().zip(&failed) {
+        assert_eq!(failed, expected, "{input:?}");
+    }
+}
+
+/// Set 10 trees at 1000 um with the bolus held at 0.5 mM at its inflow, in single precision on
+/// `dev`, from 0 everywhere.
+fn single_inflow(dev: &CudaDevice) -> Transport {
+    let case = Case::named("set10_trees_1000um_bolus");
+    let mut perfused = Perfused::on(dev, &case);
+    perfused.field.initial = 0.0;
+    perfused.options = constant_inflow("trees", &perfused.field, 0.5);
+    perfused.gpu(dev, Precision::Single, DEFAULT_DT)
+}
+
+#[test]
+fn a_single_sweep_past_its_fixed_point_fails_its_check() {
+    // Set 10 trees at 1000 um, one field without cells, its inflow at 0.5 mM, in single: with
+    // its fixed point's scale set for 1e-9 mM before the first step (`bound_concentrations`),
+    // the inflow's amounts in the wavefronts pass 2^62 at once, and the transport's check fails
+    // with `VoxelError::FixedPoint` naming the field and the bound; at its own scale it passes
+    // the same steps.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let mut transport = single_inflow(&dev);
+    transport.advance(4.0 * DEFAULT_DT).unwrap();
+    transport.check_fixed_point().unwrap();
+    let mut transport = single_inflow(&dev);
+    testing::bound_concentrations(&mut transport, 1e-9).unwrap();
+    transport.advance(4.0 * DEFAULT_DT).unwrap();
+    let error = transport.check_fixed_point().unwrap_err();
+    eprintln!("{error}");
+    let VoxelError::FixedPoint {
+        field, to, c_max, ..
+    } = error
+    else {
+        panic!("another error: {error}");
+    };
+    assert_eq!(field, "ged");
+    assert_eq!(to, 4.0 * DEFAULT_DT);
+    assert_eq!(c_max, 1e-9);
+}
+
+#[test]
+fn a_single_sweep_with_a_value_gone_nan_fails_its_check() {
+    // Set 10 trees at 1000 um in single, its inflow at 0.5 mM: a tissue cell's value set to NaN
+    // on the device between two steps (`poison_a_value`, past `set_state`'s checks, as a value
+    // gone wrong in a step would be) fails the transport's check after the next step with
+    // `VoxelError::FixedPoint`; the steps before it passed.
+    let Some(dev) = cuda_or_skip() else { return };
+    let _shared = voxel::testing::device_shared();
+    let mut transport = single_inflow(&dev);
+    transport.advance(2.0 * DEFAULT_DT).unwrap();
+    transport.check_fixed_point().unwrap();
+    testing::poison_a_value(&mut transport).unwrap();
+    transport.advance(3.0 * DEFAULT_DT).unwrap();
+    match transport.check_fixed_point() {
+        Err(VoxelError::FixedPoint {
+            field, from, to, ..
+        }) => {
+            assert_eq!(field, "ged");
+            assert_eq!((from, to), (2.0 * DEFAULT_DT, 3.0 * DEFAULT_DT));
+        }
+        other => panic!("the NaN went unnoticed: {other:?}"),
+    }
+}
+
 /// The time the value of the cell `outlet` of `transport` first reaches 0.5 in steps of `dt`
 /// s, interpolated linearly between the steps around it, within 40 steps.
 fn arrival(mut transport: Transport, outlet: usize, dt: f64) -> f64 {

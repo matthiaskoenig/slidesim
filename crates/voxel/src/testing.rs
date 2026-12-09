@@ -451,6 +451,38 @@ pub fn preload_continuity(transport: &mut Transport, units: i64) -> Result<(), V
     transport.preload_continuity(units)
 }
 
+/// In single precision on a CUDA device the scale of the fixed-point amounts of `transport` set
+/// for the concentrations up to `c_max` mM before its first step, as the cells set the bile's: a
+/// tiny `c_max` drives a sweep out of its fixed point's range. Nothing in double and on the CPU.
+///
+/// Errors: [`VoxelError::Contract`] after the first step and where the scale refuses `c_max`;
+/// [`VoxelError::Cuda`] where a copy or a launch fails.
+pub fn bound_concentrations(transport: &mut Transport, c_max: f64) -> Result<(), VoxelError> {
+    transport.bound_concentrations(c_max)
+}
+
+/// On a CUDA device the value of the first tissue cell of `transport` set to NaN, its amount
+/// kept, past the checks of [`Transport::set_state`], as a value gone wrong in a step would be:
+/// the next step's checks of the fixed point's range see it. Nothing on the CPU.
+///
+/// Errors: [`VoxelError::Cuda`] where the copy fails.
+pub fn poison_a_value(transport: &mut Transport) -> Result<(), VoxelError> {
+    transport.poison_a_value()
+}
+
+/// The checks of the fixed point's range of the single sweep on `device` on their own: per case
+/// `(v, k, amount)` whether the check of the float product `v k` (2^62 or more in magnitude, or
+/// NaN) or of the amount (not within 2^62 in magnitude) fails, as a thread of a kernel would set
+/// the overflow word.
+///
+/// Errors: [`VoxelError::Cuda`] where NVRTC, an allocation, the launch or a copy fails.
+pub fn fixed_range_checks(
+    device: &CudaDevice,
+    cases: &[(f32, f32, i64)],
+) -> Result<Vec<bool>, VoxelError> {
+    crate::transport::gpu::fixed_range_checks(device, cases)
+}
+
 /// On a CUDA device the graph of a step of `transport` dropped, as the sweep of flows without
 /// cells has none: each step then launches nothing, as there; nothing on the CPU.
 pub fn drop_step_graph(transport: &mut Transport) {
