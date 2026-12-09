@@ -2,17 +2,29 @@
 // The voxel viewer: result/3 stores of the voxel engine, opened from a URL or a local folder, shown
 // in panels (an image each, as a volume or a slice) that share the time, the camera and the
 // slices, with the time courses of the first store beside them. The engine (render/engine.ts)
-// streams the bricks each panel wants; this component keeps the view state and the frame loop.
+// streams the bricks each panel wants; this component keeps the view state and the frame loop,
+// and plays the times: at a speed, in a loop, a step only once its time has arrived
+// (ui/playback.ts), the next times loaded ahead at the level the speed allows.
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { defaultOrbit, orbitBy, zoomBy, type Vec3 } from '../../src/gpu3d/orbit'
-import { gridBox, VELOCITY_IMAGES, VoxelEngine, type PanelView } from '../render/engine'
+import {
+  gridBox,
+  MOVING_LEVELS,
+  VELOCITY_IMAGES,
+  VoxelEngine,
+  type PanelView,
+} from '../render/engine'
 import { imageOf, type VoxelMeta } from '../store/meta'
 import type { VoxelTotals } from '../store/open'
 import { planeAxes } from '../gpu/plane'
 import { displayUnits } from '../../src/ui/format'
-import { defaultRange, formatNumber, levelsIn, type RangeChoice } from './ranges'
+import { aheadAt, nextTime, PlaybackClock, timesAhead } from './playback'
+import { defaultRange, defaultTime, formatNumber, levelsIn, type RangeChoice } from './ranges'
 import {
   decodeState,
+  DEFAULT_SPEED,
+  SPEEDS,
+  timeNamed,
   type PanelState,
   type PanelViewMode,
   type ViewState,
@@ -45,16 +57,42 @@ const vesselPieces = ref<(number | undefined)[]>([])
 const totals = shallowRef<VoxelTotals>()
 const series = ref('')
 const playing = ref(false)
+/** Playback's speed (output times per second) and loop, kept in the view state. */
+const speed = computed({
+  get: () => state.speed ?? DEFAULT_SPEED,
+  set: (s: number) => (state.speed = s),
+})
+const loop = computed({
+  get: () => state.loop ?? false,
+  set: (on: boolean) => (state.loop = on),
+})
+/** The playing clock; undefined while paused. */
+let clock: PlaybackClock | undefined
+/**
+ * The levels coarser than at rest the times ahead are loaded at while playing, the level the time
+ * shown arrived at (drawn at it: a new plan does not change the time shown), and the times loaded
+ * ahead.
+ */
+let coarser = 0
+let shownCoarser = 0
+let ahead = 1
+/** Play pressed at the last time without the loop: the first time is the next. */
+let restart = false
+/** What playback has to say: that it runs slower than its speed, as fast as the store delivers. */
+const playNote = ref('')
 /** The About panel is open. */
 const about = ref(false)
 const url = ref('')
 let raf = 0
 let ids: number[] = []
 let nextId = 0
-let timer: ReturnType<typeof setInterval> | undefined
 
 const times = computed(() => metas.value[0]?.times ?? [])
 const timeLabel = computed(() => `${formatNumber(times.value[state.time] ?? 0)} s`)
+/** The widest time label of the store: its slot keeps that width while the time changes. */
+const timeLabelWidth = computed(
+  () => `${String(Math.max(...times.value.map((t) => formatNumber(t).length), 1) + 2)}ch`,
+)
 const storeNames = computed(() => state.stores.map((s) => s.split('/').filter(Boolean).at(-1) ?? s))
 /**
  * The open stores with their names, for the About panel: the engine's stores, `metas` and
@@ -366,41 +404,101 @@ function frame(): void {
   raf = requestAnimationFrame(frame)
 }
 
+/** The panels' views (by id) at output time `time`, `coarser` levels coarser than at rest. */
+function viewsAt(time: number, coarser = 0): Map<number, PanelView> {
+  const views = new Map<number, PanelView>()
+  state.panels.forEach((panel, i) => {
+    const id = ids[i]
+    if (id !== undefined)
+      views.set(id, { ...viewOf(panel), time, ...(coarser > 0 ? { coarser } : {}) })
+  })
+  return views
+}
+
 function drawFrame(e: VoxelEngine): void {
-  {
-    const views = new Map<number, PanelView>()
-    const prefetch = new Map<number, PanelView>()
-    state.panels.forEach((panel, i) => {
-      const id = ids[i]
-      if (id === undefined) return
-      views.set(id, viewOf(panel))
-      if (state.time + 1 < times.value.length)
-        prefetch.set(id, { ...viewOf(panel), time: state.time + 1 })
-    })
-    e.frame(views, prefetch)
-    const next = ids.map((id) => e.levelOf(id))
-    if (next.some((l, k) => l !== levels.value[k])) levels.value = next
-    const said = ids.map((id) => e.noteOf(id))
-    if (said.some((n, k) => n !== notes.value[k])) notes.value = said
-    const s = e.stats()
-    const t = s.deviceLost
-      ? `the GPU was lost (${s.deviceLost}): reload, with a smaller ?budget= (MiB) where it repeats`
-      : s.failed > 0
-        ? `${String(s.failed)} bricks failed to load: ${s.lastFailure}`
-        : ''
-    if (t !== trouble.value) trouble.value = t
+  const count = times.value.length
+  if (playing.value && clock) play(e, clock, performance.now(), count)
+  const views = viewsAt(state.time, playing.value ? shownCoarser : 0)
+  // playing: the next times at the playback's level; at rest the next time's coarse bricks
+  const next = playing.value
+    ? timesAhead(state.time, count, loop.value || restart, ahead).map((t) => viewsAt(t, coarser))
+    : timesAhead(state.time, count, false, 1).map((t) => viewsAt(t, MOVING_LEVELS))
+  e.frame(views, next)
+  const shown = ids.map((id) => e.levelOf(id))
+  if (shown.some((l, k) => l !== levels.value[k])) levels.value = shown
+  const said = ids.map((id) => e.noteOf(id))
+  if (said.some((n, k) => n !== notes.value[k])) notes.value = said
+  const s = e.stats()
+  const t = s.deviceLost
+    ? `the GPU was lost (${s.deviceLost}): reload, with a smaller ?budget= (MiB) where it repeats`
+    : s.failed > 0
+      ? `${String(s.failed)} bricks failed to load: ${s.lastFailure}`
+      : ''
+  if (t !== trouble.value) trouble.value = t
+}
+
+/** The last steps of playback: the time stepped to and when (ms), for the timing gates. */
+const steps: { time: number; at: number }[] = []
+const STEPS_LOGGED = 64
+
+/**
+ * Playback at `now` (ms): a step to the next time where one is due and that time has arrived at
+ * the playback's level (its bricks, its vessels' values), the plan made again after it; at the
+ * last time without the loop it stops. Its note says where it runs slower than its speed.
+ */
+function play(e: VoxelEngine, c: PlaybackClock, now: number, count: number): void {
+  const next = nextTime(state.time, count, loop.value || restart)
+  if (next === undefined) {
+    playing.value = false
+    return
   }
+  if (c.due(now) && e.ready(viewsAt(next, coarser))) {
+    state.time = next
+    shownCoarser = coarser
+    restart = false
+    c.stepped(now)
+    steps.push({ time: next, at: now })
+    if (steps.length > STEPS_LOGGED) steps.shift()
+    plan(e)
+  }
+  const slower = c.slower(now)
+  const note =
+    slower === undefined
+      ? ''
+      : `the store cannot keep ${formatNumber(c.speed)}/s: playing at ${formatNumber(Number(slower.toPrecision(2)))}/s`
+  if (note !== playNote.value) playNote.value = note
+}
+
+/** Playback's level and times ahead for the next times (`VoxelEngine.playback`). */
+function plan(e: VoxelEngine): void {
+  const k = aheadAt(speed.value)
+  const next = timesAhead(state.time, times.value.length, loop.value || restart, k)
+  const p = e.playback(
+    next.map((t) => viewsAt(t)),
+    speed.value,
+    coarser,
+    k,
+  )
+  coarser = p.coarser
+  ahead = p.ahead
 }
 
 watch(playing, (on) => {
-  if (timer) clearInterval(timer)
-  timer = undefined
-  if (on) {
-    timer = setInterval(() => {
-      if (state.time + 1 >= times.value.length) playing.value = false
-      else state.time++
-    }, 800)
-  }
+  const e = engine.value
+  playNote.value = ''
+  restart = on && !loop.value && state.time + 1 >= times.value.length
+  coarser = 0
+  clock = on ? new PlaybackClock(speed.value, performance.now()) : undefined
+  if (on && e) plan(e)
+  shownCoarser = coarser
+})
+
+watch(speed, (s) => {
+  const e = engine.value
+  if (!playing.value || !e) return
+  clock = new PlaybackClock(s, performance.now())
+  playNote.value = ''
+  plan(e)
 })
 
 watch(
@@ -469,6 +567,21 @@ const hook = {
   /** Every panel's image has a brick of time `t` on the GPU. */
   shownAt: (t: number) =>
     state.panels.every((p) => (engine.value?.residentAt(p.store, p.image, t) ?? 0) > 0),
+  /** Every brick the panels want of time `t` has arrived, at the level they draw now. */
+  readyAt: (t: number) =>
+    engine.value?.ready(
+      viewsAt(t, !playing.value ? 0 : t === state.time ? shownCoarser : coarser),
+    ) ?? false,
+  /** Playback: whether it plays, its level and times ahead, its note, its last steps. */
+  playback: () => ({
+    playing: playing.value,
+    speed: speed.value,
+    loop: loop.value,
+    coarser: playing.value ? shownCoarser : 0,
+    ahead,
+    note: playNote.value,
+    steps: [...steps],
+  }),
 }
 
 declare global {
@@ -520,6 +633,11 @@ onMounted(async () => {
     sources,
     sources.map((_, i) => i),
   )
+  // a fresh view opens where its first panel's image shows the most (a dose's first time shows
+  // nothing but the vessels)
+  const first = state.panels[0]
+  const meta = first && metas.value[first.store]
+  if (!timeNamed(props.v) && first && meta) state.time = defaultTime(meta, first.image)
   window.voxelViewer = hook
   hook.ready = true
   raf = requestAnimationFrame(frame)
@@ -527,7 +645,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   cancelAnimationFrame(raf)
-  if (timer) clearInterval(timer)
   engine.value?.destroy()
 })
 </script>
@@ -549,9 +666,45 @@ onBeforeUnmount(() => {
         About this run
       </button>
       <span class="time">
-        <button type="button" name="play" :aria-pressed="playing" @click="playing = !playing">
-          {{ playing ? 'Pause' : 'Play' }}
+        <span v-if="playNote" class="play-note" role="status">{{ playNote }}</span>
+        <button
+          type="button"
+          name="play"
+          class="play"
+          :aria-pressed="playing"
+          :disabled="times.length < 2"
+          @click="playing = !playing"
+        >
+          <span>{{ playing ? 'Pause' : 'Play' }}</span>
         </button>
+        <button
+          type="button"
+          name="loop"
+          class="icon loop"
+          aria-label="Loop"
+          :aria-pressed="loop"
+          :title="
+            loop
+              ? 'Looping: after the last time, the first again'
+              : 'Not looping: stops at the last time'
+          "
+          @click="loop = !loop"
+        >
+          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+            <path d="M2.5 7 V5.5 A2 2 0 0 1 4.5 3.5 H10.5" />
+            <path d="M9 1.75 L10.75 3.5 L9 5.25" />
+            <path d="M11.5 7 V8.5 A2 2 0 0 1 9.5 10.5 H3.5" />
+            <path d="M5 8.75 L3.25 10.5 L5 12.25" />
+          </svg>
+        </button>
+        <select
+          v-model.number="speed"
+          name="speed"
+          aria-label="Speed"
+          title="Speed: output times per second"
+        >
+          <option v-for="s in SPEEDS" :key="s" :value="s">{{ s }}/s</option>
+        </select>
         <input
           v-model.number="state.time"
           name="time"
@@ -561,7 +714,7 @@ onBeforeUnmount(() => {
           step="1"
           aria-label="time"
         />
-        <span class="time-label">{{ timeLabel }}</span>
+        <span class="time-label" :style="{ minWidth: timeLabelWidth }">{{ timeLabel }}</span>
       </span>
     </nav>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -673,6 +826,45 @@ onBeforeUnmount(() => {
   gap: 6px;
   align-items: center;
   margin-left: auto;
+}
+/* Play and Pause of one width (Pause's, its ghost beside the label): the bar does not shift */
+.play {
+  display: inline-grid;
+  justify-items: center;
+}
+.play > span,
+.play::after {
+  grid-area: 1 / 1;
+}
+.play::after {
+  content: 'Pause';
+  visibility: hidden;
+}
+/* the loop toggle: its icon in the text's colour, in the accent while on (a pressed toggle) */
+.loop {
+  display: inline-flex;
+  align-items: center;
+  align-self: stretch;
+}
+.loop svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.voxel-viewer .loop[aria-pressed='true'] {
+  border-color: var(--_accent);
+  background: color-mix(in srgb, var(--_accent) 12%, var(--_bg-card));
+  color: var(--_accent);
+}
+.time-label {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.play-note {
+  font-size: 12px;
+  color: var(--_fg-soft);
 }
 .panels {
   flex: 1;

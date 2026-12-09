@@ -232,4 +232,37 @@ describe('scheduler', () => {
     expect(failed).toEqual([`${brickId(key(0))}:broken`])
     expect(calls.length).toBe(1)
   })
+
+  test('the_rate_is_how_fast_bricks_arrive_while_every_request_runs', async () => {
+    let now = 0
+    const l = loader()
+    const arrived = new Set<string>()
+    const s = new BrickScheduler({
+      load: l.load,
+      maxInFlight: 2,
+      resident: (id) => arrived.has(id),
+      onBrick: (k) => arrived.add(brickId(k)),
+      onFailed: () => undefined,
+      now: () => now,
+    })
+    const settle = async (x: number, at: number) => {
+      now = at
+      l.pending.get(brickId(key(x)))?.resolve(new Float32Array(1))
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+    s.want([0, 1, 2, 3, 4, 5].map(key))
+    // the first arrival starts the measure: the time before it was a brick's whole way
+    await settle(0, 100)
+    expect(s.rate).toBeUndefined()
+    // both requests running between arrivals 10 ms apart: 100 a second
+    await settle(1, 110)
+    await settle(2, 120)
+    await settle(3, 130)
+    expect(s.rate).toBeCloseTo(100)
+    // one brick left to load: a request is free, the time until its arrival does not count
+    await settle(4, 1000)
+    await settle(5, 5000)
+    expect(s.rate).toBeCloseTo(1000 / ((10 + 10 + 10 + 870) / 4))
+  })
 })

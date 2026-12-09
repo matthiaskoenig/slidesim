@@ -38,6 +38,27 @@ export function defaultRange(meta: VoxelMeta, name: string): RangeChoice & { lev
   return { range: [lo, hi === lo ? lo + 1 : hi], log: false, level: full.level }
 }
 
+/**
+ * The output time a fresh view of image `name` opens at: where it shows the most, the time of its
+ * largest value (the earliest of equal ones), from the same per-level ranges as its default range
+ * (no voxel read). A dose's agent is zero everywhere at the first time, where only the vessels
+ * would show. A property, or an image without ranges, opens at the first time.
+ */
+export function defaultTime(meta: VoxelMeta, name: string): number {
+  const image = imageOf(meta, name)
+  if (!image || image.kind === 'property') return 0
+  const full = image.levels.find((l) => l.ranges.every((r) => r !== null)) ?? image.levels.at(-1)
+  let best = 0
+  let most = -Infinity
+  full?.ranges.forEach((r, t) => {
+    if (r && r[1] > most) {
+      most = r[1]
+      best = t
+    }
+  })
+  return best
+}
+
 /** A number in a few significant digits, without trailing zeros (`5e-7`, `0.8`). */
 export function formatNumber(v: number): string {
   if (v === 0) return '0'

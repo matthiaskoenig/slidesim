@@ -31,6 +31,20 @@ const SLICE_COARSE_MS = 50
 const SLICE_FULL_MS = 500
 const ISO_CHANGE_MS = 200
 const ATLAS_MIB = 256
+/** Playback's gate: 20 steps at 2 output times per second, each within 10 % of its interval. */
+const PLAY_SPEED = 2
+const PLAY_STEPS = 20
+const PLAY_TOLERANCE = 0.1
+/** The most steps of playback's warm-up (until the times ahead have arrived). */
+const PLAY_WARMUP_STEPS = 40
+/**
+ * The fastest speed: the viewer keeps it (at coarser levels) with no note, or slows and its note
+ * says so. On this machine it keeps it with four panels of both runs (1 to 2 levels coarser); the
+ * slowing itself is the e2e test `a_store_too_slow_for_the_speed_slows_playback_and_says_so`.
+ */
+const PLAY_FAST = 10
+/** The steps at the fast speed watched, 3 s of them. */
+const PLAY_FAST_STEPS = 30
 
 /** Four panels: the volume and three slices of the agent in blood, cells, bile and the MRI. */
 function view(dims: [number, number, number], voxelUm: number): object {
@@ -78,6 +92,58 @@ async function turnFrames(page: Page, frames: number | 'until loaded'): Promise<
   // the last frames' GPU work done
   await page.evaluate(() => new Promise((done) => setTimeout(done, 100)))
   return page.evaluate((n) => (window.voxelViewer?.stats()?.frameMs ?? []).slice(n), before)
+}
+
+/** The steps of playback in the page, as its clock took them: the time and when (ms). */
+interface Step {
+  time: number
+  at: number
+}
+
+/**
+ * Watches playback in the page until `count` more steps (at most `timeout` ms, or once `warmup`
+ * and no brick loads at a step: the times ahead have arrived); each step, the frame it was seen
+ * in, whether every brick of its time had arrived at the playback's level. The steps as the clock
+ * took them, and those seen before their bricks.
+ */
+async function watchSteps(
+  page: Page,
+  count: number,
+  timeout: number,
+  warmup = false,
+): Promise<{ steps: Step[]; early: number[] }> {
+  return page.evaluate(
+    async ({ count, timeout, warmup }) => {
+      const v = window.voxelViewer
+      if (!v) throw new Error('no viewer')
+      const before = v.playback().steps.at(-1)?.at ?? -1
+      const early: number[] = []
+      let seen = v.state().time
+      const start = performance.now()
+      for (;;) {
+        await new Promise((done) => requestAnimationFrame(done))
+        const t = v.state().time
+        if (t !== seen) {
+          seen = t
+          if (!v.readyAt(t)) early.push(t)
+        }
+        const steps = v.playback().steps.filter((s) => s.at > before)
+        if (steps.length >= count) return { steps: steps.slice(0, count), early }
+        if (warmup && steps.length > 1 && v.stats()?.loading === 0) return { steps, early }
+        if (performance.now() - start > timeout) {
+          throw new Error(
+            `${String(steps.length)} of ${String(count)} steps in ${String(timeout)} ms`,
+          )
+        }
+      }
+    },
+    { count, timeout, warmup },
+  )
+}
+
+/** The intervals between `steps`, ms. */
+function intervals(steps: Step[]): number[] {
+  return steps.slice(1).map((s, k) => s.at - (steps[k]?.at ?? 0))
 }
 
 /** What the gates wait for in the page. */
@@ -274,3 +340,91 @@ test('flow_lines_from_256_seeds_take_under_200_ms', async ({ baseURL }) => {
     await browser.close()
   }
 })
+
+for (const [name, store] of [
+  ['200 um', STORE_200],
+  ['100 um', STORE_100],
+] as const) {
+  test(`playback_of_the_reference_runs_shows_every_time at ${name}`, async ({ baseURL }) => {
+    test.skip(!store || !existsSync(store), `no store at ${String(store)}`)
+    if (!store) return
+    test.setTimeout(600_000)
+    const server: Served = await serve(dirname(store))
+    const { browser, adapter, hardware } = await launchChromium(
+      `${baseURL ?? ''}/e2e/harness/slice.html`,
+    )
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+      const errors: string[] = []
+      page.on('pageerror', (error) => errors.push(String(error)))
+      const meta = JSON.parse(
+        await (await fetch(`${server.url}${store.split('/').at(-1) ?? ''}/zarr.json`)).text(),
+      ) as {
+        attributes: { slidesim: { grid: { dims: [number, number, number]; voxel_um: number } } }
+      }
+      const { dims, voxel_um } = meta.attributes.slidesim.grid
+      const url = `${server.url}${store.split('/').at(-1) ?? ''}`
+      const v = { ...view(dims, voxel_um), speed: PLAY_SPEED }
+      await page.goto(
+        `${baseURL ?? ''}/voxel.html?store=${encodeURIComponent(url)}&budget=${String(ATLAS_MIB)}&v=${encodeURIComponent(JSON.stringify(v))}`,
+      )
+      await until(page, 'ready', 60_000)
+      await until(page, 'loaded', 120_000)
+      const viewer = page.locator('slidesim-voxel-viewer')
+      await viewer.locator('button[name="play"]').click()
+
+      // the warm-up: until a step finds the times ahead arrived (nothing loading), then 20 steps
+      const warm = await watchSteps(page, PLAY_WARMUP_STEPS, 120_000, true)
+      const plan = await page.evaluate(() => window.voxelViewer?.playback())
+      const rate = await page.evaluate(() => window.voxelViewer?.stats()?.brickRate)
+      console.log(
+        `playback (${name}; ${adapter ?? 'no adapter'}): warm-up ${String(warm.steps.length)} steps (${intervals(
+          warm.steps,
+        )
+          .map((ms) => ms.toFixed(0))
+          .join(
+            ' ',
+          )} ms), brick rate ${rate?.toFixed(0) ?? '-'}/s, ${String(plan?.coarser)} levels coarser, ${String(plan?.ahead)} times ahead`,
+      )
+      const played = await watchSteps(page, PLAY_STEPS + 1, 120_000)
+      const gaps = intervals(played.steps)
+      const interval = 1000 / PLAY_SPEED
+      const worst = Math.max(...gaps.map((ms) => Math.abs(ms - interval)))
+      console.log(
+        `playback at ${String(PLAY_SPEED)}/s: ${String(gaps.length)} steps, intervals ${gaps.map((ms) => ms.toFixed(0)).join(' ')} ms (worst ${worst.toFixed(1)} ms off), seen before their bricks: ${played.early.join(', ') || 'none'}`,
+      )
+      // every step: its time's bricks there when it was drawn, on any adapter
+      expect(warm.early.concat(played.early)).toEqual([])
+      if (hardware)
+        expect(worst, "the steps' intervals").toBeLessThanOrEqual(PLAY_TOLERANCE * interval)
+
+      // the fastest speed: kept, at coarser levels, or slower with the note saying so; every
+      // step's time there when it was drawn either way
+      await viewer.locator('select[name="speed"]').selectOption(String(PLAY_FAST))
+      const fast = await watchSteps(page, PLAY_FAST_STEPS + 1, 120_000)
+      const fastGaps = intervals(fast.steps)
+      const mean = fastGaps.reduce((a, b) => a + b, 0) / fastGaps.length
+      const note = await page.evaluate(() => window.voxelViewer?.playback().note ?? '')
+      const fastPlan = await page.evaluate(() => window.voxelViewer?.playback())
+      console.log(
+        `playback at ${String(PLAY_FAST)}/s: mean interval ${mean.toFixed(0)} ms (${fastGaps.map((ms) => ms.toFixed(0)).join(' ')}), ${String(fastPlan?.coarser)} levels coarser, ${String(fastPlan?.ahead)} ahead, note "${note}"`,
+      )
+      expect(fast.early).toEqual([])
+      if (mean > (1 + PLAY_TOLERANCE) * (1000 / PLAY_FAST)) {
+        expect(note).toContain(`cannot keep ${String(PLAY_FAST)}/s`)
+        await expect(viewer.locator('.play-note')).toContainText(
+          `cannot keep ${String(PLAY_FAST)}/s`,
+        )
+      } else {
+        expect(note).toBe('')
+        await expect(viewer.locator('.play-note')).toHaveCount(0)
+      }
+      await viewer.locator('button[name="play"]').click()
+      expect(errors).toEqual([])
+      await page.close()
+    } finally {
+      await browser.close()
+      await server.close()
+    }
+  })
+}

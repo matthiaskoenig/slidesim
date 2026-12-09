@@ -1,7 +1,9 @@
 // Loads the bricks the views want: at most `maxInFlight` at a time, in the order wanted; a brick
 // no longer wanted is aborted; a resident brick, one the store holds no data for (absent) and one
 // that failed are not requested again (a failed one until `retryFailed`). The frame never waits:
-// `want` returns at once, the bricks arrive through `onBrick`.
+// `want` returns at once, the bricks arrive through `onBrick`. While all `maxInFlight` requests run
+// it measures how fast the bricks arrive (`rate`): what the store and the decoding deliver at
+// most, which playback plans its levels by.
 import { brickId, type BrickKey } from './key'
 
 export interface SchedulerOptions {
@@ -11,7 +13,12 @@ export interface SchedulerOptions {
   resident: (id: string) => boolean
   onBrick: (k: BrickKey, data: Float32Array | 'absent') => void
   onFailed: (k: BrickKey, error: Error) => void
+  /** The clock, ms (default `performance.now`). */
+  now?: () => number
 }
+
+/** The arrivals the rate is measured over. */
+const RATE_ARRIVALS = 128
 
 export class BrickScheduler {
   readonly absent = new Set<string>()
@@ -19,9 +26,25 @@ export class BrickScheduler {
   readonly #options: SchedulerOptions
   readonly #inFlight = new Map<string, AbortController>()
   #wanted: BrickKey[] = []
+  readonly #now: () => number
+  /** Since when every request has run, from an arrival on; undefined while one is free. */
+  #fullSince: number | undefined
+  /** The times between arrivals with every request running in between, ms (the last ones). */
+  readonly #gaps: number[] = []
 
   constructor(options: SchedulerOptions) {
     this.#options = options
+    this.#now = options.now ?? (() => performance.now())
+  }
+
+  /**
+   * The bricks a second that arrive while every request runs (the most the loading delivers),
+   * over the last arrivals; undefined before such an arrival.
+   */
+  get rate(): number | undefined {
+    if (this.#gaps.length === 0) return undefined
+    const ms = this.#gaps.reduce((a, b) => a + b, 0)
+    return ms > 0 ? (1000 * this.#gaps.length) / ms : undefined
   }
 
   /** The bricks in flight. */
@@ -54,13 +77,26 @@ export class BrickScheduler {
   #fill(): void {
     const { maxInFlight, resident } = this.#options
     for (const k of this.#wanted) {
-      if (this.#inFlight.size >= maxInFlight) return
+      if (this.#inFlight.size >= maxInFlight) break
       const id = brickId(k)
       if (this.#inFlight.has(id) || this.absent.has(id) || this.failed.has(id) || resident(id)) {
         continue
       }
       this.#start(k, id)
     }
+    if (this.#inFlight.size < maxInFlight) this.#fullSince = undefined
+  }
+
+  /** A request ended (`id`'s): the time since the last arrival counts where all ran meanwhile. */
+  #ended(id: string): void {
+    const now = this.#now()
+    if (this.#fullSince !== undefined) {
+      this.#gaps.push(now - this.#fullSince)
+      if (this.#gaps.length > RATE_ARRIVALS) this.#gaps.shift()
+    }
+    const full = this.#inFlight.size >= this.#options.maxInFlight
+    this.#inFlight.delete(id)
+    this.#fullSince = full ? now : undefined
   }
 
   #start(k: BrickKey, id: string): void {
@@ -69,14 +105,14 @@ export class BrickScheduler {
     this.#options.load(k, controller.signal).then(
       (data) => {
         if (this.#inFlight.get(id) !== controller) return
-        this.#inFlight.delete(id)
+        this.#ended(id)
         if (data === 'absent') this.absent.add(id)
         this.#options.onBrick(k, data)
         this.#fill()
       },
       (error: unknown) => {
         if (this.#inFlight.get(id) !== controller) return
-        this.#inFlight.delete(id)
+        this.#ended(id)
         this.failed.add(id)
         this.#options.onFailed(k, error instanceof Error ? error : new Error(String(error)))
         this.#fill()

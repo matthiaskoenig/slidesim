@@ -157,13 +157,28 @@ Panels show one image each, a field or a property, as a **volume** (ray marched,
 by a drag and zoomed by the wheel), as **iso-surfaces** (up to four values, typed in the panel's
 field; by default three inside its range) or as a **slice** (one plane along x, y or z, panned by a
 drag and zoomed by the wheel). The panels share the time, the camera and the slice positions (um);
-a panel of a store on another grid says so. A slice view's pan and zoom are kept per axis. The time
-slider and **Play** step through the output times.
+a panel of a store on another grid says so. A slice view's pan and zoom are kept per axis.
+
+The time slider steps through the output times. **Play** plays them at a speed of 0.5, 1, 2, 5 or
+10 output times a second (the menu beside it; 1 by default), and the loop toggle (off by default)
+starts again at the first time after the last; without it playback stops at the last time, and
+**Play** there starts at the first. Both are kept in the URL. Playing loads the next times ahead
+(a second's worth, up to eight) at the level the speed allows: the finest at which a time's bricks
+arrive within a step at the rate the store has delivered so far, at most two levels coarser than
+at rest; the panels draw that level while playing and refine when paused. The clock steps only
+once every brick of the next time has arrived at that level (and the vessels' lumen values), so
+no frame goes blank or falls back to a coarser level; where the store cannot keep the speed even
+so, playback slows to what it delivers and says so beside **Play**. The bricks are fetched and
+decoded on the CPU, which is what limits the speed; the GPU only draws, and the integrated one of
+the timing gates below plays both reference runs at every speed. A view whose URL names no time
+opens at the time its first panel's image shows the most (its largest value, from the ranges the
+store records): a dose's first time shows nothing but the vessels.
 Each panel's legend states its colour range and scale: by default over all output times, from the
 value ranges the store records per level (no voxel read), on a log scale where the typical output
 time spans more than three decades; the **log** box switches it. A pointer over a slice reads the
-value under it and the level it is drawn from. A volume panel draws the vessel trees as lines,
-coloured by the lumen concentration of its field. Below the panels a plot shows the time courses
+value under it and the level it is drawn from. A volume or iso panel draws the vessel trees as
+tubes of their radii (or as lines, or not: the panel's menu), coloured by the lumen concentration
+of its field or by tree. Below the panels a plot shows the time courses
 of `totals/` (the excreted amount at the biliary root first where the store has it).
 
 A store says how it came about
@@ -223,6 +238,13 @@ new times: the bricks are fetched and decoded on the CPU, which other processes 
 | Slice move, first frame        | 50 ms  | 3.8 ms | 10 ms  |
 | Slice move, every brick wanted | 0.5 s  | 22 ms  | 26 ms  |
 | Iso values changed (best of 3) | 200 ms | 32 ms  | 82 ms  |
+| Playback at 2/s, worst step    | 50 ms  | 0.2 ms | 0.2 ms |
+
+Playback is gated over 20 steps at 2 output times a second after a warm-up (until a step finds
+the times ahead loaded): each step's interval within 10 % of 500 ms, off by the worst step's
+difference above, and no step drawn before every brick of its time has arrived at the playback's
+level. Both runs play at 2/s at the level at rest, and keep 10/s at two levels coarser without
+slowing (the brick rate about 200 a second).
 
 Flow lines from 256 seeds of 256 steps take 17 ms on the same GPU (the harness's channel, best of
 three; the first trace of a page also compiles its shader, 0.6 s); the 200 um and 100 um runs above

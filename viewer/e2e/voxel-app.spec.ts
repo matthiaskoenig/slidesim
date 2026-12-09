@@ -90,6 +90,16 @@ test.beforeAll(async () => {
     ...fixture([80, 70, 30]),
     times: Array.from({ length: 12 }, (_, t) => 10 * t),
   })
+  // a dose: nothing at the first time, the most at the third, less after it
+  const dose = fixture([80, 70, 30])
+  const peak = [0, 2, 5, 1]
+  await fixtureVoxel(join(dir, 'dose.zarr'), {
+    ...dose,
+    times: [0, 60, 120, 180],
+    fields: dose.fields.map((f) =>
+      f.name === 'ged' ? { ...f, value: (_level, t, x) => (peak[t] ?? 0) * (1 + 0.01 * x) } : f,
+    ),
+  })
   // a store with the record of its run, its images described, its inputs stored; as the engine
   // writes them, its arrays have no units of their own (the descriptions have them)
   const recorded = fixture([80, 70, 30])
@@ -500,12 +510,135 @@ test('the_totals_plot_shows_a_time_course', async ({ page }) => {
 })
 
 test('playback_advances_the_time', async ({ page }) => {
-  await open(page, ['a.zarr'])
+  await open(page, ['a.zarr'], {
+    stores: [],
+    time: 0,
+    slice: [400, 350, 150],
+    panels: [{ store: 0, image: 'ged', view: 'volume', axis: 2, colormap: 'viridis' }],
+  })
   await settled(page)
   await page.locator('slidesim-voxel-viewer').locator('button[name="play"]').click()
   await page.waitForFunction(() => (window.voxelViewer?.state().time ?? 0) >= 1, null, {
     timeout: 20_000,
   })
+})
+
+test('a_fresh_view_opens_where_its_first_image_shows_the_most', async ({ page }) => {
+  // no time in the URL: the dose's largest values, at 120 s, not its first time's zeros
+  await open(page, ['dose.zarr'])
+  await settled(page)
+  expect((await page.evaluate(() => window.voxelViewer?.state()))?.time).toBe(2)
+  await expect(page.locator('slidesim-voxel-viewer').locator('.time-label')).toHaveText('120 s')
+  // a time the URL names is kept, the first one too
+  await open(page, ['dose.zarr'], { stores: [], time: 0, slice: [0, 0, 0], panels: [] })
+  expect((await page.evaluate(() => window.voxelViewer?.state()))?.time).toBe(0)
+})
+
+/** A slice of `long.zarr` (12 times, 10 s apart): quick frames on SwiftShader. */
+function playing(time: number, more: object = {}): object {
+  return {
+    stores: [],
+    time,
+    slice: [400, 350, 150],
+    panels: [{ store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' }],
+    ...more,
+  }
+}
+
+test('playback_loops_to_the_first_time', async ({ page }) => {
+  await open(page, ['long.zarr'], playing(9, { speed: 10 }))
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  const loop = viewer.locator('button[name="loop"]')
+  await expect(loop).toHaveAttribute('aria-pressed', 'false')
+  await loop.click()
+  await expect(loop).toHaveAttribute('aria-pressed', 'true')
+  await viewer.locator('button[name="play"]').click()
+  // past the last time (11) to the first, and on
+  await page.waitForFunction(
+    () => {
+      const times = (window.voxelViewer?.playback().steps ?? []).map((s) => s.time)
+      return times.join(',').includes('10,11,0,1')
+    },
+    null,
+    { timeout: 20_000 },
+  )
+  expect((await page.evaluate(() => window.voxelViewer?.state()))?.loop).toBe(true)
+  // without the loop it stops at the last time; Play there starts at the first again
+  await loop.click()
+  await page.waitForFunction(() => window.voxelViewer?.playback().playing === false, null, {
+    timeout: 20_000,
+  })
+  expect((await page.evaluate(() => window.voxelViewer?.state()))?.time).toBe(11)
+  await expect(viewer.locator('button[name="play"]')).toHaveText('Play')
+  await viewer.locator('button[name="play"]').click()
+  await page.waitForFunction(() => window.voxelViewer?.playback().steps.at(-1)?.time === 0, null, {
+    timeout: 20_000,
+  })
+})
+
+test('playback_at_a_speed_steps_at_its_interval', async ({ page }) => {
+  await open(page, ['long.zarr'], playing(0))
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await expect(viewer.locator('select[name="speed"]')).toHaveValue('1')
+  await viewer.locator('select[name="speed"]').selectOption('2')
+  expect((await page.evaluate(() => window.voxelViewer?.state()))?.speed).toBe(2)
+  await viewer.locator('button[name="play"]').click()
+  await page.waitForFunction(() => (window.voxelViewer?.playback().steps.length ?? 0) >= 7, null, {
+    timeout: 20_000,
+  })
+  const steps = (await page.evaluate(() => window.voxelViewer?.playback().steps)) ?? []
+  expect(steps.slice(0, 7).map((s) => s.time)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  const intervals = steps.slice(1, 7).map((s, k) => s.at - (steps[k]?.at ?? 0))
+  for (const ms of intervals)
+    expect(Math.abs(ms - 500), `${intervals.join(', ')} ms`).toBeLessThan(75)
+  // each step's time had arrived when it was drawn, and no note: the store keeps 2/s
+  expect(
+    await page.evaluate(() => window.voxelViewer?.readyAt(window.voxelViewer.state().time)),
+  ).toBe(true)
+  await expect(viewer.locator('.play-note')).toHaveCount(0)
+})
+
+test('a_store_too_slow_for_the_speed_slows_playback_and_says_so', async ({ page }) => {
+  // every chunk 3 s on its way: a few bricks a second, too few for 10 times a second of two
+  // images even at their coarsest
+  await page.route(/long\.zarr\/fields\/.*\/c\//, async (route) => {
+    await new Promise((done) => setTimeout(done, 3000))
+    await route.continue()
+  })
+  await open(
+    page,
+    ['long.zarr'],
+    playing(0, {
+      speed: 10,
+      panels: [
+        { store: 0, image: 'ged', view: 'slice', axis: 2, colormap: 'viridis' },
+        { store: 0, image: 'mri', view: 'slice', axis: 2, colormap: 'grey' },
+      ],
+    }),
+  )
+  await settled(page)
+  const viewer = page.locator('slidesim-voxel-viewer')
+  await viewer.locator('button[name="play"]').click()
+  await expect(viewer.locator('.play-note')).toContainText(
+    'the store cannot keep 10/s: playing at',
+    {
+      timeout: 20_000,
+    },
+  )
+  await page.waitForFunction(() => (window.voxelViewer?.playback().steps.length ?? 0) >= 5, null, {
+    timeout: 30_000,
+  })
+  const steps = (await page.evaluate(() => window.voxelViewer?.playback().steps)) ?? []
+  const gaps = steps.slice(1).map((s, k) => s.at - (steps[k]?.at ?? 0))
+  // slower than the speed's 100 ms, yet every step's time there when it was drawn
+  expect(gaps.reduce((a, b) => a + b, 0) / gaps.length).toBeGreaterThan(110)
+  expect(
+    await page.evaluate(() => window.voxelViewer?.readyAt(window.voxelViewer.state().time)),
+  ).toBe(true)
+  await viewer.locator('button[name="play"]').click()
+  await expect(viewer.locator('.play-note')).toHaveCount(0)
 })
 
 test('stepping_through_many_times_keeps_the_tables_bounded', async ({ page }) => {
@@ -524,7 +657,8 @@ test('stepping_through_many_times_keeps_the_tables_bounded', async ({ page }) =>
 })
 
 test('a_failed_brick_is_shown_to_the_user', async ({ page }) => {
-  await open(page, ['broken.zarr'])
+  // at the first time, whose chunk is damaged
+  await open(page, ['broken.zarr'], { stores: [], time: 0, slice: [0, 0, 0], panels: [] })
   await expect(page.locator('slidesim-voxel-viewer').locator('.trouble')).toContainText(
     'failed to load',
     { timeout: 30_000 },

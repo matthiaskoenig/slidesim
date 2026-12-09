@@ -1,8 +1,16 @@
-// The voxel viewer's view state (voxel/ui/state.ts) and default colour ranges (voxel/ui/ranges.ts).
+// The voxel viewer's view state (voxel/ui/state.ts), default colour ranges and time
+// (voxel/ui/ranges.ts), and playback's clock (voxel/ui/playback.ts).
 import { describe, expect, test } from 'vitest'
 import type { VoxelImage, VoxelMeta } from '../voxel/store/meta'
-import { defaultRange, formatRange, levelsIn } from '../voxel/ui/ranges'
-import { decodeState, defaultState, encodeState, type ViewState } from '../voxel/ui/state'
+import { aheadAt, nextTime, PlaybackClock, timesAhead } from '../voxel/ui/playback'
+import { defaultRange, defaultTime, formatRange, levelsIn } from '../voxel/ui/ranges'
+import {
+  decodeState,
+  defaultState,
+  encodeState,
+  timeNamed,
+  type ViewState,
+} from '../voxel/ui/state'
 
 function meta(levels: ([number, number] | null)[][]): VoxelMeta {
   const image: VoxelImage = {
@@ -79,6 +87,33 @@ describe('ranges', () => {
     const log = levelsIn({ range: [1, 1e4], log: true }, 3)
     expect(log.map((l) => Math.round(Math.log10(l) * 1e9) / 1e9)).toEqual([1, 2, 3])
     expect(levelsIn({ range: [5, 5], log: false }, 3)).toEqual([])
+  })
+
+  test('a_fresh_view_opens_at_the_time_its_image_shows_the_most', () => {
+    // zero everywhere at first (the dose not arrived), the largest value at the second time of
+    // the finest level written at every time (level 1; level 0's lone time does not decide)
+    const m = meta([
+      [[0, 9], null, null, null],
+      [
+        [0, 0],
+        [0, 0.4],
+        [0.1, 0.8],
+        [0.2, 0.8],
+      ],
+    ])
+    expect(defaultTime(m, 'c')).toBe(2)
+    expect(
+      defaultTime(
+        meta([
+          [
+            [0, 0],
+            [0, 0],
+          ],
+        ]),
+        'c',
+      ),
+    ).toBe(0)
+    expect(defaultTime(m, 'missing')).toBe(0)
   })
 
   test('a_range_is_written_with_its_scale', () => {
@@ -211,8 +246,61 @@ describe('state', () => {
     expect(s.zooms?.['1']).toBeUndefined()
   })
 
+  test('the_speed_and_loop_round_trip_in_the_url', () => {
+    const s: ViewState = { ...defaultState(['http://a/result.zarr']), speed: 5, loop: true }
+    expect(decodeState(encodeState(s))).toEqual(s)
+    expect(decodeState(encodeState({ ...s, speed: 0.5, loop: false }))).toMatchObject({
+      speed: 0.5,
+      loop: false,
+    })
+    // a speed the viewer does not offer, a loop neither on nor off: the defaults
+    const odd = JSON.stringify({ ...defaultState([]), speed: 3, loop: 'yes' })
+    expect(decodeState(odd)).toEqual(defaultState([]))
+  })
+
+  test('a_state_without_a_time_says_so', () => {
+    const text = JSON.stringify({ stores: ['x'], slice: [0, 0, 0], panels: [] })
+    expect(decodeState(text).time).toBe(0)
+    expect(timeNamed(text)).toBe(false)
+    expect(timeNamed(encodeState(defaultState(['x'])))).toBe(true)
+    expect(timeNamed(undefined)).toBe(false)
+  })
+
   test('a_broken_url_state_falls_back_to_the_default', () => {
     expect(decodeState('not json')).toEqual(defaultState([]))
     expect(decodeState(undefined)).toEqual(defaultState([]))
+  })
+})
+
+describe('playback', () => {
+  test('the_times_ahead_are_a_second_s_worth_around_where_looping', () => {
+    expect([0.5, 1, 2, 5, 10, 20].map(aheadAt)).toEqual([1, 1, 2, 5, 8, 8])
+    expect(nextTime(3, 5, false)).toBe(4)
+    expect(nextTime(4, 5, false)).toBeUndefined()
+    expect(nextTime(4, 5, true)).toBe(0)
+    expect(timesAhead(3, 5, false, 3)).toEqual([4])
+    expect(timesAhead(3, 5, true, 3)).toEqual([4, 0, 1])
+    // never the time shown, however many are asked for
+    expect(timesAhead(1, 3, true, 8)).toEqual([2, 0])
+  })
+
+  test('the_clock_steps_on_its_beat_and_slows_where_a_step_waits', () => {
+    const clock = new PlaybackClock(2, 0)
+    expect(clock.interval).toBe(500)
+    expect(clock.due(400)).toBe(false)
+    expect(clock.due(495)).toBe(true)
+    // on the beat: a frame after it does not shift the next
+    for (const at of [510, 1000, 1505, 2000]) clock.stepped(at)
+    expect(clock.due(2490)).toBe(false)
+    expect(clock.due(2495)).toBe(true)
+    expect(clock.slower(2495)).toBeUndefined()
+    // a step waiting for its bricks: slower while it waits, the beat from it on after
+    expect(clock.slower(2700)).toBeCloseTo(1000 / 700)
+    clock.stepped(3300)
+    expect(clock.due(3700)).toBe(false)
+    expect(clock.due(3795)).toBe(true)
+    for (const at of [4300, 5100, 5900]) clock.stepped(at)
+    // the last four intervals: 1300, 1000, 800, 800 ms
+    expect(clock.slower(5950)).toBeCloseTo(1000 / 975)
   })
 })
