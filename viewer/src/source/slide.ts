@@ -10,6 +10,7 @@
 // j f + f - 1, so it is centred at (j f + (f - 1) / 2) level-0 pixels. Writers give coarser
 // levels a scale only (bioformats2raw does), which says nothing about that offset; where the
 // metadata does give translations, they are applied instead, relative to level 0's.
+import { indexFetch } from './index-fetch'
 import * as zarr from 'zarrita'
 import type { SlideMeta } from './types'
 
@@ -130,7 +131,7 @@ export async function openSlide(url: string, options: SlideOptions = {}): Promis
   // reports the gzipped length (docs/viewer.md)
   const store = new zarr.FetchStore(href, {
     useSuffixRequest: true,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
+    fetch: indexFetch(options.fetch),
   })
   const fail = (message: string) => new Error(`the slide at ${href}: ${message}`)
 
